@@ -1,9 +1,12 @@
 import ast
+import copy
 from typing import Dict, List, Any
 from dataclasses import dataclass, field
 from .lattice import DictType, ListType, BoolType, StrType, TupleType, Unknown, NoneType, Type
 from .lattice import *
 from .cfg_builder import *
+from pathlib import Path
+#from node import Node
 
 
 @dataclass
@@ -12,7 +15,22 @@ class InferenceContext:
     known_classes: dict[str, Any]
     function_returns: Dict[str, Type] = field(default_factory=dict)
     function_params: Dict[str, list[Type]] = field(default_factory=dict)
+    function_param_observations: dict[str, list[list[Type]],] = field(default_factory=dict)
+    function_keys: Dict[int, str] = field(default_factory=dict) #Maps an AST function node to the name used by the interprocedural analysis
+    function_owners: Dict[int, str] = field(default_factory=dict) #Maps method nodes to their containg class
+    external_original_returns: dict[str, Type,] = field(default_factory=dict)
+    external_inferred_return_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef,] = field(default_factory=dict)
 
+@dataclass
+class ModuleInferenceSummary:
+    known_classes:dict[str, Any]
+    function_returns: dict[str, Type]
+    function_params: dict[str, list[Type]]
+    function_nodes: dict[str, ast.AsyncFunctionDef | ast.FunctionDef,]
+    function_owners: dict[str, str]
+    initially_unannotated_returns: set[str]
+
+MODULE_SUMMARIES: dict[str, ModuleInferenceSummary] ={}
 
 def parse_isinstance_condition(cond):
     if not (isinstance(cond, ast.Call) and isinstance(cond.func, ast.Name) and cond.func.id
@@ -51,8 +69,657 @@ def parse_none_condition(cond):
 
     return None
 
+def function_key(func_node, context)->str:
 
-class CallArgumentCollector(ast.NodeVisitor):
+    return context.function_keys.get(id(func_node), func_node.name) 
+
+def function_owner(func_node, context,):
+    return context.function_owners.get(
+        id(func_node)
+    )
+
+def dotted_expression_name(node, ):
+    # processes a = mod.A() as an Instance properly
+    if isinstance(node, ast.Name):
+        return node.id
+
+    if isinstance(node, ast.Attribute,):
+        base = dotted_expression_name(node.value)
+
+        if base is None:
+            return None
+
+        return (f"{base}.{node.attr}")
+
+    return None
+
+def resolve_method_key(
+    class_name,
+    method_name,
+    context,
+):
+    pending = [class_name]
+    visited = set()
+
+    while pending:
+        current_class = pending.pop()
+
+        if current_class in visited:
+            continue
+
+        visited.add(current_class)
+
+        candidate = (
+            f"{current_class}."
+            f"{method_name}"
+        )
+
+        if candidate in context.function_keys.values():
+            return candidate
+
+        class_info = context.known_classes.get(
+            current_class
+        )
+
+        if class_info is None:
+            continue
+
+        pending.extend(
+            class_info.bases
+        )
+
+    return None
+
+def canonical_module_key(
+    module_name,
+) -> str | None:
+    if module_name is None:
+        return None
+
+    name = str(module_name)
+
+    if (
+        "/" in name
+        or "\\" in name
+        or name.endswith(".py")
+    ):
+        return Path(name).stem
+
+    return name
+
+def save_module_summary(module_name, tree, context,):
+
+    module_name = canonical_module_key(module_name)
+
+    if module_name is None:
+        return
+
+    function_nodes = {}
+    function_owners = {}
+    initially_unnanotated_returns = set()
+
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,)):
+            key = function_key(stmt, context,)
+            
+            function_nodes[stmt.name] = stmt
+
+            if stmt.returns is None:
+                initially_unnanotated_returns.add(key)
+
+        elif isinstance(stmt, ast.ClassDef,):
+            for member in stmt.body:
+                if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef),):
+                    continue
+
+                #key = (f"{stmt.name}." f"{member.name}")
+                key = function_key(member, context)
+
+                function_nodes[key] = member
+
+                function_owners[key] = stmt.name
+
+                if member.returns is None:
+                    initially_unnanotated_returns.add(key)
+
+        MODULE_SUMMARIES[module_name] = ModuleInferenceSummary(
+            known_classes={
+                name: copy.deepcopy(
+                    class_info
+                )
+                for name, class_info
+                in context.known_classes.items()
+            },
+            function_returns=dict(
+                context.function_returns
+            ),
+            function_params={
+                name: list(types)
+                for name, types
+                in context.function_params.items()
+            },
+            function_nodes=function_nodes,
+            function_owners=function_owners,
+
+            initially_unannotated_returns = (initially_unnanotated_returns)
+        )            
+
+        print(
+                "[PYTYPE MODULE SAVE]",
+                module_name,
+                "classes=",
+                list(
+                    context.known_classes.keys()
+                ),
+                "returns=",
+                context.function_returns,
+            )
+
+def normalize_module_name(
+    module_name,
+):
+    if module_name is None:
+        return None
+
+    module_name = str(module_name)
+
+    if (
+        "/" in module_name
+        or "\\" in module_name
+        or module_name.endswith(".py")
+    ):
+        return Path(
+            module_name
+        ).stem
+
+    return module_name
+
+def add_external_function_node(
+    external_function_nodes,
+    seen_external_nodes,
+    node,
+):
+    node_id = id(node)
+
+    if node_id in seen_external_nodes:
+        return
+
+    seen_external_nodes.add(
+        node_id
+    )
+
+    external_function_nodes.append(
+        node
+    )
+
+
+def load_qualified_module_summary(
+    summary,
+    local_module_name,
+    context,
+    external_function_nodes,
+    seen_external_nodes,
+):
+    # Classes:
+    #
+    # A -> mod.A
+    for (
+        class_name,
+        class_info,
+    ) in summary.known_classes.items():
+
+        qualified_class = (
+            f"{local_module_name}."
+            f"{class_name}"
+        )
+
+        context.known_classes[
+            qualified_class
+        ] = copy.deepcopy(
+            class_info
+        )
+
+    # Returns:
+    #
+    # A.func -> mod.A.func
+    for (
+        old_key,
+        return_type,
+    ) in summary.function_returns.items():
+
+        qualified_key = (
+            f"{local_module_name}."
+            f"{old_key}"
+        )
+
+        context.function_returns[
+            qualified_key
+        ] = return_type
+
+        context.external_original_returns[
+            qualified_key
+        ] = return_type
+
+    # Parameters.
+    for (
+        old_key,
+        params,
+    ) in summary.function_params.items():
+
+        qualified_key = (
+            f"{local_module_name}."
+            f"{old_key}"
+        )
+
+        context.function_params[
+            qualified_key
+        ] = list(
+            params
+        )
+
+    # Actual AST nodes.
+    for (
+        old_key,
+        node,
+    ) in summary.function_nodes.items():
+
+        qualified_key = (
+            f"{local_module_name}."
+            f"{old_key}"
+        )
+
+        context.function_keys[
+            id(node)
+        ] = qualified_key
+
+        owner = (
+            summary.function_owners.get(
+                old_key
+            )
+        )
+
+        if owner is not None:
+            context.function_owners[
+                id(node)
+            ] = (
+                f"{local_module_name}."
+                f"{owner}"
+            )
+
+        if (
+            old_key
+            in summary.initially_unannotated_returns
+            and old_key
+            in summary.function_returns
+        ):
+            context.external_inferred_return_nodes[
+                qualified_key
+            ] = node
+
+        add_external_function_node(
+            external_function_nodes,
+            seen_external_nodes,
+            node,
+        )
+
+def load_imported_symbol(summary, imported_name, local_name,context,external_function_nodes, seen_external_nodes,):
+    # CASE 1:
+    #
+    # from node import Node
+    # from node import Node as N
+
+    if imported_name in summary.known_classes:
+        context.known_classes[
+            local_name
+        ] = copy.deepcopy(
+            summary.known_classes[
+                imported_name
+            ]
+        )
+
+        old_prefix = (
+            f"{imported_name}."
+        )
+
+        # Method return types
+        #
+        # Node.func -> Node.func
+        #
+        # or:
+        #
+        # Node.func -> N.func
+
+        for (
+            old_key,
+            return_type,
+        ) in summary.function_returns.items():
+
+            if not old_key.startswith(
+                old_prefix
+            ):
+                continue
+
+            suffix = old_key[
+                len(old_prefix):
+            ]
+
+            new_key = (
+                f"{local_name}."
+                f"{suffix}"
+            )
+
+            context.function_returns[
+                new_key
+            ] = return_type
+
+            context.external_original_returns[
+                new_key
+            ] = return_type
+
+        # Method parameter types
+
+        for (
+            old_key,
+            params,
+        ) in summary.function_params.items():
+
+            if not old_key.startswith(
+                old_prefix
+            ):
+                continue
+
+            suffix = old_key[
+                len(old_prefix):
+            ]
+
+            new_key = (
+                f"{local_name}."
+                f"{suffix}"
+            )
+
+            context.function_params[
+                new_key
+            ] = list(
+                params
+            )
+
+        # Actual method AST nodes
+        #
+        # Needed so imported methods can participate
+        # in the outer interprocedural fixpoint.
+
+        for (
+            old_key,
+            node,
+        ) in summary.function_nodes.items():
+
+            owner = (
+                summary.function_owners.get(
+                    old_key
+                )
+            )
+
+            if owner != imported_name:
+                continue
+
+            suffix = old_key[
+                len(old_prefix):
+            ]
+
+            new_key = (
+                f"{local_name}."
+                f"{suffix}"
+            )
+
+            context.function_keys[
+                id(node)
+            ] = new_key
+
+            context.function_owners[
+                id(node)
+            ] = local_name
+
+            if (
+                old_key
+                in summary.initially_unannotated_returns
+                and old_key
+                in summary.function_returns
+            ):
+                context.external_inferred_return_nodes[
+                    new_key
+                ] = node
+
+            add_external_function_node(
+                external_function_nodes,
+                seen_external_nodes,
+                node,
+            )
+
+        # We found a class, so there is nothing more
+        # to resolve for this imported symbol.
+        return
+
+    # CASE 2:
+    #
+    # from module import foo
+    # from module import foo as bar
+    #
+    # This is a top-level function, not a method.
+
+    if (
+        imported_name
+        in summary.function_nodes
+    ):
+        node = (
+            summary.function_nodes[
+                imported_name
+            ]
+        )
+
+        # Make sure this really is top-level.
+        #
+        # A method such as Node.func has an owner.
+        if (
+            summary.function_owners.get(
+                imported_name
+            )
+            is not None
+        ):
+            return
+
+        context.function_keys[
+            id(node)
+        ] = local_name
+
+        # Return type may not exist for functions whose
+        # result is Bottom/Unknown, so don't require it
+        # merely to recognise the function.
+        if (
+            imported_name
+            in summary.function_returns
+        ):
+            return_type = (
+                summary.function_returns[
+                    imported_name
+                ]
+            )
+
+            context.function_returns[
+                local_name
+            ] = return_type
+
+            context.external_original_returns[
+                local_name
+            ] = return_type
+
+        if (
+            imported_name
+            in summary.function_params
+        ):
+            context.function_params[
+                local_name
+            ] = list(
+                summary.function_params[
+                    imported_name
+                ]
+            )
+
+        if (
+            imported_name
+            in summary.initially_unannotated_returns
+            and imported_name
+            in summary.function_returns
+        ):
+            context.external_inferred_return_nodes[
+                local_name
+            ] = node
+
+        add_external_function_node(
+            external_function_nodes,
+            seen_external_nodes,
+            node,
+        )
+
+
+
+
+
+
+def process_imported_module_summaries(
+    tree,
+    context,
+):
+    external_function_nodes = []
+    seen_external_nodes = set()
+
+    print(
+        "[PYTYPE MODULE SUMMARIES AVAILABLE]",
+        list(
+            MODULE_SUMMARIES.keys()
+        ),
+    )
+
+    for stmt in tree.body:
+
+        # import mod
+        # import mod as alias
+
+        if isinstance(
+            stmt,
+            ast.Import,
+        ):
+            for imported in stmt.names:
+                real_module_name = (
+                    canonical_module_key(
+                        imported.name
+                    )
+                )
+
+                if real_module_name is None:
+                    continue
+
+                summary = (
+                    MODULE_SUMMARIES.get(
+                        real_module_name
+                    )
+                )
+
+                print(
+                    "[PYTYPE IMPORT]",
+                    real_module_name,
+                    "found=",
+                    summary is not None,
+                )
+
+                if summary is None:
+                    continue
+
+                local_module_name = (
+                    imported.asname
+                    or imported.name
+                )
+
+                load_qualified_module_summary(
+                    summary,
+                    local_module_name,
+                    context,
+                    external_function_nodes,
+                    seen_external_nodes,
+                )
+
+            continue
+
+        # from node import Node
+        # from node import Node as N
+
+        if isinstance(
+            stmt,
+            ast.ImportFrom,
+        ):
+            if stmt.module is None:
+                continue
+
+            real_module_name = (
+                canonical_module_key(
+                    stmt.module
+                )
+            )
+
+            if real_module_name is None:
+                continue
+
+            summary = (
+                MODULE_SUMMARIES.get(
+                    real_module_name
+                )
+            )
+
+            print(
+                "[PYTYPE IMPORT FROM]",
+                real_module_name,
+                "found=",
+                summary is not None,
+            )
+
+            if summary is None:
+                continue
+
+            for imported in stmt.names:
+                if imported.name == "*":
+                    continue
+
+                imported_name = (
+                    imported.name
+                )
+
+                local_name = (
+                    imported.asname
+                    or imported.name
+                )
+
+                print(
+                    "[PYTYPE IMPORT SYMBOL]",
+                    imported_name,
+                    "as",
+                    local_name,
+                )
+
+                load_imported_symbol(
+                    summary,
+                    imported_name,
+                    local_name,
+                    context,
+                    external_function_nodes,
+                    seen_external_nodes,
+                )
+
+            continue
+
+    return external_function_nodes
+
+class CallArgumentCollector(
+    ast.NodeVisitor
+):
 
     def __init__(
         self,
@@ -65,25 +732,162 @@ class CallArgumentCollector(ast.NodeVisitor):
         self.context = context
 
     def visit_Call(self, node):
-        if (isinstance(node.func, ast.Name) and node.args):
-            arg_types = []
+        arg_types = [
+            infer_type_from_expr(
+                arg,
+                self.env,
+                self.context,
+            )
+            for arg in node.args
+        ]
 
-            for arg in node.args:
-                arg_type = infer_type_from_expr(
-                    arg,
-                    self.env,
+        print(
+            "[PYTYPE CALL ARGUMENTS]",
+            ast.unparse(node),
+            "args=",
+            arg_types,
+            "env=",
+            self.env,
+        )
+        
+        call_key = None  
+        collected_types = None                                                   #                 [[] for _ in arg_types],))
+
+        callee_name = (dotted_expression_name(node.func))
+
+        known_functions = set(self.context.function_keys.values())
+
+        if (
+            callee_name is not None
+            and callee_name in self.context.known_classes
+        ):
+            constructor_key = resolve_method_key(
+                callee_name,
+                "__init__",
+                self.context,
+            )
+
+            if constructor_key is not None:
+                call_key = constructor_key
+
+                collected_types = [
+                    InstanceType(callee_name),
+                    *arg_types,
+                ]
+
+        # Case 2: Direct function calls.
+        # f(...)
+        elif isinstance(node.func, ast.Name):
+
+            if node.func.id in known_functions:
+                call_key = node.func.id
+                collected_types = arg_types
+
+        # Case 3: Method and qualified function calls.
+        # obj.method(...) or mod.f(...)
+        elif isinstance(node.func, ast.Attribute):
+
+            receiver_type = infer_type_from_expr(
+                node.func.value,
+                self.env,
+                self.context,
+            )
+
+            if isinstance(receiver_type, InstanceType):
+
+                method_key = resolve_method_key(
+                    receiver_type.class_name,
+                    node.func.attr,
                     self.context,
                 )
 
-                arg_types.append(arg_type)
+                if method_key is not None:
+                    call_key = method_key
 
+                    collected_types = [
+                        receiver_type,
+                        *arg_types,
+                    ]
+
+            elif callee_name in known_functions:
+                call_key = callee_name
+                collected_types = arg_types
+
+        if (
+            call_key is not None
+            and collected_types is not None
+        ):
             merge_call_argument_types(
                 self.collected,
-                node.func.id,
-                arg_types,
+                call_key,
+                collected_types,
             )
 
+            observed_params = (
+                self.context.function_param_observations.setdefault(
+                    call_key,
+                    [[] for _ in collected_types],
+                )
+            )
+
+            while len(observed_params) < len(collected_types):
+                observed_params.append([])
+
+            for i, arg_type in enumerate(collected_types):
+
+                if isinstance(arg_type, (Unknown, Bottom)):
+                    continue
+
+                already_observed = any(
+                    arg_type == old_type
+                    for old_type in observed_params[i]
+                )
+
+                if not already_observed:
+                    observed_params[i].append(arg_type)
+
+        # Visit nested calls regardless of callee type.
         self.generic_visit(node)
+
+    def visit_Assign(self, node):
+            # First collect calls occurring in the RHS.
+            self.visit(node.value)
+
+            value_type = infer_type_from_expr(
+                node.value,
+                self.env,
+                self.context,
+            )
+
+            for target in node.targets:
+                bind_target_type(
+                    target,
+                    value_type,
+                    self.env,
+                )
+
+    def visit_AnnAssign(self, node):
+        if node.value is not None:
+            self.visit(node.value)
+
+            value_type = infer_type_from_expr(
+                node.value,
+                self.env,
+                self.context,
+            )
+        else:
+            value_type = (
+                infer_annotation_type_with_classes(
+                    node.annotation,
+                    self.context.known_classes,
+                )
+            )
+
+        bind_target_type(
+            node.target,
+            value_type,
+            self.env,
+        )
 
     def visit_FunctionDef(self, node):
         return
@@ -97,6 +901,136 @@ class CallArgumentCollector(ast.NodeVisitor):
     def visit_Lambda(self, node):
         return
 
+    def visit_If(self, node):
+
+        self.visit(node.test)
+
+        original_env = self.env
+        incoming_env = dict(original_env)
+
+        # True branch.
+        self.env = dict(incoming_env)
+
+        for stmt in node.body:
+            self.visit(stmt)
+
+        true_env = dict(self.env)
+
+        # False branch.
+        self.env = dict(incoming_env)
+
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+        false_env = dict(self.env)
+
+        merged_env = self.merge_environments(
+            true_env,
+            false_env,
+        )
+
+        # Preserve the original environment object's identity.
+        original_env.clear()
+        original_env.update(merged_env)
+
+        self.env = original_env
+
+    def visit_AugAssign(self, node):
+
+        self.visit(node.value)
+
+        if not isinstance(node.target, ast.Name):
+            self.visit(node.target)
+            return
+
+        expression = ast.BinOp(
+            left=ast.Name(
+                id=node.target.id,
+                ctx=ast.Load(),
+            ),
+            op=node.op,
+            right=node.value,
+        )
+
+        ast.copy_location(expression, node)
+
+        value_type = infer_type_from_expr(
+            expression,
+            self.env,
+            self.context,
+        )
+
+        bind_target_type(
+            node.target,
+            value_type,
+            self.env,
+        )
+
+    def visit_NamedExpr(self, node):
+
+        self.visit(node.value)
+
+        value_type = infer_type_from_expr(
+            node.value,
+            self.env,
+            self.context,
+        )
+
+        bind_target_type(
+            node.target,
+            value_type,
+            self.env,
+        )    
+
+    def visit_IfExp(self, node):
+
+        self.visit(node.test)
+
+        original_env = self.env
+        incoming_env = dict(original_env)
+
+        # True expression.
+        self.env = dict(incoming_env)
+        self.visit(node.body)
+        true_env = dict(self.env)
+
+        # False expression.
+        self.env = dict(incoming_env)
+        self.visit(node.orelse)
+        false_env = dict(self.env)
+
+        merged_env = self.merge_environments(
+            true_env,
+            false_env,
+        )
+
+        original_env.clear()
+        original_env.update(merged_env)
+
+        self.env = original_env            
+
+    def merge_environments(self, left_env, right_env):
+
+        merged_env = {}
+
+        for name in left_env.keys() | right_env.keys():
+
+            if name not in left_env or name not in right_env:
+                merged_env[name] = Unknown()
+                continue
+
+            left_type = left_env[name]
+            right_type = right_env[name]
+
+            if isinstance(left_type, Unknown) or isinstance(
+                right_type, Unknown
+            ):
+                merged_env[name] = Unknown()
+                continue
+
+            merged_env[name] = left_type.join(right_type)
+
+        return merged_env
 
 def parse_condition(cond):
     result = parse_isinstance_condition(cond)
@@ -470,6 +1404,21 @@ def infer_async_for_element_type_from_calls(
 
     return element_type
 
+def register_function_context(tree, context,):
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,),):
+            context.function_keys[id(stmt)] = stmt.name
+
+        elif isinstance(stmt, ast.ClassDef):
+            for member in stmt.body:
+                if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef,),):
+                    continue 
+
+                key = f"{stmt.name}.{member.name}"
+
+                context.function_keys[id(member)] = key
+                context.function_owners[id(member)] = stmt.name
+                
 
 def infer_method_type(
     method_node,
@@ -677,30 +1626,46 @@ def narrow_not_none(true_env, false_env, var):
 def initialize_environments(func_node, cfg, context):
     n = len(cfg.blocks)
 
-    in_envs = [dict() for _ in range(n)]
-    out_envs = [dict() for _ in range(n)]
+    in_envs = [{} for _ in range(n)]
+    out_envs = [{} for _ in range(n)]
 
-    entry_env = {}
-
-    inferred_params = context.function_params.get(
-        func_node.name,
-        [],
-    )
-
-    for i, arg in enumerate(func_node.args.args):
-        if arg.annotation is not None:
-            entry_env[arg.arg] = infer_annotation_type(arg.annotation)
-        elif i < len(inferred_params):
-            entry_env[arg.arg] = inferred_params[i]
-
-        else:
-            entry_env[arg.arg] = Unknown()
+    entry_env = function_parameter_environment(func_node, context,)
 
     if n > 0:
         in_envs[0] = entry_env.copy()
 
     return in_envs, out_envs
 
+def assign_attribute_type(target, value_type, env, context,):
+
+    if not isinstance(target, ast.Attribute):
+        return
+
+    if isinstance(target.value, ast.Name):
+        env_name =( f"{target.value.id}." f"{target.attr}")
+
+        env[env_name] = value_type
+
+    obj_type = infer_type_from_expr(target.value, env, context,)
+
+    if not isinstance(obj_type, InstanceType,):
+        return
+
+    class_info = context.known_classes.get(obj_type.class_name)
+
+    if class_info is None:
+        return
+
+    old_type = class_info.attributes.get(target.attr)
+
+    if (old_type is None or isinstance(old_type, Unknown)):
+        class_info.attributes[target.attr] = value_type
+        return
+
+    if isinstance(value_type, Unknown):
+        return
+
+    class_info.attributes[target.attr] = old_type.join(value_type)    
 
 def merge_into_environment(target, source):
     for name, typ in source.items():
@@ -923,6 +1888,31 @@ def transfer_augassign(
         return env
 
     if isinstance(target, ast.Attribute):
+        load_target = ast.Attribute(
+            value=target.value,
+            attr=target.attr,
+            ctx=ast.Load(),
+        )
+
+        expression = ast.BinOp(
+            left=load_target,
+            op=stmt.op,
+            right=stmt.value,
+        )
+
+        result_type = infer_type_from_expr(
+            expression,
+            env,
+            context,
+        )
+
+        assign_attribute_type(
+            target,
+            result_type,
+            env,
+            context,
+        )
+
         return env
 
     if isinstance(target, ast.Subscript):
@@ -975,6 +1965,50 @@ def transfer_augassign_subscript(
 
     return env
 
+def update_method_signature(func_node, ret_type, context,):
+
+    owner = function_owner(func_node, context,)
+
+    if owner is None:
+        return
+
+    class_info = context.known_classes.get(owner)
+
+    if class_info is None:
+        return
+
+    env = function_parameter_environment(func_node, context,)
+
+    param_types = []
+
+    for arg in func_node.args.args[1:]:
+        param_types.append(env.get(arg.arg, Unknown(),))
+
+    previous = class_info.attributes.get(func_node.name)
+
+    previous_return = Unknown()
+
+    if isinstance(
+        previous,
+        CallableType,
+    ):
+        previous_return = previous.ret
+
+    if func_node.name == "__init__":
+        method_return = NoneType()
+
+    elif isinstance(ret_type,(Unknown, Bottom,),):
+        method_return = previous_return
+
+    else:
+        method_return = ret_type
+
+    class_info.attributes[
+        func_node.name
+    ] = CallableType(
+        param_types,
+        method_return,
+    )        
 
 def transfer_return(stmt, env, context):
     if stmt.value is None:
@@ -1003,7 +2037,27 @@ def transfer_assign(
                 context,
             )
 
-        elif isinstance(target, ast.Subscript):
+        elif isinstance(
+            target,
+            ast.Attribute,
+        ):
+            value_type = infer_type_from_expr(
+                stmt.value,
+                env,
+                context,
+            )
+
+            assign_attribute_type(
+                target,
+                value_type,
+                env,
+                context,
+            )
+
+        elif isinstance(
+            target,
+            ast.Subscript,
+        ):
             assign_subscript(
                 target,
                 stmt.value,
@@ -1012,8 +2066,11 @@ def transfer_assign(
             )
 
         elif isinstance(
-                target,
-            (ast.Tuple, ast.List),
+            target,
+            (
+                ast.Tuple,
+                ast.List,
+            ),
         ):
             value_type = infer_type_from_expr(
                 stmt.value,
@@ -1069,20 +2126,43 @@ def function_parameter_environment(
 ):
     env = {}
 
+    key = function_key(func_node, context,)
+
+    owner = function_owner(func_node, context,)
+
     inferred_params = context.function_params.get(
-        func_node.name,
+        key,
         [],
     )
 
     for i, arg in enumerate(func_node.args.args):
+        
+        if owner is not None and i ==0:
+            env[arg.arg] = InstanceType(owner)
+            continue
+        
         if arg.annotation is not None:
-            env[arg.arg] = infer_annotation_type(arg.annotation)
+            env[arg.arg] = infer_annotation_type_with_classes(arg.annotation, context.known_classes)
 
         elif i < len(inferred_params):
             env[arg.arg] = inferred_params[i]
 
         else:
             env[arg.arg] = Unknown()
+
+    if (owner is not None and func_node.args.args):
+        self_name = func_node.args.args[0].arg 
+
+        class_info = context.known_classes.get(owner)
+
+        if class_info is not None:
+            for attr_name, attr_type in (
+                class_info.attributes.items()
+            ):
+                if isinstance(attr_type, CallableType,):
+                    continue
+
+                env[f"{self_name}.{attr_name}"] = attr_type       
 
     return env
 
@@ -1223,22 +2303,37 @@ def infer_subscript_container(key_type, value_type):
 
     return Unknown()
 
+def subscript_root_name(expr,) -> str | None:
+    current = expr
+
+    while isinstance(current, ast.Subscript):
+        current = current.value
+
+    if isinstance(current, ast.Name):
+        return current.id 
+
+    return None   
 
 def transfer_annassign(
     stmt,
     env,
     context,
 ):
-    if not isinstance(stmt.target, ast.Name):
-        return env
 
-    name = stmt.target.id
-    annotation = stmt.annotation
+        declared_type = infer_annotation_type_with_classes(
+            stmt.annotation,
+            context.known_classes,
+        )
 
-    if isinstance(annotation, ast.Name):
-        declared_type = mk_type_from_name(annotation.id)
+        final_type = declared_type
 
-        if isinstance(declared_type, (AnyType, Unknown)):
+        if isinstance(
+            declared_type,
+            (
+                AnyType,
+                Unknown,
+            ),
+        ):
             if stmt.value is not None:
                 inferred_type = infer_type_from_expr(
                     stmt.value,
@@ -1246,14 +2341,35 @@ def transfer_annassign(
                     context,
                 )
 
-                if not isinstance(inferred_type, (AnyType, Unknown)):
-                    env[name] = inferred_type
-                    return env
+                if not isinstance(
+                    inferred_type,
+                    (
+                        AnyType,
+                        Unknown,
+                    ),
+                ):
+                    final_type = inferred_type
 
-        env[name] = declared_type
-        return env
-    env[name] = Unknown()
-    return env
+        if isinstance(
+            stmt.target,
+            ast.Name,
+        ):
+            env[stmt.target.id] = final_type
+            return env
+
+        if isinstance(
+            stmt.target,
+            ast.Attribute,
+        ):
+            assign_attribute_type(
+                stmt.target,
+                final_type,
+                env,
+                context,
+            )
+            return env
+
+        return env      
 
 
 """ def transfer_expr(stmt, env, context):
@@ -1284,9 +2400,11 @@ def collect_function_argument_types(
     tree,
     context,
     max_iters=10,
-):
+) -> set[str]:
     for _ in range(max_iters):
         collected = {}
+
+        context.function_param_observations = {}
 
         module_collector = CallArgumentCollector(
             {},
@@ -1332,9 +2450,170 @@ def collect_function_argument_types(
                 collector.visit(stmt)
 
         if collected == context.function_params:
-            return
+            break
 
-        context.function_params = collected
+        context.function_params = {
+            name: list(types)
+            for name, types in collected.items()
+        }
+        
+    unsafe = set()
+
+    for function_name, observations in (
+        context.function_param_observations.items()
+    ):
+        for observed_types in observations:
+            if len(observed_types) > 1:
+                unsafe.add(function_name)
+                break
+
+    changed = True
+
+    while changed:
+        changed = False
+
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),):
+                continue        
+
+            for call in ast.walk(stmt):
+                if not isinstance(call, ast.Call,):
+                    continue
+
+                if not isinstance(call.func, ast.Name,):
+                    continue
+
+                called_name = call.func.id
+
+                if (
+                    called_name
+                    not in context.function_keys.values()
+                ):
+                    continue
+
+                has_unsafe_argument = False
+
+                for arg in call.args:
+                    for child in ast.walk(arg):
+                        if (
+                            isinstance(
+                                child,
+                                ast.Call,
+                            )
+                            and isinstance(
+                                child.func,
+                                ast.Name,
+                            )
+                            and child.func.id
+                            in unsafe
+                        ):
+                            has_unsafe_argument = True
+                            break
+
+                if (
+                    has_unsafe_argument
+                    and called_name not in unsafe
+                    ):
+                        unsafe.add(
+                            called_name
+                        )
+                        changed = True
+
+        # Propagation through parameters of an
+        # already unsafe function.
+        #
+        # Example:
+        #
+        # def cube(x):
+        #     return square(x) * x
+        #
+        # If cube is unsafe, x may be int or float,
+        # so square must also remain unannotated.
+        for func_node in ast.walk(tree):
+            if not isinstance(
+                func_node,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                ),
+            ):
+                continue
+
+            current_key = function_key(
+                func_node,
+                context,
+            )
+
+            if current_key not in unsafe:
+                continue
+
+            parameter_names = {
+                arg.arg
+                for arg in func_node.args.args
+            }
+
+            pending: list[ast.AST] = list(
+                func_node.body
+            )
+
+            while pending:
+                node = pending.pop()
+
+                if isinstance(
+                    node,
+                    (
+                        ast.FunctionDef,
+                        ast.AsyncFunctionDef,
+                        ast.Lambda,
+                        ast.ClassDef,
+                    ),
+                ):
+                    continue
+
+                if (
+                    isinstance(
+                        node,
+                        ast.Call,
+                    )
+                    and isinstance(
+                        node.func,
+                        ast.Name,
+                    )
+                ):
+                    called_name = node.func.id
+
+                    if (
+                        called_name
+                        in context.function_keys.values()
+                    ):
+                        passes_parameter = any(
+                            isinstance(
+                                arg,
+                                ast.Name,
+                            )
+                            and arg.id
+                            in parameter_names
+                            for arg in node.args
+                        )
+
+                        if (
+                            passes_parameter
+                            and called_name
+                            not in unsafe
+                        ):
+                            unsafe.add(
+                                called_name
+                            )
+                            changed = True
+
+                pending.extend(
+                    ast.iter_child_nodes(node)
+                )
+
+    return unsafe
+                
+
+       # context.function_params = collected
 
 
 def transfer_expr(
@@ -1562,16 +2841,34 @@ def infer_instance_attribute_type(
     attr_name,
     known_classes,
 ):
-    class_info = known_classes.get(obj_type.class_name)
+    pending = [obj_type.class_name]
+    visited = set()
 
-    if class_info is None:
-        return Unknown()
+    while pending:
+        class_name = pending.pop()
 
-    return class_info.attributes.get(
-        attr_name,
-        Unknown(),
-    )
+        if class_name in visited:
+            continue
 
+        visited.add(class_name)
+
+        class_info = known_classes.get(
+            class_name
+        )
+
+        if class_info is None:
+            continue
+
+        if attr_name in class_info.attributes:
+            return class_info.attributes[
+                attr_name
+            ]
+
+        pending.extend(
+            class_info.bases
+        )
+
+    return Unknown()
 
 def infer_dict_attribute_type(obj_type, attr_name):
     if attr_name == "copy":
@@ -1864,6 +3161,25 @@ def infer_call_type(expr, env, context):
             context,
         )
 
+        if isinstance(
+            obj_type,
+            InstanceType,
+        ):
+            method_key = resolve_method_key(
+                obj_type.class_name,
+                func.attr,
+                context,
+            )
+
+            if (
+                method_key is not None
+                and method_key
+                in context.function_returns
+            ):
+                return context.function_returns[
+                    method_key
+                ]
+
         arg_types = []
         for arg in expr.args:
             arg_types.append(infer_type_from_expr(arg, env, context))
@@ -1911,6 +3227,9 @@ def infer_named_call_type(
     env,
     context,
 ):
+    if (func_name == "nondet_int" and not expr.args and not expr.keywords):
+        return IntType()
+    
     builtin_type = infer_builtin_call_type(func_name, expr, env, context)
     if func_name in context.function_returns:
         return context.function_returns[func_name]
@@ -1930,6 +3249,16 @@ def infer_named_call_type(
 
     return Unknown()
 
+def snapshot_class_attributes(
+    context,
+):
+    return {
+        class_name: dict(
+            class_info.attributes
+        )
+        for class_name, class_info
+        in context.known_classes.items()
+    }
 
 def infer_builtin_call_type(name, expr, env, context):
     if name == "nondet_bool" and name not in env:
@@ -2246,9 +3575,9 @@ def infer_tuple_subscript_type(
         return Unknown()
 
     if isinstance(index_expr, ast.Slice):
-        lower = None
-        upper = None
-        step = None
+        lower: int | None = None
+        upper: int | None = None
+        step: int | None = None
 
         if index_expr.lower is not None:
             if (isinstance(index_expr.lower, ast.Constant)
@@ -2265,7 +3594,7 @@ def infer_tuple_subscript_type(
 
         if index_expr.upper is not None:
             if (isinstance(index_expr.upper, ast.Constant)
-                    and not isinstance(index_expr.upper.value, int)
+                    and isinstance(index_expr.upper.value, int)
                     and not isinstance(index_expr.upper.value, bool)):
                 upper = index_expr.upper.value
 
@@ -2299,6 +3628,11 @@ def infer_tuple_subscript_type(
         elements = tuple_type.elems[slice(lower, upper, step)]
 
         return TupleType(elements)
+    
+    index_type = infer_type_from_expr(index_expr, env, None,)
+
+    if not isinstance(index_type, IntType):
+        return Unknown()
 
     # Normal tuple indexing
     if isinstance(index_expr, ast.Constant):
@@ -2318,6 +3652,8 @@ def infer_tuple_subscript_type(
             result = result.join(elem)
 
         return result
+
+    
 
     return Unknown()
 
@@ -2492,6 +3828,51 @@ def build_class_info(class_node, known_classes):
         attributes=attributes,
     )
 
+def has_unresolved_inferred_parameter(
+    func_node,
+    context,
+):
+    key = function_key(
+        func_node,
+        context,
+    )
+
+    owner = function_owner(
+        func_node,
+        context,
+    )
+
+    inferred_params = (
+        context.function_params.get(
+            key,
+            [],
+        )
+    )
+
+    for index, arg in enumerate(
+        func_node.args.args
+    ):
+        # Explicitly annotated arguments
+        # are already known from source.
+        if (owner is not None and index == 0 and arg.arg == "self"):
+            continue
+
+        if arg.annotation is not None:
+            continue
+
+        if index >= len(
+            inferred_params
+        ):
+            return True
+
+        if isinstance(
+            inferred_params[index],
+            Unknown,
+        ):
+            return True
+
+    return False
+
 
 def collect_known_classes(tree) -> dict[str, Any]:
     known_classes = {}
@@ -2592,6 +3973,12 @@ def infer_type_from_expr(expr, env, context):
         return env.get(expr.id, Unknown())
 
     if isinstance(expr, ast.Attribute):
+        if isinstance(expr.value, ast.Name):
+            env_name = (f"{expr.value.id}." 
+                        f"{expr.attr}")
+
+            if env_name in env:
+                return env[env_name]
         obj_type = infer_type_from_expr(expr.value, env, context)
         if isinstance(obj_type, ComplexType):
             if expr.attr in {"real", "imag"}:
@@ -2622,16 +4009,55 @@ def infer_type_from_expr(expr, env, context):
         return infer_subscript_type(expr, env, context)
 
     if isinstance(expr, ast.Call):
-        return infer_call_type(
-            expr,
-            env,
-            context,
+        calle_name = (dotted_expression_name(expr.func))
+
+        if (calle_name is not None and calle_name in context.known_classes):
+            return InstanceType(calle_name)
+        
+        return infer_call_type(expr, env, context,)
+
+    if isinstance(expr, ast.IfExp,):
+        body_type = (
+            infer_type_from_expr(
+                expr.body,
+                env,
+                context,
+            )
+        )
+
+        else_type = (
+            infer_type_from_expr(
+                expr.orelse,
+                env,
+                context,
+            )
+        )
+
+        return body_type.join(
+            else_type
         )
 
     if isinstance(expr, ast.Lambda):
         return infer_lambda_type(expr, env, context)
 
     return Unknown()
+
+def unresolved_inferred_parameter(func_node, context,):
+    key = function_key(func_node, context,)
+
+    inferred_params = (context.function_params.get(key, []))
+
+    for index, arg in enumerate(func_node.args.args):
+        if arg.annotation is not None:
+            continue
+
+        if index >= len(inferred_params):
+            return True
+
+        if isinstance(inferred_params[index], Unknown,):
+            return True
+
+    return False    
 
 
 def repr_dict(d):
