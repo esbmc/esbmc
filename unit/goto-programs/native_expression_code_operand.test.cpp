@@ -128,9 +128,8 @@ TEST_CASE(
     goto_factory::get_goto_functions(src, goto_factory::Architecture::BIT_64);
 
   // An assert under --no-assertions emits nothing, so the loop body is empty.
-  const expr2tc body2 = code_block2tc(
-    std::vector<expr2tc>{code_dowhile2tc(
-      gen_false_expr(), code_assert2tc(gen_true_expr(), line(3)), line(3))});
+  const expr2tc body2 = code_block2tc(std::vector<expr2tc>{code_dowhile2tc(
+    gen_false_expr(), code_assert2tc(gen_true_expr(), line(3)), line(3))});
 
   // The legacy side here skips restore_value_locations, which stamps the
   // loop's back-edge GOTO from the statement location, so locations differ.
@@ -147,10 +146,19 @@ TEST_CASE(
   const symbolt *x = p.context.find_symbol("c:@x");
   REQUIRE(x != nullptr);
 
-  // A bare declaration, outside a block, pushes a code_dead nothing unwinds.
+  // A non-static local declared outside a block pushes a code_dead that
+  // nothing unwinds.
+  symbolt local;
+  local.id = "c:@F@main@y";
+  local.name = "y";
+  local.set_type(int_type());
+  local.lvalue = true;
+  p.context.add(local);
+
   const expr2tc body2 = code_block2tc(std::vector<expr2tc>{code_switch2tc(
     symbol_expr2tc(*x),
-    code_decl2tc(migrate_type(int_type()), irep_idt("c:@x"), expr2tc(), line(3)),
+    code_decl2tc(
+      migrate_type(int_type()), irep_idt("c:@F@main@y"), expr2tc(), line(3)),
     line(3))});
 
   require_native_matches_legacy(p, body2, false, false);
