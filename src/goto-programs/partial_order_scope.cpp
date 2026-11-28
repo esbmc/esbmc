@@ -44,6 +44,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_broadcast",
     "pthread_cond_wait_nocheck",
     "pthread_exit",
+    "pthread_once",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
     "__ESBMC_really_atomic_begin",
@@ -240,9 +241,11 @@ private:
   /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
+    // pthread_once waits by an assumption, which --deadlock-check keeps.
     if (
       deadlocks &&
-      (name == "pthread_exit" || name == "__ESBMC_terminate_thread"))
+      (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
+       name == "pthread_once"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
