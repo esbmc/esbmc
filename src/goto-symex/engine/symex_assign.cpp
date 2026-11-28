@@ -1269,6 +1269,126 @@ void goto_symext::symex_assign_member(
     member.source_value, full_lhs, new_rhs, full_rhs, guard, hidden);
 }
 
+namespace
+{
+/* The values of subject satisfying a condition lie in [lo, hi). */
+struct arm_range
+{
+  expr2tc subject;
+  std::optional<BigInt> lo;
+  std::optional<BigInt> hi;
+};
+
+void narrow_arm_range(
+  std::vector<arm_range> &ranges,
+  const expr2tc &subject,
+  const std::optional<BigInt> &lo,
+  const std::optional<BigInt> &hi)
+{
+  auto it = std::find_if(ranges.begin(), ranges.end(), [&](const auto &r) {
+    return r.subject == subject;
+  });
+  if (it == ranges.end())
+    it = ranges.insert(ranges.end(), {subject, {}, {}});
+  if (lo && (!it->lo || *it->lo < *lo))
+    it->lo = lo;
+  if (hi && (!it->hi || *hi < *it->hi))
+    it->hi = hi;
+}
+
+/* Ranges implied by the conjuncts of cond that bound a subject by constants.
+ * Other conjuncts only shrink the set further, so ignoring them is sound. */
+void collect_arm_ranges(const expr2tc &cond, std::vector<arm_range> &ranges)
+{
+  if (is_and2t(cond))
+  {
+    collect_arm_ranges(to_and2t(cond).side_1, ranges);
+    collect_arm_ranges(to_and2t(cond).side_2, ranges);
+  }
+  else if (is_equality2t(cond))
+  {
+    const equality2t &eq = to_equality2t(cond);
+    const bool rhs_const = is_constant_int2t(eq.side_2);
+    if (rhs_const || is_constant_int2t(eq.side_1))
+    {
+      const BigInt c =
+        to_constant_int2t(rhs_const ? eq.side_2 : eq.side_1).value;
+      narrow_arm_range(
+        ranges, rhs_const ? eq.side_1 : eq.side_2, c, c + BigInt(1));
+    }
+  }
+  else if (is_lessthan2t(cond) && is_constant_int2t(to_lessthan2t(cond).side_2))
+  {
+    const lessthan2t &lt = to_lessthan2t(cond);
+    narrow_arm_range(ranges, lt.side_1, {}, to_constant_int2t(lt.side_2).value);
+  }
+  else if (
+    is_greaterthanequal2t(cond) &&
+    is_constant_int2t(to_greaterthanequal2t(cond).side_2))
+  {
+    const greaterthanequal2t &ge = to_greaterthanequal2t(cond);
+    narrow_arm_range(ranges, ge.side_1, to_constant_int2t(ge.side_2).value, {});
+  }
+}
+
+bool arms_disjoint(const expr2tc &a, const expr2tc &b)
+{
+  std::vector<arm_range> ra, rb;
+  collect_arm_ranges(a, ra);
+  collect_arm_ranges(b, rb);
+  for (const arm_range &x : ra)
+    for (const arm_range &y : rb)
+      if (
+        x.subject == y.subject &&
+        ((x.hi && y.lo && *x.hi <= *y.lo) || (y.hi && x.lo && *y.hi <= *x.lo)))
+        return true;
+  return false;
+}
+} // namespace
+
+void goto_symext::symex_assign_exclusive_if(
+  const expr2tc &lhs,
+  const expr2tc &full_lhs,
+  expr2tc &rhs,
+  expr2tc &full_rhs,
+  guard2tc &guard,
+  const bool hidden)
+{
+  // An arm is guarded by its own condition and the negation of each outer
+  // arm's, but a negation its condition already implies is left out, so the
+  // guards stay linear in the number of arms when their ranges are disjoint.
+  std::vector<expr2tc> &negated = member_stores->negated_arms;
+  const std::vector<expr2tc> outer = negated;
+  const if2t &ifval = to_if2t(lhs);
+  const expr2tc cond = ifval.cond;
+  expr2tc rhs_copy = rhs;
+  guard2tc old_guard(guard);
+
+  auto assign_arm = [&](const expr2tc &arm, expr2tc &value, expr2tc &full) {
+    if (is_if2t(arm))
+      symex_assign_rec(arm, full_lhs, value, full, guard, hidden);
+    else
+    {
+      for (const expr2tc &n : negated)
+        guard.add(n);
+      symex_assign_rec(arm, full_lhs, value, full, guard, hidden);
+    }
+    guard = old_guard;
+  };
+
+  negated.clear();
+  for (const expr2tc &n : outer)
+    if (!arms_disjoint(cond, to_not2t(n).value))
+      negated.push_back(n);
+  guard.add(cond);
+  assign_arm(ifval.true_value, rhs, full_rhs);
+
+  negated = outer;
+  negated.push_back(not2tc(cond));
+  assign_arm(ifval.false_value, rhs_copy, full_rhs);
+  negated = outer;
+}
+
 void goto_symext::symex_assign_if(
   const expr2tc &lhs,
   const expr2tc &full_lhs,
@@ -1288,6 +1408,12 @@ void goto_symext::symex_assign_if(
         lhs, base, full_lhs, rhs, full_rhs, guard, hidden);
       return;
     }
+  }
+
+  if (member_stores)
+  {
+    symex_assign_exclusive_if(lhs, full_lhs, rhs, full_rhs, guard, hidden);
+    return;
   }
 
   // need to copy rhs -- it gets destroyed
