@@ -10,6 +10,30 @@
          LIST_DIRECTORIES FALSE
   )
 
+# The canonical form of every operational model, computed once with the
+# build's Python and bundled beside the sources above. A run whose interpreter
+# and bundled sources are those it was built from takes it instead of parsing
+# the models again (parser/model_cache.py); any other run parses them.
+# The first python3 on PATH, which is the one a run looks for.
+set(Python3_FIND_STRATEGY LOCATION)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+file(GLOB_RECURSE python_frontend_sources CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/*.py")
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/model_cache.pickle
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/parser/model_cache.py
+          ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/model_cache.pickle
+  DEPENDS ${python_frontend_sources}
+  COMMENT "Canonicalising the Python operational models"
+  VERBATIM)
+mangle(${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.c
+       ${CMAKE_CURRENT_BINARY_DIR}
+       model_cache.pickle
+       SINGLE
+       PREFIX esbmc_pythonmodelcache_
+       MACRO ESBMC_FLAIL
+       ACC_HEADERS_INTO ${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.h
+  )
+
 add_library(pythonfrontend STATIC
             python_language.cpp
             python_converter.cpp
@@ -62,6 +86,7 @@ add_library(pythonfrontend STATIC
             set/python_set.cpp
             type/python_typechecking.cpp
             pythonastgen.c
+            pythonmodelcache.c
             module/module_manager.cpp
             module/module_locator.cpp
             python_annotation/annotation_intrinsics.cpp
