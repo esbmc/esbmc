@@ -351,6 +351,13 @@ slicer now counts that read, where it had dropped the stores to the array
 (`partial_order_incremental_join*`). `--k-induction` is still rejected; the
 SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
 
+That run's first attempt gave 689 wrong `false` verdicts, all from
+`--smt-symex-guard`, which `--sv-comp` turns on. It and the other
+`--smt-symex-*` flags ask the solver during symex, where threads run one after
+another, so the answers hold for that order only and pruned feasible
+interleavings. `--partial-order` now turns all four off
+(`partial_order_smt_symex*`, `partial_order_sv_comp_guard*`).
+
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
 and the joining thread's later claims held. So main's `reach_error()`, which
