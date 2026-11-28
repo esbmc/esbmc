@@ -27,7 +27,8 @@ Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
 thread's writes into the next. `--incremental-bmc` and `--falsification`
-raise its unwinding bound. The effort figures are estimates.
+raise its unwinding bound, and the SV-COMP wrapper runs it on request. The
+effort figures are estimates.
 Phase 5 (§4) is new: it takes what Iekkë, second to Theta in C.Concurrency at
 SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 **Origin:** [#10296](https://github.com/esbmc/esbmc/issues/10296), which found
