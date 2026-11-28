@@ -1484,10 +1484,22 @@ protected:
   {
     expr2tc base;
     std::vector<member_store> stores;
+    /** not2t of the enclosing arms' conditions, applied at the leaves. */
+    std::vector<expr2tc> negated_arms;
   };
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
+
+  /** symex_assign_if for the arms of a struct merged by
+   *  symex_assign_member_arms. */
+  void symex_assign_exclusive_if(
+    const expr2tc &lhs,
+    const expr2tc &full_lhs,
+    expr2tc &rhs,
+    expr2tc &full_rhs,
+    guard2tc &guard,
+    const bool hidden);
 
   /** Record the store of \p rhs to \p lhs under \p guard if \p lhs is reached
    *  from the struct being merged through struct members only; otherwise
