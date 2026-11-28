@@ -44,6 +44,7 @@
 #include <functional>
 #include <climits>
 #include <map>
+#include <unordered_set>
 
 // ---------------------------------------------------------------------------
 // Shared helper: extract the loop invariant near a loop head
@@ -350,6 +351,29 @@ static bool lands_on_head(
     if (head == body.begin() || !(--head)->inductive_step_instruction)
       return false;
   return true;
+}
+
+/// Whether a jump from outside \p loop lands inside it past its head. Branch 2
+/// assumes the invariant at the head, so such an entry reaches the next head
+/// with an invariant nothing established, and the path is assumed away
+/// (#11200).
+static bool entered_past_head(const goto_programt &body, const loopst &loop)
+{
+  const goto_programt::const_targett head = loop.get_original_loop_head();
+  std::unordered_set<const goto_programt::instructiont *> in_loop;
+  for (goto_programt::const_targett it = head; it != body.instructions.end();
+       ++it)
+  {
+    in_loop.insert(&*it);
+    if (it == loop.get_original_loop_exit())
+      break;
+  }
+  for (const auto &instr : body.instructions)
+    if (instr.is_goto() && !in_loop.count(&instr))
+      for (const auto &target : instr.targets)
+        if (target != head && in_loop.count(&*target))
+          return true;
+  return false;
 }
 
 /// goto-cc gives a loop at the start of a do-while body the do-while's head, so
@@ -1215,6 +1239,15 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   if (invariants.empty())
     return;
+
+  if (entered_past_head(goto_function.body, loop))
+  {
+    log_warning(
+      "loop invariant at {} not used: a jump from outside the loop enters it "
+      "past its head",
+      loop_head->location.as_string());
+    return;
+  }
 
   // Reuse the legacy side-effect extraction so that any temporaries or
   // function calls used in the invariant are re-evaluated in Branch 1 and
