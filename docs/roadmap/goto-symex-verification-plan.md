@@ -12961,6 +12961,20 @@ proof.
 `altera_jtaguart` task finishes its k = 3 base case. #10541 left it timing
 out there.
 
+**Item 1 done (2026-11-28, Linux x86-64, Release, Z3, master `cdc0a3231`).**
+When an `if` chain is assigned through `symex_assign_member_arms`,
+`symex_assign_exclusive_if` leaves out the negation of an outer arm's
+condition when both conditions bound the same subject by constants over
+disjoint ranges (`==`, `<` and `>=` against a constant, under `&&`). Every
+other pair keeps the negation, so the spanning arms of `add_arms_from` are
+unchanged. `s9785_int`, eight stores, `--no-slice --unwind 1`, symex time
+before / after: M = 32 0.087 / 0.026 s, M = 64 0.317 / 0.060 s, M = 128
+1.263 / 0.172 s; 37 assignments both times. Growth per doubling goes from
+×3.6 and ×4.0 to ×2.3 and ×2.9. Not done: `s9785_arr`, item 2,
+`altera_jtaguart`, the Bitwuzla run, the corpus oracles and the Mode C proof
+of the new branches. `struct_arm_guards{,_fail}` pin the verdicts; they pass
+without the change too, so the speed-up is measured, not asserted by a test.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
