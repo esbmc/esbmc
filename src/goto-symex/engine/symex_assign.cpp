@@ -1457,7 +1457,7 @@ void goto_symext::symex_assign_member_arms(
   expr2tc arms = lhs;
   rename_conditions(arms);
 
-  member_store_collector collector{base, {}};
+  member_store_collector collector{base, {}, {}};
   {
     struct collecting
     {
