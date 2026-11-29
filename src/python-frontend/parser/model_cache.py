@@ -98,7 +98,12 @@ def build(root: str, output: str, parse: ParseFn) -> None:
     entries = {}
     for relative in _sources(models, include_models=True):
         path = os.path.join(models, relative)
-        entries[relative] = (_digest(path), _dumps(parse(path)))
+        try:
+            entries[relative] = (_digest(path), _dumps(parse(path)))
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            # The cache is optional: a model this interpreter cannot
+            # canonicalise is parsed at run time, where its error surfaces.
+            print(f"model_cache: {relative} not cached: {error}", file=sys.stderr)
     with open(output, "wb") as out:
         pickle.dump({"code": code_digest(root), "entries": entries}, out, pickle.HIGHEST_PROTOCOL)
 
@@ -119,7 +124,10 @@ def cached(parse: ParseFn, root: str) -> ParseFn:
 
     def parse_cached(filename: str):
         nonlocal entries
-        relative = os.path.relpath(os.path.abspath(filename), models)
+        try:
+            relative = os.path.relpath(os.path.abspath(filename), models)
+        except ValueError:  # another drive, on Windows
+            return parse(filename)
         if relative.startswith(os.pardir):
             return parse(filename)
         if entries is None:
