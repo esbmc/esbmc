@@ -115,15 +115,25 @@ jobs:
           result='${{ needs.build-ubuntu-numpy-shard.result }}'
           echo "parts: $result"
           [[ "$result" == success ]]
+      # Re-running only the failed part keeps the other part's job, and its
+      # artifact, from the earlier attempt of this run: take each part's
+      # latest attempt.
       - uses: actions/download-artifact@v8
         if: always()
         with:
-          pattern: numpy-timing-${{ github.run_id }}-${{ github.run_attempt }}-shard-*
-          merge-multiple: true
-          path: evidence
+          pattern: numpy-timing-${{ github.run_id }}-*-shard-*
+          path: attempts
       - name: Check that the parts ran the whole plan
         if: always()
-        run: python3 scripts/ci/regression_shards.py aggregate evidence/shard-*
+        run: |
+          mkdir -p evidence
+          for attempt in $(ls -d attempts/numpy-timing-* | sort -t- -k4,4n); do
+            for part in "$attempt"/shard-*; do
+              rm -rf "evidence/${part##*/}"
+              cp -r "$part" evidence/
+            done
+          done
+          python3 scripts/ci/regression_shards.py aggregate evidence/shard-*
 
   build-ubuntu-pyother:
     uses: ./.github/workflows/aux-build-unix.yml
