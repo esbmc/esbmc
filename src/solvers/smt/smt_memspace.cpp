@@ -680,6 +680,7 @@ void smt_solver_baset::finalize_pointer_chain(
   expr2tc start_i = symbol2tc(inttype, start1.str());
   expr2tc end_i = symbol2tc(inttype, end1.str());
 
+  unsigned int eager = 0, deferred = 0;
   for (unsigned int j = 0; j < objnum; j++)
   {
     // Obj1 is designed to overlap
@@ -709,10 +710,22 @@ void smt_solver_baset::finalize_pointer_chain(
       e = implies2tc(index2tc(get_bool_type(), valid_objects, gen_ulong(j)), e);
 
     if (lazy.count(objnum) || lazy.count(j))
+    {
       lazy_layouts.push_back({objnum, j, e, ctx_level, std::nullopt});
+      ++deferred;
+    }
     else
+    {
       assert_expr(e);
+      ++eager;
+    }
   }
+  log_debug(
+    "solver",
+    "layout: object {} asserted {} eager and {} deferred constraints",
+    objnum,
+    eager,
+    deferred);
 }
 
 void smt_solver_baset::convert_laid_out_lazily(const expr2tc &expr)
@@ -749,6 +762,11 @@ bool smt_solver_baset::assert_overlapping_layouts()
     assert_expr(l->no_overlap);
     l->asserted_at = ctx_level;
   }
+  log_debug(
+    "solver",
+    "layout round: asserted {} of {} lazy layouts",
+    overlapping.size(),
+    lazy_layouts.size());
   return !overlapping.empty();
 }
 
