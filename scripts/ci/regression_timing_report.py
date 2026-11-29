@@ -27,7 +27,7 @@ import os
 import re
 import statistics
 import sys
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
 # What regression/testing_tool.py prints when a test runs out of time.
 HARNESS_TIMEOUT = "TIMEOUT TEST:"
@@ -54,7 +54,8 @@ def _expectation(command):
     if suite is None or test is None:
         return None, None
     try:
-        with open(os.path.join(suite, test, "test.desc")) as f:
+        with open(os.path.join(suite, test, "test.desc"),
+                  encoding="utf-8") as f:
             lines = [line.strip() for line in f]
     except OSError:
         return None, "no test.desc"
@@ -103,7 +104,7 @@ def _percentile(ordered, fraction):
 
 
 def _load_inventory(path, errors):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         inventory = {}
         for test in json.load(f)["tests"]:
             if test["name"] in inventory:
@@ -122,7 +123,7 @@ def _read_results(suite, inventory, errors):
         seen.add(name)
         duration = _duration(case.get("time"))
         if problem is None and duration is None:
-            problem = "invalid duration {!r}: ".format(case.get("time"))
+            problem = f"invalid duration {case.get('time')!r}: "
         if problem is not None:
             errors.append(problem + name)
             continue
@@ -169,31 +170,35 @@ def _summary(tests, inventory, suite, top):
 def build_report(inventory_path, junit_path, top=20):
     errors = []
     inventory = _load_inventory(inventory_path, errors)
-    suite = ET.parse(junit_path).getroot()
+    suite = ElementTree.parse(junit_path).getroot()
     tests = _read_results(suite, inventory, errors)
     return {"summary": _summary(tests, inventory, suite, top),
             "tests": tests, "errors": errors}
 
 
+def _seconds(value):
+    return "n/a" if value is None else f"{value:.1f}"
+
+
 def markdown(result, title):
     s = result["summary"]
-    fmt = lambda v: "n/a" if v is None else "{:.1f}".format(v)
     lines = [
         "## " + title, "",
         "| eligible | executed | skipped | not run | failed | timeouts "
         "| accepted timeouts |",
         "|---|---|---|---|---|---|---|",
-        "| {eligible} | {executed} | {skipped} | {not_run} | {failed} "
-        "| {timeouts} | {accepted_timeouts} |".format(**s), "",
+        "| " + " | ".join(str(s[k]) for k in
+                         ("eligible", "executed", "skipped", "not_run",
+                          "failed", "timeouts", "accepted_timeouts"))
+        + " |", "",
         "| wall (JUnit) | sum | median | p90 | p95 | max |",
         "|---|---|---|---|---|---|",
-        "| " + " | ".join(fmt(s[k]) for k in
+        "| " + " | ".join(_seconds(s[k]) for k in
                          ("junit_wall", "sum", "median", "p90", "p95", "max"))
         + " |", "",
         "| largest contributors | s | share of sum |", "|---|---|---|",
     ]
-    lines += ["| {} | {:.1f} | {:.1%} |".format(t["name"], t["time"],
-                                                t["share"] or 0)
+    lines += [f"| {t['name']} | {t['time']:.1f} | {t['share'] or 0:.1%} |"
               for t in s["top"]]
     if result["errors"]:
         lines += ["", "**Evidence errors:**", ""]
@@ -202,7 +207,8 @@ def markdown(result, title):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n", maxsplit=1)[0])
     parser.add_argument("--inventory", required=True,
                         help="ctest --show-only=json-v1 of the selection")
     parser.add_argument("--junit", required=True,
@@ -214,11 +220,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     result = build_report(args.inventory, args.junit, args.top)
     if args.json:
-        with open(args.json, "w") as f:
+        with open(args.json, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=1)
     text = markdown(result, args.title)
     if args.markdown:
-        with open(args.markdown, "a") as f:
+        with open(args.markdown, "a", encoding="utf-8") as f:
             f.write(text)
     else:
         sys.stdout.write(text)

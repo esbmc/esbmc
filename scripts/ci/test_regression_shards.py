@@ -50,13 +50,14 @@ class Project(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         source = os.path.join(root, "src")
         os.makedirs(source)
-        with open(os.path.join(source, "CMakeLists.txt"), "w") as f:
+        with open(os.path.join(source, "CMakeLists.txt"), "w",
+                  encoding="utf-8") as f:
             f.write(CMAKE.format(tests=" ".join(names), extra=extra))
         build = os.path.join(root, "build")
         subprocess.run(["cmake", "-S", source, "-B", build], check=True,
                        capture_output=True)
         inventory = os.path.join(build, "inventory.json")
-        with open(inventory, "w") as f:
+        with open(inventory, "w", encoding="utf-8") as f:
             subprocess.run(["ctest", "-L", "^suite/$", "--show-only=json-v1"],
                            cwd=build, check=True, stdout=f)
         self.build = build
@@ -136,8 +137,9 @@ set_tests_properties(regression/suite/a PROPERTIES
 class Running(Project):
     def setUp(self):
         if ctest_version() < (3, 29):
-            self.fail("ctest {}.{} has no --tests-from-file; the shard jobs "
-                      "need 3.29 or newer".format(*ctest_version()))
+            major, minor = ctest_version()
+            self.fail(f"ctest {major}.{minor} has no --tests-from-file; the "
+                      "shard jobs need 3.29 or newer")
 
     def test_ctest_runs_exactly_each_planned_list(self):
         inventory = self.project("abcde")
@@ -145,7 +147,7 @@ class Running(Project):
         directory = os.path.join(self.build, "plan")
         shards.write_plan(plan, directory)
         for index, expected in enumerate(plan["shards"], 1):
-            listing = os.path.join(directory, "shard-%d.txt" % index)
+            listing = os.path.join(directory, f"shard-{index}.txt")
             shards.check_list(shards.load_inventory(inventory), listing)
             out = subprocess.run(
                 ["ctest", "-N", "-L", "^suite/$", "--tests-from-file",
@@ -157,7 +159,7 @@ class Running(Project):
         # ctest itself skips a name it does not know without a word.
         inventory = self.project("abc")
         listing = os.path.join(self.build, "list.txt")
-        with open(listing, "w") as f:
+        with open(listing, "w", encoding="utf-8") as f:
             f.write("regression/suite/a\nregression/suite/zz\n")
         with self.assertRaisesRegex(shards.PlanError, "regression/suite/zz"):
             shards.check_list(shards.load_inventory(inventory), listing)
@@ -174,12 +176,12 @@ class Aggregation(Project):
         shards.write_plan(plan, directory)
         root = os.path.join(self.build, "evidence")
         for index in range(1, len(plan["shards"]) + 1):
-            shard = os.path.join(root, "shard-%d" % index)
+            shard = os.path.join(root, f"shard-{index}")
             os.makedirs(shard)
             shutil.copy(os.path.join(directory, "plan.json"), shard)
             subprocess.run(
                 ["ctest", "-L", "^suite/$", "--tests-from-file",
-                 os.path.join(directory, "shard-%d.txt" % index),
+                 os.path.join(directory, f"shard-{index}.txt"),
                  "--output-junit", os.path.join(shard, "junit.xml")],
                 cwd=self.build, check=True, capture_output=True)
         return root, [os.path.join(root, d) for d in sorted(os.listdir(root))]
@@ -204,9 +206,9 @@ class Aggregation(Project):
     def test_test_left_out_of_a_run_fails(self):
         _, dirs = self.evidence()
         path = os.path.join(dirs[0], "junit.xml")
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             text = f.read()
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(re.sub(r'<testcase name="regression/suite/a".*?</testcase>',
                            "", text, flags=re.S))
         self.assertIn("shard 1 did not run regression/suite/a",
@@ -215,10 +217,10 @@ class Aggregation(Project):
     def test_plans_that_differ_fail(self):
         _, dirs = self.evidence()
         path = os.path.join(dirs[1], "plan.json")
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             plan = json.load(f)
         plan["plan_hash"] = "0" * 64
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(plan, f)
         self.assertIn("shard 2 ran another plan", shards.aggregate(dirs))
 
@@ -227,13 +229,13 @@ class Aggregation(Project):
         # on one runner) must not pass unnoticed.
         _, dirs = self.evidence()
         path = os.path.join(dirs[0], "junit.xml")
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             text = f.read()
         skipped = re.sub(
             r'(<testcase name="regression/suite/a"[^>]*)status="run">',
             r'\1status="notrun">', text)
         self.assertNotEqual(skipped, text)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(skipped)
         self.assertIn("shard 1 did not run regression/suite/a",
                       shards.aggregate(dirs))
@@ -249,8 +251,8 @@ class Weights(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         paths = []
         for index, times in enumerate(runs):
-            path = os.path.join(root, "report-%d.json" % index)
-            with open(path, "w") as f:
+            path = os.path.join(root, f"report-{index}.json")
+            with open(path, "w", encoding="utf-8") as f:
                 json.dump({"tests": [{"name": n, "time": t}
                                      for n, t in times.items()],
                            "errors": []}, f)
@@ -270,15 +272,15 @@ class Weights(unittest.TestCase):
         paths = self.reports([{"a": 1.0}, {"a": 3.0}])
         out = os.path.join(os.path.dirname(paths[0]), "weights.json")
         self.assertEqual(shards.main(["weights", "--out", out] + paths), 0)
-        with open(out) as f:
+        with open(out, encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"a": 2.0})
 
     def test_report_with_errors_is_refused(self):
         paths = self.reports([{"a": 1.0}])
-        with open(paths[0]) as f:
+        with open(paths[0], encoding="utf-8") as f:
             data = json.load(f)
         data["errors"] = ["no result: b"]
-        with open(paths[0], "w") as f:
+        with open(paths[0], "w", encoding="utf-8") as f:
             json.dump(data, f)
         with self.assertRaisesRegex(shards.PlanError, "no result: b"):
             shards.weights(paths)

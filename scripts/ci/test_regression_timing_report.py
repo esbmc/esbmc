@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
 import regression_timing_report as report
 
@@ -77,17 +77,20 @@ class RealCTestRun(unittest.TestCase):
         suite = os.path.join(cls.root, "regression", "suite")
         for name, (mode, program, regex, extra) in CASES.items():
             os.makedirs(os.path.join(suite, name))
-            with open(os.path.join(suite, name, "main.c"), "w") as f:
+            with open(os.path.join(suite, name, "main.c"), "w",
+                      encoding="utf-8") as f:
                 f.write(program + "\n")
-            with open(os.path.join(suite, name, "test.desc"), "w") as f:
+            with open(os.path.join(suite, name, "test.desc"), "w",
+                      encoding="utf-8") as f:
                 f.write("\n".join([mode, "main.c", "", regex] + extra) + "\n")
         tool = os.path.join(cls.root, "tool")
-        with open(tool, "w") as f:
+        with open(tool, "w", encoding="utf-8") as f:
             f.write(TOOL)
         os.chmod(tool, 0o755)
         source = os.path.join(cls.root, "src")
         os.makedirs(source)
-        with open(os.path.join(source, "CMakeLists.txt"), "w") as f:
+        with open(os.path.join(source, "CMakeLists.txt"), "w",
+                  encoding="utf-8") as f:
             f.write(CMAKE.format(
                 tests=" ".join(n for n in CASES),
                 python=sys.executable, harness=os.path.abspath(HARNESS),
@@ -96,12 +99,13 @@ class RealCTestRun(unittest.TestCase):
         subprocess.run(["cmake", "-S", source, "-B", cls.build],
                        check=True, capture_output=True)
         cls.inventory = os.path.join(cls.build, "inventory.json")
-        with open(cls.inventory, "w") as f:
+        with open(cls.inventory, "w", encoding="utf-8") as f:
             subprocess.run(["ctest", "--show-only=json-v1"], cwd=cls.build,
                            check=True, stdout=f)
         cls.junit = os.path.join(cls.build, "junit.xml")
         run = subprocess.run(["ctest", "-j4", "--output-junit", cls.junit],
-                             cwd=cls.build, capture_output=True)
+                             cwd=cls.build, check=False,
+                             capture_output=True)
         assert run.returncode != 0, "the failing cases must fail the run"
 
     @classmethod
@@ -114,7 +118,7 @@ class RealCTestRun(unittest.TestCase):
 
     def _edited(self, edit):
         """A copy of the real JUnit file after `edit` mutates its tree."""
-        tree = ET.parse(self.junit)
+        tree = ElementTree.parse(self.junit)
         edit(tree.getroot())
         path = os.path.join(self.build, "edited.xml")
         tree.write(path)
@@ -189,7 +193,7 @@ class Integrity(RealCTestRun):
 
     def test_invalid_durations_are_errors(self):
         for bad in ["-1", "abc", "nan", "inf", None]:
-            def corrupt(root):
+            def corrupt(root, bad=bad):
                 case = self._case(root, "proved")
                 if bad is None:
                     del case.attrib["time"]
@@ -198,15 +202,15 @@ class Integrity(RealCTestRun):
             with self.subTest(time=bad):
                 errors = self._report(self._edited(corrupt))["errors"]
                 self.assertIn(
-                    "invalid duration {!r}: regression/suite/proved".format(
-                        bad), errors)
+                    f"invalid duration {bad!r}: regression/suite/proved",
+                    errors)
 
     def test_duplicate_inventory_name_is_an_error(self):
-        with open(self.inventory) as f:
+        with open(self.inventory, encoding="utf-8") as f:
             data = json.load(f)
         data["tests"].append(data["tests"][0])
         path = os.path.join(self.build, "duplicated.json")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f)
         errors = self._report(inventory=path)["errors"]
         self.assertIn(
@@ -224,9 +228,9 @@ class Integrity(RealCTestRun):
                                     junit, "--json", out, "--markdown",
                                     summary])
         self.assertEqual(run(self._edited(drop)), 1)
-        with open(out) as f:
+        with open(out, encoding="utf-8") as f:
             self.assertTrue(json.load(f)["errors"])
-        with open(summary) as f:
+        with open(summary, encoding="utf-8") as f:
             self.assertIn("no result: regression/suite/refuted", f.read())
         self.assertEqual(run(self.junit), 0)
 

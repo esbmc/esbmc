@@ -35,7 +35,7 @@ import os
 import re
 import statistics
 import sys
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
 
 class PlanError(Exception):
@@ -48,7 +48,7 @@ def _digest(value):
 
 
 def load_inventory(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         tests = json.load(f)["tests"]
     by_name = {}
     for test in tests:
@@ -79,8 +79,8 @@ def _groups(tests):
         props = _properties(test)
         for dependency in props.get("DEPENDS", []):
             if dependency not in tests:
-                raise PlanError("{} depends on {}, outside the selection"
-                                .format(name, dependency))
+                raise PlanError(
+                    f"{name} depends on {dependency}, outside the selection")
             parent[find(name)] = find(dependency)
         for key in ("FIXTURES_SETUP", "FIXTURES_CLEANUP", "FIXTURES_REQUIRED",
                     "RESOURCE_LOCK"):
@@ -95,26 +95,33 @@ def _groups(tests):
     return list(groups.values())
 
 
-def plan(inventory, weights, count):
-    tests = inventory["tests"]
-    known = [weights[n] for n in tests if n in weights]
+def _used_weights(tests, snapshot):
+    """Each test's load, and the names the snapshot does not know."""
+    known = [snapshot[n] for n in tests if n in snapshot]
     fallback = statistics.median(known) if known else 1
-    used, unweighted = {}, []
-    for name in sorted(tests):
-        if name not in weights:
-            unweighted.append(name)
-        processors = _properties(tests[name]).get("PROCESSORS", 1)
-        used[name] = weights.get(name, fallback) * processors
-    groups = sorted(_groups(tests),
-                    key=lambda g: (-sum(used[n] for n in g), g[0]))
+    used = {name: snapshot.get(name, fallback) *
+            _properties(tests[name]).get("PROCESSORS", 1)
+            for name in sorted(tests)}
+    return used, [name for name in used if name not in snapshot]
+
+
+def _assign(groups, used, count):
+    """The groups spread over `count` shards with LPT, and the loads."""
     shards, loads = [[] for _ in range(count)], [0] * count
-    for group in groups:
+    for group in sorted(groups,
+                        key=lambda g: (-sum(used[n] for n in g), g[0])):
         target = min(range(count), key=lambda i: (loads[i], i))
         shards[target].extend(group)
         loads[target] += sum(used[n] for n in group)
+    return shards, loads
+
+
+def plan(inventory, weights, count):
+    used, unweighted = _used_weights(inventory["tests"], weights)
+    shards, loads = _assign(_groups(inventory["tests"]), used, count)
     for index, shard in enumerate(shards, 1):
         if not shard:
-            raise PlanError("shard {} is empty".format(index))
+            raise PlanError(f"shard {index} is empty")
     result = {
         "count": count,
         "inventory_hash": inventory["hash"],
@@ -133,10 +140,10 @@ def weights(report_paths):
     up is refused rather than averaged in."""
     durations = {}
     for path in report_paths:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             report = json.load(f)
         if report["errors"]:
-            raise PlanError("{}: {}".format(path, "; ".join(report["errors"])))
+            raise PlanError(path + ": " + "; ".join(report["errors"]))
         for test in report["tests"]:
             durations.setdefault(test["name"], []).append(test["time"])
     return {name: statistics.median(times)
@@ -145,15 +152,17 @@ def weights(report_paths):
 
 def write_plan(result, directory):
     os.makedirs(directory, exist_ok=True)
-    with open(os.path.join(directory, "plan.json"), "w") as f:
+    with open(os.path.join(directory, "plan.json"), "w",
+              encoding="utf-8") as f:
         json.dump(result, f, indent=1)
     for index, shard in enumerate(result["shards"], 1):
-        with open(os.path.join(directory, "shard-%d.txt" % index), "w") as f:
+        with open(os.path.join(directory, f"shard-{index}.txt"), "w",
+                  encoding="utf-8") as f:
             f.write("".join(name + "\n" for name in shard))
 
 
 def check_list(inventory, path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         names = [line.strip() for line in f if line.strip()]
     unknown = [n for n in names if n not in inventory["tests"]]
     repeated = sorted({n for n in names if names.count(n) > 1})
@@ -166,7 +175,7 @@ def check_list(inventory, path):
 
 def _ran(junit):
     """The tests a JUnit file shows as run (passed or failed)."""
-    return {case.get("name") for case in ET.parse(junit).getroot()
+    return {case.get("name") for case in ElementTree.parse(junit).getroot()
             .iter("testcase") if case.get("status") in ("run", "fail")}
 
 
@@ -179,35 +188,37 @@ def aggregate(directories):
             errors.append("not a shard directory: " + directory)
             continue
         try:
-            with open(os.path.join(directory, "plan.json")) as f:
+            with open(os.path.join(directory, "plan.json"),
+                      encoding="utf-8") as f:
                 plans[int(match.group(1))] = (json.load(f), directory)
         except OSError:
-            errors.append("shard {} has no plan.json".format(match.group(1)))
+            errors.append(f"shard {match.group(1)} has no plan.json")
     if not plans:
         return errors + ["no shard evidence"]
     reference = plans[min(plans)][0]
     for index in range(1, reference["count"] + 1):
         if index not in plans:
-            errors.append("missing shard {}".format(index))
+            errors.append(f"missing shard {index}")
     for index, (shard_plan, directory) in sorted(plans.items()):
         if shard_plan["plan_hash"] != reference["plan_hash"]:
-            errors.append("shard {} ran another plan".format(index))
+            errors.append(f"shard {index} ran another plan")
             continue
         junit = os.path.join(directory, "junit.xml")
         if not os.path.exists(junit):
-            errors.append("shard {} has no junit.xml".format(index))
+            errors.append(f"shard {index} has no junit.xml")
             continue
         ran = _ran(junit)
         planned = reference["shards"][index - 1]
-        errors += ["shard {} did not run {}".format(index, name)
+        errors += [f"shard {index} did not run {name}"
                    for name in planned if name not in ran]
-        errors += ["shard {} ran unplanned {}".format(index, name)
+        errors += [f"shard {index} ran unplanned {name}"
                    for name in sorted(ran - set(planned))]
     return errors
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n", maxsplit=1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--inventory", required=True)
@@ -225,22 +236,21 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            with open(args.weights) as f:
+            with open(args.weights, encoding="utf-8") as f:
                 snapshot = json.load(f)
             result = plan(load_inventory(args.inventory), snapshot, args.count)
             write_plan(result, args.out)
-            print("plan {} loads {} unweighted {}".format(
-                result["plan_hash"][:12],
-                [round(x) for x in result["loads"]],
-                len(result["unweighted"])))
+            print(f"plan {result['plan_hash'][:12]} "
+                  f"loads {[round(x) for x in result['loads']]} "
+                  f"unweighted {len(result['unweighted'])}")
         elif args.command == "weights":
-            with open(args.out, "w") as f:
+            with open(args.out, "w", encoding="utf-8") as f:
                 json.dump({n: round(t, 3) for n, t in weights(args.reports).items()},
                           f, indent=0, sort_keys=True)
                 f.write("\n")
         elif args.command == "check":
             names = check_list(load_inventory(args.inventory), args.list)
-            print("{} tests, all in the inventory".format(len(names)))
+            print(f"{len(names)} tests, all in the inventory")
         else:
             errors = aggregate(args.shards)
             for error in errors:
@@ -249,7 +259,7 @@ def main(argv=None):
                 return 1
             print("all shards complete")
     except PlanError as error:
-        print("error: {}".format(error), file=sys.stderr)
+        print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
 
