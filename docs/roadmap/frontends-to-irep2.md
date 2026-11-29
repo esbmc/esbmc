@@ -4923,3 +4923,36 @@ legacy output, and a migrate round-trip case. Reverting the back-migration fails
 reverting the dispatcher change fails the two conversion cases. Remaining in Phase 1: argue the
 `for`-init and `switch` guards unreachable (the `switch` body now delegates, #11209), then
 delete the whole-body call.
+
+## 92. What still declines, and what the legacy converter does with it (2026-11-29)
+
+§91 left the `for`-init and `switch` guards to be argued unreachable. Reading `convert_native_rec`
+and probing it with a hand-built body shows they are not independent decline sites. A child
+returning false is the only way those guards fire, and since §91 the only origin of a false is the
+final `return false`: a statement slot that holds a non-code expression.
+
+Positions probed with a non-code `symbol2t` in the slot (`unit/goto-programs/
+native_decline_guards`):
+
+| position | native result | what follows |
+|---|---|---|
+| block operand | declines, dest untouched, destructor stack restored | the fallback's `convert_block` logs `non-code operand in this block` and aborts |
+| `for` init | declines, same | fallback re-converts the whole body |
+| label body | declines, same | fallback re-converts the whole body |
+| `for`/`while`/`do-while`/`switch` body | delegates to `convert_for` etc. | `convert_controlled` wraps it in a block and aborts as above |
+| `switch` case body, `if` branch | not a decline: the enclosing arm delegates, or `convert_ifthenelse` aborts | a switch-case slot is accepted by the legacy converter without a diagnostic |
+
+The last row is a finding, not a fix. A non-code expression as a `switch` case body is converted by
+the legacy path without complaint, so it is a candidate for an abort rather than a silent copy. It
+is not changed here: no frontend produces it, and a verdict change is out of scope for a test and
+documentation step.
+
+The new unit cases pin the first three rows. Each also converts the same shape with a code operand
+and requires the native path to take it. Replacing the final `return false` with `return true`
+fails all three; dropping the `for`-init guard fails the `for` case; dropping the label guard fails
+the label case.
+
+No source changed. Deleting the whole-body call still needs the three decline origins above made
+aborts (the block case already aborts in the fallback, so it is the closest), and
+`--no-irep2-native-body` removed with it. Not run: SV-COMP, other solvers, the full `-L esbmc`
+suite (113 switch/label/goto/for/native regressions and the 901 non-regression ctest cases pass).
