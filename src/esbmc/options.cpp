@@ -260,6 +260,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"python-no-fold",
       NULL,
       "Disable NumPy constant folding in the Python frontend"},
+     {"python-all-model-functions",
+      NULL,
+      "Convert every function of an imported operational model (numpy, "
+      "math, ...), not only those the program can reach"},
      {"python-math-ulps",
       boost::program_options::value<int>()->value_name("n"),
       "How many ulps a math or NumPy transcendental function's result may "

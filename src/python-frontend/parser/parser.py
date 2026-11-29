@@ -20,9 +20,11 @@ __all__ = [
 
 if __package__:
     bootstrap = importlib.import_module(f"{__package__}.bootstrap")
+    model_cache = importlib.import_module(f"{__package__}.model_cache")
     typecheck = importlib.import_module(f"{__package__}.typecheck")
 else:
     bootstrap = importlib.import_module("bootstrap")
+    model_cache = importlib.import_module("model_cache")
     typecheck = importlib.import_module("typecheck")
 
 ensure_python3 = bootstrap.ensure_python3
@@ -51,7 +53,11 @@ CliDeps = _DEPS.parser_cli.CliDeps
 compute_range_seed = _DEPS.range_alias_pipeline.compute_range_seed
 propagate_range_aliases = _DEPS.range_alias_pipeline.propagate_range_aliases_across_modules
 snapshot_exports = _DEPS.range_alias_pipeline.snapshot_exports
-parse_file_canonicalised = _DEPS.range_alias_pipeline.parse_file_canonicalised
+# A model's canonical form comes from the cache the build stored next to the
+# bundled sources, when it was built from this interpreter and these sources.
+parse_file_canonicalised = model_cache.cached(
+    _DEPS.range_alias_pipeline.parse_file_canonicalised,
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import_resolver = _DEPS.import_resolver
 rewrite_re_match_attribute_calls = _DEPS.rewrite_re.rewrite_re_match_attribute_calls
 threading_lowering = _DEPS.threading_lowering
