@@ -1,3 +1,10 @@
+## Using ESBMC in industry?
+
+If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
+
+* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
+* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
+
 # The ESBMC model checker
 
 [![Zulip](https://img.shields.io/badge/social_chat-zulip-blue?logo=zulip)](https://systemsandsoftwaresecurity.zulipchat.com/join/6ajabxaurkcwl6tl3ify55jv/)
@@ -318,13 +325,6 @@ A pre-compiled binary for Linux is available in the pre-release
 [ESBMC-CHERI](https://github.com/esbmc/esbmc/releases/tag/v6.9-cheri), for other
 systems/archs the [BUILDING.md](https://github.com/esbmc/esbmc/blob/cheri-clang/BUILDING.md)
 document explains the necessary installation steps.
-
-## Using ESBMC in industry?
-
-If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
-
-* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
-* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
 
 ## Open source
 
