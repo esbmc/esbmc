@@ -354,9 +354,10 @@ static bool lands_on_head(
 }
 
 /// Whether a jump from outside \p loop lands inside it past its head. The base
-/// case and the havoc sit at the head, so such an entry runs one concrete
-/// iteration to the back edge, where the inductive step cuts it: every later
-/// iteration it leads to goes unchecked. k-induction meets the same shape in
+/// case and the havoc sit at the head, so under --loop-invariant-check such an
+/// entry runs one concrete iteration to the back edge, where the inductive step
+/// cuts it; under --loop-invariant, Branch 2 assumes at the next head an
+/// invariant nothing established (#11200). k-induction meets the same shape in
 /// collect_entry_jumps.
 static bool entered_past_head(const goto_programt &body, const loopst &loop)
 {
@@ -375,6 +376,26 @@ static bool entered_past_head(const goto_programt &body, const loopst &loop)
         if (target != head && in_loop.count(&*target))
           return true;
   return false;
+}
+
+/// The invariants the combined mode can use at \p loop_head: none when a jump
+/// from outside enters the loop past its head.
+static std::vector<expr2tc> combined_invariants(
+  goto_programt &body,
+  const loopst &loop,
+  goto_programt::targett loop_head)
+{
+  std::vector<expr2tc> invariants =
+    extract_invariants_near(loop_head, body.instructions.begin());
+  if (!invariants.empty() && entered_past_head(body, loop))
+  {
+    log_warning(
+      "loop invariant at {} not used: a jump from outside the loop enters it "
+      "past its head",
+      loop_head->location.as_string());
+    invariants.clear();
+  }
+  return invariants;
 }
 
 /// Leave a loop to the unwinder once its base case is in place. The base case
@@ -1266,7 +1287,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   // ── 1. Collect invariant expressions ──────────────────────────────────────
   std::vector<expr2tc> invariants =
-    extract_invariants_near(loop_head, goto_function.body.instructions.begin());
+    combined_invariants(goto_function.body, loop, loop_head);
 
   if (invariants.empty())
     return;
