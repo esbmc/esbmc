@@ -4,9 +4,9 @@
 An invariant-inference mode replaces the program with an abstraction, so its
 failure modes are invisible to a test that only runs the mode it was written
 for: a wrong verdict shows up as a *changed* verdict on a corpus, not as a
-failing assertion. Both unsound verdicts found in --houdini-loop-invariants
-were found this way and by nothing else, so this is a gate rather than a
-one-off.
+failing assertion. Run over --houdini-loop-invariants (#7454), it found four
+unsound verdicts that nothing else had, all traced to the shared invariant
+check (#11199, #11204, #11200), so this is a gate rather than a one-off.
 
 Verdicts are read from stdout, so a run that prints two of them (a strategy
 emitting its own verdict after do_bmc has already emitted one) is reported as
@@ -14,8 +14,8 @@ whichever comes first in the precedence below -- deliberately, because
 parse_result() in scripts/competitions/svcomp/esbmc-wrapper.py reads the
 output the same way.
 
-  scripts/loop-invariant-sweep.py --suite regression/k-induction \\
-      --flag=--houdini-loop-invariants --out sweep.json --strip-drivers
+  scripts/loop_invariant_sweep.py --suite regression/k-induction \\
+      --flag=--synthesise-loop-invariants --out sweep.json --strip-drivers
 
 Note the `--flag=` spelling: a value that itself starts with `--` is otherwise
 read by argparse as another option.
@@ -41,7 +41,6 @@ DRIVER_FLAGS = {
     "--loop-invariant",
     "--loop-invariant-check",
     "--synthesise-loop-invariants",
-    "--houdini-loop-invariants",
     "--incremental-context-bound",
 }
 
@@ -59,6 +58,7 @@ def verdict(out):
 
 
 def expected(desc_lines):
+    """The verdict a test.desc expects, or "?" when it names none."""
     body = "\n".join(desc_lines[3:])
     for v in VERDICTS:
         if "VERIFICATION " + v in body:
@@ -67,17 +67,23 @@ def expected(desc_lines):
 
 
 def run(esbmc, cwd, args, timeout):
+    """Run ESBMC once and return its verdict, or TIMEOUT."""
     try:
         # check=False: a non-zero exit is the normal outcome for a failing
         # verdict, and the verdict is read from the output either way.
-        p = subprocess.run([esbmc] + args, cwd=cwd, capture_output=True, text=True,
-                           timeout=timeout, check=False)
+        p = subprocess.run([esbmc] + args,
+                           cwd=cwd,
+                           capture_output=True,
+                           text=True,
+                           timeout=timeout,
+                           check=False)
         return verdict(p.stdout + p.stderr)
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
 
 
 def one(args, name):
+    """Baseline and flagged verdicts for one test, or None if it has no test.desc."""
     d = os.path.join(args.suite, name)
     desc = os.path.join(d, "test.desc")
     if not os.path.isfile(desc):
@@ -99,6 +105,7 @@ def one(args, name):
 
 
 def parse_args():
+    """Command-line options, with every path made absolute."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite", required=True)
     ap.add_argument("--flag", required=True)
@@ -118,6 +125,7 @@ def parse_args():
 
 
 def collect(args):
+    """Sweep every test directory of the suite in parallel."""
     names = sorted(n for n in os.listdir(args.suite) if os.path.isdir(os.path.join(args.suite, n)))
     rows = []
     with cf.ThreadPoolExecutor(max_workers=args.jobs) as ex:
@@ -128,6 +136,7 @@ def collect(args):
 
 
 def summarise(rows):
+    """Split the rows into unsound verdicts, false alarms and gained proofs."""
     # A program the suite expects to fail that the flag reports proved is the
     # only outcome that is categorically wrong; everything else is precision.
     unsound = [r for r in rows if r["expected"] == "FAILED" and r["flagged"] == "SUCCESSFUL"]
@@ -140,6 +149,7 @@ def summarise(rows):
 
 
 def main():
+    """Write the sweep to --out and exit non-zero on an unsound verdict."""
     args = parse_args()
     rows = collect(args)
     with open(args.out, "w", encoding="utf-8") as f:
