@@ -1328,4 +1328,5 @@ void python_converter::convert()
   }
 
   refuse_misaligned_self_calls();
+  refuse_skipped_model_function_references();
 }

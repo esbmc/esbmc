@@ -11435,6 +11435,35 @@ void python_converter::outlive_scope(const std::string &id)
   symbol->set_value(gen_zero(symbol->get_type()));
 }
 
+// A `def` statement of `block`: the function's definition and the binding of
+// its name, unless it is a model function the program cannot reach.
+void python_converter::convert_function_statement(
+  const nlohmann::json &element,
+  code_blockt &block)
+{
+  if (skips_unreachable_model_function(element))
+    return;
+  // A nested def is converted in the middle of its enclosing function, so
+  // save and restore rather than clear: the inner body's own `global`
+  // declarations must not outlive it, and the enclosing scope's must
+  // survive it. Clearing dropped the enclosing `global x`, after which
+  // every later `x = ...` in the outer body bound a fresh local and the
+  // module global kept its initial value (#6669). At module scope the
+  // saved state is empty, so this matches the previous behaviour.
+  std::vector<std::string> saved_globals = global_declarations;
+  std::vector<std::string> saved_loads = local_loads;
+  get_unfolded_function_definition(element);
+  global_declarations = std::move(saved_globals);
+  local_loads = std::move(saved_loads);
+  mark_global_bound(element, block);
+
+  // Bind the closure's capture cells where the `def` executes (#6256).
+  exprt::operandst &bindings = pending_captures_.operands();
+  block.operands().insert(
+    block.operands().end(), bindings.begin(), bindings.end());
+  bindings.clear();
+}
+
 exprt python_converter::get_block(
   const nlohmann::json &ast_block,
   bool is_function_body,
@@ -11515,25 +11544,7 @@ exprt python_converter::get_block(
     }
     case StatementType::FUNC_DEFINITION:
     {
-      // A nested def is converted in the middle of its enclosing function, so
-      // save and restore rather than clear: the inner body's own `global`
-      // declarations must not outlive it, and the enclosing scope's must
-      // survive it. Clearing dropped the enclosing `global x`, after which
-      // every later `x = ...` in the outer body bound a fresh local and the
-      // module global kept its initial value (#6669). At module scope the
-      // saved state is empty, so this matches the previous behaviour.
-      std::vector<std::string> saved_globals = global_declarations;
-      std::vector<std::string> saved_loads = local_loads;
-      get_unfolded_function_definition(element);
-      global_declarations = std::move(saved_globals);
-      local_loads = std::move(saved_loads);
-      mark_global_bound(element, block);
-
-      // Bind the closure's capture cells where the `def` executes (#6256).
-      exprt::operandst &bindings = pending_captures_.operands();
-      block.operands().insert(
-        block.operands().end(), bindings.begin(), bindings.end());
-      bindings.clear();
+      convert_function_statement(element, block);
       break;
     }
     case StatementType::RETURN:

@@ -260,6 +260,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"python-no-fold",
       NULL,
       "Disable NumPy constant folding in the Python frontend"},
+     {"python-all-model-functions",
+      NULL,
+      "Convert every function of an imported operational model (numpy, "
+      "math, ...), not only those the program can reach"},
      {"python-math-ulps",
       boost::program_options::value<int>()->value_name("n"),
       "How many ulps a math or NumPy transcendental function's result may "
@@ -1254,12 +1258,9 @@ const struct group_opt_templ all_cmd_options[] = {
      "bypass and the --no-irep2-bodies escape hatch have been removed."},
     {"no-irep2-native-body",
      NULL,
-     "Convert function bodies through the whole-body legacy round-trip "
-     "instead of the IREP2-native goto_convert (esbmc/esbmc#4715). The native "
-     "path consumes code_*2t directly and inherits the statement location "
-     "onto value operands at consumption; a body containing an unsupported "
-     "construct falls back to the round-trip either way, so this is a "
-     "diagnostic escape hatch, not a semantic switch."}}},
+     "Deprecated no-op (accepted for backward compatibility). Function "
+     "bodies are always converted by the IREP2-native goto_convert; the "
+     "whole-body legacy fallback has been removed (esbmc/esbmc#4715)."}}},
   {"end", {{"", NULL, "End of options"}}},
   {"Hidden Options",
    {{"depth", boost::program_options::value<int>(), "Instruction"},

@@ -1,6 +1,6 @@
 # ESBMC NumPy — Remaining Work
 
-**Updated:** 2026-11-11.
+**Updated:** 2026-11-29.
 
 This file tracks only what is **not yet implemented, broken, risky, or queued
 as backlog** in the NumPy module. If an item is not listed here as a gap, TODO,
@@ -126,14 +126,18 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
    counterexample, even to `s[0] < 4` where the largest is about 4.4 for
    every entry, took over 300 s, so run-time decompositions stay limited to
    3x3.
-8. **The suite's cost is in its slow tests, not its count.**
-   `regression/numpy` has 2519 tests in the evaluated CTest configuration;
-   eight linear algebra tests that repeated another test's contract were
-   removed, each listed with its replacement in the commit that removes
-   them. A run-time 3x3 `solve` with two unknown entries takes minutes.
-   Complex `eig` results cost more than real ones did: the dense 3x3
-   `eig` pair takes 10 to 50 s where it took under 10 s. Shortening the CI run needs per-test CI
-   timings to merge the expensive programs.
+8. **The suite's cost was a fixed cost per test, now mostly gone.** Each of
+   the 2609 tests paid about 5 s to canonicalise and convert the whole
+   `numpy` and `math` models; the build now stores the canonicalised models
+   and only the model functions a program can reach are converted
+   (docs/ci/numpy-regression-runtime.md). On the measurement host the
+   suite's summed time fell from 17639 s to 6255 s and its wall time at
+   `-j3` from 5885 s to 2091 s (medians of three rounds each). The slowest
+   tests are now the linear algebra ones (40 to 50 s each, at most 1 % of
+   the sum): a run-time 3x3 `solve` with two unknown entries takes minutes,
+   and the dense 3x3 `eig` pair takes 10 to 50 s. Two parts balanced by
+   measured durations run only on PRs labelled `ci:numpy-shards` until CI
+   timings and the required-check change make them the default.
 
 9. **A scalar read from an array divides like a Python number.** `a[0] / 0`
    with a real or complex128 element raises `ZeroDivisionError`, where NumPy
