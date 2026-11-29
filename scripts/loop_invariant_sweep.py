@@ -22,6 +22,9 @@ read by argparse as another option.
 
 Add --strip-drivers to remove the suite's own strategy flags first, which is
 what you want when the flag under test owns the run itself.
+
+Each run uses its test's directory as cwd, so a test that writes a file (a
+trace, an SMT dump) leaves it there; ctest gives each test a private cwd.
 """
 import argparse
 import concurrent.futures as cf
@@ -95,13 +98,19 @@ def one(args, name):
     src, flags = lines[1].strip(), shlex.split(lines[2])
     kept = [a for a in flags if a not in DRIVER_FLAGS] \
         if args.strip_drivers else flags
-    return {
+    row = {
         "test": name,
         "kind": lines[0].strip(),
         "expected": expected(lines),
         "baseline": run(args.esbmc, d, [src] + flags, args.timeout),
         "flagged": run(args.esbmc, d, [src] + kept + [args.flag], args.timeout),
     }
+    # Stripping can remove the very check or bound a test fails on, so the
+    # stripped flags alone tell a verdict the flag changed from one the
+    # stripping did.
+    row["stripped"] = (run(args.esbmc, d, [src] +
+                           kept, args.timeout) if kept != flags else row["baseline"])
+    return row
 
 
 def parse_args():
@@ -136,16 +145,25 @@ def collect(args):
 
 
 def summarise(rows):
-    """Split the rows into unsound verdicts, false alarms and gained proofs."""
+    """Split the rows into unsound, inconclusive, false-alarm and gained ones."""
     # A program the suite expects to fail that the flag reports proved is the
     # only outcome that is categorically wrong; everything else is precision.
-    unsound = [r for r in rows if r["expected"] == "FAILED" and r["flagged"] == "SUCCESSFUL"]
+    # A row cannot convict the flag where the stripped flags alone already
+    # report it proved (the stripping lost the failure), or where the test is a
+    # KNOWNBUG (ESBMC is known not to reach the expected verdict yet).
+    proved = [r for r in rows if r["expected"] == "FAILED" and r["flagged"] == "SUCCESSFUL"]
+
+    def convicts(r):
+        return r["stripped"] != "SUCCESSFUL" and r["kind"] != "KNOWNBUG"
+
+    unsound = [r for r in proved if convicts(r)]
+    inconclusive = [r for r in proved if not convicts(r)]
     alarms = [r for r in rows if r["expected"] == "SUCCESSFUL" and r["flagged"] == "FAILED"]
     gained = [
         r for r in rows if r["baseline"] != "SUCCESSFUL" and r["flagged"] == "SUCCESSFUL"
         and r["expected"] == "SUCCESSFUL"
     ]
-    return unsound, alarms, gained
+    return unsound, inconclusive, alarms, gained
 
 
 def main():
@@ -155,11 +173,14 @@ def main():
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(rows, f, indent=1)
 
-    unsound, alarms, gained = summarise(rows)
-    print(f"{len(rows)} tests  unsound={len(unsound)} "
+    unsound, inconclusive, alarms, gained = summarise(rows)
+    print(f"{len(rows)} tests  unsound={len(unsound)} inconclusive={len(inconclusive)} "
           f"false-alarms={len(alarms)} gained={len(gained)}")
     for r in unsound:
         print("  UNSOUND:", r["test"])
+    for r in inconclusive:
+        why = "KNOWNBUG" if r["kind"] == "KNOWNBUG" else "stripped flags alone prove it"
+        print(f"  INCONCLUSIVE: {r['test']} ({why})")
     return 1 if unsound else 0
 
 
