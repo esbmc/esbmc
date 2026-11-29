@@ -8,6 +8,7 @@ replaces, and anything the key covers that differs must fall back to parsing.
 """
 import json
 import pathlib
+import pickle
 import shutil
 import subprocess
 import sys
@@ -125,6 +126,22 @@ def test_unreadable_cache_is_parsed(tmp_path):
     root = bundle(tmp_path / "frontend")
     (root / "model_cache.pickle").write_bytes(b"not a pickle")
     assert probe(root, "math.py")["parsed"] == 1
+
+
+@pytest.mark.parametrize("damage", ["payload", "shape"])
+def test_damaged_entry_is_parsed(tmp_path, damage):
+    root = bundle(tmp_path / "frontend")
+    build_cache(root)
+    path = root / "model_cache.pickle"
+    with open(path, "rb") as f:
+        data = pickle.load(f)
+    digest, payload = data["entries"]["math.py"]
+    data["entries"]["math.py"] = ((digest, payload[:len(payload) // 2])
+                                  if damage == "payload" else 42)
+    with open(path, "wb") as f:
+        pickle.dump(data, f)
+    result = probe(root, "math.py")
+    assert result["parsed"] == 1 and result["same_tree"]
 
 
 def test_key_covers_the_interpreter(cached_root):

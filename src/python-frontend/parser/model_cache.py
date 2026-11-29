@@ -108,6 +108,20 @@ def build(root: str, output: str, parse: ParseFn) -> None:
         pickle.dump({"code": code_digest(root), "entries": entries}, out, pickle.HIGHEST_PROTOCOL)
 
 
+def _load_entry(entry, filename: str):
+    """`entry`'s tree and preprocessor for `filename`, or None to parse it."""
+    try:
+        digest, payload = entry
+        if digest != _digest(filename):
+            return None
+        tree, preprocessor = _Unpickler(io.BytesIO(payload)).load()
+        preprocessor.module_name = filename
+        return tree, preprocessor
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Absent, malformed or damaged: parse as before.
+        return None
+
+
 def cached(parse: ParseFn, root: str) -> ParseFn:
     """`parse`, answered from `root`'s cache for a model the key still fits."""
     models = os.path.join(os.path.abspath(root), MODELS)
@@ -132,12 +146,8 @@ def cached(parse: ParseFn, root: str) -> ParseFn:
             return parse(filename)
         if entries is None:
             entries = load()
-        entry = entries.get(os.path.normpath(relative))
-        if entry is None or entry[0] != _digest(filename):
-            return parse(filename)
-        tree, preprocessor = _Unpickler(io.BytesIO(entry[1])).load()
-        preprocessor.module_name = filename
-        return tree, preprocessor
+        loaded = _load_entry(entries.get(os.path.normpath(relative)), filename)
+        return parse(filename) if loaded is None else loaded
 
     return parse_cached
 
