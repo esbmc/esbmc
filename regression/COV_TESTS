@@ -3334,3 +3334,9 @@ regression/esbmc-unix/partial_order_join_result_loop_fail
 regression/esbmc-unix/partial_order_reject_join_result_pointer
 regression/esbmc-unix/partial_order_races_only
 regression/esbmc-unix/partial_order_races_only_fail
+regression/esbmc-unix/partial_order_trylock
+regression/esbmc-unix/partial_order_trylock_fail
+regression/esbmc-unix/partial_order_trylock_busy
+regression/esbmc-unix/partial_order_trylock_busy_fail
+regression/esbmc-unix/partial_order_reject_deadlock_trylock
+regression/esbmc-unix/partial_order_events_trylock

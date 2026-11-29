@@ -69,6 +69,7 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   joins.clear();
   locks.clear();
   unlocks.clear();
+  busy.clear();
   in_atomic.clear();
   constraints.clear();
   claims.clear();
@@ -131,6 +132,8 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
       locks[object_of(step)].push_back(id);
     else if (step.type == symex_targett::UNLOCK)
       unlocks[object_of(step)].push_back(id);
+    else if (step.type == symex_targett::BUSY)
+      busy[object_of(step)].push_back(id);
   }
 }
 
@@ -367,6 +370,14 @@ void memory_model_sct::mutexes()
           implies2tc(conjunction(both), disjunction(releases)), events[later]);
       }
   }
+
+  for (const auto &[mutex, busy_ids] : busy)
+    for (size_t b : busy_ids)
+      constrain(
+        implies2tc(
+          events[b].step->guard,
+          held(mutex, [this, b](size_t e) { return before(e, b); })),
+        events[b]);
 }
 
 void memory_model_sct::data_races()
@@ -467,18 +478,32 @@ expr2tc memory_model_sct::waits(size_t id) const
     return not2tc(finished(thread_of(step)));
   if (step.type != symex_targett::LOCK)
     return gen_false_expr();
+  return held(object_of(step), [this](size_t e) { return done(e); });
+}
 
-  auto unlock_it = unlocks.find(object_of(step));
+/// Whether a lock of \p mutex that \p happened has no release that also
+/// \p happened after it.
+expr2tc memory_model_sct::held(
+  const irep_idt &mutex,
+  const std::function<expr2tc(size_t)> &happened) const
+{
+  auto lock_it = locks.find(mutex);
+  if (lock_it == locks.end())
+    return gen_false_expr();
+  auto unlock_it = unlocks.find(mutex);
+  // The false seeds: disjunction() of nothing is true.
   std::vector<expr2tc> held{gen_false_expr()};
-  for (size_t taken : locks.at(object_of(step)))
+  for (size_t taken : lock_it->second)
   {
     std::vector<expr2tc> released{gen_false_expr()};
     if (unlock_it != unlocks.end())
       for (size_t u : unlock_it->second)
         released.push_back(
-          conjunction({events[u].step->guard, done(u), before(taken, u)}));
+          conjunction({events[u].step->guard, happened(u), before(taken, u)}));
     held.push_back(conjunction(
-      {events[taken].step->guard, done(taken), not2tc(disjunction(released))}));
+      {events[taken].step->guard,
+       happened(taken),
+       not2tc(disjunction(released))}));
   }
   return disjunction(held);
 }

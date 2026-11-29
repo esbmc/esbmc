@@ -181,6 +181,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   no_propagation = ex.no_propagation;
   partial_order = ex.partial_order;
   lock_waits = ex.lock_waits;
+  try_locks = ex.try_locks;
 
   CS_number = ex.CS_number;
 
@@ -1484,46 +1485,85 @@ bool execution_statet::partial_order_mutex(
   // POSIX allows spurious wakeups, and the operational model takes one at
   // will, so a wait is an unlock followed by a lock.
   const bool wait = name.starts_with("c:@F@pthread_cond_wait");
-  if (!lock && !unlock && !wait)
+  const bool trylock = name == "c:@F@pthread_mutex_trylock";
+  if (!lock && !unlock && !wait && !trylock)
     return false;
 
   if (!cur_state->guard.is_false())
   {
-    expr2tc mutex = call.operands.at(wait ? 1 : 0);
-    cur_state->rename(mutex);
-    simplify(mutex);
-    const expr2tc obj =
-      is_address_of2t(mutex) ? to_address_of2t(mutex).ptr_obj : expr2tc();
-    if (
-      is_nil_expr(obj) || !is_symbol2t(obj) ||
-      !is_partial_order_global(ns, to_symbol2t(obj).thename))
+    const expr2tc sym =
+      mutex_object(call.operands.at(wait ? 1 : 0), instruction.location);
+    if (trylock)
+      try_lock(call, sym);
+    else
     {
-      log_error(
-        "--partial-order needs a mutex that is a global known during "
-        "symbolic execution, at {}",
-        instruction.location.as_string());
-      abort();
+      if (!lock)
+        target->event(
+          cur_state->guard.as_expr(),
+          symex_targett::UNLOCK,
+          sym,
+          cur_state->source);
+      if (!unlock)
+      {
+        wait_forever_at_lock();
+        target->event(
+          cur_state->guard.as_expr(),
+          symex_targett::LOCK,
+          sym,
+          cur_state->source);
+      }
+      return_zero(call);
     }
-    const expr2tc sym = symbol2tc(obj->type, to_symbol2t(obj).thename);
-    if (!lock)
-      target->event(
-        cur_state->guard.as_expr(),
-        symex_targett::UNLOCK,
-        sym,
-        cur_state->source);
-    if (!unlock)
-    {
-      wait_forever_at_lock();
-      target->event(
-        cur_state->guard.as_expr(),
-        symex_targett::LOCK,
-        sym,
-        cur_state->source);
-    }
-    return_zero(call);
   }
   cur_state->source.pc++;
   return true;
+}
+
+expr2tc execution_statet::mutex_object(expr2tc mutex, const locationt &location)
+{
+  cur_state->rename(mutex);
+  simplify(mutex);
+  const expr2tc obj =
+    is_address_of2t(mutex) ? to_address_of2t(mutex).ptr_obj : expr2tc();
+  if (
+    is_nil_expr(obj) || !is_symbol2t(obj) ||
+    !is_partial_order_global(ns, to_symbol2t(obj).thename))
+  {
+    log_error(
+      "--partial-order needs a mutex that is a global known during "
+      "symbolic execution, at {}",
+      location.as_string());
+    abort();
+  }
+  return symbol2tc(obj->type, to_symbol2t(obj).thename);
+}
+
+void execution_statet::try_lock(
+  const code_function_call2t &call,
+  const expr2tc &mutex)
+{
+  expr2tc taken = symbol2tc(
+    get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
+  // An L2 name, which renaming the assignment below leaves as it is.
+  cur_state->rename(taken);
+  const expr2tc guard = cur_state->guard.as_expr();
+  target->event(
+    and2tc(guard, taken), symex_targett::LOCK, mutex, cur_state->source);
+  target->event(
+    and2tc(guard, not2tc(taken)),
+    symex_targett::BUSY,
+    mutex,
+    cur_state->source);
+  if (is_nil_expr(call.ret))
+    return;
+  expr2tc ret = call.ret;
+  dereference(ret, dereferencet::WRITE);
+  // EBUSY in the <errno.h> of Linux, macOS and the BSDs.
+  const expr2tc busy = constant_int2tc(ret->type, BigInt(16));
+  symex_assign(
+    code_assign2tc(ret, if2tc(ret->type, taken, gen_zero(ret->type), busy)),
+    true,
+    guard2tc());
 }
 
 void execution_statet::wait_forever_at_lock()
