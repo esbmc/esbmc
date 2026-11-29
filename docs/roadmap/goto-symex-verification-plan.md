@@ -12975,6 +12975,21 @@ encoding on `scalbrk` afterwards. If either is still quadratic, count the
 distinct `expr2t *` each pass visits against N to find what is fresh, and
 only then consider a structural-hash memo in the slicer.
 
+**Re-measured (2026-11-29, Linux x86-64, Release, Z3, master `90b4ef61e`,
+which has #11185 and #11206 but not #11189).** `scalbrk` and `scalret` with
+`--unwind N --no-unwinding-assertions --smt-formula-only`, two runs each, N =
+1600 / 3200 / 6400. Slicing: 0.09 / 0.26 / 0.59 s and 0.07 / 0.22 / 0.54 s.
+Encoding to solver: 0.11 / 0.30 / 0.75 s and 0.09 / 0.27 / 0.69 s. Growth is
+×2.3 to ×3.2 per doubling, so the slicer and the encoder are no longer
+quadratic on this shape, and no structural-hash memo is needed here. Symex is
+not: 0.5 / 2.4 / 10.6 s and 0.5 / 2.1 / 10.2 s, ×4 per doubling, so the
+0.378 s at N = 3200 recorded under Q1 depends on #11189 and does not hold on
+master. Assignments are 22,416 at N = 1600 for both. At N = 200 / 400 / 800 /
+1600 (solving included) `scalbrk` takes 0.18 / 0.73 / 6.5 / 21.9 s in the
+solver and `scalret` 0.02 / 0.07 / 0.16 / 0.67 s; that is §16.4's solver
+cost, not slicer or encoder. Not done: a profile (this build has no symbols),
+Bitwuzla, and a count of distinct `expr2t *` per pass.
+
 #### Q5. A store through an integer-derived pointer guards each member by every other member (P1, symex)
 
 For an object reached at an unknown offset, `construct_from_dyn_struct_offset`
