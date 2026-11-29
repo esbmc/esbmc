@@ -114,15 +114,24 @@ The timing artifact measures the change there.
 ## Not done
 
 - **Shards are not active.** Turning them on needs CI measurements of the
-  shards against the single job on the same revision, the runner cost of a
-  second build, and an administrator replacing the required check
-  `static llvm-22 DebugOpt (numpy)` with `NumPy regression shards`. The shard
-  jobs need CTest 3.29 for `--tests-from-file`; their helper test fails first
-  on an older one.
+  shards against the single job on the same revision and the runner cost of a
+  second build. Then, in this order: drop the label condition so the shard
+  jobs and `NumPy regression shards` run on every PR (a skipped job can
+  satisfy a required check), see one complete run pass, and only then have an
+  administrator replace the required check `static llvm-22 DebugOpt (numpy)`
+  with `NumPy regression shards`. The shard jobs need CTest 3.29 for
+  `--tests-from-file`; their helper test fails first on an older one.
+  Re-running only a failed part is supported: the aggregate takes each part's
+  evidence from its latest attempt in the run.
 - **The Python job stays on the PR's critical path** (98 to 157 minutes in
   the same runs); it also imports the models and should benefit, unmeasured.
 - **Weights** come from this host's after rounds; the CI artifact should
   replace them.
+- **The comparisons above are not in the tree.** The parser-JSON and GOTO
+  comparisons were one-off scripts with host-specific paths and heuristic
+  normalisation; nothing checks in CI that a predicted-unreachable function is
+  one a full conversion would also leave unused. What guards it at run time is
+  the internal error on a call or reference to a function left out.
 
 ## Found on the way, outside NumPy
 
