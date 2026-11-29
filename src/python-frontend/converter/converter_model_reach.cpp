@@ -6,35 +6,53 @@
 
 #include <stdexcept>
 
+// Whether the def being converted is one this run may leave out: a function
+// of an imported model, outside any class or function. A further file on the
+// command line brings its imports into the module pool after the first model
+// is converted, so such runs convert them all.
+bool python_converter::may_skip_model_function() const
+{
+  return is_importing_module && model_path::in_models(current_python_file) &&
+         current_class_name_.empty() && function_body_depth_ == 0 &&
+         !(extra_asts_ && !extra_asts_->empty()) &&
+         !config.options.get_bool_option("python-all-model-functions");
+}
+
+// The model functions the program may reach, and the names of the functions
+// directly in a model's body, computed once the module pool is complete.
+// ast_json is the module being converted; the program starts at the entry
+// module.
+void python_converter::compute_reachable_model_functions()
+{
+  std::vector<const nlohmann::json *> program{entry_ast_}, models;
+  for (const auto &[name, module] : module_ast_pool_)
+    (model_path::in_models(module.value("filename", "")) ? models : program)
+      .push_back(&module);
+  reachable_model_functions_ =
+    model_reach::reachable_functions(program, models);
+  for (const nlohmann::json *model : models)
+    for (const nlohmann::json &statement : (*model)["body"])
+      if (statement.value("_type", "") == "FunctionDef")
+        model_function_names_.insert(statement.value("name", ""));
+}
+
 // An imported model is converted whole, and most of its functions serve
 // programs other than this one: numpy.py and math.py alone hold over 150,
 // whose conversion is most of what importing numpy costs. Those the program
 // cannot reach are left out; their JSON stays in the module, so annotation and
-// any lookup into the AST are unchanged.
+// any lookup into the AST are unchanged. Only a def directly in a model's
+// body, which reachable_functions saw, is left out.
 bool python_converter::skips_unreachable_model_function(
   const nlohmann::json &function_node)
 {
-  if (
-    !is_importing_module || !model_path::in_models(current_python_file) ||
-    !current_class_name_.empty() || function_body_depth_ != 0 ||
-    config.options.get_bool_option("python-all-model-functions"))
+  if (!may_skip_model_function())
     return false;
   if (!reachable_model_functions_)
-  {
-    // ast_json is the module being converted; the program starts at the
-    // entry module and any further file on the command line.
-    std::vector<const nlohmann::json *> program{entry_ast_}, models;
-    if (extra_asts_)
-      for (const nlohmann::json &extra : *extra_asts_)
-        program.push_back(&extra);
-    for (const auto &[name, module] : module_ast_pool_)
-      (model_path::in_models(module.value("filename", "")) ? models : program)
-        .push_back(&module);
-    reachable_model_functions_ =
-      model_reach::reachable_functions(program, models);
-  }
+    compute_reachable_model_functions();
   const std::string name = function_node.value("name", "");
-  if (reachable_model_functions_->count(name))
+  if (
+    reachable_model_functions_->count(name) ||
+    !model_function_names_.count(name))
     return false;
   skipped_model_functions_.insert(
     symbol_id(current_python_file, "", name).to_string());

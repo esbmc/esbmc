@@ -1,0 +1,5 @@
+CORE
+main.py
+extra.py --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[global\.assertion\.\d+\] +line +5 +assertion return_value\$_ulp

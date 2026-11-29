@@ -6095,6 +6095,9 @@ exprt function_call_expr::handle_general_function_call()
 
   if (func_symbol == nullptr)
   {
+    // The call may have been renamed (a typed variant, a NumPy alias) to a
+    // model function left unconverted.
+    converter_.refuse_unconverted_model_function(func_symbol_id);
     if (
       std::optional<exprt> resolved = resolve_missing_function_symbol(
         func_symbol, func_symbol_id, obj_symbol, obj_symbol_id))

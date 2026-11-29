@@ -2229,6 +2229,8 @@ private:
   /// (module/model_reach.h), in which case it is left unconverted and
   /// recorded; --python-all-model-functions converts every one.
   bool skips_unreachable_model_function(const nlohmann::json &function_node);
+  bool may_skip_model_function() const;
+  void compute_reachable_model_functions();
   void
   convert_function_statement(const nlohmann::json &element, code_blockt &block);
   /// Fails loudly if any converted code refers to a model function left
@@ -4649,9 +4651,11 @@ private:
   /// across annotator calls.
   std::map<std::string, nlohmann::json> module_ast_pool_;
   /// The model functions the program may reach, computed when the first is
-  /// converted, and the symbol ids of those left unconverted.
+  /// converted, the symbol ids of those left unconverted, and the names of
+  /// the functions directly in a model's body.
   std::optional<std::unordered_set<std::string>> reachable_model_functions_;
   std::unordered_set<std::string> skipped_model_functions_;
+  std::unordered_set<std::string> model_function_names_;
   /// Maps any symbol currently known to refer to an input() string
   /// (e.g. $input_str$N or a variable aliasing it) to its $input_len$N symbol
   /// ID
