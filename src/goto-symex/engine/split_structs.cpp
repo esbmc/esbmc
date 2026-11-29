@@ -17,6 +17,8 @@ public:
   /* Objects whose address is taken as `&s`; pointer_scant decides whether
    * every access through that address keeps a field path. */
   std::unordered_set<irep_idt, irep_id_hash> addressed;
+  /* Objects some member or constant index of which is named directly. */
+  std::unordered_set<irep_idt, irep_id_hash> fielded;
 
   /* How a use under the current node may reach an object: any use escapes
    * under an address or a side effect, and a whole one under a byte-level or
@@ -117,6 +119,7 @@ public:
     const expr2tc *source = field_source(e);
     if (source && is_symbol2t(*source))
     {
+      fielded.insert(see(*source));
       if (is_index2t(e))
         note(to_index2t(e).index);
       note(*source, use == uset::any_escapes ? use : uset::plain);
@@ -446,6 +449,16 @@ void split_structst::add_fields(
   }
 }
 
+/* An address-taken object needs every access by a field path; any other
+ * object needs a member or constant index named on it. */
+static bool
+used_by_field(bool excluded, bool fielded, bool addressed, bool reached_whole)
+{
+  if (excluded)
+    return false;
+  return addressed ? !reached_whole : fielded;
+}
+
 void split_structst::analyse(
   const goto_functionst &goto_functions,
   const namespacet &ns,
@@ -472,10 +485,13 @@ void split_structst::analyse(
   const auto by_field_paths = pointer_accessible(goto_functions, scan);
   for (const auto &[name, type] : scan.seen)
   {
-    if (
-      scan.excluded.count(name) ||
-      ((scan.addressed.count(name) || address_taken_locals.count(name)) &&
-       (is_array_type(type) || !by_field_paths.count(name))))
+    const bool addressed =
+      scan.addressed.count(name) || address_taken_locals.count(name);
+    if (!used_by_field(
+          scan.excluded.count(name),
+          scan.fielded.count(name),
+          addressed,
+          is_array_type(type) || !by_field_paths.count(name)))
       continue;
     const symbolt *s = ns.lookup(name);
     if (!s || !splittable(*s, type, leak_roots))

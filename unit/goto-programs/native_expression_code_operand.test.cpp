@@ -136,3 +136,32 @@ TEST_CASE(
   // loop's back-edge GOTO from the statement location, so locations differ.
   require_native_matches_legacy(p, body2, true, false);
 }
+
+TEST_CASE(
+  "a switch whose body leaks a scope-exit entry is delegated, not declined",
+  "[goto-convert][irep2]")
+{
+  std::string src = SRC;
+  program p =
+    goto_factory::get_goto_functions(src, goto_factory::Architecture::BIT_64);
+  const symbolt *x = p.context.find_symbol("c:@x");
+  REQUIRE(x != nullptr);
+
+  // A non-static local declared outside a block pushes a code_dead that
+  // nothing unwinds.
+  symbolt local;
+  local.id = "c:@F@main@y";
+  local.name = "y";
+  local.set_type(int_type());
+  local.lvalue = true;
+  p.context.add(local);
+
+  const expr2tc body2 = code_block2tc(
+    std::vector<expr2tc>{code_switch2tc(
+      symbol_expr2tc(*x),
+      code_decl2tc(
+        migrate_type(int_type()), irep_idt("c:@F@main@y"), expr2tc(), line(3)),
+      line(3))});
+
+  require_native_matches_legacy(p, body2, false, false);
+}
