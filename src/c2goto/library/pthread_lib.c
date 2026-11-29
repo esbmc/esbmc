@@ -1319,7 +1319,13 @@ __ESBMC_HIDE:;
     __ESBMC_atomic_end();
   }
   else
+  {
+    // Atomic so that --data-races-check --partial-order, which takes an
+    // atomic section's accesses not to race, sees no race on once_control.
+    __ESBMC_atomic_begin();
     __ESBMC_assume(*once_control == __ESBMC_ONCE_DONE);
+    __ESBMC_atomic_end();
+  }
 
   return 0;
 }
