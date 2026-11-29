@@ -4903,3 +4903,23 @@ identical with and without `--no-irep2-native-body`.
 Not run: SV-COMP, the full `-L esbmc` suite (the 38 switch-named tests and 148 native-body tests
 pass), other solvers. Remaining in Phase 1: the `code_cpp_delete` default and
 `--no-irep2-native-body`; then delete the whole-body call.
+
+## 91. A cpp delete statement is delegated, and its back-migration is a `code` node (2026-11-29)
+
+§89 left `code_cpp_delete2t` and `code_cpp_del_array2t` declined because they back-migrated to an
+`exprt` whose id was `cpp_delete`, not `code`. The forward arm in `migrate_expr` expects `code`
+with `statement` `cpp_delete` or `cpp_delete[]`, so the round trip was not closed. The back
+arms now build `code` nodes with that statement (`cpp_expr2string` reads both spellings).
+
+With that, `convert()` takes the statement and `convert_cpp_delete` re-emits the same `OTHER`
+instruction: the operand is already converted and carries no `destructor`. The two kinds join
+`is_delegated_code` and `statement_location`, so no code kind is left to reach the final
+`return false` of `convert_native_rec`; only a non-code expression there still declines. A
+frontend never builds either kind in a function body (C++ `delete` is a `sideeffect2t`, §89), so
+no regression test reaches the arm and §87/§88's zero counts stand.
+
+`unit/goto-programs/native_delegated_code` gained one case per kind, comparing the native and
+legacy output, and a migrate round-trip case. Reverting the back-migration fails all three;
+reverting the dispatcher change fails the two conversion cases. Remaining in Phase 1: argue the
+`for`-init and `switch` guards unreachable (the `switch` body now delegates, #11209), then
+delete the whole-body call.

@@ -55,7 +55,9 @@ bool is_supported_thread_call(const std::string &name)
     // Inserted ahead of every atomic section; each thread runs to completion,
     // so it does nothing.
     "__ESBMC_yield"};
-  return supported.count(name) != 0;
+  // The operational model ignores a thread's attributes, and these calls
+  // have no body, so they only set the caller's attribute object.
+  return supported.count(name) != 0 || name.starts_with("pthread_attr_");
 }
 
 /// Calls whose meaning depends on the scheduler or on a thread API the
@@ -284,8 +286,6 @@ private:
       return reject("a thread argument that may point to a local");
     if (join && !is_null(call.operands.at(1)))
       return reject("a join result pointer other than NULL");
-    if (create && is_shared_address(call.operands.at(0)))
-      return reject("a thread id stored in a global");
     return true;
   }
 
