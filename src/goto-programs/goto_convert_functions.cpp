@@ -1894,7 +1894,13 @@ bool goto_convert_functionst::convert_native_rec(
     return true;
   }
 
-  return false; // unsupported kind: whole body falls back to goto_convert_rec
+  // Only a non-code expression in a statement slot reaches here. convert_block
+  // aborts on it and the other slots pass it to to_code, so no legacy path
+  // gives it a meaning to fall back to.
+  log_error(
+    "goto_convert: non-code expression in a statement position:\n{}\n",
+    is_nil_expr(code2) ? std::string("nil") : code2->pretty());
+  abort();
 }
 
 bool goto_convert_functionst::try_convert_body_native(
