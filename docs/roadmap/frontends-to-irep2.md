@@ -4972,3 +4972,23 @@ Restoring `return false` fails all three abort cases.
 
 Remaining in Phase 1: `--no-irep2-native-body` and the whole-body call it keeps alive. Not run:
 SV-COMP, other solvers.
+
+## 94. The whole-body fallback is removed (2026-11-29)
+
+§93 left `--no-irep2-native-body` and the whole-body `goto_convert_rec` call as Phase 1's last
+residue. `convert_function` now requires `try_convert_body_native` to succeed and aborts with the
+function id otherwise; the temp-counter, context and target rollback that only served the
+fallback is gone. `--no-irep2-native-body` is accepted and does nothing, like `--no-irep2-bodies`
+before it.
+
+The 17 regression tests that passed the flag (`*_legacy`, `*_optout_*`, `*_floordiv_loc_02/04/06`,
+`*_ternary_loc_02`, `github_6759_02`, the jimple `legacy_body_throw` pair) all still pass with the
+flag inert, so on those inputs the native and legacy outputs agree. They are now native-path
+tests under legacy names; they are not renamed here. The change adds no test: no input a
+frontend builds reaches the decline (§87, §88, §93), so the abort is unreachable and there is
+nothing to mutate.
+
+Run: the 17 flag tests, 444 switch/label/goto/loop/temporary/4715 regressions across `esbmc`,
+`esbmc-cpp/cpp`, `esbmc-solidity` and `jimple`, and 928 unit tests, all passing. Not run: the full
+`-L esbmc` suite (over the 10 minute cap), SV-COMP, other solvers.
+
