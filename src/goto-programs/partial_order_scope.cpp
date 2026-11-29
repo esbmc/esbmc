@@ -123,7 +123,8 @@ bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 }
 
 /// Calls \p f on each assignment to a shared global pointer, initialisers
-/// included, with the instruction's location.
+/// included, with the instruction's location. A call that returns into the
+/// pointer is an assignment too, and its value is the call itself (#11229).
 template <typename F>
 void each_pointer_assignment(
   const goto_functionst &goto_functions,
@@ -133,12 +134,23 @@ void each_pointer_assignment(
   for (const auto &[name, fn] : goto_functions.function_map)
     for (const auto &instruction : fn.body.instructions)
     {
-      if (!instruction.is_assign())
+      expr2tc target, value;
+      if (instruction.is_assign())
+      {
+        const code_assign2t &assign = to_code_assign2t(instruction.code);
+        target = assign.target;
+        value = assign.source;
+      }
+      else if (instruction.is_function_call())
+      {
+        target = to_code_function_call2t(instruction.code).ret;
+        value = instruction.code;
+      }
+      if (is_nil_expr(target))
         continue;
-      const code_assign2t &assign = to_code_assign2t(instruction.code);
-      const expr2tc target = strip_casts(assign.target);
+      target = strip_casts(target);
       if (is_shared_pointer(ns, target))
-        f(to_symbol2t(target).thename, assign.source, instruction.location);
+        f(to_symbol2t(target).thename, value, instruction.location);
     }
 }
 
@@ -157,6 +169,12 @@ public:
   {
     functions = &goto_functions;
     find_foreign_pointer_values(goto_functions);
+    // Whether or not a user function names it: a C++ dynamic initialiser can
+    // read it in __ESBMC_main, and symex widens it there too (#11229).
+    if (foreign_pointer_value)
+      return reject(
+        "a global pointer assigned other than a global's address",
+        foreign_pointer_value);
     find_join_results(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
@@ -184,9 +202,9 @@ private:
   const bool deadlocks;
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
-  /// The first assignment of each shared global pointer whose value is not
-  /// a global's address or null.
-  std::map<irep_idt, const locationt *> foreign_pointer_values;
+  /// The first assignment to a shared global pointer whose value is not a
+  /// global's address or null.
+  const locationt *foreign_pointer_value = nullptr;
   std::set<irep_idt> start_functions;
   bool reads_join_results = false;
 
@@ -388,11 +406,6 @@ private:
     if (!is_partial_order_global_type(e->type))
       return reject(
         "a global that is not a scalar or an array or struct of them");
-    if (
-      auto it = foreign_pointer_values.find(sym.thename);
-      it != foreign_pointer_values.end())
-      return reject(
-        "a global pointer assigned other than a global's address", it->second);
     // An array or a struct is one object, so accesses to distinct elements or
     // fields would race.
     if (races && (is_array_type(e->type) || is_struct_type(e->type)))
@@ -429,10 +442,10 @@ private:
     each_pointer_assignment(
       goto_functions,
       ns,
-      [this](const irep_idt &name, const expr2tc &value, const locationt &loc) {
+      [this](const irep_idt &, const expr2tc &value, const locationt &loc) {
         const expr2tc v = strip_casts(value);
-        if (!is_null(v) && !is_shared_address(v))
-          foreign_pointer_values.emplace(name, &loc);
+        if (!foreign_pointer_value && !is_null(v) && !is_shared_address(v))
+          foreign_pointer_value = &loc;
       });
   }
 };
