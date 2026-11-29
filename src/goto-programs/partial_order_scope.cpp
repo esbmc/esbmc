@@ -283,8 +283,6 @@ private:
       return reject("a thread argument that may point to a local");
     if (join && !is_null(call.operands.at(1)))
       return reject("a join result pointer other than NULL");
-    if (create && is_shared_address(call.operands.at(0)))
-      return reject("a thread id stored in a global");
     return true;
   }
 
