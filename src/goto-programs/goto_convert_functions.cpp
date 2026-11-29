@@ -1913,46 +1913,17 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
     to_code_type(f.type).ret_type->type_id != type2t::empty_id;
 
   // W1-loc keystone (esbmc/esbmc#4715): the body goes through the IREP2-native
-  // dispatcher, which consumes code_*2t directly (no whole-body legacy
-  // round-trip) and inherits statement locations onto value operands. Until
-  // every kind in this body is supported it returns false and we fall back to
-  // goto_convert_rec on the round-tripped `code`, so the native path is
-  // byte-identical to the round-trip. `code`/`end_location` above are still
-  // computed from the round-trip; the native path only replaces the
-  // body-instruction dispatch. --no-irep2-native-body forces the round-trip
-  // for diagnosis.
-  //
-  // A native attempt that reaches a side-effecting code_while2t condition or
-  // a code_assign2t with a function-call rhs (below) calls the shared
-  // remove_sideeffects()/do_function_call() helpers, which allocate temp
-  // symbols from the per-function tmp_symbol counter and add them to
-  // context. If a *later* statement in the same body is still unsupported,
-  // the whole attempt is discarded and dest falls back to goto_convert_rec —
-  // but tmp_symbol.counter and context aren't part of that discarded dest,
-  // so without an explicit rollback the fallback's own temp numbering would
-  // start from wherever the abandoned attempt left off, instead of from
-  // scratch like flag-off mode. Snapshot both before the attempt and roll
-  // back on failure so the fallback is byte-identical regardless of what the
-  // discarded attempt touched — and regardless of which future native kind
-  // ends up being the one that allocates a temp before failing.
-  unsigned tmp_counter_before = tmp_symbol.counter;
-  irep_idt context_mark_before = context.mark();
-  targetst targets_before = targets;
-  if (!(!options.get_bool_option("no-irep2-native-body") &&
-        try_convert_body_native(symbol.get_value2(), f.body)))
+  // dispatcher, which consumes code_*2t directly and inherits statement
+  // locations onto value operands. `code`/`end_location` above are still
+  // computed from the round-trip. The dispatcher aborts on a construct it
+  // cannot convert (docs/roadmap/frontends-to-irep2.md §93), so
+  // there is no whole-body fallback to goto_convert_rec.
+  if (!try_convert_body_native(symbol.get_value2(), f.body))
   {
-    tmp_symbol.counter = tmp_counter_before;
-    context.erase_since(context_mark_before);
-    // targets.labels/gotos/cases hold goto_programt::targett iterators into the
-    // native program the failed attempt just discarded, so leaving them in
-    // place makes finish_gotos dereference dangling iterators once the fallback
-    // has rebuilt the body. Restore the whole struct rather than clearing the
-    // fields this dispatcher populates directly: remove_sideeffects can
-    // re-enter the legacy convert() (a GCC statement expression lowers that
-    // way), which registers labels and switch cases the native layer never
-    // sees.
-    targets = targets_before;
-    goto_convert_rec(code, f.body);
+    log_error(
+      "goto_convert: native body conversion declined `{}'",
+      id2string(identifier));
+    abort();
   }
 
   // add non-det return value, if needed
