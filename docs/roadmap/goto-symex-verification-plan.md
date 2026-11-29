@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-28; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-11-29; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -12663,6 +12663,28 @@ and three `goto-transcoder` tests), and the macOS build's
 
 ---
 
+### M9 (WI-4 re-measured) — 2026-11-29, the probe stops at a Boost header on Ubuntu 24.04
+
+Measured at master `cdc0a3231`, Linux x86-64, Release, Z3, Ubuntu 24.04 with
+Boost 1.83 and LLVM 18. The §13 probe (`#include <goto-symex/state/renaming.h>`,
+`renaming::level1t l1;`, `--std c++23`) ends in 0.6 s with `PARSING ERROR`
+before conversion:
+
+```
+/usr/include/boost/program_options/errors.hpp:38:59: error: variable has
+incomplete type 'class BOOST_SYMBOL_VISIBLE'
+```
+
+The include chain is `renaming.h` to `util/expr/expr_util.h` to the Boost
+header. `BOOST_SYMBOL_VISIBLE` expands to nothing in that translation unit
+(`boost/config/detail/suffix.hpp:47`), so the class-head parse fails. This is
+the host-dependent parse failure the Status block already records for
+`goto_symex_state.h` with fmt 10, now with a second cause. WI-4's drivers
+(`level1t` set and read back, and its mutated twin) were not run here, so the
+immer release-path wall of 2026-09-25 to 09-27 is neither confirmed nor
+cleared on this host. Next step: find why the macro is empty under
+ESBMC's clang flags, or run WI-4 on the macOS host that parsed.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -12961,6 +12983,20 @@ proof.
 `altera_jtaguart` task finishes its k = 3 base case. #10541 left it timing
 out there.
 
+**Item 1 done (2026-11-28, Linux x86-64, Release, Z3, master `cdc0a3231`).**
+When an `if` chain is assigned through `symex_assign_member_arms`,
+`symex_assign_exclusive_if` leaves out the negation of an outer arm's
+condition when both conditions bound the same subject by constants over
+disjoint ranges (`==`, `<` and `>=` against a constant, under `&&`). Every
+other pair keeps the negation, so the spanning arms of `add_arms_from` are
+unchanged. `s9785_int`, eight stores, `--no-slice --unwind 1`, symex time
+before / after: M = 32 0.087 / 0.026 s, M = 64 0.317 / 0.060 s, M = 128
+1.263 / 0.172 s; 37 assignments both times. Growth per doubling goes from
+×3.6 and ×4.0 to ×2.3 and ×2.9. Not done: `s9785_arr`, item 2,
+`altera_jtaguart`, the Bitwuzla run, the corpus oracles and the Mode C proof
+of the new branches. `struct_arm_guards{,_fail}` pin the verdicts; they pass
+without the change too, so the speed-up is measured, not asserted by a test.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -12992,6 +13028,30 @@ instrumentation comes before any fix: a counter of rounds in
 drops all but the matching cast arm. The memory note on #10797 points the
 same way. There, native address-space arrays lose to the expanded encoding
 above about 40 registered objects.
+
+**Instrument (2026-11-29).** `finalize_pointer_chain` and
+`assert_overlapping_layouts` now log at debug level the constraints each
+asserts (`--verbosity 9`). Linux x86-64, RelWithDebInfo, Z3 only (no
+Bitwuzla), `obj_N_C.c` as in §16.6, solve time from "Runtime decision
+procedure", one run each. In every run all N(N+1)/2 layout constraints were
+asserted eagerly at the first cast and the lazy-round loop ran once with 0
+deferred layouts, so the rounds of #11034 do not occur here: only objects
+registered through `convert_laid_out_lazily` defer. Ablation (unsound, local
+only, not committed): drop the `assert_expr` of each layout constraint.
+
+| N, C | Solve (s), layouts kept | Solve (s), layouts dropped |
+|---|---|---|
+| 16, 4 | 2.6 | 4.0 |
+| 16, 8 (wall) | 41 | 34 |
+| 16, 16 | 194 | 153 |
+| 32, 8 (wall for layouts kept) | 136 | 82 |
+
+At fixed N the solve time grows about 5x per doubling of C with or without the
+layouts, so the cast chains dominate; the layouts add about 20% at N = 16 and
+40% at N = 32, C = 8. Q6's order follows: casts first, layouts second. The
+times here are 10x or more the table's for the same (N, C) (this host has Z3
+only), so compare the ratios, not the seconds. Not done: the ablation that
+keeps one cast arm, and any fix.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

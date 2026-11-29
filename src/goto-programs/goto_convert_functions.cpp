@@ -1504,7 +1504,11 @@ bool goto_convert_functionst::convert_native_rec(
     // d: Pd;
     // z: ;                   <-- break target, and default when there is none
 
-    dest.add_instruction()->make_location(sw.location);
+    // A body that does not convert natively, or leaks a scope-exit entry,
+    // delegates the switch to convert_switch, as the do-while arm does.
+    unsigned tmp_before = tmp_symbol.counter;
+    irep_idt ctx_before = context.mark();
+    targetst targets_before = targets;
 
     // convert_switch lowers the value with remove_sideeffects before it saves
     // the break/default/case targets, and the guards then compare against the
@@ -1539,9 +1543,13 @@ bool goto_convert_functionst::convert_native_rec(
 
     if (!body_ok || targets.destructor_stack.size() != stack_before.size())
     {
-      old_targets.restore(targets);
-      targets.destructor_stack = stack_before;
-      return false;
+      tmp_symbol.counter = tmp_before;
+      context.erase_since(ctx_before);
+      targets = targets_before;
+      exprt op = migrate_expr_back(code2);
+      restore_value_locations(op, here);
+      convert(to_code(op), dest);
+      return true;
     }
 
     goto_programt tmp_cases, stubs;
@@ -1573,6 +1581,7 @@ bool goto_convert_functionst::convert_native_rec(
       targets.default_target, stack_before.size(), sw.location, stubs));
     d_jump->location = targets.default_target->location;
 
+    dest.add_instruction()->make_location(sw.location);
     dest.destructive_append(sideeffects);
     dest.destructive_append(tmp_cases);
     dest.destructive_append(stubs);
