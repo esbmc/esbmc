@@ -475,6 +475,10 @@ static const locationt &statement_location(const expr2tc &code2)
     return to_code_free2t(code2).location;
   case expr2t::code_asm_id:
     return to_code_asm2t(code2).location;
+  case expr2t::code_cpp_delete_id:
+    return to_code_cpp_delete2t(code2).location;
+  case expr2t::code_cpp_del_array_id:
+    return to_code_cpp_del_array2t(code2).location;
   default:
     return static_cast<const locationt &>(get_nil_irep());
   }
@@ -549,9 +553,8 @@ bool goto_convert_functionst::convert_native_full_expression(
 }
 
 // Statements convert_native_rec has no arm for and hands to convert(), which
-// copies as DEAD/OTHER. code_cpp_delete2t and code_cpp_del_array2t are left
-// out: they back-migrate to a node whose id is not "code", which convert()
-// cannot take, so the fallback cannot convert them either.
+// copies as DEAD/OTHER. A cpp delete statement is already in its post-convert
+// form here: convert_cpp_delete re-emits it as the same OTHER instruction.
 static bool is_delegated_code(const expr2tc &code2)
 {
   switch (code2->expr_id)
@@ -560,6 +563,8 @@ static bool is_delegated_code(const expr2tc &code2)
   case expr2t::code_printf_id:
   case expr2t::code_free_id:
   case expr2t::code_asm_id:
+  case expr2t::code_cpp_delete_id:
+  case expr2t::code_cpp_del_array_id:
     return true;
   default:
     return false;

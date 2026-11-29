@@ -119,3 +119,39 @@ TEST_CASE("an asm statement converts natively", "[goto-convert][irep2]")
     return code_asm2tc(get_empty_type(), irep_idt("nop"), line(4));
   });
 }
+
+TEST_CASE("a cpp delete statement converts natively", "[goto-convert][irep2]")
+{
+  check_delegated([](const symbolt &x) {
+    return code_cpp_delete2tc(symbol_expr2tc(x), line(4));
+  });
+}
+
+TEST_CASE("a cpp delete[] statement converts natively", "[goto-convert][irep2]")
+{
+  check_delegated([](const symbolt &x) {
+    return code_cpp_del_array2tc(symbol_expr2tc(x), line(4));
+  });
+}
+
+TEST_CASE(
+  "cpp delete statements survive a migrate round trip",
+  "[goto-convert][irep2]")
+{
+  std::string src = SRC;
+  program p =
+    goto_factory::get_goto_functions(src, goto_factory::Architecture::BIT_64);
+  const symbolt *x = p.context.find_symbol("c:@x");
+  REQUIRE(x != nullptr);
+
+  for (const expr2tc &stmt :
+       {expr2tc(code_cpp_delete2tc(symbol_expr2tc(*x), line(4))),
+        expr2tc(code_cpp_del_array2tc(symbol_expr2tc(*x), line(4)))})
+  {
+    const exprt back = migrate_expr_back(stmt);
+    CHECK(back.id() == irept::id_code);
+    expr2tc again;
+    migrate_expr(back, again);
+    CHECK(again == stmt);
+  }
+}
