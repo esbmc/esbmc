@@ -475,6 +475,10 @@ static const locationt &statement_location(const expr2tc &code2)
     return to_code_free2t(code2).location;
   case expr2t::code_asm_id:
     return to_code_asm2t(code2).location;
+  case expr2t::code_cpp_delete_id:
+    return to_code_cpp_delete2t(code2).location;
+  case expr2t::code_cpp_del_array_id:
+    return to_code_cpp_del_array2t(code2).location;
   default:
     return static_cast<const locationt &>(get_nil_irep());
   }
@@ -549,9 +553,8 @@ bool goto_convert_functionst::convert_native_full_expression(
 }
 
 // Statements convert_native_rec has no arm for and hands to convert(), which
-// copies as DEAD/OTHER. code_cpp_delete2t and code_cpp_del_array2t are left
-// out: they back-migrate to a node whose id is not "code", which convert()
-// cannot take, so the fallback cannot convert them either.
+// copies as DEAD/OTHER. A cpp delete statement is already in its post-convert
+// form here: convert_cpp_delete re-emits it as the same OTHER instruction.
 static bool is_delegated_code(const expr2tc &code2)
 {
   switch (code2->expr_id)
@@ -560,6 +563,8 @@ static bool is_delegated_code(const expr2tc &code2)
   case expr2t::code_printf_id:
   case expr2t::code_free_id:
   case expr2t::code_asm_id:
+  case expr2t::code_cpp_delete_id:
+  case expr2t::code_cpp_del_array_id:
     return true;
   default:
     return false;
@@ -1247,6 +1252,12 @@ bool goto_convert_functionst::convert_native_rec(
 
     const locationt &here = effective_location(dw.location, inherited);
 
+    // A body that does not convert natively, or an empty or scope-leaking one,
+    // delegates the loop to convert_dowhile, as the while arm does.
+    unsigned tmp_before = tmp_symbol.counter;
+    irep_idt ctx_before = context.mark();
+    targetst targets_before = targets;
+
     // convert_dowhile lowers the condition with remove_sideeffects before it
     // saves the break/continue targets, and makes the first instruction that
     // emits the continue target. Keep both: the lowering may allocate from the
@@ -1297,8 +1308,13 @@ bool goto_convert_functionst::convert_native_rec(
       !body_ok || tmp_w.instructions.empty() ||
       targets.destructor_stack.size() != stack_before_body.size())
     {
-      targets.destructor_stack = stack_before_body;
-      return false;
+      tmp_symbol.counter = tmp_before;
+      context.erase_since(ctx_before);
+      targets = targets_before;
+      exprt op = migrate_expr_back(code2);
+      restore_value_locations(op, here);
+      convert(to_code(op), dest);
+      return true;
     }
 
     y->make_goto(tmp_w.instructions.begin());
@@ -1493,7 +1509,11 @@ bool goto_convert_functionst::convert_native_rec(
     // d: Pd;
     // z: ;                   <-- break target, and default when there is none
 
-    dest.add_instruction()->make_location(sw.location);
+    // A body that does not convert natively, or leaks a scope-exit entry,
+    // delegates the switch to convert_switch, as the do-while arm does.
+    unsigned tmp_before = tmp_symbol.counter;
+    irep_idt ctx_before = context.mark();
+    targetst targets_before = targets;
 
     // convert_switch lowers the value with remove_sideeffects before it saves
     // the break/default/case targets, and the guards then compare against the
@@ -1528,9 +1548,13 @@ bool goto_convert_functionst::convert_native_rec(
 
     if (!body_ok || targets.destructor_stack.size() != stack_before.size())
     {
-      old_targets.restore(targets);
-      targets.destructor_stack = stack_before;
-      return false;
+      tmp_symbol.counter = tmp_before;
+      context.erase_since(ctx_before);
+      targets = targets_before;
+      exprt op = migrate_expr_back(code2);
+      restore_value_locations(op, here);
+      convert(to_code(op), dest);
+      return true;
     }
 
     goto_programt tmp_cases, stubs;
@@ -1562,6 +1586,7 @@ bool goto_convert_functionst::convert_native_rec(
       targets.default_target, stack_before.size(), sw.location, stubs));
     d_jump->location = targets.default_target->location;
 
+    dest.add_instruction()->make_location(sw.location);
     dest.destructive_append(sideeffects);
     dest.destructive_append(tmp_cases);
     dest.destructive_append(stubs);
