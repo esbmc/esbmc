@@ -319,6 +319,13 @@ A pre-compiled binary for Linux is available in the pre-release
 systems/archs the [BUILDING.md](https://github.com/esbmc/esbmc/blob/cheri-clang/BUILDING.md)
 document explains the necessary installation steps.
 
+## Using ESBMC in industry?
+
+If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
+
+* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
+* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
+
 ## Open source
 
 ESBMC is open-source software mainly distributed under the Apache License 2.0. It contains a significant amount of other people's software. However, please take a look at the COPYING file to explain who owns what and under what terms it is distributed.
