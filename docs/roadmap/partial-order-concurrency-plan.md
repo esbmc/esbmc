@@ -1,11 +1,11 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-28):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, mutexes, condition variables, `pthread_exit` and the scheduler
+in loops, thread attributes, mutexes, condition variables, `pthread_exit` and the scheduler
 intrinsics phase 1 lists, without assumptions, and checks data races on
 scalars and deadlocks on mutexes and joins. Its counterexamples list steps
 in the order the solver's clocks give them, and its violation witnesses carry
@@ -30,7 +30,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-28.
+**Last updated:** 2026-11-29.
 
 ## 1. Goal
 
@@ -389,6 +389,17 @@ in its owner's run (`partial_order_thread_arg*`). On the 405 SV-COMP tasks,
 no first rejection changes: the 30 tasks whose sources pass an argument other
 than NULL, 10 of them an address, are rejected earlier, 25 for a global that
 is not a scalar or an array of scalars.
+
+`pthread_attr_*` calls are accepted: they have no body, and the operational
+model ignores the attributes `pthread_create` gets. A join on a thread id
+in heap memory crashed the solver, since symex renamed the id without
+dereferencing it; it now reads the id as any other read
+(`partial_order_thread_attr*`, `partial_order_join_heap*`). Two SV-COMP tasks,
+both in `pthread-C-DAC`, were rejected for `pthread_attr_init`.
+`pthread-finding-k-matches` now stops at a thread argument that points to a
+local. `pthread-numerical-integration` joins on a global index, which #11207
+accepts; with it, the task enters scope, and `--incremental-bmc` with and
+without `--partial-order` reaches no verdict in 120 s.
 
 ## 5. Tests
 

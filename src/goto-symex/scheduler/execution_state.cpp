@@ -1475,6 +1475,7 @@ bool execution_statet::partial_order_join(
   if (!cur_state->guard.is_false())
   {
     expr2tc tid = call.operands.at(0);
+    dereference(tid, dereferencet::READ);
     cur_state->rename(tid);
     simplify(tid);
     if (is_constant_int2t(tid))
