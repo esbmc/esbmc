@@ -1343,11 +1343,13 @@ void execution_statet::record_atomic_event(
   const goto_programt::instructiont &instruction)
 {
   // The operational model's own atomic sections guard its bookkeeping, which
-  // --partial-order renames sequentially rather than as events.
+  // --partial-order renames sequentially rather than as events. Those of
+  // pthread_once guard the user's once_control, whose accesses are events.
   if (
     !partial_order || cur_state->guard.is_false() ||
-    file_operations::is_bundled_source(
-      instruction.location.get_file().as_string()))
+    (file_operations::is_bundled_source(
+       instruction.location.get_file().as_string()) &&
+     instruction.function != "c:@F@pthread_once"))
     return;
   target->event(cur_state->guard.as_expr(), type, expr2tc(), cur_state->source);
 }
@@ -1475,6 +1477,7 @@ bool execution_statet::partial_order_join(
   if (!cur_state->guard.is_false())
   {
     expr2tc tid = call.operands.at(0);
+    dereference(tid, dereferencet::READ);
     cur_state->rename(tid);
     simplify(tid);
     if (is_constant_int2t(tid))

@@ -44,6 +44,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_broadcast",
     "pthread_cond_wait_nocheck",
     "pthread_exit",
+    "pthread_once",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
     "__ESBMC_really_atomic_begin",
@@ -54,7 +55,9 @@ bool is_supported_thread_call(const std::string &name)
     // Inserted ahead of every atomic section; each thread runs to completion,
     // so it does nothing.
     "__ESBMC_yield"};
-  return supported.count(name) != 0;
+  // The operational model ignores a thread's attributes, and these calls
+  // have no body, so they only set the caller's attribute object.
+  return supported.count(name) != 0 || name.starts_with("pthread_attr_");
 }
 
 /// Calls whose meaning depends on the scheduler or on a thread API the
@@ -240,9 +243,11 @@ private:
   /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
+    // pthread_once waits by an assumption, which --deadlock-check keeps.
     if (
       deadlocks &&
-      (name == "pthread_exit" || name == "__ESBMC_terminate_thread"))
+      (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
+       name == "pthread_once"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -281,8 +286,6 @@ private:
       return reject("a thread argument that may point to a local");
     if (join && !is_null(call.operands.at(1)))
       return reject("a join result pointer other than NULL");
-    if (create && is_shared_address(call.operands.at(0)))
-      return reject("a thread id stored in a global");
     return true;
   }
 

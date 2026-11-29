@@ -4330,7 +4330,8 @@ static exprt migrate_expr_back_rest4(const expr2tc &ref)
   case expr2t::code_cpp_del_array_id:
   {
     const code_cpp_del_array2t &ref2 = to_code_cpp_del_array2t(ref);
-    exprt codeexpr("cpp_delete[]", typet());
+    exprt codeexpr("code");
+    codeexpr.statement("cpp_delete[]");
     codeexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (ref2.location.is_not_nil())
       codeexpr.location() = ref2.location;
@@ -4339,7 +4340,8 @@ static exprt migrate_expr_back_rest4(const expr2tc &ref)
   case expr2t::code_cpp_delete_id:
   {
     const code_cpp_delete2t &ref2 = to_code_cpp_delete2t(ref);
-    exprt codeexpr("cpp_delete", typet());
+    exprt codeexpr("code");
+    codeexpr.statement("cpp_delete");
     codeexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (ref2.location.is_not_nil())
       codeexpr.location() = ref2.location;
