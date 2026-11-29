@@ -4884,3 +4884,22 @@ operand carrying a value location (a ternary in a `free` or `printf` argument) i
 The `do`/`while` and `switch` body guards and `--no-irep2-native-body` are unchanged, and the
 fallback is still there. Next in Phase 1: argue those two guards unreachable or make them abort,
 then delete the whole-body call.
+
+## 90. The switch body guard delegates (2026-11-28)
+
+§87 left the `switch` body guard as a decline site. It now takes the do-while arm's route (#11193):
+when the body fails natively or leaves a scope-exit entry on the destructor stack, the arm rolls
+back the temp counter, context mark and targets, and converts that one statement with
+`convert_switch`. The location instruction the arm used to add before converting the body is now
+added just before the pieces are appended, so a delegated switch does not get it twice.
+
+The reachable case is a non-static local declared directly as the switch body, outside a block
+(the decl arm pushes a `code_dead` nothing unwinds). `unit/goto-programs/
+native_expression_code_operand` pins it and fails on the previous source. A body that fails
+natively is not reachable today: the only kind with no arm is `code_cpp_delete2t`, which the
+fallback cannot convert either (§89). `--goto-functions-only` output for an ordinary switch is
+identical with and without `--no-irep2-native-body`.
+
+Not run: SV-COMP, the full `-L esbmc` suite (the 38 switch-named tests and 148 native-body tests
+pass), other solvers. Remaining in Phase 1: the `code_cpp_delete` default and
+`--no-irep2-native-body`; then delete the whole-body call.
