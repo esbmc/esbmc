@@ -253,8 +253,7 @@ protected:
    *  @param expr Expression to eliminate dereferences from.
    *  @param mode The dereference mode.
    *  @param block_assertions Suppress the pointer-safety claims this
-   *         dereference would otherwise record. Only for probing what a
-   *         pointer may designate before deciding whether the access happens.
+   *         dereference would otherwise record.
    */
   void dereference(
     expr2tc &expr,
@@ -638,6 +637,12 @@ protected:
    */
   bool get_unwind_recursion(const irep_idt &identifier, BigInt unwind);
 
+  /** Claim, assume or halt at a call to \p identifier past its recursion
+   *  bound. */
+  void recursion_bound(
+    const goto_functiont &goto_function,
+    const irep_idt &identifier);
+
   /** Convert an actual argument to its parameter's type, claiming the call
    *  undefined when the two are incompatible. */
   expr2tc argument_value(
@@ -728,8 +733,10 @@ protected:
   void intrinsic_terminate_thread(reachability_treet &art);
   /** Perform havoc_object; assign nondet to every object the argument may
    *  point to, whole and of any size. k-induction emits it at a loop head for
-   *  a pointer the loop writes through at offsets it cannot bound. */
-  void intrinsic_havoc_object(const code_function_call2t &call);
+   *  a pointer the loop writes through at offsets it cannot bound. Unless
+   *  @p checked, claim nothing about the objects, as CBMC's havoc_object. */
+  void
+  intrinsic_havoc_object(const code_function_call2t &call, bool checked = true);
   /** Perform init_thread_local; seeds each `__thread`-qualified global
    *  to its static initializer in the active thread's renaming scope. */
   void intrinsic_init_thread_local(reachability_treet &art);
@@ -1532,10 +1539,22 @@ protected:
   {
     expr2tc base;
     std::vector<member_store> stores;
+    /** not2t of the enclosing arms' conditions, applied at the leaves. */
+    std::vector<expr2tc> negated_arms;
   };
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
+
+  /** symex_assign_if for the arms of a struct merged by
+   *  symex_assign_member_arms. */
+  void symex_assign_exclusive_if(
+    const expr2tc &lhs,
+    const expr2tc &full_lhs,
+    expr2tc &rhs,
+    expr2tc &full_rhs,
+    guard2tc &guard,
+    const bool hidden);
 
   /** Record the store of \p rhs to \p lhs under \p guard if \p lhs is reached
    *  from the struct being merged through struct members only; otherwise
@@ -1860,9 +1879,10 @@ protected:
   {
   }
 
-  /** Stop only the current thread where \p cont, the condition to run one
-   *  more iteration past the unwinding bound, holds. Returns false when the
-   *  bound must be an assumption on the whole equation instead. */
+  /** Stop only the current thread where \p cond holds: a loop or recursion
+   *  needs one more iteration or call past its bound, or an assumption fails.
+   *  Returns false when this must be an assumption on the whole equation
+   *  instead. */
   virtual bool halt_thread_at_bound(const expr2tc &)
   {
     return false;
