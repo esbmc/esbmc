@@ -8,8 +8,9 @@ pointers whose values are globals' addresses, with threads created
 in loops, thread attributes, mutexes, condition variables, `pthread_exit`,
 `pthread_once` and the scheduler intrinsics phase 1 lists, without
 assumptions, and checks data races on scalars and deadlocks on mutexes and
-joins. Its counterexamples list steps in the order the solver's clocks give
-them, and its violation witnesses carry thread ids.
+joins, also under `--data-races-check-only`. Its counterexamples list steps
+in the order the solver's clocks give them, and its violation witnesses carry
+thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -420,6 +421,11 @@ stored in a global.
 On the 20 (Z3 4.8.12, `--unwind 3
 --no-unwinding-assertions`, 60 s) `--partial-order` gets every verdict right
 in at most 1.6 s; the default times out on 4.
+
+`--data-races-check-only` limits the default's interleavings to the race
+claims; `--partial-order` has none to limit, so it runs `--data-races-check`
+(`partial_order_races_only*`). Of the 40 pthread tests in `esbmc-unix{,2}`
+that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 
 ## 5. Tests
 
