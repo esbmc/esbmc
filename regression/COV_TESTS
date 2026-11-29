@@ -3327,3 +3327,8 @@ regression/python/closure_called_in_frame
 regression/python/closure_called_in_frame_fail
 regression/python/github_8968_imported_default_param
 regression/python/github_8968_imported_default_param_fail
+regression/esbmc-unix/partial_order_join_result
+regression/esbmc-unix/partial_order_join_result_fail
+regression/esbmc-unix/partial_order_join_result_loop
+regression/esbmc-unix/partial_order_join_result_loop_fail
+regression/esbmc-unix/partial_order_reject_join_result_pointer
