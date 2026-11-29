@@ -12827,6 +12827,25 @@ and `goto_symex_statet::rename_type`, as Q3 says. Items 2 and 3 can remove at
 most the 1.1%. Take them only after Q3 (#11185, #11189) lands and a new
 profile shows the guard algebra as the largest remaining cost.
 
+**Result of a membership index (2026-11-28, same machine, Z3, `scalbrk` and
+`scalret` with `--unwind N --no-unwinding-assertions --no-slice
+--smt-formula-only`).** Not item 2 or 3 as written. A trace of the exit merge
+shows what `|=` and `-=` see: after the first fold the current guard is one
+disjunction, and each parked guard has j conjuncts, sharing none with it. Both
+operators then walk or hash all j. `guard_seq` now keeps a persistent
+`immer::map` from a conjunct's structural hash to its count, and a guard of at
+most 8 conjuncts is probed against the other's index. No hit proves there is no
+structurally equal conjunct, so `g1 -= g2` returns `g1` untouched and
+`g1 |= g2` is `or2tc(g1, g2)` over the existing chains, with no rebuild and no
+change to the set semantics the guard tests pin. On master alone the change is
+inside noise (symex 7.8 s before, 10.7 s after at N = 1600), because Q3's
+walks dominate. On top of #11189 (Q3), symex before / after at N = 400 / 800 /
+1600: 0.098 / 0.371 / 1.402 s became 0.040 / 0.084 / 0.181 s, and encoding
+0.221 / 0.827 / 4.615 s became 0.033 / 0.095 / 0.236 s. At N = 3200 symex is
+0.378 s and encoding 0.567 s. Both double per doubling for `scalbrk` and
+`scalret`; assignment counts are unchanged. The slicer was not re-measured
+(`--no-slice`). The index costs one map update per `add`.
+
 **Must not break.** `g1 -= g2` and `g1 |= g2` must keep their meaning as
 sets of conjuncts, and the base must stay the left-leaning chain over the
 list, because `cached_prefix_expr` relies on that invariant. Keep the
@@ -12907,6 +12926,29 @@ cannot be taken for every non-pointer left-hand side: `value_sett::assign`
 tracks integer-typed values (`uintptr_t` holding an address), so only the
 pointer-free aggregate case is already skipped (`type_has_pointer`, #7521).
 The next step is the `get_original_name` memo in `assignment`.
+
+**Result of the three walks (2026-11-29).** `phi_function` now simplifies the
+merged guard once per merge, then runs `do_simplify` and `rename_own_type` on
+each new `if2t` node alone and renames the types of its two arms, instead of
+simplifying and renaming the whole tree once per variable. The guard still
+needs its simplify: the guard algebra does not simplify conjuncts, and without
+it `irep2_only_struct_literal_padding` keeps an unfolded `SAME-OBJECT` test from
+a function-pointer call and grows from 19 to 43 assignments. It is not
+type-renamed again, since `rename` renamed each conjunct's types when the
+branch was taken, and a non-const walk would clone the shared chain. For the
+value set, `assignment` maps only the arms of an `if2t` rhs back to their
+original names, since `value_sett::assign` assigns the two arms and never reads
+the condition (`value_set.cpp:1768`). `scalbrk` on macOS arm64, Debug,
+Bitwuzla, master `cdc0a3231d`, at N = 400 / 800: symex 2.24 / 8.63 s before,
+0.51 / 1.60 s after; slicing 1.35 / 5.58 s before, 0.80 / 3.22 s after;
+encoding 1.11 / 5.14 s before, 0.65 / 2.86 s after. `scalret`: symex
+2.16 / 8.61 s before, 0.49 / 1.64 s after. Assignments are unchanged on both,
+and assignments, VCCs and verdicts are unchanged on 950 `regression/esbmc`
+tests. `q3_exit_merge_pointer{,_fail}` pin the value set of a pointer merged at
+a loop exit: without the false arm's renaming the passing test fails. The
+growth is still super-linear, ×3.2 per doubling in symex and ×4 in slicing and
+encoding, because Q1's guard rebuild is untouched; the value-set skip is
+settled above.
 
 **Must not break.** R61, R62 and R82 were fixed by making `rename_type`
 rename every symbolic size, through pointer subtypes. The flag must be set
