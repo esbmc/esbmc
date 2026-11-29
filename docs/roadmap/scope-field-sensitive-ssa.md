@@ -2752,3 +2752,26 @@ load.
 
 Not measured: Bitwuzla (not installed), the Python suite, trace text diffs,
 an assert-enabled build, the full suites, SV-COMP.
+
+### 8.47 Phase 3: C, C++ and k-induction suites on master `0e9821e39`
+
+Z3 4.8.12 (Ubuntu 24.04 package), RelWithDebInfo build of master
+`0e9821e39`, 4 runs in parallel, `CORE` tests, `--smtlib` removed, flag
+appended against not, one run each, verdict line compared.
+
+| Suite | Tests | Timeouts | Verdict changes with the flag |
+|---|---|---|---|
+| `regression/k-induction` and `k-induction-parallel` (30 s) | 326 | 2 | 0 |
+| `regression/esbmc` (20 s) | 3694 | 11 | 1 (timeout, see below) |
+| `regression/esbmc-cpp/cpp` (20 s) | 1378 | 15 | 8 (timeouts, see below) |
+
+- `github_2153_5`: timed out at 20 s with the flag under load; run alone it
+  reports `VERIFICATION FAILED` both ways (20.7 s without, 19.7 s with).
+- Eight C++ tests (`github_9375`, `github_9412`, `om_source_from_vfs`,
+  `vector_emplace_back[_fail]`, `vector_reserve_realloc[_fail]`,
+  `vector_reserve_unwind_invariant`) timed out without the flag and gave the
+  expected verdict with it. None lost a verdict.
+
+Not measured: Bitwuzla (not installed), the Python suite, trace text
+diffs, the assert-enabled build, the unreachability harnesses, SV-COMP. The
+Phase 3 gate stays unmet on those.

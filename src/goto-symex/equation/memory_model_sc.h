@@ -3,6 +3,7 @@
 #include <goto-symex/equation/ssa_step_algorithm.h>
 #include <util/symtab/namespace.h>
 
+#include <functional>
 #include <map>
 #include <set>
 #include <vector>
@@ -21,7 +22,8 @@
 /// thread that joins it: neither that join nor any later event happens. One
 /// that halts inside an atomic section keeps every other event before it.
 /// A lock is taken only if every earlier lock of its mutex was released
-/// before it. An execution in which a thread waits forever for a lock is not
+/// before it, and a trylock finds it busy only if a lock is held then.
+/// An execution in which a thread waits forever for a lock is not
 /// one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
 /// Each event keeps its clock in its cond, for the trace to order steps by.
@@ -72,7 +74,7 @@ private:
   std::map<unsigned, std::vector<size_t>> per_thread;
   std::map<irep_idt, std::vector<size_t>> reads, writes;
   std::vector<size_t> spawns, joins;
-  std::map<irep_idt, std::vector<size_t>> locks, unlocks;
+  std::map<irep_idt, std::vector<size_t>> locks, unlocks, busy;
   std::set<size_t> in_atomic;
   symex_target_equationt::SSA_stepst constraints, claims;
   const bool races;
@@ -94,6 +96,9 @@ private:
   void complete_runs_only(symex_target_equationt::SSA_stepst &steps) const;
   expr2tc finished(unsigned thread) const;
   expr2tc waits(size_t id) const;
+  expr2tc held(
+    const irep_idt &mutex,
+    const std::function<expr2tc(size_t)> &happened) const;
   expr2tc done(size_t id) const;
   void isolate(size_t begin, size_t end);
   void halt_inside(size_t begin, size_t halt);

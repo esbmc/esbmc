@@ -29,6 +29,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutex_init",
     "pthread_mutex_lock",
     "pthread_mutex_unlock",
+    "pthread_mutex_trylock",
     // What the C frontend renames them to without --deadlock-check.
     "pthread_join_noswitch",
     "pthread_mutex_lock_noassert",
@@ -123,7 +124,8 @@ bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 }
 
 /// Calls \p f on each assignment to a shared global pointer, initialisers
-/// included, with the instruction's location.
+/// included, with the instruction's location. A call that returns into the
+/// pointer is an assignment too, and its value is the call itself (#11229).
 template <typename F>
 void each_pointer_assignment(
   const goto_functionst &goto_functions,
@@ -133,12 +135,23 @@ void each_pointer_assignment(
   for (const auto &[name, fn] : goto_functions.function_map)
     for (const auto &instruction : fn.body.instructions)
     {
-      if (!instruction.is_assign())
+      expr2tc target, value;
+      if (instruction.is_assign())
+      {
+        const code_assign2t &assign = to_code_assign2t(instruction.code);
+        target = assign.target;
+        value = assign.source;
+      }
+      else if (instruction.is_function_call())
+      {
+        target = to_code_function_call2t(instruction.code).ret;
+        value = instruction.code;
+      }
+      if (is_nil_expr(target))
         continue;
-      const code_assign2t &assign = to_code_assign2t(instruction.code);
-      const expr2tc target = strip_casts(assign.target);
+      target = strip_casts(target);
       if (is_shared_pointer(ns, target))
-        f(to_symbol2t(target).thename, assign.source, instruction.location);
+        f(to_symbol2t(target).thename, value, instruction.location);
     }
 }
 
@@ -157,14 +170,26 @@ public:
   {
     functions = &goto_functions;
     find_foreign_pointer_values(goto_functions);
+    // Whether or not a user function names it: a C++ dynamic initialiser can
+    // read it in __ESBMC_main, and symex widens it there too (#11229).
+    if (foreign_pointer_value)
+      return reject(
+        "a global pointer assigned other than a global's address",
+        foreign_pointer_value);
+    find_join_results(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
       if (!is_user_function(name.as_string(), fn))
         continue;
+      const bool starts_thread = start_functions.count(name) != 0;
       for (const auto &instruction : fn.body.instructions)
       {
         where = &instruction.location;
         if (!check_instruction(instruction))
+          return false;
+        if (
+          starts_thread && instruction.is_return() &&
+          !check_end_value(to_code_return2t(instruction.code).operand))
           return false;
       }
     }
@@ -178,9 +203,11 @@ private:
   const bool deadlocks;
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
-  /// The first assignment of each shared global pointer whose value is not
-  /// a global's address or null.
-  std::map<irep_idt, const locationt *> foreign_pointer_values;
+  /// The first assignment to a shared global pointer whose value is not a
+  /// global's address or null.
+  const locationt *foreign_pointer_value = nullptr;
+  std::set<irep_idt> start_functions;
+  bool reads_join_results = false;
 
   static bool
   is_user_function(const std::string &name, const goto_functiont &fn)
@@ -343,11 +370,12 @@ private:
   /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
-    // pthread_once waits by an assumption, which --deadlock-check keeps.
+    // pthread_once waits by an assumption, which --deadlock-check keeps, and
+    // the deadlock claim would take a pending trylock for a waiting lock.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once"))
+       name == "pthread_once" || name == "pthread_mutex_trylock"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -366,7 +394,8 @@ private:
     const bool wait = name.starts_with("pthread_cond_wait");
     if (
       !wait && !name.starts_with("pthread_mutex_lock") &&
-      !name.starts_with("pthread_mutex_unlock"))
+      !name.starts_with("pthread_mutex_unlock") &&
+      name != "pthread_mutex_trylock")
       return true;
     const expr2tc &m = call.operands.at(wait ? 1 : 0);
     if (is_address_of2t(m) && !is_shared_address(m))
@@ -379,14 +408,46 @@ private:
     const code_function_call2t &call) const
   {
     const bool create = name == "pthread_create";
-    const bool join = name.starts_with("pthread_join");
     if (!check_mutex_arg(name, call))
       return false;
     if (create && !is_value_arg(call.operands.at(3)))
       return reject("a thread argument that may point to a local");
-    if (join && !is_null(call.operands.at(1)))
-      return reject("a join result pointer other than NULL");
+    if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
+      return false;
     return true;
+  }
+
+  /// A join reads the value a thread ends with before that thread runs in
+  /// symex, so it has no value set to dereference.
+  bool check_end_value(const expr2tc &value) const
+  {
+    const expr2tc v = strip_casts(value);
+    if (!reads_join_results || is_nil_expr(v) || is_null(v) || !has_pointer(v))
+      return true;
+    return reject("a thread result that is a pointer other than NULL");
+  }
+
+  void find_join_results(const goto_functionst &goto_functions)
+  {
+    for (const auto &[name, fn] : goto_functions.function_map)
+      for (const auto &instruction : fn.body.instructions)
+      {
+        if (!instruction.is_function_call())
+          continue;
+        const code_function_call2t &call =
+          to_code_function_call2t(instruction.code);
+        const std::string callee = callee_name(call);
+        if (callee.starts_with("pthread_join") && !is_null(call.operands.at(1)))
+          reads_join_results = true;
+        const expr2tc start = callee == "pthread_create"
+                                ? strip_casts(call.operands.at(2))
+                                : expr2tc();
+        if (
+          !is_nil_expr(start) && is_address_of2t(start) &&
+          is_symbol2t(to_address_of2t(start).ptr_obj))
+          start_functions.insert(
+            to_symbol2t(to_address_of2t(start).ptr_obj).thename);
+      }
   }
 
   /// The thread receives the argument's value at the spawn. A pointer to a
@@ -450,11 +511,6 @@ private:
     if (!is_partial_order_global_type(e->type))
       return reject(
         "a global that is not a scalar or an array or struct of them");
-    if (
-      auto it = foreign_pointer_values.find(sym.thename);
-      it != foreign_pointer_values.end())
-      return reject(
-        "a global pointer assigned other than a global's address", it->second);
     return true;
   }
 
@@ -483,10 +539,10 @@ private:
     each_pointer_assignment(
       goto_functions,
       ns,
-      [this](const irep_idt &name, const expr2tc &value, const locationt &loc) {
+      [this](const irep_idt &, const expr2tc &value, const locationt &loc) {
         const expr2tc v = strip_casts(value);
-        if (!is_null(v) && !is_shared_address(v))
-          foreign_pointer_values.emplace(name, &loc);
+        if (!foreign_pointer_value && !is_null(v) && !is_shared_address(v))
+          foreign_pointer_value = &loc;
       });
   }
 };

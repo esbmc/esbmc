@@ -3327,6 +3327,11 @@ regression/python/closure_called_in_frame
 regression/python/closure_called_in_frame_fail
 regression/python/github_8968_imported_default_param
 regression/python/github_8968_imported_default_param_fail
+regression/esbmc-unix/partial_order_join_result
+regression/esbmc-unix/partial_order_join_result_fail
+regression/esbmc-unix/partial_order_join_result_loop
+regression/esbmc-unix/partial_order_join_result_loop_fail
+regression/esbmc-unix/partial_order_reject_join_result_pointer
 regression/esbmc-unix/partial_order_races_only
 regression/esbmc-unix/partial_order_races_only_fail
 regression/esbmc-unix/partial_order_race_array
@@ -3336,3 +3341,9 @@ regression/esbmc-unix/partial_order_race_struct_fail
 regression/esbmc-unix/partial_order_reject_race_address
 regression/esbmc-unix/partial_order_reject_race_two_parts
 regression/esbmc-unix/partial_order_reject_race_deref_index
+regression/esbmc-unix/partial_order_trylock
+regression/esbmc-unix/partial_order_trylock_fail
+regression/esbmc-unix/partial_order_trylock_busy
+regression/esbmc-unix/partial_order_trylock_busy_fail
+regression/esbmc-unix/partial_order_reject_deadlock_trylock
+regression/esbmc-unix/partial_order_events_trylock

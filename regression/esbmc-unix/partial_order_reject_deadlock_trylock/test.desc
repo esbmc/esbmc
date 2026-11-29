@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --deadlock-check
+^ERROR: --partial-order does not support checking deadlocks with a call to pthread_mutex_trylock yet, at file .*main\.c line 13 column 7 function main$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

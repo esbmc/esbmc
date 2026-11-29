@@ -107,9 +107,11 @@ def one(args, name):
     }
     # Stripping can remove the very check or bound a test fails on, so the
     # stripped flags alone tell a verdict the flag changed from one the
-    # stripping did.
-    row["stripped"] = (run(args.esbmc, d, [src] +
-                           kept, args.timeout) if kept != flags else row["baseline"])
+    # stripping did. Only a row summarise() could call unsound needs that run;
+    # elsewhere it is None, or the baseline when nothing was stripped.
+    row["stripped"] = row["baseline"] if kept == flags else None
+    if row["stripped"] is None and row["expected"] == "FAILED" and row["flagged"] == "SUCCESSFUL":
+        row["stripped"] = run(args.esbmc, d, [src] + kept, args.timeout)
     return row
 
 

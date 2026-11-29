@@ -5,7 +5,8 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes, condition variables, `pthread_exit`,
+in loops, thread attributes, mutexes and their trylocks, condition variables,
+`pthread_exit`,
 `pthread_once` and the scheduler intrinsics phase 1 lists, without
 assumptions, and checks data races on scalars and on the elements and
 fields of arrays and structs, and deadlocks on mutexes and joins, also under
@@ -20,7 +21,8 @@ write, and accesses to an `_Atomic` object never race. A failed
 assumption, `abort()` included, stops only its own thread, also from inside
 a callee, and a join on a thread that ends returns. A thread's argument
 may be a value or a global's address, and a thread id may be stored in and
-read from a global.
+read from a global. A join may read the value its thread ends with, if no
+thread ends with a pointer other than null.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
@@ -400,6 +402,17 @@ waits, under each value it may take, for the thread with that id
 global: the store is an update through the pointer argument, so a join in
 any thread reads it as an event (`partial_order_create_global*`).
 
+`pthread_join` may take a result pointer other than NULL. The value a thread
+returns or passes to `pthread_exit` is a write event on a hidden object of
+its own, and a join reads it after its JOIN event. Symex runs the joined
+thread after its joiner, so the value has no value set there: if a join
+reads a result, a thread may not end with a pointer other than null
+(`partial_order_join_result*`, `partial_order_reject_join_result_pointer`).
+Of the 20 `esbmc-unix{,2}` tests that read a join result, 10 include
+`pthread.h`; 2 now pass the scope check, and both modes agree on them.
+`pthread-join-result/count-scale` enters scope and is FAILED, as expected;
+`lookup-wrong-key` and `shared-buffer` return a global's address.
+
 `pthread_attr_*` calls are accepted: they have no body, and the operational
 model ignores the attributes `pthread_create` gets. A join on a thread id
 in heap memory crashed the solver, since symex renamed the id without
@@ -435,6 +448,11 @@ accesses race only if those overlap (`partial_order_race_array*`,
 flag, taking the address of such a global, an index into one that
 dereferences a pointer, and a statement that reads two parts of one
 (`partial_order_reject_race_*`).
+
+`pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
+or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
+before it with no release in between. `--deadlock-check` rejects it, since its
+claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
 
 ## 5. Tests
 
