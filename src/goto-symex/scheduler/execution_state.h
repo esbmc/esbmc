@@ -543,6 +543,18 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_exit(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: the value thread \p tid ends with, as a hidden
+   *  object that only that thread writes, so a join reads it as an event. */
+  static expr2tc end_value_object(unsigned int tid);
+
+  /** --partial-order: write \p value, which the active thread ends with, as
+   *  an event. */
+  void record_end_value(const expr2tc &value);
+
+  /** --partial-order: store, through \p retval, the value that the thread a
+   *  join names ended with, read after its JOIN event. */
+  void join_result(const expr2tc &tid, const expr2tc &retval);
+
   /** Assign 0 to what \p call returns into, if anything. */
   void return_zero(const code_function_call2t &call);
 

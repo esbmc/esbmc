@@ -156,14 +156,20 @@ public:
   {
     functions = &goto_functions;
     find_foreign_pointer_values(goto_functions);
+    find_join_results(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
       if (!is_user_function(name.as_string(), fn))
         continue;
+      const bool starts_thread = start_functions.count(name) != 0;
       for (const auto &instruction : fn.body.instructions)
       {
         where = &instruction.location;
         if (!check_instruction(instruction))
+          return false;
+        if (
+          starts_thread && instruction.is_return() &&
+          !check_end_value(to_code_return2t(instruction.code).operand))
           return false;
       }
     }
@@ -180,6 +186,8 @@ private:
   /// The first assignment of each shared global pointer whose value is not
   /// a global's address or null.
   std::map<irep_idt, const locationt *> foreign_pointer_values;
+  std::set<irep_idt> start_functions;
+  bool reads_join_results = false;
 
   static bool
   is_user_function(const std::string &name, const goto_functiont &fn)
@@ -279,14 +287,46 @@ private:
     const code_function_call2t &call) const
   {
     const bool create = name == "pthread_create";
-    const bool join = name.starts_with("pthread_join");
     if (!check_mutex_arg(name, call))
       return false;
     if (create && !is_value_arg(call.operands.at(3)))
       return reject("a thread argument that may point to a local");
-    if (join && !is_null(call.operands.at(1)))
-      return reject("a join result pointer other than NULL");
+    if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
+      return false;
     return true;
+  }
+
+  /// A join reads the value a thread ends with before that thread runs in
+  /// symex, so it has no value set to dereference.
+  bool check_end_value(const expr2tc &value) const
+  {
+    const expr2tc v = strip_casts(value);
+    if (!reads_join_results || is_nil_expr(v) || is_null(v) || !has_pointer(v))
+      return true;
+    return reject("a thread result that is a pointer other than NULL");
+  }
+
+  void find_join_results(const goto_functionst &goto_functions)
+  {
+    for (const auto &[name, fn] : goto_functions.function_map)
+      for (const auto &instruction : fn.body.instructions)
+      {
+        if (!instruction.is_function_call())
+          continue;
+        const code_function_call2t &call =
+          to_code_function_call2t(instruction.code);
+        const std::string callee = callee_name(call);
+        if (callee.starts_with("pthread_join") && !is_null(call.operands.at(1)))
+          reads_join_results = true;
+        const expr2tc start = callee == "pthread_create"
+                                ? strip_casts(call.operands.at(2))
+                                : expr2tc();
+        if (
+          !is_nil_expr(start) && is_address_of2t(start) &&
+          is_symbol2t(to_address_of2t(start).ptr_obj))
+          start_functions.insert(
+            to_symbol2t(to_address_of2t(start).ptr_obj).thename);
+      }
   }
 
   /// The thread receives the argument's value at the spawn. A pointer to a
