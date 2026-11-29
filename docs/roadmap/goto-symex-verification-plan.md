@@ -13107,8 +13107,29 @@ At fixed N the solve time grows about 5x per doubling of C with or without the
 layouts, so the cast chains dominate; the layouts add about 20% at N = 16 and
 40% at N = 32, C = 8. Q6's order follows: casts first, layouts second. The
 times here are 10x or more the table's for the same (N, C) (this host has Z3
-only), so compare the ratios, not the seconds. Not done: the ablation that
-keeps one cast arm, and any fix.
+only), so compare the ratios, not the seconds.
+
+**Ablation: one cast arm (2026-11-29).** Linux x86-64, RelWithDebInfo, Z3 only,
+master `44e635961`, default options, one run each, probe `obj_N_C.c` (N `int`
+globals, a `uintptr_t` table of their addresses, C loads of `*(int *)tab[i]` for
+a nondet `i < N`). Unsound, local only, not committed:
+`convert_typecast_to_ptr` asserts the range implication for the first
+registered object only, and the layouts are kept. Solve time ("Runtime
+decision procedure"), full chain / one arm:
+
+| N, C | Solve (s), full chain | Solve (s), one arm |
+|---|---|---|
+| 16, 2 | 65.5 | 0.49 |
+| 16, 4 | 138.4 | 0.90 |
+| 32, 2 | > 280 (timeout) | 2.06 |
+| 32, 4 | not run | 3.04 |
+
+The one-arm runs end `VERIFICATION FAILED` (the cast is no longer tied to its
+object), so they search a different formula and the ratio is an upper bound on
+what a cheaper cast encoding can save, not a prediction. It still settles the
+order: the cast chains, not the layouts, are what the solver spends its time
+on, so the first Q6 fix is the round-trip fold under "Fix" below. Not done: a
+fold, or any fix; Bitwuzla; the layout network.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
