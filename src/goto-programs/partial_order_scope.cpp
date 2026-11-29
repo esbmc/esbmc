@@ -28,6 +28,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutex_init",
     "pthread_mutex_lock",
     "pthread_mutex_unlock",
+    "pthread_mutex_trylock",
     // What the C frontend renames them to without --deadlock-check.
     "pthread_join_noswitch",
     "pthread_mutex_lock_noassert",
@@ -251,11 +252,12 @@ private:
   /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
-    // pthread_once waits by an assumption, which --deadlock-check keeps.
+    // pthread_once waits by an assumption, which --deadlock-check keeps, and
+    // the deadlock claim would take a pending trylock for a waiting lock.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once"))
+       name == "pthread_once" || name == "pthread_mutex_trylock"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -274,7 +276,8 @@ private:
     const bool wait = name.starts_with("pthread_cond_wait");
     if (
       !wait && !name.starts_with("pthread_mutex_lock") &&
-      !name.starts_with("pthread_mutex_unlock"))
+      !name.starts_with("pthread_mutex_unlock") &&
+      name != "pthread_mutex_trylock")
       return true;
     const expr2tc &m = call.operands.at(wait ? 1 : 0);
     if (is_address_of2t(m) && !is_shared_address(m))

@@ -35,6 +35,8 @@ public:
     ATOMIC_END,
     LOCK,
     UNLOCK,
+    // A pthread_mutex_trylock that found its mutex held.
+    BUSY,
     HALT
   };
 

@@ -5,7 +5,8 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes, condition variables, `pthread_exit`,
+in loops, thread attributes, mutexes and their trylocks, condition variables,
+`pthread_exit`,
 `pthread_once` and the scheduler intrinsics phase 1 lists, without
 assumptions, and checks data races on scalars and deadlocks on mutexes and
 joins, also under `--data-races-check-only`. Its counterexamples list steps
@@ -438,6 +439,11 @@ in at most 1.6 s; the default times out on 4.
 claims; `--partial-order` has none to limit, so it runs `--data-races-check`
 (`partial_order_races_only*`). Of the 40 pthread tests in `esbmc-unix{,2}`
 that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
+
+`pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
+or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
+before it with no release in between. `--deadlock-check` rejects it, since its
+claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
 
 ## 5. Tests
 

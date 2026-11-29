@@ -484,6 +484,34 @@ TEST_CASE("an unlock off the path does not release the mutex", "[po]")
   CHECK_FALSE(all_hold(eq, clocks(1, 2, 3)));
 }
 
+/// Events 0: LOCK m, 1: UNLOCK m (thread 0), 2: BUSY m (thread 1).
+TEST_CASE("a trylock finds its mutex busy only while it is held", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::LOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::BUSY, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, clocks(1, 3, 2)));
+  CHECK_FALSE(all_hold(eq, clocks(1, 2, 3)));
+  CHECK_FALSE(all_hold(eq, clocks(2, 3, 1)));
+}
+
+TEST_CASE("a trylock on a mutex nobody locks is never busy", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::BUSY, symbol2tc(get_int32_type(), "c:@m"));
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK_FALSE(all_hold(eq, {{clock(0), tick(1)}}));
+}
+
 TEST_CASE("different mutexes do not exclude each other", "[po]")
 {
   contextt ctx;

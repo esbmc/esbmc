@@ -530,6 +530,13 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_mutex(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: the global a mutex argument points to. */
+  expr2tc mutex_object(expr2tc mutex, const locationt &location);
+
+  /** --partial-order: a pthread_mutex_trylock either takes its mutex, a LOCK
+   *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. */
+  void try_lock(const code_function_call2t &call, const expr2tc &mutex);
+
   /** --partial-order: a lock may wait forever, as on a mutex its holder
    *  never releases. The thread then halts before the lock, and the other
    *  threads run on, so their earlier violations stay reachable. */
@@ -866,6 +873,8 @@ protected:
   std::map<irep_idt, expr2tc> pointer_values;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
+  /** --partial-order: how many trylocks have a choice to take their mutex. */
+  unsigned try_locks = 0;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base
    *  goto_symext slice is left untouched (the copy constructor's
