@@ -1,9 +1,10 @@
-/* #10990: an array is one object, so its elements cannot be checked apart. */
+/* #10990: an access through a pointer into an array has no footprint. */
 #include <pthread.h>
 int a[2];
 void *t(void *arg)
 {
-  a[1] = 1;
+  int *p = &a[1];
+  *p = 1;
   return 0;
 }
 int main()

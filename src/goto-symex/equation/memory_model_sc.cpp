@@ -53,6 +53,50 @@ expr2tc same_value(const expr2tc &a, const expr2tc &b)
   return conjunction(elems);
 }
 
+/// The elements and fields \p footprint names, from the object outwards.
+std::vector<expr2tc> access_path(expr2tc footprint)
+{
+  std::vector<expr2tc> path;
+  while (!is_nil_expr(footprint) &&
+         (is_index2t(footprint) || is_member2t(footprint)))
+  {
+    path.push_back(footprint);
+    footprint = is_index2t(footprint) ? to_index2t(footprint).source_value
+                                      : to_member2t(footprint).source_value;
+  }
+  std::reverse(path.begin(), path.end());
+  return path;
+}
+
+/// When two accesses to one object touch a common byte: a nil footprint is
+/// the whole object.
+expr2tc overlap(const expr2tc &a, const expr2tc &b)
+{
+  const std::vector<expr2tc> pa = access_path(a), pb = access_path(b);
+  std::vector<expr2tc> same;
+  for (size_t i = 0; i < std::min(pa.size(), pb.size()); ++i)
+  {
+    if (is_member2t(pa[i]) && is_member2t(pb[i]))
+    {
+      if (to_member2t(pa[i]).member != to_member2t(pb[i]).member)
+        return gen_false_expr();
+    }
+    else if (is_index2t(pa[i]) && is_index2t(pb[i]))
+    {
+      expr2tc ia = to_index2t(pa[i]).index, ib = to_index2t(pb[i]).index;
+      if (ia->type != ib->type)
+      {
+        ia = typecast2tc(get_int64_type(), ia);
+        ib = typecast2tc(get_int64_type(), ib);
+      }
+      same.push_back(equality2tc(ia, ib));
+    }
+    else
+      break;
+  }
+  return conjunction(same);
+}
+
 unsigned thread_of(const symex_target_equationt::SSA_stept &step)
 {
   return to_constant_int2t(step.lhs).value.to_uint64();
@@ -395,7 +439,11 @@ void memory_model_sct::data_races()
 /// inside the section (#2386).
 void memory_model_sct::claim_no_race(size_t a, size_t b)
 {
-  std::vector<expr2tc> adjacent{or2tc(before(a, b), before(b, a))};
+  const expr2tc common =
+    overlap(events[a].step->original_lhs, events[b].step->original_lhs);
+  if (is_false(common))
+    return;
+  std::vector<expr2tc> adjacent{common, or2tc(before(a, b), before(b, a))};
   for (size_t c = 0; c < events.size(); ++c)
     if (c != a && c != b && !is_atomic_bound(c))
       adjacent.push_back(implies2tc(

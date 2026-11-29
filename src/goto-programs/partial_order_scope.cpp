@@ -4,6 +4,7 @@
 #include <util/message/message.h>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -206,7 +207,106 @@ private:
       return check_call(to_code_function_call2t(instruction.code));
     if (rejects_assumptions && instruction.is_assume())
       return reject("an assumption under --deadlock-check");
+    if (races && !check_race_footprints(instruction))
+      return false;
     return check_expr(instruction.code) && check_expr(instruction.guard);
+  }
+
+  /// A read event names one element or field of an array or struct, which
+  /// the race claims compare by its index, renamed but not dereferenced.
+  bool check_race_footprints(const goto_programt::instructiont &instr) const
+  {
+    std::map<irep_idt, std::set<expr2tc>> parts;
+    bool ok = true;
+    std::function<void(const expr2tc &)> read, locate;
+    read = [&](const expr2tc &e) {
+      if (is_nil_expr(e) || !ok)
+        return;
+      if (is_address_of2t(e))
+        return locate(to_address_of2t(e).ptr_obj);
+      const expr2tc root = root_of_part(e);
+      if (is_shared_aggregate(root))
+      {
+        parts[to_symbol2t(root).thename].insert(e);
+        return locate(e);
+      }
+      e->foreach_operand(read);
+    };
+    // The indices that locating an lvalue reads.
+    locate = [&](const expr2tc &e) {
+      if (is_index2t(e))
+      {
+        if (has_dereference(to_index2t(e).index))
+          ok = reject(
+            "checking data races on a global array indexed "
+            "through a pointer");
+        read(to_index2t(e).index);
+        locate(to_index2t(e).source_value);
+      }
+      else if (is_member2t(e))
+        locate(to_member2t(e).source_value);
+      else if (!is_symbol2t(e))
+        read(e);
+    };
+
+    visit_accesses(instr, read, locate);
+    for (const auto &[name, read_parts] : parts)
+      if (ok && read_parts.size() > 1)
+        ok = reject(
+          "checking data races on two parts of the global " + name.as_string() +
+          " read in one statement");
+    return ok;
+  }
+
+  /// Calls \p read on what \p instr reads and \p locate on what it writes.
+  template <typename R, typename L>
+  static void visit_accesses(
+    const goto_programt::instructiont &instr,
+    const R &read,
+    const L &locate)
+  {
+    if (instr.is_assign())
+    {
+      read(to_code_assign2t(instr.code).source);
+      locate(to_code_assign2t(instr.code).target);
+      return;
+    }
+    if (!instr.is_function_call())
+    {
+      read(instr.code);
+      read(instr.guard);
+      return;
+    }
+    const code_function_call2t &call = to_code_function_call2t(instr.code);
+    for (const expr2tc &arg : call.operands)
+      read(arg);
+    if (!is_nil_expr(call.ret))
+      locate(call.ret);
+  }
+
+  static expr2tc root_of_part(expr2tc e)
+  {
+    while (is_index2t(e) || is_member2t(e))
+      e = is_index2t(e) ? to_index2t(e).source_value
+                        : to_member2t(e).source_value;
+    return e;
+  }
+
+  bool is_shared_aggregate(const expr2tc &e) const
+  {
+    return is_symbol2t(e) &&
+           (is_array_type(e->type) || is_struct_type(e->type)) &&
+           is_shared(to_symbol2t(e));
+  }
+
+  static bool has_dereference(const expr2tc &e)
+  {
+    if (is_dereference2t(e))
+      return true;
+    bool found = false;
+    e->foreach_operand(
+      [&found](const expr2tc &op) { found = found || has_dereference(op); });
+    return found;
   }
 
   bool check_call(const code_function_call2t &call) const
@@ -322,6 +422,11 @@ private:
     // A write through it would escape the pointer's value set.
     if (is_address_of2t(e) && is_shared_pointer(ns, root_of(e)))
       return reject("taking the address of a global pointer");
+    // An access through the pointer would have no footprint.
+    if (races && is_address_of2t(e) && is_shared_aggregate(root_of(e)))
+      return reject(
+        "checking data races on a global array or struct whose "
+        "address is taken");
 
     if (is_symbol2t(e) && !check_symbol(e))
       return false;
@@ -350,10 +455,6 @@ private:
       it != foreign_pointer_values.end())
       return reject(
         "a global pointer assigned other than a global's address", it->second);
-    // An array or a struct is one object, so accesses to distinct elements or
-    // fields would race.
-    if (races && (is_array_type(e->type) || is_struct_type(e->type)))
-      return reject("checking data races on a global array or struct");
     return true;
   }
 
@@ -364,11 +465,7 @@ private:
 
   static expr2tc root_of(const expr2tc &address)
   {
-    expr2tc obj = to_address_of2t(address).ptr_obj;
-    while (is_index2t(obj) || is_member2t(obj))
-      obj = is_index2t(obj) ? to_index2t(obj).source_value
-                            : to_member2t(obj).source_value;
-    return obj;
+    return root_of_part(to_address_of2t(address).ptr_obj);
   }
 
   bool is_shared_address(const expr2tc &e) const

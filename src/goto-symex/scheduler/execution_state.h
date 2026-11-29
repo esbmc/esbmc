@@ -494,6 +494,11 @@ public:
    *  may reach. */
   std::set<expr2tc> shared_pointees(const expr2tc &ptr);
 
+  /** --partial-order: the element or field \p part of a shared global, with
+   *  its indices renamed, or nil if \p part is the whole object or is not
+   *  reached by name. */
+  expr2tc footprint(const expr2tc &part);
+
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */
   expr2tc fresh_shared_value(expr2tc sym);
