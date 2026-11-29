@@ -5,11 +5,11 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes, condition variables, `pthread_exit` and the scheduler
-intrinsics phase 1 lists, without assumptions, and checks data races on
-scalars and deadlocks on mutexes and joins. Its counterexamples list steps
-in the order the solver's clocks give them, and its violation witnesses carry
-thread ids.
+in loops, thread attributes, mutexes, condition variables, `pthread_exit`,
+`pthread_once` and the scheduler intrinsics phase 1 lists, without
+assumptions, and checks data races on scalars and deadlocks on mutexes and
+joins. Its counterexamples list steps in the order the solver's clocks give
+them, and its violation witnesses carry thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -408,6 +408,18 @@ both in `pthread-C-DAC`, were rejected for `pthread_attr_init`.
 local. `pthread-numerical-integration` joins on a global index, which #11207
 accepts; with it, the task enters scope, and `--incremental-bmc` with and
 without `--partial-order` reaches no verdict in 120 s.
+
+`pthread_once` runs its operational model, whose atomic sections now count as
+events, since they guard the user's `pthread_once_t`; its wait is atomic too,
+so `--data-races-check` sees no race on it. `--deadlock-check`, which keeps
+that wait's assumption, rejects it (`partial_order_once*`). Of the 10
+`unreach-call` and 15 `no-data-race` tasks of `c/pthread-once` at
+`67f8e5a3`, 20 enter scope; the other 5 were rejected, before #11214, for a
+global pointer assigned other than a global's address, or a thread id
+stored in a global.
+On the 20 (Z3 4.8.12, `--unwind 3
+--no-unwinding-assertions`, 60 s) `--partial-order` gets every verdict right
+in at most 1.6 s; the default times out on 4.
 
 ## 5. Tests
 
