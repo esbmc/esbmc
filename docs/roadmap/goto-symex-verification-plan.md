@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-28; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-11-29; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13006,6 +13006,30 @@ instrumentation comes before any fix: a counter of rounds in
 drops all but the matching cast arm. The memory note on #10797 points the
 same way. There, native address-space arrays lose to the expanded encoding
 above about 40 registered objects.
+
+**Instrument (2026-11-29).** `finalize_pointer_chain` and
+`assert_overlapping_layouts` now log at debug level the constraints each
+asserts (`--verbosity 9`). Linux x86-64, RelWithDebInfo, Z3 only (no
+Bitwuzla), `obj_N_C.c` as in §16.6, solve time from "Runtime decision
+procedure", one run each. In every run all N(N+1)/2 layout constraints were
+asserted eagerly at the first cast and the lazy-round loop ran once with 0
+deferred layouts, so the rounds of #11034 do not occur here: only objects
+registered through `convert_laid_out_lazily` defer. Ablation (unsound, local
+only, not committed): drop the `assert_expr` of each layout constraint.
+
+| N, C | Solve (s), layouts kept | Solve (s), layouts dropped |
+|---|---|---|
+| 16, 4 | 2.6 | 4.0 |
+| 16, 8 (wall) | 41 | 34 |
+| 16, 16 | 194 | 153 |
+| 32, 8 (wall for layouts kept) | 136 | 82 |
+
+At fixed N the solve time grows about 5x per doubling of C with or without the
+layouts, so the cast chains dominate; the layouts add about 20% at N = 16 and
+40% at N = 32, C = 8. Q6's order follows: casts first, layouts second. The
+times here are 10x or more the table's for the same (N, C) (this host has Z3
+only), so compare the ratios, not the seconds. Not done: the ablation that
+keeps one cast arm, and any fix.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
