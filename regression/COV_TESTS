@@ -3332,3 +3332,5 @@ regression/esbmc-unix/partial_order_join_result_fail
 regression/esbmc-unix/partial_order_join_result_loop
 regression/esbmc-unix/partial_order_join_result_loop_fail
 regression/esbmc-unix/partial_order_reject_join_result_pointer
+regression/esbmc-unix/partial_order_races_only
+regression/esbmc-unix/partial_order_races_only_fail
