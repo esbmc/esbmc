@@ -378,6 +378,26 @@ static bool entered_past_head(const goto_programt &body, const loopst &loop)
   return false;
 }
 
+/// The invariants the combined mode can use at \p loop_head: none when a jump
+/// from outside enters the loop past its head.
+static std::vector<expr2tc> combined_invariants(
+  goto_programt &body,
+  const loopst &loop,
+  goto_programt::targett loop_head)
+{
+  std::vector<expr2tc> invariants =
+    extract_invariants_near(loop_head, body.instructions.begin());
+  if (!invariants.empty() && entered_past_head(body, loop))
+  {
+    log_warning(
+      "loop invariant at {} not used: a jump from outside the loop enters it "
+      "past its head",
+      loop_head->location.as_string());
+    invariants.clear();
+  }
+  return invariants;
+}
+
 /// Leave a loop to the unwinder once its base case is in place. The base case
 /// fills the head's slot, \p base_case, so the loop's own jumps to the head
 /// would re-run it, and its __ESBMC_old captures, on every iteration; send them
@@ -1267,19 +1287,10 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   // ── 1. Collect invariant expressions ──────────────────────────────────────
   std::vector<expr2tc> invariants =
-    extract_invariants_near(loop_head, goto_function.body.instructions.begin());
+    combined_invariants(goto_function.body, loop, loop_head);
 
   if (invariants.empty())
     return;
-
-  if (entered_past_head(goto_function.body, loop))
-  {
-    log_warning(
-      "loop invariant at {} not used: a jump from outside the loop enters it "
-      "past its head",
-      loop_head->location.as_string());
-    return;
-  }
 
   // Reuse the legacy side-effect extraction so that any temporaries or
   // function calls used in the invariant are re-evaluated in Branch 1 and
