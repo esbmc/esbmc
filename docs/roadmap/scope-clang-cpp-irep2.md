@@ -40,11 +40,10 @@ Still open:
 - the static-local divergence above, then a re-census;
 - the `need_vptr_init` write, which needs a design decision (§13);
 - making the flag the default, which needs an SV-COMP run (§8.5);
-- the converter's B-1;
-- `adjust_cpp_pseudo_destructor_call` in `clang_cpp_adjust_expr.cpp`, the dead
-  legacy arm §3.15 names as a clean-up.
+- the converter's B-1.
 
-Done although the text below lists it as next: the §4 "no hop-off flag" note,
+Done although the text below lists it as next: the deletion of
+`adjust_cpp_pseudo_destructor_call` (§3.15), the §4 "no hop-off flag" note,
 §6's items 6 and 7 (§7.7, §7.8), and all four items of the first §7.2.
 #7719, #7724 and #7726 were closed unmerged; their content landed in #7742.
 
@@ -1215,11 +1214,13 @@ coverage the legacy arm had. Note the shape is a plain `CallExpr`, not a
 builds a member call for it. Reducing it in the member-call case, which is where
 it looks like it belongs, fires never.
 
-`clang_cpp_adjust::adjust_cpp_pseudo_destructor_call` is now unreachable --
-instrumented, it fires 0 times across all five tests that exercise the construct
--- and is left in place. Deleting it is a branch removal, which owes a C-Dead
-proof this slice has not run; it is a cleanup candidate, not a loose end in the
-migration.
+`clang_cpp_adjust::adjust_cpp_pseudo_destructor_call` became unreachable --
+instrumented, it fired 0 times across all five tests that exercise the construct
+-- and has since been deleted together with the
+`adjust_side_effect_function_call` override that only dispatched to it. The
+converter's reduction is now the only path: with it disabled, the
+`destructors/pseudo-destructor*` tests abort with `migrate expr failed:
+cpp-pseudo-destructor` instead of reaching a verdict.
 
 ### 3.16 The reference arm, and why the six-suite number was not the whole story
 
