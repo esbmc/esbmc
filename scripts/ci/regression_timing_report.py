@@ -53,8 +53,11 @@ def _expectation(command):
     suite, test = _argument(command, "regression"), _argument(command, "file")
     if suite is None or test is None:
         return None, None
-    with open(os.path.join(suite, test, "test.desc")) as f:
-        lines = [line.strip() for line in f]
+    try:
+        with open(os.path.join(suite, test, "test.desc")) as f:
+            lines = [line.strip() for line in f]
+    except OSError:
+        return None, "no test.desc"
     for verdict, pattern in VERDICTS:
         if any(pattern.search(line) for line in lines[3:]):
             return lines[0], verdict

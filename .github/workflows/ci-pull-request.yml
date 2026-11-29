@@ -79,7 +79,7 @@ jobs:
   # The NumPy selection split in two parts balanced by measured durations
   # (scripts/ci/regression_shards.py), next to the single job above while
   # their cost and completeness are measured: only on PRs labelled
-  # ci:numpy-shards.
+  # ci:numpy-shards (adding the label starts nothing until the next push).
   build-ubuntu-numpy-shard:
     if: contains(github.event.pull_request.labels.*.name, 'ci:numpy-shards')
     strategy:
@@ -107,6 +107,9 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Require every part to succeed
         run: |
           result='${{ needs.build-ubuntu-numpy-shard.result }}'
