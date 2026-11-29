@@ -1,10 +1,3 @@
-## Using ESBMC in industry?
-
-If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
-
-* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
-* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
-
 # The ESBMC model checker
 
 [![Zulip](https://img.shields.io/badge/social_chat-zulip-blue?logo=zulip)](https://systemsandsoftwaresecurity.zulipchat.com/join/6ajabxaurkcwl6tl3ify55jv/)
@@ -28,6 +21,13 @@ ESBMC implements state-of-the-art incremental BMC and *k*-induction proof-rule a
 We provide background materials and publications to help you understand what ESBMC can offer. These are available [online](https://ssvlab.github.io/esbmc/publications.html). For further information about our main components, check the ESBMC [architecture](https://github.com/esbmc/esbmc/blob/master/ARCHITECTURE.md).
 
 Our main website is [esbmc.org](http://esbmc.org). 
+
+### Using ESBMC in industry?
+
+If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
+
+* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
+* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
 
 ### Features
 
