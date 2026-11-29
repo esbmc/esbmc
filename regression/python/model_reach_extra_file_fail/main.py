@@ -1,5 +1,3 @@
-import heapq
+import math
 
-h: list[int] = []
-heapq.heappush(h, 1)
-assert h[0] == 2
+assert math.gcd(6, 9) == 2

@@ -1,5 +1,5 @@
-# Only this second file on the command line imports math: its ulp, and
-# what ulp calls, are converted although the entry file never names them.
+# The harness passes this file first, so it is the entry: it imports math and
+# never names gcd, which only the further file, main.py, calls.
 import math
 
-assert math.ulp(8.0) == 2.220446049250313e-16
+assert math.ulp(8.0) == 1.7763568394002505e-15
