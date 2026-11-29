@@ -218,8 +218,8 @@ private:
   {
     std::map<irep_idt, std::set<expr2tc>> parts;
     bool ok = true;
-    std::function<void(const expr2tc &)> read, locate;
-    read = [&](const expr2tc &e) {
+    std::function<void(const expr2tc &)> on_read, locate;
+    on_read = [&](const expr2tc &e) {
       if (is_nil_expr(e) || !ok)
         return;
       if (is_address_of2t(e))
@@ -230,7 +230,7 @@ private:
         parts[to_symbol2t(root).thename].insert(e);
         return locate(e);
       }
-      e->foreach_operand(read);
+      e->foreach_operand(on_read);
     };
     // The indices that locating an lvalue reads.
     locate = [&](const expr2tc &e) {
@@ -240,16 +240,16 @@ private:
           ok = reject(
             "checking data races on a global array indexed "
             "through a pointer");
-        read(to_index2t(e).index);
+        on_read(to_index2t(e).index);
         locate(to_index2t(e).source_value);
       }
       else if (is_member2t(e))
         locate(to_member2t(e).source_value);
       else if (!is_symbol2t(e))
-        read(e);
+        on_read(e);
     };
 
-    visit_accesses(instr, read, locate);
+    visit_accesses(instr, on_read, locate);
     for (const auto &[name, read_parts] : parts)
       if (ok && read_parts.size() > 1)
         ok = reject(
@@ -258,28 +258,28 @@ private:
     return ok;
   }
 
-  /// Calls \p read on what \p instr reads and \p locate on what it writes.
+  /// Calls \p on_read on what \p instr reads and \p locate on what it writes.
   template <typename R, typename L>
   static void visit_accesses(
     const goto_programt::instructiont &instr,
-    const R &read,
+    const R &on_read,
     const L &locate)
   {
     if (instr.is_assign())
     {
-      read(to_code_assign2t(instr.code).source);
+      on_read(to_code_assign2t(instr.code).source);
       locate(to_code_assign2t(instr.code).target);
       return;
     }
     if (!instr.is_function_call())
     {
-      read(instr.code);
-      read(instr.guard);
+      on_read(instr.code);
+      on_read(instr.guard);
       return;
     }
     const code_function_call2t &call = to_code_function_call2t(instr.code);
     for (const expr2tc &arg : call.operands)
-      read(arg);
+      on_read(arg);
     if (!is_nil_expr(call.ret))
       locate(call.ret);
   }
