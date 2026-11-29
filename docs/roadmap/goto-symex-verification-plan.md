@@ -12908,6 +12908,29 @@ tracks integer-typed values (`uintptr_t` holding an address), so only the
 pointer-free aggregate case is already skipped (`type_has_pointer`, #7521).
 The next step is the `get_original_name` memo in `assignment`.
 
+**Result of the three walks (2026-11-29).** `phi_function` now simplifies the
+merged guard once per merge, then runs `do_simplify` and `rename_own_type` on
+each new `if2t` node alone and renames the types of its two arms, instead of
+simplifying and renaming the whole tree once per variable. The guard still
+needs its simplify: the guard algebra does not simplify conjuncts, and without
+it `irep2_only_struct_literal_padding` keeps an unfolded `SAME-OBJECT` test from
+a function-pointer call and grows from 19 to 43 assignments. It is not
+type-renamed again, since `rename` renamed each conjunct's types when the
+branch was taken, and a non-const walk would clone the shared chain. For the
+value set, `assignment` maps only the arms of an `if2t` rhs back to their
+original names, since `value_sett::assign` assigns the two arms and never reads
+the condition (`value_set.cpp:1768`). `scalbrk` on macOS arm64, Debug,
+Bitwuzla, master `cdc0a3231d`, at N = 400 / 800: symex 2.24 / 8.63 s before,
+0.51 / 1.60 s after; slicing 1.35 / 5.58 s before, 0.80 / 3.22 s after;
+encoding 1.11 / 5.14 s before, 0.65 / 2.86 s after. `scalret`: symex
+2.16 / 8.61 s before, 0.49 / 1.64 s after. Assignments are unchanged on both,
+and assignments, VCCs and verdicts are unchanged on 950 `regression/esbmc`
+tests. `q3_exit_merge_pointer{,_fail}` pin the value set of a pointer merged at
+a loop exit: without the false arm's renaming the passing test fails. The
+growth is still super-linear, ×3.2 per doubling in symex and ×4 in slicing and
+encoding, because Q1's guard rebuild is untouched; the value-set skip is
+settled above.
+
 **Must not break.** R61, R62 and R82 were fixed by making `rename_type`
 rename every symbolic size, through pointer subtypes. The flag must be set
 before the first expression of such a type is renamed, so their regression
