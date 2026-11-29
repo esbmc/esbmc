@@ -2,4 +2,4 @@ CORE
 main.py
 --incremental-bmc
 ^VERIFICATION FAILED$
-^  FAILED +\[global\.assertion\.\d+\] +line +6 +assertion 
+^  FAILED +\[global\.assertion\.\d+\] +line +6 +assertion
