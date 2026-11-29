@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-28):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -17,8 +17,8 @@ one. A compound assignment to a narrow `_Atomic` object is recorded as a
 write, and accesses to an `_Atomic` object never race. A failed
 assumption, `abort()` included, stops only its own thread, also from inside
 a callee, and a join on a thread that ends returns. A thread's argument
-may be a value or a global's address, and a join may read its thread id
-from a global.
+may be a value or a global's address, and a thread id may be stored in and
+read from a global.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
@@ -31,7 +31,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-28.
+**Last updated:** 2026-11-29.
 
 ## 1. Goal
 
@@ -394,8 +394,9 @@ is not a scalar or an array of scalars.
 A join whose thread id reads a global, such as `pthread_join(t[i], 0)` with
 a global loop counter `i`, is accepted: the id is symbolic, and the join
 waits, under each value it may take, for the thread with that id
-(`partial_order_join_global*`). `pthread_create` into a global is still
-rejected.
+(`partial_order_join_global*`). `pthread_create` may also store the id in a
+global: the store is an update through the pointer argument, so a join in
+any thread reads it as an event (`partial_order_create_global*`).
 
 ## 5. Tests
 
