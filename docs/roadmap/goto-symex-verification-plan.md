@@ -12663,6 +12663,28 @@ and three `goto-transcoder` tests), and the macOS build's
 
 ---
 
+### M9 (WI-4 re-measured) — 2026-11-29, the probe stops at a Boost header on Ubuntu 24.04
+
+Measured at master `cdc0a3231`, Linux x86-64, Release, Z3, Ubuntu 24.04 with
+Boost 1.83 and LLVM 18. The §13 probe (`#include <goto-symex/state/renaming.h>`,
+`renaming::level1t l1;`, `--std c++23`) ends in 0.6 s with `PARSING ERROR`
+before conversion:
+
+```
+/usr/include/boost/program_options/errors.hpp:38:59: error: variable has
+incomplete type 'class BOOST_SYMBOL_VISIBLE'
+```
+
+The include chain is `renaming.h` to `util/expr/expr_util.h` to the Boost
+header. `BOOST_SYMBOL_VISIBLE` expands to nothing in that translation unit
+(`boost/config/detail/suffix.hpp:47`), so the class-head parse fails. This is
+the host-dependent parse failure the Status block already records for
+`goto_symex_state.h` with fmt 10, now with a second cause. WI-4's drivers
+(`level1t` set and read back, and its mutated twin) were not run here, so the
+immer release-path wall of 2026-09-25 to 09-27 is neither confirmed nor
+cleared on this host. Next step: find why the macro is empty under
+ESBMC's clang flags, or run WI-4 on the macOS host that parsed.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
