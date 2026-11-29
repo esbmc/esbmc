@@ -146,6 +146,7 @@ function_call_expr::function_call_expr(
     type_handler_(converter.get_type_handler()),
     function_type_(FunctionType::FreeFunction)
 {
+  converter_.refuse_unconverted_model_function(function_id_.to_string());
   get_function_type();
 }
 

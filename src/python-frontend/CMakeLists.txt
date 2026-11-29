@@ -89,6 +89,8 @@ add_library(pythonfrontend STATIC
             pythonmodelcache.c
             module/module_manager.cpp
             module/module_locator.cpp
+            module/model_reach.cpp
+            converter/converter_model_reach.cpp
             python_annotation/annotation_intrinsics.cpp
             python_annotation/annotation_parser.cpp
             python_annotation/annotation_utils.cpp

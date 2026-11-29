@@ -2223,6 +2223,22 @@ private:
     const std::string &obj_symbol_id);
 
   void refuse_misaligned_self_calls() const;
+
+  /// Whether `function_node`, a module-level function of an imported
+  /// operational model, is one the program cannot reach
+  /// (module/model_reach.h), in which case it is left unconverted and
+  /// recorded; --python-all-model-functions converts every one.
+  bool skips_unreachable_model_function(const nlohmann::json &function_node);
+  void
+  convert_function_statement(const nlohmann::json &element, code_blockt &block);
+  /// Fails loudly if any converted code refers to a model function left
+  /// unconverted: a wrong reachability guess must not become a call to a
+  /// function without a body, which would return any value.
+  void refuse_skipped_model_function_references() const;
+  /// Fails loudly if a call targets `id`, a model function left
+  /// unconverted: without its symbol the call would become an unsupported
+  /// call, an AttributeError or a conversion error of its own.
+  void refuse_unconverted_model_function(const std::string &id) const;
   void refuse_misaligned_self_call(
     const code_function_callt &call,
     const namespacet &ns) const;
@@ -4632,6 +4648,10 @@ private:
   /// sources (GitHub #4554). Owns the JSONs to keep their addresses stable
   /// across annotator calls.
   std::map<std::string, nlohmann::json> module_ast_pool_;
+  /// The model functions the program may reach, computed when the first is
+  /// converted, and the symbol ids of those left unconverted.
+  std::optional<std::unordered_set<std::string>> reachable_model_functions_;
+  std::unordered_set<std::string> skipped_model_functions_;
   /// Maps any symbol currently known to refer to an input() string
   /// (e.g. $input_str$N or a variable aliasing it) to its $input_len$N symbol
   /// ID
