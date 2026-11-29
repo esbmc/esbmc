@@ -384,6 +384,9 @@ check rejects 78. On them (Z3 4.8.12, 30 s, 4 jobs, 2026-11-28; all expect
 FAILED) `--partial-order` decides 29 (median 16.1 s on those both decide),
 times out on 28 and runs out of memory on `safe008_power.opt`; the default
 decides 45 (median 0.3 s). Both decide 26 and agree on all of them.
+Taking a global pointer's address in a global or static initialiser, which
+runs in `__ESBMC_main`, is rejected too; it had hidden a write through the
+address (#11234, `partial_order_reject_pointer_address_{init,static}`).
 
 `pthread_create` passes a thread argument other than NULL if it is a value,
 which the thread receives as it was at the spawn, or a global's address, which
