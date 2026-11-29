@@ -201,7 +201,6 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "k-induction",
         "k-induction-parallel",
         "termination",
-        "data-races-check-only",
         "lock-order-check",
         "atomicity-check",
         "ltl",
@@ -531,6 +530,10 @@ int esbmc_parseoptionst::do_partial_order(
   optionst &options,
   goto_functionst &goto_functions)
 {
+  // --data-races-check-only narrows the interleavings the scheduler explores;
+  // --partial-order explores none, so it runs the plain race check.
+  if (options.get_bool_option("data-races-check-only"))
+    options.set_option("data-races-check", true);
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),

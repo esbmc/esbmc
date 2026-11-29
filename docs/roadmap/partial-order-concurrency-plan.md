@@ -1,13 +1,14 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-28):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
 in loops, mutexes, condition variables, `pthread_exit` and the scheduler
 intrinsics phase 1 lists, without assumptions, and checks data races on
-scalars and deadlocks on mutexes and joins. Its counterexamples list steps
+scalars and deadlocks on mutexes and joins, also under
+`--data-races-check-only`. Its counterexamples list steps
 in the order the solver's clocks give them, and its violation witnesses carry
 thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
@@ -31,7 +32,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-28.
+**Last updated:** 2026-11-29.
 
 ## 1. Goal
 
@@ -396,6 +397,11 @@ a global loop counter `i`, is accepted: the id is symbolic, and the join
 waits, under each value it may take, for the thread with that id
 (`partial_order_join_global*`). `pthread_create` into a global is still
 rejected.
+
+`--data-races-check-only` limits the default's interleavings to the race
+claims; `--partial-order` has none to limit, so it runs `--data-races-check`
+(`partial_order_races_only*`). Of the 40 pthread tests in `esbmc-unix{,2}`
+that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 
 ## 5. Tests
 
