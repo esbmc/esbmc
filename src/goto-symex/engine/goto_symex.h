@@ -1535,13 +1535,43 @@ protected:
     expr2tc value;
   };
 
+  /** The values of an arm subject (an index into arm_subjects) that satisfy a
+   *  condition lie in [lo, hi). */
+  struct arm_range
+  {
+    size_t subject;
+    std::optional<BigInt> lo;
+    std::optional<BigInt> hi;
+  };
+
+  struct negated_arm
+  {
+    expr2tc negation;
+    std::shared_ptr<const std::vector<arm_range>> ranges;
+  };
+
   struct member_store_collector
   {
     expr2tc base;
     std::vector<member_store> stores;
     /** not2t of the enclosing arms' conditions, applied at the leaves. */
-    std::vector<expr2tc> negated_arms;
+    std::vector<negated_arm> negated_arms;
+    /** The distinct expressions the arm conditions bound by constants. */
+    std::vector<expr2tc> arm_subjects;
   };
+
+  static void narrow_arm_range(
+    std::vector<arm_range> &ranges,
+    size_t subject,
+    const std::optional<BigInt> &lo,
+    const std::optional<BigInt> &hi);
+  static void collect_arm_ranges(
+    const expr2tc &cond,
+    std::vector<expr2tc> &subjects,
+    std::vector<arm_range> &ranges);
+  static bool arm_ranges_disjoint(
+    const std::vector<arm_range> &a,
+    const std::vector<arm_range> &b);
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;

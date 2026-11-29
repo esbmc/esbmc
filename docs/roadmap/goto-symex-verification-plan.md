@@ -12997,6 +12997,29 @@ before / after: M = 32 0.087 / 0.026 s, M = 64 0.317 / 0.060 s, M = 128
 of the new branches. `struct_arm_guards{,_fail}` pin the verdicts; they pass
 without the change too, so the speed-up is measured, not asserted by a test.
 
+**Item 1, the disjointness test itself (2026-11-29, Linux x86-64, Release, Z3,
+master `6705b1841`).** After item 1 the probe still grew about ×3.5 per
+doubling. Callgrind on `s9785_int` at M = 1024 put `narrow_arm_range` (29%
+inclusive) and `expr2t::cmp` under `symex_assign_exclusive_if`: each arm
+re-extracted the ranges of every outer arm and compared subjects deeply. The
+ranges are now computed once per arm, kept beside its negation, and subjects
+are interned to an index per assignment. A probe with one store at a nondet
+base and eight stores (`--no-slice --unwind 1`, symex time, three runs each),
+before / after: `int` M = 512 0.21 to 0.27 / 0.11 s, M = 1024 0.81 to 0.85 /
+0.36 to 0.40 s; `arr` M = 512 0.62 to 0.71 / 0.53 to 0.60 s, M = 1024 2.3 to
+2.7 / 1.8 to 2.1 s. Total instructions at `int` M = 1024 fell from 8.9 G to
+5.3 G. Growth is still about ×3.5 per doubling for both: the outer-arm list is
+still scanned per arm, and `arr` is dominated by something else. Not done: an
+interval index over the outer arms, `arr`'s profile, item 2, `altera_jtaguart`,
+the Bitwuzla run, the corpus oracles and the Mode C proof. Of 38 related
+regression tests (`github_9785`, `intptr_struct`, `struct_arm_guards`,
+`github_9221`, `byte_update`), 36 pass; `github_9785_int_base_stores{,_fail}`
+do not finish in 280 s on this host (Ubuntu's Z3 4.8.12) with or without the
+change, with 166 assignments both ways. `--program-only` on
+the `arr` probe at M = 512 does not finish in 20 s on the base build (the
+`c_expr2stringt::get_symbols` printer), so the times above are the "Symex
+completed" line, taken before the print.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:

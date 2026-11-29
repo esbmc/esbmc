@@ -1269,19 +1269,9 @@ void goto_symext::symex_assign_member(
     member.source_value, full_lhs, new_rhs, full_rhs, guard, hidden);
 }
 
-namespace
-{
-/* The values of subject satisfying a condition lie in [lo, hi). */
-struct arm_range
-{
-  expr2tc subject;
-  std::optional<BigInt> lo;
-  std::optional<BigInt> hi;
-};
-
-void narrow_arm_range(
+void goto_symext::narrow_arm_range(
   std::vector<arm_range> &ranges,
-  const expr2tc &subject,
+  size_t subject,
   const std::optional<BigInt> &lo,
   const std::optional<BigInt> &hi)
 {
@@ -1298,12 +1288,21 @@ void narrow_arm_range(
 
 /* Ranges implied by the conjuncts of cond that bound a subject by constants.
  * Other conjuncts only shrink the set further, so ignoring them is sound. */
-void collect_arm_ranges(const expr2tc &cond, std::vector<arm_range> &ranges)
+void goto_symext::collect_arm_ranges(
+  const expr2tc &cond,
+  std::vector<expr2tc> &subjects,
+  std::vector<arm_range> &ranges)
 {
+  auto index_of = [&subjects](const expr2tc &subject) {
+    auto it = std::find(subjects.begin(), subjects.end(), subject);
+    if (it == subjects.end())
+      it = subjects.insert(subjects.end(), subject);
+    return static_cast<size_t>(it - subjects.begin());
+  };
   if (is_and2t(cond))
   {
-    collect_arm_ranges(to_and2t(cond).side_1, ranges);
-    collect_arm_ranges(to_and2t(cond).side_2, ranges);
+    collect_arm_ranges(to_and2t(cond).side_1, subjects, ranges);
+    collect_arm_ranges(to_and2t(cond).side_2, subjects, ranges);
   }
   else if (is_equality2t(cond))
   {
@@ -1314,37 +1313,37 @@ void collect_arm_ranges(const expr2tc &cond, std::vector<arm_range> &ranges)
       const BigInt c =
         to_constant_int2t(rhs_const ? eq.side_2 : eq.side_1).value;
       narrow_arm_range(
-        ranges, rhs_const ? eq.side_1 : eq.side_2, c, c + BigInt(1));
+        ranges, index_of(rhs_const ? eq.side_1 : eq.side_2), c, c + BigInt(1));
     }
   }
   else if (is_lessthan2t(cond) && is_constant_int2t(to_lessthan2t(cond).side_2))
   {
     const lessthan2t &lt = to_lessthan2t(cond);
-    narrow_arm_range(ranges, lt.side_1, {}, to_constant_int2t(lt.side_2).value);
+    narrow_arm_range(
+      ranges, index_of(lt.side_1), {}, to_constant_int2t(lt.side_2).value);
   }
   else if (
     is_greaterthanequal2t(cond) &&
     is_constant_int2t(to_greaterthanequal2t(cond).side_2))
   {
     const greaterthanequal2t &ge = to_greaterthanequal2t(cond);
-    narrow_arm_range(ranges, ge.side_1, to_constant_int2t(ge.side_2).value, {});
+    narrow_arm_range(
+      ranges, index_of(ge.side_1), to_constant_int2t(ge.side_2).value, {});
   }
 }
 
-bool arms_disjoint(const expr2tc &a, const expr2tc &b)
+bool goto_symext::arm_ranges_disjoint(
+  const std::vector<arm_range> &a,
+  const std::vector<arm_range> &b)
 {
-  std::vector<arm_range> ra, rb;
-  collect_arm_ranges(a, ra);
-  collect_arm_ranges(b, rb);
-  for (const arm_range &x : ra)
-    for (const arm_range &y : rb)
+  for (const arm_range &x : a)
+    for (const arm_range &y : b)
       if (
         x.subject == y.subject &&
         ((x.hi && y.lo && *x.hi <= *y.lo) || (y.hi && x.lo && *y.hi <= *x.lo)))
         return true;
   return false;
 }
-} // namespace
 
 void goto_symext::symex_assign_exclusive_if(
   const expr2tc &lhs,
@@ -1357,8 +1356,8 @@ void goto_symext::symex_assign_exclusive_if(
   // An arm is guarded by its own condition and the negation of each outer
   // arm's, but a negation its condition already implies is left out, so the
   // guards stay linear in the number of arms when their ranges are disjoint.
-  std::vector<expr2tc> &negated = member_stores->negated_arms;
-  const std::vector<expr2tc> outer = negated;
+  std::vector<negated_arm> &negated = member_stores->negated_arms;
+  std::vector<negated_arm> outer = std::move(negated);
   const if2t &ifval = to_if2t(lhs);
   const expr2tc cond = ifval.cond;
   expr2tc rhs_copy = rhs;
@@ -1369,24 +1368,28 @@ void goto_symext::symex_assign_exclusive_if(
       symex_assign_rec(arm, full_lhs, value, full, guard, hidden);
     else
     {
-      for (const expr2tc &n : negated)
-        guard.add(n);
+      for (const negated_arm &n : negated)
+        guard.add(n.negation);
       symex_assign_rec(arm, full_lhs, value, full, guard, hidden);
     }
     guard = old_guard;
   };
 
+  std::vector<arm_range> ranges;
+  collect_arm_ranges(cond, member_stores->arm_subjects, ranges);
   negated.clear();
-  for (const expr2tc &n : outer)
-    if (!arms_disjoint(cond, to_not2t(n).value))
+  for (const negated_arm &n : outer)
+    if (!arm_ranges_disjoint(ranges, *n.ranges))
       negated.push_back(n);
   guard.add(cond);
   assign_arm(ifval.true_value, rhs, full_rhs);
 
-  negated = outer;
-  negated.push_back(not2tc(cond));
+  negated = std::move(outer);
+  negated.push_back(
+    {not2tc(cond),
+     std::make_shared<const std::vector<arm_range>>(std::move(ranges))});
   assign_arm(ifval.false_value, rhs_copy, full_rhs);
-  negated = outer;
+  negated.pop_back();
 }
 
 void goto_symext::symex_assign_if(
