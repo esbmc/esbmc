@@ -4956,3 +4956,19 @@ No source changed. Deleting the whole-body call still needs the three decline or
 aborts (the block case already aborts in the fallback, so it is the closest), and
 `--no-irep2-native-body` removed with it. Not run: SV-COMP, other solvers, the full `-L esbmc`
 suite (113 switch/label/goto/for/native regressions and the 901 non-regression ctest cases pass).
+
+## 93. A non-code statement slot aborts in the native body (2026-11-29)
+
+§92 found that the final `return false` of `convert_native_rec` is reached only for a non-code
+expression in a statement slot, and that the legacy converter gives such a slot no meaning: the
+block case aborts, and the label and `for`-init cases pass the expression to `to_code`. The arm now
+logs the expression and aborts, as `convert_block` does, so the three decline origins of §92 no
+longer reach the whole-body fallback. Behaviour for a code operand is unchanged. A frontend
+never builds a non-code statement, so no regression test reaches the arm.
+
+`unit/goto-programs/native_decline_guards` now checks that the native path takes each of the three
+shapes with a code operand and that a forked child aborts with SIGABRT for a non-code one.
+Restoring `return false` fails all three abort cases.
+
+Remaining in Phase 1: `--no-irep2-native-body` and the whole-body call it keeps alive. Not run:
+SV-COMP, other solvers.

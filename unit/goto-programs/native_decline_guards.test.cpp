@@ -1,12 +1,11 @@
 /*******************************************************************
- Module: the native dispatcher's decline path
+ Module: the native dispatcher's non-code statement slot
 
- convert_native_rec returns false for a statement slot that holds a
- non-code expression, and every enclosing statement passes the
- decline up. try_convert_body_native must then leave dest untouched,
- and a decline must not leave a scope-exit entry on the destructor
- stack, so the whole-body fallback re-converts from a clean state
- (frontends-to-irep2.md §92).
+ A statement slot that holds a non-code expression has no meaning in
+ the legacy converter either, so the native dispatcher aborts on it
+ instead of handing the body to the whole-body fallback
+ (frontends-to-irep2.md §92, §93). A code operand in the same slot is
+ taken natively.
 \*******************************************************************/
 
 #define CATCH_CONFIG_MAIN
@@ -17,6 +16,9 @@
 #include <util/lang/c_types.h>
 #include <irep2/irep2_utils.h>
 #include <functional>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace
 {
@@ -47,9 +49,9 @@ const char *const SRC =
 
 using shapet = std::function<expr2tc(const expr2tc &stmt, const expr2tc &x)>;
 
-// Convert `make(stmt)` as the body of a function and report whether the
-// native dispatcher took it. A decline must leave dest empty and the
-// destructor stack as it found it.
+// Convert `make(stmt)` as the body of a function. A code operand must be
+// taken natively; a non-code one must abort the process, which is observed
+// in a forked child.
 bool native_accepts(const shapet &make, bool code_operand)
 {
   std::string src = SRC;
@@ -76,32 +78,43 @@ bool native_accepts(const shapet &make, bool code_operand)
   goto_functionst functions;
   test_convertt conv(p.context, opts, functions);
 
-  goto_programt dest;
-  const bool taken = conv.try_convert_body_native(body2, dest);
-  if (!taken)
+  if (code_operand)
   {
-    CHECK(dest.instructions.empty());
-    CHECK(conv.destructor_depth() == 0);
+    goto_programt dest;
+    return conv.try_convert_body_native(body2, dest);
   }
-  return taken;
+
+  const pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0)
+  {
+    goto_programt dest;
+    conv.try_convert_body_native(body2, dest);
+    _exit(0);
+  }
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  CHECK(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGABRT);
+  return false;
 }
 
-void require_declined_only_for_non_code(const shapet &make)
+void require_aborts_only_for_non_code(const shapet &make)
 {
   CHECK(native_accepts(make, true));
   CHECK_FALSE(native_accepts(make, false));
 }
 } // namespace
 
-TEST_CASE("a non-code block operand is declined", "[goto-convert][irep2]")
+TEST_CASE("a non-code block operand aborts", "[goto-convert][irep2]")
 {
-  require_declined_only_for_non_code(
+  require_aborts_only_for_non_code(
     [](const expr2tc &s, const expr2tc &) { return s; });
 }
 
-TEST_CASE("a non-code for init is declined", "[goto-convert][irep2]")
+TEST_CASE("a non-code for init aborts", "[goto-convert][irep2]")
 {
-  require_declined_only_for_non_code([](const expr2tc &s, const expr2tc &) {
+  require_aborts_only_for_non_code([](const expr2tc &s, const expr2tc &) {
     return code_for2tc(
       s,
       gen_true_expr(),
@@ -110,9 +123,9 @@ TEST_CASE("a non-code for init is declined", "[goto-convert][irep2]")
   });
 }
 
-TEST_CASE("a non-code label body is declined", "[goto-convert][irep2]")
+TEST_CASE("a non-code label body aborts", "[goto-convert][irep2]")
 {
-  require_declined_only_for_non_code([](const expr2tc &s, const expr2tc &) {
+  require_aborts_only_for_non_code([](const expr2tc &s, const expr2tc &) {
     return code_label2tc(irep_idt("L"), s);
   });
 }
