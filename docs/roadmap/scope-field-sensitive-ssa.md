@@ -40,6 +40,9 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3 on master `44e635961`: Python, C and C++ keep every verdict under Z3
+> with the flag forced on (§8.48); Bitwuzla, trace-text classification,
+> k-induction, asserts and SV-COMP are not measured.
 > Phase 3, `struct_array_ite_new_index_fail`'s Z3 timeout is fixed in draft
 > `feat/field-sensitive-ssa-phase3-whole-copy-only` (§8.46).
 > Phase 3, first part (nested structs; arrays of structs by constant index are
@@ -2775,3 +2778,36 @@ appended against not, one run each, verdict line compared.
 Not measured: Bitwuzla (not installed), the Python suite, trace text
 diffs, the assert-enabled build, the unreachability harnesses, SV-COMP. The
 Phase 3 gate stays unmet on those.
+
+### 8.48 Phase 3: Python, C and C++ with the flag forced on, master `44e635961`
+
+Z3 4.13.3 (the build's downloaded copy), RelWithDebInfo, 4 cores, `CORE`
+tests, `--smtlib` tests and tests that already pass the flag removed, each
+command run without and with `--field-sensitive-ssa`, 30 s per run, 3-4 runs
+in parallel (2 for the last 225 Python tests after an out-of-memory kill).
+Compared: exit code, then the output with timing lines, `(N assignments)`,
+the "splits" notice and temporary model paths removed.
+
+| Suite | Tests run | Timeouts (either side) | Verdict changes |
+|---|---|---|---|
+| Python (all 9386) | 9386 | 131 over all three suites | 0 |
+| `regression/esbmc` | 3694 | | 0 |
+| `regression/esbmc-cpp/cpp` | 1378 | | 0 |
+
+- Of the timeouts, 2 finished without the flag and timed out with it,
+  `tagged_arg_function` and `tagged_attr_store`. Run alone, both report
+  `VERIFICATION SUCCESSFUL` both ways: 14 s without and 45 s with the flag
+  for `tagged_arg_function`, 23 s and 36 s for `tagged_attr_store`. The flag
+  is slower on both.
+- `tagged_attr_store` once returned signal 9 with the flag when 4 runs
+  shared the 15 GB host; the kernel had killed a process for lack of memory.
+- Output changes remain in a minority of tests (the sweep also counts
+  nondet values and the pointer names §8.7 accepts). The ones inspected were
+  the thread warning `--field-sensitive-ssa is ignored: the program may
+  create threads`, temporary-variable addresses and temporary paths. The
+  rest of the output differences were not classified one by one, so the
+  trace-text half of the gate is not met.
+
+Not measured: Bitwuzla (cadical 2.1.x cannot be downloaded here and the
+Ubuntu 1.7.4 lacks `tracer.hpp`), the k-induction suite, the assert-enabled
+build, the unreachability harnesses, SV-COMP. The Phase 3 gate stays unmet.
