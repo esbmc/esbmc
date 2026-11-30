@@ -13038,6 +13038,21 @@ solver and `scalret` 0.02 / 0.07 / 0.16 / 0.67 s; that is §16.4's solver
 cost, not slicer or encoder. Not done: a profile (this build has no symbols),
 Bitwuzla, and a count of distinct `expr2t *` per pass.
 
+**Re-measured with the Q1 and Q3 fixes in (2026-11-30, Linux x86-64, Release,
+Z3, master `a484c2194`).** `scalbrk` and `scalret` with `--unwind N
+--no-unwinding-assertions --smt-formula-only`, N = 1600 / 3200 / 6400 / 12800,
+two runs each, range over the runs. Symex 0.21 to 0.23 / 0.41 to 0.46 / 0.89
+to 1.12 / 1.95 to 2.07 s for `scalbrk` and 0.21 / 0.43 to 0.46 / 1.02 to 1.11 /
+2.16 to 2.32 s for `scalret`. Slicing 0.07 to 0.09 / 0.18 to 0.23 / 0.39 to 0.69
+/ 0.77 to 0.87 s and 0.06 to 0.08 / 0.18 to 0.21 / 0.41 to 0.53 / 0.96 to 1.18 s.
+Encoding to solver 0.09 to 0.11 / 0.22 to 0.26 / 0.52 to 0.78 / 1.28 to 1.36 s
+and 0.08 to 0.10 / 0.22 to 0.24 / 0.54 to 0.72 / 1.38 to 1.96 s. Growth is ×1.9
+to ×2.7 per doubling in all three passes, so Q4 is closed: no structural-hash
+memo and no fix of its own. Assignments are 14N + 16 before slicing and 6N + 2
+(`scalbrk`) or 5N + 2 (`scalret`) after. Not done: Bitwuzla (not installable
+in this sandbox), a profile, and a count of distinct `expr2t *` per pass, which
+the linear growth makes moot.
+
 #### Q5. A store through an integer-derived pointer guards each member by every other member (P1, symex)
 
 For an object reached at an unknown offset, `construct_from_dyn_struct_offset`
