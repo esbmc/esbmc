@@ -1,79 +1,86 @@
 # NumPy regression runtime
 
-What the NumPy regression costs, why, and what this work changed. The suite
-was dominated by a fixed cost every test paid, not by slow tests: a trivial
-NumPy program spent most of its run converting the `numpy` and `math`
-operational models.
+**Updated:** 2026-11-29. The NumPy suite (2609 tests) takes about 60 % less
+time than before #11228, with no test removed and no regression found.
 
-## Where the time went
+| | Before | After |
+|---|---|---|
+| NumPy tests in CI, at `-j3` | 103 to 115 min | 44 min (median of 7 runs, 36 to 53) |
+| Local wall time, at `-j3` (median of 3 rounds) | 5885 s | 2091 s |
+| Local summed time (median of 3 rounds) | 17639 s | 6255 s |
+| Median test, local | 6.4 to 7.4 s | 2.0 to 2.2 s |
+| Trivial NumPy program, local | 5.6 s | 1.6 s |
 
-Before the change, on the measurement host below:
+## Done
 
-| | Time |
-|---|---|
-| Trivial NumPy program (`import numpy`, one array, one assert) | 5.6 s |
-| Trivial Python program | 0.7 s |
-| of the NumPy one: parser canonicalising `numpy.py` and `math.py` | 1.2 s |
-| of the NumPy one: converting every function of both models | 2.8 s |
-| Median NumPy regression test | 6.4 to 7.4 s |
-| Largest single test | 0.3 % of the suite's summed time |
+The cost was not slow tests: every test parsed and converted the whole `numpy`
+and `math` models.
 
-## What changed
+- **Parsed models are cached at build time** (`parser/model_cache.py`). A
+  different interpreter, parser source or model, or a damaged entry, falls
+  back to parsing.
+- **Only the model functions a program can reach are converted**
+  (`module/model_reach.cpp`, `converter/converter_model_reach.cpp`). A call or
+  reference to one left out is an internal error.
+  `--python-all-model-functions` converts all of them, as does a run with
+  several files on the command line.
+- **Per-test timings in CI** (`scripts/ci/regression_timing_report.py`): the
+  NumPy job's summary and its `numpy-timing-<run>-<attempt>` artifact.
 
-- **Canonicalised models are built once** (`parser/model_cache.py`). The
-  parser's canonical form of each model depends only on the model and on the
-  parser's own sources, so the build computes it for every model and bundles
-  it into `esbmc`. A run takes it when the interpreter, the parser sources and
-  the model are those it was built from, and parses as before otherwise. The
-  JSON the parser hands the converter is unchanged.
-- **Only reachable model functions are converted**
-  (`module/model_reach.cpp`, `converter/converter_model_reach.cpp`). A
-  module-level function of an imported model is converted only if the
-  program, a non-model module, model code outside functions, an already
-  included function, or the converter itself (`np.array`, `np.transpose`,
-  `__ESBMC_*` helpers) names it. A call to one left out is an internal error,
-  never a bodyless function. `--python-all-model-functions` converts all of
-  them.
-- **Timing evidence in CI** (`scripts/ci/regression_timing_report.py`). The
-  NumPy job publishes its JUnit file, inventory, per-test durations and run
-  configuration as the `numpy-timing-<run>-<attempt>` artifact and a summary.
+Checked over about 13,100 tests of the Python-frontend suites:
 
-No regression test was removed, migrated to a unit test or minimised: no
-byte-identical or normalised duplicate exists, and with the fixed cost gone
-the slowest test is still below 1 % of the summed time.
+- The parser's JSON is the same with and without the cache, apart from a few
+  dict-comprehension programs whose output already varied between runs.
+- The GOTO program is the same with and without the reachability cut, apart
+  from the functions left out, the initialisation of globals nothing refers to
+  any more, programs that vary between runs anyway and, in 174 tests, the
+  order of uncaught-exception properties (#7778).
+- The NumPy suite passes in every round, before and after. The other suites
+  ran in full only with the change: 16 failures in 10498 tests at a 120 s cap.
+  Run alone, each of the 16 gives the same result with the previous binary: 15
+  fail with both and one `cmath` test passes with both.
+
+## Remaining
+
+Nothing is needed to keep the gain. Decisions and limits:
+
+- **Splitting the NumPy job is not planned.** It is not expected to shorten a
+  PR: in the runs below the Python job took 37 to 94 minutes longer. The opt-in
+  shards of #11228 never ran in CI and were removed in #11258.
+- **The comparisons above do not run in CI.** They were one-off scripts. At
+  run time the guard is the internal error.
+
+## Could be done
+
+By expected effect; none is started, and the gains are estimates.
+
+1. **Split the Python job.** It outlasted the NumPy job in every run below. The
+   timing report is not specific to NumPy, but this job has no timing evidence
+   yet, and the shard planner would come back from before #11258. Outside the
+   NumPy work.
+2. **Build once for all test jobs.** The default, Python, NumPy and other-Python
+   jobs each build the same configuration; the NumPy one spends 12 to 26
+   minutes on it. Testing one shared build saves runner time and makes
+   splitting a job cheap, but the tests then wait for the build job.
+3. **Cut the fixed cost that is left.** A trivial NumPy program takes 1.6 s and
+   a trivial Python one 0.6 s; over 2609 tests the difference is about 40 % of
+   the summed time. Of that 1 s, about 0.55 s is parsing (1.0 s against 0.4 s
+   with `--parse-tree-only`) and the rest conversion. Profile it first;
+   loading only the model functions the program can reach is one candidate.
+4. **Shrink the slow linear algebra tests.** The 26 to 29 tests over 10 s are
+   1 % of the suite and about 10 % of its summed time.
+5. **Make the parser's output reproducible** for dict comprehensions
+   (`dictcomp_over_items`, `github_5444_dictcomp_*`, QuixBugs `knapsack`). No
+   speed gain: it lets the JSON comparison run in CI.
 
 ## Measurements
 
-Host: Intel i7-1360P (16 threads), 15.6 GB, Ubuntu, RelWithDebInfo, Bitwuzla
-and Z3, Python 3.12.3, CTest 3.28.3. Each round is the CI NumPy selection
-(`-L '^numpy/$' -LE python-intensive`, 2609 tests) at `-j3`,
-`ESBMC_REGRESS_TIMEOUT=120`, 4096 MB per test and the CI memory resource
-budget. Before and after rounds alternate, the before rounds running the
-binary built from the parent of the frontend changes.
+CI, in minutes, from the Actions API on 2026-11-29: the last run of #11228 and
+six runs of other PRs started after its merge. The NumPy job passed in all.
+They differ in revision, runner and ccache state, so they are not a controlled
+comparison.
 
-| Round | Wall s | Sum s | Median s | p95 s | Max s | Failed |
-|---|---|---|---|---|---|---|
-| before 1 | 6685 | 20033 | 7.38 | 8.61 | 60.1 | 0 |
-| before 2 | 5885 | 17639 | 6.58 | 6.98 | 49.8 | 0 |
-| before 3 | 5825 | 17460 | 6.37 | 7.86 | 50.5 | 0 |
-| after 1 | 2180 | 6523 | 2.21 | 2.63 | 48.5 | 0 |
-| after 2 | 2091 | 6255 | 2.14 | 2.52 | 46.8 | 0 |
-| after 3 | 2002 | 5990 | 2.04 | 2.40 | 44.8 | 0 |
-
-The medians fall from 5885 s to 2091 s of wall time and from 17639 s to
-6255 s of summed time, 64.5 % each, against targets of 30 % and 35 % fixed
-before either change. Round 1 before ran while the host did other work; the
-other five did not. Three rounds give the spread, not a significance test.
-
-### On the CI runner
-
-Before the change, the public PR runs spent 103 to 115 minutes in the NumPy
-job's tests and 9.5 to 16.8 minutes building. After it, the last run of the
-pull request that made it (#11228) and six runs of other pull requests started
-after it was merged, all on 2026-11-29, took, in minutes from the job and step
-timestamps of the Actions API:
-
-| Run | Tests | Build | NumPy job | Python job |
+| Run | NumPy tests | Build | NumPy job | Python job |
 |---|---|---|---|---|
 | 46289086147 (#11228) | 39.3 | 21.5 | 61.5 | 155.1 |
 | 46308898265 | 40.0 | 25.7 | 66.1 | 127.9 |
@@ -84,65 +91,16 @@ timestamps of the Actions API:
 | 46323566923 | 52.8 | 13.3 | 66.7 | 103.6 |
 | Median | 44.4 | 13.3 | 61.5 | 125.4 |
 
-The NumPy job passed in all seven. Its tests take 44 minutes (median, 36 to 53)
-where they took 103 to 115: 49 % less comparing the slowest run after with the
-fastest before, about 60 % less at the median. The runs differ in revision,
-runner and ccache state, so this is not the controlled comparison the local
-rounds are.
+Local: i7-1360P, 15.6 GB, RelWithDebInfo, Bitwuzla and Z3, Python 3.12.3,
+CTest 3.28.3; `-L '^numpy/$' -LE python-intensive` at `-j3`, 120 s and 4096 MB
+per test, before and after rounds alternating. The host was busy during the
+first before round.
 
-## Validation
-
-- **Parser output.** For each of the 13,093 tests of every Python-frontend
-  suite, the JSON the parser writes with and without the cache was compared.
-  All agree except the entry module of a few dict-comprehension programs,
-  whose output already varies from run to run without the cache; for those,
-  both paths produce the same set of outputs over repeated runs.
-- **GOTO program.** For each test of every Python-frontend suite, the GOTO
-  program (`--goto-functions-only`) with and without
-  `--python-all-model-functions` was compared function by function, after
-  normalising temporary counters, temporary directories and instruction
-  numbers. The only differences are the functions left out, the
-  initialisation of globals nothing refers to any more, and, in 174 tests,
-  the order of the uncaught-exception properties in `__ESBMC_main`, which
-  `remove_exceptions` takes from string-interning order (#7778). Tests whose
-  two runs differ also differ between two runs without the change.
-- **Verdicts.** The NumPy suite passes in every round above, and again with
-  the final binary (2004 s). The other Python-frontend suites (`python/`,
-  QuixBugs, HumanEval, TypeEvalPy, contracts, MOPSA, consensus, coverage,
-  AI-generated, LLM and `python-intensive`, 10498 runs at a 120 s cap and
-  `-j6`) fail the same 16 tests with and without the change: six in
-  `python/` fail alike with the parent's binary, and the `python-intensive`
-  `cmath` ones run close to the cap (each passes or times out alike for both
-  binaries when run alone).
-- **Several files on the command line** convert every model function, since
-  a further file's imports reach the module pool only after the first model
-  is converted (`regression/python/model_reach_extra_file_*`).
-
-## Rolling back
-
-- `--python-all-model-functions` restores converting every model function.
-- A cache built for another interpreter or other parser sources is ignored;
-  removing `model_cache.pickle` from the bundle (`src/python-frontend/
-  CMakeLists.txt`) restores parsing every model.
-
-## Not done
-
-- **The Python job stays on the PR's critical path** (98 to 157 minutes
-  before, 100 to 155 in the runs above, so no gain shows through the spread).
-- **The comparisons above are not in the tree.** The parser-JSON and GOTO
-  comparisons were one-off scripts with host-specific paths and heuristic
-  normalisation; nothing checks in CI that a predicted-unreachable function is
-  one a full conversion would also leave unused. What guards it at run time is
-  the internal error on a call or reference to a function left out.
-
-## Found on the way, outside NumPy
-
-- **The parser's output varies between runs** for some dict-comprehension
-  programs (`regression/python/dictcomp_over_items`,
-  `github_5444_dictcomp_*`, `param_dict_tuple_comp`, `typed_dict_defaultdict`,
-  QuixBugs `knapsack` and `shortest_path*`): two runs of the same parser on
-  the same file write different entry-module JSON, with or without these
-  changes. Verdicts agree, but the converted program is not reproducible.
-- **The order of the uncaught-exception properties follows string interning**
-  in `remove_exceptions`, so any change to what the frontend converts first
-  can renumber those claims, as #7778 noted.
+| Round | Wall s | Sum s | Median s | Max s | Failed |
+|---|---|---|---|---|---|
+| before 1 | 6685 | 20033 | 7.38 | 60.1 | 0 |
+| before 2 | 5885 | 17639 | 6.58 | 49.8 | 0 |
+| before 3 | 5825 | 17460 | 6.37 | 50.5 | 0 |
+| after 1 | 2180 | 6523 | 2.21 | 48.5 | 0 |
+| after 2 | 2091 | 6255 | 2.14 | 46.8 | 0 |
+| after 3 | 2002 | 5990 | 2.04 | 44.8 | 0 |
