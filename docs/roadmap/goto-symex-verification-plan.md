@@ -12881,6 +12881,18 @@ symex at N = 1600 / 3200 / 6400, `--no-unwinding-assertions
 done: Bitwuzla, the full corpus under both solvers, claim counts, a growth test
 that does not depend on wall time, and the Mode C proof.
 
+**Growth gate (2026-11-30, Linux x86-64, Release, Z3, master `399b6f767`).**
+`q1_exit_merge_growth{,_fail}` run `scalbrk` at `--unwind 400` and pin the
+assignment count (5,616) and, for the passing one, the count left after
+slicing (2,402). The count is 14N + 16, so a change that makes the exit merge
+emit more assignments per iteration fails the test whatever the machine's
+speed. It does not detect a slowdown that leaves the count alone: the quadratic
+Q1 fixed was in guard walks, not in assignments, and no regression test here
+can see it without a clock. Symex alone, `--no-unwinding-assertions
+--smt-formula-only`, N = 800 / 1600 / 3200 / 6400: 0.123 / 0.231 / 0.474 /
+1.111 s, ×1.9 to ×2.3 per doubling. Not done: Bitwuzla, claim counts over the
+full corpus, the Mode C proof.
+
 #### Q2. The guard walks clone every node they pass (P2, symex, constant factor)
 
 `cached_prefix_expr` (`irep2_guard.cpp:131`) and `common_pointer_prefix_size`
