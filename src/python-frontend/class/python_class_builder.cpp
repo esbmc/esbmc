@@ -185,6 +185,28 @@ static bool is_inert_async_def(const nlohmann::json &def)
   return true;
 }
 
+static bool is_unpacking_assign(const nlohmann::json &stmt)
+{
+  if (stmt.value("_type", "") != "Assign")
+    return false;
+  const std::string kind = stmt["targets"][0].value("_type", "");
+  return kind == "Tuple" || kind == "List";
+}
+
+static void collect_unpacked_names(
+  const nlohmann::json &target,
+  std::vector<std::string> &names)
+{
+  const std::string kind = target.value("_type", "");
+  if (kind == "Name")
+    names.push_back(target["id"].get<std::string>());
+  else if (kind == "Starred")
+    collect_unpacked_names(target["value"], names);
+  else if (kind == "Tuple" || kind == "List")
+    for (const auto &elt : target["elts"])
+      collect_unpacked_names(elt, names);
+}
+
 static bool is_droppable_class_statement(const nlohmann::json &stmt)
 {
   const auto is_constant = [](const nlohmann::json &e) {
@@ -213,7 +235,7 @@ static void refuse_dropped_statements(
   {
     const std::string kind = n.value("_type", "");
     if (
-      kind != "FunctionDef" && kind != "AnnAssign" &&
+      kind != "FunctionDef" && kind != "AnnAssign" && !is_unpacking_assign(n) &&
       !is_droppable_class_statement(n))
       throw std::runtime_error(
         conv.get_location_from_decl(n).as_string() + ": the body of class '" +
@@ -269,28 +291,12 @@ void python_class_builder::get_members(
 
       conv_.current_func_name_ = saved_func_name;
     }
+    else if (is_unpacking_assign(n))
+      get_unpacked_attrs(n, out);
     else if (kind == "AnnAssign")
     {
       // class-level annotated attribute
-      // Check if annotation is a simple Name node with an "id" field
-      // Complex types like Dict[str, Any] are Subscript nodes without direct
-      // "id"
-      if (
-        n.contains("annotation") && n["annotation"].contains("id") &&
-        n["annotation"]["id"].is_string())
-      {
-        const std::string ann = n["annotation"]["id"].get<std::string>();
-        if (!conv_.symbol_table_.find_symbol("tag-" + ann))
-        {
-          auto ref = json_utils::find_class((*conv_.ast_json)["body"], ann);
-          if (!ref.empty())
-          {
-            auto save = conv_.current_class_name_;
-            python_class_builder(conv_, ref).build(out); // recursive conversion
-            conv_.current_class_name_ = save;
-          }
-        }
-      }
+      build_annotation_class(n, out);
       conv_.get_var_assign(n, out);
 
       const std::string attr_name = n["target"]["id"].get<std::string>();
@@ -344,6 +350,46 @@ void python_class_builder::get_members(
     }
   }
   conv_.current_class_name_ = saved_class_name;
+}
+
+void python_class_builder::build_annotation_class(
+  const nlohmann::json &ann_assign,
+  codet &out)
+{
+  // Check if annotation is a simple Name node with an "id" field
+  // Complex types like Dict[str, Any] are Subscript nodes without direct
+  // "id"
+  if (
+    !ann_assign.contains("annotation") ||
+    !ann_assign["annotation"].contains("id") ||
+    !ann_assign["annotation"]["id"].is_string())
+    return;
+  const std::string ann = ann_assign["annotation"]["id"].get<std::string>();
+  if (conv_.symbol_table_.find_symbol("tag-" + ann))
+    return;
+  auto ref = json_utils::find_class((*conv_.ast_json)["body"], ann);
+  if (!ref.empty())
+  {
+    auto save = conv_.current_class_name_;
+    python_class_builder(conv_, ref).build(out); // recursive conversion
+    conv_.current_class_name_ = save;
+  }
+}
+
+void python_class_builder::get_unpacked_attrs(
+  const nlohmann::json &assign,
+  codet &out)
+{
+  conv_.get_var_assign(assign, out);
+  std::vector<std::string> names;
+  collect_unpacked_names(assign["targets"][0], names);
+  for (const std::string &name : names)
+  {
+    symbol_id sid = conv_.create_symbol_id();
+    sid.set_object(name);
+    if (symbolt *sym = conv_.symbol_table_.find_symbol(sid.to_string()))
+      sym->static_lifetime = true;
+  }
 }
 
 /* Extracts instance attributes assigned to self (e.g., self.x = ...)

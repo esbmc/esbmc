@@ -41,6 +41,10 @@ private:
   bool register_method(struct_typet &st, const symbol_id &sid);
 
   void get_members(struct_typet &st, codet &out, bool has_ud_base);
+  /* Converts the class an annotated attribute names, if not built yet. */
+  void build_annotation_class(const nlohmann::json &ann_assign, codet &out);
+  /* Binds each name of a class-body `A, B = value` as a class attribute. */
+  void get_unpacked_attrs(const nlohmann::json &assign, codet &out);
 
   void add_self_attrs(struct_typet &st);
 
