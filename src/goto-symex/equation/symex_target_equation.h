@@ -85,7 +85,8 @@ public:
     step_typet type,
     const expr2tc &symbol,
     const sourcet &source,
-    const expr2tc &old = expr2tc()) override;
+    const expr2tc &old = expr2tc(),
+    const expr2tc &footprint = expr2tc()) override;
 
   // `runtime_encoded_equationt` overrides `convert` and supports only the
   // default mode; incremental BMC callers must run probes through the

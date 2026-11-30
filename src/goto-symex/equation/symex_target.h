@@ -112,12 +112,15 @@ public:
   /// read or write accesses, the thread id a spawn creates or a join waits
   /// for, and nil for an atomic-section event or a halt. A write that updates
   /// part of an object also reads it: \p old names the value it updates.
+  /// \p footprint is the element or field of the object the access touches,
+  /// with its indices renamed, or nil for all of it.
   virtual void event(
     const expr2tc &guard,
     step_typet type,
     const expr2tc &symbol,
     const sourcet &source,
-    const expr2tc &old = expr2tc()) = 0;
+    const expr2tc &old = expr2tc(),
+    const expr2tc &footprint = expr2tc()) = 0;
 
   // Renumber the pointer object of a given symbol
   virtual void renumber(
