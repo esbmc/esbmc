@@ -776,10 +776,7 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     // this gets the diff between the guards
     tmp_guard -= cur_state->guard;
 
-    // Once per merge, not per phi (plan §16.3 Q3). The guard algebra does not
-    // simplify conjuncts, e.g. a function-pointer call's SAME-OBJECT test.
     merged_guard = tmp_guard.as_expr();
-    simplify(merged_guard);
   }
 
   // Only the names whose SSA record differs between the two paths need a

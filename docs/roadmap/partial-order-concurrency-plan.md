@@ -5,13 +5,13 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes and their trylocks, condition variables,
-`pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once` and the scheduler intrinsics phase 1 lists, without
-assumptions, and checks data races on scalars and deadlocks on mutexes and
-joins, also under `--data-races-check-only`. Its counterexamples list steps
-in the order the solver's clocks give them, and its violation witnesses carry
-thread ids.
+in loops, thread attributes, mutexes, spinlocks and their trylocks, condition
+variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
+`pthread_once` and the scheduler intrinsics phase 1 lists, without assumptions,
+and checks data races on scalars and deadlocks on mutexes, spinlocks and joins,
+also under `--data-races-check-only`. Its counterexamples list steps in the
+order the solver's clocks give them, and its violation witnesses carry thread
+ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -384,6 +384,9 @@ check rejects 78. On them (Z3 4.8.12, 30 s, 4 jobs, 2026-11-28; all expect
 FAILED) `--partial-order` decides 29 (median 16.1 s on those both decide),
 times out on 28 and runs out of memory on `safe008_power.opt`; the default
 decides 45 (median 0.3 s). Both decide 26 and agree on all of them.
+Taking a global pointer's address in a global or static initialiser, which
+runs in `__ESBMC_main`, is rejected too; it had hidden a write through the
+address (#11234, `partial_order_reject_pointer_address_{init,static}`).
 
 `pthread_create` passes a thread argument other than NULL if it is a value,
 which the thread receives as it was at the spawn, or a global's address, which
@@ -411,6 +414,10 @@ Of the 20 `esbmc-unix{,2}` tests that read a join result, 10 include
 `pthread.h`; 2 now pass the scope check, and both modes agree on them.
 `pthread-join-result/count-scale` enters scope and is FAILED, as expected;
 `lookup-wrong-key` and `shared-buffer` return a global's address.
+A join into a global pointer, `pthread_join(id, &p)`, assigns `p` an unknown
+value, so a dereference of the result is checked against any pointer; `p`
+kept its initialiser's value set before, which hid a NULL dereference
+(#11236, `partial_order_join_result_global_pointer*`).
 
 `pthread_attr_*` calls are accepted: they have no body, and the operational
 model ignores the attributes `pthread_create` gets. A join on a thread id
@@ -444,6 +451,11 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
 before it with no release in between. `--deadlock-check` rejects it, since its
 claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
+
+`pthread_spin_lock`, `pthread_spin_unlock` and `pthread_spin_trylock` on a
+global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
+that spins forever is a thread that waits forever for a lock
+(`partial_order_spin*`, `partial_order_deadlock_spin*`).
 
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:

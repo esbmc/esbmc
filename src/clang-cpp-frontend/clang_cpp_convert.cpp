@@ -898,7 +898,7 @@ exprt clang_cpp_convertert::typeid_object(
 /// so the node never reaches the goto program: IREP2 has no kind for it, and an
 /// adjust pass that migrates first therefore cannot see it at all
 /// (docs/roadmap/scope-clang-cpp-irep2.md §3.15). Applied at get_expr's exit so
-/// it covers every call spelling, as clang_cpp_adjust's arm did.
+/// it covers every call spelling. No adjust pass handles the node.
 static void reduce_pseudo_destructor_call(exprt &expr)
 {
   // The legacy arm only ever saw a side_effect_expr_function_callt. Say so,
