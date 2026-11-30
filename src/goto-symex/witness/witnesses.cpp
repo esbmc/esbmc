@@ -1435,13 +1435,42 @@ bool find_nondet_in_expr(const expr2tc &expr)
 #include <cassert>
 #include <goto-symex/equation/slice.h>
 #include <irep2/irep2_utils.h>
-#include <solvers/smt/smt_solver.h>
 
 static expr2tc zero_fill_aggregate(
   const type2tc &expected_type,
   const expr2tc &value,
   const expr2tc &root_expr,
   smt_convt &smt_conv);
+
+/// row_stride if it is a constant, 0 otherwise.
+static uint64_t constant_stride(const type2tc &row)
+{
+  const expr2tc stride = row_stride(row);
+  return is_constant_int2t(stride) &&
+             to_constant_int2t(stride).value.is_uint64()
+           ? to_constant_int2t(stride).value.to_uint64()
+           : 0;
+}
+
+/// Whether the solver can read one element of the array `root`: it has no term
+/// for a struct in an array, whose value smt_convt::get would rebuild in full
+/// for each element.
+static bool can_read_element(expr2tc root)
+{
+  bool in_member = false;
+  for (;;)
+  {
+    if (is_member2t(root))
+    {
+      in_member = true;
+      root = to_member2t(root).source_value;
+    }
+    else if (is_index2t(root) && !in_member)
+      root = to_index2t(root).source_value;
+    else
+      return is_symbol2t(root);
+  }
+}
 
 /// The model's values for the elements of the array `root_expr`, whose `value`
 /// is a flat row of padded rows, cut short if it is large (#11249). An element
@@ -1450,33 +1479,34 @@ static std::vector<expr2tc> read_flattened_elements(
   const array_type2t &at,
   const expr2tc &value,
   const expr2tc &root_expr,
+  uint64_t stride,
   smt_convt &smt_conv)
 {
   std::vector<expr2tc> flat;
   if (value && is_constant_array2t(value))
     flat = to_constant_array2t(value).datatype_members;
-  const bool rows = is_array_type(at.subtype);
-  const expr2tc row = row_stride(at.subtype);
-  const uint64_t stride =
-    is_constant_int2t(row) && to_constant_int2t(row).value.is_uint64()
-      ? to_constant_int2t(row).value.to_uint64()
-      : 0;
   std::vector<expr2tc> elems(
     to_constant_int2t(at.array_size).value.to_uint64());
-  for (size_t i = 0; i < elems.size(); ++i)
-  {
-    const bool present = stride && i < flat.size() / stride;
-    if (rows && present)
-      elems[i] = constant_array2tc(
-        at.subtype,
-        std::vector<expr2tc>(
-          flat.begin() + i * stride, flat.begin() + (i + 1) * stride));
-    else if (!rows)
-      elems[i] =
-        present ? flat[i]
-                : smt_conv.get(index2tc(
-                    at.subtype, root_expr, constant_int2tc(index_type2(), i)));
-  }
+  const size_t present = std::min<uint64_t>(elems.size(), flat.size() / stride);
+  const bool readable = can_read_element(root_expr);
+  if (present < elems.size() && !readable && !is_index2t(root_expr))
+    log_warning(
+      "the model value of {} is incomplete: the rest is shown as zero, and "
+      "witnesses that differ only there may repeat",
+      from_expr(root_expr));
+  // zero_fill_aggregate gives a row, as long as its stride here, its own size.
+  for (size_t i = 0; i < present; ++i)
+    elems[i] =
+      is_array_type(at.subtype)
+        ? constant_array2tc(
+            at.subtype,
+            std::vector<expr2tc>(
+              flat.begin() + i * stride, flat.begin() + (i + 1) * stride))
+        : flat[i];
+  if (!is_array_type(at.subtype) && readable)
+    for (size_t i = present; i < elems.size(); ++i)
+      elems[i] = smt_conv.get(
+        index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i)));
   return elems;
 }
 
@@ -1489,10 +1519,13 @@ static expr2tc zero_fill_array(
 {
   const array_type2t &at = to_array_type(expected_type);
   std::vector<expr2tc> elems;
-  if (
-    (is_array_type(at.subtype) || is_index2t(root_expr)) &&
-    !at.size_is_infinite && is_constant_int2t(at.array_size))
-    elems = read_flattened_elements(at, value, root_expr, smt_conv);
+  // An array that is an element of another is a row of a flattened array.
+  const bool flattened = (is_array_type(at.subtype) || is_index2t(root_expr)) &&
+                         !at.size_is_infinite &&
+                         is_constant_int2t(at.array_size);
+  const uint64_t stride = flattened ? constant_stride(at.subtype) : 0;
+  if (stride)
+    elems = read_flattened_elements(at, value, root_expr, stride, smt_conv);
   else
   {
     expr2tc effective = value;
@@ -1622,7 +1655,8 @@ static expr2tc zero_fill_aggregate(
 
 // Whether little_endian_bits lays out an object of `type` the way a C compiler
 // does: no complex or vector types, no long double (x87 extended, not the
-// IEEE format ESBMC models), and no nested arrays.
+// IEEE format ESBMC models), and no nested arrays, whose model values may be
+// incomplete (read_flattened_elements).
 static bool has_known_byte_layout(const type2tc &type)
 {
   auto all_known = [](const std::vector<type2tc> &members) {
