@@ -33,6 +33,11 @@ on:
         required: false
         default: ''
         type: string
+      run-cpython-check:
+        description: "Run the Python tests under CPython in the jobs that test them; false when another job does"
+        required: false
+        default: true
+        type: boolean
       linker:
         description: "ESBMC_LINKER passed to build.sh; auto keeps the probe"
         required: false
@@ -108,7 +113,7 @@ jobs:
         path: esbmc-${{ env.PLATFORM }}.zip
     
     - name: Check Python regression tests
-      if: ${{ inputs.testing == true && (inputs.test-shard == '' || inputs.test-shard == 'python') }}
+      if: ${{ inputs.testing == true && inputs.run-cpython-check && (inputs.test-shard == '' || inputs.test-shard == 'python') }}
       run: |
         # Set PATH to include Python 3.12 and user-installed tools (mypy, meson, etc.)
         export PATH="$(brew --prefix python@3.12)/bin:$HOME/Library/Python/3.12/bin:$PATH"

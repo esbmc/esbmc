@@ -37,6 +37,31 @@ jobs:
       upload: false
       test-shard: python
 
+  # Runs the Python tests under CPython, which needs no ESBMC build: the same
+  # interpreter and packages as the Python job (scripts/build.sh), so a test
+  # means the same in both. A missing package would pass for the failure a
+  # _fail test expects, hence the import check.
+  python-cpython-check:
+    name: CPython check of the Python tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install the tests' Python packages
+      run: |
+        export PATH="/bin:$PATH"
+        python3 --version
+        python3 -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+        python3 -c 'import hypothesis, mypy, pyparsing, pytest, toml, tomli'
+    - name: Check Python regression tests
+      run: |
+        set -o pipefail
+        export PATH="/bin:$PATH"
+        ./scripts/check_python_tests.sh | tee cpython-check.log
+        echo "tests run: $(grep -c '^>>> Testing' cpython-check.log)"
+        grep -q '^>>> Testing' cpython-check.log
+
   build-ubuntu-numpy:
     uses: ./.github/workflows/aux-build-unix.yml
     name: static llvm-22 DebugOpt (numpy)
