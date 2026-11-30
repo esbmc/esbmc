@@ -16,6 +16,8 @@ Author: Rafael Sá Menezes
 #endif
 #include <chrono>
 #include <fstream>
+#include <iterator>
+#include <string>
 #include <cstdlib>
 #include <thread>
 
@@ -278,6 +280,22 @@ TEST_CASE("materialize reproduces the tree on disk", "[core][util][filesystem]")
   REQUIRE(written.has_value());
   REQUIRE(!written->is_bundled());
   REQUIRE(written->view() == "int a;");
+}
+
+TEST_CASE("materialize preserves every byte", "[core][util][filesystem]")
+{
+  // NUL, LF, CRLF and bytes that are no text: fails on a text-mode write where
+  // the platform rewrites line ends.
+  static const char data[] = {
+    'a', '\n', '\r', '\n', '\0', '\x1a', '\xff', '\n'};
+  auto &fs = file_operations::filesystemt::get();
+  fs.add_bundled("/esbmc-vfs/bytes-test/data.bin", data, sizeof(data));
+  const std::string dir =
+    fs.materialize("/esbmc-vfs/bytes-test", "esbmc-test-%%%%-%%%%");
+  std::ifstream in(dir + "/data.bin", std::ios::binary);
+  const std::string read(
+    (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  REQUIRE(read == std::string(data, sizeof(data)));
 }
 
 TEST_CASE("materialize writes a subtree once", "[core][util][filesystem]")
