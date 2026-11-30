@@ -76,65 +76,6 @@ jobs:
       upload: false
       test-shard: numpy
 
-  # The NumPy selection split in two parts balanced by measured durations
-  # (scripts/ci/regression_shards.py), next to the single job above while
-  # their cost and completeness are measured: only on PRs labelled
-  # ci:numpy-shards (adding the label starts nothing until the next push).
-  build-ubuntu-numpy-shard:
-    if: contains(github.event.pull_request.labels.*.name, 'ci:numpy-shards')
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    uses: ./.github/workflows/aux-build-unix.yml
-    name: static llvm-22 DebugOpt (numpy ${{ matrix.shard }}/2)
-    with:
-      operating-system: ubuntu-24.04
-      build-flags: '-b DebugOpt -e ON'
-      testing: true
-      upload: false
-      test-shard: numpy
-      numpy-shard: ${{ matrix.shard }}
-      numpy-shards: 2
-
-  # Passes only when every part of this attempt ran and published the
-  # evidence of the plan they share: a part cancelled, skipped or missing, a
-  # planned test not run, or another plan fails it.
-  numpy-shards:
-    name: NumPy regression shards
-    if: always() && contains(github.event.pull_request.labels.*.name, 'ci:numpy-shards')
-    needs: build-ubuntu-numpy-shard
-    runs-on: ubuntu-slim
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Require every part to succeed
-        run: |
-          result='${{ needs.build-ubuntu-numpy-shard.result }}'
-          echo "parts: $result"
-          [[ "$result" == success ]]
-      # Re-running only the failed part keeps the other part's job, and its
-      # artifact, from the earlier attempt of this run: take each part's
-      # latest attempt.
-      - uses: actions/download-artifact@v8
-        if: always()
-        with:
-          pattern: numpy-timing-${{ github.run_id }}-*-shard-*
-          path: attempts
-      - name: Check that the parts ran the whole plan
-        if: always()
-        run: |
-          mkdir -p evidence
-          for attempt in $(ls -d attempts/numpy-timing-* | sort -t- -k4,4n); do
-            for part in "$attempt"/shard-*; do
-              rm -rf "evidence/${part##*/}"
-              cp -r "$part" evidence/
-            done
-          done
-          python3 scripts/ci/regression_shards.py aggregate evidence/shard-*
-
   build-ubuntu-pyother:
     uses: ./.github/workflows/aux-build-unix.yml
     name: static llvm-22 DebugOpt (pyother)

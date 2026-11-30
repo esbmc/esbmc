@@ -396,6 +396,9 @@ check rejects 78. On them (Z3 4.8.12, 30 s, 4 jobs, 2026-11-28; all expect
 FAILED) `--partial-order` decides 29 (median 16.1 s on those both decide),
 times out on 28 and runs out of memory on `safe008_power.opt`; the default
 decides 45 (median 0.3 s). Both decide 26 and agree on all of them.
+Taking a global pointer's address in a global or static initialiser, which
+runs in `__ESBMC_main`, is rejected too; it had hidden a write through the
+address (#11234, `partial_order_reject_pointer_address_{init,static}`).
 
 `pthread_create` passes a thread argument other than NULL if it is a value,
 which the thread receives as it was at the spawn, or a global's address, which
@@ -423,6 +426,10 @@ Of the 20 `esbmc-unix{,2}` tests that read a join result, 10 include
 `pthread.h`; 2 now pass the scope check, and both modes agree on them.
 `pthread-join-result/count-scale` enters scope and is FAILED, as expected;
 `lookup-wrong-key` and `shared-buffer` return a global's address.
+A join into a global pointer, `pthread_join(id, &p)`, assigns `p` an unknown
+value, so a dereference of the result is checked against any pointer; `p`
+kept its initialiser's value set before, which hid a NULL dereference
+(#11236, `partial_order_join_result_global_pointer*`).
 
 `pthread_attr_*` calls are accepted: they have no body, and the operational
 model ignores the attributes `pthread_create` gets. A join on a thread id

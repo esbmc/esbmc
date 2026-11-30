@@ -33,16 +33,6 @@ on:
         required: false
         default: ''
         type: string
-      numpy-shard:
-        description: "With numpy-shards, the 1-based part of the NumPy selection this job runs"
-        required: false
-        default: 0
-        type: number
-      numpy-shards:
-        description: "Split the NumPy selection into this many parts balanced by measured durations; 0 runs it whole"
-        required: false
-        default: 0
-        type: number
       linker:
         description: "ESBMC_LINKER passed to build.sh; auto keeps the probe"
         required: false
@@ -125,17 +115,11 @@ jobs:
         chmod +x scripts/check_python_tests.sh
         ./scripts/check_python_tests.sh
 
-    # The NumPy shard's timing report (and, split, its planner, which needs
-    # ctest 3.29 for --tests-from-file) is checked against a real CTest run
+    # The NumPy shard's timing report is checked against a real CTest run
     # before it reads the suite's.
     - name: Check regression timing report
       if: ${{ inputs.testing == true && inputs.test-shard == 'numpy' }}
-      run: |
-        python3 scripts/ci/test_regression_timing_report.py
-        if [[ "${{ inputs.numpy-shards }}" != 0 ]]; then
-          ctest --version | head -1
-          python3 scripts/ci/test_regression_shards.py
-        fi
+      run: python3 scripts/ci/test_regression_timing_report.py
 
     - name: Run tests
       id: tests
@@ -204,27 +188,13 @@ jobs:
               # timing report; ctest's exit status is the step's.
               numpy=(-L '^numpy/$' -LE python-intensive)
               evidence=numpy-evidence/single
-              shard=${{ inputs.numpy-shard }} shards=${{ inputs.numpy-shards }}
-              if (( shards > 0 )); then
-                # Every part computes the same plan from the same inventory
-                # and weights, and runs its own list of exact names.
-                evidence=numpy-evidence/shard-$shard
-                mkdir -p "$evidence"
-                ctest "${numpy[@]}" --show-only=json-v1 > numpy-selection.json
-                python3 ../scripts/ci/regression_shards.py plan --inventory numpy-selection.json \
-                  --weights ../scripts/ci/numpy_test_weights.json --count "$shards" --out numpy-plan
-                python3 ../scripts/ci/regression_shards.py check --inventory numpy-selection.json \
-                  --list "numpy-plan/shard-$shard.txt"
-                cp numpy-plan/plan.json "$evidence/"
-                numpy+=(--tests-from-file "numpy-plan/shard-$shard.txt")
-              fi
               mkdir -p "$evidence"
               ctest "${numpy[@]}" --show-only=json-v1 > "$evidence/inventory.json"
               start=$(date +%s)
               status=0
               ctest "${linux_args[@]}" --output-on-failure --progress --output-junit "$evidence/junit.xml" "${numpy[@]}" . || status=$?
               echo "wall_seconds=$(( $(date +%s) - start ))" > "$evidence/run.txt"
-              echo "jobs=$jobs mem_budget_gb=$mem mem_limit_mb=$mem_mb timeout=120 shard=$shard/$shards" >> "$evidence/run.txt"
+              echo "jobs=$jobs mem_budget_gb=$mem mem_limit_mb=$mem_mb timeout=120" >> "$evidence/run.txt"
               exit $status ;;
             pyother) ctest "${linux_args[@]}" --output-on-failure --progress -L '^(quixbugs|humaneval|typeevalpy)/$' -LE python-intensive . ;;
             rest)    ctest "${linux_args[@]}" --output-on-failure --progress -LE "$py|python-intensive" . ;;
@@ -261,6 +231,6 @@ jobs:
       if: ${{ always() && inputs.test-shard == 'numpy' && steps.tests.outcome != 'skipped' }}
       uses: actions/upload-artifact@v7
       with:
-        name: numpy-timing-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.numpy-shards > 0 && format('-shard-{0}', inputs.numpy-shard) || '' }}
+        name: numpy-timing-${{ github.run_id }}-${{ github.run_attempt }}
         path: build/numpy-evidence/
         if-no-files-found: error
