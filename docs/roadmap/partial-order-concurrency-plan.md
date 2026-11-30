@@ -1,13 +1,13 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
 in loops, thread attributes, mutexes and their trylocks, condition variables,
 `pthread_exit`,
-`pthread_once` and the scheduler intrinsics phase 1 lists, without
+`pthread_once`, semaphores and the scheduler intrinsics phase 1 lists, without
 assumptions, and checks data races on scalars and deadlocks on mutexes and
 joins, also under `--data-races-check-only`. Its counterexamples list steps
 in the order the solver's clocks give them, and its violation witnesses carry
@@ -34,7 +34,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-29.
+**Last updated:** 2026-11-30.
 
 ## 1. Goal
 
@@ -444,6 +444,13 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
 before it with no release in between. `--deadlock-check` rejects it, since its
 claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
+
+`sem_init`, `sem_wait`, `sem_trywait`, `sem_post` and `sem_destroy` run their
+operational model, whose atomic sections now count as events, as
+`pthread_once`'s do, since they guard the user's `sem_t`. A wait whose
+assumption fails halts its thread, as a lock that is never released does.
+`sem_timedwait` is still rejected, and `--deadlock-check` rejects every
+semaphore call, since a wait's assumption is kept (`partial_order_sem*`).
 
 ## 5. Tests
 
