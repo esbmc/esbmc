@@ -13184,6 +13184,23 @@ whichever object its address fell in; it now keeps its own object. Not done:
 the `uintptr_t` variable shape, which needs a provenance argument; Bitwuzla;
 the layout network.
 
+**Layout network, cost by counting (2026-11-30, read from
+`smt_memspace.cpp` at master `2de0364bd`; nothing built or run).** Comparator
+counts of Batcher's odd-even merge sort against the pairs
+`finalize_pointer_chain` asserts, for N = 16 / 32 / 64 / 128: 63 / 191 / 543 /
+1,471 comparators against 120 / 496 / 2,016 / 8,128 pairs. A pair is two
+compares and an `or`; a comparator is one compare and four word-wide muxes (it
+swaps a (start, end) pair), so by bit-level operation count the two are about
+even at N = 32 and the network is about 2x smaller at N = 128. Against the
+ablation above (layouts are 20% to 40% of solve time at N = 16 to 32), the most
+the network can save at N <= 32 is a fraction of that share, and it adds
+permutation freedom the solver must search. This is arithmetic, not a
+timing; it says to build the network last, after the cast chains, and to
+measure it on `obj_N_C.c` before keeping it. Two details the fix must carry:
+the pair loop skips object 1 (`:687`), so the network sorts every object but
+that one, and a heap object's constraint is guarded by `__ESBMC_alloc[j]`
+(`:709`), so a freed object needs the sentinel position the Fix below names.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
