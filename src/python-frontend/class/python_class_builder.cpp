@@ -491,8 +491,8 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
 
       // Seed from the class attribute, not the class body's value: a store
       // such as `C.attr = v`, e.g. from a class decorator, may have rebound
-      // it. An unpacked name has no value of its own, and a string one is the
-      // class attribute's char array decayed to the `char*` component.
+      // it. An unpacked name has no value expression of its own, so it always
+      // comes from the class attribute, a string one decayed to `char*`.
       symbol_id attr_sid;
       attr_sid.set_filename(mod);
       attr_sid.set_class(conv_.current_class_name_);
@@ -501,7 +501,7 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
         conv_.symbol_table_.find_symbol(attr_sid.to_string());
       exprt value = class_attr && class_attr->get_type() == comp_type
                       ? symbol_expr(*class_attr)
-                    : is_unpacking_assign(n)
+                    : class_attr && is_unpacking_assign(n)
                       ? conv_.get_string_handler().get_array_base_address(
                           symbol_expr(*class_attr))
                       : conv_.get_expr(n["value"]);

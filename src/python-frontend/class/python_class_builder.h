@@ -50,7 +50,8 @@ private:
     const std::string &attr_name,
     const typet &attr_type,
     bool has_ud_base);
-  /* Binds each name of a class-body `A, B = value` as a class attribute. */
+  /* Binds each name of a class-body `A, B = value` as a class attribute and,
+   * where gen_ctor seeds it, a per-instance member. */
   void get_unpacked_attrs(
     const nlohmann::json &assign,
     struct_typet &st,
