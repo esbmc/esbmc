@@ -12858,6 +12858,26 @@ test does not depend on timing.
 N up to N = 1600, and the regression corpus gives the same verdicts and
 claim counts under both solvers.
 
+**Remaining quadratic: the merged guard's simplify (2026-11-29, Linux x86-64,
+RelWithDebInfo, Z3, master `ebec72a0c`).** With #11185 and #11206 in, `scalbrk`
+symex was still ×2.8 / ×3.8 / ×4.5 per doubling up to N = 1600 / 3200 / 6400 (0.19
+/ 0.53 / 2.0 / 9.3 s at N = 800 / 1600 / 3200 / 6400). A callgrind run at
+`--unwind 400` put the cost in `phi_function` itself, outside `assignment`:
+the `simplify(merged_guard)` that #11185 left once per merge walks the whole
+parked guard, O(j) per merge. Removing it makes symex linear. The only
+conjunct that needed it is the function-pointer call's SAME-OBJECT test, so it
+is now simplified where `symex_function_call_deref` adds it to the parked
+state's guard, and the merge no longer walks the guard. `scalbrk` / `scalret`
+symex at N = 1600 / 3200 / 6400, `--no-unwinding-assertions
+--smt-formula-only`, before: 0.53 / 2.0 / 9.3 s and 0.53 / 2.3 / 9.0 s; after:
+0.25 / 0.52 / 1.05 s and 0.27 / 0.54 / 1.18 s. Assignments are unchanged
+(22,416 / 44,816 / 89,616 for `scalbrk`). Slicing and encoding at N = 6400 are
+0.6 to 0.8 s. `irep2_only_struct_literal_padding{,_fail}` pass, and 906
+`regression/esbmc` tests pass in a run cut at 10 minutes; the two failures
+(`02_eureka23`, `gcc_popcount_01`) need Boolector, which this build lacks. Not
+done: Bitwuzla, the full corpus under both solvers, claim counts, a growth test
+that does not depend on wall time, and the Mode C proof.
+
 #### Q2. The guard walks clone every node they pass (P2, symex, constant factor)
 
 `cached_prefix_expr` (`irep2_guard.cpp:131`) and `common_pointer_prefix_size`
