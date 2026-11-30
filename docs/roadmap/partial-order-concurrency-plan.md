@@ -1,13 +1,13 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, condition
-variables, `pthread_exit`, `pthread_once` and the scheduler intrinsics phase 1
-lists, without assumptions, and checks data races on scalars and deadlocks on
+variables, `pthread_exit`, `pthread_once`, `pthread_self` and the scheduler intrinsics
+phase 1 lists, without assumptions, and checks data races on scalars and deadlocks on
 mutexes, spinlocks and joins, also under `--data-races-check-only`. Its
 counterexamples list steps in the order the solver's clocks give them, and its
 violation witnesses carry thread ids.
@@ -33,7 +33,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-29.
+**Last updated:** 2026-11-30.
 
 ## 1. Goal
 
@@ -455,6 +455,14 @@ claim would take a pending trylock for a waiting lock (`partial_order_trylock*`)
 global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
 that spins forever is a thread that waits forever for a lock
 (`partial_order_spin*`, `partial_order_deadlock_spin*`).
+
+`pthread_self` and `pthread_equal` are accepted: each thread runs in its own
+symex state, so `pthread_self` gives the id its `pthread_create` returned
+(`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
+too, but a kind other than a constant that is neither recursive nor
+error-checking is rejected, since a LOCK event cannot model an owner's relock
+or the errors such a mutex returns (`partial_order_mutexattr*`,
+`partial_order_reject_mutexattr_recursive`).
 
 ## 5. Tests
 

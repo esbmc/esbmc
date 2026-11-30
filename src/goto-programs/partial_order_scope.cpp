@@ -52,6 +52,12 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_wait_nocheck",
     "pthread_exit",
     "pthread_once",
+    "pthread_self",
+    "pthread_equal",
+    "pthread_mutexattr_init",
+    "pthread_mutexattr_destroy",
+    "pthread_mutexattr_gettype",
+    "pthread_mutexattr_settype",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
     "__ESBMC_really_atomic_begin",
@@ -338,7 +344,22 @@ private:
       return reject("a thread argument that may point to a local");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
+    if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
+      return reject("a mutex kind that may be recursive or error-checking");
     return true;
+  }
+
+  /// A LOCK event waits for every earlier lock of its mutex to be released,
+  /// so an owner could not lock a recursive mutex again, and an
+  /// error-checking mutex would return errors that no event models.
+  static bool is_plain_kind(const code_function_call2t &call)
+  {
+    const expr2tc kind = strip_casts(call.operands.at(1));
+    if (!is_constant_int2t(kind))
+      return false;
+    // PTHREAD_MUTEX_RECURSIVE and PTHREAD_MUTEX_ERRORCHECK in pthread.h.
+    const BigInt &v = to_constant_int2t(kind).value;
+    return v != 1 && v != 2;
   }
 
   /// A join reads the value a thread ends with before that thread runs in
