@@ -1524,7 +1524,28 @@ static expr2tc zero_fill_aggregate(
       effective = smt_conv.get_by_ast(root_expr);
     if (effective && is_constant_array2t(effective))
     {
-      const constant_array2t &ca = to_constant_array2t(effective);
+      constant_array2t ca = to_constant_array2t(effective);
+      // A multi-dimensional array can come back from the solver as one flat
+      // row of scalars; regroup it into rows of the inner array size (#11249).
+      if (
+        is_array_type(at.subtype) &&
+        is_constant_int2t(to_array_type(at.subtype).array_size) &&
+        !ca.datatype_members.empty() &&
+        !is_array_type(ca.datatype_members[0]->type))
+      {
+        const array_type2t &row = to_array_type(at.subtype);
+        const size_t width =
+          to_constant_int2t(row.array_size).value.to_uint64();
+        std::vector<expr2tc> rows;
+        for (size_t i = 0; width && i + width <= ca.datatype_members.size();
+             i += width)
+          rows.push_back(constant_array2tc(
+            at.subtype,
+            std::vector<expr2tc>(
+              ca.datatype_members.begin() + i,
+              ca.datatype_members.begin() + i + width)));
+        ca.datatype_members = rows;
+      }
       // For concrete-size arrays the SMT layer (smt_convt::get_array) and
       // frontend migrators populate one element per declared index, so
       // datatype_members.size() must match array_size. A shortfall is an
