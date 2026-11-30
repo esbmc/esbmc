@@ -115,10 +115,10 @@ jobs:
         chmod +x scripts/check_python_tests.sh
         ./scripts/check_python_tests.sh
 
-    # The NumPy shard's timing report is checked against a real CTest run
-    # before it reads the suite's.
+    # The timing report of the Python and NumPy shards is checked against a
+    # real CTest run before it reads the suite's.
     - name: Check regression timing report
-      if: ${{ inputs.testing == true && inputs.test-shard == 'numpy' }}
+      if: ${{ inputs.testing == true && (inputs.test-shard == 'python' || inputs.test-shard == 'numpy') }}
       run: python3 scripts/ci/test_regression_timing_report.py
 
     - name: Run tests
@@ -179,23 +179,24 @@ jobs:
         if [[ "${{ inputs.operating-system }}" =~ ^macos ]]; then
           ctest -j4 --output-on-failure --progress -L '^python/$|^platform-sensitive$'
         elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          # Runs a selection, keeping its inventory and JUnit file for the
+          # timing report; ctest's exit status is the step's.
+          run_timed() {
+            local evidence="${{ inputs.test-shard }}-evidence/single" status=0 start
+            mkdir -p "$evidence"
+            ctest "$@" --show-only=json-v1 > "$evidence/inventory.json"
+            python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["tests"] else "no test selected")' < "$evidence/inventory.json"
+            start=$(date +%s)
+            ctest "${linux_args[@]}" --output-on-failure --progress --output-junit "$evidence/junit.xml" "$@" . || status=$?
+            echo "wall_seconds=$(( $(date +%s) - start ))" > "$evidence/run.txt"
+            echo "jobs=$jobs mem_budget_gb=$mem mem_limit_mb=$mem_mb timeout=120" >> "$evidence/run.txt"
+            return $status
+          }
           # Python-frontend suites run in their own shards (#10866).
           py='^(python|numpy|quixbugs|humaneval|typeevalpy)/$'
           case "${{ inputs.test-shard }}" in
-            python)  ctest "${linux_args[@]}" --output-on-failure --progress -L '^python/$' -LE python-intensive . ;;
-            numpy)
-              # The inventory and JUnit of the same selection feed the
-              # timing report; ctest's exit status is the step's.
-              numpy=(-L '^numpy/$' -LE python-intensive)
-              evidence=numpy-evidence/single
-              mkdir -p "$evidence"
-              ctest "${numpy[@]}" --show-only=json-v1 > "$evidence/inventory.json"
-              start=$(date +%s)
-              status=0
-              ctest "${linux_args[@]}" --output-on-failure --progress --output-junit "$evidence/junit.xml" "${numpy[@]}" . || status=$?
-              echo "wall_seconds=$(( $(date +%s) - start ))" > "$evidence/run.txt"
-              echo "jobs=$jobs mem_budget_gb=$mem mem_limit_mb=$mem_mb timeout=120" >> "$evidence/run.txt"
-              exit $status ;;
+            python)  run_timed -L '^python/$' -LE python-intensive ;;
+            numpy)   run_timed -L '^numpy/$' -LE python-intensive ;;
             pyother) ctest "${linux_args[@]}" --output-on-failure --progress -L '^(quixbugs|humaneval|typeevalpy)/$' -LE python-intensive . ;;
             rest)    ctest "${linux_args[@]}" --output-on-failure --progress -LE "$py|python-intensive" . ;;
             *)       ctest "${linux_args[@]}" --output-on-failure --progress -LE python-intensive . ;;
@@ -204,13 +205,13 @@ jobs:
           ctest "${linux_args[@]}" --output-on-failure --progress .
         fi
 
-    # Evidence for the NumPy shard's cost, kept even when tests fail: the
+    # Evidence for a timed shard's cost, kept even when tests fail: the
     # per-test durations, what each harness run concluded and the run's
     # configuration, memory samples and wall time.
-    - name: Report NumPy regression timing
-      if: ${{ always() && inputs.test-shard == 'numpy' && steps.tests.outcome != 'skipped' }}
+    - name: Report regression timing
+      if: ${{ always() && (inputs.test-shard == 'python' || inputs.test-shard == 'numpy') && steps.tests.outcome != 'skipped' }}
       run: |
-        cd build/numpy-evidence/*/
+        cd build/${{ inputs.test-shard }}-evidence/*/
         cp ../../resource-samples.log . || true
         {
           echo "sha=${{ github.sha }} event=${{ github.event_name }} run=${{ github.run_id }} attempt=${{ github.run_attempt }}"
@@ -220,17 +221,18 @@ jobs:
           grep -E '^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|ENABLE_[A-Z0-9]+):' ../../CMakeCache.txt
           ../../src/esbmc/esbmc --version
           python3 --version
+          python3 -c 'import sys; print("cache_tag=" + str(sys.implementation.cache_tag))'
           ctest --version | head -1
         } >> run.txt
         python3 ../../../scripts/ci/regression_timing_report.py \
           --inventory inventory.json --junit junit.xml \
           --json timing.json --markdown "$GITHUB_STEP_SUMMARY" \
-          --title "NumPy regression timing ($(basename "$PWD"))"
+          --title "${{ inputs.test-shard == 'numpy' && 'NumPy' || 'Python' }} regression timing ($(basename "$PWD"))"
 
-    - name: Upload NumPy regression timing
-      if: ${{ always() && inputs.test-shard == 'numpy' && steps.tests.outcome != 'skipped' }}
+    - name: Upload regression timing
+      if: ${{ always() && (inputs.test-shard == 'python' || inputs.test-shard == 'numpy') && steps.tests.outcome != 'skipped' }}
       uses: actions/upload-artifact@v7
       with:
-        name: numpy-timing-${{ github.run_id }}-${{ github.run_attempt }}
-        path: build/numpy-evidence/
+        name: ${{ inputs.test-shard }}-timing-${{ github.run_id }}-${{ github.run_attempt }}
+        path: build/${{ inputs.test-shard }}-evidence/
         if-no-files-found: error
