@@ -1489,19 +1489,21 @@ lock_callt lock_call(const std::string &name)
 {
   if (
     name.starts_with("c:@F@pthread_mutex_lock") ||
+    name.starts_with("c:@F@pthread_spin_lock") ||
     name.starts_with("c:@F@pthread_rwlock_wrlock"))
     return lock_callt::lock;
   if (name.starts_with("c:@F@pthread_rwlock_rdlock"))
     return lock_callt::read_lock;
   if (
     name.starts_with("c:@F@pthread_mutex_unlock") ||
-    name == "c:@F@pthread_rwlock_unlock")
+    name == "c:@F@pthread_spin_unlock" || name == "c:@F@pthread_rwlock_unlock")
     return lock_callt::unlock;
   // POSIX allows spurious wakeups, and the operational model takes one at
   // will, so a wait is an unlock followed by a lock.
   if (name.starts_with("c:@F@pthread_cond_wait"))
     return lock_callt::wait;
-  if (name == "c:@F@pthread_mutex_trylock")
+  if (
+    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock")
     return lock_callt::trylock;
   return lock_callt::none;
 }

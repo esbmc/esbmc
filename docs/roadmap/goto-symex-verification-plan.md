@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-29; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-11-30; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -12858,6 +12858,26 @@ test does not depend on timing.
 N up to N = 1600, and the regression corpus gives the same verdicts and
 claim counts under both solvers.
 
+**Remaining quadratic: the merged guard's simplify (2026-11-29, Linux x86-64,
+RelWithDebInfo, Z3, master `ebec72a0c`).** With #11185 and #11206 in, `scalbrk`
+symex was still ×2.8 / ×3.8 / ×4.5 per doubling up to N = 1600 / 3200 / 6400 (0.19
+/ 0.53 / 2.0 / 9.3 s at N = 800 / 1600 / 3200 / 6400). A callgrind run at
+`--unwind 400` put the cost in `phi_function` itself, outside `assignment`:
+the `simplify(merged_guard)` that #11185 left once per merge walks the whole
+parked guard, O(j) per merge. Removing it makes symex linear. The only
+conjunct that needed it is the function-pointer call's SAME-OBJECT test, so it
+is now simplified where `symex_function_call_deref` adds it to the parked
+state's guard, and the merge no longer walks the guard. `scalbrk` / `scalret`
+symex at N = 1600 / 3200 / 6400, `--no-unwinding-assertions
+--smt-formula-only`, before: 0.53 / 2.0 / 9.3 s and 0.53 / 2.3 / 9.0 s; after:
+0.25 / 0.52 / 1.05 s and 0.27 / 0.54 / 1.18 s. Assignments are unchanged
+(22,416 / 44,816 / 89,616 for `scalbrk`). Slicing and encoding at N = 6400 are
+0.6 to 0.8 s. `irep2_only_struct_literal_padding{,_fail}` pass, and 906
+`regression/esbmc` tests pass in a run cut at 10 minutes; the two failures
+(`02_eureka23`, `gcc_popcount_01`) need Boolector, which this build lacks. Not
+done: Bitwuzla, the full corpus under both solvers, claim counts, a growth test
+that does not depend on wall time, and the Mode C proof.
+
 #### Q2. The guard walks clone every node they pass (P2, symex, constant factor)
 
 `cached_prefix_expr` (`irep2_guard.cpp:131`) and `common_pointer_prefix_size`
@@ -13130,6 +13150,24 @@ what a cheaper cast encoding can save, not a prediction. It still settles the
 order: the cast chains, not the layouts, are what the solver spends its time
 on, so the first Q6 fix is the round-trip fold under "Fix" below. Not done: a
 fold, or any fix; Bitwuzla; the layout network.
+
+**Round-trip fold, first step (2026-11-30).** `typecast2t::do_simplify` now
+returns `p` for `(T *)(uintptr_t)p` when the integer has the pointer's width
+and the target is not CHERI, so `convert_typecast_to_ptr` never builds the
+chain for it. It fires only where the two casts are adjacent after
+simplification; a pointer stored in an integer variable and cast back later
+still builds the chain, because symex does not propagate non-constant values.
+Linux x86-64, Release, Z3 only, `nest_N_C.c` (the `obj_N_C.c` probe with the
+table holding pointers, cast as `(int *)(uintptr_t)ptrs[i]`), flags as in
+§16.6, solve time before / after: N = 16, C = 4 4.7 / 0.7 s; N = 16, C = 8
+85.3 / 2.4 s; N = 32, C = 8 over 200 s (killed) / 11.4 s. The formula of
+`ptr_roundtrip_fold_formula` has 13 `int_to_ptr` symbols before and none
+after. `regression/esbmc` gives the same results with and without it, except
+for tests that need Boolector or Bitwuzla, which this build lacks. A pointer
+past the end of its object, round-tripped, used to take the identity of
+whichever object its address fell in; it now keeps its own object. Not done:
+the `uintptr_t` variable shape, which needs a provenance argument; Bitwuzla;
+the layout network.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
