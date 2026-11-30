@@ -348,15 +348,20 @@ program once no thread's loop passes the bound (`partial_order_incremental_bmc*`
 `partial_order_falsification_fail`). These strategies do not propagate
 arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
 slicer now counts that read, where it had dropped the stores to the array
-(`partial_order_incremental_join*`). `--k-induction` is still rejected; the
-SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
+(`partial_order_incremental_join*`). `--k-induction` is still rejected.
+
+The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
+or `no-data-race` task as `--partial-order --incremental-bmc`, and falls back
+to the default command when that run reaches no verdict within half the time
+budget and 2.5 GB; `--sv-comp` no longer adds
+falsification rounds under `--partial-order` (`partial_order_sv_comp*`). Two
+ConcurrencySafety run definitions pass it, for the benchexec run.
 
 That run's first attempt gave 689 wrong `false` verdicts, all from
-`--smt-symex-guard`, which `--sv-comp` turns on. It and the other
-`--smt-symex-*` flags ask the solver during symex, where threads run one after
-another, so the answers hold for that order only and pruned feasible
-interleavings. `--partial-order` now turns all four off
-(`partial_order_smt_symex*`, `partial_order_sv_comp_guard*`).
+`--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during
+symex never received the clock and read-from constraints `--partial-order`
+splices in. #11284 encodes them (#11196; `partial_order_smt_symex*`,
+`partial_order_sv_comp_guard*`).
 
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
