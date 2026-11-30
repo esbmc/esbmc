@@ -1,0 +1,6 @@
+CORE
+main.c
+--no-pointer-check --no-bounds-check --ts-check
+^Flattened main into one loop over 2 cut points$
+^TS-CHECK accepted
+^VERIFICATION UNKNOWN$
