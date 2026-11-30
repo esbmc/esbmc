@@ -1,12 +1,12 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
 in loops, thread attributes, mutexes and their trylocks, condition variables,
-`pthread_exit`,
+`pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once` and the scheduler intrinsics phase 1 lists, without
 assumptions, and checks data races on scalars and deadlocks on mutexes and
 joins, also under `--data-races-check-only`. Its counterexamples list steps
@@ -34,7 +34,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-29.
+**Last updated:** 2026-11-30.
 
 ## 1. Goal
 
@@ -444,6 +444,16 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
 before it with no release in between. `--deadlock-check` rejects it, since its
 claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
+
+The C11 `<threads.h>` calls are accepted where their operational model
+(`c2goto/library/threads_lib.c`) calls a pthread function that is:
+`thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
+`mtx_*` calls but `mtx_timedlock`, the `cnd_*` calls but `cnd_timedwait`,
+and `call_once`. `mtx_init` must name a constant type without
+`mtx_recursive`, since an owner's second LOCK would wait for itself, and
+`--deadlock-check` rejects them all: the model calls `pthread_mutex_lock`,
+which the frontend does not rename to its checking variant
+(`partial_order_c11_*`, `partial_order_reject_c11_*`).
 
 ## 5. Tests
 

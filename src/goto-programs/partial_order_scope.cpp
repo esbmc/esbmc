@@ -61,6 +61,39 @@ bool is_supported_thread_call(const std::string &name)
   return supported.count(name) != 0 || name.starts_with("pthread_attr_");
 }
 
+/// The pthread call a C11 <threads.h> call's operational model makes, which
+/// symex turns into events; empty if \p name is not one.
+std::string pthread_counterpart(const std::string &name)
+{
+  static const std::map<std::string, std::string> counterparts{
+    {"thrd_create", "pthread_create"},
+    {"thrd_join", "pthread_join"},
+    {"thrd_exit", "pthread_exit"},
+    {"thrd_yield", "__ESBMC_yield"},
+    {"thrd_sleep", "__ESBMC_yield"},
+    {"mtx_init", "pthread_mutex_init"},
+    {"mtx_lock", "pthread_mutex_lock"},
+    {"mtx_unlock", "pthread_mutex_unlock"},
+    {"mtx_trylock", "pthread_mutex_trylock"},
+    {"mtx_destroy", "pthread_mutex_destroy"},
+    {"cnd_init", "pthread_cond_init"},
+    {"cnd_signal", "pthread_cond_signal"},
+    {"cnd_broadcast", "pthread_cond_broadcast"},
+    {"cnd_wait", "pthread_cond_wait_nocheck"},
+    {"cnd_destroy", "pthread_cond_destroy"},
+    {"call_once", "pthread_once"}};
+  auto it = counterparts.find(name);
+  return it == counterparts.end() ? "" : it->second;
+}
+
+/// The callee's name, or that of the pthread call a C11 callee makes.
+std::string pthread_name(const code_function_call2t &call)
+{
+  const std::string name = callee_name(call);
+  const std::string pthread = pthread_counterpart(name);
+  return pthread.empty() ? name : pthread;
+}
+
 /// Calls whose meaning depends on the scheduler or on a thread API the
 /// prototype does not model yet.
 bool is_unsupported_call(const std::string &name)
@@ -230,7 +263,11 @@ private:
   bool check_instruction(const goto_programt::instructiont &instruction) const
   {
     if (instruction.is_function_call())
-      return check_call(to_code_function_call2t(instruction.code));
+    {
+      const code_function_call2t &call =
+        to_code_function_call2t(instruction.code);
+      return check_c11_call(call) && check_call(call);
+    }
     if (rejects_assumptions && instruction.is_assume())
       return reject("an assumption under --deadlock-check");
     return check_expr(instruction.code) && check_expr(instruction.guard);
@@ -238,9 +275,9 @@ private:
 
   bool check_call(const code_function_call2t &call) const
   {
-    const std::string name = callee_name(call);
     if (!is_symbol2t(call.function))
       return reject("a call through a function pointer");
+    const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
     if (rejects_assumptions && name == "__VERIFIER_assume")
@@ -263,6 +300,26 @@ private:
         return reject("passing the address of a global to " + name);
       if (!check_expr(arg))
         return false;
+    }
+    return true;
+  }
+
+  /// The C11 model calls the pthread functions under their own names, which
+  /// the frontend does not rename for --deadlock-check.
+  bool check_c11_call(const code_function_call2t &call) const
+  {
+    const std::string name = callee_name(call);
+    if (pthread_counterpart(name).empty())
+      return true;
+    if (deadlocks)
+      return reject("checking deadlocks with a call to " + name);
+    // A LOCK event waits for every earlier lock of its mutex to be released,
+    // so a recursive mutex's owner could not lock it again.
+    if (name == "mtx_init")
+    {
+      const expr2tc type = strip_casts(call.operands.at(1));
+      if (!is_constant_int2t(type) || to_constant_int2t(type).value.is_odd())
+        return reject("a mutex that may be mtx_recursive");
     }
     return true;
   }
@@ -310,7 +367,8 @@ private:
     const bool create = name == "pthread_create";
     if (!check_mutex_arg(name, call))
       return false;
-    if (create && !is_value_arg(call.operands.at(3)))
+    // thrd_create takes no attributes, so its argument comes one earlier.
+    if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
