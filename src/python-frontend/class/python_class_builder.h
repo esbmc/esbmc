@@ -43,8 +43,19 @@ private:
   void get_members(struct_typet &st, codet &out, bool has_ud_base);
   /* Converts the class an annotated attribute names, if not built yet. */
   void build_annotation_class(const nlohmann::json &ann_assign, codet &out);
+  /* Adds a per-instance component for a class variable when the generated
+   * constructor will seed it (see gen_ctor). */
+  void add_class_var_component(
+    struct_typet &st,
+    const std::string &attr_name,
+    const typet &attr_type,
+    bool has_ud_base);
   /* Binds each name of a class-body `A, B = value` as a class attribute. */
-  void get_unpacked_attrs(const nlohmann::json &assign, codet &out);
+  void get_unpacked_attrs(
+    const nlohmann::json &assign,
+    struct_typet &st,
+    codet &out,
+    bool has_ud_base);
 
   void add_self_attrs(struct_typet &st);
 
