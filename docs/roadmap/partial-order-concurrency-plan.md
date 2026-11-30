@@ -7,11 +7,12 @@ arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once`, semaphores and the scheduler intrinsics phase 1 lists, without
-assumptions, and checks data races on scalars and on the elements and fields of
-arrays and structs, and deadlocks on mutexes, spinlocks and joins, also under
-`--data-races-check-only`. Its counterexamples list steps in the order the
-solver's clocks give them, and its violation witnesses carry thread ids.
+`pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
+lists, without assumptions, and checks data races on scalars and on the
+elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks
+and joins, also under `--data-races-check-only`. Its counterexamples list steps
+in the order the solver's clocks give them, and its violation witnesses carry
+thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -486,6 +487,14 @@ operational model, whose atomic sections now count as events, as
 assumption fails halts its thread, as a lock that is never released does.
 `sem_timedwait` is still rejected, and `--deadlock-check` rejects every
 semaphore call, since a wait's assumption is kept (`partial_order_sem*`).
+
+`pthread_self` and `pthread_equal` are accepted: each thread runs in its own
+symex state, so `pthread_self` gives the id its `pthread_create` returned
+(`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
+too, but a kind other than a constant that is neither recursive nor
+error-checking is rejected, since a LOCK event cannot model an owner's relock
+or the errors such a mutex returns (`partial_order_mutexattr*`,
+`partial_order_reject_mutexattr_recursive`).
 
 ## 5. Tests
 
