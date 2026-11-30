@@ -1,6 +1,5 @@
-/* The --smt-symex-* questions are asked of the equation symex has built so
- * far, where threads run one after another; under --partial-order a read may
- * take any write, so those answers pruned feasible interleavings. */
+/* The --smt-symex-* questions must see the memory-model constraints that
+ * --partial-order splices into the equation (#11196). */
 #include <pthread.h>
 #include <assert.h>
 int ready, data;

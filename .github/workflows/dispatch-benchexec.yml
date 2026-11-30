@@ -244,14 +244,8 @@ jobs:
         env:
           WITNESS_OPTS: ${{ inputs.witness }}
           VALIDATOR: ${{ inputs.validator }}
-      - name: Run Validation (ConcurrencyRunSet)
-        if: ${{ inputs.validate == true && inputs.mode == 'RunSet' && inputs.runset == 'SV-COMP27_ConcurrencySafety' }}
-        run: ./esbmc-src/scripts/witness.sh -c
-        env:
-          WITNESS_OPTS: ${{ inputs.witness }}
-          VALIDATOR: ${{ inputs.validator }}
       - name: Run Validation (RunSet)
-        if: ${{ inputs.validate == true && inputs.mode == 'RunSet' && inputs.runset != 'SV-COMP27_ConcurrencySafety' }}
+        if: ${{ inputs.validate == true && inputs.mode == 'RunSet' }}
         run: ./esbmc-src/scripts/witness.sh -r ${{ inputs.runset }}
         env:
           WITNESS_OPTS: ${{ inputs.witness }}
