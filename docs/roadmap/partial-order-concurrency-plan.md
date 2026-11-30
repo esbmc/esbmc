@@ -6,12 +6,12 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
-condition variables, `pthread_exit`, `pthread_once` and the scheduler
-intrinsics phase 1 lists, without assumptions, and checks data races on scalars
-and on the elements and fields of arrays and structs, and deadlocks on mutexes,
-spinlocks and joins, also under `--data-races-check-only`. Its counterexamples
-list steps in the order the solver's clocks give them, and its violation
-witnesses carry thread ids.
+condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
+`pthread_once` and the scheduler intrinsics phase 1 lists, without assumptions,
+and checks data races on scalars and on the elements and fields of arrays and
+structs, and deadlocks on mutexes, spinlocks and joins, also under
+`--data-races-check-only`. Its counterexamples list steps in the order the
+solver's clocks give them, and its violation witnesses carry thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -469,6 +469,16 @@ that spins forever is a thread that waits forever for a lock
 event: two read locks need no release between them, any other pair does, and
 only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
 try variants stay rejected, and so do rwlocks under `--deadlock-check`.
+
+The C11 `<threads.h>` calls are accepted where their operational model
+(`c2goto/library/threads_lib.c`) calls a pthread function that is:
+`thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
+`mtx_*` calls but `mtx_timedlock`, the `cnd_*` calls but `cnd_timedwait`,
+and `call_once`. `mtx_init` must name a constant type without
+`mtx_recursive`, since an owner's second LOCK would wait for itself, and
+`--deadlock-check` rejects them all: the model calls `pthread_mutex_lock`,
+which the frontend does not rename to its checking variant
+(`partial_order_c11_*`, `partial_order_reject_c11_*`).
 
 ## 5. Tests
 
