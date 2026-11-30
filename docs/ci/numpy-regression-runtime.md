@@ -1,6 +1,6 @@
 # NumPy regression runtime
 
-**Updated:** 2026-11-29. The NumPy suite (2609 tests) takes about 60 % less
+**Updated:** 2026-11-30. The NumPy suite (2609 tests) takes about 60 % less
 time than before #11228, with no test removed and no regression found.
 
 | | Before | After |
@@ -31,10 +31,11 @@ Checked over about 13,100 tests of the Python-frontend suites:
 
 - The parser's JSON is the same with and without the cache, apart from a few
   dict-comprehension programs whose output already varied between runs.
-- The GOTO program is the same with and without the reachability cut, apart
-  from the functions left out, the initialisation of globals nothing refers to
-  any more, programs that vary between runs anyway and, in 174 tests, the
-  order of uncaught-exception properties (#7778).
+- The GOTO program, after normalising temporary identifiers, paths and
+  instruction numbers, is the same with and without the reachability cut,
+  apart from the functions left out, the initialisation of globals nothing
+  refers to any more, programs that vary between runs anyway and, in 174
+  tests, the order of uncaught-exception properties (#7778).
 - The NumPy suite passes in every round, before and after. The other suites
   ran in full only with the change: 16 failures in 10498 tests at a 120 s cap.
   Run alone, each of the 16 gives the same result with the previous binary: 15
@@ -68,7 +69,8 @@ By expected effect; none is started, and the gains are estimates.
    with `--parse-tree-only`) and the rest conversion. Profile it first;
    loading only the model functions the program can reach is one candidate.
 4. **Shrink the slow linear algebra tests.** The 26 to 29 tests over 10 s are
-   1 % of the suite and about 10 % of its summed time.
+   1 % of the suite and about 10 % of its summed time, so this saves runner
+   time in today's job too, but less than the items above.
 5. **Make the parser's output reproducible** for dict comprehensions
    (`dictcomp_over_items`, `github_5444_dictcomp_*`, QuixBugs `knapsack`). No
    speed gain: it lets the JSON comparison run in CI.
