@@ -6,6 +6,7 @@
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <functional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <util/base/breakpoint.h>
@@ -1383,12 +1384,20 @@ void execution_statet::record_atomic_event(
 {
   // The operational model's own atomic sections guard its bookkeeping, which
   // --partial-order renames sequentially rather than as events. Those of
-  // pthread_once guard the user's once_control, whose accesses are events.
+  // pthread_once and the semaphore calls guard the user's once_control or
+  // sem_t, whose accesses are events.
+  static const std::set<irep_idt> user_object_models{
+    "c:@F@pthread_once",
+    "c:@F@sem_init",
+    "c:@F@sem_destroy",
+    "c:@F@sem_post",
+    "c:@F@sem_trywait",
+    "c:@F@sem_wait_nocheck"};
   if (
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
        instruction.location.get_file().as_string()) &&
-     instruction.function != "c:@F@pthread_once"))
+     user_object_models.count(instruction.function) == 0))
     return;
   target->event(cur_state->guard.as_expr(), type, expr2tc(), cur_state->source);
 }

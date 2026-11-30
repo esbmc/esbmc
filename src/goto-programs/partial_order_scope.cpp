@@ -60,6 +60,11 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_wait_nocheck",
     "pthread_exit",
     "pthread_once",
+    "sem_init",
+    "sem_destroy",
+    "sem_post",
+    "sem_trywait",
+    "sem_wait_nocheck",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
     "__ESBMC_really_atomic_begin",
@@ -462,14 +467,15 @@ private:
   /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
-    // pthread_once waits by an assumption, which --deadlock-check keeps, the
-    // deadlock claim would take a pending trylock for a waiting lock, and it
-    // does not tell a rwlock's read locks from its write locks.
+    // pthread_once and sem_wait wait by an assumption, which --deadlock-check
+    // keeps, the deadlock claim would take a pending trylock for a waiting
+    // lock, and it does not tell a rwlock's read locks from its write locks.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
        name == "pthread_once" || name == "pthread_mutex_trylock" ||
-       name == "pthread_spin_trylock" || is_rwlock_lock(name)))
+       name == "pthread_spin_trylock" || is_rwlock_lock(name) ||
+       name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }

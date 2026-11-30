@@ -10,9 +10,11 @@
 /// --partial-order prototype handles (#10990): shared globals that are
 /// scalars, pointers to globals, or arrays and structs of scalars, threads
 /// created with a null argument, and
-/// pthread create, join, exit, once, mutex and condition-variable calls. The
+/// pthread create, join, exit, once, mutex and condition-variable calls, and
+/// semaphores other than sem_timedwait. The
 /// operational models are not checked. With \p races, also rejects global
-/// arrays. With \p deadlocks, also rejects pthread_exit and pthread_once, and,
+/// arrays. With \p deadlocks, also rejects pthread_exit, pthread_once and
+/// semaphores, and,
 /// with \p verifying, assumptions, which --deadlock-check keeps on the whole
 /// equation whatever the clocks say.
 /// Logs the first construct outside that scope.
