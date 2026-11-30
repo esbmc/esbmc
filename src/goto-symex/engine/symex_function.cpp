@@ -993,6 +993,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     snapshot_interval_domain(new_state);
     expr2tc guardexpr = it.first.as_expr();
     cur_state->rename(guardexpr);
+    do_simplify(guardexpr);
     new_state.guard.add(guardexpr);
   }
 

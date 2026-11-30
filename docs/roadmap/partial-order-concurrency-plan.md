@@ -5,12 +5,11 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes and their trylocks, condition variables,
-`pthread_exit`,
-`pthread_once` and the scheduler intrinsics phase 1 lists, without
-assumptions, and checks data races on scalars and on the elements and
-fields of arrays and structs, and deadlocks on mutexes and joins, also under
-`--data-races-check-only`. Its counterexamples list steps
+in loops, thread attributes, mutexes, spinlocks and their trylocks, condition
+variables, `pthread_exit`, `pthread_once` and the scheduler intrinsics phase 1
+lists, without assumptions, and checks data races on scalars and on the
+elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks
+and joins, also under `--data-races-check-only`. Its counterexamples list steps
 in the order the solver's clocks give them, and its violation witnesses carry
 thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
@@ -453,6 +452,11 @@ dereferences a pointer, and a statement that reads two parts of one
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
 before it with no release in between. `--deadlock-check` rejects it, since its
 claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
+
+`pthread_spin_lock`, `pthread_spin_unlock` and `pthread_spin_trylock` on a
+global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
+that spins forever is a thread that waits forever for a lock
+(`partial_order_spin*`, `partial_order_deadlock_spin*`).
 
 ## 5. Tests
 

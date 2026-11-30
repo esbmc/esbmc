@@ -1518,12 +1518,15 @@ bool execution_statet::partial_order_mutex(
   if (!partial_order || !is_symbol2t(call.function))
     return false;
   const std::string name = to_symbol2t(call.function).thename.as_string();
-  const bool lock = name.starts_with("c:@F@pthread_mutex_lock");
-  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock");
+  const bool lock = name.starts_with("c:@F@pthread_mutex_lock") ||
+                    name.starts_with("c:@F@pthread_spin_lock");
+  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock") ||
+                      name == "c:@F@pthread_spin_unlock";
   // POSIX allows spurious wakeups, and the operational model takes one at
   // will, so a wait is an unlock followed by a lock.
   const bool wait = name.starts_with("c:@F@pthread_cond_wait");
-  const bool trylock = name == "c:@F@pthread_mutex_trylock";
+  const bool trylock =
+    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock";
   if (!lock && !unlock && !wait && !trylock)
     return false;
 

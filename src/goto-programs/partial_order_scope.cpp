@@ -30,6 +30,12 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutex_lock",
     "pthread_mutex_unlock",
     "pthread_mutex_trylock",
+    "pthread_spin_init",
+    "pthread_spin_destroy",
+    "pthread_spin_lock",
+    "pthread_spin_lock_check",
+    "pthread_spin_unlock",
+    "pthread_spin_trylock",
     // What the C frontend renames them to without --deadlock-check.
     "pthread_join_noswitch",
     "pthread_mutex_lock_noassert",
@@ -101,7 +107,8 @@ bool is_mutex_type(const type2tc &t)
     is_struct_type(t)  ? to_struct_type(t).name.as_string()
     : is_union_type(t) ? to_union_type(t).name.as_string()
                        : "";
-  return name.find("pthread_mutex_t") != std::string::npos;
+  return name.find("pthread_mutex_t") != std::string::npos ||
+         name.find("pthread_spinlock_t") != std::string::npos;
 }
 
 expr2tc strip_casts(expr2tc e)
@@ -375,7 +382,8 @@ private:
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once" || name == "pthread_mutex_trylock"))
+       name == "pthread_once" || name == "pthread_mutex_trylock" ||
+       name == "pthread_spin_trylock"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -395,7 +403,9 @@ private:
     if (
       !wait && !name.starts_with("pthread_mutex_lock") &&
       !name.starts_with("pthread_mutex_unlock") &&
-      name != "pthread_mutex_trylock")
+      name != "pthread_mutex_trylock" &&
+      !name.starts_with("pthread_spin_lock") && name != "pthread_spin_unlock" &&
+      name != "pthread_spin_trylock")
       return true;
     const expr2tc &m = call.operands.at(wait ? 1 : 0);
     if (is_address_of2t(m) && !is_shared_address(m))
