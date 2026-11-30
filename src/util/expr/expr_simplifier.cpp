@@ -3840,6 +3840,26 @@ static std::optional<expr2tc> fold_constant_typecast(
   return std::nullopt;
 }
 
+/// Fold a typecast of a typecast. Same-type casts collapse; so does
+/// (T *)(uintptr_t)p, where the integer is p's own address and the
+/// object-by-address chain of convert_typecast_to_ptr (plan §16, Q6) is not
+/// needed. Nil when nothing folds.
+static expr2tc
+fold_nested_typecast(const type2tc &type, const typecast2t &inner)
+{
+  if (type == inner.type)
+    return typecast2tc(type, inner.from);
+
+  if (
+    is_pointer_type(type) && is_pointer_type(inner.from) &&
+    is_bv_type(inner.type) && !config.ansi_c.cheri &&
+    inner.type->get_width() == type->get_width())
+    return inner.from->type == type ? inner.from
+                                    : typecast2tc(type, inner.from);
+
+  return expr2tc();
+}
+
 expr2tc typecast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -3878,12 +3898,8 @@ expr2tc typecast2t::do_simplify() const
     return folded;
   else if (is_pointer_type(type) && is_pointer_type(simp))
     return simplify_pointer_to_pointer(type, simp);
-  else if (is_typecast2t(simp) && type == simp->type)
-  {
-    // Typecast from a typecast can be eliminated. We'll be simplified even
-    // further by the caller.
-    return typecast2tc(type, to_typecast2t(simp).from);
-  }
+  else if (is_typecast2t(simp))
+    return fold_nested_typecast(type, to_typecast2t(simp));
 
   return expr2tc();
 }
