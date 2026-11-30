@@ -645,6 +645,19 @@ void python_adjust::adjust_expr(expr2tc &expr)
     decay_scalar_decl_init(expr, ns);
   }
   else if (
+    is_code_assign2t(expr) && is_code_type(to_code_assign2t(expr).source->type))
+  {
+    // Function->pointer decay (C11 6.3.2.1p4) at the assignment seam, the
+    // sibling of the return arm below: `ls[0] = g` binds a bare code-typed
+    // designator to a function-pointer slot, and legacy's adjust_symbol_expr
+    // turns it into `&g`. Without the address-of, symex sees a typecast of the
+    // code symbol and aborts at SMT encoding ("Unexpected type in int/ptr
+    // typecast").
+    const code_assign2t &a = to_code_assign2t(expr);
+    expr = code_assign2tc(
+      a.target, address_of2tc(a.source->type, a.source), a.location);
+  }
+  else if (
     is_code_assign2t(expr) &&
     is_pointer_type(to_code_assign2t(expr).target->type) &&
     is_struct_type(ns.follow(to_code_assign2t(expr).source->type)))
