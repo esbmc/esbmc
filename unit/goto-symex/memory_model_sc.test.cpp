@@ -314,6 +314,27 @@ TEST_CASE("a spawned thread runs between its spawn and join", "[po]")
   CHECK_FALSE(all_hold(f.eq, clocks(1, 3, 2)));
 }
 
+TEST_CASE("a join on a symbolic id waits for the thread it names", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc tid = symbol2tc(get_uint32_type(), "tid");
+  add_event(eq, 0, symex_targett::JOIN, tid);
+  add_event(eq, 1, symex_targett::SHARED_WRITE, x(1));
+  memory_model_sct().run(eq.SSA_steps);
+
+  const valuation write_first{
+    {clock(0), tick(2)}, {clock(1), tick(1)}, {tid, tick(1)}};
+  valuation join_first{
+    {clock(0), tick(1)}, {clock(1), tick(2)}, {tid, tick(1)}};
+  CHECK(all_hold(eq, write_first));
+  CHECK_FALSE(all_hold(eq, join_first));
+  // An id that names no thread with events does not wait.
+  join_first[tid] = tick(2);
+  CHECK(all_hold(eq, join_first));
+}
+
 /// Events 0: ATOMIC_BEGIN, 1: W x#1, 2: ATOMIC_END (thread 0), 3: W x#2
 /// (thread 1).
 struct atomic_sectiont
@@ -510,6 +531,67 @@ TEST_CASE("a trylock on a mutex nobody locks is never busy", "[po]")
   memory_model_sct().run(eq.SSA_steps);
 
   CHECK_FALSE(all_hold(eq, {{clock(0), tick(1)}}));
+}
+
+valuation times(const std::vector<unsigned> &ticks)
+{
+  valuation v;
+  for (unsigned e = 0; e < ticks.size(); ++e)
+    v[clock(e)] = tick(ticks[e]);
+  return v;
+}
+
+/// Events 0: RDLOCK m, 1: UNLOCK m (thread 0), 2: \p second m, 3: UNLOCK m
+/// (thread 1).
+struct rwlockst
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+
+  explicit rwlockst(symex_targett::step_typet second)
+  {
+    const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+    add_event(eq, 0, symex_targett::RDLOCK, m);
+    add_event(eq, 0, symex_targett::UNLOCK, m);
+    add_event(eq, 1, second, m);
+    add_event(eq, 1, symex_targett::UNLOCK, m);
+    memory_model_sct().run(eq.SSA_steps);
+  }
+};
+
+TEST_CASE("two read locks may be held at once", "[po]")
+{
+  rwlockst f(symex_targett::RDLOCK);
+  CHECK(all_hold(f.eq, times({1, 3, 2, 4})));
+}
+
+TEST_CASE("a write lock waits for a read lock's release", "[po]")
+{
+  rwlockst f(symex_targett::LOCK);
+  CHECK(all_hold(f.eq, times({1, 2, 3, 4})));
+  CHECK(all_hold(f.eq, times({3, 4, 1, 2})));
+  CHECK_FALSE(all_hold(f.eq, times({1, 3, 2, 4})));
+  CHECK_FALSE(all_hold(f.eq, times({2, 4, 1, 3})));
+}
+
+/// Events 0: RDLOCK m, 1: UNLOCK m (thread 0), 2: RDLOCK m, 3: UNLOCK m
+/// (thread 1), 4: LOCK m (thread 2).
+TEST_CASE("only its holder releases a read lock", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::RDLOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m);
+  add_event(eq, 2, symex_targett::LOCK, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, times({1, 4, 2, 3, 5})));
+  CHECK_FALSE(all_hold(eq, times({1, 5, 2, 3, 4})));
 }
 
 TEST_CASE("different mutexes do not exclude each other", "[po]")
@@ -1114,4 +1196,79 @@ TEST_CASE("a struct read has its write's value field by field", "[po]")
     reads_b = reads_b || mentions(step.cond, field_b);
   }
   CHECK(reads_b);
+}
+
+namespace
+{
+/// Events 0: W \p write (thread 0), 1: R \p read (thread 1), on one object.
+std::vector<const symex_target_equationt::SSA_stept *> race_claims_between(
+  symex_target_equationt &eq,
+  const expr2tc &object,
+  const expr2tc &write,
+  const expr2tc &read)
+{
+  symex_targett::sourcet source;
+  eq.event(
+    gen_true_expr(),
+    symex_targett::SHARED_WRITE,
+    object,
+    source,
+    expr2tc(),
+    write);
+  source.thread_nr = 1;
+  eq.event(
+    gen_true_expr(),
+    symex_targett::SHARED_READ,
+    object,
+    source,
+    expr2tc(),
+    read);
+  memory_model_sct(true).run(eq.SSA_steps);
+  return race_claims(eq);
+}
+} // namespace
+
+TEST_CASE("accesses to distinct fields do not race", "[po]")
+{
+  const type2tc s = struct_type2tc(
+    std::vector<type2tc>{get_int32_type(), get_int32_type()},
+    std::vector<irep_idt>{"a", "b"},
+    std::vector<irep_idt>{"a", "b"},
+    "tag-s",
+    false);
+  const expr2tc g = symbol2tc(s, "c:@g");
+  const expr2tc a = member2tc(get_int32_type(), g, "a");
+  const expr2tc b = member2tc(get_int32_type(), g, "b");
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt apart(ns);
+  CHECK(race_claims_between(apart, g, a, b).empty());
+  symex_target_equationt same(ns);
+  CHECK(race_claims_between(same, g, a, a).size() == 1);
+  symex_target_equationt whole(ns);
+  CHECK(race_claims_between(whole, g, a, expr2tc()).size() == 1);
+}
+
+TEST_CASE("accesses to elements race only at the same index", "[po]")
+{
+  const type2tc arr = array_type2tc(get_int32_type(), gen_ulong(4), false);
+  const expr2tc a = symbol2tc(arr, "c:@a");
+  const expr2tc i = symbol2tc(get_int32_type(), "i");
+  const expr2tc j = symbol2tc(get_int64_type(), "j");
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const auto claims = race_claims_between(
+    eq, a, index2tc(get_int32_type(), a, i), index2tc(get_int32_type(), a, j));
+  REQUIRE(claims.size() == 1);
+  const valuation adjacent = {{clock(0), tick(1)}, {clock(1), tick(2)}};
+  valuation same = adjacent, apart = adjacent;
+  same.emplace(i, num(1));
+  same.emplace(j, constant_int2tc(get_int64_type(), BigInt(1)));
+  apart.emplace(i, num(1));
+  apart.emplace(j, constant_int2tc(get_int64_type(), BigInt(2)));
+  CHECK(races_under(*claims[0], same));
+  CHECK_FALSE(races_under(*claims[0], apart));
 }

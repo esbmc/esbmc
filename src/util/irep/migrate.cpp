@@ -1131,6 +1131,17 @@ static void coerce_ternary_branch(expr2tc &branch, const type2tc &type)
       return;
   }
 
+  if (
+    (is_struct_type(branch->type) || is_union_type(branch->type)) &&
+    is_pointer_type(type))
+  {
+    // Object to pointer: the address of the object, as c_typecastt does
+    // (c_typecast.cpp, convert_to_pointer). A plain cast of an aggregate value
+    // aborts the encoder.
+    branch = address_of2tc(to_pointer_type(type).subtype, branch);
+    return;
+  }
+
   branch = typecast2tc(type, branch);
 }
 

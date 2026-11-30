@@ -494,16 +494,18 @@ public:
    *  may reach. */
   std::set<expr2tc> shared_pointees(const expr2tc &ptr);
 
+  /** --partial-order: the element or field \p part of a shared global, with
+   *  its indices renamed, or nil if \p part is the whole object or is not
+   *  reached by name. */
+  expr2tc footprint(const expr2tc &part);
+
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */
   expr2tc fresh_shared_value(expr2tc sym);
 
   /** --partial-order: record a SPAWN or JOIN event naming thread \p tid,
-   *  under the current guard and, if not nil, \p cond. */
-  void record_thread_event(
-    symex_targett::step_typet type,
-    unsigned int tid,
-    const expr2tc &cond = expr2tc());
+   *  a constant or, for a join, a symbolic id. */
+  void record_thread_event(symex_targett::step_typet type, const expr2tc &tid);
 
   /** --partial-order: record an ATOMIC_BEGIN or ATOMIC_END event for an
    *  atomic section in user code, opened by __ESBMC_atomic_begin or
@@ -526,7 +528,8 @@ public:
   /** --partial-order: replace a pthread_mutex_lock or pthread_mutex_unlock
    *  call by a LOCK or UNLOCK event on its mutex, which the memory model
    *  orders in place of the operational model's wait, and a
-   *  pthread_cond_wait by an UNLOCK and a LOCK of its mutex.
+   *  pthread_cond_wait by an UNLOCK and a LOCK of its mutex. A rwlock's
+   *  write lock is a LOCK event and its read lock an RDLOCK event.
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_mutex(const goto_programt::instructiont &instruction);
 

@@ -85,7 +85,8 @@ public:
     step_typet type,
     const expr2tc &symbol,
     const sourcet &source,
-    const expr2tc &old = expr2tc()) override;
+    const expr2tc &old = expr2tc(),
+    const expr2tc &footprint = expr2tc()) override;
 
   // `runtime_encoded_equationt` overrides `convert` and supports only the
   // default mode; incremental BMC callers must run probes through the
@@ -463,6 +464,8 @@ public:
   std::unique_ptr<solver_statet> solver_state;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
+  /// First step flushed so far; steps spliced in front of it were not encoded.
+  SSA_stepst::iterator cvt_first;
 };
 
 extern inline bool operator<(

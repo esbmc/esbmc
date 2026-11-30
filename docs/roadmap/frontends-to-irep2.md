@@ -22,7 +22,7 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 | 0 — Option F spike | no-go for C/C++ (§36); Solidity's `sol_class` dropped (§37). What landed instead is an unreflected `irep_idt` field: `cpp_type` on the bitvector and float type kinds (§80), `cformat` on the constant kinds (#7864) | §36, §37, §80 |
 | 1 — dispatcher to 100 % | done. 0 declines over 8 660 corpus tests (§29–§30); the five origin sites (§84–§86), the remaining guards (§87–§93) and the whole-body fallback (§94) are settled. `--no-irep2-native-body` is an accepted no-op. Not run: SV-COMP, other solvers | §29–§31, §84–§94 |
 | 2 — W3 removal | struck (§37.3). B-4 is still not met: `cpp_expr2string.cpp`, `goto2c/expr2c.cpp`, `c_expr2string.cpp` and `clang_cpp_exception_id.cpp` read the spelling off legacy nodes | §33.4, §37 |
-| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `__ESBMC_list_eq` still unwinds without bound. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
+| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Re-run on 2026-11-30 with Z3: `precedence2` and `return13-fail` agree with legacy, `missing-return14_fail` agrees since `coerce_ternary_branch` takes the address of a struct arm (pinned by `irep2_ternary_struct_arm_fail`), and `github_3866{,_fail}` agree with legacy since the general assignment arm casts between a pointer and an integer (pinned by `irep2_list_gen_ptr_int{,_fail}`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `__ESBMC_list_eq` still unwinds without bound. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
 | 4 — shared kit | done | §38 |
 | 5 — jimple | done | `scope-jimple-irep2.md` |
 | 6 — clang-c | open. The two value writes are blocked on IREP2 having no bitfield type, a struct's `methods()` not crossing the seam, and the tag symbol not existing when the value is migrated | `scope-clang-c-irep2.md` §153, §160–§162 |
@@ -31,9 +31,9 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 
 Not owned by any phase:
 
-- §48.3's override-thunk false alarm still reproduces on the default path
-  (`VERIFICATION FAILED` on a program that holds, when the override's
-  declaration leaves its parameters unnamed). It has no issue and no test.
+- §48.3's override-thunk false alarm is fixed (#8090: unnamed parameters get
+  `__anon_arg<i>` base names in `add_thunk_method_arguments`) and pinned by
+  `regression/esbmc-cpp/cpp/github_8090_unnamed_override{,_fail}`.
 - #6759 is still open although #7633 says it fixes all eight tests.
 - Umbrella #5055 still links `docs/irep2-migration.md`, the pre-move path.
 
@@ -3118,6 +3118,10 @@ int main() { Derived d; Base *b = &d; assert(b->f(5, 2) == 3); }
 declaration gives SUCCESSFUL. It reproduces identically on the previous commit --
 `pmr_memory_resource`'s thunk prints `do_allocate((…)this, , )` on both -- so it is
 not this slice's doing. It wants its own issue and a KNOWNBUG pair.
+
+*Resolved (2026-11-30):* fixed by #8090 and pinned by
+`github_8090_unnamed_override{,_fail}`. The example above verifies
+SUCCESSFUL, and with `== 4` it fails, on `master` at `37ea052b5`.
 
 ## 49. Which converter-time writes can move, and which cannot (2026-09-15)
 

@@ -40,6 +40,13 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, trace-text classification of the C suite on master `90283f672`: 30
+> of 1491 failing tests differ in more than notices and timings, none in
+> verdict or violated property but `github_1533` (§8.50). Invariant 4 was read
+> by hand on those 30, not checked by a tool, so the trace-text half of the
+> gate is not claimed.
+> Phase 3, assert-enabled Z3 sample on master `37ea052b5`: 841 C and C++
+> tests keep every verdict and trip no assert (§8.49).
 > Phase 3 on master `44e635961`: Python, C and C++ keep every verdict under Z3
 > with the flag forced on (§8.48); Bitwuzla, trace-text classification,
 > k-induction, asserts and SV-COMP are not measured.
@@ -2811,3 +2818,87 @@ the "splits" notice and temporary model paths removed.
 Not measured: Bitwuzla (cadical 2.1.x cannot be downloaded here and the
 Ubuntu 1.7.4 lacks `tracer.hpp`), the k-induction suite, the assert-enabled
 build, the unreachability harnesses, SV-COMP. The Phase 3 gate stays unmet.
+
+### 8.49 Phase 3: assert-enabled sample on master `37ea052b5`
+
+Z3-only `CMAKE_BUILD_TYPE=Debug` with `-O1` (Invariant 3's assert is live),
+Z3 4.13.3. Every fifth directory of `regression/esbmc`,
+`regression/esbmc-cpp/cpp` and `regression/field-sensitivity` (1083), `CORE`
+tests only, tests that pass a solver, k-induction, parallel, witness,
+multi-property, termination, incremental or the flag themselves skipped: 841
+run, each command without and with `--field-sensitive-ssa`, 25 s per run, 4
+in parallel, first `VERIFICATION` line compared.
+
+- Verdict changes: 0. Neither side gave a verdict (timeout) in 30 tests.
+- Output with the flag containing a failed assertion, invariant violation,
+  abort or segmentation fault: 0.
+
+Not measured: Bitwuzla (not installed), the full suites, the Python suite,
+trace-text classification, the unreachability harnesses, SV-COMP. The Phase 3
+gate stays unmet on those.
+
+### 8.50 Phase 3: trace-text classification of the C suite on master `90283f672`
+
+Z3-only RelWithDebInfo build of master `90283f672` (Ubuntu 24.04 packages plus
+the build's downloaded Z3), 4 jobs. Every `CORE` test of `regression/esbmc`
+that expects `VERIFICATION FAILED` and passes no solver, `--smtlib`,
+k-induction, parallel, witness, incremental, termination, falsification or
+flag option itself (1491 of 3864 directories), run with and without
+`--field-sensitive-ssa`, 20 s per run, one run each; the whole output is
+compared after dropping the lines that carry no trace (symex and phase
+timings, assignment counts, the `Field-sensitive SSA splits` notice, caching
+and solver timing lines, the `--field-sensitive-ssa is ignored` thread
+warning, `Generated N VCC(s)`, the clib summary) and renumbering `State N`.
+
+| | Tests |
+|---|---|
+| Run | 1491 |
+| Timeout on either side | 2 (not compared) |
+| Exit code differs | 0 |
+| Output differs | 151 |
+| Output differs only in the dropped lines | 121 |
+| Output differs otherwise | 30 |
+
+In all 30 the exit code and the violated property are the same, except
+`github_1533`. They fall into these rows:
+
+- Rows of §8.6 and §8.43 (member value in place of a whole struct, a step
+  dropped or added, an array element printed as `{ 0 }`):
+  `counterexample_aggregate_component_fail`, `counterexample_component_value_fail`,
+  `github_10135_fail`, `github_10135_irep2_only_fail`, `github_1093`,
+  `github_300_failed`, `github_6559_fail`, `github_719`,
+  `github_7521_uintptr_fail`, `github_7597-literal_fail`,
+  `github_7597-merged-base_fail`, `github_9443_fail`, `github_10888_fail`.
+- The `github_10965` family (9 tests, not re-inspected in §8.45): the flag
+  drops the whole-struct nondet step (`t = { .a=nondet_symbol(...).a }`) and
+  prints the member write as `t.a.p = &y` where master prints
+  `t.a.p = { .a=&y }`. In `_member_fail` and `_with_chain_nested_fail` the
+  flag prints the right-hand side's value (`p = &y`, `t.f = s.p`) where
+  master prints the name (`p = tmp.a.p`). Same values, so Invariant 4 holds.
+- Other model, same verdict and violated property: `github_10789_gmtime_fail`
+  (`tm_sec` is 60 against 61, a free nondet field of gmtime's result),
+  `github_5393_array_member_dyn_offset_fail` (`i` is 1 against 0 and `p` is
+  `&dynamic_1_array[0] + 1`, consistent with each other),
+  `github_7597-cond-write_fail`, `github_7597-array-member_fail`,
+  `github_7597-union-member_fail` (other `IO.in` and `VAR.arr` values, the
+  `.step`/`.m` tuple fields not printed). I did not re-run these on a solver
+  other than Z3, so these are models of one solver, not a proof that both
+  traces replay the program.
+- `github_5393_array_member_fail`: the `tmpl` step is dropped (§8.6, third
+  row).
+- `github_9060_fail`: the initial values of the `c:@__ESBMC_*` globals print
+  in another order.
+- `counterexample_unresolved_component_fail`: `h.p = &x` with the flag, where
+  master prints `h.p = { .p=&x, .t=0 }`. §8.39 asked for a decision. The
+  value is the same, so I class it with the member-value row of §8.6; not yet
+  recorded there.
+- `github_1533`: with the flag the first failing property is
+  `get_graph_size.null-pointer-dereference.1` at line 20, where master's is
+  the VLA size overflow at line 131; two properties fail instead of one. See
+  §8.44. Both are real violations of the same program, so the verdict is the
+  same, but the counterexample is another one.
+
+Not measured: Bitwuzla (not installed), the C++, Python and k-induction
+suites in this run, the unreachability harnesses, the assert-enabled build,
+SV-COMP. The 1491 tests are those with a counterexample; successful tests
+print no trace. The Phase 3 gate stays unmet on those.

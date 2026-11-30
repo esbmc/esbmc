@@ -53,15 +53,75 @@ expr2tc same_value(const expr2tc &a, const expr2tc &b)
   return conjunction(elems);
 }
 
+/// The elements and fields \p footprint names, from the object outwards.
+std::vector<expr2tc> access_path(expr2tc footprint)
+{
+  std::vector<expr2tc> path;
+  while (!is_nil_expr(footprint) &&
+         (is_index2t(footprint) || is_member2t(footprint)))
+  {
+    path.push_back(footprint);
+    footprint = is_index2t(footprint) ? to_index2t(footprint).source_value
+                                      : to_member2t(footprint).source_value;
+  }
+  std::reverse(path.begin(), path.end());
+  return path;
+}
+
+/// When two accesses to one object touch a common byte: a nil footprint is
+/// the whole object.
+expr2tc overlap(const expr2tc &a, const expr2tc &b)
+{
+  const std::vector<expr2tc> pa = access_path(a), pb = access_path(b);
+  std::vector<expr2tc> same;
+  for (size_t i = 0; i < std::min(pa.size(), pb.size()); ++i)
+  {
+    if (is_member2t(pa[i]) && is_member2t(pb[i]))
+    {
+      if (to_member2t(pa[i]).member != to_member2t(pb[i]).member)
+        return gen_false_expr();
+    }
+    else if (is_index2t(pa[i]) && is_index2t(pb[i]))
+    {
+      expr2tc ia = to_index2t(pa[i]).index, ib = to_index2t(pb[i]).index;
+      if (ia->type != ib->type)
+      {
+        ia = typecast2tc(get_int64_type(), ia);
+        ib = typecast2tc(get_int64_type(), ib);
+      }
+      same.push_back(equality2tc(ia, ib));
+    }
+    else
+      break;
+  }
+  return conjunction(same);
+}
+
 unsigned thread_of(const symex_target_equationt::SSA_stept &step)
 {
   return to_constant_int2t(step.lhs).value.to_uint64();
 }
 } // namespace
 
+/// The threads \p join may wait for, each with the condition that its id
+/// names that thread.
+memory_model_sct::joinedt
+memory_model_sct::joined(const symex_target_equationt::SSA_stept &join) const
+{
+  if (is_constant_int2t(join.lhs))
+    return {{gen_true_expr(), thread_of(join)}};
+  joinedt result;
+  for (unsigned k : threads)
+    if (k != join.source.thread_nr)
+      result.emplace_back(
+        equality2tc(join.lhs, constant_int2tc(join.lhs->type, BigInt(k))), k);
+  return result;
+}
+
 bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
 {
   events.clear();
+  threads.clear();
   per_thread.clear();
   reads.clear();
   writes.clear();
@@ -70,10 +130,14 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   locks.clear();
   unlocks.clear();
   busy.clear();
+  rwlocks.clear();
   in_atomic.clear();
   constraints.clear();
   claims.clear();
 
+  for (const auto &step : steps)
+    if (step.is_event() && !step.ignore)
+      threads.insert(step.source.thread_nr);
   block_on_halted_joins(steps);
   collect(steps);
   program_order();
@@ -130,6 +194,11 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
       joins.push_back(id);
     else if (step.type == symex_targett::LOCK)
       locks[object_of(step)].push_back(id);
+    else if (step.type == symex_targett::RDLOCK)
+    {
+      locks[object_of(step)].push_back(id);
+      rwlocks.insert(object_of(step));
+    }
     else if (step.type == symex_targett::UNLOCK)
       unlocks[object_of(step)].push_back(id);
     else if (step.type == symex_targett::BUSY)
@@ -174,7 +243,9 @@ void memory_model_sct::block_on_halted_joins(
     if (step.type == symex_targett::HALT)
       h.halts[step.source.thread_nr].push_back(step.guard);
     else if (step.type == symex_targett::JOIN)
-      h.joins[step.source.thread_nr].emplace_back(step.guard, thread_of(step));
+      for (const auto &[names, k] : joined(step))
+        h.joins[step.source.thread_nr].emplace_back(
+          and2tc(step.guard, names), k);
   }
   if (h.halts.empty())
     return;
@@ -195,7 +266,8 @@ void memory_model_sct::block_on_halted_joins(
     }
     // A join that never returns blocks from the join itself.
     if (step.type == symex_targett::JOIN)
-      now = or2tc(now, and2tc(step.guard, h.never_ends(thread_of(step))));
+      for (const auto &[names, k] : joined(step))
+        now = or2tc(now, conjunction({step.guard, names, h.never_ends(k)}));
     step.guard = and2tc(step.guard, not2tc(now));
   }
 }
@@ -283,13 +355,12 @@ void memory_model_sct::thread_order()
   }
 
   for (size_t j : joins)
-  {
-    auto it = per_thread.find(thread_of(*events[j].step));
-    if (it != per_thread.end())
-      constrain(
-        implies2tc(events[j].step->guard, before(it->second.back(), j)),
-        events[j]);
-  }
+    for (const auto &[names, k] : joined(*events[j].step))
+      if (auto it = per_thread.find(k); it != per_thread.end())
+        constrain(
+          implies2tc(
+            and2tc(events[j].step->guard, names), before(it->second.back(), j)),
+          events[j]);
 }
 
 void memory_model_sct::atomic_sections()
@@ -345,10 +416,14 @@ void memory_model_sct::mutexes()
   for (const auto &[mutex, lock_ids] : locks)
   {
     const std::vector<size_t> &unlock_ids = unlocks[mutex];
+    const bool rwlock = rwlocks.count(mutex) != 0;
+    auto is_read = [this](size_t id) {
+      return events[id].step->type == symex_targett::RDLOCK;
+    };
     for (size_t taken : lock_ids)
       for (size_t later : lock_ids)
       {
-        if (taken == later)
+        if (taken == later || (is_read(taken) && is_read(later)))
           continue;
         if (taken < later && !same_thread(taken, later))
           constrain(
@@ -358,8 +433,9 @@ void memory_model_sct::mutexes()
         // The false seed: disjunction() of nothing is true.
         std::vector<expr2tc> releases{gen_false_expr()};
         for (size_t u : unlock_ids)
-          releases.push_back(conjunction(
-            {events[u].step->guard, before(taken, u), before(u, later)}));
+          if (!rwlock || same_thread(taken, u))
+            releases.push_back(conjunction(
+              {events[u].step->guard, before(taken, u), before(u, later)}));
         std::vector<expr2tc> both{
           events[taken].step->guard,
           events[later].step->guard,
@@ -406,7 +482,11 @@ void memory_model_sct::data_races()
 /// inside the section (#2386).
 void memory_model_sct::claim_no_race(size_t a, size_t b)
 {
-  std::vector<expr2tc> adjacent{or2tc(before(a, b), before(b, a))};
+  const expr2tc common =
+    overlap(events[a].step->original_lhs, events[b].step->original_lhs);
+  if (is_false(common))
+    return;
+  std::vector<expr2tc> adjacent{common, or2tc(before(a, b), before(b, a))};
   for (size_t c = 0; c < events.size(); ++c)
     if (c != a && c != b && !is_atomic_bound(c))
       adjacent.push_back(implies2tc(
@@ -475,7 +555,12 @@ expr2tc memory_model_sct::waits(size_t id) const
 {
   const symex_target_equationt::SSA_stept &step = *events[id].step;
   if (step.type == symex_targett::JOIN)
-    return not2tc(finished(thread_of(step)));
+  {
+    std::vector<expr2tc> unfinished{gen_false_expr()};
+    for (const auto &[names, k] : joined(step))
+      unfinished.push_back(and2tc(names, not2tc(finished(k))));
+    return disjunction(unfinished);
+  }
   if (step.type != symex_targett::LOCK)
     return gen_false_expr();
   return held(object_of(step), [this](size_t e) { return done(e); });
