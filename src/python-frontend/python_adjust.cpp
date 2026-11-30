@@ -710,8 +710,10 @@ void python_adjust::adjust_expr(expr2tc &expr)
     // witness -- `all()`'s model reads a list element as `void *` and binds it
     // to a `_Bool`, giving `ASSIGN element=(_Bool)tmp$5`. A pointer source is
     // otherwise declined for §9.2's reason (it would corrupt the operational
-    // models' pointer arithmetic); a pointer *target* is already owned by the
-    // decay and address-of arms above.
+    // models' pointer arithmetic). Integer <-> pointer is the exception:
+    // the frontend types a list variable as `signed long` and later binds it
+    // to a `PyListObj *` parameter, and legacy's gen_typecast casts both ways
+    // (github_3866).
     auto numeric = [](const type2tc &t) {
       return is_bv_type(t) || is_floatbv_type(t) || is_fixedbv_type(t) ||
              is_bool_type(t);
@@ -719,7 +721,9 @@ void python_adjust::adjust_expr(expr2tc &expr)
 
     if (
       (numeric(a.target->type) && numeric(a.source->type)) ||
-      (is_bool_type(a.target->type) && is_pointer_type(a.source->type)))
+      (is_bool_type(a.target->type) && is_pointer_type(a.source->type)) ||
+      (is_bv_type(a.target->type) && is_pointer_type(a.source->type)) ||
+      (is_pointer_type(a.target->type) && is_bv_type(a.source->type)))
     {
       expr2tc source = a.source;
       c_implicit_typecast(source, a.target->type, ns);
