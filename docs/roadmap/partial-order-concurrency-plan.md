@@ -1,15 +1,31 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-26):** phases 1 to 3 in review; phase 4 started. Phase 0 is
+**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
-2026-11-24. `--partial-order` verifies programs on global scalars and arrays
-of them, including through pointers, with threads created in loops, mutexes,
-condition variables, `pthread_exit` and the scheduler intrinsics phase 1
-lists, without assumptions, and checks data races on scalars and deadlocks
-on mutexes and joins. Its counterexamples list steps in the order the
+2026-11-24. `--partial-order` verifies programs on global scalars, and
+arrays and structs of them, including through pointers and through global
+pointers whose values are globals' addresses, with threads created
+in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
+condition variables, `pthread_exit`, `pthread_once` and the scheduler
+intrinsics phase 1 lists, without assumptions, and checks data races on scalars
+and deadlocks on mutexes, spinlocks and joins, also under
+`--data-races-check-only`. Its counterexamples list steps in the order the
 solver's clocks give them, and its violation witnesses carry thread ids.
-A loop cut by `--no-unwinding-assertions` stops only its own thread and
-the threads that wait for it; the effort figures are estimates.
+A loop or recursion cut by `--no-unwinding-assertions` stops only its own
+thread and the threads that wait for it, and so does a lock on a mutex that
+is never released. An access inside an atomic section races with a plain
+one. A compound assignment to a narrow `_Atomic` object is recorded as a
+write, and accesses to an `_Atomic` object never race. A failed
+assumption, `abort()` included, stops only its own thread, also from inside
+a callee, and a join on a thread that ends returns. A thread's argument
+may be a value or a global's address, and a thread id may be stored in and
+read from a global. A join may read the value its thread ends with, if no
+thread ends with a pointer other than null.
+Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
+event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
+run. Loop guards are not pruned by the interval domain, which would carry one
+thread's writes into the next. `--incremental-bmc` and `--falsification`
+raise its unwinding bound. The effort figures are estimates.
 **Origin:** [#10296](https://github.com/esbmc/esbmc/issues/10296), which found
 `--schedule` unsound and slow, and its
 [effort estimate](https://github.com/esbmc/esbmc/issues/10296#issuecomment-6798263610).
@@ -17,7 +33,7 @@ the threads that wait for it; the effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-26.
+**Last updated:** 2026-11-30.
 
 ## 1. Goal
 
@@ -219,24 +235,231 @@ disagreements:
   thread does not return, so only the joiner's later events and claims
   drop out; a thread halted inside an atomic section keeps every other
   event before it (`partial_order_loop_bound*`). `--deadlock-check` keeps
-  the assumption. Still open: a thread halted while it holds a mutex makes
-  any later lock of that mutex unsatisfiable, which hides the other
-  threads' violations, and a recursion bound is still an assumption on the
-  whole equation.
+  the assumption. A lock may also wait forever: the thread halts before it,
+  so a mutex that is never released, because its holder stopped at a bound
+  or ended, no longer hides the other threads' earlier violations
+  (`partial_order_lock_*`). A recursion past its bound now also records a
+  HALT and ends its thread's path (`partial_order_recursion_bound*`).
   `github_2386_atomic_write_race_fail`: under `--data-races-check`, no race
-  is reported between a write inside an atomic section and a plain read in
-  `main`.
-- False alarms. `github_4434_thread_local`: a `__thread` global is shared.
+  was reported between a write inside an atomic section and a plain read in
+  `main`. Fixed: a section's bounds no longer separate a race, and two
+  accesses inside atomic sections never race (`partial_order_atomic_race*`).
+- False alarms. `github_4434_thread_local`: a `__thread` global was shared.
+  Fixed: it is no longer an event, so each thread keeps its own SSA chain
+  (`partial_order_thread_local*`).
   `github_9441_atomic_narrow_rmw`: a compound assignment to an `_Atomic`
-  object loses an update, as if it were a separate read and write.
+  object narrower than int assigns to `(int)c`, which was not recorded as a
+  write. Fixed: writes, element updates and dereference updates see through
+  the cast (`partial_order_atomic_rmw*`).
   `esbmc-unix2/11_time_var_mutex`: a lock built from `abort()` in an atomic
-  section probably does not cut the thread's later events.
+  section did not keep a later thread out, since an assumption only
+  constrained the claims after it in the equation. Fixed: a failed
+  assumption halts its thread, as a loop bound does, and assumptions are
+  accepted except under `--deadlock-check` (`partial_order_abort*`,
+  `partial_order_assume_*`); the task now takes 100 s.
 - Different semantics. In the four `github_6831_{stats,sleep_sets}*` tests
   the default runs `x++` as one step, so a lost update is not reachable;
   `--partial-order` reads and writes separately and finds it.
   `github_6474_reinit` re-initialises a locked mutex: the default unlocks
   it, `--partial-order` keeps it locked and reports a deadlock.
   `02_account_symbolic_05` runs the default at `--context-bound 1`.
+
+Z3 against Bitwuzla (2026-11-27, one build with both, `--extra-args` of the
+compare script). On the §2 counters, `--partial-order` takes, for 2 to 5
+threads, 2.7, 5.1, 17.4 and 42.7 s with Z3 and 0.8, 3.4, 5.6 and 9.9 s with
+Bitwuzla using atomic sections, and 1.0, 5.8, 58.2 and >120 s with Z3 and
+0.5, 1.8, 5.0 and 22.1 s with Bitwuzla using the mutex. The default with
+either solver passes 120 s from 4 threads with atomic sections and from 3
+with the mutex. Variants without the last join are FAILED in every mode, in
+under 0.5 s. On `esbmc-unix` and `esbmc-unix2` at 20 s, `--partial-order`
+decides 175 tests with Z3 and 182 with Bitwuzla; Z3 times out on 7 that the
+default decides, Bitwuzla on 1 (`03_arithmetic_progression_03`). Both
+solvers give the same 11 disagreements: the 7 above that remained before
+the `11_time_var_mutex` fix, and 4 false data races on an `atomic_uint`
+(`github_2149_pthread_{2,6}`, `github_3955_{2,5}`), which C11 5.1.2.4p25
+excludes. Fixed: the race check skips an object whose type is `_Atomic`
+(`partial_order_atomic_object_race*`).
+
+Clocks were 32-bit bitvectors. They now have the fewest bits that hold one
+value per event and a stop time above them all. With Z3 (one core,
+2026-11-27), the §2 counter with an atomic section takes 0.2, 0.2, 0.5 and
+3.7 s for 2 to 5 threads, against 3.3, 5.3, 17.3 and 47.2 s at 32 bits. The
+mutex counter is unchanged (55 s against 56 s at 4 threads), and so are the
+`esbmc-unix{,2}` comparison's verdicts and times (75.8 s against 77.8 s in
+total on the 175 tests decided). The Bitwuzla times above are at 32 bits;
+narrow clocks under Bitwuzla are measured below.
+
+Rerun with narrow clocks (Z3 4.13.3, 20 s each, 2026-11-27), the comparison
+decides 211 tests in both modes and finds two more disagreements.
+`esbmc-unix2/11_dekker` was a false alarm: symex runs the threads in turn,
+and the online interval domain that prunes loop guards carried thread 1's
+last write, `flag1 = 0`, into thread 2's loop guard, so thread 2 skipped its
+wait loop. Fixed: that pruning is off under `--partial-order`, and
+`--interval-symex-assert`, which prunes claims with the same domain, is
+rejected (`partial_order_loop_guard*`). `esbmc-unix2/11_bluetooth` runs the
+default at `--context-bound 2`; without the bound, or at 4, the default is
+FAILED too.
+
+Integer clocks. `--ir` makes every bitvector an integer, the program's own
+data included, so it measures integer clocks only together with integer
+data. On the §2 counters (thread ids in an array, Z3, 120 s), for 2, 3, 4,
+5, 6 and 8 threads, `--partial-order --ir` takes 0.3, 0.2, 0.2, 0.3, 0.8 and
+68.2 s with atomic sections, against 0.3, 0.3, 0.4, 4.5, 19.6 and >120 s
+with bitvector clocks, and 0.3, 0.2, 0.3, 0.3, 0.5 and 31.3 s with the mutex,
+against 0.3, 0.5, 0.6, 17.4, 76.2 and >120 s. Variants without the last join
+are FAILED in under 0.5 s with either encoding. `--ir` does not change the
+default's times, which pass 120 s from 4 threads with atomic sections and
+from 3 with the mutex. On `esbmc-unix{,2}` both encodings give the same
+verdicts; on the 212 tests `--partial-order` decides with both, it takes
+58.7 s in total with `--ir` against 72.7 s with bitvectors.
+`03_microbenchmark` runs out of memory with `--ir` instead of timing out.
+
+Narrow clocks under Bitwuzla (Bitwuzla 0.9.0 and Z3 4.8.12 in one build, two
+runs at a time on four cores, 2026-11-28). On the same counters, for 2, 3, 4,
+5, 6 and 8 threads, `--partial-order --bitwuzla` takes 0.3, 0.3, 0.7, 1.9,
+5.1 and >120 s with atomic sections and 0.3, 0.4, 0.5, 2.6, 8.1 and >120 s
+with the mutex. Z3 on the same build takes 0.2, 0.3, 0.5, 4.5, 21.2 and
+>120 s, and 0.3, 0.3, 0.7, 15.1, 67.1 and >120 s; with `--ir`, 0.2, 0.3,
+0.3, 0.3, 0.8 and 62.2 s, and 0.2, 0.3, 0.3, 0.3, 0.7 and 35.9 s. The default
+with Bitwuzla takes 0.4 and 6.9 s for 2 and 3 threads with atomic sections
+and 2.3 s for 2 with the mutex, and passes 120 s beyond. Every variant
+without the last join is FAILED in under 1.5 s. So narrow clocks help
+Bitwuzla as they helped Z3, and Bitwuzla stays ahead of Z3 on bitvectors
+from 5 threads; Z3 with `--ir` is fastest of all, and `--ir` rejects
+`--bitwuzla`. On `esbmc-unix{,2}` (20 s each) with Bitwuzla,
+`--partial-order` decides 219 tests and both modes decide 218, which take
+71.7 s in total under `--partial-order` against 135.3 s under the default.
+The 7 disagreements are the 6 semantic differences above and
+`11_bluetooth`. `--partial-order` times out on `03_wronglock_01`, which the
+default decides in 1.7 s, still runs out of memory on `03_microbenchmark`,
+and decides `02_phase_02` in 0.3 s, where the default times out.
+
+`--partial-order` runs under `--incremental-bmc` and `--falsification`: each
+bound is one `--partial-order` run, and the forward condition proves the
+program once no thread's loop passes the bound (`partial_order_incremental_bmc*`,
+`partial_order_falsification_fail`). These strategies do not propagate
+arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
+slicer now counts that read, where it had dropped the stores to the array
+(`partial_order_incremental_join*`). `--k-induction` is still rejected; the
+SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
+
+A halt hid violations. Once any thread halted, a join on a thread that never
+halts was taken never to return, since the disjunction of no halts is true,
+and the joining thread's later claims held. So main's `reach_error()`, which
+`--enable-unreachability-intrinsic` turns into a claim and `assume(0)`, was
+never reported. Fixed: such a thread ends (`partial_order_halt_*`).
+
+SV-COMP subset. `partial_order_compare.py` also runs SV-COMP task
+definitions, with the phase 0 options. On the 405 `unreach-call` tasks of
+the 12 `c/pthread*` directories phase 0 used (Z3 4.13.3, 30 s, 4 jobs,
+2026-11-28), `--partial-order` gave 37 wrong verdicts, all false alarms and
+36 of them in `pthread-wmm`. `assume_abort_if_not` calls `abort()` in a
+callee, and `pop_frame` restored the caller's entry guard, which dropped
+the halt from it; a loop bound in a callee did the same. Fixed: a frame
+records the halt and returning keeps the merged guard
+(`partial_order_halt_callee*`). Now `--partial-order` decides 225 tasks
+(210 from `pthread-wmm`, median 8.6 s) and the default 199 (median 3.2 s),
+every verdict right; both decide 126 and agree on all of them. The scope
+check rejects 101, 91 for a global that is not a scalar or an array of
+scalars; 64 time out and 15 run out of memory, against 162 and 44 for the
+default.
+
+A global struct whose fields are scalars, arrays or structs of them is one
+object, as an array is: a field read reads the struct, and a field write,
+directly or through a pointer, updates it. `pthread_` types stay out, since
+LOCK and UNLOCK events order them, and `--data-races-check` rejects a global
+struct as it does an array (`partial_order_struct*`). On the 473
+`unreach-call` tasks of the 26 `c/pthread*` directories of sv-benchmarks at
+`67f8e5a3`, this moved no task into scope: the scope check rejects 136, 86
+of them for a non-scalar global, and 58 of those, all in `pthread-wmm`, for
+an `int *` global such as `x$read_delayed_var`.
+
+A global pointer is now an event object too, if every value assigned to it,
+its initialiser included, is a global's address or null. A read may see any
+thread's write, so its value set becomes all of those values; taking the
+pointer's address is rejected (`partial_order_global_pointer*`,
+`partial_order_reject_pointer_*`). The 58 tasks enter scope and the scope
+check rejects 78. On them (Z3 4.8.12, 30 s, 4 jobs, 2026-11-28; all expect
+FAILED) `--partial-order` decides 29 (median 16.1 s on those both decide),
+times out on 28 and runs out of memory on `safe008_power.opt`; the default
+decides 45 (median 0.3 s). Both decide 26 and agree on all of them.
+Taking a global pointer's address in a global or static initialiser, which
+runs in `__ESBMC_main`, is rejected too; it had hidden a write through the
+address (#11234, `partial_order_reject_pointer_address_{init,static}`).
+
+`pthread_create` passes a thread argument other than NULL if it is a value,
+which the thread receives as it was at the spawn, or a global's address, which
+the thread dereferences as any pointer to a global. A pointer that may reach
+a local is still rejected, since the thread would read the local's last value
+in its owner's run (`partial_order_thread_arg*`). On the 405 SV-COMP tasks,
+no first rejection changes: the 30 tasks whose sources pass an argument other
+than NULL, 10 of them an address, are rejected earlier, 25 for a global that
+is not a scalar or an array of scalars.
+
+A join whose thread id reads a global, such as `pthread_join(t[i], 0)` with
+a global loop counter `i`, is accepted: the id is symbolic, and the join
+waits, under each value it may take, for the thread with that id
+(`partial_order_join_global*`). `pthread_create` may also store the id in a
+global: the store is an update through the pointer argument, so a join in
+any thread reads it as an event (`partial_order_create_global*`).
+
+`pthread_join` may take a result pointer other than NULL. The value a thread
+returns or passes to `pthread_exit` is a write event on a hidden object of
+its own, and a join reads it after its JOIN event. Symex runs the joined
+thread after its joiner, so the value has no value set there: if a join
+reads a result, a thread may not end with a pointer other than null
+(`partial_order_join_result*`, `partial_order_reject_join_result_pointer`).
+Of the 20 `esbmc-unix{,2}` tests that read a join result, 10 include
+`pthread.h`; 2 now pass the scope check, and both modes agree on them.
+`pthread-join-result/count-scale` enters scope and is FAILED, as expected;
+`lookup-wrong-key` and `shared-buffer` return a global's address.
+A join into a global pointer, `pthread_join(id, &p)`, assigns `p` an unknown
+value, so a dereference of the result is checked against any pointer; `p`
+kept its initialiser's value set before, which hid a NULL dereference
+(#11236, `partial_order_join_result_global_pointer*`).
+
+`pthread_attr_*` calls are accepted: they have no body, and the operational
+model ignores the attributes `pthread_create` gets. A join on a thread id
+in heap memory crashed the solver, since symex renamed the id without
+dereferencing it; it now reads the id as any other read
+(`partial_order_thread_attr*`, `partial_order_join_heap*`). Two SV-COMP tasks,
+both in `pthread-C-DAC`, were rejected for `pthread_attr_init`.
+`pthread-finding-k-matches` now stops at a thread argument that points to a
+local. `pthread-numerical-integration` joins on a global index, which #11207
+accepts; with it, the task enters scope, and `--incremental-bmc` with and
+without `--partial-order` reaches no verdict in 120 s.
+
+`pthread_once` runs its operational model, whose atomic sections now count as
+events, since they guard the user's `pthread_once_t`; its wait is atomic too,
+so `--data-races-check` sees no race on it. `--deadlock-check`, which keeps
+that wait's assumption, rejects it (`partial_order_once*`). Of the 10
+`unreach-call` and 15 `no-data-race` tasks of `c/pthread-once` at
+`67f8e5a3`, 20 enter scope; the other 5 were rejected, before #11214, for a
+global pointer assigned other than a global's address, or a thread id
+stored in a global.
+On the 20 (Z3 4.8.12, `--unwind 3
+--no-unwinding-assertions`, 60 s) `--partial-order` gets every verdict right
+in at most 1.6 s; the default times out on 4.
+
+`--data-races-check-only` limits the default's interleavings to the race
+claims; `--partial-order` has none to limit, so it runs `--data-races-check`
+(`partial_order_races_only*`). Of the 40 pthread tests in `esbmc-unix{,2}`
+that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
+
+`pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
+or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
+before it with no release in between. `--deadlock-check` rejects it, since its
+claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
+
+`pthread_spin_lock`, `pthread_spin_unlock` and `pthread_spin_trylock` on a
+global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
+that spins forever is a thread that waits forever for a lock
+(`partial_order_spin*`, `partial_order_deadlock_spin*`).
+
+`pthread_rwlock_wrlock` is a LOCK event and `pthread_rwlock_rdlock` an RDLOCK
+event: two read locks need no release between them, any other pair does, and
+only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
+try variants stay rejected, and so do rwlocks under `--deadlock-check`.
 
 ## 5. Tests
 

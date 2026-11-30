@@ -1,8 +1,11 @@
 #pragma once
 
 #include <goto-symex/equation/ssa_step_algorithm.h>
+#include <util/symtab/namespace.h>
 
+#include <functional>
 #include <map>
+#include <set>
 #include <vector>
 
 /// The sequentially consistent memory model of --partial-order (#10990).
@@ -19,13 +22,18 @@
 /// thread that joins it: neither that join nor any later event happens. One
 /// that halts inside an atomic section keeps every other event before it.
 /// A lock is taken only if every earlier lock of its mutex was released
-/// before it. An execution in which a thread waits forever for a lock is not
+/// before it, and a trylock finds it busy only if a lock is held then.
+/// Two read locks of a rwlock need no release between them, and a rwlock
+/// is released only by the thread that holds it.
+/// An execution in which a thread waits forever for a lock is not
 /// one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
 /// Each event keeps its clock in its cond, for the trace to order steps by.
 /// With \p races, a claim at the end of the equation for each pair of
 /// conflicting events of different threads states that no execution places
-/// them next to each other.
+/// them next to each other. Two events inside atomic sections never race,
+/// and neither do accesses to an _Atomic object (C11 5.1.2.4p25), which \p ns
+/// identifies.
 /// With \p deadlocks, the events whose clock is below a free stop time form a
 /// prefix of the execution, and only the locks in it need a release before
 /// them. A claim states that no prefix leaves main, and every other thread
@@ -34,8 +42,11 @@
 class memory_model_sct : public ssa_step_algorithm
 {
 public:
-  explicit memory_model_sct(bool races = false, bool deadlocks = false)
-    : ssa_step_algorithm(true), races(races), deadlocks(deadlocks)
+  explicit memory_model_sct(
+    bool races = false,
+    bool deadlocks = false,
+    const namespacet *ns = nullptr)
+    : ssa_step_algorithm(true), races(races), deadlocks(deadlocks), ns(ns)
   {
   }
 
@@ -60,13 +71,17 @@ private:
   };
 
   std::vector<eventt> events;
+  type2tc clock_type;
   std::map<unsigned, std::vector<size_t>> per_thread;
   std::map<irep_idt, std::vector<size_t>> reads, writes;
   std::vector<size_t> spawns, joins;
-  std::map<irep_idt, std::vector<size_t>> locks, unlocks;
+  std::map<irep_idt, std::vector<size_t>> locks, unlocks, busy;
+  std::set<irep_idt> rwlocks;
+  std::set<size_t> in_atomic;
   symex_target_equationt::SSA_stepst constraints, claims;
   const bool races;
   const bool deadlocks;
+  const namespacet *const ns;
   size_t n_claims = 0;
 
   void block_on_halted_joins(symex_target_equationt::SSA_stepst &steps) const;
@@ -83,10 +98,15 @@ private:
   void complete_runs_only(symex_target_equationt::SSA_stepst &steps) const;
   expr2tc finished(unsigned thread) const;
   expr2tc waits(size_t id) const;
+  expr2tc held(
+    const irep_idt &mutex,
+    const std::function<expr2tc(size_t)> &happened) const;
   expr2tc done(size_t id) const;
   void isolate(size_t begin, size_t end);
   void halt_inside(size_t begin, size_t halt);
   void constrain(const expr2tc &cond, const eventt &about);
   expr2tc before(size_t a, size_t b) const;
+  bool is_atomic_bound(size_t id) const;
+  bool is_atomic_object(const irep_idt &object) const;
   bool same_thread(size_t a, size_t b) const;
 };

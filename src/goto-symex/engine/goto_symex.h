@@ -253,8 +253,7 @@ protected:
    *  @param expr Expression to eliminate dereferences from.
    *  @param mode The dereference mode.
    *  @param block_assertions Suppress the pointer-safety claims this
-   *         dereference would otherwise record. Only for probing what a
-   *         pointer may designate before deciding whether the access happens.
+   *         dereference would otherwise record.
    */
   void dereference(
     expr2tc &expr,
@@ -527,6 +526,19 @@ protected:
    */
   bool get_unwind(const symex_targett::sourcet &source, const BigInt &unwind);
 
+  /// The unwinding bound of \p loop: --unwindset, else the per-function
+  /// bound, else max_unwind. 0 means unbounded.
+  BigInt loop_unwind_bound(unsigned loop);
+
+  /// Whether the inductive step may assume, rather than assert, the claim at
+  /// the current pc. See inductive_claims.cpp.
+  bool claim_is_induction_hypothesis();
+  /// Whether the inductive step assumes the claim at the current pc after
+  /// asserting it.
+  bool claim_strengthens_inductive_step();
+  void setup_inductive_claims();
+  void record_base_case_cut(unsigned loop);
+
   /**
    *  Encode unwinding assertions and assumption.
    *  If unwinding assertions are on, assert that the unwinding bound is not
@@ -638,6 +650,12 @@ protected:
    */
   bool get_unwind_recursion(const irep_idt &identifier, BigInt unwind);
 
+  /** Claim, assume or halt at a call to \p identifier past its recursion
+   *  bound. */
+  void recursion_bound(
+    const goto_functiont &goto_function,
+    const irep_idt &identifier);
+
   /** Convert an actual argument to its parameter's type, claiming the call
    *  undefined when the two are incompatible. */
   expr2tc argument_value(
@@ -728,8 +746,10 @@ protected:
   void intrinsic_terminate_thread(reachability_treet &art);
   /** Perform havoc_object; assign nondet to every object the argument may
    *  point to, whole and of any size. k-induction emits it at a loop head for
-   *  a pointer the loop writes through at offsets it cannot bound. */
-  void intrinsic_havoc_object(const code_function_call2t &call);
+   *  a pointer the loop writes through at offsets it cannot bound. Unless
+   *  @p checked, claim nothing about the objects, as CBMC's havoc_object. */
+  void
+  intrinsic_havoc_object(const code_function_call2t &call, bool checked = true);
   /** Perform init_thread_local; seeds each `__thread`-qualified global
    *  to its static initializer in the active thread's renaming scope. */
   void intrinsic_init_thread_local(reachability_treet &art);
@@ -832,8 +852,10 @@ protected:
    *  unwinds --unwind times per call). Mirrors intrinsic_memcmp's symbolic-n
    *  path: bound the copy by the objects' own widths, guard each byte position
    *  with i < n, and claim n <= that bound so an over-long copy is still
-   *  reported. Returns false when the operands cannot be resolved, leaving the
-   *  caller to bump. */
+   *  reported. A source at a symbolic offset is read through the offset; a
+   *  byte-array destination at a symbolic offset gets one store per byte.
+   *  Returns false when the operands cannot be resolved, leaving the caller
+   *  to bump. */
   bool memcpy_symbolic_length(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
@@ -859,6 +881,16 @@ protected:
    *  not a code object; nothing under --no-pointer-check. */
   void claim_not_code(const expr2tc &guard);
 
+  /** Resolve @p ptr to a single fixed-size scalar or array object, giving
+   *  the renamed, simplified byte @p offset into it (constant or not) and the
+   *  object's byte @p size. Returns false on any miss. */
+  bool resolve_byte_object(
+    const expr2tc &ptr,
+    expr2tc &object,
+    expr2tc &offset,
+    uint64_t &size,
+    bool rename_object = true);
+
   /** Helper for intrinsic_memcmp: resolve @p ptr to a single concrete
    *  primitive object with a constant offset, validating that an
    *  @p number_of_bytes read stays in bounds. Returns false (bump to the C
@@ -868,8 +900,7 @@ protected:
     unsigned long number_of_bytes,
     expr2tc &object,
     uint64_t &offset,
-    uint64_t &avail_bytes,
-    bool rename_object = true);
+    uint64_t &avail_bytes);
 
   /** Claims @p ptr is not NULL unless @p n is zero. */
   void claim_nonnull_operand(
@@ -1521,10 +1552,22 @@ protected:
   {
     expr2tc base;
     std::vector<member_store> stores;
+    /** not2t of the enclosing arms' conditions, applied at the leaves. */
+    std::vector<expr2tc> negated_arms;
   };
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
+
+  /** symex_assign_if for the arms of a struct merged by
+   *  symex_assign_member_arms. */
+  void symex_assign_exclusive_if(
+    const expr2tc &lhs,
+    const expr2tc &full_lhs,
+    expr2tc &rhs,
+    expr2tc &full_rhs,
+    guard2tc &guard,
+    const bool hidden);
 
   /** Record the store of \p rhs to \p lhs under \p guard if \p lhs is reached
    *  from the struct being merged through struct members only; otherwise
@@ -1849,9 +1892,10 @@ protected:
   {
   }
 
-  /** Stop only the current thread where \p cont, the condition to run one
-   *  more iteration past the unwinding bound, holds. Returns false when the
-   *  bound must be an assumption on the whole equation instead. */
+  /** Stop only the current thread where \p cond holds: a loop or recursion
+   *  needs one more iteration or call past its bound, or an assumption fails.
+   *  Returns false when this must be an assumption on the whole equation
+   *  instead. */
   virtual bool halt_thread_at_bound(const expr2tc &)
   {
     return false;
@@ -1933,6 +1977,18 @@ protected:
 
   /** Loop numbers. */
   unsigned first_loop;
+  /** Base case: loops cut at the unwinding bound, already recorded.
+   *  Inductive step: the loops the base case at the same k cut, read from
+   *  the option "kind-base-cut-loops"; nullopt when no base case at this k
+   *  ran. */
+  std::set<unsigned> cut_loops;
+  std::optional<std::set<unsigned>> base_case_cut_loops;
+  /** Per instruction, the outermost loop enclosing it in its function, keyed
+   *  by instruction address. Built for the inductive step only. */
+  std::shared_ptr<const std::unordered_map<const void *, unsigned>>
+    outermost_loop;
+  /** Outermost loops that run as one instance per execution. */
+  std::shared_ptr<const std::set<unsigned>> single_instance_loops;
   /** Number of assertions executed. */
   unsigned total_claims;
   /** Number of assertions remaining to be discharged. */

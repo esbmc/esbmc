@@ -1,6 +1,9 @@
 #include <goto-symex/equation/memory_model_sc.h>
 #include <irep2/irep2_utils.h>
+#include <util/symtab/symbol.h>
 
+#include <algorithm>
+#include <bit>
 #include <set>
 #include <string>
 #include <vector>
@@ -18,11 +21,21 @@ const expr2tc &value_read(const symex_target_equationt::SSA_stept &step)
   return step.type == symex_targett::SHARED_WRITE ? step.rhs : step.lhs;
 }
 
-/// \p a == \p b, element by element for an array of constant size: some
-/// solvers, Bitwuzla among them, do not decide an equality with a constant
-/// array that is not a top-level assertion.
+/// \p a == \p b, element by element for an array of constant size and field
+/// by field for a struct: some solvers, Bitwuzla among them, do not decide an
+/// equality with a constant array that is not a top-level assertion.
 expr2tc same_value(const expr2tc &a, const expr2tc &b)
 {
+  if (is_struct_type(a->type))
+  {
+    const struct_type2t &type = to_struct_type(a->type);
+    std::vector<expr2tc> fields;
+    for (size_t i = 0; i < type.members.size(); ++i)
+      fields.push_back(same_value(
+        member2tc(type.members[i], a, type.member_names[i]),
+        member2tc(type.members[i], b, type.member_names[i])));
+    return conjunction(fields);
+  }
   if (!is_array_type(a->type))
     return equality2tc(a, b);
   const array_type2t &type = to_array_type(a->type);
@@ -56,6 +69,9 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   joins.clear();
   locks.clear();
   unlocks.clear();
+  busy.clear();
+  rwlocks.clear();
+  in_atomic.clear();
   constraints.clear();
   claims.clear();
 
@@ -84,14 +100,20 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
 
 void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
 {
+  size_t n_events = 0;
+  for (const auto &step : steps)
+    n_events += step.is_event() && !step.ignore;
+  // Wide enough for one clock value per event plus the deadlock check's stop
+  // time above all of them.
+  clock_type = get_uint_type(std::max<size_t>(1, std::bit_width(n_events)));
+
   for (auto &step : steps)
   {
     if (!step.is_event() || step.ignore)
       continue;
 
     const size_t id = events.size();
-    step.cond =
-      symbol2tc(get_uint32_type(), "__ESBMC_po_clock$" + std::to_string(id));
+    step.cond = symbol2tc(clock_type, "__ESBMC_po_clock$" + std::to_string(id));
     events.push_back({&step, step.cond});
     per_thread[step.source.thread_nr].push_back(id);
 
@@ -109,8 +131,15 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
       joins.push_back(id);
     else if (step.type == symex_targett::LOCK)
       locks[object_of(step)].push_back(id);
+    else if (step.type == symex_targett::RDLOCK)
+    {
+      locks[object_of(step)].push_back(id);
+      rwlocks.insert(object_of(step));
+    }
     else if (step.type == symex_targett::UNLOCK)
       unlocks[object_of(step)].push_back(id);
+    else if (step.type == symex_targett::BUSY)
+      busy[object_of(step)].push_back(id);
   }
 }
 
@@ -133,7 +162,7 @@ struct haltst
     std::vector<expr2tc> all = halts[thread];
     for (const auto &[guard, joined] : joins[thread])
       all.push_back(and2tc(guard, never_ends(joined)));
-    return stuck[thread] = disjunction(all);
+    return stuck[thread] = all.empty() ? gen_false_expr() : disjunction(all);
   }
 };
 } // namespace
@@ -284,6 +313,8 @@ void memory_model_sct::atomic_sections()
         isolate(begin, id);
       else if (type == symex_targett::HALT && depth > 0)
         halt_inside(begin, id);
+      else if (depth > 0)
+        in_atomic.insert(id);
     }
     // A section still open when its thread ends lasts to the thread's end.
     if (depth > 0)
@@ -320,10 +351,14 @@ void memory_model_sct::mutexes()
   for (const auto &[mutex, lock_ids] : locks)
   {
     const std::vector<size_t> &unlock_ids = unlocks[mutex];
+    const bool rwlock = rwlocks.count(mutex) != 0;
+    auto is_read = [this](size_t id) {
+      return events[id].step->type == symex_targett::RDLOCK;
+    };
     for (size_t taken : lock_ids)
       for (size_t later : lock_ids)
       {
-        if (taken == later)
+        if (taken == later || (is_read(taken) && is_read(later)))
           continue;
         if (taken < later && !same_thread(taken, later))
           constrain(
@@ -333,8 +368,9 @@ void memory_model_sct::mutexes()
         // The false seed: disjunction() of nothing is true.
         std::vector<expr2tc> releases{gen_false_expr()};
         for (size_t u : unlock_ids)
-          releases.push_back(conjunction(
-            {events[u].step->guard, before(taken, u), before(u, later)}));
+          if (!rwlock || same_thread(taken, u))
+            releases.push_back(conjunction(
+              {events[u].step->guard, before(taken, u), before(u, later)}));
         std::vector<expr2tc> both{
           events[taken].step->guard,
           events[later].step->guard,
@@ -345,12 +381,22 @@ void memory_model_sct::mutexes()
           implies2tc(conjunction(both), disjunction(releases)), events[later]);
       }
   }
+
+  for (const auto &[mutex, busy_ids] : busy)
+    for (size_t b : busy_ids)
+      constrain(
+        implies2tc(
+          events[b].step->guard,
+          held(mutex, [this, b](size_t e) { return before(e, b); })),
+        events[b]);
 }
 
 void memory_model_sct::data_races()
 {
   for (const auto &[object, write_ids] : writes)
   {
+    if (is_atomic_object(object))
+      continue;
     std::set<size_t> accesses(write_ids.begin(), write_ids.end());
     if (auto it = reads.find(object); it != reads.end())
       accesses.insert(it->second.begin(), it->second.end());
@@ -358,6 +404,7 @@ void memory_model_sct::data_races()
       for (size_t other : accesses)
         if (
           !same_thread(w, other) &&
+          !(in_atomic.count(w) && in_atomic.count(other)) &&
           (w < other ||
            events[other].step->type != symex_targett::SHARED_WRITE))
           claim_no_race(w, other);
@@ -365,12 +412,14 @@ void memory_model_sct::data_races()
 }
 
 /// A race is a pair of conflicting events with no event between them in some
-/// execution: the schedule can then run either one first.
+/// execution: the schedule can then run either one first. An atomic section's
+/// bounds access no memory, so they do not separate a plain access from one
+/// inside the section (#2386).
 void memory_model_sct::claim_no_race(size_t a, size_t b)
 {
   std::vector<expr2tc> adjacent{or2tc(before(a, b), before(b, a))};
   for (size_t c = 0; c < events.size(); ++c)
-    if (c != a && c != b)
+    if (c != a && c != b && !is_atomic_bound(c))
       adjacent.push_back(implies2tc(
         events[c].step->guard,
         not2tc(or2tc(
@@ -440,18 +489,32 @@ expr2tc memory_model_sct::waits(size_t id) const
     return not2tc(finished(thread_of(step)));
   if (step.type != symex_targett::LOCK)
     return gen_false_expr();
+  return held(object_of(step), [this](size_t e) { return done(e); });
+}
 
-  auto unlock_it = unlocks.find(object_of(step));
+/// Whether a lock of \p mutex that \p happened has no release that also
+/// \p happened after it.
+expr2tc memory_model_sct::held(
+  const irep_idt &mutex,
+  const std::function<expr2tc(size_t)> &happened) const
+{
+  auto lock_it = locks.find(mutex);
+  if (lock_it == locks.end())
+    return gen_false_expr();
+  auto unlock_it = unlocks.find(mutex);
+  // The false seeds: disjunction() of nothing is true.
   std::vector<expr2tc> held{gen_false_expr()};
-  for (size_t taken : locks.at(object_of(step)))
+  for (size_t taken : lock_it->second)
   {
     std::vector<expr2tc> released{gen_false_expr()};
     if (unlock_it != unlocks.end())
       for (size_t u : unlock_it->second)
         released.push_back(
-          conjunction({events[u].step->guard, done(u), before(taken, u)}));
+          conjunction({events[u].step->guard, happened(u), before(taken, u)}));
     held.push_back(conjunction(
-      {events[taken].step->guard, done(taken), not2tc(disjunction(released))}));
+      {events[taken].step->guard,
+       happened(taken),
+       not2tc(disjunction(released))}));
   }
   return disjunction(held);
 }
@@ -487,7 +550,7 @@ expr2tc memory_model_sct::finished(unsigned thread) const
 expr2tc memory_model_sct::done(size_t id) const
 {
   return lessthan2tc(
-    events[id].clock, symbol2tc(get_uint32_type(), "__ESBMC_po_stop"));
+    events[id].clock, symbol2tc(clock_type, "__ESBMC_po_stop"));
 }
 
 void memory_model_sct::constrain(const expr2tc &cond, const eventt &about)
@@ -504,6 +567,19 @@ void memory_model_sct::constrain(const expr2tc &cond, const eventt &about)
 expr2tc memory_model_sct::before(size_t a, size_t b) const
 {
   return lessthan2tc(events[a].clock, events[b].clock);
+}
+
+bool memory_model_sct::is_atomic_bound(size_t id) const
+{
+  const symex_targett::step_typet type = events[id].step->type;
+  return type == symex_targett::ATOMIC_BEGIN ||
+         type == symex_targett::ATOMIC_END;
+}
+
+bool memory_model_sct::is_atomic_object(const irep_idt &object) const
+{
+  const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
+  return symbol && symbol->get_type().get_bool("#atomic");
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const

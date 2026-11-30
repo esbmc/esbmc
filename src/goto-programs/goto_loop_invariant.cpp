@@ -44,6 +44,7 @@
 #include <functional>
 #include <climits>
 #include <map>
+#include <unordered_set>
 
 // ---------------------------------------------------------------------------
 // Shared helper: extract the loop invariant near a loop head
@@ -115,10 +116,6 @@ static bool is_compiler_temp(goto_programt::const_targett t)
   return false;
 }
 
-/// Walk backwards from @p loop_head (up to kMaxInvariantSearchBack steps) and
-/// return the invariant expression(s) for the nearest LOOP_INVARIANT found.
-/// Multiple conjuncts are folded into a single and2tc.  Returns an empty
-/// vector when no annotated LOOP_INVARIANT is in range.
 /// Whether a tool, not the user, emitted this invariant, which it places
 /// immediately before its own loop head.
 static bool is_tool_placed_invariant(const goto_programt::instructiont &i)
@@ -166,6 +163,10 @@ static void collect_same_loop_invariants(
   }
 }
 
+/// Walk backwards from @p loop_head (up to kMaxInvariantSearchBack steps) and
+/// return the invariant expression(s) for the nearest LOOP_INVARIANT found.
+/// Multiple conjuncts are folded into a single and2tc.  Returns an empty
+/// vector when no annotated LOOP_INVARIANT is in range.
 static std::vector<expr2tc> extract_invariants_near(
   goto_programt::targett loop_head,
   goto_programt::targett begin)
@@ -312,77 +313,9 @@ void goto_loop_invariantt::goto_loop_invariant()
     // inductive check is trivially true.  We still process the loop so that
     // the base-case ASSERT is emitted (it can still catch a wrong invariant).
     // TODO: consider whether an empty modified-vars set warrants a warning.
-    convert_loop_with_invariant(function_loop);
+    if (!absorbed_back_edges.count(&*function_loop.get_original_loop_exit()))
+      convert_loop_with_invariant(function_loop);
   }
-}
-
-void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
-{
-  // Get current loop head and loop exit
-  goto_programt::targett loop_head = loop.get_original_loop_head();
-
-  // Extract loop invariants from LOOP_INVARIANT instructions
-  std::vector<expr2tc> invariants = extract_loop_invariants(loop);
-
-  if (invariants.empty())
-    return;
-  first_claim = reserve_invariant_claims(invariants.size());
-
-  log_status(
-    "Processing {} loop invariant{}",
-    invariants.size(),
-    invariants.size() == 1 ? "" : "s");
-
-  // Extract loop assigns targets (for frame rule)
-  std::vector<expr2tc> loop_assigns = extract_loop_assigns(loop);
-
-  // Extract invariant-related DECL/FUNCTION_CALLs and re-insert before each
-  // ASSERT/ASSUME.
-  goto_programt side_effects;
-  extract_and_remove_side_effects(loop_head, loop, invariants, side_effects);
-  goto_programt old_captures;
-  capture_old_values(context, side_effects, old_captures);
-
-  // insert_assert_before_loop swaps the base case into the loop-head slot and
-  // moves the head's own instruction to a fresh node behind it, so the
-  // `loop_head` iterator no longer denotes the loop head afterwards. Anchor the
-  // instruction that follows it, which no insertion before the head can move.
-  goto_programt::targett after_head = std::next(loop_head);
-
-  // 1. Insert ASSERT invariant before loop (base case)
-  insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
-
-  // A write through a dereference has no named symbol for the havoc to cover,
-  // so resolve the pointer to the objects it may reference and havoc those
-  // instead. Where that abstains -- an unresolvable pointer, an unknown or heap
-  // pointee, one too wide to havoc, a callee reached through a function
-  // pointer -- the loop would be symex'd from its concrete pre-loop state, the
-  // invariant discharged against one concrete iteration and the claims after
-  // the loop dropped unsolved (issue #7478). Leave the loop for the unwinder
-  // rather than report a proof we did not make. The base case above is checked
-  // against the concrete pre-loop state and needs no havoc, so it still stands.
-  if (
-    loop.writes_through_pointer() &&
-    (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop)))
-  {
-    log_warning(
-      "loop invariant at {} not checked beyond its base case: the loop writes "
-      "through a pointer the havoc cannot cover",
-      loop.get_original_loop_head()->location.as_string());
-    return;
-  }
-
-  // 2. Insert HAVOC and ASSUME at the loop head, ahead of the guard
-  insert_havoc_and_assume_before_condition(
-    std::prev(after_head), loop, invariants, loop_assigns, side_effects);
-
-  // 3. Insert inductive step verification and loop termination
-  insert_inductive_step_and_termination(loop, invariants, side_effects);
-
-  // Cleanup: free the frame enforcer after both steps are done.
-  delete active_frame_enforcer;
-  active_frame_enforcer = nullptr;
-  active_loop_assigns.clear();
 }
 
 /// The LOOP_INVARIANT at most kMaxInvariantSearchBack instructions before
@@ -405,6 +338,191 @@ static goto_programt::targett find_loop_invariant_before(
       break;
   }
   return it;
+}
+
+/// Whether a jump to \p target reaches \p head over nothing but k-induction's
+/// instrumentation of the loops there (#11081).
+static bool lands_on_head(
+  goto_programt::const_targett target,
+  goto_programt::const_targett head,
+  const goto_programt::instructionst &body)
+{
+  while (target != head)
+    if (head == body.begin() || !(--head)->inductive_step_instruction)
+      return false;
+  return true;
+}
+
+/// Whether a jump from outside \p loop lands inside it past its head. The base
+/// case and the havoc sit at the head, so under --loop-invariant-check such an
+/// entry runs one concrete iteration to the back edge, where the inductive step
+/// cuts it; under --loop-invariant, Branch 2 assumes at the next head an
+/// invariant nothing established (#11200). k-induction meets the same shape in
+/// collect_entry_jumps.
+static bool entered_past_head(const goto_programt &body, const loopst &loop)
+{
+  const goto_programt::const_targett head = loop.get_original_loop_head();
+  std::unordered_set<const goto_programt::instructiont *> in_loop;
+  for (goto_programt::const_targett it = head; it != body.instructions.end();
+       ++it)
+  {
+    in_loop.insert(&*it);
+    if (it == loop.get_original_loop_exit())
+      break;
+  }
+  for (const auto &instr : body.instructions)
+    if (instr.is_goto() && !in_loop.count(&instr))
+      for (const auto &target : instr.targets)
+        if (target != head && in_loop.count(&*target))
+          return true;
+  return false;
+}
+
+/// The invariants the combined mode can use at \p loop_head: none when a jump
+/// from outside enters the loop past its head.
+static std::vector<expr2tc> combined_invariants(
+  goto_programt &body,
+  const loopst &loop,
+  goto_programt::targett loop_head)
+{
+  std::vector<expr2tc> invariants =
+    extract_invariants_near(loop_head, body.instructions.begin());
+  if (!invariants.empty() && entered_past_head(body, loop))
+  {
+    log_warning(
+      "loop invariant at {} not used: a jump from outside the loop enters it "
+      "past its head",
+      loop_head->location.as_string());
+    invariants.clear();
+  }
+  return invariants;
+}
+
+/// Leave a loop to the unwinder once its base case is in place. The base case
+/// fills the head's slot, \p base_case, so the loop's own jumps to the head
+/// would re-run it, and its __ESBMC_old captures, on every iteration; send them
+/// to the head's own instruction, now \p moved_head, instead.
+static void leave_to_unwinder(
+  goto_programt::targett base_case,
+  goto_programt::targett moved_head,
+  goto_programt::targett exit)
+{
+  for (goto_programt::targett it = moved_head;; ++it)
+  {
+    if (it->is_goto())
+      for (goto_programt::targett &target : it->targets)
+        if (target == base_case)
+          target = moved_head;
+    if (it == exit)
+      return;
+  }
+}
+
+/// goto-cc gives a loop at the start of a do-while body the do-while's head, so
+/// a back edge from that inner loop must re-establish a CBMC contract on the
+/// head too (#11085).
+static std::vector<goto_programt::targett>
+inner_back_edges_to_head(goto_programt &body, const loopst &loop)
+{
+  const goto_programt::targett head = loop.get_original_loop_head();
+  std::vector<goto_programt::targett> edges;
+  if (
+    find_loop_invariant_before(body, head)->location.property() !=
+    kCbmcLoopContractProperty)
+    return edges;
+  for (auto it = std::next(head); it != loop.get_original_loop_exit(); ++it)
+    if (
+      it->is_backwards_goto() &&
+      lands_on_head(it->targets.front(), head, body.instructions))
+      edges.push_back(it);
+  return edges;
+}
+
+void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
+{
+  // Get current loop head and loop exit
+  goto_programt::targett loop_head = loop.get_original_loop_head();
+
+  // Extract loop invariants from LOOP_INVARIANT instructions
+  std::vector<expr2tc> invariants = extract_loop_invariants(loop);
+
+  if (invariants.empty())
+    return;
+  first_claim = reserve_invariant_claims(invariants.size());
+
+  std::vector<goto_programt::targett> back_edges =
+    inner_back_edges_to_head(goto_function.body, loop);
+  for (const goto_programt::targett back_edge : back_edges)
+    absorbed_back_edges.insert(&*back_edge);
+  back_edges.push_back(loop.get_original_loop_exit());
+
+  log_status(
+    "Processing {} loop invariant{}",
+    invariants.size(),
+    invariants.size() == 1 ? "" : "s");
+
+  // Extract loop assigns targets (for frame rule)
+  std::vector<expr2tc> loop_assigns = extract_loop_assigns(loop);
+
+  // Extract invariant-related DECL/FUNCTION_CALLs and re-insert before each
+  // ASSERT/ASSUME.
+  goto_programt side_effects;
+  extract_and_remove_side_effects(loop_head, loop, invariants, side_effects);
+  goto_programt old_captures;
+  capture_old_values(context, side_effects, old_captures);
+
+  // insert_assert_before_loop swaps the base case into the loop-head slot and
+  // moves the head's own instruction to a fresh node behind it, so the
+  // `loop_head` iterator no longer denotes the loop head afterwards. Anchor the
+  // instruction that follows it, which no insertion before the head can move.
+  goto_programt::targett after_head = std::next(loop_head);
+  const bool past_head_entry = entered_past_head(goto_function.body, loop);
+
+  // 1. Insert ASSERT invariant before loop (base case)
+  insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
+
+  // A write through a dereference has no named symbol for the havoc to cover,
+  // so resolve the pointer to the objects it may reference and havoc those
+  // instead. Where that abstains -- an unresolvable pointer, an unknown or heap
+  // pointee, one too wide to havoc, a callee reached through a function
+  // pointer -- the loop would be symex'd from its concrete pre-loop state, the
+  // invariant discharged against one concrete iteration and the claims after
+  // the loop dropped unsolved (issue #7478). Leave the loop for the unwinder
+  // rather than report a proof we did not make. The base case above is checked
+  // against the concrete pre-loop state and needs no havoc, so it still stands.
+  const char *uncovered = nullptr;
+  if (
+    loop.writes_through_pointer() &&
+    (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop)))
+    uncovered = "the loop writes through a pointer the havoc cannot cover";
+  else if (past_head_entry)
+    uncovered =
+      "a jump from outside the loop enters it past its head, "
+      "bypassing the havoc";
+  if (uncovered)
+  {
+    log_warning(
+      "loop invariant at {} not checked beyond its base case: {}",
+      loop.get_original_loop_head()->location.as_string(),
+      uncovered);
+    leave_to_unwinder(
+      loop_head, std::prev(after_head), loop.get_original_loop_exit());
+    return;
+  }
+
+  // 2. Insert HAVOC and ASSUME at the loop head, ahead of the guard
+  insert_havoc_and_assume_before_condition(
+    std::prev(after_head), loop, invariants, loop_assigns, side_effects);
+
+  // 3. Insert inductive step verification and loop termination
+  for (const goto_programt::targett back_edge : back_edges)
+    insert_inductive_step_and_termination(
+      loop, back_edge, invariants, side_effects);
+
+  // Cleanup: free the frame enforcer after both steps are done.
+  delete active_frame_enforcer;
+  active_frame_enforcer = nullptr;
+  active_loop_assigns.clear();
 }
 
 std::vector<expr2tc>
@@ -962,11 +1080,11 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
 
 void goto_loop_invariantt::insert_inductive_step_and_termination(
   const loopst &loop,
+  goto_programt::targett loop_exit,
   const std::vector<expr2tc> &invariants,
   const goto_programt &side_effects)
 {
   // Insert at the end of loop body (before GOTO back to loop head)
-  goto_programt::targett loop_exit = loop.get_original_loop_exit();
   goto_programt::targett insert_point = loop_exit;
 
   goto_programt dest;
@@ -1008,7 +1126,9 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
     t->location = loop_exit->location;
     t->location.comment("loop invariant inductive step");
     t->location.property("invariant-inductive-step");
-    t->location.set(invariant_claim_key, first_claim + i);
+    // The witness states the invariant once, at its own loop.
+    if (loop_exit == loop.get_original_loop_exit())
+      t->location.set(invariant_claim_key, first_claim + i);
   }
 
   // 4. Cut the back edge: the havoc already covers every iteration.
@@ -1167,7 +1287,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   // ── 1. Collect invariant expressions ──────────────────────────────────────
   std::vector<expr2tc> invariants =
-    extract_invariants_near(loop_head, goto_function.body.instructions.begin());
+    combined_invariants(goto_function.body, loop, loop_head);
 
   if (invariants.empty())
     return;

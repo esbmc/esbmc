@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_create_global_id
+regression/esbmc-unix/partial_order_create_global_id_fail
+regression/esbmc-unix/partial_order_create_global_index
+regression/esbmc-unix/partial_order_create_global_index_fail
+regression/esbmc-unix/partial_order_create_global_joiner
+regression/esbmc-unix/partial_order_create_global_joiner_fail

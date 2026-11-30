@@ -898,7 +898,7 @@ exprt clang_cpp_convertert::typeid_object(
 /// so the node never reaches the goto program: IREP2 has no kind for it, and an
 /// adjust pass that migrates first therefore cannot see it at all
 /// (docs/roadmap/scope-clang-cpp-irep2.md §3.15). Applied at get_expr's exit so
-/// it covers every call spelling, as clang_cpp_adjust's arm did.
+/// it covers every call spelling. No adjust pass handles the node.
 static void reduce_pseudo_destructor_call(exprt &expr)
 {
   // The legacy arm only ever saw a side_effect_expr_function_callt. Say so,
@@ -2020,6 +2020,20 @@ bool clang_cpp_convertert::get_constructor_call(
   typet type;
   if (get_type(constructor_call.getType(), type))
     return true;
+
+  // `T()` and `new T()` of a class whose default constructor is trivial
+  // zero-initialise the object ([dcl.init]/8). Such a constructor has no body
+  // to call, so the object would be left nondeterministic (#11171).
+  if (
+    constructor_call.requiresZeroInitialization() &&
+    constructor_call.getConstructor()->isTrivial() &&
+    constructor_call.getConstructor()->isDefaultConstructor() &&
+    !new_expr.base_ctor_derived() && !new_expr.get_bool("#member_init") &&
+    !new_expr.get_bool("#delegating_ctor"))
+  {
+    new_expr = gen_zero(get_complete_type(type, ns));
+    return false;
+  }
 
   side_effect_expr_function_callt call;
   call.function() = callee_decl;
@@ -3955,6 +3969,11 @@ void clang_cpp_convertert::get_base_components_methods(
       // inheritance behaves exactly as before (P5). See #1866, #3894.
       for (auto component : base_type.components())
       {
+        // The base's own ancestors are already flattened through base_map; a
+        // nested copy would shift every later member away from the offsets
+        // the base's constructor writes to.
+        if (component.get_bool("is_base_subobject"))
+          continue;
         component.set("from_base", true);
         // Which class actually declared this member. is_duplicate_component
         // merges by name alone, so two bases with a same-named member share

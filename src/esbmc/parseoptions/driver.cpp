@@ -187,8 +187,8 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 }
 
 /// --partial-order runs each thread once and lets the solver order the shared
-/// accesses (#10990), so the interleaving explorers, the unwinding strategies
-/// and the checks that need a scheduler are out of its scope.
+/// accesses (#10990), so the interleaving explorers, the strategies with an
+/// inductive step and the checks that need a scheduler are out of its scope.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -200,14 +200,12 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "state-hashing",
         "k-induction",
         "k-induction-parallel",
-        "incremental-bmc",
-        "falsification",
         "termination",
-        "data-races-check-only",
         "lock-order-check",
         "atomicity-check",
         "ltl",
-        "interactive-ileaves"})
+        "interactive-ileaves",
+        "interval-symex-assert"})
     if (cmdline.isset(incompatible))
     {
       log_error("--partial-order cannot be combined with --{}", incompatible);
@@ -532,6 +530,10 @@ int esbmc_parseoptionst::do_partial_order(
   optionst &options,
   goto_functionst &goto_functions)
 {
+  // --data-races-check-only narrows the interleavings the scheduler explores;
+  // --partial-order explores none, so it runs the plain race check.
+  if (options.get_bool_option("data-races-check-only"))
+    options.set_option("data-races-check", true);
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),
@@ -539,6 +541,13 @@ int esbmc_parseoptionst::do_partial_order(
         options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
     return 1;
+  // Symex runs threads one after another, so the online interval domain
+  // would hand one thread's writes to the next thread's loop guards.
+  options.set_option("no-interval-symex-guard", true);
+  if (
+    options.get_bool_option("incremental-bmc") ||
+    options.get_bool_option("falsification"))
+    return do_bmc_strategy(options, goto_functions);
   bmct bmc(goto_functions, options, context);
   return do_bmc(bmc);
 }

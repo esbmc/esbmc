@@ -768,12 +768,15 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
   const auto &merge_variables = merge_state.level2.current_names;
 
   guard2tc tmp_guard;
+  expr2tc merged_guard;
   if (!cur_state->guard.is_false() && !merge_state.guard.is_false())
   {
     tmp_guard = merge_state.guard;
 
     // this gets the diff between the guards
     tmp_guard -= cur_state->guard;
+
+    merged_guard = tmp_guard.as_expr();
   }
 
   // Only the names whose SSA record differs between the two paths need a
@@ -818,14 +821,19 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     cur_state->level2.rename(cur_state_rhs);
 
     expr2tc rhs;
+    cur_state->rename_type(merge_state_rhs);
+    cur_state->rename_type(cur_state_rhs);
     if (cur_state->guard.is_false())
       rhs = merge_state_rhs;
     else if (merge_state.guard.is_false())
       rhs = cur_state_rhs;
     else
     {
-      rhs = if2tc(type, tmp_guard.as_expr(), merge_state_rhs, cur_state_rhs);
-      simplify(rhs);
+      // The guard and the arms are done, so only the new node is left.
+      rhs = if2tc(type, merged_guard, merge_state_rhs, cur_state_rhs);
+      if (expr2tc folded = rhs->do_simplify(); !is_nil_expr(folded))
+        rhs = folded;
+      cur_state->rename_own_type(rhs);
     }
 
     expr2tc lhs = symbol2tc(type, symbol.id);
@@ -836,7 +844,6 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     renaming::level2t::rename_to_record(new_lhs, variable);
 
     cur_state->rename_type(new_lhs);
-    cur_state->rename_type(rhs);
     // merge_value_sets adds the merged path's entries for the object.
     const bool own_chain = art1 && !art1->split_structs.empty() &&
                            chain_over_own_name(merge_state_rhs, new_lhs);
@@ -858,6 +865,8 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
 
 void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 {
+  record_base_case_cut(cur_state->source.pc->loop_number);
+
   if (
     partial_loops && !config.options.get_bool_option("termination") &&
     !cur_state->source.pc->exits_at_bound)
@@ -911,12 +920,9 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   cur_state->guard.add(negated_cond);
 }
 
-bool goto_symext::get_unwind(
-  const symex_targett::sourcet &source,
-  const BigInt &unwind)
+BigInt goto_symext::loop_unwind_bound(unsigned id)
 {
-  unsigned id = source.pc->loop_number;
-  BigInt this_loop_max_unwind = max_unwind;
+  BigInt bound = max_unwind;
 
   // Check for function-specific unwind bound
   if (loop_id_to_func_index.count(id) != 0)
@@ -924,12 +930,21 @@ bool goto_symext::get_unwind(
     const auto &[func_name, loop_index] = loop_id_to_func_index[id];
     auto unwind_key = std::make_pair(func_name, loop_index);
     if (unwind_func_set.count(unwind_key) != 0)
-      this_loop_max_unwind = unwind_func_set[unwind_key];
+      bound = unwind_func_set[unwind_key];
   }
 
   // Loop-specific bound overrides function-specific bound
   if (unwind_set.count(id) != 0)
-    this_loop_max_unwind = unwind_set[id];
+    bound = unwind_set[id];
+
+  return bound;
+}
+
+bool goto_symext::get_unwind(
+  const symex_targett::sourcet &source,
+  const BigInt &unwind)
+{
+  const BigInt this_loop_max_unwind = loop_unwind_bound(source.pc->loop_number);
 
   bool stop_unwind =
     this_loop_max_unwind != 0 && unwind >= this_loop_max_unwind;
