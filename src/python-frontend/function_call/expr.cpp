@@ -2727,7 +2727,9 @@ exprt to_value_expr(const exprt &arg, const namespacet &ns)
     if (sym)
       func_call.type() = to_code_type(sym->get_type()).return_type();
   }
-  if (func_call.type().is_nil() || func_call.type().id() == "empty")
+  if (
+    func_call.type().id().empty() || func_call.type().is_nil() ||
+    func_call.type().id() == "empty")
     func_call.type() = arg.type();
   return func_call;
 }
@@ -7912,6 +7914,29 @@ static typet forward_return_type(
   return type;
 }
 
+/// The return type of a forward-referenced `def`, from its annotation alone.
+/// An annotation other than a bare or quoted name (e.g. `list[int]`) goes
+/// through the general annotation path; without one the type stays empty.
+static typet forward_annotated_return_type(
+  const nlohmann::json &func_node,
+  python_converter &converter,
+  const type_handler &types)
+{
+  if (!func_node.contains("returns") || !func_node["returns"].is_object())
+    return empty_typet();
+  const nlohmann::json &returns = func_node["returns"];
+  if (returns.contains("id"))
+    return forward_return_type(
+      returns["id"].get<std::string>(), func_node, converter.ast(), types);
+  if (returns["_type"] == "Constant" && returns["value"].is_string())
+    return forward_return_type(
+      type_utils::remove_quotes(returns["value"].get<std::string>()),
+      func_node,
+      converter.ast(),
+      types);
+  return converter.get_type_from_annotation(returns, func_node);
+}
+
 /// The constant a forward-referenced function always returns, or nil. Only a
 /// body that is a lone `return <constant>` is converted: the callee's
 /// statements would otherwise be converted in the caller's scope.
@@ -8110,6 +8135,13 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         call.location() = location;
         call.function() = symbol_exprt(func_symbol_id, code_typet());
         call.type() = empty_typet();
+        // A value use of the call (e.g. `d[k] = self.m()`) needs its type
+        // before the method is converted (#10960).
+        const nlohmann::json method_node = json_utils::find_function_by_path(
+          converter_.ast(), {class_name + CLASS_MARKER + method_name});
+        if (!method_node.empty())
+          call.type() = forward_annotated_return_type(
+            method_node, converter_, type_handler_);
 
         if (obj_symbol)
         {
