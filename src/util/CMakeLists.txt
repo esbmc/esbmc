@@ -25,7 +25,7 @@ add_library(util_esbmc irep/xml_irep.cpp base/xml.cpp
         expr/expr_simplifier.cpp expr/expr_reassociate.cpp
         expr/string2array.cpp expr/array2string.cpp base/time_stopping.cpp symtab/symbol.cpp
         symtab/symbol_generator.cpp expr/symbolic_types.cpp
-        expr/array_name.cpp base/union_find.cpp
+        expr/array_name.cpp expr/shared_subexpr.cpp base/union_find.cpp
         irep/std_types.cpp irep/std_code.cpp arith/format_constant.cpp
         irep/irep_serialization.cpp symtab/symbol_serialization.cpp arith/fixedbv.cpp
         base/signal_catcher.cpp irep/migrate.cpp symtab/show_symbol_table.cpp

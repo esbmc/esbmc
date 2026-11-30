@@ -10,6 +10,7 @@
 #include <langapi/language_util.h>
 #include <solvers/smt/smt_conv.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/shared_subexpr.h>
 #include <util/expr/type_byte_size.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -594,13 +595,21 @@ void symex_target_equationt::SSA_stept::output(
   }
 
   if (is_assert() || is_assume() || is_assignment() || is_branching())
-    out << from_expr(ns, "", migrate_expr_back(cond)) << "\n";
+    out << print_with_shared_subexprs(cond, [&](const expr2tc &e) {
+      return from_expr(ns, "", migrate_expr_back(e));
+    }) << "\n";
 
   if (is_assert())
     out << comment << "\n";
 
   if (config.options.get_bool_option("ssa-guards"))
-    out << "Guard: " << from_expr(ns, "", migrate_expr_back(guard)) << "\n";
+    out << "Guard: "
+        << print_with_shared_subexprs(
+             guard,
+             [&](const expr2tc &e) {
+               return from_expr(ns, "", migrate_expr_back(e));
+             })
+        << "\n";
 }
 
 void symex_target_equationt::SSA_stept::short_output(
