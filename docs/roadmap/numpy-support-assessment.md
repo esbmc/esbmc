@@ -135,7 +135,8 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
    `-j3` from 5885 s to 2091 s (medians of three rounds each). The slowest
    tests are now the linear algebra ones (40 to 50 s each, at most 1 % of
    the sum): a run-time 3x3 `solve` with two unknown entries takes minutes,
-   and the dense 3x3 `eig` pair takes 10 to 50 s.
+   and the dense 3x3 `eig` pair takes 10 to 50 s. In CI the suite's tests
+   take 44 minutes (median of seven runs) where they took 103 to 115.
 
 9. **A scalar read from an array divides like a Python number.** `a[0] / 0`
    with a real or complex128 element raises `ZeroDivisionError`, where NumPy

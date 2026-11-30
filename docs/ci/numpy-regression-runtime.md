@@ -40,7 +40,7 @@ Before the change, on the measurement host below:
 
 No regression test was removed, migrated to a unit test or minimised: no
 byte-identical or normalised duplicate exists, and with the fixed cost gone
-the slowest tests are still below 0.3 % each of the summed time.
+the slowest test is still below 1 % of the summed time.
 
 ## Measurements
 
@@ -65,9 +65,30 @@ The medians fall from 5885 s to 2091 s of wall time and from 17639 s to
 before either change. Round 1 before ran while the host did other work; the
 other five did not. Three rounds give the spread, not a significance test.
 
-The CI runner is not this host: the public PR runs before the change spent
-103 to 115 minutes in the NumPy job's tests and 9.5 to 16.8 minutes building.
-The timing artifact measures the change there.
+### On the CI runner
+
+Before the change, the public PR runs spent 103 to 115 minutes in the NumPy
+job's tests and 9.5 to 16.8 minutes building. After it, the last run of the
+pull request that made it (#11228) and six runs of other pull requests started
+after it was merged, all on 2026-11-29, took, in minutes from the job and step
+timestamps of the Actions API:
+
+| Run | Tests | Build | NumPy job | Python job |
+|---|---|---|---|---|
+| 46289086147 (#11228) | 39.3 | 21.5 | 61.5 | 155.1 |
+| 46308898265 | 40.0 | 25.7 | 66.1 | 127.9 |
+| 46311355626 | 50.2 | 13.1 | 63.7 | 100.6 |
+| 46311931243 | 44.4 | 12.0 | 56.9 | 125.4 |
+| 46313845141 | 47.1 | 13.7 | 61.3 | 137.0 |
+| 46318869930 | 35.6 | 12.3 | 48.5 | 99.7 |
+| 46323566923 | 52.8 | 13.3 | 66.7 | 103.6 |
+| Median | 44.4 | 13.3 | 61.5 | 125.4 |
+
+The NumPy job passed in all seven. Its tests take 44 minutes (median, 36 to 53)
+where they took 103 to 115: 49 % less comparing the slowest run after with the
+fastest before, about 60 % less at the median. The runs differ in revision,
+runner and ccache state, so this is not the controlled comparison the local
+rounds are.
 
 ## Validation
 
@@ -106,8 +127,8 @@ The timing artifact measures the change there.
 
 ## Not done
 
-- **The Python job stays on the PR's critical path** (98 to 157 minutes in
-  the same runs); it also imports the models and should benefit, unmeasured.
+- **The Python job stays on the PR's critical path** (98 to 157 minutes
+  before, 100 to 155 in the runs above, so no gain shows through the spread).
 - **The comparisons above are not in the tree.** The parser-JSON and GOTO
   comparisons were one-off scripts with host-specific paths and heuristic
   normalisation; nothing checks in CI that a predicted-unreachable function is
