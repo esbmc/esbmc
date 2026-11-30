@@ -41,17 +41,16 @@ private:
   bool register_method(struct_typet &st, const symbol_id &sid);
 
   void get_members(struct_typet &st, codet &out, bool has_ud_base);
-  /* Converts the class an annotated attribute names, if not built yet. */
+
   void build_annotation_class(const nlohmann::json &ann_assign, codet &out);
-  /* Adds a per-instance component for a class variable when the generated
-   * constructor will seed it (see gen_ctor). */
+
+  /// Only when gen_ctor will seed the component; otherwise it stays nondet.
   void add_class_var_component(
     struct_typet &st,
     const std::string &attr_name,
     const typet &attr_type,
     bool has_ud_base);
-  /* Binds each name of a class-body `A, B = value` as a class attribute and,
-   * where gen_ctor seeds it, a per-instance member. */
+
   void get_unpacked_attrs(
     const nlohmann::json &assign,
     struct_typet &st,

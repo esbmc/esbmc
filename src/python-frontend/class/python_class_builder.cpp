@@ -207,8 +207,6 @@ static void collect_unpacked_names(
       collect_unpacked_names(elt, names);
 }
 
-/// The class variables of @p stmt that a generated constructor seeds into
-/// per-instance components.
 static std::vector<std::string> ctor_seeded_names(const nlohmann::json &stmt)
 {
   std::vector<std::string> names;
