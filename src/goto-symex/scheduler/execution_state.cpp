@@ -181,6 +181,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   no_propagation = ex.no_propagation;
   partial_order = ex.partial_order;
   lock_waits = ex.lock_waits;
+  try_locks = ex.try_locks;
 
   CS_number = ex.CS_number;
 
@@ -1384,12 +1385,83 @@ bool execution_statet::partial_order_exit(
   const bool terminate = name == "c:@F@__ESBMC_terminate_thread" &&
                          !file_operations::is_bundled_source(
                            instruction.location.get_file().as_string());
+  if (name == "c:@F@__ESBMC_terminate_thread" && !terminate)
+  {
+    // The trampoline stored what the start function returned.
+    const symbolt *values = ns.lookup("c:@__ESBMC_pthread_end_values");
+    const type2tc type = migrate_type(values->get_type());
+    record_end_value(index2tc(
+      to_array_type(type).subtype,
+      symbol2tc(type, values->id),
+      constant_int2tc(index_type2(), BigInt(active_thread))));
+    return false;
+  }
   if (name != "c:@F@pthread_exit" && !terminate)
     return false;
 
+  if (!terminate)
+    record_end_value(call.operands.at(0));
   cur_state->guard.make_false();
   cur_state->source.pc++;
   return true;
+}
+
+expr2tc execution_statet::end_value_object(unsigned int tid)
+{
+  return symbol2tc(
+    pointer_type2tc(get_empty_type()), "__ESBMC_po_end$" + std::to_string(tid));
+}
+
+void execution_statet::record_end_value(const expr2tc &value)
+{
+  if (cur_state->guard.is_false())
+    return;
+  expr2tc sym = end_value_object(active_thread);
+  goto_symext::symex_assign(
+    code_assign2tc(sym, typecast2tc(sym->type, value)), true);
+  cur_state->top().level1.rename(sym);
+  cur_state->level2.get_ident_name(sym);
+  target->event(
+    cur_state->guard.as_expr(),
+    symex_targett::SHARED_WRITE,
+    sym,
+    cur_state->source);
+}
+
+void execution_statet::join_result(const expr2tc &tid, const expr2tc &retval)
+{
+  expr2tc target_ptr = retval;
+  cur_state->rename(target_ptr);
+  simplify(target_ptr);
+  while (is_typecast2t(target_ptr))
+    target_ptr = to_typecast2t(target_ptr).from;
+  if (is_constant(target_ptr))
+    return;
+  expr2tc value;
+  for (unsigned int k = 0; k < threads_state.size(); ++k)
+  {
+    const bool named = is_constant_int2t(tid)
+                         ? to_constant_int2t(tid).value == k
+                         : k != active_thread;
+    if (!named)
+      continue;
+    const expr2tc is_k =
+      equality2tc(tid, constant_int2tc(tid->type, BigInt(k)));
+    guard2tc guard = cur_state->guard;
+    guard.add(is_k);
+    const expr2tc read = fresh_shared_value(end_value_object(k));
+    target->event(
+      guard.as_expr(), symex_targett::SHARED_READ, read, cur_state->source);
+    value = is_nil_expr(value) ? read : if2tc(read->type, is_k, read, value);
+  }
+  if (is_nil_expr(value))
+    return;
+  const type2tc &result_type = to_pointer_type(retval->type).subtype;
+  symex_assign(
+    code_assign2tc(
+      dereference2tc(result_type, retval), typecast2tc(result_type, value)),
+    false,
+    guard2tc());
 }
 
 void execution_statet::return_zero(const code_function_call2t &call)
@@ -1408,51 +1480,93 @@ bool execution_statet::partial_order_mutex(
   if (!partial_order || !is_symbol2t(call.function))
     return false;
   const std::string name = to_symbol2t(call.function).thename.as_string();
-  const bool lock = name.starts_with("c:@F@pthread_mutex_lock");
-  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock");
+  const bool lock = name.starts_with("c:@F@pthread_mutex_lock") ||
+                    name.starts_with("c:@F@pthread_spin_lock");
+  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock") ||
+                      name == "c:@F@pthread_spin_unlock";
   // POSIX allows spurious wakeups, and the operational model takes one at
   // will, so a wait is an unlock followed by a lock.
   const bool wait = name.starts_with("c:@F@pthread_cond_wait");
-  if (!lock && !unlock && !wait)
+  const bool trylock =
+    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock";
+  if (!lock && !unlock && !wait && !trylock)
     return false;
 
   if (!cur_state->guard.is_false())
   {
-    expr2tc mutex = call.operands.at(wait ? 1 : 0);
-    cur_state->rename(mutex);
-    simplify(mutex);
-    const expr2tc obj =
-      is_address_of2t(mutex) ? to_address_of2t(mutex).ptr_obj : expr2tc();
-    if (
-      is_nil_expr(obj) || !is_symbol2t(obj) ||
-      !is_partial_order_global(ns, to_symbol2t(obj).thename))
+    const expr2tc sym =
+      mutex_object(call.operands.at(wait ? 1 : 0), instruction.location);
+    if (trylock)
+      try_lock(call, sym);
+    else
     {
-      log_error(
-        "--partial-order needs a mutex that is a global known during "
-        "symbolic execution, at {}",
-        instruction.location.as_string());
-      abort();
+      if (!lock)
+        target->event(
+          cur_state->guard.as_expr(),
+          symex_targett::UNLOCK,
+          sym,
+          cur_state->source);
+      if (!unlock)
+      {
+        wait_forever_at_lock();
+        target->event(
+          cur_state->guard.as_expr(),
+          symex_targett::LOCK,
+          sym,
+          cur_state->source);
+      }
+      return_zero(call);
     }
-    const expr2tc sym = symbol2tc(obj->type, to_symbol2t(obj).thename);
-    if (!lock)
-      target->event(
-        cur_state->guard.as_expr(),
-        symex_targett::UNLOCK,
-        sym,
-        cur_state->source);
-    if (!unlock)
-    {
-      wait_forever_at_lock();
-      target->event(
-        cur_state->guard.as_expr(),
-        symex_targett::LOCK,
-        sym,
-        cur_state->source);
-    }
-    return_zero(call);
   }
   cur_state->source.pc++;
   return true;
+}
+
+expr2tc execution_statet::mutex_object(expr2tc mutex, const locationt &location)
+{
+  cur_state->rename(mutex);
+  simplify(mutex);
+  const expr2tc obj =
+    is_address_of2t(mutex) ? to_address_of2t(mutex).ptr_obj : expr2tc();
+  if (
+    is_nil_expr(obj) || !is_symbol2t(obj) ||
+    !is_partial_order_global(ns, to_symbol2t(obj).thename))
+  {
+    log_error(
+      "--partial-order needs a mutex that is a global known during "
+      "symbolic execution, at {}",
+      location.as_string());
+    abort();
+  }
+  return symbol2tc(obj->type, to_symbol2t(obj).thename);
+}
+
+void execution_statet::try_lock(
+  const code_function_call2t &call,
+  const expr2tc &mutex)
+{
+  expr2tc taken = symbol2tc(
+    get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
+  // An L2 name, which renaming the assignment below leaves as it is.
+  cur_state->rename(taken);
+  const expr2tc guard = cur_state->guard.as_expr();
+  target->event(
+    and2tc(guard, taken), symex_targett::LOCK, mutex, cur_state->source);
+  target->event(
+    and2tc(guard, not2tc(taken)),
+    symex_targett::BUSY,
+    mutex,
+    cur_state->source);
+  if (is_nil_expr(call.ret))
+    return;
+  expr2tc ret = call.ret;
+  dereference(ret, dereferencet::WRITE);
+  // EBUSY in the <errno.h> of Linux, macOS and the BSDs.
+  const expr2tc busy = constant_int2tc(ret->type, BigInt(16));
+  symex_assign(
+    code_assign2tc(ret, if2tc(ret->type, taken, gen_zero(ret->type), busy)),
+    true,
+    guard2tc());
 }
 
 void execution_statet::wait_forever_at_lock()
@@ -1492,6 +1606,7 @@ bool execution_statet::partial_order_join(
             symex_targett::JOIN,
             k,
             equality2tc(tid, constant_int2tc(tid->type, BigInt(k))));
+    join_result(tid, call.operands.at(1));
     return_zero(call);
   }
   cur_state->source.pc++;

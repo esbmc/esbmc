@@ -20,7 +20,7 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 | phase | state | where |
 |---|---|---|
 | 0 — Option F spike | no-go for C/C++ (§36); Solidity's `sol_class` dropped (§37). What landed instead is an unreflected `irep_idt` field: `cpp_type` on the bitvector and float type kinds (§80), `cformat` on the constant kinds (#7864) | §36, §37, §80 |
-| 1 — dispatcher to 100 % | 0 declines over 8 660 corpus tests (§29–§30), but the round-trip fallback (`goto_convert_functions.cpp`) and `--no-irep2-native-body` are still there. §31's five origin sites are settled (§84–§86); the remaining guards are censused over Solidity and the C/C++ suites: none reached (§87), and jimple, Python and the C++ tree reach no whole-body fallback (§88); deleting the fallback needs each guard argued unreachable or made an abort | §29–§31, §84–§88 |
+| 1 — dispatcher to 100 % | done. 0 declines over 8 660 corpus tests (§29–§30); the five origin sites (§84–§86), the remaining guards (§87–§93) and the whole-body fallback (§94) are settled. `--no-irep2-native-body` is an accepted no-op. Not run: SV-COMP, other solvers | §29–§31, §84–§94 |
 | 2 — W3 removal | struck (§37.3). B-4 is still not met: `cpp_expr2string.cpp`, `goto2c/expr2c.cpp`, `c_expr2string.cpp` and `clang_cpp_exception_id.cpp` read the spelling off legacy nodes | §33.4, §37 |
 | 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `__ESBMC_list_eq` still unwinds without bound. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
 | 4 — shared kit | done | §38 |
@@ -4923,3 +4923,72 @@ legacy output, and a migrate round-trip case. Reverting the back-migration fails
 reverting the dispatcher change fails the two conversion cases. Remaining in Phase 1: argue the
 `for`-init and `switch` guards unreachable (the `switch` body now delegates, #11209), then
 delete the whole-body call.
+
+## 92. What still declines, and what the legacy converter does with it (2026-11-29)
+
+§91 left the `for`-init and `switch` guards to be argued unreachable. Reading `convert_native_rec`
+and probing it with a hand-built body shows they are not independent decline sites. A child
+returning false is the only way those guards fire, and since §91 the only origin of a false is the
+final `return false`: a statement slot that holds a non-code expression.
+
+Positions probed with a non-code `symbol2t` in the slot (`unit/goto-programs/
+native_decline_guards`):
+
+| position | native result | what follows |
+|---|---|---|
+| block operand | declines, dest untouched, destructor stack restored | the fallback's `convert_block` logs `non-code operand in this block` and aborts |
+| `for` init | declines, same | fallback re-converts the whole body |
+| label body | declines, same | fallback re-converts the whole body |
+| `for`/`while`/`do-while`/`switch` body | delegates to `convert_for` etc. | `convert_controlled` wraps it in a block and aborts as above |
+| `switch` case body, `if` branch | not a decline: the enclosing arm delegates, or `convert_ifthenelse` aborts | a switch-case slot is accepted by the legacy converter without a diagnostic |
+
+The last row is a finding, not a fix. A non-code expression as a `switch` case body is converted by
+the legacy path without complaint, so it is a candidate for an abort rather than a silent copy. It
+is not changed here: no frontend produces it, and a verdict change is out of scope for a test and
+documentation step.
+
+The new unit cases pin the first three rows. Each also converts the same shape with a code operand
+and requires the native path to take it. Replacing the final `return false` with `return true`
+fails all three; dropping the `for`-init guard fails the `for` case; dropping the label guard fails
+the label case.
+
+No source changed. Deleting the whole-body call still needs the three decline origins above made
+aborts (the block case already aborts in the fallback, so it is the closest), and
+`--no-irep2-native-body` removed with it. Not run: SV-COMP, other solvers, the full `-L esbmc`
+suite (113 switch/label/goto/for/native regressions and the 901 non-regression ctest cases pass).
+
+## 93. A non-code statement slot aborts in the native body (2026-11-29)
+
+§92 found that the final `return false` of `convert_native_rec` is reached only for a non-code
+expression in a statement slot, and that the legacy converter gives such a slot no meaning: the
+block case aborts, and the label and `for`-init cases pass the expression to `to_code`. The arm now
+logs the expression and aborts, as `convert_block` does, so the three decline origins of §92 no
+longer reach the whole-body fallback. Behaviour for a code operand is unchanged. A frontend
+never builds a non-code statement, so no regression test reaches the arm.
+
+`unit/goto-programs/native_decline_guards` now checks that the native path takes each of the three
+shapes with a code operand and that a forked child aborts with SIGABRT for a non-code one.
+Restoring `return false` fails all three abort cases.
+
+Remaining in Phase 1: `--no-irep2-native-body` and the whole-body call it keeps alive. Not run:
+SV-COMP, other solvers.
+
+## 94. The whole-body fallback is removed (2026-11-29)
+
+§93 left `--no-irep2-native-body` and the whole-body `goto_convert_rec` call as Phase 1's last
+residue. `convert_function` now requires `try_convert_body_native` to succeed and aborts with the
+function id otherwise; the temp-counter, context and target rollback that only served the
+fallback is gone. `--no-irep2-native-body` is accepted and does nothing, like `--no-irep2-bodies`
+before it.
+
+The 17 regression tests that passed the flag (`*_legacy`, `*_optout_*`, `*_floordiv_loc_02/04/06`,
+`*_ternary_loc_02`, `github_6759_02`, the jimple `legacy_body_throw` pair) all still pass with the
+flag inert, so on those inputs the native and legacy outputs agree. They are now native-path
+tests under legacy names; they are not renamed here. The change adds no test: no input a
+frontend builds reaches the decline (§87, §88, §93), so the abort is unreachable and there is
+nothing to mutate.
+
+Run: the 17 flag tests, 444 switch/label/goto/loop/temporary/4715 regressions across `esbmc`,
+`esbmc-cpp/cpp`, `esbmc-solidity` and `jimple`, and 928 unit tests, all passing. Not run: the full
+`-L esbmc` suite (over the 10 minute cap), SV-COMP, other solvers.
+

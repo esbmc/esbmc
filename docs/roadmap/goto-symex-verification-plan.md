@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-29; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-11-30; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -12827,6 +12827,25 @@ and `goto_symex_statet::rename_type`, as Q3 says. Items 2 and 3 can remove at
 most the 1.1%. Take them only after Q3 (#11185, #11189) lands and a new
 profile shows the guard algebra as the largest remaining cost.
 
+**Result of a membership index (2026-11-28, same machine, Z3, `scalbrk` and
+`scalret` with `--unwind N --no-unwinding-assertions --no-slice
+--smt-formula-only`).** Not item 2 or 3 as written. A trace of the exit merge
+shows what `|=` and `-=` see: after the first fold the current guard is one
+disjunction, and each parked guard has j conjuncts, sharing none with it. Both
+operators then walk or hash all j. `guard_seq` now keeps a persistent
+`immer::map` from a conjunct's structural hash to its count, and a guard of at
+most 8 conjuncts is probed against the other's index. No hit proves there is no
+structurally equal conjunct, so `g1 -= g2` returns `g1` untouched and
+`g1 |= g2` is `or2tc(g1, g2)` over the existing chains, with no rebuild and no
+change to the set semantics the guard tests pin. On master alone the change is
+inside noise (symex 7.8 s before, 10.7 s after at N = 1600), because Q3's
+walks dominate. On top of #11189 (Q3), symex before / after at N = 400 / 800 /
+1600: 0.098 / 0.371 / 1.402 s became 0.040 / 0.084 / 0.181 s, and encoding
+0.221 / 0.827 / 4.615 s became 0.033 / 0.095 / 0.236 s. At N = 3200 symex is
+0.378 s and encoding 0.567 s. Both double per doubling for `scalbrk` and
+`scalret`; assignment counts are unchanged. The slicer was not re-measured
+(`--no-slice`). The index costs one map update per `add`.
+
 **Must not break.** `g1 -= g2` and `g1 |= g2` must keep their meaning as
 sets of conjuncts, and the base must stay the left-leaning chain over the
 list, because `cached_prefix_expr` relies on that invariant. Keep the
@@ -12838,6 +12857,26 @@ test does not depend on timing.
 **Accept when** `scalbrk` and `scalret` double in symex time per doubling of
 N up to N = 1600, and the regression corpus gives the same verdicts and
 claim counts under both solvers.
+
+**Remaining quadratic: the merged guard's simplify (2026-11-29, Linux x86-64,
+RelWithDebInfo, Z3, master `ebec72a0c`).** With #11185 and #11206 in, `scalbrk`
+symex was still ×2.8 / ×3.8 / ×4.5 per doubling up to N = 1600 / 3200 / 6400 (0.19
+/ 0.53 / 2.0 / 9.3 s at N = 800 / 1600 / 3200 / 6400). A callgrind run at
+`--unwind 400` put the cost in `phi_function` itself, outside `assignment`:
+the `simplify(merged_guard)` that #11185 left once per merge walks the whole
+parked guard, O(j) per merge. Removing it makes symex linear. The only
+conjunct that needed it is the function-pointer call's SAME-OBJECT test, so it
+is now simplified where `symex_function_call_deref` adds it to the parked
+state's guard, and the merge no longer walks the guard. `scalbrk` / `scalret`
+symex at N = 1600 / 3200 / 6400, `--no-unwinding-assertions
+--smt-formula-only`, before: 0.53 / 2.0 / 9.3 s and 0.53 / 2.3 / 9.0 s; after:
+0.25 / 0.52 / 1.05 s and 0.27 / 0.54 / 1.18 s. Assignments are unchanged
+(22,416 / 44,816 / 89,616 for `scalbrk`). Slicing and encoding at N = 6400 are
+0.6 to 0.8 s. `irep2_only_struct_literal_padding{,_fail}` pass, and 906
+`regression/esbmc` tests pass in a run cut at 10 minutes; the two failures
+(`02_eureka23`, `gcc_popcount_01`) need Boolector, which this build lacks. Not
+done: Bitwuzla, the full corpus under both solvers, claim counts, a growth test
+that does not depend on wall time, and the Mode C proof.
 
 #### Q2. The guard walks clone every node they pass (P2, symex, constant factor)
 
@@ -12908,6 +12947,29 @@ tracks integer-typed values (`uintptr_t` holding an address), so only the
 pointer-free aggregate case is already skipped (`type_has_pointer`, #7521).
 The next step is the `get_original_name` memo in `assignment`.
 
+**Result of the three walks (2026-11-29).** `phi_function` now simplifies the
+merged guard once per merge, then runs `do_simplify` and `rename_own_type` on
+each new `if2t` node alone and renames the types of its two arms, instead of
+simplifying and renaming the whole tree once per variable. The guard still
+needs its simplify: the guard algebra does not simplify conjuncts, and without
+it `irep2_only_struct_literal_padding` keeps an unfolded `SAME-OBJECT` test from
+a function-pointer call and grows from 19 to 43 assignments. It is not
+type-renamed again, since `rename` renamed each conjunct's types when the
+branch was taken, and a non-const walk would clone the shared chain. For the
+value set, `assignment` maps only the arms of an `if2t` rhs back to their
+original names, since `value_sett::assign` assigns the two arms and never reads
+the condition (`value_set.cpp:1768`). `scalbrk` on macOS arm64, Debug,
+Bitwuzla, master `cdc0a3231d`, at N = 400 / 800: symex 2.24 / 8.63 s before,
+0.51 / 1.60 s after; slicing 1.35 / 5.58 s before, 0.80 / 3.22 s after;
+encoding 1.11 / 5.14 s before, 0.65 / 2.86 s after. `scalret`: symex
+2.16 / 8.61 s before, 0.49 / 1.64 s after. Assignments are unchanged on both,
+and assignments, VCCs and verdicts are unchanged on 950 `regression/esbmc`
+tests. `q3_exit_merge_pointer{,_fail}` pin the value set of a pointer merged at
+a loop exit: without the false arm's renaming the passing test fails. The
+growth is still super-linear, ×3.2 per doubling in symex and ×4 in slicing and
+encoding, because Q1's guard rebuild is untouched; the value-set skip is
+settled above.
+
 **Must not break.** R61, R62 and R82 were fixed by making `rename_type`
 rename every symbolic size, through pointer subtypes. The flag must be set
 before the first expression of such a type is renamed, so their regression
@@ -12932,6 +12994,21 @@ once.
 encoding on `scalbrk` afterwards. If either is still quadratic, count the
 distinct `expr2t *` each pass visits against N to find what is fresh, and
 only then consider a structural-hash memo in the slicer.
+
+**Re-measured (2026-11-29, Linux x86-64, Release, Z3, master `90b4ef61e`,
+which has #11185 and #11206 but not #11189).** `scalbrk` and `scalret` with
+`--unwind N --no-unwinding-assertions --smt-formula-only`, two runs each, N =
+1600 / 3200 / 6400. Slicing: 0.09 / 0.26 / 0.59 s and 0.07 / 0.22 / 0.54 s.
+Encoding to solver: 0.11 / 0.30 / 0.75 s and 0.09 / 0.27 / 0.69 s. Growth is
+×2.3 to ×3.2 per doubling, so the slicer and the encoder are no longer
+quadratic on this shape, and no structural-hash memo is needed here. Symex is
+not: 0.5 / 2.4 / 10.6 s and 0.5 / 2.1 / 10.2 s, ×4 per doubling, so the
+0.378 s at N = 3200 recorded under Q1 depends on #11189 and does not hold on
+master. Assignments are 22,416 at N = 1600 for both. At N = 200 / 400 / 800 /
+1600 (solving included) `scalbrk` takes 0.18 / 0.73 / 6.5 / 21.9 s in the
+solver and `scalret` 0.02 / 0.07 / 0.16 / 0.67 s; that is §16.4's solver
+cost, not slicer or encoder. Not done: a profile (this build has no symbols),
+Bitwuzla, and a count of distinct `expr2t *` per pass.
 
 #### Q5. A store through an integer-derived pointer guards each member by every other member (P1, symex)
 
@@ -13050,8 +13127,47 @@ At fixed N the solve time grows about 5x per doubling of C with or without the
 layouts, so the cast chains dominate; the layouts add about 20% at N = 16 and
 40% at N = 32, C = 8. Q6's order follows: casts first, layouts second. The
 times here are 10x or more the table's for the same (N, C) (this host has Z3
-only), so compare the ratios, not the seconds. Not done: the ablation that
-keeps one cast arm, and any fix.
+only), so compare the ratios, not the seconds.
+
+**Ablation: one cast arm (2026-11-29).** Linux x86-64, RelWithDebInfo, Z3 only,
+master `44e635961`, default options, one run each, probe `obj_N_C.c` (N `int`
+globals, a `uintptr_t` table of their addresses, C loads of `*(int *)tab[i]` for
+a nondet `i < N`). Unsound, local only, not committed:
+`convert_typecast_to_ptr` asserts the range implication for the first
+registered object only, and the layouts are kept. Solve time ("Runtime
+decision procedure"), full chain / one arm:
+
+| N, C | Solve (s), full chain | Solve (s), one arm |
+|---|---|---|
+| 16, 2 | 65.5 | 0.49 |
+| 16, 4 | 138.4 | 0.90 |
+| 32, 2 | > 280 (timeout) | 2.06 |
+| 32, 4 | not run | 3.04 |
+
+The one-arm runs end `VERIFICATION FAILED` (the cast is no longer tied to its
+object), so they search a different formula and the ratio is an upper bound on
+what a cheaper cast encoding can save, not a prediction. It still settles the
+order: the cast chains, not the layouts, are what the solver spends its time
+on, so the first Q6 fix is the round-trip fold under "Fix" below. Not done: a
+fold, or any fix; Bitwuzla; the layout network.
+
+**Round-trip fold, first step (2026-11-30).** `typecast2t::do_simplify` now
+returns `p` for `(T *)(uintptr_t)p` when the integer has the pointer's width
+and the target is not CHERI, so `convert_typecast_to_ptr` never builds the
+chain for it. It fires only where the two casts are adjacent after
+simplification; a pointer stored in an integer variable and cast back later
+still builds the chain, because symex does not propagate non-constant values.
+Linux x86-64, Release, Z3 only, `nest_N_C.c` (the `obj_N_C.c` probe with the
+table holding pointers, cast as `(int *)(uintptr_t)ptrs[i]`), flags as in
+§16.6, solve time before / after: N = 16, C = 4 4.7 / 0.7 s; N = 16, C = 8
+85.3 / 2.4 s; N = 32, C = 8 over 200 s (killed) / 11.4 s. The formula of
+`ptr_roundtrip_fold_formula` has 13 `int_to_ptr` symbols before and none
+after. `regression/esbmc` gives the same results with and without it, except
+for tests that need Boolector or Bitwuzla, which this build lacks. A pointer
+past the end of its object, round-tripped, used to take the identity of
+whichever object its address fell in; it now keeps its own object. Not done:
+the `uintptr_t` variable shape, which needs a provenance argument; Bitwuzla;
+the layout network.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
