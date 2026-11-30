@@ -23,6 +23,8 @@
 /// that halts inside an atomic section keeps every other event before it.
 /// A lock is taken only if every earlier lock of its mutex was released
 /// before it, and a trylock finds it busy only if a lock is held then.
+/// Two read locks of a rwlock need no release between them, and a rwlock
+/// is released only by the thread that holds it.
 /// An execution in which a thread waits forever for a lock is not
 /// one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
@@ -74,6 +76,7 @@ private:
   std::map<irep_idt, std::vector<size_t>> reads, writes;
   std::vector<size_t> spawns, joins;
   std::map<irep_idt, std::vector<size_t>> locks, unlocks, busy;
+  std::set<irep_idt> rwlocks;
   std::set<size_t> in_atomic;
   symex_target_equationt::SSA_stepst constraints, claims;
   const bool races;

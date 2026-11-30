@@ -1,16 +1,16 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-29):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes, spinlocks and their trylocks, condition
-variables, `pthread_exit`, `pthread_once` and the scheduler intrinsics phase 1
-lists, without assumptions, and checks data races on scalars and deadlocks on
-mutexes, spinlocks and joins, also under `--data-races-check-only`. Its
-counterexamples list steps in the order the solver's clocks give them, and its
-violation witnesses carry thread ids.
+in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
+condition variables, `pthread_exit`, `pthread_once` and the scheduler
+intrinsics phase 1 lists, without assumptions, and checks data races on scalars
+and deadlocks on mutexes, spinlocks and joins, also under
+`--data-races-check-only`. Its counterexamples list steps in the order the
+solver's clocks give them, and its violation witnesses carry thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -33,7 +33,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-29.
+**Last updated:** 2026-11-30.
 
 ## 1. Goal
 
@@ -455,6 +455,11 @@ claim would take a pending trylock for a waiting lock (`partial_order_trylock*`)
 global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
 that spins forever is a thread that waits forever for a lock
 (`partial_order_spin*`, `partial_order_deadlock_spin*`).
+
+`pthread_rwlock_wrlock` is a LOCK event and `pthread_rwlock_rdlock` an RDLOCK
+event: two read locks need no release between them, any other pair does, and
+only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
+try variants stay rejected, and so do rwlocks under `--deadlock-check`.
 
 ## 5. Tests
 

@@ -512,6 +512,67 @@ TEST_CASE("a trylock on a mutex nobody locks is never busy", "[po]")
   CHECK_FALSE(all_hold(eq, {{clock(0), tick(1)}}));
 }
 
+valuation times(const std::vector<unsigned> &ticks)
+{
+  valuation v;
+  for (unsigned e = 0; e < ticks.size(); ++e)
+    v[clock(e)] = tick(ticks[e]);
+  return v;
+}
+
+/// Events 0: RDLOCK m, 1: UNLOCK m (thread 0), 2: \p second m, 3: UNLOCK m
+/// (thread 1).
+struct rwlockst
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+
+  explicit rwlockst(symex_targett::step_typet second)
+  {
+    const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+    add_event(eq, 0, symex_targett::RDLOCK, m);
+    add_event(eq, 0, symex_targett::UNLOCK, m);
+    add_event(eq, 1, second, m);
+    add_event(eq, 1, symex_targett::UNLOCK, m);
+    memory_model_sct().run(eq.SSA_steps);
+  }
+};
+
+TEST_CASE("two read locks may be held at once", "[po]")
+{
+  rwlockst f(symex_targett::RDLOCK);
+  CHECK(all_hold(f.eq, times({1, 3, 2, 4})));
+}
+
+TEST_CASE("a write lock waits for a read lock's release", "[po]")
+{
+  rwlockst f(symex_targett::LOCK);
+  CHECK(all_hold(f.eq, times({1, 2, 3, 4})));
+  CHECK(all_hold(f.eq, times({3, 4, 1, 2})));
+  CHECK_FALSE(all_hold(f.eq, times({1, 3, 2, 4})));
+  CHECK_FALSE(all_hold(f.eq, times({2, 4, 1, 3})));
+}
+
+/// Events 0: RDLOCK m, 1: UNLOCK m (thread 0), 2: RDLOCK m, 3: UNLOCK m
+/// (thread 1), 4: LOCK m (thread 2).
+TEST_CASE("only its holder releases a read lock", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::RDLOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m);
+  add_event(eq, 2, symex_targett::LOCK, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, times({1, 4, 2, 3, 5})));
+  CHECK_FALSE(all_hold(eq, times({1, 5, 2, 3, 4})));
+}
+
 TEST_CASE("different mutexes do not exclude each other", "[po]")
 {
   contextt ctx;
