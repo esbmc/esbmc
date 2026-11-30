@@ -19,7 +19,7 @@ write, and accesses to an `_Atomic` object never race. A failed
 assumption, `abort()` included, stops only its own thread, also from inside
 a callee, and a join on a thread that ends returns. A thread's argument
 may be a value or a global's address, and a thread id may be stored in and
-read from a global. A join may read the value its thread ends with, if no
+read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, if no
 thread ends with a pointer other than null.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
@@ -401,7 +401,10 @@ a global loop counter `i`, is accepted: the id is symbolic, and the join
 waits, under each value it may take, for the thread with that id
 (`partial_order_join_global*`). `pthread_create` may also store the id in a
 global: the store is an update through the pointer argument, so a join in
-any thread reads it as an event (`partial_order_create_global*`).
+any thread reads it as an event (`partial_order_create_global*`). Such an id
+may name a thread that a later thread spawns, after the joiner has run in
+symex, so a join on a symbolic id is one JOIN event that the memory model
+matches against every thread (#11231, `partial_order_join_late_spawn*`).
 
 `pthread_join` may take a result pointer other than NULL. The value a thread
 returns or passes to `pthread_exit` is a write event on a hidden object of

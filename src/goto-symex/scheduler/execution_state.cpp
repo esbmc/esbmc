@@ -1312,19 +1312,11 @@ void execution_statet::record_shared_write(const expr2tc &code)
 
 void execution_statet::record_thread_event(
   symex_targett::step_typet type,
-  unsigned int tid,
-  const expr2tc &cond)
+  const expr2tc &tid)
 {
   if (!partial_order || cur_state->guard.is_false())
     return;
-  guard2tc guard = cur_state->guard;
-  if (!is_nil_expr(cond))
-    guard.add(cond);
-  target->event(
-    guard.as_expr(),
-    type,
-    constant_int2tc(get_uint32_type(), BigInt(tid)),
-    cur_state->source);
+  target->event(cur_state->guard.as_expr(), type, tid, cur_state->source);
 }
 
 bool execution_statet::halt_thread_at_bound(const expr2tc &cond)
@@ -1624,18 +1616,13 @@ bool execution_statet::partial_order_join(
     dereference(tid, dereferencet::READ);
     cur_state->rename(tid);
     simplify(tid);
-    if (is_constant_int2t(tid))
-      record_thread_event(
-        symex_targett::JOIN, to_constant_int2t(tid).value.to_uint64());
-    else
-      // A thread id merged from paths that spawned different threads, as
-      // after a loop with a symbolic bound.
-      for (unsigned int k = 0; k < threads_state.size(); ++k)
-        if (k != active_thread)
-          record_thread_event(
-            symex_targett::JOIN,
-            k,
-            equality2tc(tid, constant_int2tc(tid->type, BigInt(k))));
+    // A symbolic id may name a thread that a later thread spawns, so the
+    // memory model matches it against the threads once all have run.
+    record_thread_event(
+      symex_targett::JOIN,
+      is_constant_int2t(tid)
+        ? constant_int2tc(get_uint32_type(), to_constant_int2t(tid).value)
+        : tid);
     join_result(tid, call.operands.at(1));
     return_zero(call);
   }

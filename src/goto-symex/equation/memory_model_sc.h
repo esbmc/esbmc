@@ -17,7 +17,8 @@
 /// A write that updates part of an object, such as an array element, also
 /// reads the object, atomically with its write.
 /// A spawned thread's events follow its spawn and precede every join on it,
-/// and no other thread's event falls inside an atomic section.
+/// and no other thread's event falls inside an atomic section. A join on a
+/// symbolic thread id waits for the thread whose id it takes.
 /// A thread that halts at an unwinding bound never ends, and neither does a
 /// thread that joins it: neither that join nor any later event happens. One
 /// that halts inside an atomic section keeps every other event before it.
@@ -70,7 +71,10 @@ private:
     expr2tc clock;
   };
 
+  using joinedt = std::vector<std::pair<expr2tc, unsigned>>;
+
   std::vector<eventt> events;
+  std::set<unsigned> threads;
   type2tc clock_type;
   std::map<unsigned, std::vector<size_t>> per_thread;
   std::map<irep_idt, std::vector<size_t>> reads, writes;
@@ -84,6 +88,7 @@ private:
   const namespacet *const ns;
   size_t n_claims = 0;
 
+  joinedt joined(const symex_target_equationt::SSA_stept &join) const;
   void block_on_halted_joins(symex_target_equationt::SSA_stepst &steps) const;
   void collect(symex_target_equationt::SSA_stepst &steps);
   void program_order();

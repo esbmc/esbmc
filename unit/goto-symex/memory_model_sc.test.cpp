@@ -314,6 +314,27 @@ TEST_CASE("a spawned thread runs between its spawn and join", "[po]")
   CHECK_FALSE(all_hold(f.eq, clocks(1, 3, 2)));
 }
 
+TEST_CASE("a join on a symbolic id waits for the thread it names", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc tid = symbol2tc(get_uint32_type(), "tid");
+  add_event(eq, 0, symex_targett::JOIN, tid);
+  add_event(eq, 1, symex_targett::SHARED_WRITE, x(1));
+  memory_model_sct().run(eq.SSA_steps);
+
+  const valuation write_first{
+    {clock(0), tick(2)}, {clock(1), tick(1)}, {tid, tick(1)}};
+  valuation join_first{
+    {clock(0), tick(1)}, {clock(1), tick(2)}, {tid, tick(1)}};
+  CHECK(all_hold(eq, write_first));
+  CHECK_FALSE(all_hold(eq, join_first));
+  // An id that names no thread with events does not wait.
+  join_first[tid] = tick(2);
+  CHECK(all_hold(eq, join_first));
+}
+
 /// Events 0: ATOMIC_BEGIN, 1: W x#1, 2: ATOMIC_END (thread 0), 3: W x#2
 /// (thread 1).
 struct atomic_sectiont

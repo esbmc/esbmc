@@ -59,9 +59,25 @@ unsigned thread_of(const symex_target_equationt::SSA_stept &step)
 }
 } // namespace
 
+/// The threads \p join may wait for, each with the condition that its id
+/// names that thread.
+memory_model_sct::joinedt
+memory_model_sct::joined(const symex_target_equationt::SSA_stept &join) const
+{
+  if (is_constant_int2t(join.lhs))
+    return {{gen_true_expr(), thread_of(join)}};
+  joinedt result;
+  for (unsigned k : threads)
+    if (k != join.source.thread_nr)
+      result.emplace_back(
+        equality2tc(join.lhs, constant_int2tc(join.lhs->type, BigInt(k))), k);
+  return result;
+}
+
 bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
 {
   events.clear();
+  threads.clear();
   per_thread.clear();
   reads.clear();
   writes.clear();
@@ -75,6 +91,9 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   constraints.clear();
   claims.clear();
 
+  for (const auto &step : steps)
+    if (step.is_event() && !step.ignore)
+      threads.insert(step.source.thread_nr);
   block_on_halted_joins(steps);
   collect(steps);
   program_order();
@@ -180,7 +199,9 @@ void memory_model_sct::block_on_halted_joins(
     if (step.type == symex_targett::HALT)
       h.halts[step.source.thread_nr].push_back(step.guard);
     else if (step.type == symex_targett::JOIN)
-      h.joins[step.source.thread_nr].emplace_back(step.guard, thread_of(step));
+      for (const auto &[names, k] : joined(step))
+        h.joins[step.source.thread_nr].emplace_back(
+          and2tc(step.guard, names), k);
   }
   if (h.halts.empty())
     return;
@@ -201,7 +222,8 @@ void memory_model_sct::block_on_halted_joins(
     }
     // A join that never returns blocks from the join itself.
     if (step.type == symex_targett::JOIN)
-      now = or2tc(now, and2tc(step.guard, h.never_ends(thread_of(step))));
+      for (const auto &[names, k] : joined(step))
+        now = or2tc(now, conjunction({step.guard, names, h.never_ends(k)}));
     step.guard = and2tc(step.guard, not2tc(now));
   }
 }
@@ -289,13 +311,12 @@ void memory_model_sct::thread_order()
   }
 
   for (size_t j : joins)
-  {
-    auto it = per_thread.find(thread_of(*events[j].step));
-    if (it != per_thread.end())
-      constrain(
-        implies2tc(events[j].step->guard, before(it->second.back(), j)),
-        events[j]);
-  }
+    for (const auto &[names, k] : joined(*events[j].step))
+      if (auto it = per_thread.find(k); it != per_thread.end())
+        constrain(
+          implies2tc(
+            and2tc(events[j].step->guard, names), before(it->second.back(), j)),
+          events[j]);
 }
 
 void memory_model_sct::atomic_sections()
@@ -486,7 +507,12 @@ expr2tc memory_model_sct::waits(size_t id) const
 {
   const symex_target_equationt::SSA_stept &step = *events[id].step;
   if (step.type == symex_targett::JOIN)
-    return not2tc(finished(thread_of(step)));
+  {
+    std::vector<expr2tc> unfinished{gen_false_expr()};
+    for (const auto &[names, k] : joined(step))
+      unfinished.push_back(and2tc(names, not2tc(finished(k))));
+    return disjunction(unfinished);
+  }
   if (step.type != symex_targett::LOCK)
     return gen_false_expr();
   return held(object_of(step), [this](size_t e) { return done(e); });
