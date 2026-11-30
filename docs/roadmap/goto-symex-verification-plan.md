@@ -13228,6 +13228,25 @@ N = 16 is x4.3, N = 16 to 32 at C = 8 is x6.7) is the cast chains. The next Q6
 step is the `uintptr_t` variable shape under "Fix", which needs the provenance
 argument. Not done: Bitwuzla, any change to the encoder.
 
+**The `uintptr_t` variable shape, measured (2026-11-30, Linux x86-64, Release,
+Z3 4.8.12 only, master `2d6524fe8`).** `nest_N_C.c` casts adjacent,
+`(int *)(uintptr_t)ptrs[i]`; `var_N_C.c` stores the integer first, `uintptr_t a
+= (uintptr_t)ptrs[i]; int *p = (int *)a;`. Both take `ptrs`, N `int` globals
+and nondet `i < N` as in `obj_N_C.c`, and the flags of §16.6. Wall time, one
+run each, N, C = 16, 4 / 16, 8 / 32, 8: `nest` 0.31 / 0.98 / 2.8 s, `var` 4.9 /
+21 / 117 s. Symex and encoding are under 0.5 s in all of them, so the gap is
+the solver. At 16, 4 the SMT formula has 0 `int_to_ptr` lines for `nest` and
+161 for `var`. The fold of the previous entry does not reach `var`, as it said.
+The pointer is `ptrs[i]`, not a constant, so widening `constant_propagation` to
+carry it would not help either; a fix has to rewrite `(T *)a#k` to
+`(T *)q` where `a#k = (uintptr_t)q` is the one assignment to that SSA name. `q`
+is already renamed, so it denotes the same value at the cast. Whether that is
+sound across frames is the #10940 question (a carried L2 name outliving the
+frame whose value set it needs), and whether it keeps the pointer's object when
+`a` is also used in arithmetic is the provenance argument this section says is
+missing. Nothing was changed. Not done: Bitwuzla, a prototype of the rewrite,
+the corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
