@@ -1482,45 +1482,75 @@ void execution_statet::return_zero(const code_function_call2t &call)
   symex_assign(code_assign2tc(ret, gen_zero(ret->type)), true, guard2tc());
 }
 
+namespace
+{
+enum class lock_callt
+{
+  none,
+  lock,
+  read_lock,
+  unlock,
+  wait,
+  trylock
+};
+
+lock_callt lock_call(const std::string &name)
+{
+  if (
+    name.starts_with("c:@F@pthread_mutex_lock") ||
+    name.starts_with("c:@F@pthread_spin_lock") ||
+    name.starts_with("c:@F@pthread_rwlock_wrlock"))
+    return lock_callt::lock;
+  if (name.starts_with("c:@F@pthread_rwlock_rdlock"))
+    return lock_callt::read_lock;
+  if (
+    name.starts_with("c:@F@pthread_mutex_unlock") ||
+    name == "c:@F@pthread_spin_unlock" || name == "c:@F@pthread_rwlock_unlock")
+    return lock_callt::unlock;
+  // POSIX allows spurious wakeups, and the operational model takes one at
+  // will, so a wait is an unlock followed by a lock.
+  if (name.starts_with("c:@F@pthread_cond_wait"))
+    return lock_callt::wait;
+  if (
+    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock")
+    return lock_callt::trylock;
+  return lock_callt::none;
+}
+} // namespace
+
 bool execution_statet::partial_order_mutex(
   const goto_programt::instructiont &instruction)
 {
   const code_function_call2t &call = to_code_function_call2t(instruction.code);
   if (!partial_order || !is_symbol2t(call.function))
     return false;
-  const std::string name = to_symbol2t(call.function).thename.as_string();
-  const bool lock = name.starts_with("c:@F@pthread_mutex_lock") ||
-                    name.starts_with("c:@F@pthread_spin_lock");
-  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock") ||
-                      name == "c:@F@pthread_spin_unlock";
-  // POSIX allows spurious wakeups, and the operational model takes one at
-  // will, so a wait is an unlock followed by a lock.
-  const bool wait = name.starts_with("c:@F@pthread_cond_wait");
-  const bool trylock =
-    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock";
-  if (!lock && !unlock && !wait && !trylock)
+  const lock_callt kind =
+    lock_call(to_symbol2t(call.function).thename.as_string());
+  if (kind == lock_callt::none)
     return false;
 
   if (!cur_state->guard.is_false())
   {
+    const bool wait = kind == lock_callt::wait;
     const expr2tc sym =
       mutex_object(call.operands.at(wait ? 1 : 0), instruction.location);
-    if (trylock)
+    if (kind == lock_callt::trylock)
       try_lock(call, sym);
     else
     {
-      if (!lock)
+      if (kind == lock_callt::unlock || wait)
         target->event(
           cur_state->guard.as_expr(),
           symex_targett::UNLOCK,
           sym,
           cur_state->source);
-      if (!unlock)
+      if (kind != lock_callt::unlock)
       {
         wait_forever_at_lock();
         target->event(
           cur_state->guard.as_expr(),
-          symex_targett::LOCK,
+          kind == lock_callt::read_lock ? symex_targett::RDLOCK
+                                        : symex_targett::LOCK,
           sym,
           cur_state->source);
       }

@@ -40,6 +40,8 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, assert-enabled Z3 sample on master `37ea052b5`: 841 C and C++
+> tests keep every verdict and trip no assert (§8.49).
 > Phase 3 on master `44e635961`: Python, C and C++ keep every verdict under Z3
 > with the flag forced on (§8.48); Bitwuzla, trace-text classification,
 > k-induction, asserts and SV-COMP are not measured.
@@ -2811,3 +2813,21 @@ the "splits" notice and temporary model paths removed.
 Not measured: Bitwuzla (cadical 2.1.x cannot be downloaded here and the
 Ubuntu 1.7.4 lacks `tracer.hpp`), the k-induction suite, the assert-enabled
 build, the unreachability harnesses, SV-COMP. The Phase 3 gate stays unmet.
+
+### 8.49 Phase 3: assert-enabled sample on master `37ea052b5`
+
+Z3-only `CMAKE_BUILD_TYPE=Debug` with `-O1` (Invariant 3's assert is live),
+Z3 4.13.3. Every fifth directory of `regression/esbmc`,
+`regression/esbmc-cpp/cpp` and `regression/field-sensitivity` (1083), `CORE`
+tests only, tests that pass a solver, k-induction, parallel, witness,
+multi-property, termination, incremental or the flag themselves skipped: 841
+run, each command without and with `--field-sensitive-ssa`, 25 s per run, 4
+in parallel, first `VERIFICATION` line compared.
+
+- Verdict changes: 0. Neither side gave a verdict (timeout) in 30 tests.
+- Output with the flag containing a failed assertion, invariant violation,
+  abort or segmentation fault: 0.
+
+Not measured: Bitwuzla (not installed), the full suites, the Python suite,
+trace-text classification, the unreachability harnesses, SV-COMP. The Phase 3
+gate stays unmet on those.
