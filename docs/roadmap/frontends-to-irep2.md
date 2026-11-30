@@ -31,9 +31,9 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 
 Not owned by any phase:
 
-- §48.3's override-thunk false alarm still reproduces on the default path
-  (`VERIFICATION FAILED` on a program that holds, when the override's
-  declaration leaves its parameters unnamed). It has no issue and no test.
+- §48.3's override-thunk false alarm is fixed (#8090: unnamed parameters get
+  `__anon_arg<i>` base names in `add_thunk_method_arguments`) and pinned by
+  `regression/esbmc-cpp/cpp/github_8090_unnamed_override{,_fail}`.
 - #6759 is still open although #7633 says it fixes all eight tests.
 - Umbrella #5055 still links `docs/irep2-migration.md`, the pre-move path.
 
@@ -3118,6 +3118,10 @@ int main() { Derived d; Base *b = &d; assert(b->f(5, 2) == 3); }
 declaration gives SUCCESSFUL. It reproduces identically on the previous commit --
 `pmr_memory_resource`'s thunk prints `do_allocate((…)this, , )` on both -- so it is
 not this slice's doing. It wants its own issue and a KNOWNBUG pair.
+
+*Resolved (2026-11-30):* fixed by #8090 and pinned by
+`github_8090_unnamed_override{,_fail}`. The example above verifies
+SUCCESSFUL, and with `== 4` it fails, on `master` at `37ea052b5`.
 
 ## 49. Which converter-time writes can move, and which cannot (2026-09-15)
 

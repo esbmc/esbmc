@@ -1,0 +1,5 @@
+CORE
+main.c
+--force-malloc-success --partial-order
+^ERROR: --partial-order does not support taking the address of a global pointer yet, at file .*main\.c line 4 column 1$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

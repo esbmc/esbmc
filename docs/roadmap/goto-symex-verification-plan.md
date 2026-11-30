@@ -33,8 +33,11 @@ traced out of this subsystem into `src/pointer-analysis`.
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R44, R49, R52, R54, R55, R60, R61, R64,
-  R65, R68/R74, the second R69, R70 and R75. Each row says what is left.
+- Residuals recorded in the rows of R52, R54, R60, R61, R64, R65, R68/R74, the
+  second R69, R70 and R75. Each row says what is left. Re-probed on master
+  2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
+  closed, and R54's lambda, block-local and same-macro shapes give correct
+  verdicts, so only R52's `--ssa-trace` text remains a known gap.
 - Self-verification: WI-4, WI-5 and WI-6 (§13.6).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.

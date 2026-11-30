@@ -531,7 +531,8 @@ public:
   /** --partial-order: replace a pthread_mutex_lock or pthread_mutex_unlock
    *  call by a LOCK or UNLOCK event on its mutex, which the memory model
    *  orders in place of the operational model's wait, and a
-   *  pthread_cond_wait by an UNLOCK and a LOCK of its mutex.
+   *  pthread_cond_wait by an UNLOCK and a LOCK of its mutex. A rwlock's
+   *  write lock is a LOCK event and its read lock an RDLOCK event.
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_mutex(const goto_programt::instructiont &instruction);
 

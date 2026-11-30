@@ -37,6 +37,8 @@ public:
     UNLOCK,
     // A pthread_mutex_trylock that found its mutex held.
     BUSY,
+    // A pthread_rwlock_rdlock: it excludes write locks only.
+    RDLOCK,
     HALT
   };
 

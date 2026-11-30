@@ -114,6 +114,7 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   locks.clear();
   unlocks.clear();
   busy.clear();
+  rwlocks.clear();
   in_atomic.clear();
   constraints.clear();
   claims.clear();
@@ -174,6 +175,11 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
       joins.push_back(id);
     else if (step.type == symex_targett::LOCK)
       locks[object_of(step)].push_back(id);
+    else if (step.type == symex_targett::RDLOCK)
+    {
+      locks[object_of(step)].push_back(id);
+      rwlocks.insert(object_of(step));
+    }
     else if (step.type == symex_targett::UNLOCK)
       unlocks[object_of(step)].push_back(id);
     else if (step.type == symex_targett::BUSY)
@@ -389,10 +395,14 @@ void memory_model_sct::mutexes()
   for (const auto &[mutex, lock_ids] : locks)
   {
     const std::vector<size_t> &unlock_ids = unlocks[mutex];
+    const bool rwlock = rwlocks.count(mutex) != 0;
+    auto is_read = [this](size_t id) {
+      return events[id].step->type == symex_targett::RDLOCK;
+    };
     for (size_t taken : lock_ids)
       for (size_t later : lock_ids)
       {
-        if (taken == later)
+        if (taken == later || (is_read(taken) && is_read(later)))
           continue;
         if (taken < later && !same_thread(taken, later))
           constrain(
@@ -402,8 +412,9 @@ void memory_model_sct::mutexes()
         // The false seed: disjunction() of nothing is true.
         std::vector<expr2tc> releases{gen_false_expr()};
         for (size_t u : unlock_ids)
-          releases.push_back(conjunction(
-            {events[u].step->guard, before(taken, u), before(u, later)}));
+          if (!rwlock || same_thread(taken, u))
+            releases.push_back(conjunction(
+              {events[u].step->guard, before(taken, u), before(u, later)}));
         std::vector<expr2tc> both{
           events[taken].step->guard,
           events[later].step->guard,
