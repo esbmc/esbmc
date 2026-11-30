@@ -7914,10 +7914,6 @@ static typet forward_return_type(
   return type;
 }
 
-/// The return type of a forward-referenced `def`, from its annotation alone.
-/// An annotation other than a bare or quoted name (e.g. `list[int]`) goes
-/// through the general annotation path. With no `def` found (an inherited
-/// method) or no annotation, the type is empty.
 static typet forward_annotated_return_type(
   const nlohmann::json &func_node,
   python_converter &converter,
@@ -8135,8 +8131,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         code_function_callt call;
         call.location() = location;
         call.function() = symbol_exprt(func_symbol_id, code_typet());
-        // A value use of the call (e.g. `d[k] = self.m()`) needs its type
-        // before the method is converted (#10960).
+        // `d[k] = self.m()` needs the type before m is converted (#10960)
         call.type() = forward_annotated_return_type(
           json_utils::find_function_by_path(
             converter_.ast(), {class_name + CLASS_MARKER + method_name}),
