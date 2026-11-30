@@ -504,11 +504,8 @@ public:
   expr2tc fresh_shared_value(expr2tc sym);
 
   /** --partial-order: record a SPAWN or JOIN event naming thread \p tid,
-   *  under the current guard and, if not nil, \p cond. */
-  void record_thread_event(
-    symex_targett::step_typet type,
-    unsigned int tid,
-    const expr2tc &cond = expr2tc());
+   *  a constant or, for a join, a symbolic id. */
+  void record_thread_event(symex_targett::step_typet type, const expr2tc &tid);
 
   /** --partial-order: record an ATOMIC_BEGIN or ATOMIC_END event for an
    *  atomic section in user code, opened by __ESBMC_atomic_begin or

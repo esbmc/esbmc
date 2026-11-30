@@ -465,12 +465,14 @@ void symex_slicet::slice_renumber(Step &SSA_step)
 template <class Step>
 void symex_slicet::slice_event(Step &SSA_step)
 {
-  // A join on a symbolic thread id reads an element of the ids' array here.
   scan_array_uses(SSA_step.guard);
   collect_dependencies(SSA_step.guard);
-  if (SSA_step.type == symex_targett::SHARED_WRITE)
+  // A read of an array observes all of it, so no element store is dead; a
+  // join on a symbolic thread id may read an element of the ids' array.
+  if (
+    SSA_step.type == symex_targett::SHARED_WRITE ||
+    SSA_step.type == symex_targett::JOIN)
   {
-    // A read of an array observes all of it, so no element store is dead.
     scan_array_uses(SSA_step.lhs);
     collect_dependencies(SSA_step.lhs);
   }
