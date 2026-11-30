@@ -58,20 +58,6 @@ run_benchexec () {
     fi
 }
 
-# The ConcurrencySafety run sets: no validator run definition shares the file's
-# name, so select the producer's own run definitions, by their witness
-# directories, and only the Concurrency tasks.
-concurrency_selection () {
-    selection=""
-    for dir in $HOME/witness-files/*/; do
-        selection="$selection -r $(basename "$dir")"
-    done
-    for prop in unreach-call no-data-race valid-memsafety no-overflow; do
-        selection="$selection -t C.$prop.Concurrency"
-    done
-    echo "$selection"
-}
-
 save () {
     cd $HOME
     zip -r witness-output.zip witness-output
@@ -79,13 +65,11 @@ save () {
 
 setup
 
-while getopts r:t:fc flag
+while getopts r:t:f flag
 do
     case "${flag}" in
         r) echo "Running run-set ${OPTARG}"
            run_benchexec "-r ${OPTARG}";;
-        c) echo "Running the ConcurrencySafety run sets"
-           run_benchexec "$(concurrency_selection)";;
         t) echo "Running run-task ${OPTARG}"
            run_benchexec "-t ${OPTARG}";;
         f) echo "Running full-mode"

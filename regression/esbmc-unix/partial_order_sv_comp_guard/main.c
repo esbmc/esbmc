@@ -1,6 +1,6 @@
-/* --sv-comp turns on --smt-symex-guard, which under --partial-order decided
- * each thread's busy-wait guard against the other thread's writes in program
- * order, so the check on Peterson's lock was taken and reported broken. */
+/* --sv-comp turns on --smt-symex-guard, whose solver lacked the memory-model
+ * constraints of --partial-order, so Peterson's lock was reported broken
+ * (#11196). */
 #include <pthread.h>
 #include <assert.h>
 int flag1, flag2, turn, x;
