@@ -194,6 +194,8 @@ public:
       return reject(
         "a global pointer assigned other than a global's address",
         foreign_pointer_value);
+    if (!check_initialisers(goto_functions))
+      return false;
     find_join_results(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
@@ -402,8 +404,7 @@ private:
       is_mutex_type(to_address_of2t(e).ptr_obj->type))
       return true;
 
-    // A write through it would escape the pointer's value set.
-    if (is_address_of2t(e) && is_shared_pointer(ns, root_of(e)))
+    if (is_pointer_address(e))
       return reject("taking the address of a global pointer");
 
     if (is_symbol2t(e) && !check_symbol(e))
@@ -415,6 +416,41 @@ private:
         ok = check_expr(op);
     });
     return ok;
+  }
+
+  /// A write through it would escape the pointer's value set.
+  bool is_pointer_address(const expr2tc &e) const
+  {
+    return is_address_of2t(e) && is_shared_pointer(ns, root_of(e));
+  }
+
+  bool takes_pointer_address(const expr2tc &e) const
+  {
+    if (is_nil_expr(e))
+      return false;
+    if (is_pointer_address(e))
+      return true;
+    bool found = false;
+    e->foreach_operand([this, &found](const expr2tc &op) {
+      found = found || takes_pointer_address(op);
+    });
+    return found;
+  }
+
+  /// Global initialisers run in __ESBMC_main, which the walk over user
+  /// functions skips (#11234).
+  bool check_initialisers(const goto_functionst &goto_functions) const
+  {
+    for (const auto &[name, fn] : goto_functions.function_map)
+    {
+      if (is_user_function(name.as_string(), fn))
+        continue;
+      for (const auto &instruction : fn.body.instructions)
+        if (instruction.is_assign() && takes_pointer_address(instruction.code))
+          return reject(
+            "taking the address of a global pointer", &instruction.location);
+    }
+    return true;
   }
 
   bool check_symbol(const expr2tc &e) const
