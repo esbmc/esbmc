@@ -249,9 +249,10 @@ public:
     /** Record if the function body is hidden */
     bool hidden;
 
-    /** A --partial-order halt in this activation, or in one it called,
-     *  narrowed the guard, which records no assumption step; returning must
-     *  keep the narrowed guard rather than restore entry_guard. */
+    /** A --partial-order halt or a loop cut at the unwind bound in this
+     *  activation, or in one it called, narrowed the guard, which records no
+     *  assumption step; returning must keep the narrowed guard rather than
+     *  restore entry_guard. */
     bool halted;
 
     /** The stack size of the frame. */

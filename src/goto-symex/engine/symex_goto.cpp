@@ -918,6 +918,10 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 
   // add to state guard to prevent further assignments
   cur_state->guard.add(negated_cond);
+
+  // The cut path stays dead after the callee returns (issue #11263).
+  if (!cur_state->call_stack.empty())
+    cur_state->top().halted = true;
 }
 
 BigInt goto_symext::loop_unwind_bound(unsigned id)
