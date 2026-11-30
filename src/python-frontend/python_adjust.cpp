@@ -717,9 +717,20 @@ void python_adjust::adjust_expr(expr2tc &expr)
              is_bool_type(t);
     };
 
+    // A pointer-sized integer bound to a pointer, or the reverse: the Python
+    // list model stores an element as `signed long` and reads it back as a
+    // pointer. Legacy's gen_typecast emits the integer<->pointer cast; without
+    // it symex renames an integer value into a pointer-typed symbol and aborts
+    // (github_3866).
+    auto int_ptr_pair = [](const type2tc &t, const type2tc &u) {
+      return is_bv_type(t) && is_pointer_type(u);
+    };
+
     if (
       (numeric(a.target->type) && numeric(a.source->type)) ||
-      (is_bool_type(a.target->type) && is_pointer_type(a.source->type)))
+      (is_bool_type(a.target->type) && is_pointer_type(a.source->type)) ||
+      int_ptr_pair(a.target->type, a.source->type) ||
+      int_ptr_pair(a.source->type, a.target->type))
     {
       expr2tc source = a.source;
       c_implicit_typecast(source, a.target->type, ns);
