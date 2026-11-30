@@ -8134,14 +8134,13 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         code_function_callt call;
         call.location() = location;
         call.function() = symbol_exprt(func_symbol_id, code_typet());
-        call.type() = empty_typet();
         // A value use of the call (e.g. `d[k] = self.m()`) needs its type
         // before the method is converted (#10960).
-        const nlohmann::json method_node = json_utils::find_function_by_path(
-          converter_.ast(), {class_name + CLASS_MARKER + method_name});
-        if (!method_node.empty())
-          call.type() = forward_annotated_return_type(
-            method_node, converter_, type_handler_);
+        call.type() = forward_annotated_return_type(
+          json_utils::find_function_by_path(
+            converter_.ast(), {class_name + CLASS_MARKER + method_name}),
+          converter_,
+          type_handler_);
 
         if (obj_symbol)
         {
