@@ -44,7 +44,6 @@ private:
 
   void build_annotation_class(const nlohmann::json &ann_assign, codet &out);
 
-  /// Only when gen_ctor will seed the component; otherwise it stays nondet.
   void add_class_var_component(
     struct_typet &st,
     const std::string &attr_name,

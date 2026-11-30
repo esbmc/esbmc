@@ -489,8 +489,7 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
 
       // Seed from the class attribute, not the class body's value: a store
       // such as `C.attr = v`, e.g. from a class decorator, may have rebound
-      // it. An unpacked name has no value expression of its own, so it always
-      // comes from the class attribute, a string one decayed to `char*`.
+      // it.
       symbol_id attr_sid;
       attr_sid.set_filename(mod);
       attr_sid.set_class(conv_.current_class_name_);
