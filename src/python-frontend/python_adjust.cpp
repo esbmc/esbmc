@@ -241,6 +241,26 @@ bool declares_scalar_from_array(const expr2tc &expr)
          !is_array_type(expr->type);
 }
 
+/// An assignment whose source is a bare code-typed designator.
+bool assigns_code_designator(const expr2tc &expr)
+{
+  return is_code_assign2t(expr) &&
+         is_code_type(to_code_assign2t(expr).source->type);
+}
+
+/// An assignment of a call result to a target of a different type.
+bool assigns_retyped_call_result(const expr2tc &expr)
+{
+  if (!is_code_assign2t(expr))
+    return false;
+
+  const code_assign2t &a = to_code_assign2t(expr);
+  return is_sideeffect2t(a.source) &&
+         to_sideeffect2t(a.source).kind ==
+           sideeffect2t::allockind::function_call &&
+         a.source->type != a.target->type;
+}
+
 /// Convert such a declaration's initialiser to the declared type, rebuilding
 /// the (immutable) declaration only when the conversion changed it.
 void decay_scalar_decl_init(expr2tc &expr, const namespacet &ns)
@@ -644,6 +664,18 @@ void python_adjust::adjust_expr(expr2tc &expr)
     // adjust_decl_init narrowed to the one shape the Python converter builds.
     decay_scalar_decl_init(expr, ns);
   }
+  else if (assigns_code_designator(expr))
+  {
+    // Function->pointer decay (C11 6.3.2.1p4) at the assignment seam, the
+    // sibling of the return arm below: `ls[0] = g` binds a bare code-typed
+    // designator to a function-pointer slot, and legacy's adjust_symbol_expr
+    // turns it into `&g`. Without the address-of, symex sees a typecast of the
+    // code symbol and aborts at SMT encoding ("Unexpected type in int/ptr
+    // typecast").
+    const code_assign2t &a = to_code_assign2t(expr);
+    expr = code_assign2tc(
+      a.target, address_of2tc(a.source->type, a.source), a.location);
+  }
   else if (
     is_code_assign2t(expr) &&
     is_pointer_type(to_code_assign2t(expr).target->type) &&
@@ -664,11 +696,7 @@ void python_adjust::adjust_expr(expr2tc &expr)
     expr =
       code_assign2tc(a.target, address_of2tc(pointee, a.source), a.location);
   }
-  else if (
-    is_code_assign2t(expr) && is_sideeffect2t(to_code_assign2t(expr).source) &&
-    to_sideeffect2t(to_code_assign2t(expr).source).kind ==
-      sideeffect2t::allockind::function_call &&
-    to_code_assign2t(expr).source->type != to_code_assign2t(expr).target->type)
+  else if (assigns_retyped_call_result(expr))
   {
     // Convert a call result to the target's type, the one shape of
     // clang_c_adjust::adjust_assign's gen_typecast that is safe to mirror
