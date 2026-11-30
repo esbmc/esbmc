@@ -503,6 +503,7 @@ void symex_slicet::slice_step(Step &step)
   case symex_targett::LOCK:
   case symex_targett::UNLOCK:
   case symex_targett::BUSY:
+  case symex_targett::RDLOCK:
     slice_event(step);
     break;
   case symex_targett::OUTPUT:

@@ -1480,8 +1480,11 @@ bool execution_statet::partial_order_mutex(
   if (!partial_order || !is_symbol2t(call.function))
     return false;
   const std::string name = to_symbol2t(call.function).thename.as_string();
-  const bool lock = name.starts_with("c:@F@pthread_mutex_lock");
-  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock");
+  const bool read_lock = name.starts_with("c:@F@pthread_rwlock_rdlock");
+  const bool lock = name.starts_with("c:@F@pthread_mutex_lock") ||
+                    name.starts_with("c:@F@pthread_rwlock_wrlock") || read_lock;
+  const bool unlock = name.starts_with("c:@F@pthread_mutex_unlock") ||
+                      name == "c:@F@pthread_rwlock_unlock";
   // POSIX allows spurious wakeups, and the operational model takes one at
   // will, so a wait is an unlock followed by a lock.
   const bool wait = name.starts_with("c:@F@pthread_cond_wait");
@@ -1508,7 +1511,7 @@ bool execution_statet::partial_order_mutex(
         wait_forever_at_lock();
         target->event(
           cur_state->guard.as_expr(),
-          symex_targett::LOCK,
+          read_lock ? symex_targett::RDLOCK : symex_targett::LOCK,
           sym,
           cur_state->source);
       }
