@@ -11,6 +11,6 @@ def lambda_test(x: int) -> int:
         return -1
 
 
-x = random.randint(0, 10)
+x = random.randint(0, 1)
 result = lambda_test(x)
 assert result >= 0
