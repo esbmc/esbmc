@@ -7916,7 +7916,8 @@ static typet forward_return_type(
 
 /// The return type of a forward-referenced `def`, from its annotation alone.
 /// An annotation other than a bare or quoted name (e.g. `list[int]`) goes
-/// through the general annotation path; without one the type stays empty.
+/// through the general annotation path. With no `def` found (an inherited
+/// method) or no annotation, the type is empty.
 static typet forward_annotated_return_type(
   const nlohmann::json &func_node,
   python_converter &converter,
