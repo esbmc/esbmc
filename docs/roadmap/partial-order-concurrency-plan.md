@@ -5,12 +5,12 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers whose values are globals' addresses, with threads created
-in loops, thread attributes, mutexes, spinlocks and their trylocks, condition
-variables, `pthread_exit`, `pthread_once`, `pthread_self` and the scheduler intrinsics
-phase 1 lists, without assumptions, and checks data races on scalars and deadlocks on
-mutexes, spinlocks and joins, also under `--data-races-check-only`. Its
-counterexamples list steps in the order the solver's clocks give them, and its
-violation witnesses carry thread ids.
+in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
+condition variables, `pthread_exit`, `pthread_once`, `pthread_self` and the
+scheduler intrinsics phase 1 lists, without assumptions, and checks data races
+on scalars and deadlocks on mutexes, spinlocks and joins, also under
+`--data-races-check-only`. Its counterexamples list steps in the order the
+solver's clocks give them, and its violation witnesses carry thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -455,6 +455,11 @@ claim would take a pending trylock for a waiting lock (`partial_order_trylock*`)
 global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
 that spins forever is a thread that waits forever for a lock
 (`partial_order_spin*`, `partial_order_deadlock_spin*`).
+
+`pthread_rwlock_wrlock` is a LOCK event and `pthread_rwlock_rdlock` an RDLOCK
+event: two read locks need no release between them, any other pair does, and
+only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
+try variants stay rejected, and so do rwlocks under `--deadlock-check`.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
