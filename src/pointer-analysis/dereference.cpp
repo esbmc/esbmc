@@ -3819,6 +3819,27 @@ static bool is_heap_object(const expr2tc &obj, const namespacet &ns)
          !has_prefix(id, "symex_dynamic::alloca::");
 }
 
+static expr2tc array_access_out_of_bounds(
+  const expr2tc &offset,
+  const expr2tc &array_size,
+  const BigInt &width)
+{
+  if (is_constant_int2t(array_size))
+  {
+    const BigInt &size = to_constant_int2t(array_size).value;
+    // For offsets within the object, adding the access width cannot wrap.
+    if (
+      size >= width && size + width < BigInt::power2(size_type2()->get_width()))
+      return greaterthan2tc(
+        offset, constant_int2tc(size_type2(), size - width));
+  }
+
+  const expr2tc end =
+    add2tc(size_type2(), offset, constant_int2tc(size_type2(), width));
+  return or2tc(
+    greaterthan2tc(offset, array_size), greaterthan2tc(end, array_size));
+}
+
 void dereferencet::bounds_check(
   const expr2tc &expr,
   const expr2tc &offset,
@@ -3943,27 +3964,9 @@ void dereferencet::bounds_check(
     size_type2(), div2tc(offset->type, offset, gen_long(offset->type, 8)));
   simplify(unsigned_offset);
 
-  const BigInt width = access_size;
-  expr2tc out_of_bounds;
-  if (
-    is_constant_int2t(arrsize) && to_constant_int2t(arrsize).value >= width &&
-    to_constant_int2t(arrsize).value + width <
-      BigInt::power2(size_type2()->get_width()))
-  {
-    // For offsets within the object, adding the access width cannot wrap.
-    const BigInt last = to_constant_int2t(arrsize).value - width;
-    out_of_bounds =
-      greaterthan2tc(unsigned_offset, constant_int2tc(size_type2(), last));
-  }
-  else
-  {
-    const expr2tc end = add2tc(
-      size_type2(), unsigned_offset, constant_int2tc(size_type2(), width));
-    out_of_bounds = or2tc(
-      greaterthan2tc(unsigned_offset, arrsize), greaterthan2tc(end, arrsize));
-  }
   guard2tc tmp_guard1(guard);
-  tmp_guard1.add(out_of_bounds);
+  tmp_guard1.add(
+    array_access_out_of_bounds(unsigned_offset, arrsize, access_size));
   dereference_failure(
     "array bounds",
     is_heap_object(expr, ns) ? "array bounds violated: heap object"
