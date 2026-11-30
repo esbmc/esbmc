@@ -1079,12 +1079,13 @@ expr2tc assigned_pointer(expr2tc lhs)
   return is_dereference2t(lhs) ? to_dereference2t(lhs).value : expr2tc();
 }
 
-/// The shared globals \p instruction reads by name, at L0, and the pointers
-/// it reads through.
+/// The shared globals \p instruction reads by name, at L0, each with the
+/// elements and fields of it that it reads, and the pointers it reads
+/// through.
 void partial_order_reads(
   const goto_programt::instructiont &instruction,
   const namespacet &ns,
-  std::set<expr2tc> &reads,
+  std::map<expr2tc, std::set<expr2tc>> &reads,
   std::vector<expr2tc> &pointers)
 {
   std::function<void(const expr2tc &)> walk, walk_lvalue;
@@ -1095,8 +1096,21 @@ void partial_order_reads(
       return walk_lvalue(to_address_of2t(e).ptr_obj);
     if (is_dereference2t(e))
       pointers.push_back(to_dereference2t(e).value);
+    if (is_part_of(e) && is_partial_order_event_symbol(whole_object(e), ns))
+    {
+      reads[whole_object(e)].insert(e);
+      for (expr2tc part = e; is_part_of(part);)
+        if (is_index2t(part))
+        {
+          walk(to_index2t(part).index);
+          part = to_index2t(part).source_value;
+        }
+        else
+          part = to_member2t(part).source_value;
+      return;
+    }
     if (is_partial_order_event_symbol(e, ns))
-      reads.insert(e);
+      reads[e].insert(e);
     e->foreach_operand(walk);
   };
   // What locating an lvalue reads, but not the object it names.
@@ -1149,24 +1163,46 @@ void execution_statet::record_shared_reads(
   if (!partial_order || cur_state->guard.is_false())
     return;
 
-  std::set<expr2tc> reads;
+  std::map<expr2tc, std::set<expr2tc>> reads;
   std::vector<expr2tc> pointers;
   partial_order_reads(instruction, ns, reads, pointers);
-  for (const expr2tc &sym : reads)
+  for (const auto &[sym, parts] : reads)
     if (is_pointer_type(sym->type))
       widen_pointer_value_set(sym);
   for (const expr2tc &ptr : pointers)
-  {
-    const std::set<expr2tc> pointees = shared_pointees(ptr);
-    reads.insert(pointees.begin(), pointees.end());
-  }
+    for (const expr2tc &sym : shared_pointees(ptr))
+      reads[sym].insert(sym);
 
-  for (const expr2tc &sym : reads)
+  std::vector<expr2tc> values;
+  for (const auto &[sym, parts] : reads)
+    values.push_back(fresh_shared_value(sym));
+  // After the fresh names, so that an index reading a shared global names
+  // the value this instruction reads.
+  auto value = values.begin();
+  for (const auto &[sym, parts] : reads)
     target->event(
       cur_state->guard.as_expr(),
       symex_targett::SHARED_READ,
-      fresh_shared_value(sym),
-      cur_state->source);
+      *value++,
+      cur_state->source,
+      expr2tc(),
+      parts.size() == 1 ? footprint(*parts.begin()) : expr2tc());
+}
+
+expr2tc execution_statet::footprint(const expr2tc &part)
+{
+  if (!is_part_of(part) || !is_symbol2t(whole_object(part)))
+    return expr2tc();
+  expr2tc renamed = part;
+  for (expr2tc *e = &renamed; is_part_of(*e);)
+    if (is_index2t(*e))
+    {
+      cur_state->rename(to_index2t(*e).index);
+      e = &to_index2t(*e).source_value;
+    }
+    else
+      e = &to_member2t(*e).source_value;
+  return renamed;
 }
 
 void execution_statet::widen_pointer_value_set(const expr2tc &sym)
@@ -1268,6 +1304,7 @@ bool execution_statet::partial_order_update(
   };
   snapshot_operands(lhs);
   const expr2tc value = materialise_old_snapshot(assign.source, guard);
+  const expr2tc part = footprint(strip_lvalue_casts(lhs));
 
   // A write through a pointer to one of several objects leaves the others
   // with their old value, so it updates each of them.
@@ -1285,7 +1322,8 @@ bool execution_statet::partial_order_update(
       symex_targett::SHARED_WRITE,
       sym,
       cur_state->source,
-      old);
+      old,
+      part);
   }
   return true;
 }

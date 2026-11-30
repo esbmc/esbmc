@@ -4,6 +4,7 @@
 #include <util/message/message.h>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -83,6 +84,39 @@ bool is_rwlock_lock(const std::string &name)
 {
   return name.starts_with("pthread_rwlock_rdlock") ||
          name.starts_with("pthread_rwlock_wrlock");
+}
+
+/// The pthread call a C11 <threads.h> call's operational model makes, which
+/// symex turns into events; empty if \p name is not one.
+std::string pthread_counterpart(const std::string &name)
+{
+  static const std::map<std::string, std::string> counterparts{
+    {"thrd_create", "pthread_create"},
+    {"thrd_join", "pthread_join"},
+    {"thrd_exit", "pthread_exit"},
+    {"thrd_yield", "__ESBMC_yield"},
+    {"thrd_sleep", "__ESBMC_yield"},
+    {"mtx_init", "pthread_mutex_init"},
+    {"mtx_lock", "pthread_mutex_lock"},
+    {"mtx_unlock", "pthread_mutex_unlock"},
+    {"mtx_trylock", "pthread_mutex_trylock"},
+    {"mtx_destroy", "pthread_mutex_destroy"},
+    {"cnd_init", "pthread_cond_init"},
+    {"cnd_signal", "pthread_cond_signal"},
+    {"cnd_broadcast", "pthread_cond_broadcast"},
+    {"cnd_wait", "pthread_cond_wait_nocheck"},
+    {"cnd_destroy", "pthread_cond_destroy"},
+    {"call_once", "pthread_once"}};
+  auto it = counterparts.find(name);
+  return it == counterparts.end() ? "" : it->second;
+}
+
+/// The callee's name, or that of the pthread call a C11 callee makes.
+std::string pthread_name(const code_function_call2t &call)
+{
+  const std::string name = callee_name(call);
+  const std::string pthread = pthread_counterpart(name);
+  return pthread.empty() ? name : pthread;
 }
 
 /// Calls whose meaning depends on the scheduler or on a thread API the
@@ -270,17 +304,120 @@ private:
   bool check_instruction(const goto_programt::instructiont &instruction) const
   {
     if (instruction.is_function_call())
-      return check_call(to_code_function_call2t(instruction.code));
+    {
+      const code_function_call2t &call =
+        to_code_function_call2t(instruction.code);
+      return check_c11_call(call) && check_call(call);
+    }
     if (rejects_assumptions && instruction.is_assume())
       return reject("an assumption under --deadlock-check");
+    if (races && !check_race_footprints(instruction))
+      return false;
     return check_expr(instruction.code) && check_expr(instruction.guard);
+  }
+
+  /// A read event names one element or field of an array or struct, which
+  /// the race claims compare by its index, renamed but not dereferenced.
+  bool check_race_footprints(const goto_programt::instructiont &instr) const
+  {
+    std::map<irep_idt, std::set<expr2tc>> parts;
+    bool ok = true;
+    std::function<void(const expr2tc &)> on_read, locate;
+    on_read = [&](const expr2tc &e) {
+      if (is_nil_expr(e) || !ok)
+        return;
+      if (is_address_of2t(e))
+        return locate(to_address_of2t(e).ptr_obj);
+      const expr2tc root = root_of_part(e);
+      if (is_shared_aggregate(root))
+      {
+        parts[to_symbol2t(root).thename].insert(e);
+        return locate(e);
+      }
+      e->foreach_operand(on_read);
+    };
+    // The indices that locating an lvalue reads.
+    locate = [&](const expr2tc &e) {
+      if (is_index2t(e))
+      {
+        if (has_dereference(to_index2t(e).index))
+          ok = reject(
+            "checking data races on a global array indexed "
+            "through a pointer");
+        on_read(to_index2t(e).index);
+        locate(to_index2t(e).source_value);
+      }
+      else if (is_member2t(e))
+        locate(to_member2t(e).source_value);
+      else if (!is_symbol2t(e))
+        on_read(e);
+    };
+
+    visit_accesses(instr, on_read, locate);
+    for (const auto &[name, read_parts] : parts)
+      if (ok && read_parts.size() > 1)
+        ok = reject(
+          "checking data races on two parts of the global " + name.as_string() +
+          " read in one statement");
+    return ok;
+  }
+
+  /// Calls \p on_read on what \p instr reads and \p locate on what it writes.
+  template <typename R, typename L>
+  static void visit_accesses(
+    const goto_programt::instructiont &instr,
+    const R &on_read,
+    const L &locate)
+  {
+    if (instr.is_assign())
+    {
+      on_read(to_code_assign2t(instr.code).source);
+      locate(to_code_assign2t(instr.code).target);
+      return;
+    }
+    if (!instr.is_function_call())
+    {
+      on_read(instr.code);
+      on_read(instr.guard);
+      return;
+    }
+    const code_function_call2t &call = to_code_function_call2t(instr.code);
+    for (const expr2tc &arg : call.operands)
+      on_read(arg);
+    if (!is_nil_expr(call.ret))
+      locate(call.ret);
+  }
+
+  static expr2tc root_of_part(expr2tc e)
+  {
+    while (is_index2t(e) || is_member2t(e))
+      e = is_index2t(e) ? to_index2t(e).source_value
+                        : to_member2t(e).source_value;
+    return e;
+  }
+
+  bool is_shared_aggregate(const expr2tc &e) const
+  {
+    return is_symbol2t(e) &&
+           (is_array_type(e->type) || is_struct_type(e->type)) &&
+           is_shared(to_symbol2t(e));
+  }
+
+  static bool has_dereference(const expr2tc &e)
+  {
+    if (is_dereference2t(e))
+      return true;
+    bool found = false;
+    e->foreach_operand(
+      [&found](const expr2tc &op) { found = found || has_dereference(op); });
+    return found;
   }
 
   bool check_call(const code_function_call2t &call) const
   {
-    const std::string name = callee_name(call);
     if (!is_symbol2t(call.function))
       return reject("a call through a function pointer");
+    const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
     if (rejects_assumptions && name == "__VERIFIER_assume")
@@ -303,6 +440,26 @@ private:
         return reject("passing the address of a global to " + name);
       if (!check_expr(arg))
         return false;
+    }
+    return true;
+  }
+
+  /// The C11 model calls the pthread functions under their own names, which
+  /// the frontend does not rename for --deadlock-check.
+  bool check_c11_call(const code_function_call2t &call) const
+  {
+    const std::string name = callee_name(call);
+    if (pthread_counterpart(name).empty())
+      return true;
+    if (deadlocks)
+      return reject("checking deadlocks with a call to " + name);
+    // A LOCK event waits for every earlier lock of its mutex to be released,
+    // so a recursive mutex's owner could not lock it again.
+    if (name == "mtx_init")
+    {
+      const expr2tc type = strip_casts(call.operands.at(1));
+      if (!is_constant_int2t(type) || to_constant_int2t(type).value.is_odd())
+        return reject("a mutex that may be mtx_recursive");
     }
     return true;
   }
@@ -356,7 +513,8 @@ private:
     const bool create = name == "pthread_create";
     if (!check_mutex_arg(name, call))
       return false;
-    if (create && !is_value_arg(call.operands.at(3)))
+    // thrd_create takes no attributes, so its argument comes one earlier.
+    if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
@@ -428,6 +586,11 @@ private:
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");
+    // An access through the pointer would have no footprint.
+    if (races && is_address_of2t(e) && is_shared_aggregate(root_of(e)))
+      return reject(
+        "checking data races on a global array or struct whose "
+        "address is taken");
 
     if (is_symbol2t(e) && !check_symbol(e))
       return false;
@@ -486,10 +649,6 @@ private:
     if (!is_partial_order_global_type(e->type))
       return reject(
         "a global that is not a scalar or an array or struct of them");
-    // An array or a struct is one object, so accesses to distinct elements or
-    // fields would race.
-    if (races && (is_array_type(e->type) || is_struct_type(e->type)))
-      return reject("checking data races on a global array or struct");
     return true;
   }
 
@@ -500,11 +659,7 @@ private:
 
   static expr2tc root_of(const expr2tc &address)
   {
-    expr2tc obj = to_address_of2t(address).ptr_obj;
-    while (is_index2t(obj) || is_member2t(obj))
-      obj = is_index2t(obj) ? to_index2t(obj).source_value
-                            : to_member2t(obj).source_value;
-    return obj;
+    return root_of_part(to_address_of2t(address).ptr_obj);
   }
 
   bool is_shared_address(const expr2tc &e) const
