@@ -13214,6 +13214,20 @@ the pair loop skips object 1 (`:687`), so the network sorts every object but
 that one, and a heap object's constraint is guarded by `__ESBMC_alloc[j]`
 (`:709`), so a freed object needs the sentinel position the Fix below names.
 
+**Layout ablation on master (2026-11-30, Linux x86-64, Release, Z3 only,
+master `bb8238ac4`).** Decides the layout network: do not build it. `obj_N_C.c`
+as in §16.6, `--no-pointer-check --no-bounds-check --no-align-check --no-slice`,
+one run each, solve time ("Runtime decision procedure"), layouts kept / layout
+`assert_expr` removed (unsound, local only, not committed): N = 16, C = 4
+1.9 / 2.8 s; N = 16, C = 8 8.1 / 7.6 s; N = 32, C = 8 54.9 / 54.6 s. Dropping
+every layout constraint changes nothing outside noise, so the layouts cost the
+solver nothing measurable here and a network can only add comparators. This
+supersedes the 20% to 40% share recorded above, which was measured at
+`44e635961`, before the lazy layouts of #11034. The growth with C (4 to 8 at
+N = 16 is x4.3, N = 16 to 32 at C = 8 is x6.7) is the cast chains. The next Q6
+step is the `uintptr_t` variable shape under "Fix", which needs the provenance
+argument. Not done: Bitwuzla, any change to the encoder.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
