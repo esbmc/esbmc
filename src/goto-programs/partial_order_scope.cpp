@@ -132,6 +132,8 @@ bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 /// Calls \p f on each assignment to a shared global pointer, initialisers
 /// included, with the instruction's location. A call that returns into the
 /// pointer is an assignment too, and its value is the call itself (#11229).
+/// A join that stores its result in the pointer assigns it an unknown value,
+/// since the joined thread runs after the join in symex (#11236).
 template <typename F>
 void each_pointer_assignment(
   const goto_functionst &goto_functions,
@@ -150,8 +152,18 @@ void each_pointer_assignment(
       }
       else if (instruction.is_function_call())
       {
-        target = to_code_function_call2t(instruction.code).ret;
+        const code_function_call2t &call =
+          to_code_function_call2t(instruction.code);
+        target = call.ret;
         value = instruction.code;
+        const expr2tc result = callee_name(call).starts_with("pthread_join")
+                                 ? strip_casts(call.operands.at(1))
+                                 : expr2tc();
+        if (!is_nil_expr(result) && is_address_of2t(result))
+        {
+          target = to_address_of2t(result).ptr_obj;
+          value = unknown2tc(target->type);
+        }
       }
       if (is_nil_expr(target))
         continue;
@@ -454,7 +466,10 @@ private:
       ns,
       [this](const irep_idt &, const expr2tc &value, const locationt &loc) {
         const expr2tc v = strip_casts(value);
-        if (!foreign_pointer_value && !is_null(v) && !is_shared_address(v))
+        // check_end_value keeps a joined result null or a non-pointer.
+        if (
+          !foreign_pointer_value && !is_null(v) && !is_shared_address(v) &&
+          !is_unknown2t(v))
           foreign_pointer_value = &loc;
       });
   }
