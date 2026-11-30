@@ -1,1 +1,5 @@
 regression/esbmc/github_11249
+regression/esbmc/github_11249_rows_fail
+regression/esbmc/github_11249_3d_fail
+regression/esbmc/github_11249_struct_fail
+regression/esbmc/github_11249_large_fail
