@@ -497,8 +497,6 @@ def strategy_flags(strat):
 
 
 PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
-# The scope check and the flag-conflict check both name the option.
-PARTIAL_ORDER_REJECTED = re.compile(r"^ERROR: .*--partial-order\b", re.MULTILINE)
 
 
 def partial_order_command_line(command_line, strat):
@@ -508,19 +506,24 @@ def partial_order_command_line(command_line, strat):
   return (command_line.replace(strategy_flags(strat), "--incremental-bmc ")
           .replace("--state-hashing ", "")
           .replace("--data-races-check-only ", "--data-races-check ")
-          + "--partial-order ")
+          + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
+
+
+def partial_order_verdict(output, prop):
+  """A TRUE or FALSE verdict from the --partial-order run, or None for anything
+  else (a rejected task, a timeout, running out of memory or a crash)."""
+  res = parse_result(output, prop)
+  return res if res == Result.success or Result.is_fail(res) else None
 
 
 def verify_partial_order(command_line, strat, prop, benchmark, witness_path):
   """The verdict under --partial-order, or None when the task is not a threaded
-  one it covers, is a witness validation, or ESBMC rejects it."""
+  one it covers, is a witness validation, or the run reaches no verdict."""
   if (witness_path or prop not in PARTIAL_ORDER_PROPERTIES
       or not check_if_benchmark_contains_pthread(benchmark)):
     return None
-  output = run(partial_order_command_line(command_line, strat)).decode()
-  if PARTIAL_ORDER_REJECTED.search(output):
-    return None
-  return parse_result(output, prop)
+  output = run(partial_order_command_line(command_line, strat), PARTIAL_ORDER_TIMEOUT)
+  return partial_order_verdict(output.decode(), prop)
 
 
 def python_exception_flags(prop):
@@ -628,6 +631,12 @@ IR_RERUN_TIMEOUT = 120
 # Keep both runs together under the competition's 900 s limit.
 TOTAL_BUDGET = 870
 MIN_RERUN_BUDGET = 30
+# The --partial-order attempt leaves the default command at least half the
+# budget. No correct verdict in the 100 s ConcurrencySafety run (#11141) peaked
+# above 1.1 GB, so the cap only turns a benchexec out-of-memory kill into a
+# fallback.
+PARTIAL_ORDER_TIMEOUT = TOTAL_BUDGET // 2
+PARTIAL_ORDER_MEMLIMIT = "2500m"
 # Wall-clock seconds and memory cap for the k-induction round of a no-overflow
 # task.
 KIND_OVERFLOW_TIMEOUT = 60
@@ -1398,7 +1407,7 @@ if __name__ == "__main__":
                       choices=["branch", "branch-function", "condition"])
   parser.add_argument("--partial-order", action='store_true',
                       help="verify a threaded unreach-call or no-data-race task with ESBMC's "
-                      "--partial-order, falling back to the default when it rejects the task")
+                      "--partial-order, falling back to the default when it reaches no verdict")
 
   args = parser.parse_args()
 

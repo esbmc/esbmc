@@ -1549,6 +1549,7 @@ class PartialOrderCommandLineTest(unittest.TestCase):
             self.assertIn("--partial-order", words)
             self.assertIn("--incremental-bmc", words)
             self.assertIn("--interval-analysis", words)
+            self.assertIn("--memlimit", words)
             for rejected in ("--k-induction", "--falsification", "--state-hashing"):
                 self.assertNotIn(rejected, words)
 
@@ -1559,20 +1560,25 @@ class PartialOrderCommandLineTest(unittest.TestCase):
         self.assertNotIn("--data-races-check-only", words)
 
 
-class PartialOrderRejectionTest(unittest.TestCase):
-    """Only ESBMC's refusal of --partial-order sends a task to the default."""
+class PartialOrderVerdictTest(unittest.TestCase):
+    """Only a TRUE or FALSE verdict under --partial-order is kept; anything
+    else goes to the default command."""
 
-    def test_scope_and_flag_errors_are_rejections(self):
-        for line in ("ERROR: --partial-order does not support a call to "
-                     "pthread_cond_timedwait yet, at file main.c line 11",
-                     "ERROR: --partial-order cannot be combined with --k-induction",
-                     "ERROR: --falsify-context-bound cannot be combined with --partial-order"):
-            self.assertTrue(wrapper.PARTIAL_ORDER_REJECTED.search("Parsing\n" + line + "\n"))
+    def test_verdicts_are_kept(self):
+        self.assertEqual(wrapper.partial_order_verdict("VERIFICATION SUCCESSFUL\n",
+                                                       wrapper.Property.datarace),
+                         wrapper.Result.success)
+        race = ("Violated property:\n  file main.c line 7\n  W/W data race on x\n\n"
+                "VERIFICATION FAILED\n")
+        self.assertEqual(wrapper.partial_order_verdict(race, wrapper.Property.datarace),
+                         wrapper.Result.fail_race)
 
-    def test_verdicts_and_other_errors_are_not(self):
-        for output in ("VERIFICATION SUCCESSFUL\n", "ERROR: Timed out\n",
-                       "ERROR: Out of memory\n", "partial-order: ERROR: --partial-order\n"):
-            self.assertIsNone(wrapper.PARTIAL_ORDER_REJECTED.search(output))
+    def test_no_verdict_falls_back(self):
+        for output in ("ERROR: --partial-order does not support a call to "
+                       "pthread_cond_timedwait yet, at file main.c line 11\n",
+                       "ERROR: Timed out\n", "ERROR: Out of memory\n",
+                       "ERROR: ESBMC exited abnormally (exit code 6)\n", ""):
+            self.assertIsNone(wrapper.partial_order_verdict(output, wrapper.Property.reach))
 
 
 class PartialOrderScopeTest(unittest.TestCase):
