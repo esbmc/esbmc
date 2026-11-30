@@ -632,11 +632,11 @@ IR_RERUN_TIMEOUT = 120
 TOTAL_BUDGET = 870
 MIN_RERUN_BUDGET = 30
 # The --partial-order attempt leaves the default command at least half the
-# budget. No correct verdict in the 100 s ConcurrencySafety run (#11141) peaked
-# above 1.1 GB, so the cap only turns a benchexec out-of-memory kill into a
-# fallback.
+# budget. Its cap sits below benchexec's 6 GB, so running out falls back
+# instead of ending the task; on macOS --memlimit aborts, so it always falls
+# back there.
 PARTIAL_ORDER_TIMEOUT = TOTAL_BUDGET // 2
-PARTIAL_ORDER_MEMLIMIT = "2500m"
+PARTIAL_ORDER_MEMLIMIT = "4g"
 # Wall-clock seconds and memory cap for the k-induction round of a no-overflow
 # task.
 KIND_OVERFLOW_TIMEOUT = 60

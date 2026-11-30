@@ -353,7 +353,7 @@ slicer now counts that read, where it had dropped the stores to the array
 The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
 or `no-data-race` task as `--partial-order --incremental-bmc`, and falls back
 to the default command when that run reaches no verdict within half the time
-budget and 2.5 GB; `--sv-comp` no longer adds
+budget and 4 GB; `--sv-comp` no longer adds
 falsification rounds under `--partial-order` (`partial_order_sv_comp*`). Two
 ConcurrencySafety run definitions pass it, for the benchexec run.
 

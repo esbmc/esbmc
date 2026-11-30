@@ -1577,7 +1577,7 @@ class PartialOrderVerdictTest(unittest.TestCase):
         for output in ("ERROR: --partial-order does not support a call to "
                        "pthread_cond_timedwait yet, at file main.c line 11\n",
                        "ERROR: Timed out\n", "ERROR: Out of memory\n",
-                       "ERROR: ESBMC exited abnormally (exit code 6)\n", ""):
+                       "ERROR: ESBMC exited abnormally (signal 6)\n", ""):
             self.assertIsNone(wrapper.partial_order_verdict(output, wrapper.Property.reach))
 
 
