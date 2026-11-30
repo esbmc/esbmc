@@ -2918,9 +2918,7 @@ static expr2tc size_constant(const BigInt &v)
   return constant_int2tc(bits == width ? size_type2() : get_uint_type(bits), v);
 }
 
-/* The distance between consecutive elements of type @p row in a flattened
- * array: 1 for a scalar, the product of the padded extents for an array. */
-static expr2tc row_stride(const type2tc &row)
+expr2tc row_stride(const type2tc &row)
 {
   BigInt constant = 1;
   expr2tc variable;
