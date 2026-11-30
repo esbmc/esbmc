@@ -512,7 +512,8 @@ void symex_target_equationt::event(
   step_typet type,
   const expr2tc &symbol,
   const sourcet &source,
-  const expr2tc &old)
+  const expr2tc &old,
+  const expr2tc &footprint)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -520,6 +521,7 @@ void symex_target_equationt::event(
   SSA_step.guard = guard;
   SSA_step.lhs = symbol;
   SSA_step.rhs = old;
+  SSA_step.original_lhs = footprint;
   SSA_step.type = type;
   SSA_step.source = source;
   assert(SSA_step.is_event());
