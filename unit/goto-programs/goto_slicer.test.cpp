@@ -601,9 +601,10 @@ TEST_CASE(
   CHECK(vla_sizes > 0);
 }
 
-TEST_CASE("goto-slicer keeps a realloc under pointer checks", "[goto-slicer]")
+TEST_CASE("goto-slicer keeps a realloc without pointer checks", "[goto-slicer]")
 {
-  // The frontend wraps realloc in `p == 0 ? MALLOC : REALLOC`; it frees p.
+  // The frontend wraps realloc in `p == 0 ? MALLOC : REALLOC`; it frees p,
+  // and __ESBMC_LIVE_OBJECT reads that with or without pointer checks.
   const std::string src = R"(
     #include <stdlib.h>
     int main()
@@ -624,7 +625,7 @@ TEST_CASE("goto-slicer keeps a realloc under pointer checks", "[goto-slicer]")
   const slicedt checked = slice(src, slice_stept::base_case, true);
   CHECK(!checked.removed(realloc_call(checked)));
   const slicedt unchecked = slice(src);
-  CHECK(unchecked.removed(realloc_call(unchecked)));
+  CHECK(!unchecked.removed(realloc_call(unchecked)));
 }
 
 TEST_CASE(

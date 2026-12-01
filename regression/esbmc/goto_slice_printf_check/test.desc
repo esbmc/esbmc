@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto-slice --no-pointer-check --printf-check
+^VERIFICATION SUCCESSFUL$

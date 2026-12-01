@@ -350,17 +350,27 @@ private:
   }
 };
 
-bool contains_nondet(const expr2tc &e)
+bool contains_sideeffect(const expr2tc &e, sideeffect2t::allockind kind)
 {
   if (is_nil_expr(e))
     return false;
-  if (
-    is_sideeffect2t(e) &&
-    to_sideeffect2t(e).kind == sideeffect2t::allockind::nondet)
+  if (is_sideeffect2t(e) && to_sideeffect2t(e).kind == kind)
     return true;
   bool found = false;
   e->foreach_operand(
-    [&](const expr2tc &op) { found = found || contains_nondet(op); });
+    [&](const expr2tc &op) { found = found || contains_sideeffect(op, kind); });
+  return found;
+}
+
+bool takes_address(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_address_of2t(e) && !is_code_type(to_address_of2t(e).ptr_obj->type))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || takes_address(op); });
   return found;
 }
 
@@ -409,6 +419,10 @@ struct goto_slicert::programt
     /// Kept under every criterion.
     bool always = false;
     bool dereferences = false;
+    /// Symex checks its pointer operands under every criterion (printf).
+    bool checks_pointers = false;
+    /// Takes the address of an object an int-to-pointer cast may then name.
+    bool takes_address = false;
     bool allocates = false;
     bool frees = false;
     bool nondet = false;
@@ -447,6 +461,9 @@ struct goto_slicert::programt
   std::vector<slice_loct> top;
   std::vector<bool> in_top;
   std::vector<slice_loct> implicit;
+  /// Symex lets an int-to-pointer cast name only the objects whose address
+  /// it has seen taken (#9272).
+  bool casts_int_to_pointer = false;
 };
 
 namespace
@@ -726,6 +743,10 @@ private:
         instr.is_atomic_begin() || instr.is_atomic_end());
     n.dereferences = locationst::dereferences(instr.code) ||
                      locationst::dereferences(instr.guard);
+    n.takes_address = takes_address(instr.code) || takes_address(instr.guard);
+    p.casts_int_to_pointer = p.casts_int_to_pointer ||
+                             casts_int_to_pointer(instr.code) ||
+                             casts_int_to_pointer(instr.guard);
     locations.check_reads(instr.code, n.check_uses);
     locations.check_reads(instr.guard, n.check_uses);
     for (accesst *a : {&n.uses, &n.check_uses})
@@ -749,12 +770,16 @@ private:
       const code_assign2t &assign = to_code_assign2t(instr.code);
       locations.writes(assign.target, n.defs, n.uses);
       locations.reads(assign.source, n.uses);
-      describe_printf_writes(assign.source, n);
+      describe_printf(assign.source, n);
       // An object's size, which symex reads in checks no instruction shows.
       n.always = n.always || is_dynamic_size2t(assign.target);
       n.allocates = is_allocation(assign.source);
       n.frees = n.allocates; // realloc
-      n.nondet = contains_nondet(assign.source);
+      n.nondet =
+        contains_sideeffect(assign.source, sideeffect2t::allockind::nondet);
+      // Each va_arg advances a cursor only symex sees, and checks va_start.
+      n.always = n.always || contains_sideeffect(
+                               assign.source, sideeffect2t::allockind::va_arg);
       // A check-only store keeps its value when it may carry an address.
       n.stores_address = points_to.carries_address(assign.source);
       n.holds_address =
@@ -798,7 +823,7 @@ private:
       else if (is_code_expression2t(instr.code) || is_code_printf2t(instr.code))
       {
         locations.reads(instr.code, n.uses);
-        describe_printf_writes(instr.code, n);
+        describe_printf(instr.code, n);
       }
       else
         n.always = !is_nil_expr(instr.code);
@@ -817,21 +842,36 @@ private:
     }
   }
 
-  /// sprintf and the rest of the family but printf write through their
-  /// pointer operands; symex runs them, so they are always kept.
-  void describe_printf_writes(const expr2tc &e, nodet &n)
+  /// Symex checks the pointers every printf reads: its format, its %s
+  /// operands, and their NULs under --printf-check, even with
+  /// --no-pointer-check. All but printf and vprintf also write through their
+  /// pointer operands, so they are always kept.
+  void describe_printf(const expr2tc &e, nodet &n)
   {
     if (!is_code_printf2t(e))
       return;
+    n.checks_pointers = true;
     const code_printf2t &printf = to_code_printf2t(e);
-    if (
-      printf.kind == printf_kindt::PRINTF ||
-      printf.kind == printf_kindt::VPRINTF)
-      return;
-    n.always = true;
+    const bool writes = printf.kind != printf_kindt::PRINTF &&
+                        printf.kind != printf_kindt::VPRINTF;
+    n.always = n.always || writes;
     for (const expr2tc &op : printf.operands)
       if (is_pointer_type(op->type))
-        locations.pointees(op, n.defs);
+      {
+        locations.reads(op, n.check_uses);
+        locations.pointees(op, n.check_uses);
+        if (writes)
+          locations.pointees(op, n.defs);
+      }
+    // A va_list's operands are the caller's, which Andersen does not follow.
+    const bool va_list = printf.kind == printf_kindt::VPRINTF ||
+                         printf.kind == printf_kindt::VFPRINTF ||
+                         printf.kind == printf_kindt::VSPRINTF ||
+                         printf.kind == printf_kindt::VSNPRINTF ||
+                         printf.kind == printf_kindt::VASPRINTF;
+    n.check_uses.top = n.check_uses.top || va_list;
+    if (writes && va_list)
+      n.defs.top = true;
   }
 
   void describe_call(unsigned i)
@@ -1043,8 +1083,10 @@ slice_criteriont slice_criteriont::from_options(
                       options.get_bool_option("falsification");
   const bool bounded = atol(options.get_option("unwind").c_str()) > 0 ||
                        !options.get_option("unwindset").empty();
+  // A partial loop leaves at the bound, which an assumption cannot.
   c.collapse_loops =
-    k_step || !bounded || options.get_bool_option("no-unwinding-assertions");
+    !options.get_bool_option("partial-loops") &&
+    (k_step || !bounded || options.get_bool_option("no-unwinding-assertions"));
   return c;
 }
 
@@ -1082,13 +1124,16 @@ slice_resultt goto_slicert::slice(const slice_criteriont &c) const
     const bool full =
       n.always || n.loop_control || instr.is_assume() ||
       (instr.is_assert() && !(c.no_assertions && instr.is_user_assertion())) ||
-      ((c.pointer_check || c.memory_leak_check) && (n.allocates || n.frees)) ||
-      (c.pointer_check && n.lifetime) ||
+      // They write the liveness and size state __ESBMC_LIVE_OBJECT and its
+      // kin read, which no instruction spells out.
+      n.allocates || n.frees || (c.pointer_check && n.lifetime) ||
       (c.memory_leak_check && c.no_reachable_memory_leak && n.holds_address) ||
       (c.keep_nondets && n.nondet);
     if (full)
       s.keep(i, FULL);
-    else if (c.pointer_check && n.dereferences)
+    else if (
+      (c.pointer_check && n.dereferences) || n.checks_pointers ||
+      (p.casts_int_to_pointer && n.takes_address))
       s.keep(i, CHECK_ONLY);
     // A head test may fold into the loop's assumption, but its guard decides
     // when the loop exits either way.
@@ -1156,9 +1201,8 @@ void apply_slice(
     for (auto &instruction : function.body.instructions)
     {
       const goto_programt::instructiont *key = &*source++;
-      if (
-        const auto it = result.collapsed.find(key);
-        it != result.collapsed.end())
+      if (const auto it = result.collapsed.find(key);
+          it != result.collapsed.end())
         instruction.make_assumption(it->second);
       else if (result.removed.count(key))
         instruction.make_skip();

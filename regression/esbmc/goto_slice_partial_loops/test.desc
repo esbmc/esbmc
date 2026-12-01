@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto-slice --unwind 3 --no-unwinding-assertions --partial-loops
+^VERIFICATION SUCCESSFUL$
