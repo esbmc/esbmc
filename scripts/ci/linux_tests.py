@@ -10,12 +10,14 @@ import os
 import shutil
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 import ci_bundle
 import ci_gate
 import ci_metrics
 import ci_results
 import ci_selection
+import regression_timing_report
 
 
 def _write_json(path, data):
@@ -70,18 +72,55 @@ def cmd_run(args):
     plan = _read_json(args.plan)
     os.makedirs(args.out_dir, exist_ok=True)
     junit = os.path.abspath(os.path.join(args.out_dir, "junit.xml"))
+    inventory = os.path.join(args.out_dir, "inventory.json")
+    _write_json(inventory, {
+        "tests":
+        ci_selection.show_only(args.build_dir, ci_selection.selection_args(args.executor))
+    })
+    memory = ci_metrics.memory_slots(args.jobs)
+    resource_spec = os.path.abspath(os.path.join(args.out_dir, "mem-spec.json"))
+    _write_json(resource_spec, {
+        "version": {
+            "major": 1,
+            "minor": 0
+        },
+        "local": [{
+            "mem": [{
+                "id": "0",
+                "slots": memory
+            }]
+        }]
+    })
     command = [
         "ctest", "--test-dir", args.build_dir, *ci_selection.selection_args(args.executor), "-j",
-        str(args.jobs), "--no-tests=error", "--output-on-failure", "--output-junit", junit
+        str(args.jobs), "--resource-spec-file", resource_spec, "--no-tests=error",
+        "--output-on-failure", "--output-junit", junit
     ]
     exit_code, metrics = ci_metrics.measure(command)
+    metrics.update(memory_budget_gb=memory, jobs=args.jobs)
     last_test = os.path.join(args.build_dir, "Testing", "Temporary", "LastTest.log")
     if os.path.exists(last_test):
         shutil.copy(last_test, args.out_dir)
     report = _report(args, plan, junit, exit_code)
+    report["problems"].extend(_timing_report(args, inventory, junit))
     report.update(_identity(args.bundle_sha256), metrics=metrics)
     _write_json(os.path.join(args.out_dir, "report.json"), report)
     return 1 if report["problems"] else 0
+
+
+def _timing_report(args, inventory, junit):
+    if not os.path.exists(junit):
+        return []
+    try:
+        timing = regression_timing_report.build_report(inventory, junit)
+    except ElementTree.ParseError:
+        # The evaluator already reports incomplete JUnit; keep its report.
+        return []
+    _write_json(os.path.join(args.out_dir, "timing.json"), timing)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY", os.path.join(args.out_dir, "timing.md"))
+    with open(summary, "a", encoding="utf-8") as fp:
+        fp.write(regression_timing_report.markdown(timing, f"Regression timing ({args.executor})"))
+    return timing["errors"]
 
 
 def cmd_preflight(args):

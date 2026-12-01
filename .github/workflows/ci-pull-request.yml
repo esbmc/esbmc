@@ -26,6 +26,8 @@ jobs:
     - uses: actions/checkout@v6
     - name: Run the helper tests
       run: python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py' -v
+    - name: Check regression timing report
+      run: python3 scripts/ci/test_regression_timing_report.py
 
   # See docs/ci/linux-regression.md.
   linux-build:

@@ -282,7 +282,12 @@ jobs:
       run: |
         cmake --version | head -1
         ctest --version | head -1
-        cmake -DESBMC_REGRESS_TIMEOUT=120 build
+        cmake -DESBMC_REGRESS_TIMEOUT=120 -DESBMC_REGRESS_MEMORY_LIMIT=8192 \
+          -DESBMC_REGRESS_MEMORY_LIMIT_python=6144 \
+          -DESBMC_REGRESS_MEMORY_LIMIT_numpy=4096 \
+          -DESBMC_REGRESS_MEMORY_LIMIT_quixbugs=4096 \
+          -DESBMC_REGRESS_MEMORY_LIMIT_humaneval=4096 \
+          -DESBMC_REGRESS_MEMORY_LIMIT_typeevalpy=4096 build
         mkdir -p ci-bundle ci-results/producer
         python3 scripts/ci/linux_tests.py plan --build-dir build --out ci-bundle/plan.json
         python3 scripts/ci/linux_tests.py probe --plan ci-bundle/plan.json --out ci-bundle/probes.json

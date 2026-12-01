@@ -16,8 +16,8 @@ cpython-check (scripts/check_python_tests.sh) ───────────�
   succeeded, and every report holds the producer's plan and bundle with no
   problem.
 
-This replaces the `static llvm-22 DebugOpt / Build ESBMC (ubuntu-24.04)` job,
-which built and ran the whole suite in one job.
+This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
+and other Python suites with one shared build.
 
 ## What runs where
 
@@ -34,7 +34,7 @@ so the budget cannot be lost by dropping the reconfigure. Tests without the
 | `producer` (in `linux-build`) | `-LE '^(regression)$'`: unit tests and other tests without the `regression` label |
 | `numpy-1`, `numpy-2` | `-L '^(numpy/)$'`, `-I i,,2` |
 | `python-1`, `python-2` | `-L '^(python/)$'`, `-I i,,2` |
-| `python-benchmarks` | quixbugs, humaneval, mopsa, consensus, ai-generated-code, python-coverage, python-contracts |
+| `python-benchmarks` | quixbugs, humaneval, mopsa, consensus, ai-generated-code, python-coverage, python-contracts, typeevalpy |
 | `cpp` | `-L '^esbmc-cpp[0-9]*/.*$'`: every `esbmc-cpp*` suite |
 | `c-and-tools` | every other `regression` test, so a new suite is never left out |
 
@@ -43,9 +43,20 @@ counts live in `MODULES` in `scripts/ci/ci_selection.py`; NumPy and Python
 are split in two because they hold most of the test time.
 `linux_tests.py plan` asks CTest for each selection and fails unless the
 producer and the shards cover the baseline exactly once; it also fails on a
-test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_*`, `RUN_SERIAL` or `PROCESSORS`,
-which striping ignores. Several `-LE` options are ANDed by CTest, which is why
+test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_LOCK`, `RUN_SERIAL` or `PROCESSORS`,
+which striping ignores. `RESOURCE_GROUPS` supports the existing single
+`mem:1` through `mem:8` requests from `regression/MEMORY_COST`; other requests
+are rejected. Several `-LE` options are ANDed by CTest, which is why
 each exclusion is one anchored regex.
+
+Each executor supplies CTest with a memory resource specification using
+available GiB minus one GiB per parallel slot, with a floor of eight GiB,
+as in the previous Linux jobs. Resource requirements travel in the plan and
+are checked again after restore. The producer also preserves per-test
+address-space limits: 6144 MiB for `python`, 4096 MiB for `numpy`, `quixbugs`,
+`humaneval` and `typeevalpy`, and 8192 MiB otherwise. These are configured
+with `ESBMC_REGRESS_MEMORY_LIMIT_<suite>` and remain unchanged for the 2x/3x
+timeout tiers. Other workflow callers keep the global memory-limit default.
 
 CTest's `-I i,,k` does not select nothing when a module has fewer than `k`
 tests: it repeats tests of another shard. The partition check rejects that.
@@ -83,6 +94,9 @@ from the same script.
 Each executor runs `ctest ... -j2 --no-tests=error --output-junit` under
 `linux_tests.py run`, which samples the job's cgroup memory once a second and
 writes `report.json` into the artifact `linux-result-<executor>-<attempt>`.
+The same artifact retains the resource specification, selected inventory,
+JUnit and per-test `timing.json`, produced by `regression_timing_report.py`
+even when tests fail. Timing summaries appear in each executor's job summary.
 A run passes only when:
 
 - CTest exited 0;
@@ -105,9 +119,9 @@ bundle means a new run.
 
 ## Required check and rollback
 
-Branch protection must require `linux-test-summary` instead of
-`static llvm-22 DebugOpt / Build ESBMC (ubuntu-24.04)`, which no longer runs.
-Rolling back means reverting the commits that replaced that job.
+Branch protection must require `linux-test-summary` instead of any of the
+previous `static llvm-22 DebugOpt` Linux build/test checks, which no longer
+run. Rolling back means reverting the commits that replaced those jobs.
 
 ## Sizing
 

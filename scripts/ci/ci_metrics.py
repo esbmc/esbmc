@@ -13,6 +13,15 @@ import time
 CGROUP_ROOT = "/sys/fs/cgroup"
 
 
+def memory_slots(jobs):
+    """The legacy Linux budget: available GiB minus one per slot, at least 8."""
+    with open("/proc/meminfo", encoding="utf-8") as fp:
+        for line in fp:
+            if line.startswith("MemAvailable:"):
+                return max(8, int(line.split()[1]) // 1048576 - jobs)
+    raise RuntimeError("MemAvailable is missing from /proc/meminfo")
+
+
 def cgroup_dir():
     """The cgroup v2 directory of this process, or None with no unified hierarchy."""
     try:
