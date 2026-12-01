@@ -1110,45 +1110,35 @@ goto_slicert::goto_slicert(
 
 goto_slicert::~goto_slicert() = default;
 
-slice_resultt goto_slicert::slice(const slice_criteriont &c) const
+namespace
 {
-  const programt &p = *program;
-  slice_statet s(p, c.step != slice_stept::inductive_step, c.collapse_loops);
-  for (slice_loct l : p.implicit)
-    s.mark(l);
+/// How much of \p n the criterion \p c keeps before any dependency is
+/// followed.
+uint8_t seed_level(const programt &p, const nodet &n, const slice_criteriont &c)
+{
+  const goto_programt::instructiont &instr = *n.instruction;
+  const bool full =
+    n.always || n.loop_control || instr.is_assume() ||
+    (instr.is_assert() && !(c.no_assertions && instr.is_user_assertion())) ||
+    // They write the liveness and size state __ESBMC_LIVE_OBJECT and its
+    // kin read, which no instruction spells out.
+    n.allocates || n.frees || (c.pointer_check && n.lifetime) ||
+    (c.memory_leak_check && c.no_reachable_memory_leak && n.holds_address) ||
+    (c.keep_nondets && n.nondet);
+  if (full)
+    return FULL;
+  if (
+    (c.pointer_check && n.dereferences) || n.checks_pointers ||
+    (p.casts_int_to_pointer && n.takes_address))
+    return CHECK_ONLY;
+  return NOT_KEPT;
+}
 
-  for (unsigned i = 0; i < p.nodes.size(); ++i)
+void record_instructions(const slice_statet &s, slice_resultt &result)
+{
+  for (unsigned i = 0; i < s.p.nodes.size(); ++i)
   {
-    const nodet &n = p.nodes[i];
-    const goto_programt::instructiont &instr = *n.instruction;
-    const bool full =
-      n.always || n.loop_control || instr.is_assume() ||
-      (instr.is_assert() && !(c.no_assertions && instr.is_user_assertion())) ||
-      // They write the liveness and size state __ESBMC_LIVE_OBJECT and its
-      // kin read, which no instruction spells out.
-      n.allocates || n.frees || (c.pointer_check && n.lifetime) ||
-      (c.memory_leak_check && c.no_reachable_memory_leak && n.holds_address) ||
-      (c.keep_nondets && n.nondet);
-    if (full)
-      s.keep(i, FULL);
-    else if (
-      (c.pointer_check && n.dereferences) || n.checks_pointers ||
-      (p.casts_int_to_pointer && n.takes_address))
-      s.keep(i, CHECK_ONLY);
-    // A head test may fold into the loop's assumption, but its guard decides
-    // when the loop exits either way.
-    if (n.head && !s.excluded(i))
-      s.mark(n.uses);
-  }
-
-  do
-    s.drain();
-  while (s.control_flow());
-
-  slice_resultt result;
-  for (unsigned i = 0; i < p.nodes.size(); ++i)
-  {
-    const nodet &n = p.nodes[i];
+    const nodet &n = s.p.nodes[i];
     if (!n.counted || s.excluded(i))
       continue;
     const bool call = n.instruction->is_function_call();
@@ -1168,23 +1158,53 @@ slice_resultt goto_slicert::slice(const slice_criteriont &c) const
         result.zeroed.insert(n.instruction);
     }
   }
+}
 
-  for (const programt::loopt &loop : p.loops)
+void record_loops(const slice_statet &s, slice_resultt &result)
+{
+  for (const programt::loopt &loop : s.p.loops)
   {
     ++result.loops;
-    if (s.collapsed(loop))
-    {
-      ++result.collapsed_loops;
-      // Nothing in the body changes the exit tests, so the loop either exits
-      // on its first test or never.
-      const goto_programt::instructiont &back =
-        *p.nodes[loop.backedge].instruction;
-      expr2tc exits = not2tc(back.guard);
-      for (unsigned h = loop.head; h < loop.body; ++h)
-        exits = or2tc(p.nodes[h].instruction->guard, exits);
-      result.collapsed.emplace(&back, exits);
-    }
+    if (!s.collapsed(loop))
+      continue;
+    ++result.collapsed_loops;
+    // Nothing in the body changes the exit tests, so the loop either exits
+    // on its first test or never.
+    const goto_programt::instructiont &back =
+      *s.p.nodes[loop.backedge].instruction;
+    expr2tc exits = not2tc(back.guard);
+    for (unsigned h = loop.head; h < loop.body; ++h)
+      exits = or2tc(s.p.nodes[h].instruction->guard, exits);
+    result.collapsed.emplace(&back, exits);
   }
+}
+} // namespace
+
+slice_resultt goto_slicert::slice(const slice_criteriont &c) const
+{
+  const programt &p = *program;
+  slice_statet s(p, c.step != slice_stept::inductive_step, c.collapse_loops);
+  for (slice_loct l : p.implicit)
+    s.mark(l);
+
+  for (unsigned i = 0; i < p.nodes.size(); ++i)
+  {
+    const nodet &n = p.nodes[i];
+    if (const uint8_t level = seed_level(p, n, c); level != NOT_KEPT)
+      s.keep(i, level);
+    // A head test may fold into the loop's assumption, but its guard decides
+    // when the loop exits either way.
+    if (n.head && !s.excluded(i))
+      s.mark(n.uses);
+  }
+
+  do
+    s.drain();
+  while (s.control_flow());
+
+  slice_resultt result;
+  record_instructions(s, result);
+  record_loops(s, result);
   return result;
 }
 
