@@ -24,6 +24,7 @@
 #include <iostream>
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
+#include <goto-programs/static_race_check.h>
 #include <goto-programs/add_restrict_assertions.h>
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
@@ -825,6 +826,17 @@ bool esbmc_parseoptionst::process_goto_program(
       remove_unreachable(goto_functions, false);
 
     goto_functions.update();
+
+    if (cmdline.isset("static-race-check"))
+    {
+      const static_race_resultt result =
+        static_race_check(goto_functions, namespacet(context));
+      if (result.race_free)
+        log_status("Static race check: no data race");
+      else
+        log_status("Static race check: unknown, {}", result.reason);
+      exit(0);
+    }
 
     if (adds_race_assertions(cmdline))
     {

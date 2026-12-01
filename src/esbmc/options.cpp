@@ -964,6 +964,11 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Enable data races check and only focus on race checks to reduce "
      "thread interleaving"},
+    {"static-race-check",
+     NULL,
+     "Decide data-race freedom on the GOTO program, before any unwinding, "
+     "print the answer and exit; it answers no data race only when it can "
+     "prove it, and unknown otherwise"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",
