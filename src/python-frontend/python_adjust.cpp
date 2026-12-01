@@ -494,6 +494,28 @@ void python_adjust::adjust_expr(expr2tc &expr)
       ((is_bool_type((*ops[0])->type) && number((*ops[1])->type)) ||
        (number((*ops[0])->type) && is_bool_type((*ops[1])->type))))
       c_implicit_typecast_arithmetic(*ops[0], *ops[1], ns);
+
+    // `f is not s` compares a function with a string. The C conversions
+    // (C11 6.3.2.1p3-4) decay a function to its address and an array to
+    // &a[0] before the comparison; without them the SMT layer compares a
+    // struct sort with an array sort and aborts. Admitted only when an
+    // operand has code type, the shape measured by github_8473.
+    if (
+      ops.size() == 2 &&
+      (is_code_type((*ops[0])->type) || is_code_type((*ops[1])->type)))
+    {
+      for (expr2tc *op : ops)
+      {
+        if (is_code_type((*op)->type))
+          *op = address_of2tc((*op)->type, *op);
+        else if (is_array_type((*op)->type))
+        {
+          const type2tc elem = to_array_type((*op)->type).subtype;
+          *op =
+            address_of2tc(elem, index2tc(elem, *op, gen_zero(index_type2())));
+        }
+      }
+    }
   }
   else if (
     is_lessthan2t(expr) || is_lessthanequal2t(expr) || is_greaterthan2t(expr) ||
