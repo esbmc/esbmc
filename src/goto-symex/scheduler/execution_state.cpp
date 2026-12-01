@@ -1360,13 +1360,14 @@ void execution_statet::record_thread_event(
 
 bool execution_statet::halt_thread_at_bound(const expr2tc &cond)
 {
-  if (!partial_order || options.get_bool_option("deadlock-check"))
+  if (!partial_order)
     return false;
   guard2tc guard = cur_state->guard;
   guard.add(cond);
   target->event(
     guard.as_expr(), symex_targett::HALT, expr2tc(), cur_state->source);
-  cur_state->top().halted = true;
+  if (!cur_state->call_stack.empty())
+    cur_state->top().halted = true;
   return true;
 }
 
@@ -1640,6 +1641,9 @@ void execution_statet::try_lock(
 
 void execution_statet::wait_forever_at_lock()
 {
+  // --deadlock-check orders the lock itself and reports a wait that never ends.
+  if (options.get_bool_option("deadlock-check"))
+    return;
   const expr2tc waits = symbol2tc(
     get_bool_type(), "__ESBMC_po_waits$" + std::to_string(lock_waits++));
   if (halt_thread_at_bound(waits))

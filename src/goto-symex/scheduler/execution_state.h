@@ -404,8 +404,8 @@ public:
 
   /** --partial-order: a loop or recursion past its bound, or a failed
    *  assumption, ends the thread with a HALT event, since the other threads,
-   *  which come later in the equation, may run before it. --deadlock-check
-   *  keeps the assumption, as its claim counts a halted thread as finished. */
+   *  which come later in the equation, may run before it. Under
+   *  --deadlock-check, an execution that reaches it counts for no claim. */
   bool halt_thread_at_bound(const expr2tc &cond) override;
 
   /**
