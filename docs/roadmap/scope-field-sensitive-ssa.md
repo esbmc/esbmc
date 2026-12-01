@@ -2981,3 +2981,21 @@ after the manual clone.
 Not measured: trace text under Bitwuzla, k-induction, the assert-enabled
 build, the unreachability harnesses, SV-COMP, the corpus 2x bar, the tests
 past the cap. The Phase 3 gate stays unmet on those.
+
+### 8.54 Phase 3: k-induction suites under Z3 on master `0e43e760d`
+
+Z3 4.8.12, RelWithDebInfo build of master `0e43e760d`, 4 runs in parallel.
+`CORE` tests of `regression/k-induction` and `regression/k-induction-parallel`
+whose options name no solver, `--smtlib` or the flag itself, run with and
+without `--field-sensitive-ssa`, 30 s per run, one run each; the first
+`VERIFICATION` line is compared. The run finished inside the 10-minute cap.
+
+| | Tests |
+|---|---|
+| Compared | 337 |
+| No `VERIFICATION` line on both sides (timeout or other error) | 11 |
+| Verdict changes with the flag | 0 |
+
+Not measured: k-induction under Bitwuzla (not built here), trace text, the
+assert-enabled build, the unreachability harnesses, SV-COMP, the corpus 2x
+bar. The Phase 3 gate stays unmet on those.
