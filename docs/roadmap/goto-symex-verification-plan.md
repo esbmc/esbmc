@@ -9421,7 +9421,10 @@ on both solvers).
 
 **Residuals, all aborting on master too.** An array of vectors is now a nested
 SMT array, which `--array-flattener` rejects (`Can't create array of arrays`)
-and Boolector presumably also rejects. Aborts that persist on the same
+and Boolector presumably also rejects. **2026-12-01:** under `--array-flattener` a Release build
+did not abort on this but crashed with SIGSEGV (the `mk_array_symbol` assert is compiled out); it now
+reports `--array-flattener does not support arrays of vectors` (`array_of_vector_flattener`).
+Support itself is not done. Aborts that persist on the same
 constructs: `flatten_to_bitvector` has no vector case (a union holding
 `v4i a[2]`), the simplifier drops the lane index pushing a subscript through a
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of
