@@ -19,25 +19,19 @@ in the order written, and several numbers repeat (two §3.1–§3.17 series, two
 §7 series). Source comments cite these numbers, so they are not renumbered;
 a citation of §3.14, §3.15, §3.17, §7.2 or §7.4 may mean either copy.
 
-**§8.5's "every row agrees" no longer holds.** #7984 (merged 2026-09-25, after
-the census) added lazy initialisation of a dynamic local static, and the flag
-path does not reproduce it. Five of its seven tests diverge under the flag:
-
-| test | expected | under the flag |
-|---|---|---|
-| `static_local_dynamic_init_fail` | FAILED | **SUCCESSFUL** (false proof) |
-| `static_local_ctor_once` | SUCCESSFUL | FAILED |
-| `static_local_dynamic_init` | SUCCESSFUL | FAILED |
-| `static_local_init_throw` | SUCCESSFUL | FAILED |
-| `static_local_trivial_copy` | SUCCESSFUL | FAILED |
-
-`cxx14_elided_copy_static` (#8041) agrees on verdict, but under the flag
-`s=make(7)` moves into `__ESBMC_main` with no `s$init_guard`. A census of the
-corpus as it stands now has not been run.
+**§8.5's "every row agrees" held again for #7984's tests (2026-12-01).**
+`has_dynamic_local_init` opted out under the flag on the belief that the
+adjuster drops the declaration's marker. The marker is now the `$init_guard`
+symbol, which the round trip keeps, so the opt-out only made the flag path hoist
+the initializer into `__ESBMC_main` (eager initialisation, a false SUCCESSFUL
+for `static_local_dynamic_init_fail`). With the opt-out removed, all thirteen
+`static_local_*` tests agree with legacy under the flag; the
+`irep2_static_local_*` tests pin four of them under the flag. A whole-corpus
+census has not been rerun.
 
 Still open:
 
-- the static-local divergence above, then a re-census;
+- a re-census of the corpus;
 - the `need_vptr_init` write, which needs a design decision (§13);
 - making the flag the default, which needs an SV-COMP run (§8.5);
 - the converter's B-1.
