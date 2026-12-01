@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-race-check --function entry
+^Static race check: unknown, no main with a body$

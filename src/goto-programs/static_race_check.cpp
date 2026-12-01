@@ -45,6 +45,17 @@ bool is_null(const expr2tc &e)
          (is_symbol2t(v) && to_symbol2t(v).thename == "NULL");
 }
 
+/// A string literal, which clang passes as &"x"[0].
+bool is_string_literal(const expr2tc &e)
+{
+  expr2tc v = strip_casts(e);
+  if (is_address_of2t(v))
+    v = to_address_of2t(v).ptr_obj;
+  if (is_index2t(v))
+    v = to_index2t(v).source_value;
+  return is_constant_string2t(v);
+}
+
 /// The routine a pthread_create call starts, if it names one.
 expr2tc start_routine(const code_function_call2t &call)
 {
@@ -75,8 +86,6 @@ std::string constant_path(const expr2tc &e)
 {
   if (is_symbol2t(e))
     return to_symbol2t(e).thename.as_string();
-  if (is_typecast2t(e))
-    return constant_path(to_typecast2t(e).from);
   if (is_member2t(e))
   {
     const std::string base = constant_path(to_member2t(e).source_value);
@@ -252,16 +261,6 @@ bool is_neutral_thread_call(const std::string &name)
          name.starts_with("pthread_mutexattr_");
 }
 
-bool is_atomic_begin(const std::string &name)
-{
-  return name == "__VERIFIER_atomic_begin" || name == "__ESBMC_atomic_begin";
-}
-
-bool is_atomic_end(const std::string &name)
-{
-  return name == "__VERIFIER_atomic_end" || name == "__ESBMC_atomic_end";
-}
-
 bool ends_path(const std::string &name)
 {
   return name == "pthread_exit" || name == "abort" || name == "exit" ||
@@ -303,8 +302,9 @@ private:
 
   void give_up(const std::string &why, const locationt &where)
   {
+    const std::string at = where.as_string();
     if (!unknown)
-      unknown = why + " at " + where.as_string();
+      unknown = at.empty() ? why : why + " at " + at;
   }
 
   const goto_functiont *user_function(const irep_idt &id) const
@@ -464,9 +464,7 @@ void checkert::find_releases()
         continue;
       const code_function_call2t &call = to_code_function_call2t(i.code);
       const std::string name = callee_name(call);
-      if (is_atomic_end(name))
-        releases[id].insert(atomic_lock);
-      else if (is_unlock(name) && !call.operands.empty())
+      if (is_unlock(name) && !call.operands.empty())
       {
         const targetst lock = address_targets(call.operands[0]);
         if (lock.exact && !lock.exact->empty())
@@ -669,16 +667,6 @@ void checkert::analyse(unsigned context, const irep_idt &root)
       s.locks.insert(atomic_lock);
     else if (t->is_atomic_end())
       s.locks.erase(atomic_lock);
-    else if (t->is_throw() || t->is_catch())
-    {
-      give_up("an exception", t->location);
-      continue;
-    }
-    else if (t->is_other() && is_code_asm2t(t->code))
-    {
-      give_up("inline assembly", t->location);
-      continue;
-    }
     else if (t->is_function_call())
     {
       const code_function_call2t &call = to_code_function_call2t(t->code);
@@ -742,10 +730,6 @@ void checkert::analyse(unsigned context, const irep_idt &root)
           s.locks.erase(held);
         }
       }
-      else if (is_atomic_begin(name))
-        s.locks.insert(atomic_lock);
-      else if (is_atomic_end(name))
-        s.locks.erase(atomic_lock);
       else if (ends_path(name))
         continue;
       else if (callee == main_id)
@@ -779,9 +763,7 @@ void checkert::analyse(unsigned context, const irep_idt &root)
         for (const expr2tc &arg : call.operands)
           if (
             is_pointer_type(arg->type) && !is_null(arg) &&
-            !is_constant_string2t(strip_casts(arg)) &&
-            !(is_address_of2t(strip_casts(arg)) &&
-              is_constant_string2t(to_address_of2t(strip_casts(arg)).ptr_obj)))
+            !is_string_literal(arg))
           {
             give_up("a pointer passed to " + name, t->location);
             break;
@@ -959,14 +941,14 @@ void checkert::collect(
   }
 }
 
-bool checkert::concurrent(const accesst &a, const accesst &b) const
+bool checkert::concurrent(const accesst &x, const accesst &y) const
 {
+  const accesst &a = x.context <= y.context ? x : y;
+  const accesst &b = x.context <= y.context ? y : x;
   if (a.context == b.context)
     return a.context != 0 && sites[a.context - 1].multi;
   if (a.context == 0)
     return a.alive.count(b.context - 1) != 0;
-  if (b.context == 0)
-    return b.alive.count(a.context - 1) != 0;
   return sites[a.context - 1].alive_at_create.count(b.context - 1) != 0 ||
          sites[b.context - 1].alive_at_create.count(a.context - 1) != 0;
 }

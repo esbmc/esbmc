@@ -24,12 +24,14 @@ struct static_race_resultt
 ///    number of instances. A join ends a thread only when its id is a local
 ///    of main that exactly one creation outside loops writes.
 ///  - shared objects are user globals and static locals, each array or
-///    struct one object; _Atomic objects and pthread objects take part in no
-///    race. A dereference is followed only through a pointer parameter whose
-///    every argument is the address of such an object.
+///    struct one object; _Atomic objects take part in no race, and a thread
+///    call reads no object through its arguments. A dereference is followed
+///    only through a pointer parameter whose every argument is the address of
+///    such an object.
 ///  - a call through a function pointer, a call that passes a pointer to a
-///    function without a body, inline assembly, and thread calls that run
-///    code the check does not follow (pthread_once, C11 threads) are not
-///    decided.
+///    function without a body, and thread calls that run code the check
+///    does not follow (pthread_once, C11 threads) are not decided. Inline
+///    assembly is dropped by the frontend, as for every other check.
+///  - only C: a C++ main has another name, so C++ is never decided.
 static_race_resultt
 static_race_check(const goto_functionst &goto_functions, const namespacet &ns);
