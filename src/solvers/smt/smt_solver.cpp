@@ -308,6 +308,9 @@ void smt_solver_baset::pop_ctx()
   });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
+  std::erase_if(stored_fp_bits, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   std::erase_if(
     flattened, [this](const auto &kv) { return kv.second.level >= ctx_level; });
   for (auto &[value, flattens] : flattened_values)
@@ -465,6 +468,19 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
 
   if (auto it = fp_bits.find(side2); it != fp_bits.end())
     fp_bits.insert({side1, {it->second.first, ctx_level}});
+
+  if (
+    is_symbol2t(eq.side_1) && is_with2t(eq.side_2) && is_array_type(eq.side_1))
+  {
+    const with2t &with = to_with2t(eq.side_2);
+    const type2tc &subtype = to_array_type(eq.side_1->type).subtype;
+    if (is_floatbv_type(subtype))
+      if (
+        auto it = fp_bits.find(convert_ast(with.update_value));
+        it != fp_bits.end())
+        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
+          it->second.first, ctx_level};
+  }
 
   // Put that into the smt cache, thus preserving the value of the assigned
   // symbols. IMPORTANT: the cache is now a fundamental part of how some
@@ -3311,6 +3327,9 @@ smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
 
   smt_astt a = convert_ast(src_value);
   a = a->select(this, newidx);
+
+  if (auto it = stored_fp_bits.find(expr); it != stored_fp_bits.end())
+    fp_bits.insert({a, {it->second.first, ctx_level}});
 
   const type2tc &arrsubtype =
     is_vector_type(index.source_value->type)

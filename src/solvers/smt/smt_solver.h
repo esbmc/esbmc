@@ -1352,6 +1352,11 @@ public:
    *  unspecified, so a native round trip need not be the identity (#10887).
    *  Pruned on pop_ctx like ptr_flatten_history. */
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
+  /** fp_bits for a float stored into an array symbol: the bits behind
+   *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
+   *  The read is a select, not the float itself, so fp_bits misses it. */
+  std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
+    stored_fp_bits;
   /** The most flattens one rebuilt pointer is defined over; see
    *  decode_pointer_repr(). */
   static constexpr size_t max_rebuild_sources = 32;
