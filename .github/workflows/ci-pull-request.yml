@@ -36,6 +36,7 @@ jobs:
       testing: true
       upload: false
       test-shard: python
+      run-cpython-check: false # python-cpython-check below runs it
 
   # Runs the Python tests under CPython, which needs no ESBMC build: the same
   # interpreter and packages as the Python job (scripts/build.sh), so a test
