@@ -302,6 +302,12 @@ bool python_languaget::typecheck(contextt &context, const std::string &)
     exit(-2);
   }
 
+  /* The models were linked wholesale before the converter ran, because the
+   * converter resolves their calls by name. Now that the program is in the
+   * context, drop the ones it cannot reach; assert_no_pruned_calls checks
+   * after goto_convert that nothing since has referenced one. */
+  prune_unreferenced_library_functions(context, &cpython_library_bodies());
+
   // V.4 hop-off: with --python-irep2-adjust-only the IREP2-native adjuster
   // *replaces* clang_cpp_adjust on the Python path (the B.5 "sole adjuster"
   // milestone, gated behind a default-off flag). It stays default-off: a
@@ -316,12 +322,6 @@ bool python_languaget::typecheck(contextt &context, const std::string &)
     python_adjust py_adjuster(context);
     return py_adjuster.adjust();
   }
-
-  /* The models were linked wholesale before the converter ran, because the
-   * converter resolves their calls by name. Now that the program is in the
-   * context, drop the ones it cannot reach; assert_no_pruned_calls checks
-   * after goto_convert that nothing since has referenced one. */
-  prune_unreferenced_library_functions(context, &cpython_library_bodies());
 
   clang_cpp_adjust adjuster(context);
   if (adjuster.adjust())
