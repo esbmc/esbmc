@@ -34,6 +34,43 @@ mangle(${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.c
        ACC_HEADERS_INTO ${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.h
   )
 
+# The parser's bytecode, bundled beside its sources so that a run imports it
+# instead of compiling them again (scripts/parser_bytecode.py). The models and
+# stubs are the parser's input and __main__.py is run, not imported.
+set(parser_modules "")
+set(parser_bytecode "")
+execute_process(
+  COMMAND ${Python3_EXECUTABLE} -c "import sys; print(sys.implementation.cache_tag)"
+  OUTPUT_VARIABLE python_cache_tag
+  OUTPUT_STRIP_TRAILING_WHITESPACE)
+foreach(source IN LISTS python_frontend_sources)
+  file(RELATIVE_PATH module ${CMAKE_CURRENT_SOURCE_DIR} ${source})
+  if(NOT module MATCHES "^(models|stubs)/|(^|/)__main__\\.py$")
+    list(APPEND parser_modules ${module})
+    string(REGEX REPLACE "([^/]+)\\.py$" "__pycache__/\\1.${python_cache_tag}.pyc"
+           bytecode ${module})
+    list(APPEND parser_bytecode ${bytecode})
+  endif()
+endforeach()
+set(parser_bytecode_dir ${CMAKE_CURRENT_BINARY_DIR}/parser_bytecode)
+file(MAKE_DIRECTORY ${parser_bytecode_dir})
+list(TRANSFORM parser_bytecode PREPEND ${parser_bytecode_dir}/
+     OUTPUT_VARIABLE parser_bytecode_files)
+add_custom_command(OUTPUT ${parser_bytecode_files}
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/scripts/parser_bytecode.py
+          ${CMAKE_CURRENT_SOURCE_DIR} ${parser_bytecode_dir} ${parser_modules}
+  DEPENDS ${python_frontend_sources} ${CMAKE_SOURCE_DIR}/scripts/parser_bytecode.py
+  COMMENT "Compiling the Python parser"
+  VERBATIM)
+mangle(${CMAKE_CURRENT_BINARY_DIR}/pythonbytecode.c
+       ${parser_bytecode_dir}
+       ${parser_bytecode}
+       SINGLE
+       PREFIX esbmc_pythonbytecode_
+       MACRO ESBMC_FLAIL
+       ACC_HEADERS_INTO ${CMAKE_CURRENT_BINARY_DIR}/pythonbytecode.h
+  )
+
 add_library(pythonfrontend STATIC
             python_language.cpp
             python_converter.cpp
@@ -87,6 +124,7 @@ add_library(pythonfrontend STATIC
             type/python_typechecking.cpp
             pythonastgen.c
             pythonmodelcache.c
+            pythonbytecode.c
             module/module_manager.cpp
             module/module_locator.cpp
             module/model_reach.cpp
