@@ -40,6 +40,9 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, C++ and Python suites under Bitwuzla 0.9.0 on master `8a556e9d6`:
+> no verdict changes with the flag forced on (§8.52); partial runs, other gate
+> parts open.
 > Phase 3, C suite under Bitwuzla 0.9.0 on master `7cb2d175e`: no verdict
 > changes with the flag forced on (§8.51); a partial run, other gate parts open.
 > Phase 3, trace-text classification of the C suite on master `90283f672`: 30
@@ -2930,3 +2933,32 @@ archive download.
 Not measured: C++ and Python under Bitwuzla, trace text under Bitwuzla,
 k-induction, the assert-enabled build, the unreachability harnesses,
 SV-COMP, the corpus 2x bar. The Phase 3 gate stays unmet on those.
+
+### 8.52 Phase 3: C++ and Python under Bitwuzla on master `8a556e9d6`
+
+Same build and method as §8.51 (RelWithDebInfo, Z3 and Bitwuzla 0.9.0, 4
+jobs on 4 cores, four tests in parallel, 20 s per run, one run each, first
+`VERIFICATION` line compared). Each directory run was capped at 10 minutes
+and was cut off by the cap before the last tests.
+
+| | `esbmc-cpp` | `python` |
+|---|---|---|
+| Compared | 2058 | 1255 |
+| No `VERIFICATION` line on both sides | 62 | 59 |
+| Verdict changes with the flag | 0 | 0 |
+| Line on one side only | 2 | 0 |
+
+The two `esbmc-cpp` rows with a line on one side only are
+`vector_reserve_realloc` and `vector_reserve_realloc_fail`. The run without
+the flag hit the 20 s limit under load; rerun alone, both sides agree
+(SUCCESSFUL and FAILED) in 27 s without and 0-1 s with the flag.
+
+Build note: with `-DENABLE_BITWUZLA=On` and no Boolector, the configure step
+fails at `cpmaddpackage` because `src/solvers/bitwuzla/CMakeLists.txt` does not
+`include(CPM)`; the run used `-DCMAKE_PROJECT_INCLUDE` to include it. The
+CaDiCaL subproject needs its `packagefiles/cadical` overlay copied in by hand
+after the manual clone.
+
+Not measured: trace text under Bitwuzla, k-induction, the assert-enabled
+build, the unreachability harnesses, SV-COMP, the corpus 2x bar, the tests
+past the cap. The Phase 3 gate stays unmet on those.
