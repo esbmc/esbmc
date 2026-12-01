@@ -13168,6 +13168,24 @@ growth per doubling is x2.4 to M = 1024 and x2.8 to M = 2048. A hull shortcut fo
 `arm_ranges_disjoint` test was tried and dropped: it hit on every arm and
 changed nothing outside noise.
 
+**`arr`'s profile (2026-12-01, Linux x86-64, Release, Z3 4.8.12, master
+`0e43e760d`, which has #11303).** Probe as above, eight stores, `--no-slice
+--unwind 1 --smt-formula-only`, "Symex completed", three runs each, mean of
+the three. `int` M = 256 / 512 / 1024 / 2048: 0.43 / 1.24 / 3.17 / 8.04 s.
+`arr`: 3.62 / 8.18 / 19.03 / 53.70 s. Growth per doubling is x2.5 to x2.9 for
+`int` and x2.3 to x2.8 for `arr`, so neither is linear yet, and `arr` costs
+about 7x `int` at the same M. Callgrind of `arr` at M = 128 (37 assignments):
+`symex_assign` is 3.78 G of 6.5 G instructions, and 2.32 G of that is the
+`symex_assign_symbol` calls (35 in all, most of the cost in the ones that
+write the merged size-M value): `expr2t::simplify` 0.90 G, `goto_symex_statet::assignment`
+(the `get_original_name_rec` memo walk) 0.75 G, `goto_symex_statet::rename`
+0.66 G. `merge_member_stores` is 4 M, so the merge itself is not the cost. For
+`arr` the whole-struct walks, each Θ(M) per store, now outweigh the per-arm
+guard work. That points at item 2 (a route that never builds the size-M merged
+value), not at more guard work. Each of the M arms of `arr` carries a `with`
+over a two-element array, which is the 7x. Nothing was changed. Not done:
+item 2, `altera_jtaguart`, Bitwuzla, a profile of `int`, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
