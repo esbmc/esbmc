@@ -12699,7 +12699,53 @@ the host-dependent parse failure the Status block already records for
 (`level1t` set and read back, and its mutated twin) were not run here, so the
 immer release-path wall of 2026-09-25 to 09-27 is neither confirmed nor
 cleared on this host. Next step: find why the macro is empty under
-ESBMC's clang flags, or run WI-4 on the macOS host that parsed.
+ESBMC's clang flags, or run WI-4 on the macOS host that parsed. (Found
+2026-12-01: the next entry.)
+
+### M9 (WI-4, the Boost parse error) — 2026-12-01, a stub `config.hpp` shadows the host's
+
+The 2026-11-29 entry asked why `BOOST_SYMBOL_VISIBLE` is empty under ESBMC's
+clang flags. It is not empty, it is undefined, and ESBMC's own library causes
+it. Measured at master `eb5d12846`, Linux x86-64, Release, Z3 4.8.12, Ubuntu
+24.04 (Boost 1.83, LLVM 18).
+
+`src/cpp/library/boost/config.hpp` is a stub whose body is only its include
+guard, and the frontend puts the library directory ahead of the host's include
+path. So `#include <boost/config.hpp>` from `boost/program_options/config.hpp`
+defines `BOOST_CONFIG_HPP` and nothing else, and every Boost macro the host
+headers rely on is missing. A three-line check shows it: after
+`#include <boost/config.hpp>`, `BOOST_SYMBOL_EXPORT`, `BOOST_VERSION` and
+`BOOST_COMPILER` are all undefined under `esbmc --parse-tree-only` and defined
+under `clang++`. `src/cpp/library/boost/cstdint.hpp` shadows the host's
+the same way (`boost::uint32_t` and `boost::uint64_t` are missing).
+
+Pre-including the host's two headers lets the §13 probe parse, with no change
+to ESBMC:
+
+```sh
+build/src/esbmc/esbmc probe.cpp <the -I and --std c++23 flags of §13> \
+  -Wc,-include,/usr/include/boost/config.hpp \
+  -Wc,-include,/usr/include/boost/cstdint.hpp --z3
+```
+
+Without them the probe is a `PARSING ERROR`; with only `config.hpp` it has 20
+errors, all from `cstdint`; with both, `--parse-tree-only` reports none.
+Defining `BOOST_SYMBOL_VISIBLE=` alone is not enough (`BOOST_CONSTEXPR` is
+next). The pre-includes are a probe workaround, not a fix: the stubs are there
+for programs that include the library's mini-Boost (`asio`, `bind`,
+`filesystem`), and removing or completing them is a change to the C++ operational
+model that needs the `esbmc-cpp` corpus.
+
+With the probe parsing, the WI-4 gate is still missed on this host. An empty
+`main` that includes `renaming.h` reaches `VERIFICATION SUCCESSFUL` in 59.5 s
+(static initialisers only). `renaming::level1t l1;` with `--unwind 2
+--no-unwinding-assertions` is still unwinding at `--timeout 60`, in immer's
+`delete_deep` (`hamts/node.hpp:1113`), as the 2026-09-25 entry recorded on
+macOS. So the host-dependent parse failure is closed as a cause and the
+immer wall is confirmed on Linux. Not done: a longer run of the `level1t`
+driver, the mutated twin, a regression test or change for the stub, Bitwuzla.
+
+---
 
 ## 16. Scale: the quadratic costs
 
