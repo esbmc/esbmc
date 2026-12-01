@@ -13162,6 +13162,12 @@ at about 920 of 3,920 tests, failures not inspected), Bitwuzla, `arr`, item 2,
 `altera_jtaguart`, the Mode C proof. No test pins the speed-up; the verdict
 tests pass without it.
 
+A second probe (eight stores, `--no-slice --unwind 1`, three runs each),
+before / after: `int` M = 2048 11.0 to 11.9 / 4.2 to 4.9 s; after the change,
+growth per doubling is x2.4 to M = 1024 and x2.8 to M = 2048. A hull shortcut for the pairwise
+`arm_ranges_disjoint` test was tried and dropped: it hit on every arm and
+changed nothing outside noise.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
