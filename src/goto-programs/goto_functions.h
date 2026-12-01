@@ -100,6 +100,10 @@ public:
   // The answers of the checks --report-property-class keeps out of the
   // verdict, filled the same two ways.
   static property_verdict_tablet reported_verdicts;
+  // The assertions --claim removed from the program, keyed as a verdict is.
+  // The report numbers a property among all of them, so a selected claim keeps
+  // the id it has in a full run.
+  static std::map<std::string, property_resultt> unselected_claims;
 
   // Serialises clear_verified_claims_in_goto across parallel multi-property
   // claims, which may concurrently make_skip() the same assert instruction.

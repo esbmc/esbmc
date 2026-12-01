@@ -40,6 +40,8 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, C suite under Bitwuzla 0.9.0 on master `7cb2d175e`: no verdict
+> changes with the flag forced on (§8.51); a partial run, other gate parts open.
 > Phase 3, trace-text classification of the C suite on master `90283f672`: 30
 > of 1491 failing tests differ in more than notices and timings, none in
 > verdict or violated property but `github_1533` (§8.50). Invariant 4 was read
@@ -2902,3 +2904,29 @@ Not measured: Bitwuzla (not installed), the C++, Python and k-induction
 suites in this run, the unreachability harnesses, the assert-enabled build,
 SV-COMP. The 1491 tests are those with a counterexample; successful tests
 print no trace. The Phase 3 gate stays unmet on those.
+
+### 8.51 Phase 3: C suite under Bitwuzla on master `7cb2d175e`
+
+Bitwuzla 0.9.0 (built by ESBMC's CMake with Z3 4.13.3 beside it),
+RelWithDebInfo build of master `7cb2d175e`, 4 jobs, 4 cores. `CORE` tests of
+`regression/esbmc` whose options name no solver, `--smtlib`, k-induction,
+termination, falsification, incremental, parallel, witness or output option
+and not the flag itself, run with `--bitwuzla` with and without
+`--field-sensitive-ssa`, 20 s per run, one run each; the first
+`VERIFICATION` line is compared. The run was capped at 10 minutes and ended
+before the last directories.
+
+| | Tests |
+|---|---|
+| Compared | 3182 |
+| No `VERIFICATION` line on both sides (timeout or other error) | 157 |
+| Verdict changes with the flag | 0 |
+
+Build prerequisites on Ubuntu 24.04 beyond §8.47: `libmpfr-dev`, `meson`,
+`libc6-dev-i386` (c2goto's 32-bit library), and the Bitwuzla CaDiCaL
+subproject cloned by hand because the sandbox proxy refuses the GitHub
+archive download.
+
+Not measured: C++ and Python under Bitwuzla, trace text under Bitwuzla,
+k-induction, the assert-enabled build, the unreachability harnesses,
+SV-COMP, the corpus 2x bar. The Phase 3 gate stays unmet on those.

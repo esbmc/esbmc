@@ -13102,6 +13102,29 @@ before / after: M = 32 0.087 / 0.026 s, M = 64 0.317 / 0.060 s, M = 128
 of the new branches. `struct_arm_guards{,_fail}` pin the verdicts; they pass
 without the change too, so the speed-up is measured, not asserted by a test.
 
+**Item 1, the disjointness test itself (2026-11-29, Linux x86-64, Release, Z3,
+master `6705b1841`).** After item 1 the probe still grew about ×3.5 per
+doubling. Callgrind on `s9785_int` at M = 1024 put `narrow_arm_range` (29%
+inclusive) and `expr2t::cmp` under `symex_assign_exclusive_if`: each arm
+re-extracted the ranges of every outer arm and compared subjects deeply. The
+ranges are now computed once per arm, kept beside its negation, and subjects
+are interned to an index per assignment. A probe with one store at a nondet
+base and eight stores (`--no-slice --unwind 1`, symex time, three runs each),
+before / after: `int` M = 512 0.21 to 0.27 / 0.11 s, M = 1024 0.81 to 0.85 /
+0.36 to 0.40 s; `arr` M = 512 0.62 to 0.71 / 0.53 to 0.60 s, M = 1024 2.3 to
+2.7 / 1.8 to 2.1 s. Total instructions at `int` M = 1024 fell from 8.9 G to
+5.3 G. Growth is still about ×3.5 per doubling for both: the outer-arm list is
+still scanned per arm, and `arr` is dominated by something else. Not done: an
+interval index over the outer arms, `arr`'s profile, item 2, `altera_jtaguart`,
+the Bitwuzla run, the corpus oracles and the Mode C proof. Of 38 related
+regression tests (`github_9785`, `intptr_struct`, `struct_arm_guards`,
+`github_9221`, `byte_update`), 36 pass; `github_9785_int_base_stores{,_fail}`
+do not finish in 280 s on this host (Ubuntu's Z3 4.8.12) with or without the
+change, with 166 assignments both ways. `--program-only` on
+the `arr` probe at M = 512 does not finish in 20 s on the base build (the
+`c_expr2stringt::get_symbols` printer), so the times above are the "Symex
+completed" line, taken before the print.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -13246,6 +13269,26 @@ frame whose value set it needs), and whether it keeps the pointer's object when
 `a` is also used in arithmetic is the provenance argument this section says is
 missing. Nothing was changed. Not done: Bitwuzla, a prototype of the rewrite,
 the corpus.
+
+**The `uintptr_t` variable shape, prototyped and not kept (2026-11-30, Linux
+x86-64, Release, Z3 4.8.12 only, master `7cb2d175e`).** The prototype made
+`constant_propagation` carry `(uintptr_t)p` when `p` is a pointer-width read (a
+symbol, or a member or index of one, at a symbol, a cast symbol or a constant
+over a propagatable array), so a later `(T *)a` folds back to `p` through the
+adjacent-cast fold. It works as a rewrite: `var_16_4` goes from 161
+`int_to_ptr` symbols in the `--smt-formula-only` text to none. It does not pay
+here. Probes as in the entry above but with `int g_k = k` and the assertion `s
+!= 1000000` over the sum of the loads, flags of §16.6, wall time, one run each,
+before / after: `var` N, C = 16, 4 0.54 / 0.45 s; 16, 8 1.18 / 1.05 s; 32, 8
+3.2 / 2.2 s; 32, 16 9.0 / 10.5 s. `nest_32_16`, which the adjacent fold already
+reaches, takes 18.3 s on master, so the solver time of these probes is not the
+cast chain. The 117 s recorded above for `var` 32, 8 does not reproduce with
+this probe (3.2 s on master), so the two probes differ in something this entry
+does not identify, and the fold cannot be shown to help until one does. Not
+kept: it widens what the state carries for a gain inside noise, and the
+provenance argument is still unwritten. Reopen it with a probe that is slow on
+master and loses its `int_to_ptr` symbols under the prototype. Not done:
+Bitwuzla, the corpus, any committed change.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
