@@ -17,7 +17,7 @@ REGRESS_TIMEOUT = "120"
 INTENSIVE_LABEL = "python-intensive/"
 REGRESSION_LABEL = "regression"
 PYTHON_BENCHMARK_LABELS = ("quixbugs/", "humaneval/", "mopsa/", "consensus/", "ai-generated-code/",
-                           "python-coverage/", "python-contracts/")
+                           "python-coverage/", "python-contracts/", "typeevalpy/")
 # Every C++ suite: esbmc-cpp/<suite>/ and esbmc-cpp11/<suite>/ to esbmc-cpp23/<suite>/.
 CPP_LABELS = "^esbmc-cpp[0-9]*/.*$"
 
@@ -25,7 +25,7 @@ CPP_LABELS = "^esbmc-cpp[0-9]*/.*$"
 # striping assumes every test runs on its own, so any of them needs a review.
 UNSUPPORTED_PROPERTIES = frozenset({
     "DEPENDS", "FIXTURES_CLEANUP", "FIXTURES_REQUIRED", "FIXTURES_SETUP", "PROCESSORS",
-    "RESOURCE_GROUPS", "RESOURCE_LOCK", "RUN_SERIAL"
+    "RESOURCE_LOCK", "RUN_SERIAL"
 })
 
 _LABEL_SYNTAX = re.compile(r"^[A-Za-z0-9_./-]+$")
@@ -126,6 +126,7 @@ def test_record(test):
         "timeout": props.get("TIMEOUT"),
         "skip_return_code": props.get("SKIP_RETURN_CODE"),
         "working_directory": props.get("WORKING_DIRECTORY"),
+        "resource_groups": props.get("RESOURCE_GROUPS", []),
     }
 
 
@@ -150,9 +151,20 @@ def check_inventory(inventory):
             raise SelectionError(f"{test['name']} is python-intensive without the regression "
                                  "label, so the producer would run it")
         unsupported = UNSUPPORTED_PROPERTIES.intersection(props)
+        groups = props.get("RESOURCE_GROUPS", [])
+        if groups and not _supported_memory_group(groups):
+            unsupported = unsupported.union({"RESOURCE_GROUPS"})
         if unsupported:
             raise SelectionError(
                 f"{test['name']} sets {sorted(unsupported)}, which shard striping ignores")
+
+
+def _supported_memory_group(groups):
+    if len(groups) != 1:
+        return False
+    requirements = groups[0]["requirements"]
+    return (len(requirements) == 1 and requirements[0][".type"] == "mem"
+            and 1 <= requirements[0]["slots"] <= 8)
 
 
 def check_partition(baseline, executors, parts):

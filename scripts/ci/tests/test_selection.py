@@ -95,6 +95,24 @@ class PlanTest(unittest.TestCase):
         with self.assertRaisesRegex(SelectionError, "differs"):
             ci_selection.check_restored(plan, self.build, "c-and-tools")
 
+    def test_memory_resources_are_preserved_in_the_plan(self):
+        tests = pr_suite()
+        tests[3]["props"]["RESOURCE_GROUPS"] = "mem:8"
+        ci_fixture.write_project(self.tmp.name, tests)
+        ci_fixture.configure(self.tmp.name)
+        plan = ci_selection.make_plan(self.build)
+        record = plan["tests"][tests[3]["name"]]
+        self.assertEqual(record["resource_groups"][0]["requirements"], [{
+            ".type": "mem",
+            "slots": 8
+        }])
+        ci_selection.check_restored(plan, self.build, "c-and-tools")
+        tests[3]["props"]["RESOURCE_GROUPS"] = "mem:4"
+        ci_fixture.write_project(self.tmp.name, tests)
+        ci_fixture.configure(self.tmp.name)
+        with self.assertRaisesRegex(SelectionError, "differs"):
+            ci_selection.check_restored(plan, self.build, "c-and-tools")
+
 
 class InventoryTest(unittest.TestCase):
 
@@ -114,6 +132,14 @@ class InventoryTest(unittest.TestCase):
         tests[3]["props"]["RUN_SERIAL"] = "ON"
         with self.assertRaisesRegex(SelectionError, "RUN_SERIAL"):
             self.plan_of(tests)
+
+    def test_unknown_or_oversized_resources_are_rejected(self):
+        for resource in ("gpu:1", "mem:9", "2,mem:8"):
+            with self.subTest(resource=resource):
+                tests = pr_suite()
+                tests[3]["props"]["RESOURCE_GROUPS"] = resource
+                with self.assertRaisesRegex(SelectionError, "RESOURCE_GROUPS"):
+                    self.plan_of(tests)
 
     def test_a_module_smaller_than_its_shard_count_is_rejected(self):
         # With one NumPy test, CTest's `-I 2,,2` does not select nothing: it
