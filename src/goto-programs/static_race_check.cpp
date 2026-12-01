@@ -276,6 +276,113 @@ bool is_unsupported_thread_call(const std::string &name)
          name.starts_with("__ESBMC_switch");
 }
 
+/// How many arguments the check reads from a call of \p name.
+std::size_t required_arguments(const std::string &name)
+{
+  if (name == "pthread_create")
+    return 4;
+  return is_join(name) || is_lock(name) || is_unlock(name) ? 1 : 0;
+}
+
+/// \p i's call when it calls a function by name, else null.
+const code_function_call2t *direct_call(const instructiont &i)
+{
+  if (
+    !i.is_function_call() ||
+    !is_symbol2t(to_code_function_call2t(i.code).function))
+    return nullptr;
+  return &to_code_function_call2t(i.code);
+}
+
+/// The variable at the root of what \p i assigns; empty if none.
+irep_idt assigned_variable(const instructiont &i)
+{
+  expr2tc lhs;
+  if (i.is_assign())
+    lhs = to_code_assign2t(i.code).target;
+  else if (i.is_function_call())
+    lhs = to_code_function_call2t(i.code).ret;
+  const expr2tc root = is_nil_expr(lhs) ? expr2tc() : root_symbol(lhs);
+  return is_nil_expr(root) ? irep_idt() : to_symbol2t(root).thename;
+}
+
+/// Calls \p f on every variable whose address \p i takes.
+template <typename F>
+void each_address_taken(const instructiont &i, F f)
+{
+  each_address_root(i.code, f);
+  each_address_root(i.guard, f);
+}
+
+/// The location numbers inside a loop of \p body.
+std::set<unsigned> loop_locations(const goto_programt::instructionst &body)
+{
+  std::set<unsigned> looping;
+  for (const instructiont &i : body)
+    if (i.is_backwards_goto())
+      for (const auto &t : i.targets)
+        for (unsigned n = t->location_number; n <= i.location_number; n++)
+          looping.insert(n);
+  return looping;
+}
+
+/// Whether nothing in \p body but \p site's creation writes its id: the
+/// declaration's nondet value before it is the only other assignment.
+bool owns_tid(const sitet &site, const goto_programt::instructionst &body)
+{
+  bool own = true;
+  for (const instructiont &i : body)
+  {
+    if (&i == site.create)
+      continue;
+    const bool declaration = i.is_assign() &&
+                             is_sideeffect2t(to_code_assign2t(i.code).source) &&
+                             i.location_number < site.create->location_number;
+    if (!declaration && assigned_variable(i) == site.tid)
+      return false;
+    each_address_taken(
+      i, [&](const irep_idt &name) { own = own && name != site.tid; });
+  }
+  return own;
+}
+
+/// \p value without pointer arithmetic; \p offset tells whether it had any.
+expr2tc strip_offset(const expr2tc &value, bool &offset)
+{
+  expr2tc v = strip_casts(value);
+  while ((is_add2t(v) || is_sub2t(v)) && is_pointer_type(v->type))
+  {
+    offset = true;
+    const expr2tc &side1 =
+      is_add2t(v) ? to_add2t(v).side_1 : to_sub2t(v).side_1;
+    const expr2tc &side2 =
+      is_add2t(v) ? to_add2t(v).side_2 : to_sub2t(v).side_2;
+    v = strip_casts(is_pointer_type(side1->type) ? side1 : side2);
+  }
+  return v;
+}
+
+/// One context's dataflow: the state before each instruction, and each
+/// function's state on return with the calls that return to.
+struct flowt
+{
+  unsigned context;
+  std::map<const instructiont *, statet> in;
+  std::map<irep_idt, statet> exit_state;
+  std::map<
+    irep_idt,
+    std::map<const instructiont *, std::pair<irep_idt, const_targett>>>
+    callers;
+  std::set<irep_idt> visited;
+  std::vector<std::pair<irep_idt, const_targett>> work;
+
+  void reach(const irep_idt &f, const_targett t, const statet &s)
+  {
+    if (in[&*t].merge(s))
+      work.emplace_back(f, t);
+  }
+};
+
 class checkert
 {
 public:
@@ -300,11 +407,13 @@ private:
   std::map<irep_idt, std::set<std::string>> releases;
   std::vector<accesst> accesses;
 
-  void give_up(const std::string &why, const locationt &where)
+  /// Records the first reason the check cannot decide; always false.
+  bool give_up(const std::string &why, const locationt &where)
   {
     const std::string at = where.as_string();
     if (!unknown)
       unknown = at.empty() ? why : why + " at " + at;
+    return false;
   }
 
   const goto_functiont *user_function(const irep_idt &id) const
@@ -336,15 +445,48 @@ private:
   }
 
   targetst address_targets(const expr2tc &value) const;
+  targetst object_targets(const expr2tc &obj, bool offset) const;
+  std::string lock_name(const expr2tc &pointer) const;
   void find_written();
   void find_releases();
   void bind_parameters();
   bool find_sites();
+  bool
+  add_site(const instructiont &i, const code_function_call2t &call, bool multi);
+  void find_other_creations();
   void analyse(unsigned context, const irep_idt &root);
+  bool transfer(flowt &flow, const irep_idt &f, const_targett t, statet &s);
+  bool
+  transfer_call(flowt &flow, const irep_idt &f, const_targett t, statet &s);
+  bool start_thread(unsigned context, const_targett t, statet &s);
+  void join_thread(
+    unsigned context,
+    const irep_idt &f,
+    const code_function_call2t &call,
+    statet &s) const;
+  bool take_or_release(
+    const std::string &name,
+    const code_function_call2t &call,
+    const locationt &where,
+    statet &s);
+  void call_user(
+    flowt &flow,
+    const irep_idt &f,
+    const_targett t,
+    const irep_idt &callee,
+    statet &s);
+  bool library_call(
+    const std::string &name,
+    const code_function_call2t &call,
+    const locationt &where);
+  void
+  successors(flowt &flow, const irep_idt &f, const_targett t, const statet &s)
+    const;
   void collect(
     unsigned context,
     const goto_programt::instructionst &body,
     const std::map<const instructiont *, statet> &in);
+  void collect_call(unsigned context, const instructiont &i, const statet &s);
   void access(
     const expr2tc &e,
     bool write,
@@ -368,57 +510,67 @@ private:
     unsigned context,
     const locationt &where);
   bool concurrent(const accesst &a, const accesst &b) const;
+  void check_pairs();
+  void
+  check_pair(const std::string &object, const accesst &a, const accesst &b);
 };
 
 /// What \p value, an argument or a dereferenced pointer, may point to.
 targetst checkert::address_targets(const expr2tc &value) const
 {
-  targetst t;
-  expr2tc v = strip_casts(value);
   bool offset = false;
-  while ((is_add2t(v) || is_sub2t(v)) && is_pointer_type(v->type))
-  {
-    offset = true;
-    const expr2tc &side1 =
-      is_add2t(v) ? to_add2t(v).side_1 : to_sub2t(v).side_1;
-    const expr2tc &side2 =
-      is_add2t(v) ? to_add2t(v).side_2 : to_sub2t(v).side_2;
-    v = strip_casts(is_pointer_type(side1->type) ? side1 : side2);
-  }
+  const expr2tc v = strip_offset(value, offset);
   if (is_null(v))
-    return t;
+    return targetst();
   if (is_address_of2t(v))
-  {
-    const expr2tc &obj = to_address_of2t(v).ptr_obj;
-    const expr2tc root = root_symbol(obj);
-    const symbolt *symbol =
-      is_nil_expr(root) ? nullptr : ns.lookup(to_symbol2t(root).thename);
-    // A local's or a thread-local's address names a different object in
-    // each activation, and an _Atomic object reached through a plain pointer
-    // is accessed non-atomically.
-    if (
-      !symbol || !symbol->static_lifetime || symbol->is_thread_local ||
-      symbol->get_type().get_bool("#atomic"))
-      t.unknown = true;
-    else
-    {
-      if (is_shared(root))
-        t.objects.insert(to_symbol2t(root).thename.as_string());
-      t.exact = offset ? "" : constant_path(obj);
-    }
-    return t;
-  }
+    return object_targets(to_address_of2t(v).ptr_obj, offset);
   auto it = is_symbol2t(v) ? param_targets.find(to_symbol2t(v).thename)
                            : param_targets.end();
+  targetst t;
   if (it == param_targets.end())
+    t.unknown = true;
+  else
+  {
+    t = it->second;
+    if (offset)
+      t.exact = "";
+  }
+  return t;
+}
+
+targetst checkert::object_targets(const expr2tc &obj, bool offset) const
+{
+  targetst t;
+  const expr2tc root = root_symbol(obj);
+  const symbolt *symbol =
+    is_nil_expr(root) ? nullptr : ns.lookup(to_symbol2t(root).thename);
+  // A local's or a thread-local's address names a different object in each
+  // activation, and an _Atomic object reached through a plain pointer is
+  // accessed non-atomically.
+  if (
+    !symbol || !symbol->static_lifetime || symbol->is_thread_local ||
+    symbol->get_type().get_bool("#atomic"))
   {
     t.unknown = true;
     return t;
   }
-  t = it->second;
-  if (offset)
-    t.exact = "";
+  if (is_shared(root))
+    t.objects.insert(to_symbol2t(root).thename.as_string());
+  t.exact = offset ? "" : constant_path(obj);
   return t;
+}
+
+/// The lock \p pointer names: its constant target or, failing that, its own
+/// lock; empty when it has neither.
+std::string checkert::lock_name(const expr2tc &pointer) const
+{
+  const targetst lock = address_targets(pointer);
+  if (!lock.unknown && lock.exact && !lock.exact->empty())
+    return *lock.exact;
+  const expr2tc p = strip_casts(pointer);
+  return is_symbol2t(p) && !written.count(to_symbol2t(p).thename)
+           ? own_lock(to_symbol2t(p).thename)
+           : "";
 }
 
 /// Each pointer parameter's targets are those of every argument it receives,
@@ -432,17 +584,11 @@ void checkert::find_written()
       continue;
     for (const instructiont &i : fn.body.instructions)
     {
-      expr2tc lhs;
-      if (i.is_assign())
-        lhs = to_code_assign2t(i.code).target;
-      else if (i.is_function_call())
-        lhs = to_code_function_call2t(i.code).ret;
-      const expr2tc root = is_nil_expr(lhs) ? expr2tc() : root_symbol(lhs);
-      if (!is_nil_expr(root))
-        written.insert(to_symbol2t(root).thename);
-      auto taken = [&](const irep_idt &name) { written.insert(name); };
-      each_address_root(i.code, taken);
-      each_address_root(i.guard, taken);
+      const irep_idt lhs = assigned_variable(i);
+      if (!lhs.empty())
+        written.insert(lhs);
+      each_address_taken(
+        i, [&](const irep_idt &name) { written.insert(name); });
     }
   }
 }
@@ -458,19 +604,16 @@ void checkert::find_releases()
     {
       if (i.is_atomic_end())
         releases[id].insert(atomic_lock);
-      if (
-        !i.is_function_call() ||
-        !is_symbol2t(to_code_function_call2t(i.code).function))
+      const code_function_call2t *call = direct_call(i);
+      if (!call)
         continue;
-      const code_function_call2t &call = to_code_function_call2t(i.code);
-      const std::string name = callee_name(call);
-      if (is_unlock(name) && !call.operands.empty())
+      if (is_unlock(callee_name(*call)) && !call->operands.empty())
       {
-        const targetst lock = address_targets(call.operands[0]);
+        const targetst lock = address_targets(call->operands[0]);
         if (lock.exact && !lock.exact->empty())
           releases[id].insert(*lock.exact);
       }
-      calls[id].insert(to_symbol2t(call.function).thename);
+      calls[id].insert(to_symbol2t(call->function).thename);
     }
   }
   bool changed = true;
@@ -496,19 +639,15 @@ void checkert::bind_parameters()
         continue;
       for (const instructiont &i : fn.body.instructions)
       {
-        if (!i.is_function_call())
+        const code_function_call2t *call = direct_call(i);
+        if (!call)
           continue;
-        const code_function_call2t &call = to_code_function_call2t(i.code);
-        if (!is_symbol2t(call.function))
-          continue;
-        irep_idt callee = to_symbol2t(call.function).thename;
-        std::vector<expr2tc> args = call.operands;
-        if (callee_name(call) == "pthread_create" && args.size() == 4)
+        irep_idt callee = to_symbol2t(call->function).thename;
+        std::vector<expr2tc> args = call->operands;
+        // run() binds only once every creation is a site.
+        if (callee_name(*call) == "pthread_create")
         {
-          const expr2tc routine = start_routine(call);
-          if (is_nil_expr(routine))
-            continue;
-          callee = to_symbol2t(routine).thename;
+          callee = sites[site_at.at(&i)].start;
           args = {args[3]};
         }
         const goto_functiont *target = user_function(callee);
@@ -536,91 +675,70 @@ bool checkert::find_sites()
 {
   const goto_functiont *main_fn = user_function(main_id);
   if (!main_fn)
-  {
-    give_up("no main with a body", locationt());
-    return false;
-  }
+    return give_up("no main with a body", locationt());
   const goto_programt::instructionst &body = main_fn->body.instructions;
-
-  std::set<unsigned> looping;
-  for (const instructiont &i : body)
-    if (i.is_backwards_goto())
-      for (const auto &t : i.targets)
-        for (unsigned n = t->location_number; n <= i.location_number; n++)
-          looping.insert(n);
-
-  std::map<irep_idt, unsigned> tid_uses;
+  const std::set<unsigned> looping = loop_locations(body);
   for (const instructiont &i : body)
   {
+    const code_function_call2t *call = direct_call(i);
     if (
-      !i.is_function_call() ||
-      !is_symbol2t(to_code_function_call2t(i.code).function))
-      continue;
-    const code_function_call2t &call = to_code_function_call2t(i.code);
-    if (callee_name(call) != "pthread_create")
-      continue;
-    const expr2tc routine =
-      call.operands.size() == 4 ? start_routine(call) : expr2tc();
-    if (is_nil_expr(routine) || !user_function(to_symbol2t(routine).thename))
-    {
-      give_up("a thread whose start routine is not a constant", i.location);
+      call && callee_name(*call) == "pthread_create" &&
+      !add_site(i, *call, looping.count(i.location_number) != 0))
       return false;
-    }
-    sitet site;
-    site.start = to_symbol2t(routine).thename;
-    site.multi = looping.count(i.location_number) != 0;
-    site.create = &i;
-    const expr2tc id = strip_casts(call.operands[0]);
-    if (is_address_of2t(id) && is_symbol2t(to_address_of2t(id).ptr_obj))
-    {
-      const irep_idt name = to_symbol2t(to_address_of2t(id).ptr_obj).thename;
-      const symbolt *symbol = ns.lookup(name);
-      if (symbol && !symbol->static_lifetime && !site.multi)
-      {
-        site.tid = name;
-        tid_uses[name]++;
-      }
-    }
-    site_at[&i] = sites.size();
-    sites.push_back(site);
   }
 
-  // A join names one thread only if nothing but its creation writes the id:
-  // the declaration's nondet value before it is the only other assignment.
+  // A join names one thread only if exactly one creation writes its id.
+  std::map<irep_idt, unsigned> tid_uses;
+  for (const sitet &site : sites)
+    tid_uses[site.tid]++;
   for (sitet &site : sites)
-  {
-    if (site.tid.empty())
-      continue;
-    bool own = tid_uses[site.tid] == 1;
-    for (const instructiont &i : body)
-    {
-      if (&i == site.create)
-        continue;
-      expr2tc lhs;
-      if (i.is_assign())
-      {
-        const code_assign2t &a = to_code_assign2t(i.code);
-        if (
-          !is_sideeffect2t(a.source) ||
-          i.location_number > site.create->location_number)
-          lhs = a.target;
-      }
-      else if (i.is_function_call())
-        lhs = to_code_function_call2t(i.code).ret;
-      const expr2tc root = is_nil_expr(lhs) ? expr2tc() : root_symbol(lhs);
-      if (!is_nil_expr(root) && to_symbol2t(root).thename == site.tid)
-        own = false;
-      auto taken = [&](const irep_idt &name) {
-        if (name == site.tid)
-          own = false;
-      };
-      each_address_root(i.code, taken);
-      each_address_root(i.guard, taken);
-    }
-    if (!own)
+    if (!site.tid.empty() && (tid_uses[site.tid] != 1 || !owns_tid(site, body)))
       site.tid = irep_idt();
-  }
   return true;
+}
+
+bool checkert::add_site(
+  const instructiont &i,
+  const code_function_call2t &call,
+  bool multi)
+{
+  const expr2tc routine =
+    call.operands.size() == 4 ? start_routine(call) : expr2tc();
+  if (is_nil_expr(routine) || !user_function(to_symbol2t(routine).thename))
+    return give_up(
+      "a thread whose start routine is not a constant", i.location);
+  sitet site;
+  site.start = to_symbol2t(routine).thename;
+  site.multi = multi;
+  site.create = &i;
+  const expr2tc id = strip_casts(call.operands[0]);
+  if (is_address_of2t(id) && is_symbol2t(to_address_of2t(id).ptr_obj))
+  {
+    const irep_idt name = to_symbol2t(to_address_of2t(id).ptr_obj).thename;
+    const symbolt *symbol = ns.lookup(name);
+    if (symbol && !symbol->static_lifetime && !multi)
+      site.tid = name;
+  }
+  site_at[&i] = sites.size();
+  sites.push_back(site);
+  return true;
+}
+
+/// A creation main never reaches may still run, from a constructor, which
+/// the entry point does not call.
+void checkert::find_other_creations()
+{
+  for (const auto &[id, fn] : functions)
+  {
+    if (!user_function(id))
+      continue;
+    for (const instructiont &i : fn.body.instructions)
+    {
+      const code_function_call2t *call = direct_call(i);
+      if (call && callee_name(*call) == "pthread_create" && !site_at.count(&i))
+        give_up("a thread created outside main's own body", i.location);
+    }
+  }
 }
 
 /// A must-lockset and may-alive dataflow over the functions context
@@ -628,164 +746,173 @@ bool checkert::find_sites()
 /// a function in this context.
 void checkert::analyse(unsigned context, const irep_idt &root)
 {
-  std::map<const instructiont *, statet> in;
-  std::map<irep_idt, statet> exit_state;
-  std::map<
-    irep_idt,
-    std::map<const instructiont *, std::pair<irep_idt, const_targett>>>
-    callers;
-  std::set<irep_idt> visited;
-  std::vector<std::pair<irep_idt, const_targett>> work;
-
-  auto reach = [&](const irep_idt &f, const_targett t, const statet &s) {
-    if (in[&*t].merge(s))
-      work.emplace_back(f, t);
-  };
-
+  flowt flow{context};
   statet entry;
   entry.reached = true;
-  reach(root, user_function(root)->body.instructions.begin(), entry);
+  flow.reach(root, user_function(root)->body.instructions.begin(), entry);
 
-  while (!work.empty() && !unknown)
+  while (!flow.work.empty() && !unknown)
   {
-    auto [f, t] = work.back();
-    work.pop_back();
-    visited.insert(f);
-    const goto_programt &body = user_function(f)->body;
-    statet s = in[&*t];
-    const auto next = std::next(t);
-
+    auto [f, t] = flow.work.back();
+    flow.work.pop_back();
+    flow.visited.insert(f);
+    statet s = flow.in[&*t];
     if (t->is_end_function())
     {
-      if (exit_state[f].merge(s))
-        for (const auto &[at, call] : callers[f])
-          work.push_back(call);
-      continue;
+      if (flow.exit_state[f].merge(s))
+        for (const auto &[at, call] : flow.callers[f])
+          flow.work.push_back(call);
     }
-
-    if (t->is_atomic_begin())
-      s.locks.insert(atomic_lock);
-    else if (t->is_atomic_end())
-      s.locks.erase(atomic_lock);
-    else if (t->is_function_call())
-    {
-      const code_function_call2t &call = to_code_function_call2t(t->code);
-      if (!is_symbol2t(call.function))
-      {
-        give_up("a call through a function pointer", t->location);
-        continue;
-      }
-      const std::string name = callee_name(call);
-      const irep_idt callee = to_symbol2t(call.function).thename;
-      const bool thread_call = name == "pthread_create" || is_join(name) ||
-                               is_lock(name) || is_unlock(name);
-      if (
-        thread_call &&
-        call.operands.size() < (name == "pthread_create" ? 4 : 1))
-      {
-        give_up(name + " without its arguments", t->location);
-        continue;
-      }
-      if (name == "pthread_create")
-      {
-        auto site = site_at.find(&*t);
-        if (context != 0 || site == site_at.end())
-        {
-          give_up("a thread created outside main's own body", t->location);
-          continue;
-        }
-        sitet &created = sites[site->second];
-        created.alive_at_create.insert(s.alive.begin(), s.alive.end());
-        s.alive.insert(site->second);
-      }
-      else if (is_join(name))
-      {
-        const expr2tc id = strip_casts(call.operands[0]);
-        if (context == 0 && f == main_id && is_symbol2t(id))
-          for (unsigned k = 0; k < sites.size(); k++)
-            if (
-              !sites[k].tid.empty() && sites[k].tid == to_symbol2t(id).thename)
-              s.alive.erase(k);
-      }
-      else if (is_lock(name) || is_unlock(name))
-      {
-        const targetst lock = address_targets(call.operands[0]);
-        const bool named = !lock.unknown && lock.exact && !lock.exact->empty();
-        const expr2tc pointer = strip_casts(call.operands[0]);
-        const std::string own =
-          is_symbol2t(pointer) && !written.count(to_symbol2t(pointer).thename)
-            ? own_lock(to_symbol2t(pointer).thename)
-            : "";
-        const std::string held = named ? *lock.exact : own;
-        if (is_lock(name) && !held.empty())
-          s.locks.insert(held);
-        else if (is_unlock(name))
-        {
-          // The model lets a thread release a mutex another thread holds.
-          if (held.empty() || !s.locks.count(held))
-          {
-            give_up("an unlock of a mutex not known to be held", t->location);
-            continue;
-          }
-          s.locks.erase(held);
-        }
-      }
-      else if (ends_path(name))
-        continue;
-      else if (callee == main_id)
-      {
-        give_up("a call of main", t->location);
-        continue;
-      }
-      else if (user_function(callee))
-      {
-        auto &entry_in = in[&*user_function(callee)->body.instructions.begin()];
-        if (entry_in.merge(s))
-          work.emplace_back(
-            callee, user_function(callee)->body.instructions.begin());
-        callers[callee].emplace(&*t, std::make_pair(f, t));
-        // The caller keeps what the callee cannot release, and gains what
-        // the callee holds on return from any call site's entry.
-        const statet returned = without_own_locks(exit_state[callee]);
-        s.reached = returned.reached;
-        for (const std::string &lock : releases[callee])
-          s.locks.erase(lock);
-        s.locks.insert(returned.locks.begin(), returned.locks.end());
-        s.alive.insert(returned.alive.begin(), returned.alive.end());
-      }
-      else if (!is_neutral_thread_call(name))
-      {
-        if (is_unsupported_thread_call(name))
-        {
-          give_up("unsupported thread call " + name, t->location);
-          continue;
-        }
-        for (const expr2tc &arg : call.operands)
-          if (
-            is_pointer_type(arg->type) && !is_null(arg) &&
-            !is_string_literal(arg))
-          {
-            give_up("a pointer passed to " + name, t->location);
-            break;
-          }
-      }
-    }
-
-    if (t->is_goto())
-    {
-      for (const auto &target : t->targets)
-        reach(f, target, s);
-      if (!is_true(t->guard) && next != body.instructions.end())
-        reach(f, next, s);
-    }
-    else if (next != body.instructions.end())
-      reach(f, next, s);
+    else if (transfer(flow, f, t, s))
+      successors(flow, f, t, s);
   }
 
   if (unknown)
     return;
-  for (const irep_idt &f : visited)
-    collect(context, user_function(f)->body.instructions, in);
+  for (const irep_idt &f : flow.visited)
+    collect(context, user_function(f)->body.instructions, flow.in);
+}
+
+/// Applies \p t to \p s; false when no path goes on from \p t.
+bool checkert::transfer(
+  flowt &flow,
+  const irep_idt &f,
+  const_targett t,
+  statet &s)
+{
+  if (t->is_atomic_begin())
+    s.locks.insert(atomic_lock);
+  else if (t->is_atomic_end())
+    s.locks.erase(atomic_lock);
+  else if (t->is_function_call())
+    return transfer_call(flow, f, t, s);
+  return true;
+}
+
+bool checkert::transfer_call(
+  flowt &flow,
+  const irep_idt &f,
+  const_targett t,
+  statet &s)
+{
+  const code_function_call2t &call = to_code_function_call2t(t->code);
+  if (!is_symbol2t(call.function))
+    return give_up("a call through a function pointer", t->location);
+  const std::string name = callee_name(call);
+  const irep_idt callee = to_symbol2t(call.function).thename;
+  if (call.operands.size() < required_arguments(name))
+    return give_up(name + " without its arguments", t->location);
+  if (name == "pthread_create")
+    return start_thread(flow.context, t, s);
+  if (is_join(name))
+    join_thread(flow.context, f, call, s);
+  else if (is_lock(name) || is_unlock(name))
+    return take_or_release(name, call, t->location, s);
+  else if (ends_path(name))
+    return false;
+  else if (callee == main_id)
+    return give_up("a call of main", t->location);
+  else if (user_function(callee))
+    call_user(flow, f, t, callee, s);
+  else
+    return library_call(name, call, t->location);
+  return true;
+}
+
+bool checkert::start_thread(unsigned context, const_targett t, statet &s)
+{
+  auto site = site_at.find(&*t);
+  if (context != 0 || site == site_at.end())
+    return give_up("a thread created outside main's own body", t->location);
+  sites[site->second].alive_at_create.insert(s.alive.begin(), s.alive.end());
+  s.alive.insert(site->second);
+  return true;
+}
+
+void checkert::join_thread(
+  unsigned context,
+  const irep_idt &f,
+  const code_function_call2t &call,
+  statet &s) const
+{
+  const expr2tc id = strip_casts(call.operands[0]);
+  if (context != 0 || f != main_id || !is_symbol2t(id))
+    return;
+  for (unsigned k = 0; k < sites.size(); k++)
+    if (!sites[k].tid.empty() && sites[k].tid == to_symbol2t(id).thename)
+      s.alive.erase(k);
+}
+
+bool checkert::take_or_release(
+  const std::string &name,
+  const code_function_call2t &call,
+  const locationt &where,
+  statet &s)
+{
+  const std::string held = lock_name(call.operands[0]);
+  if (is_lock(name))
+  {
+    if (!held.empty())
+      s.locks.insert(held);
+    return true;
+  }
+  // The model lets a thread release a mutex another thread holds.
+  if (held.empty() || !s.locks.count(held))
+    return give_up("an unlock of a mutex not known to be held", where);
+  s.locks.erase(held);
+  return true;
+}
+
+/// The caller keeps what the callee cannot release, and gains what the
+/// callee holds on return from any call site's entry.
+void checkert::call_user(
+  flowt &flow,
+  const irep_idt &f,
+  const_targett t,
+  const irep_idt &callee,
+  statet &s)
+{
+  flow.reach(callee, user_function(callee)->body.instructions.begin(), s);
+  flow.callers[callee].emplace(&*t, std::make_pair(f, t));
+  const statet returned = without_own_locks(flow.exit_state[callee]);
+  s.reached = returned.reached;
+  for (const std::string &lock : releases[callee])
+    s.locks.erase(lock);
+  s.locks.insert(returned.locks.begin(), returned.locks.end());
+  s.alive.insert(returned.alive.begin(), returned.alive.end());
+}
+
+/// A function without a body may run threads or write through its pointer
+/// arguments, neither of which the check follows.
+bool checkert::library_call(
+  const std::string &name,
+  const code_function_call2t &call,
+  const locationt &where)
+{
+  if (is_neutral_thread_call(name))
+    return true;
+  if (is_unsupported_thread_call(name))
+    return give_up("unsupported thread call " + name, where);
+  for (const expr2tc &arg : call.operands)
+    if (is_pointer_type(arg->type) && !is_null(arg) && !is_string_literal(arg))
+      return give_up("a pointer passed to " + name, where);
+  return true;
+}
+
+void checkert::successors(
+  flowt &flow,
+  const irep_idt &f,
+  const_targett t,
+  const statet &s) const
+{
+  if (t->is_goto())
+    for (const auto &target : t->targets)
+      flow.reach(f, target, s);
+  const auto next = std::next(t);
+  if (
+    (!t->is_goto() || !is_true(t->guard)) &&
+    next != user_function(f)->body.instructions.end())
+    flow.reach(f, next, s);
 }
 
 void checkert::through_pointer(
@@ -917,28 +1044,34 @@ void checkert::collect(
       reads(a.source, s, context, i.location);
     }
     else if (i.is_function_call())
-    {
-      const code_function_call2t &call = to_code_function_call2t(i.code);
-      const std::string name = callee_name(call);
-      for (const expr2tc &arg : call.operands)
-        reads(arg, s, context, i.location);
-      // The new thread may run before the id and the result are stored.
-      statet after = s;
-      if (auto site = site_at.find(&i); site != site_at.end())
-        after.alive.insert(site->second);
-      if (!is_nil_expr(call.ret))
-        access(call.ret, true, after, context, i.location);
-      // The thread library writes the id and the joined thread's result.
-      if (name == "pthread_create")
-        written_by_library(call.operands[0], after, context, i.location);
-      if (is_join(name) && call.operands.size() > 1)
-        written_by_library(call.operands[1], s, context, i.location);
-    }
+      collect_call(context, i, s);
     else if (i.is_goto() || i.is_assume() || i.is_assert())
       reads(i.guard, s, context, i.location);
     else if (i.is_return() || i.is_other())
       reads(i.code, s, context, i.location);
   }
+}
+
+void checkert::collect_call(
+  unsigned context,
+  const instructiont &i,
+  const statet &s)
+{
+  const code_function_call2t &call = to_code_function_call2t(i.code);
+  const std::string name = callee_name(call);
+  for (const expr2tc &arg : call.operands)
+    reads(arg, s, context, i.location);
+  // The new thread may run before the id and the result are stored.
+  statet after = s;
+  if (auto site = site_at.find(&i); site != site_at.end())
+    after.alive.insert(site->second);
+  if (!is_nil_expr(call.ret))
+    access(call.ret, true, after, context, i.location);
+  // The thread library writes the id and the joined thread's result.
+  if (name == "pthread_create")
+    written_by_library(call.operands[0], after, context, i.location);
+  if (is_join(name) && call.operands.size() > 1)
+    written_by_library(call.operands[1], s, context, i.location);
 }
 
 bool checkert::concurrent(const accesst &x, const accesst &y) const
@@ -953,21 +1086,39 @@ bool checkert::concurrent(const accesst &x, const accesst &y) const
          sites[b.context - 1].alive_at_create.count(a.context - 1) != 0;
 }
 
+void checkert::check_pair(
+  const std::string &object,
+  const accesst &a,
+  const accesst &b)
+{
+  const bool common_lock =
+    std::any_of(a.locks.begin(), a.locks.end(), [&](const std::string &l) {
+      return !is_own_lock(l) && b.locks.count(l) != 0;
+    });
+  if ((a.write || b.write) && !common_lock && concurrent(a, b))
+    give_up(
+      "possible race on " + object + " with the access at " +
+        b.where->as_string(),
+      *a.where);
+}
+
+void checkert::check_pairs()
+{
+  std::map<std::string, std::vector<const accesst *>> by_object;
+  for (const accesst &a : accesses)
+    by_object[a.object].push_back(&a);
+  for (const auto &[object, list] : by_object)
+    for (std::size_t x = 0; x < list.size() && !unknown; x++)
+      for (std::size_t y = x; y < list.size() && !unknown; y++)
+        check_pair(object, *list[x], *list[y]);
+}
+
 static_race_resultt checkert::run()
 {
   if (find_sites())
+    find_other_creations();
+  if (!unknown)
   {
-    // A creation main never reaches may still run, from a constructor, which
-    // the entry point does not call.
-    for (const auto &[id, fn] : functions)
-      if (user_function(id))
-        for (const instructiont &i : fn.body.instructions)
-          if (
-            i.is_function_call() &&
-            is_symbol2t(to_code_function_call2t(i.code).function) &&
-            callee_name(to_code_function_call2t(i.code)) == "pthread_create" &&
-            !site_at.count(&i))
-            give_up("a thread created outside main's own body", i.location);
     find_written();
     bind_parameters();
     find_releases();
@@ -975,30 +1126,13 @@ static_race_resultt checkert::run()
     for (unsigned k = 0; k < sites.size() && !unknown; k++)
       analyse(k + 1, sites[k].start);
   }
-
-  std::map<std::string, std::vector<const accesst *>> by_object;
-  for (const accesst &a : accesses)
-    by_object[a.object].push_back(&a);
-  for (const auto &[object, list] : by_object)
-    for (std::size_t x = 0; x < list.size() && !unknown; x++)
-      for (std::size_t y = x; y < list.size() && !unknown; y++)
-      {
-        const accesst &a = *list[x], &b = *list[y];
-        bool common_lock = std::any_of(
-          a.locks.begin(), a.locks.end(), [&](const std::string &l) {
-            return !is_own_lock(l) && b.locks.count(l) != 0;
-          });
-        if ((a.write || b.write) && !common_lock && concurrent(a, b))
-          give_up(
-            "possible race on " + object + " with the access at " +
-              b.where->as_string(),
-            *a.where);
-      }
-
+  if (!unknown)
+    check_pairs();
   if (unknown)
     return {false, *unknown};
   return {true, ""};
 }
+
 } // namespace
 
 static_race_resultt

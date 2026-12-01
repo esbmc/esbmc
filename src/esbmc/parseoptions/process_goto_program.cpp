@@ -259,6 +259,23 @@ static bool array_loop_summary_disabled(const cmdlinet &cmdline)
   return false;
 }
 
+/// With --static-race-check, prints the check's answer and exits.
+static void answer_static_race_check(
+  const cmdlinet &cmdline,
+  const goto_functionst &goto_functions,
+  const contextt &context)
+{
+  if (!cmdline.isset("static-race-check"))
+    return;
+  const static_race_resultt result =
+    static_race_check(goto_functions, namespacet(context));
+  if (result.race_free)
+    log_status("Static race check: no data race");
+  else
+    log_status("Static race check: unknown, {}", result.reason);
+  exit(0);
+}
+
 /// --partial-order checks races on its events after symex instead.
 static bool adds_race_assertions(const cmdlinet &cmdline)
 {
@@ -827,16 +844,7 @@ bool esbmc_parseoptionst::process_goto_program(
 
     goto_functions.update();
 
-    if (cmdline.isset("static-race-check"))
-    {
-      const static_race_resultt result =
-        static_race_check(goto_functions, namespacet(context));
-      if (result.race_free)
-        log_status("Static race check: no data race");
-      else
-        log_status("Static race check: unknown, {}", result.reason);
-      exit(0);
-    }
+    answer_static_race_check(cmdline, goto_functions, context);
 
     if (adds_race_assertions(cmdline))
     {
