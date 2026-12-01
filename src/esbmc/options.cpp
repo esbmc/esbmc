@@ -1219,8 +1219,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "assignments"},
     {"goto-slice",
      NULL,
-     "Report the instructions, loops and calls no property depends on (does "
-     "not change the program yet)"},
+     "Remove the instructions, loops and calls no property depends on before "
+     "symbolic execution"},
     {"add-symex-value-sets",
      NULL,
      "Enable value-set analysis for pointers and add assumes to the "
