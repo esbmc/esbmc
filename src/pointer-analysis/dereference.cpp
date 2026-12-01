@@ -3955,6 +3955,7 @@ void dereferencet::bounds_check(
     expr2tc subtype_size =
       constant_int2tc(size_type2(), type_byte_size(subtype));
     arrsize = mul2tc(size_type2(), total_elems, subtype_size);
+    // Keep --ir's unbounded byte-size product out of the bit-vector rewrite.
     if (!options.get_bool_option("int-encoding"))
       simplify(arrsize);
   }
