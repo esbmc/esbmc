@@ -13140,22 +13140,32 @@ the `arr` probe at M = 512 does not finish in 20 s on the base build (the
 `c_expr2stringt::get_symbols` printer), so the times above are the "Symex
 completed" line, taken before the print.
 
-**Item 1, subject interning (2026-12-01, Linux x86-64, Release, Z3, master
-`8a556e9d6`).** Stack samples (gdb) of `s9785_int` at M = 1024 put 4 of 12
-samples in `collect_arm_ranges`, inside `expr2t::cmp`. The subjects the arms
-bound are a distinct `sub`/`modulus` expression per arm, so the list grew with
-M and `index_of` compared each new subject against all of them by deep
-comparison: Θ(M²) deep compares per store. Subjects are now interned through a
-hash index (`arm_subject_table`), so only equal-hash subjects are compared.
-A probe as above (8 stores, `--no-slice --unwind 1`, "Symex completed", three
-runs each), before / after: `int` M = 512 0.93 to 1.05 / 0.60 to 0.72 s,
-M = 1024 3.8 to 4.0 / 1.5 to 1.8 s, M = 2048 11.0 to 11.9 / 4.2 to 4.9 s; growth
-per doubling ×3.7 and ×2.9 before, ×2.4 and ×2.8 after. Assignments are 37 both
-ways. `arr` is unchanged (M = 1024 12.0 to 12.1 / 12.3 to 13.0 s), so its cost is
-elsewhere. A hull shortcut for the pairwise `arm_ranges_disjoint` test was
-tried and dropped: it hit on every arm and changed nothing outside noise. Not
-done: the `arr` profile, item 2, `altera_jtaguart`, Bitwuzla, the corpus oracles
-and the Mode C proof.
+**Item 1, the subject lookup (2026-12-01, Linux x86-64, Release, Z3 4.8.12,
+master `8a556e9d6`).** Callgrind on `s9785_int` at M = 512 put the remaining
+growth in `expr2t::cmp`, 4x per doubling from M = 256, called from
+`collect_arm_ranges`. The subject of an arm is `(off % 160) - c`-shaped with a
+different `c` per arm, so `arm_subjects` holds about M distinct expressions
+(126 to 128 at M = 128) and `index_of` scanned it with a deep `==` for every
+conjunct: Θ(M²) comparisons per store. It is now an `unordered_map` keyed by
+the expression's hash. Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, "Symex completed", 38 assignments both times), before /
+after, `int` M = 1024, three runs each: 4.30 / 4.11 / 4.25 s and 2.12 / 1.87 /
+1.68 s. M = 256 0.31 / 0.35 s, M = 512 0.94 / 0.79 s, so the gain starts at
+M = 512. `arr` is unchanged within noise (M = 1024 13.4 to 13.8 s before and
+after) and its profile is still not taken. Growth per doubling for `int` is
+still about x2.5. Of 38 tests matching `struct_arm_guards`, `intptr_struct`,
+`github_9221`, `byte_update` and `github_9785_*` (the two
+`github_9785_int_base_stores` tests that did not finish in 280 s are not in the
+set), all pass. Not done: the broad `esbmc/` label (cut off at the 10-minute cap
+at about 920 of 3,920 tests, failures not inspected), Bitwuzla, `arr`, item 2,
+`altera_jtaguart`, the Mode C proof. No test pins the speed-up; the verdict
+tests pass without it.
+
+A second probe (eight stores, `--no-slice --unwind 1`, three runs each),
+before / after: `int` M = 2048 11.0 to 11.9 / 4.2 to 4.9 s; after the change,
+growth per doubling is x2.4 to M = 1024 and x2.8 to M = 2048. A hull shortcut for the pairwise
+`arm_ranges_disjoint` test was tried and dropped: it hit on every arm and
+changed nothing outside noise.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 

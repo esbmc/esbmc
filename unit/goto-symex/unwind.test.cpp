@@ -227,11 +227,11 @@ TEST_CASE("the same loop truncates when the exemption is dropped")
 }
 
 // Case names must not start with `--`: Catch2 registers them as CLI tokens.
-TEST_CASE("no-unwinding-assertions trades the claim for an assumption")
+TEST_CASE("no-unwinding-assertions drops the claim but keeps the assumption")
 {
-  // A5.3: exactly one of the three arms of loop_bound_exceeded is taken. The
-  // assumption arm is reachable *only* under no_unwinding_assertions, so the
-  // claim disappearing and an assumption appearing must happen together.
+  // A5.3: both arms of loop_bound_exceeded assume the loop exit, the claimed
+  // one too so the cut path stays dead after the claim (#11263); only the
+  // claim differs.
   engine base(long_loop);
   base.with("unwind", "3");
   auto claimed = base.run();
@@ -242,7 +242,7 @@ TEST_CASE("no-unwinding-assertions trades the claim for an assumption")
 
   REQUIRE(unwinding_assertions(*claimed) == 1);
   REQUIRE(unwinding_assertions(*assumed) == 0);
-  REQUIRE(assumptions(*assumed) == assumptions(*claimed) + 1);
+  REQUIRE(assumptions(*assumed) == assumptions(*claimed));
   REQUIRE(iterations(*assumed) == iterations(*claimed));
 }
 
@@ -258,7 +258,7 @@ TEST_CASE("partial-loops takes neither arm")
   auto partial = partial_e.run();
 
   REQUIRE(unwinding_assertions(*partial) == 0);
-  REQUIRE(assumptions(*partial) == assumptions(*claimed));
+  REQUIRE(assumptions(*partial) + 1 == assumptions(*claimed));
   REQUIRE(iterations(*partial) == iterations(*claimed));
 }
 

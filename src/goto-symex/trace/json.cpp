@@ -246,9 +246,13 @@ json get_assignment_json(
   return assignment;
 }
 
-void add_coverage_to_json(const goto_tracet &goto_trace, const namespacet &ns)
+void add_coverage_to_json(
+  const std::string_view uuid,
+  const goto_tracet &goto_trace,
+  const namespacet &ns)
 {
   json test_entry;
+  test_entry["id"] = uuid;
   test_entry["steps"] = json::array();
   test_entry["status"] = "unknown";
   test_entry["coverage"] = {{"files", json::object()}};
@@ -505,5 +509,5 @@ void generate_json_report(
   const goto_tracet &goto_trace)
 {
   log_status("Generating JSON report for trace: {}", uuid);
-  add_coverage_to_json(goto_trace, ns);
+  add_coverage_to_json(uuid, goto_trace, ns);
 }

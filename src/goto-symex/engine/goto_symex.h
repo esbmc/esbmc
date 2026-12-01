@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <unordered_map>
 #include <pointer-analysis/dereference.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -1563,34 +1564,15 @@ protected:
     std::shared_ptr<const std::vector<arm_range>> ranges;
   };
 
-  /** Interns the expressions the arm conditions bound, so that finding one
-   *  compares only the subjects with the same hash. */
-  struct arm_subject_table
-  {
-    std::vector<expr2tc> subjects;
-    std::unordered_multimap<size_t, size_t> by_hash;
-
-    size_t intern(const expr2tc &subject)
-    {
-      const size_t h = subject->crc();
-      auto [first, last] = by_hash.equal_range(h);
-      for (auto it = first; it != last; ++it)
-        if (subjects[it->second] == subject)
-          return it->second;
-      subjects.push_back(subject);
-      by_hash.emplace(h, subjects.size() - 1);
-      return subjects.size() - 1;
-    }
-  };
-
   struct member_store_collector
   {
     expr2tc base;
     std::vector<member_store> stores;
     /** not2t of the enclosing arms' conditions, applied at the leaves. */
     std::vector<negated_arm> negated_arms;
-    /** The distinct expressions the arm conditions bound by constants. */
-    arm_subject_table arm_subjects;
+    /** The distinct expressions the arm conditions bound by constants, each
+     *  with its index. */
+    std::unordered_map<expr2tc, size_t, irep2_hash> arm_subjects;
   };
 
   static void narrow_arm_range(
@@ -1600,7 +1582,7 @@ protected:
     const std::optional<BigInt> &hi);
   static void collect_arm_ranges(
     const expr2tc &cond,
-    arm_subject_table &subjects,
+    std::unordered_map<expr2tc, size_t, irep2_hash> &subjects,
     std::vector<arm_range> &ranges);
   static bool arm_ranges_disjoint(
     const std::vector<arm_range> &a,
