@@ -746,7 +746,8 @@ void checkert::find_other_creations()
 /// a function in this context.
 void checkert::analyse(unsigned context, const irep_idt &root)
 {
-  flowt flow{context};
+  flowt flow;
+  flow.context = context;
   statet entry;
   entry.reached = true;
   flow.reach(root, user_function(root)->body.instructions.begin(), entry);
