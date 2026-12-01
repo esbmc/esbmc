@@ -5636,25 +5636,25 @@ expr2tc overflow2t::do_simplify() const
   return expr2tc();
 }
 
+/* An array element or struct member against the object it may lie in: a
+ * symbol, or for an element also a string literal (`&"x"[0]` is in `&"x"`). */
+static expr2tc element_vs_object(const expr2tc &elem, const expr2tc &obj)
+{
+  if (is_index2t(elem) && (is_symbol2t(obj) || is_constant_string2t(obj)))
+    return obj_equals_addr_of(to_index2t(elem).source_value, obj);
+  if (is_member2t(elem) && is_symbol2t(obj))
+    return obj_equals_addr_of(to_member2t(elem).source_value, obj);
+  return expr2tc();
+}
+
 static expr2tc handle_symmetric_cases(const expr2tc &a, const expr2tc &b)
 {
-  // Array element vs base symbol
-  if (is_index2t(a) && is_symbol2t(b))
-    return obj_equals_addr_of(to_index2t(a).source_value, b);
-  if (is_symbol2t(a) && is_index2t(b))
-    return obj_equals_addr_of(to_index2t(b).source_value, a);
-
-  // Array element vs string literal: `&"x"[0]` is in the object `&"x"`
-  if (is_index2t(a) && is_constant_string2t(b))
-    return obj_equals_addr_of(to_index2t(a).source_value, b);
-  if (is_constant_string2t(a) && is_index2t(b))
-    return obj_equals_addr_of(to_index2t(b).source_value, a);
-
-  // Struct member vs base symbol
-  if (is_member2t(a) && is_symbol2t(b))
-    return obj_equals_addr_of(to_member2t(a).source_value, b);
-  if (is_symbol2t(a) && is_member2t(b))
-    return obj_equals_addr_of(to_member2t(b).source_value, a);
+  expr2tc res = element_vs_object(a, b);
+  if (!is_nil_expr(res))
+    return res;
+  res = element_vs_object(b, a);
+  if (!is_nil_expr(res))
+    return res;
 
   // Array element vs struct member
   if (is_index2t(a) && is_member2t(b))
