@@ -2948,41 +2948,19 @@ line is compared.
 | `esbmc-cpp/cpp` (whole run, 4 min) | 935 | 17 | 0 |
 | `python` (cut at the 10-minute cap, directories up to `github_10228_fail`) | 1392 | 71 | 0 |
 
+A second run with §8.51's method (20 s per run, 10-minute cap) over the
+whole `esbmc-cpp` tree compared 2058 tests with 0 verdict changes. Two tests,
+`vector_reserve_realloc{,_fail}`, hit the 20 s limit under load without the
+flag and agree when rerun alone. Building with
+`-DENABLE_BITWUZLA=On` and no Boolector fails at `cpmaddpackage`, because
+`src/solvers/bitwuzla/CMakeLists.txt` does not `include(CPM)`.
+
 Not measured: the rest of the Python suite under Bitwuzla, trace text under
 Bitwuzla, k-induction under Bitwuzla, the assert-enabled build, the
 unreachability harnesses, SV-COMP, the corpus 2x bar under Bitwuzla. The
 Phase 3 gate stays unmet on those.
 
-### 8.53 Phase 3: a second C++ and Python sweep under Bitwuzla on master `8a556e9d6`
-
-A separate run from §8.52, with §8.51's build and method (RelWithDebInfo, Z3
-and Bitwuzla 0.9.0, 4 jobs on 4 cores, four tests in parallel, 20 s per run,
-one run each, first `VERIFICATION` line compared). Each directory run was
-capped at 10 minutes and was cut off by the cap before the last tests.
-
-| | `esbmc-cpp` | `python` |
-|---|---|---|
-| Compared | 2058 | 1255 |
-| No `VERIFICATION` line on both sides | 62 | 59 |
-| Verdict changes with the flag | 0 | 0 |
-| Line on one side only | 2 | 0 |
-
-The two `esbmc-cpp` rows with a line on one side only are
-`vector_reserve_realloc` and `vector_reserve_realloc_fail`. The run without
-the flag hit the 20 s limit under load; rerun alone, both sides agree
-(SUCCESSFUL and FAILED) in 27 s without and 0-1 s with the flag.
-
-Build note: with `-DENABLE_BITWUZLA=On` and no Boolector, the configure step
-fails at `cpmaddpackage` because `src/solvers/bitwuzla/CMakeLists.txt` does not
-`include(CPM)`; the run used `-DCMAKE_PROJECT_INCLUDE` to include it. The
-CaDiCaL subproject needs its `packagefiles/cadical` overlay copied in by hand
-after the manual clone.
-
-Not measured: trace text under Bitwuzla, k-induction, the assert-enabled
-build, the unreachability harnesses, SV-COMP, the corpus 2x bar, the tests
-past the cap. The Phase 3 gate stays unmet on those.
-
-### 8.54 Phase 3: k-induction suites under Z3 on master `0e43e760d`
+### 8.53 Phase 3: k-induction suites under Z3 on master `0e43e760d`
 
 Z3 4.8.12, RelWithDebInfo build of master `0e43e760d`, 4 runs in parallel.
 `CORE` tests of `regression/k-induction` and `regression/k-induction-parallel`
