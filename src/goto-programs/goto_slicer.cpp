@@ -899,10 +899,11 @@ private:
     for (const irep_idt &name : reached)
     {
       const auto it = index.find(name);
-      if (it == index.end())
+      if (it == index.end() || andersent::symex_input(name))
       {
-        // A bodyless callee: symex gives it a fresh result and runs only the
-        // intrinsics, which may write through their arguments.
+        // A bodyless callee, or an input function symex models whatever its
+        // body: symex gives it a fresh result and runs only the intrinsics,
+        // which may write through their arguments.
         if (andersent::symex_runs(name))
         {
           n.always = true;

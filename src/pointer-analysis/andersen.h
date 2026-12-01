@@ -114,6 +114,10 @@ public:
   /// arguments.
   static bool symex_runs(const irep_idt &function);
 
+  /// Whether symex runs its input model for \p function even when the
+  /// program defines a body for it (goto_symext::symex_step).
+  static bool symex_input(const irep_idt &function);
+
   /// True iff \p object is that sentinel.
   static bool is_nondet_object(const expr2tc &object)
   {

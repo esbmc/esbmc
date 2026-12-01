@@ -360,14 +360,19 @@ namest find_allocators(const goto_functionst &goto_functions)
 }
 } // namespace
 
+bool andersent::symex_input(const irep_idt &function)
+{
+  return function == "c:@F@scanf" || function == "c:@F@sscanf" ||
+         function == "c:@F@fscanf";
+}
+
 bool andersent::symex_runs(const irep_idt &function)
 {
   // Keep in step with goto_symext::symex_step's FUNCTION_CALL case.
   const std::string &name = function.as_string();
   return has_prefix(name, "c:@F@__ESBMC") ||
          has_prefix(name, "c:@F@__CPROVER") ||
-         has_prefix(name, "c:@F@__builtin") || name == "c:@F@scanf" ||
-         name == "c:@F@sscanf" || name == "c:@F@fscanf";
+         has_prefix(name, "c:@F@__builtin") || symex_input(function);
 }
 
 andersent::andersent()
@@ -950,7 +955,10 @@ void andersent::handle_function_call(
   {
     const irep_idt callee_name = to_symbol2t(call.function).thename;
     auto it = goto_functions.function_map.find(callee_name);
-    if (it != goto_functions.function_map.end() && it->second.body_available)
+    if (symex_input(callee_name))
+      widen_call(call.ret, call.operands, loc);
+    else if (
+      it != goto_functions.function_map.end() && it->second.body_available)
       bind_call(callee_name, it->second, call.ret, call.operands, loc);
     else if (symex_runs(callee_name))
       widen_call(call.ret, call.operands, loc);
