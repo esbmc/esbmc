@@ -2930,3 +2930,22 @@ archive download.
 Not measured: C++ and Python under Bitwuzla, trace text under Bitwuzla,
 k-induction, the assert-enabled build, the unreachability harnesses,
 SV-COMP, the corpus 2x bar. The Phase 3 gate stays unmet on those.
+
+### 8.52 Phase 3: C++ and Python under Bitwuzla on master `8a556e9d6`
+
+Bitwuzla 0.9.0 with Z3 beside it, RelWithDebInfo build of master
+`8a556e9d6`, 4 jobs. `CORE` tests whose options name no solver, `--smtlib`,
+k-induction, termination, falsification, incremental, parallel, witness,
+output or timeout option, run with `--bitwuzla` with and without
+`--field-sensitive-ssa`, 25 s per run, one run each; the first `VERIFICATION`
+line is compared.
+
+| Suite | Compared | No `VERIFICATION` line on both sides | Verdict changes with the flag |
+|---|---|---|---|
+| `esbmc-cpp/cpp` (whole run, 4 min) | 935 | 17 | 0 |
+| `python` (cut at the 10-minute cap, directories up to `github_10228_fail`) | 1392 | 71 | 0 |
+
+Not measured: the rest of the Python suite under Bitwuzla, trace text under
+Bitwuzla, k-induction under Bitwuzla, the assert-enabled build, the
+unreachability harnesses, SV-COMP, the corpus 2x bar under Bitwuzla. The
+Phase 3 gate stays unmet on those.
