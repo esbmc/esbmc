@@ -298,7 +298,23 @@ void rw_sett::read_write_rec(
   }
   else if (is_address_of2t(expr))
   {
-    // Taking an address neither reads nor writes the pointee.
+    // Taking an address neither reads nor writes the pointee, but forming
+    // `&p->m` or `&a[i]` still reads `p` and `i` (C11 6.5.3.2p3).
+    expr2tc obj = to_address_of2t(expr).ptr_obj;
+    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
+    {
+      if (is_member2t(obj))
+        obj = to_member2t(obj).source_value;
+      else if (is_index2t(obj))
+      {
+        read_rec(to_index2t(obj).index, guard, original_expr);
+        obj = to_index2t(obj).source_value;
+      }
+      else
+        obj = to_typecast2t(obj).from;
+    }
+    if (is_dereference2t(obj))
+      read_rec(to_dereference2t(obj).value, guard, original_expr);
   }
   else if (is_if2t(expr))
   {
