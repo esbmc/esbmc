@@ -1,5 +1,5 @@
-/* #10990: with --deadlock-check, a claim is checked on executions that run to
-   the end; the increments are under the mutex. */
+/* #10990: with --deadlock-check, a claim is checked on every prefix that
+   reaches it; the increments are under the mutex. */
 #include <assert.h>
 #include <pthread.h>
 int x = 0;

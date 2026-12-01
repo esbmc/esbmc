@@ -766,6 +766,20 @@ void clang_c_adjust_irep2::adjust_address_of(expr2tc &expr)
   if (is_nil_expr(a.ptr_obj))
     return;
 
+  // A call returning T& or T&&, or a reference member, is a pointer flagged as
+  // a reference. Its address is that of the referenced object, not of the
+  // pointer value (#11179). A named reference already arrives dereferenced.
+  if (
+    is_pointer_type(a.ptr_obj->type) &&
+    to_pointer_type(a.ptr_obj->type).ref_kind != pointer_ref_kindt::NONE &&
+    !is_dereference2t(a.ptr_obj))
+  {
+    const type2tc &referent = to_pointer_type(a.ptr_obj->type).subtype;
+    const expr2tc deref = dereference2tc(referent, a.ptr_obj);
+    expr = address_of2tc(referent, deref, a.implicit);
+    return;
+  }
+
   // Test the operand's own type rather than ns.follow's resolution of it:
   // migrate_type lowers an incomplete struct to an infinitely sized uint8
   // array, so following decays `&s` on an incomplete-typed object to `&s[0]`,

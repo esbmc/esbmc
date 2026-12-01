@@ -2977,3 +2977,25 @@ without `--field-sensitive-ssa`, 30 s per run, one run each; the first
 Not measured: k-induction under Bitwuzla (not built here), trace text, the
 assert-enabled build, the unreachability harnesses, SV-COMP, the corpus 2x
 bar. The Phase 3 gate stays unmet on those.
+
+### 8.54 Phase 3: corpus 2x bar under Z3 on master `849991988`
+
+Z3 (Ubuntu 24.04 `libz3` package), RelWithDebInfo build of master
+`849991988`, 4-core sandbox, one run each, `test.desc` options without
+`--smtlib`, 100 s limit, wall seconds, flag off / flag on. Every flag-on run
+verifies and w2048 is within 2x of w8.
+
+| Row | w8 | w512 | w2048 |
+|---|---|---|---|
+| `global_callee` | 0.9 / 0.7 | 1.8 / 0.8 | 6.2 / 0.7 |
+| `local_addr_once` | 3.4 / 0.3 | 6.1 / 0.5 | 16.8 / 0.5 |
+| `local_writes` | 3.2 / 0.4 | 5.7 / 0.4 | 17.1 / 0.4 |
+| `plc_db` | 7.4 / 0.6 | 100 (limit) / 0.6 | 100 (limit) / 0.7 |
+| `repro7521` | 1.2 / 1.2 | 1.2 / 1.4 | 1.3 / 1.8 |
+
+`repro7521` with the flag is 1.4x slower at w2048 than without; it stays
+within the 2x bar against w8.
+
+Not measured: Bitwuzla (not built here), trace text under Bitwuzla, the
+assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
+stays unmet on those.
