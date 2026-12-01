@@ -13208,6 +13208,37 @@ the entry above: item 2 (no size-M merged value) is the next change, and it is
 too large to start without a design. Nothing was changed. Not done: item 2,
 a symbol-level breakdown of the allocations, Bitwuzla, `altera_jtaguart`.
 
+**`int`'s profile, and the member-offset walk (2026-12-01, Linux x86-64,
+Release, Z3 4.8.12, master `4aed07083`).** Probe as above (eight stores,
+`--no-slice --unwind 1 --smt-formula-only`, 28 assignments, two runs each).
+Callgrind on `int` at M = 128 / 512 / 1024, inclusive instructions:
+`symex_assign_symbol` 0.44 / 2.27 / 5.89 G (the write of the size-M merged
+value), `dereferencet::construct_from_dyn_struct_offset` 0.14 / 1.10 / 3.64 G,
+`arm_ranges_disjoint` 0.08 G at M = 512 and 0.31 G at M = 1024, which is 1 to
+2% of the run. The dereference grew x7.8 for x4 in M. Cause:
+`type_sizet::member_offset_bits` walks the members before the one asked for
+and sizes each, and `construct_from_dyn_struct_offset` asks for every member,
+so each store cost Θ(M²). `member_offset_bits` now keeps a table of member
+offsets per struct type, filled in member order up to the furthest member asked
+for (not kept when a symbol type was followed, as for `record_sizes`). Symex
+time ("Symex completed"), before / after, two runs each: M = 256 0.36 / 0.30 s,
+M = 512 0.86 to 0.93 / 0.64 to 0.66 s, M = 1024 2.28 to 2.38 / 1.86 s, M = 2048
+6.4 to 6.7 / 5.3 s. `construct_from_dyn_struct_offset` at M = 512 / 1024 falls
+from 1.10 / 3.64 G to 0.61 / 1.65 G instructions; the whole run from 15.17 G
+to 13.17 G at M = 1024. Growth per doubling is still x2.8 (M = 1024 to 2048),
+so `int` is not linear. What is left, from the same profile at M = 1024:
+`symex_assign_symbol` 45% of the run, unchanged, which is item 2's size-M
+merged value; and `add_arms_from` 0.99 G, of which `spanning_step` 0.55 G,
+because each of the M calls runs `migrate_type_back` and `type_byte_size_bits`
+over the whole struct to get the same step. Hoisting it out of the per-member
+loop is the next self-contained step. `unit/util/type_byte_size.test.cpp` pins
+the lookup (repeated and out-of-order, repeated names, a symbol-typed member);
+it passes without the change, so the speed-up is measured, not asserted. All 36
+tests matching `struct_arm_guards`, `intptr_struct`, `github_9221`,
+`byte_update` and `github_9785` pass (the two `github_9785_int_base_stores`
+tests excluded). Not done: item 2, `arr`, `altera_jtaguart`, Bitwuzla, the Mode
+C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
