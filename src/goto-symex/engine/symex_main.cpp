@@ -126,26 +126,19 @@ void goto_symext::claim(
     check_incremental(new_expr, msg))
     return; // claim fully resolved by incremental solving
 
+  if (claim_is_induction_hypothesis())
+  {
+    assume(claim_expr);
+    return;
+  }
+
   symex_witness_assert(new_expr, msg, user_assertion);
 
   // add assertion to the target equation
   assertion(new_expr, msg);
 
-  // Convert asserts in assumes, if it's not the last loop iteration
-  // This is a common technique in k-induction to strengthen the induction
-  // hypothesis. also, don't convert assertions added by the bidirectional
-  // search
-  if (
-    inductive_step && first_loop && !cur_state->source.pc->inductive_assertion)
-  {
-    // Fetch the current loop iteration count
-    BigInt unwind = cur_state->loop_iterations[first_loop];
-    if (unwind < max_unwind - 1)
-    {
-      assume(claim_expr);
-      return;
-    }
-  }
+  if (claim_strengthens_inductive_step())
+    assume(claim_expr);
 }
 
 void goto_symext::record_property_verdict(
@@ -315,6 +308,17 @@ void goto_symext::assume(const expr2tc &the_assumption)
 
   if (is_true(assumption))
     return;
+
+  expr2tc fails = assumption;
+  make_not(fails);
+  if (halt_thread_at_bound(fails))
+  {
+    if (assume_is_false)
+      cur_state->guard.make_false();
+    else
+      cur_state->guard.add(assumption);
+    return;
+  }
 
   cur_state->guard.guard_expr(assumption);
   guard_by_interleaving(assumption);
@@ -914,11 +918,12 @@ void goto_symext::run_intrinsic(
     ex_state.get_active_state().level2.rename(v2);
 
     // V1 and V2 should have the same type
-    assert(
-      v1->type == v2->type &&
-      v1->expr_id == expr2t::expr_ids::constant_vector_id);
-    auto v1_size = (long int)to_constant_vector2t(v1).datatype_members.size();
+    assert(v1->type == v2->type);
+    const vector_type2t &vec_type = to_vector_type(v1->type);
+    auto v1_size = to_constant_int2t(vec_type.array_size).value.to_int64();
 
+    // Index the lanes rather than read them off a constant_vector2t: a
+    // bit-cast or lane-assigned vector operand is not one.
     std::vector<expr2tc> members;
     for (long unsigned int i = 2; i < func_call.operands.size(); i++)
     {
@@ -926,15 +931,13 @@ void goto_symext::run_intrinsic(
       ex_state.get_active_state().level2.rename(e);
 
       auto index = to_constant_int2t(e).value.to_int64();
+      // TODO: nondet_value
       if (index == -1)
-      {
-        // TODO: nondet_value
-        members.push_back(to_constant_vector2t(v1).datatype_members[0]);
-      }
-      auto vec =
-        index < v1_size ? to_constant_vector2t(v1) : to_constant_vector2t(v2);
-      index = index % v1_size;
-      members.push_back(vec.datatype_members[index]);
+        index = 0;
+      members.push_back(index2tc(
+        vec_type.subtype,
+        index < v1_size ? v1 : v2,
+        gen_ulong(index % v1_size)));
     }
     expr2tc result =
       constant_vector2tc(func_call.ret->type, std::move(members));
@@ -1056,9 +1059,10 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  if (symname == "c:@F@__ESBMC_havoc_object")
+  // Also __ESBMC_havoc_object_unchecked, which only the CBMC reader emits.
+  if (has_prefix(symname, "c:@F@__ESBMC_havoc_object"))
   {
-    intrinsic_havoc_object(func_call);
+    intrinsic_havoc_object(func_call, symname == "c:@F@__ESBMC_havoc_object");
     return;
   }
 

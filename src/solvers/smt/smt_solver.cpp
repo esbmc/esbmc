@@ -3,6 +3,7 @@
 #include <iomanip>
 #include <solvers/prop/literal.h>
 #include <solvers/smt/smt_solver.h>
+#include <solvers/smt/array_conv.h>
 #include <solvers/smt/fp/ir_ieee_conv.h>
 #include <solvers/smt/smt_fp_rounding_utils.h>
 #include <sstream>
@@ -148,6 +149,24 @@ void smt_solver_baset::set_fp_conv(fp_convt *iface)
   fp_api = iface;
 }
 
+void smt_solver_baset::set_tuple_iface(std::unique_ptr<tuple_iface> iface)
+{
+  set_tuple_iface(iface.get());
+  owned_tuple_api = std::move(iface);
+}
+
+void smt_solver_baset::set_array_iface(std::unique_ptr<array_convt> iface)
+{
+  set_array_iface(iface.get());
+  owned_array_api = std::move(iface);
+}
+
+void smt_solver_baset::set_fp_conv(std::unique_ptr<fp_convt> iface)
+{
+  set_fp_conv(iface.get());
+  owned_fp_api = std::move(iface);
+}
+
 void smt_solver_baset::set_ra_conv(ra_apit *iface)
 {
   assert(ra_api == NULL && "set_ra_conv should only be called once");
@@ -289,6 +308,9 @@ void smt_solver_baset::pop_ctx()
   });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
+  std::erase_if(stored_fp_bits, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   std::erase_if(
     flattened, [this](const auto &kv) { return kv.second.level >= ctx_level; });
   for (auto &[value, flattens] : flattened_values)
@@ -298,10 +320,17 @@ void smt_solver_baset::pop_ctx()
     flattened_values, [](const auto &kv) { return kv.second.empty(); });
   std::erase_if(
     ptr_flow, [this](const auto &kv) { return kv.second.first >= ctx_level; });
+  std::erase_if(stored_pointer_bits, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   if (base_addrspace_tied && *base_addrspace_tied >= ctx_level)
     base_addrspace_tied.reset();
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
   pop_entries(int_to_ptr_objects, ctx_level, &int_to_ptr_objectt::closed_at);
+  pop_entries(object_layouts, ctx_level, &object_layoutt::laid_out_at);
+  pop_entries(lazy_layouts, ctx_level, &lazy_layoutt::asserted_at);
+  if (layout_needed_at && *layout_needed_at >= ctx_level)
+    layout_needed_at.reset();
   pop_entries(ptr_eq_sites, ctx_level, &ptr_eq_sitet::closed_at);
 
   pointer_logic.pop_back();
@@ -334,6 +363,23 @@ smt_astt smt_solver_baset::imply_ast(smt_astt a, smt_astt b)
 {
   assert(a->sort->id == SMT_SORT_BOOL && b->sort->id == SMT_SORT_BOOL);
   return mk_implies(a, b);
+}
+
+smt_astt smt_solver_baset::convert_extract(const extract2t &ex)
+{
+  smt_astt a = convert_ast(ex.from);
+  const unsigned width = ex.upper - ex.lower + 1;
+  if (ex.from->type->get_width() == width)
+    return a;
+  if (!int_encoding)
+    return mk_extract(a, ex.upper, ex.lower);
+
+  // Bits [upper:lower] of a are (a div 2^lower) mod 2^width. Euclidean div and
+  // mod make this read a negative value's two's complement bits, e.g. bits
+  // [3:1] of -5 (0b11111011) are 0b101 = 5: -5 div 2 = -3, -3 mod 8 = 5.
+  // Truncating division would give -2 and then 6.
+  smt_astt shifted = mk_div(a, mk_smt_int(BigInt::power2(ex.lower)));
+  return mk_mod(shifted, mk_smt_int(BigInt::power2(width)));
 }
 
 smt_astt smt_solver_baset::convert_concat_int_mode(
@@ -422,6 +468,19 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
 
   if (auto it = fp_bits.find(side2); it != fp_bits.end())
     fp_bits.insert({side1, {it->second.first, ctx_level}});
+
+  if (
+    is_symbol2t(eq.side_1) && is_with2t(eq.side_2) && is_array_type(eq.side_1))
+  {
+    const with2t &with = to_with2t(eq.side_2);
+    const type2tc &subtype = to_array_type(eq.side_1->type).subtype;
+    if (is_floatbv_type(subtype))
+      if (
+        auto it = fp_bits.find(convert_ast(with.update_value));
+        it != fp_bits.end())
+        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
+          it->second.first, ctx_level};
+  }
 
   // Put that into the smt cache, thus preserving the value of the assigned
   // symbols. IMPORTANT: the cache is now a fundamental part of how some
@@ -618,6 +677,42 @@ smt_astt smt_solver_baset::convert_eq(
   if (is_floatbv_type(side1) && is_floatbv_type(side2) && !int_encoding)
     return fp_api->mk_smt_fpbv_eq(a1, a2);
   return a1->eq(this, a2);
+}
+
+/// k when a / b divides by the constant b = 2^k with 0 < k < w-1, w the
+/// width of both operands, otherwise 0.
+static unsigned
+sdiv_pow2_exponent(const expr2tc &divisor, smt_astt a, smt_astt b)
+{
+  const unsigned w = a->sort->get_data_width();
+  if (!is_constant_int2t(divisor) || b->sort->get_data_width() != w)
+    return 0;
+  const BigInt &v = to_constant_int2t(divisor).value;
+  unsigned k = 1;
+  BigInt p = 2;
+  for (; p < v; p *= 2)
+    ++k;
+  return p == v && k + 1 < w ? k : 0;
+}
+
+/// a + 2^k - 1 for negative a, a otherwise: the bias that makes an
+/// arithmetic shift by k (0 < k < w-1) round toward zero, so signed / and %
+/// by 2^k need no divider (#9224).
+static smt_astt sdiv_pow2_biased(smt_solver_baset &s, smt_astt a, unsigned k)
+{
+  const unsigned w = a->sort->get_data_width();
+  smt_astt sign = s.mk_bvashr(a, s.mk_smt_bv(BigInt(w - 1), a->sort));
+  return s.mk_bvadd(a, s.mk_bvlshr(sign, s.mk_smt_bv(BigInt(w - k), a->sort)));
+}
+
+static smt_astt
+mk_sdiv(smt_solver_baset &s, const expr2tc &divisor, smt_astt a, smt_astt b)
+{
+  const unsigned k = sdiv_pow2_exponent(divisor, a, b);
+  if (!k)
+    return s.mk_bvsdiv(a, b);
+  return s.mk_bvashr(
+    sdiv_pow2_biased(s, a, k), s.mk_smt_bv(BigInt(k), a->sort));
 }
 
 smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
@@ -896,7 +991,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     else
     {
       assert(is_signedbv_type(d.side_1) && is_signedbv_type(d.side_2));
-      a = mk_bvsdiv(args[0], args[1]);
+      a = mk_sdiv(*this, d.side_2, args[0], args[1]);
     }
     break;
   }
@@ -1732,11 +1827,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
   }
   case expr2t::extract_id:
   {
-    const extract2t &ex = to_extract2t(expr);
-    a = convert_ast(ex.from);
-    if (ex.from->type->get_width() == ex.upper - ex.lower + 1)
-      return a;
-    a = mk_extract(a, ex.upper, ex.lower);
+    a = convert_extract(to_extract2t(expr));
     break;
   }
   case expr2t::code_comma_id:
@@ -1885,6 +1976,13 @@ smt_solver_baset::convert_modulus(const modulus2t &m, smt_astt a, smt_astt b)
   assert(is_bv_type(m.side_1) && is_bv_type(m.side_2));
   const bool both_unsigned =
     is_unsignedbv_type(m.side_1) && is_unsignedbv_type(m.side_2);
+  if (const unsigned k = both_unsigned ? 0 : sdiv_pow2_exponent(m.side_2, a, b))
+  {
+    const BigInt mask =
+      BigInt::power2(a->sort->get_data_width()) - BigInt::power2(k);
+    return mk_bvsub(
+      a, mk_bvand(sdiv_pow2_biased(*this, a, k), mk_smt_bv(mask, a->sort)));
+  }
   if (divided_operand_pairs.count({m.side_1, m.side_2}))
   {
     smt_astt quot = both_unsigned ? mk_bvudiv(a, b) : mk_bvsdiv(a, b);
@@ -2836,9 +2934,7 @@ static expr2tc size_constant(const BigInt &v)
   return constant_int2tc(bits == width ? size_type2() : get_uint_type(bits), v);
 }
 
-/* The distance between consecutive elements of type @p row in a flattened
- * array: 1 for a scalar, the product of the padded extents for an array. */
-static expr2tc row_stride(const type2tc &row)
+expr2tc row_stride(const type2tc &row)
 {
   BigInt constant = 1;
   expr2tc variable;
@@ -3231,6 +3327,9 @@ smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
 
   smt_astt a = convert_ast(src_value);
   a = a->select(this, newidx);
+
+  if (auto it = stored_fp_bits.find(expr); it != stored_fp_bits.end())
+    fp_bits.insert({a, {it->second.first, ctx_level}});
 
   const type2tc &arrsubtype =
     is_vector_type(index.source_value->type)

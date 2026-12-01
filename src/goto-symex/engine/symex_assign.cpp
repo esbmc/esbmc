@@ -307,6 +307,8 @@ goto_symext::goto_symext(
   valid_ptr_arr_name = "c:@__ESBMC_alloc";
   alloc_size_arr_name = "c:@__ESBMC_alloc_size";
   dyn_info_arr_name = "c:@__ESBMC_is_dynamic";
+
+  setup_inductive_claims();
 }
 
 goto_symext::goto_symext(const goto_symext &sym)
@@ -348,6 +350,10 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   forward_condition = sym.forward_condition;
   inductive_step = sym.inductive_step;
   first_loop = sym.first_loop;
+  cut_loops = sym.cut_loops;
+  base_case_cut_loops = sym.base_case_cut_loops;
+  outermost_loop = sym.outermost_loop;
+  single_instance_loops = sym.single_instance_loops;
 
   valid_ptr_arr_name = sym.valid_ptr_arr_name;
   alloc_size_arr_name = sym.alloc_size_arr_name;
@@ -687,6 +693,11 @@ void goto_symext::symex_assign_symbol(
   const bool hidden,
   const bool full_rhs_after_write)
 {
+  // Each failed dereference makes a fresh sink (make_failed_symbol), so a
+  // write to one is never read back; its validity claim is already emitted.
+  if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
+    return;
+
   // put assignment guard in rhs
   if (!guard.is_true())
     rhs = if2tc(rhs->type, guard.as_expr(), rhs, lhs);
@@ -700,9 +711,18 @@ void goto_symext::symex_assign_symbol(
     do_simplify(full_rhs);
   }
 
+  expr2tc havoc_entry;
+  if (cur_state->source.pc->loop_invariant_havoc)
+  {
+    havoc_entry = lhs;
+    cur_state->rename(havoc_entry);
+  }
+
   expr2tc renamed_lhs = lhs;
   cur_state->rename_type(renamed_lhs);
-  cur_state->assignment(renamed_lhs, rhs);
+  // Reads past a loop-invariant havoc name its lhs, so pinning that to
+  // havoc_entry pins every read (bmct::solve_from_loop_entry, #11027).
+  cur_state->assignment(renamed_lhs, rhs, true, is_nil_expr(havoc_entry));
 
   if (!is_nil_expr(full_rhs) && full_rhs_after_write)
   {
@@ -740,7 +760,8 @@ void goto_symext::symex_assign_symbol(
     cur_state->source,
     cur_state->gen_stack_trace(),
     hidden,
-    first_loop);
+    first_loop,
+    havoc_entry);
 }
 
 void goto_symext::symex_assign_structure(
@@ -771,7 +792,7 @@ void goto_symext::symex_assign_structure(
 const std::vector<expr2tc> *
 goto_symext::split_fields(const irep_idt &name) const
 {
-  return art1 ? art1->split_structs.fields(name) : nullptr;
+  return art1 ? art1->split_structs.all_fields(name) : nullptr;
 }
 
 expr2tc
@@ -814,10 +835,10 @@ expr2tc goto_symext::split_read(const expr2tc &e, const expr2tc &dest)
   if (!is_split_whole(e) || (!is_nil_expr(dest) && is_split_whole(dest)))
     return whole;
   cur_state->rename(whole);
-  const std::vector<expr2tc> &fields =
-    to_constant_struct2t(whole).datatype_members;
-  if (std::none_of(fields.begin(), fields.end(), [this](const expr2tc &f) {
-        return is_symbol2t(f) && art1->split_structs.is_opaque(f);
+  std::vector<std::pair<expr2tc, expr2tc>> leaves;
+  split_leaves(whole, whole, leaves);
+  if (std::none_of(leaves.begin(), leaves.end(), [this](const auto &f) {
+        return is_symbol2t(f.first) && art1->split_structs.is_opaque(f.first);
       }))
     return split_rewrite(e);
   guard2tc guard;
@@ -832,6 +853,37 @@ void goto_symext::split_rewrite_operands(std::vector<expr2tc> &operands) const
     op = split_rewrite(op);
 }
 
+void goto_symext::split_leaves(
+  const expr2tc &lhs,
+  const expr2tc &rhs,
+  std::vector<std::pair<expr2tc, expr2tc>> &leaves)
+{
+  const bool array = is_array_type(lhs->type);
+  const std::vector<expr2tc> &fields =
+    array ? to_constant_array2t(lhs).datatype_members
+          : to_constant_struct2t(lhs).datatype_members;
+  for (size_t k = 0; k < fields.size(); k++)
+  {
+    expr2tc rhs_k;
+    if (is_constant_struct2t(rhs))
+      rhs_k = to_constant_struct2t(rhs).datatype_members[k];
+    else if (is_constant_array2t(rhs))
+      rhs_k = to_constant_array2t(rhs).datatype_members[k];
+    else if (array)
+      rhs_k = index2tc(
+        fields[k]->type, rhs, constant_int2tc(index_type2(), BigInt(k)));
+    else
+    {
+      const struct_type2t &st = to_struct_type(lhs->type);
+      rhs_k = member2tc(st.members[k], rhs, st.member_names[k]);
+    }
+    if (is_constant_struct2t(fields[k]) || is_constant_array2t(fields[k]))
+      split_leaves(fields[k], rhs_k, leaves);
+    else
+      leaves.emplace_back(fields[k], rhs_k);
+  }
+}
+
 void goto_symext::symex_assign_split(
   const expr2tc &lhs,
   const expr2tc &full_lhs,
@@ -839,10 +891,9 @@ void goto_symext::symex_assign_split(
   guard2tc &guard,
   const bool hidden)
 {
-  const struct_type2t &st = to_struct_type(lhs->type);
-  const std::vector<expr2tc> &fields =
-    to_constant_struct2t(lhs).datatype_members;
-  const size_t last = fields.size() - 1;
+  std::vector<std::pair<expr2tc, expr2tc>> leaves;
+  split_leaves(lhs, rhs, leaves);
+  const size_t last = leaves.size() - 1;
   const bool nondet = guard.is_true() && is_symbol2t(rhs) &&
                       has_prefix(to_symbol2t(rhs).thename, "nondet$symex::");
   // The step that prints shows the right-hand side, as a whole write of an
@@ -857,23 +908,19 @@ void goto_symext::symex_assign_split(
   }
   for (size_t k = 0; k <= last; k++)
   {
+    auto &[field, rhs_k] = leaves[k];
     // A fresh L2 name is as free as a nondet value; only a field the value
     // set could track needs the assignment step.
-    if (
-      nondet && k != last &&
-      split_structst::is_untracked_scalar(fields[k]->type))
+    if (nondet && k != last && split_structst::is_untracked_scalar(field->type))
     {
-      expr2tc l1_field = fields[k];
+      expr2tc l1_field = field;
       cur_state->top().level1.rename(l1_field);
       cur_state->level2.make_assignment(l1_field, expr2tc(), expr2tc());
       continue;
     }
-    expr2tc rhs_k = is_constant_struct2t(rhs)
-                      ? to_constant_struct2t(rhs).datatype_members[k]
-                      : member2tc(st.members[k], rhs, st.member_names[k]);
     expr2tc full_rhs = k != last || hidden ? expr2tc() : nondet ? lhs : printed;
     symex_assign_symbol(
-      fields[k], full_lhs, rhs_k, full_rhs, guard, hidden || k != last, nondet);
+      field, full_lhs, rhs_k, full_rhs, guard, hidden || k != last, nondet);
   }
 }
 
@@ -1228,6 +1275,129 @@ void goto_symext::symex_assign_member(
     member.source_value, full_lhs, new_rhs, full_rhs, guard, hidden);
 }
 
+void goto_symext::narrow_arm_range(
+  std::vector<arm_range> &ranges,
+  size_t subject,
+  const std::optional<BigInt> &lo,
+  const std::optional<BigInt> &hi)
+{
+  auto it = std::find_if(ranges.begin(), ranges.end(), [&](const auto &r) {
+    return r.subject == subject;
+  });
+  if (it == ranges.end())
+    it = ranges.insert(ranges.end(), {subject, {}, {}});
+  if (lo && (!it->lo || *it->lo < *lo))
+    it->lo = lo;
+  if (hi && (!it->hi || *hi < *it->hi))
+    it->hi = hi;
+}
+
+/* Ranges implied by the conjuncts of cond that bound a subject by constants.
+ * Other conjuncts only shrink the set further, so ignoring them is sound. */
+void goto_symext::collect_arm_ranges(
+  const expr2tc &cond,
+  std::vector<expr2tc> &subjects,
+  std::vector<arm_range> &ranges)
+{
+  auto index_of = [&subjects](const expr2tc &subject) {
+    auto it = std::find(subjects.begin(), subjects.end(), subject);
+    if (it == subjects.end())
+      it = subjects.insert(subjects.end(), subject);
+    return static_cast<size_t>(it - subjects.begin());
+  };
+  if (is_and2t(cond))
+  {
+    collect_arm_ranges(to_and2t(cond).side_1, subjects, ranges);
+    collect_arm_ranges(to_and2t(cond).side_2, subjects, ranges);
+  }
+  else if (is_equality2t(cond))
+  {
+    const equality2t &eq = to_equality2t(cond);
+    const bool rhs_const = is_constant_int2t(eq.side_2);
+    if (rhs_const || is_constant_int2t(eq.side_1))
+    {
+      const BigInt c =
+        to_constant_int2t(rhs_const ? eq.side_2 : eq.side_1).value;
+      narrow_arm_range(
+        ranges, index_of(rhs_const ? eq.side_1 : eq.side_2), c, c + BigInt(1));
+    }
+  }
+  else if (is_lessthan2t(cond) && is_constant_int2t(to_lessthan2t(cond).side_2))
+  {
+    const lessthan2t &lt = to_lessthan2t(cond);
+    narrow_arm_range(
+      ranges, index_of(lt.side_1), {}, to_constant_int2t(lt.side_2).value);
+  }
+  else if (
+    is_greaterthanequal2t(cond) &&
+    is_constant_int2t(to_greaterthanequal2t(cond).side_2))
+  {
+    const greaterthanequal2t &ge = to_greaterthanequal2t(cond);
+    narrow_arm_range(
+      ranges, index_of(ge.side_1), to_constant_int2t(ge.side_2).value, {});
+  }
+}
+
+bool goto_symext::arm_ranges_disjoint(
+  const std::vector<arm_range> &a,
+  const std::vector<arm_range> &b)
+{
+  for (const arm_range &x : a)
+    for (const arm_range &y : b)
+      if (
+        x.subject == y.subject &&
+        ((x.hi && y.lo && *x.hi <= *y.lo) || (y.hi && x.lo && *y.hi <= *x.lo)))
+        return true;
+  return false;
+}
+
+void goto_symext::symex_assign_exclusive_if(
+  const expr2tc &lhs,
+  const expr2tc &full_lhs,
+  expr2tc &rhs,
+  expr2tc &full_rhs,
+  guard2tc &guard,
+  const bool hidden)
+{
+  // An arm is guarded by its own condition and the negation of each outer
+  // arm's, but a negation its condition already implies is left out, so the
+  // guards stay linear in the number of arms when their ranges are disjoint.
+  std::vector<negated_arm> &negated = member_stores->negated_arms;
+  std::vector<negated_arm> outer = std::move(negated);
+  const if2t &ifval = to_if2t(lhs);
+  const expr2tc cond = ifval.cond;
+  expr2tc rhs_copy = rhs;
+  guard2tc old_guard(guard);
+
+  auto assign_arm = [&](const expr2tc &arm, expr2tc &value, expr2tc &full) {
+    if (is_if2t(arm))
+      symex_assign_rec(arm, full_lhs, value, full, guard, hidden);
+    else
+    {
+      for (const negated_arm &n : negated)
+        guard.add(n.negation);
+      symex_assign_rec(arm, full_lhs, value, full, guard, hidden);
+    }
+    guard = old_guard;
+  };
+
+  std::vector<arm_range> ranges;
+  collect_arm_ranges(cond, member_stores->arm_subjects, ranges);
+  negated.clear();
+  for (const negated_arm &n : outer)
+    if (!arm_ranges_disjoint(ranges, *n.ranges))
+      negated.push_back(n);
+  guard.add(cond);
+  assign_arm(ifval.true_value, rhs, full_rhs);
+
+  negated = std::move(outer);
+  negated.push_back(
+    {not2tc(cond),
+     std::make_shared<const std::vector<arm_range>>(std::move(ranges))});
+  assign_arm(ifval.false_value, rhs_copy, full_rhs);
+  negated.pop_back();
+}
+
 void goto_symext::symex_assign_if(
   const expr2tc &lhs,
   const expr2tc &full_lhs,
@@ -1247,6 +1417,12 @@ void goto_symext::symex_assign_if(
         lhs, base, full_lhs, rhs, full_rhs, guard, hidden);
       return;
     }
+  }
+
+  if (member_stores)
+  {
+    symex_assign_exclusive_if(lhs, full_lhs, rhs, full_rhs, guard, hidden);
+    return;
   }
 
   // need to copy rhs -- it gets destroyed
@@ -1290,7 +1466,7 @@ void goto_symext::symex_assign_member_arms(
   expr2tc arms = lhs;
   rename_conditions(arms);
 
-  member_store_collector collector{base, {}};
+  member_store_collector collector{base, {}, {}, {}};
   {
     struct collecting
     {

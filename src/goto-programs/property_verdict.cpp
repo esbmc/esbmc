@@ -8,6 +8,7 @@
 
 property_verdict_tablet goto_functionst::property_verdicts;
 property_verdict_tablet goto_functionst::reported_verdicts;
+std::map<std::string, property_resultt> goto_functionst::unselected_claims;
 
 static property_locationt
 property_location(const locationt &location, const std::string &description)

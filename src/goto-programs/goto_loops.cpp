@@ -54,6 +54,10 @@ bool check_var_name(const expr2tc &expr)
   symbol2t s = to_symbol2t(expr);
   std::string identifier = s.thename.as_string();
 
+  // fesetround writes this global, so the loop modifies it (#11195).
+  if (identifier == "c:@__ESBMC_rounding_mode")
+    return true;
+
   std::size_t found = identifier.find("__ESBMC_");
   if (found != std::string::npos)
     return false;
@@ -215,6 +219,7 @@ written_arguments(const irep_idt &function, const std::vector<expr2tc> &args)
     {"c:@F@__ESBMC_memmove", 0},
     {"c:@F@__ESBMC_memset", 0},
     {"c:@F@__ESBMC_init_object", 0},
+    {"c:@F@__ESBMC_havoc_object_unchecked", 0},
     {"c:@F@scanf", 1},
     {"c:@F@sscanf", 2},
     {"c:@F@fscanf", 2}};

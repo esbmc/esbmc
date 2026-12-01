@@ -1131,6 +1131,17 @@ static void coerce_ternary_branch(expr2tc &branch, const type2tc &type)
       return;
   }
 
+  if (
+    (is_struct_type(branch->type) || is_union_type(branch->type)) &&
+    is_pointer_type(type))
+  {
+    // Object to pointer: the address of the object, as c_typecastt does
+    // (c_typecast.cpp, convert_to_pointer). A plain cast of an aggregate value
+    // aborts the encoder.
+    branch = address_of2tc(to_pointer_type(type).subtype, branch);
+    return;
+  }
+
   branch = typecast2tc(type, branch);
 }
 
@@ -1212,8 +1223,9 @@ static const exprt &cpp_new_size(const exprt &expr)
   return none;
 }
 
-/// The two forms recognised before the id dispatch below: a nil expression,
-/// and a node carrying a #derived_to_base marker.
+/// The forms recognised before the id dispatch below: a nil expression, a node
+/// whose operands were never converted, and a node carrying a #derived_to_base
+/// marker.
 ///
 /// That marker names whichever node is being converted, and that is almost
 /// never a cast: over regression/esbmc-cpp it lands on a symbol 32474 times and
@@ -1228,6 +1240,12 @@ static bool migrate_before_dispatch(const exprt &expr, expr2tc &new_expr_ref)
     new_expr_ref = expr2tc();
     return true;
   }
+
+  // A CBMC node the --binary adapter does not convert keeps its operands as
+  // positional subs, where op0() would read past an empty operand list.
+  if (!expr.has_operands() && !expr.get_sub().empty())
+    throw "migrate expr failed: " + id2string(expr.id()) +
+      " has unconverted operands";
 
   const irep_idt base = expr.get("#derived_to_base");
   if (base.empty() || expr.id() == exprt::typecast)
@@ -4323,7 +4341,8 @@ static exprt migrate_expr_back_rest4(const expr2tc &ref)
   case expr2t::code_cpp_del_array_id:
   {
     const code_cpp_del_array2t &ref2 = to_code_cpp_del_array2t(ref);
-    exprt codeexpr("cpp_delete[]", typet());
+    exprt codeexpr("code");
+    codeexpr.statement("cpp_delete[]");
     codeexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (ref2.location.is_not_nil())
       codeexpr.location() = ref2.location;
@@ -4332,7 +4351,8 @@ static exprt migrate_expr_back_rest4(const expr2tc &ref)
   case expr2t::code_cpp_delete_id:
   {
     const code_cpp_delete2t &ref2 = to_code_cpp_delete2t(ref);
-    exprt codeexpr("cpp_delete", typet());
+    exprt codeexpr("code");
+    codeexpr.statement("cpp_delete");
     codeexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (ref2.location.is_not_nil())
       codeexpr.location() = ref2.location;

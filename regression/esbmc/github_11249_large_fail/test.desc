@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-witnesses --z3 --max-witnesses 2
+\[Counterexamples - 1 witnesses\]
+3937, 3938, 3939 \}
+^VERIFICATION FAILED$
