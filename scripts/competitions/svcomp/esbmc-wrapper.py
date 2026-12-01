@@ -1110,16 +1110,19 @@ STATIC_RACE_FREE = re.compile(r"^Static race check: no data race$", re.MULTILINE
 STATIC_RACE_TIMEOUT = 120
 
 
-def statically_race_free(arch, benchmark):
-  """Whether --static-race-check proves the program race-free."""
+def statically_race_free(prop, arch, benchmark, witness_path):
+  """Whether --static-race-check proves a no-data-race task race-free. The
+  property takes no correctness witness, so a TRUE needs none; a witness to
+  validate goes to BMC."""
+  if prop != Property.datarace or witness_path:
+    return False
   cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} --static-race-check"
   output = run(cmd_line, STATIC_RACE_TIMEOUT).decode()
   return STATIC_RACE_FREE.search(output) is not None
 
 
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode):
-  # No-data-race takes no correctness witness, so a TRUE needs none.
-  if prop == Property.datarace and not witness_path and statically_race_free(arch, benchmark):
+  if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
 
   if witness_path and validate_mode == "violation":
