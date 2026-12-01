@@ -3568,7 +3568,6 @@ smt_resultt bmct::multi_property_check(
   // Initial values
   smt_resultt final_result = P_UNSATISFIABLE;
   std::mutex result_mutex;
-  std::atomic<size_t> ce_counter{0};
   // How many claims this run has decided (a solver verdict came back), for the
   // partial report of a loop that did not finish.
   std::atomic<size_t> decided_claims{0};
@@ -3696,7 +3695,7 @@ smt_resultt bmct::multi_property_check(
    * 3. Generate a Counter-Example (or Witness)
    *
    * This job also affects the environment by using:
-   * - &ce_counter: for generating the Counter Example file name
+   * - ce_counter: for generating the Counter Example file name
    * - &final_result: if the current instance is SAT, then we known that the
    * current k contains a bug
    *
@@ -3705,7 +3704,6 @@ smt_resultt bmct::multi_property_check(
    */
   auto job_function = [this,
                        &eq,
-                       &ce_counter,
                        &decided_claims,
                        &final_result,
                        &result_mutex,
