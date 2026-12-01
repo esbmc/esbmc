@@ -506,13 +506,11 @@ bool clang_c_convertert::get_struct_union_class_methods_decls(
 
 /// A C++ function-local static whose initializer is not a constant runs it
 /// on the first pass through the declaration ([stmt.dcl]/3), so it must not be
-/// hoisted into static_lifetime_init. The IREP2 adjuster, which drops the
-/// declaration's marker, keeps the hoisted form.
+/// hoisted into static_lifetime_init.
 bool clang_c_convertert::has_dynamic_local_init(const clang::VarDecl &vd) const
 {
   return ASTContext->getLangOpts().CPlusPlus && vd.isStaticLocal() &&
-         vd.hasInit() && !vd.hasConstantInitialization() &&
-         !config.options.get_bool_option("clang-cpp-irep2-adjust-only");
+         vd.hasInit() && !vd.hasConstantInitialization();
 }
 
 /// The static-storage arm of get_var: converts @p vd's initializer and adds
