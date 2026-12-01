@@ -1058,6 +1058,7 @@ void andersent::handle_other(const expr2tc &code, unsigned loc)
 
 /// Symex assigns `p = &obj` from an assumed `p == &obj`
 /// (goto_symext::propagate_assume_equality), so read the equality as a store.
+/// Keep in step with which equalities that pins.
 void andersent::handle_assume(const expr2tc &guard, unsigned loc)
 {
   expr2tc c = guard;
@@ -1072,9 +1073,11 @@ void andersent::handle_assume(const expr2tc &guard, unsigned loc)
   };
   const expr2tc lhs = strip(to_equality2t(c).side_1);
   const expr2tc rhs = strip(to_equality2t(c).side_2);
-  if (is_symbol2t(lhs) && is_address_of2t(rhs))
+  // Symex dereferences and splits the pointer side first, so `*pp` and `s.p`
+  // are pinned too.
+  if (is_address_of2t(rhs) && is_pointer_type(lhs->type))
     handle_assign(lhs, rhs, loc);
-  else if (is_symbol2t(rhs) && is_address_of2t(lhs))
+  else if (is_address_of2t(lhs) && is_pointer_type(rhs->type))
     handle_assign(rhs, lhs, loc);
 }
 
