@@ -528,14 +528,13 @@ bool esbmc_parseoptionst::create_goto_program(
       if (cbmc_additions)
         link_cbmc_libc_bodies(goto_functions);
 
-      if (
-        bridge_binary_entry_point(
-          cmdline,
-          context,
-          options,
-          goto_functions,
-          cbmc_additions,
-          preexisting))
+      if (bridge_binary_entry_point(
+            cmdline,
+            context,
+            options,
+            goto_functions,
+            cbmc_additions,
+            preexisting))
         return true;
 
       // CBMC serialises some intrinsics (object_size) as expressions that
@@ -1189,7 +1188,8 @@ bool esbmc_parseoptionst::output_goto_program(
       cmdline.isset("goto-functions-only"))
     {
       std::ostringstream oss;
-      program_for(goto_functions, options).output(ns, oss);
+      // Not the slice: --claim has yet to edit the program it is taken from.
+      goto_functions.output(ns, oss);
       log_status("{}", oss.str());
       if (cmdline.isset("goto-functions-only"))
         exit(0);

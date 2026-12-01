@@ -214,6 +214,12 @@ static const char *goto_slice_excluded(
     cmdline.isset("data-races-check-only") || cmdline.isset("restrict-check") ||
     cmdline.isset("restrict-assume"))
     return "data-race and restrict checks";
+  // Its waypoints sit on calls and branches the slice may remove.
+  if (options.get_bool_option("validate-violation-witness"))
+    return "violation-witness validation";
+  // It builds its own run from the unsliced program.
+  if (cmdline.isset("partial-order"))
+    return "--partial-order";
   if (spawns_threads(goto_functions))
     return "a program that may create threads";
   return nullptr;
@@ -906,13 +912,12 @@ bool esbmc_parseoptionst::process_goto_program(
     bool has_replace_all = cmdline.isset("replace-all-contracts");
     if (has_enforce || has_replace || has_enforce_all || has_replace_all)
     {
-      if (
-        process_function_contracts(
-          goto_functions,
-          has_replace,
-          has_enforce,
-          has_enforce_all,
-          has_replace_all))
+      if (process_function_contracts(
+            goto_functions,
+            has_replace,
+            has_enforce,
+            has_enforce_all,
+            has_replace_all))
         return true;
     }
 
