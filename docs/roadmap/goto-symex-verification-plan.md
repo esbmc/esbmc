@@ -13247,6 +13247,26 @@ frame whose value set it needs), and whether it keeps the pointer's object when
 missing. Nothing was changed. Not done: Bitwuzla, a prototype of the rewrite,
 the corpus.
 
+**The `uintptr_t` variable shape, prototyped and not kept (2026-11-30, Linux
+x86-64, Release, Z3 4.8.12 only, master `7cb2d175e`).** The prototype made
+`constant_propagation` carry `(uintptr_t)p` when `p` is a pointer-width read (a
+symbol, or a member or index of one, at a symbol, a cast symbol or a constant
+over a propagatable array), so a later `(T *)a` folds back to `p` through the
+adjacent-cast fold. It works as a rewrite: `var_16_4` goes from 161
+`int_to_ptr` symbols in the `--smt-formula-only` text to none. It does not pay
+here. Probes as in the entry above but with `int g_k = k` and the assertion `s
+!= 1000000` over the sum of the loads, flags of §16.6, wall time, one run each,
+before / after: `var` N, C = 16, 4 0.54 / 0.45 s; 16, 8 1.18 / 1.05 s; 32, 8
+3.2 / 2.2 s; 32, 16 9.0 / 10.5 s. `nest_32_16`, which the adjacent fold already
+reaches, takes 18.3 s on master, so the solver time of these probes is not the
+cast chain. The 117 s recorded above for `var` 32, 8 does not reproduce with
+this probe (3.2 s on master), so the two probes differ in something this entry
+does not identify, and the fold cannot be shown to help until one does. Not
+kept: it widens what the state carries for a gain inside noise, and the
+provenance argument is still unwritten. Reopen it with a probe that is slow on
+master and loses its `int_to_ptr` symbols under the prototype. Not done:
+Bitwuzla, the corpus, any committed change.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it

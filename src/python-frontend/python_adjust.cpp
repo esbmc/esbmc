@@ -1107,7 +1107,18 @@ bool python_adjust::decay_array_arguments(
   bool changed = false;
   for (size_t i = 0; i < args.size() && i < ct.arguments.size(); i++)
   {
-    if (!is_array_type(args[i]->type) || !is_pointer_type(ct.arguments[i]))
+    if (!is_pointer_type(ct.arguments[i]))
+      continue;
+
+    // Function-to-pointer decay (C11 6.3.2.1p4), as at the return seam.
+    if (is_code_type(args[i]->type))
+    {
+      args[i] = address_of2tc(args[i]->type, args[i]);
+      changed = true;
+      continue;
+    }
+
+    if (!is_array_type(args[i]->type))
       continue;
 
     // address_of2t's type is pointer-to-<subtype>, so pass the parameter's
