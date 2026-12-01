@@ -15,8 +15,8 @@
 /// operational models are not checked. With \p races, also rejects global
 /// arrays. With \p deadlocks, also rejects pthread_exit, pthread_once and
 /// semaphores, and,
-/// with \p verifying, assumptions, which --deadlock-check keeps on the whole
-/// equation whatever the clocks say.
+/// with \p verifying, assumptions: --deadlock-check reads a failed one as a
+/// bound cut, so a wait done by an assumption would never be a deadlock.
 /// Logs the first construct outside that scope.
 bool partial_order_in_scope(
   const goto_functionst &goto_functions,

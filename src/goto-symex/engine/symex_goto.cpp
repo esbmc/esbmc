@@ -896,7 +896,9 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
     // prune threads that run earlier, so the frame keeps the guard instead.
     if (options.get_bool_option("partial-order"))
     {
-      if (!cur_state->call_stack.empty())
+      if (options.get_bool_option("deadlock-check"))
+        halt_thread_at_bound(guard);
+      else if (!cur_state->call_stack.empty())
         cur_state->top().halted = true;
     }
     else if (!cur_state->guard.is_false())

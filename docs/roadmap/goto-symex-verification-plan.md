@@ -9421,7 +9421,10 @@ on both solvers).
 
 **Residuals, all aborting on master too.** An array of vectors is now a nested
 SMT array, which `--array-flattener` rejects (`Can't create array of arrays`)
-and Boolector presumably also rejects. Aborts that persist on the same
+and Boolector presumably also rejects. **2026-12-01:** under `--array-flattener` a Release build
+did not abort on this but crashed with SIGSEGV (the `mk_array_symbol` assert is compiled out); it now
+reports `--array-flattener does not support arrays of vectors` (`array_of_vector_flattener`).
+Support itself is not done. Aborts that persist on the same
 constructs: `flatten_to_bitvector` has no vector case (a union holding
 `v4i a[2]`), the simplifier drops the lane index pushing a subscript through a
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of
@@ -13185,6 +13188,25 @@ guard work. That points at item 2 (a route that never builds the size-M merged
 value), not at more guard work. Each of the M arms of `arr` carries a `with`
 over a two-element array, which is the 7x. Nothing was changed. Not done:
 item 2, `altera_jtaguart`, Bitwuzla, a profile of `int`, the Mode C proof.
+
+**`arr`, re-measured and sampled (2026-12-01, Linux x86-64, Release, Z3
+4.8.12, master `849991988`).** Probe as above, one run each, "Symex completed",
+38 assignments throughout. `int` M = 128 / 256 / 512: 0.16 / 0.40 / 0.88 s.
+`arr` M = 128 / 256 / 512: 1.00 / 2.46 / 6.65 s, so `arr` still grows x2.5 to
+x2.7 per doubling and costs 4 to 7x `int`. Callgrind of `arr`, total
+instructions at M = 64 / 128 / 256: 4.57 G / 6.85 G / 12.00 G; the start-up
+share is not separated, so the growth is read from the last two (x3 in the
+increment). At M = 256, `malloc` and `free` are about 40% of self cost and
+`expr2t::clone` 2%, so the cost is many short-lived nodes, not detaching
+shared ones. Inclusive: `symex_assign_member_arms` 50%, of which
+`symex_assign_symbol` 44% (`simplify` 23%, `goto_symex_statet::assignment`
+14.5%) and the dereference that builds the arms 14%. Stack samples of an
+M = 1024 run (14 gdb samples) land in `rename` and `assignment` under the
+final `symex_assign_array` of `ports = with(ports, 0, merged)`, which is the
+write of the size-M merged value, not the per-arm collection. This agrees with
+the entry above: item 2 (no size-M merged value) is the next change, and it is
+too large to start without a design. Nothing was changed. Not done: item 2,
+a symbol-level breakdown of the allocations, Bitwuzla, `altera_jtaguart`.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 

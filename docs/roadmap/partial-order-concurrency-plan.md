@@ -196,8 +196,10 @@ object.
 
 `--deadlock-check` frees a stop time: the events before it are a prefix, and
 only its locks need a release. The claim is that no prefix leaves main, and
-every other thread with events left, waiting on a held mutex or on a join;
-the other claims need every thread to finish. Condition waits, which wake at
+every other thread with events left, waiting on a held mutex or on a join.
+The other claims are checked on every prefix that reaches them: the claim's
+thread and its spawn have run that far, and the prefix reaches no HALT (a
+bound cut or a failed assumption). Condition waits, which wake at
 will here, and `pthread_exit`, which lets threads outlive main, are rejected
 under the check.
 
@@ -238,8 +240,9 @@ disagreements:
   records a HALT event instead of that assumption, and a join on a halted
   thread does not return, so only the joiner's later events and claims
   drop out; a thread halted inside an atomic section keeps every other
-  event before it (`partial_order_loop_bound*`). `--deadlock-check` keeps
-  the assumption. A lock may also wait forever: the thread halts before it,
+  event before it (`partial_order_loop_bound*`). Under `--deadlock-check`
+  no claim counts an execution that reaches the HALT
+  (`partial_order_deadlock_*cut*`). A lock may also wait forever: the thread halts before it,
   so a mutex that is never released, because its holder stopped at a bound
   or ended, no longer hides the other threads' earlier violations
   (`partial_order_lock_*`). A recursion past its bound now also records a

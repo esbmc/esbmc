@@ -160,8 +160,8 @@ void goto_symext::recursion_bound(
       claim(gen_false_expr(), "recursion unwinding assertion");
 
     // The cut path must stay dead after the caller returns (issue #11263).
-    // --partial-order keeps the old behaviour: its memory model reads a path
-    // that ends early as a finished thread.
+    // --partial-order without --deadlock-check keeps the old behaviour: its
+    // memory model reads a path that ends early as a finished thread.
     if (!options.get_bool_option("partial-order"))
     {
       expr2tc now_guard = cur_state->guard.as_expr();
@@ -170,6 +170,10 @@ void goto_symext::recursion_bound(
       target->assumption(now_guard, not_now, cur_state->source, first_loop);
       cur_state->guard.make_false();
     }
+    else if (
+      options.get_bool_option("deadlock-check") &&
+      halt_thread_at_bound(gen_true_expr()))
+      cur_state->guard.make_false();
   }
   else if (halt_thread_at_bound(gen_true_expr()))
     cur_state->guard.make_false();

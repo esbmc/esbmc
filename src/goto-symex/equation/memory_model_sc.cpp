@@ -138,8 +138,11 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   for (const auto &step : steps)
     if (step.is_event() && !step.ignore)
       threads.insert(step.source.thread_nr);
-  block_on_halted_joins(steps);
+  if (!deadlocks)
+    block_on_halted_joins(steps);
   collect(steps);
+  if (deadlocks)
+    uncut = cuts_not_reached();
   program_order();
   write_order();
   read_from();
@@ -150,8 +153,7 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
     data_races();
   if (deadlocks)
   {
-    complete_runs_only(steps);
-    complete_runs_only(claims);
+    reached_claims_only(steps);
     claim_no_deadlock();
   }
 
@@ -376,7 +378,7 @@ void memory_model_sct::atomic_sections()
         begin = id;
       else if (type == symex_targett::ATOMIC_END && depth > 0 && --depth == 0)
         isolate(begin, id);
-      else if (type == symex_targett::HALT && depth > 0)
+      else if (type == symex_targett::HALT && depth > 0 && !deadlocks)
         halt_inside(begin, id);
       else if (depth > 0)
         in_atomic.insert(id);
@@ -487,6 +489,10 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
   if (is_false(common))
     return;
   std::vector<expr2tc> adjacent{common, or2tc(before(a, b), before(b, a))};
+  // An undone lock orders nothing, so both accesses must have happened, in an
+  // execution that reaches no cut.
+  if (deadlocks)
+    adjacent.insert(adjacent.end(), {done(a), done(b), uncut});
   for (size_t c = 0; c < events.size(); ++c)
     if (c != a && c != b && !is_atomic_bound(c))
       adjacent.push_back(implies2tc(
@@ -542,6 +548,7 @@ void memory_model_sct::claim_no_deadlock()
   symex_target_equationt::SSA_stept &step = claims.back();
   step.type = symex_targett::ASSERT;
   step.guard = gen_true_expr();
+  all_wait.push_back(uncut);
   step.cond_neg = conjunction(all_wait);
   step.cond = not2tc(step.cond_neg);
   step.source = events[main_it->second.back()].step->source;
@@ -593,23 +600,49 @@ expr2tc memory_model_sct::held(
   return disjunction(held);
 }
 
-/// Each claim other than the deadlock one is violated only by an execution
-/// that runs every thread to its end, as without a stop time.
-void memory_model_sct::complete_runs_only(
+/// A claim is violated by a prefix that reaches it: its thread's spawn and
+/// earlier events have happened. Other threads need not finish, so a run that
+/// deadlocks after the claim, or holds a mutex past a bound cut, still counts.
+void memory_model_sct::reached_claims_only(
   symex_target_equationt::SSA_stepst &steps) const
 {
-  std::vector<expr2tc> all;
-  for (const auto &[thread, ids] : per_thread)
-    all.push_back(finished(thread));
-  const expr2tc all_finished = conjunction(all);
+  std::map<unsigned, expr2tc> reached;
+  auto upto = [this, &reached](unsigned thread) -> expr2tc & {
+    return reached.try_emplace(thread, uncut).first->second;
+  };
+  for (size_t s : spawns)
+  {
+    expr2tc &r = upto(thread_of(*events[s].step));
+    r = and2tc(r, implies2tc(events[s].step->guard, done(s)));
+  }
 
+  size_t id = 0;
   for (auto &step : steps)
-    if (step.is_assert())
+  {
+    expr2tc &r = upto(step.source.thread_nr);
+    if (step.is_event() && !step.ignore)
     {
-      step.cond = implies2tc(all_finished, step.cond);
-      if (!is_nil_expr(step.cond_neg))
-        step.cond_neg = and2tc(all_finished, step.cond_neg);
+      assert(events[id].step == &step);
+      r = and2tc(r, implies2tc(step.guard, done(id++)));
     }
+    else if (step.is_assert())
+    {
+      step.cond = implies2tc(r, step.cond);
+      if (!is_nil_expr(step.cond_neg))
+        step.cond_neg = and2tc(r, step.cond_neg);
+    }
+  }
+}
+
+/// With \p deadlocks a HALT marks a bound cut or a failed assumption, and an
+/// execution that reaches one is not counted.
+expr2tc memory_model_sct::cuts_not_reached() const
+{
+  std::vector<expr2tc> all;
+  for (size_t id = 0; id < events.size(); ++id)
+    if (events[id].step->type == symex_targett::HALT)
+      all.push_back(implies2tc(events[id].step->guard, not2tc(done(id))));
+  return conjunction(all);
 }
 
 expr2tc memory_model_sct::finished(unsigned thread) const
