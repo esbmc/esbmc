@@ -293,9 +293,9 @@ TEST_CASE("materialize preserves every byte", "[core][util][filesystem]")
   const std::string dir =
     fs.materialize("/esbmc-vfs/bytes-test", "esbmc-test-%%%%-%%%%");
   std::ifstream in(dir + "/data.bin", std::ios::binary);
-  const std::string read(
+  const std::string contents(
     (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  REQUIRE(read == std::string(data, sizeof(data)));
+  REQUIRE(contents == std::string(data, sizeof(data)));
 }
 
 TEST_CASE("materialize writes a subtree once", "[core][util][filesystem]")
