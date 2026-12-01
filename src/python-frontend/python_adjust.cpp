@@ -401,6 +401,17 @@ void python_adjust::adjust_expr(expr2tc &expr)
       expr = dereference2tc(
         i.type, add2tc(i.source_value->type, i.source_value, idx));
     }
+    else if (is_empty_type(i.source_value->type))
+    {
+      // clang_c_adjust::adjust_index: a base that is neither array, vector
+      // nor pointer becomes *((T *)&base + i). An index2t over an empty
+      // source reaches goto_check, which takes its array size.
+      const type2tc ptr_type = pointer_type2tc(i.type);
+      expr2tc addr =
+        address_of2tc(pointer_type2tc(i.source_value->type), i.source_value);
+      expr = dereference2tc(
+        i.type, add2tc(ptr_type, typecast2tc(ptr_type, addr), idx));
+    }
     else
     {
       expr2tc source = i.source_value;
