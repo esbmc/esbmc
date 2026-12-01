@@ -19,10 +19,16 @@ set(Python3_FIND_STRATEGY LOCATION)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 file(GLOB_RECURSE python_frontend_sources CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/*.py")
+# The cache is keyed by the set of sources too, and a removed one is no
+# dependency that changed. Written only when the list differs.
+string(REPLACE ";" "\n" python_frontend_source_list "${python_frontend_sources}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/python_frontend_sources.txt
+     CONTENT "${python_frontend_source_list}\n" @ONLY)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/model_cache.pickle
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/parser/model_cache.py
           ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/model_cache.pickle
   DEPENDS ${python_frontend_sources}
+          ${CMAKE_CURRENT_BINARY_DIR}/python_frontend_sources.txt
   COMMENT "Canonicalising the Python operational models"
   VERBATIM)
 mangle(${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.c
