@@ -200,6 +200,8 @@ static std::vector<expr2tc> ieee_value_operands(const expr2tc &expr)
 static expr2tc
 replace_subexpr(const expr2tc &e, const expr2tc &from, const expr2tc &to)
 {
+  if (is_nil_expr(e))
+    return e;
   if (e == from)
     return to;
   expr2tc copy = e;
@@ -318,12 +320,6 @@ void rw_sett::read_write_rec(
 
     // Each branch is accessed through the enclosing selectors, so the
     // accessed object is original_expr with the conditional replaced by it.
-    const auto branch_access = [&](const expr2tc &branch) {
-      return is_nil_expr(original_expr)
-               ? original_expr
-               : replace_subexpr(original_expr, expr, branch);
-    };
-
     guard2tc true_guard(guard);
     true_guard.add(if_expr.cond);
     read_write_rec(
@@ -332,7 +328,7 @@ void rw_sett::read_write_rec(
       w,
       suffix,
       true_guard,
-      branch_access(if_expr.true_value),
+      replace_subexpr(original_expr, expr, if_expr.true_value),
       dereferenced);
 
     guard2tc false_guard(guard);
@@ -343,7 +339,7 @@ void rw_sett::read_write_rec(
       w,
       suffix,
       false_guard,
-      branch_access(if_expr.false_value),
+      replace_subexpr(original_expr, expr, if_expr.false_value),
       dereferenced);
   }
   else if (is_typecast2t(expr) || is_nearbyint2t(expr))
@@ -358,8 +354,8 @@ void rw_sett::read_write_rec(
                                               : to_nearbyint2t(expr).from;
     read_write_rec(from, r, w, suffix, guard, original_expr, dereferenced);
   }
-  else if (std::vector<expr2tc> values = ieee_value_operands(expr);
-           !values.empty())
+  else if (
+    std::vector<expr2tc> values = ieee_value_operands(expr); !values.empty())
   {
     for (const expr2tc &v : values)
       read_write_rec(v, r, w, suffix, guard, original_expr, dereferenced);
