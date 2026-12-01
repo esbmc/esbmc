@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-30; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-01; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13139,6 +13139,23 @@ change, with 166 assignments both ways. `--program-only` on
 the `arr` probe at M = 512 does not finish in 20 s on the base build (the
 `c_expr2stringt::get_symbols` printer), so the times above are the "Symex
 completed" line, taken before the print.
+
+**Item 1, subject interning (2026-12-01, Linux x86-64, Release, Z3, master
+`8a556e9d6`).** Stack samples (gdb) of `s9785_int` at M = 1024 put 4 of 12
+samples in `collect_arm_ranges`, inside `expr2t::cmp`. The subjects the arms
+bound are a distinct `sub`/`modulus` expression per arm, so the list grew with
+M and `index_of` compared each new subject against all of them by deep
+comparison: Θ(M²) deep compares per store. Subjects are now interned through a
+hash index (`arm_subject_table`), so only equal-hash subjects are compared.
+A probe as above (8 stores, `--no-slice --unwind 1`, "Symex completed", three
+runs each), before / after: `int` M = 512 0.93 to 1.05 / 0.60 to 0.72 s,
+M = 1024 3.8 to 4.0 / 1.5 to 1.8 s, M = 2048 11.0 to 11.9 / 4.2 to 4.9 s; growth
+per doubling ×3.7 and ×2.9 before, ×2.4 and ×2.8 after. Assignments are 37 both
+ways. `arr` is unchanged (M = 1024 12.0 to 12.1 / 12.3 to 13.0 s), so its cost is
+elsewhere. A hull shortcut for the pairwise `arm_ranges_disjoint` test was
+tried and dropped: it hit on every arm and changed nothing outside noise. Not
+done: the `arr` profile, item 2, `altera_jtaguart`, Bitwuzla, the corpus oracles
+and the Mode C proof.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
