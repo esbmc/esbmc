@@ -5644,6 +5644,12 @@ static expr2tc handle_symmetric_cases(const expr2tc &a, const expr2tc &b)
   if (is_symbol2t(a) && is_index2t(b))
     return obj_equals_addr_of(to_index2t(b).source_value, a);
 
+  // Array element vs string literal: `&"x"[0]` is in the object `&"x"`
+  if (is_index2t(a) && is_constant_string2t(b))
+    return obj_equals_addr_of(to_index2t(a).source_value, b);
+  if (is_constant_string2t(a) && is_index2t(b))
+    return obj_equals_addr_of(to_index2t(b).source_value, a);
+
   // Struct member vs base symbol
   if (is_member2t(a) && is_symbol2t(b))
     return obj_equals_addr_of(to_member2t(a).source_value, b);

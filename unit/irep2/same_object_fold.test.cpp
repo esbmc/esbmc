@@ -54,6 +54,26 @@ TEST_CASE("an element roots at its array", "[irep2][simplify]")
   REQUIRE(is_true(fold(addr(elem), addr(first))));
 }
 
+TEST_CASE("an element roots at its string literal", "[irep2][simplify]")
+{
+  auto literal = [](const char *text) {
+    type2tc arr_t = array_type2tc(get_uint8_type(), gen_ulong(2), false);
+    return constant_string2tc(
+      arr_t, irep_idt(text), constant_string_kindt::DEFAULT);
+  };
+  expr2tc x = literal("x");
+  expr2tc y = literal("y");
+  expr2tc first = index2tc(get_uint8_type(), x, gen_ulong(0));
+
+  REQUIRE(is_true(fold(addr(first), addr(x))));
+  REQUIRE(is_true(fold(addr(x), addr(first))));
+  REQUIRE(is_false(fold(addr(first), addr(y))));
+  REQUIRE(is_false(fold(addr(y), addr(first))));
+
+  expr2tc b = var(get_uint8_type(), "b");
+  REQUIRE(!is_constant_bool2t(fold(addr(first), addr(b))));
+}
+
 TEST_CASE("one name at two renaming levels is not decided", "[irep2][simplify]")
 {
   // A recursive call's local: x at frame 1 and x at frame 2 are two
