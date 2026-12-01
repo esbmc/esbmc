@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-30; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-01; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13139,6 +13139,27 @@ change, with 166 assignments both ways. `--program-only` on
 the `arr` probe at M = 512 does not finish in 20 s on the base build (the
 `c_expr2stringt::get_symbols` printer), so the times above are the "Symex
 completed" line, taken before the print.
+
+**Item 1, the subject lookup (2026-12-01, Linux x86-64, Release, Z3 4.8.12,
+master `8a556e9d6`).** Callgrind on `s9785_int` at M = 512 put the remaining
+growth in `expr2t::cmp`, 4x per doubling from M = 256, called from
+`collect_arm_ranges`. The subject of an arm is `(off % 160) - c`-shaped with a
+different `c` per arm, so `arm_subjects` holds about M distinct expressions
+(126 to 128 at M = 128) and `index_of` scanned it with a deep `==` for every
+conjunct: Θ(M²) comparisons per store. It is now an `unordered_map` keyed by
+the expression's hash. Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, "Symex completed", 38 assignments both times), before /
+after, `int` M = 1024, three runs each: 4.30 / 4.11 / 4.25 s and 2.12 / 1.87 /
+1.68 s. M = 256 0.31 / 0.35 s, M = 512 0.94 / 0.79 s, so the gain starts at
+M = 512. `arr` is unchanged within noise (M = 1024 13.4 to 13.8 s before and
+after) and its profile is still not taken. Growth per doubling for `int` is
+still about x2.5. Of 38 tests matching `struct_arm_guards`, `intptr_struct`,
+`github_9221`, `byte_update` and `github_9785_*` (the two
+`github_9785_int_base_stores` tests that did not finish in 280 s are not in the
+set), all pass. Not done: the broad `esbmc/` label (cut off at the 10-minute cap
+at about 920 of 3,920 tests, failures not inspected), Bitwuzla, `arr`, item 2,
+`altera_jtaguart`, the Mode C proof. No test pins the speed-up; the verdict
+tests pass without it.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
