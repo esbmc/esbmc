@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --deadlock-check --multi-property
+^ *PASSED +\[t2\.assertion\.1\] +line +8 +assertion 0$
