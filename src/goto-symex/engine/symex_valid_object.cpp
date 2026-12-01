@@ -120,8 +120,7 @@ bool goto_symext::resolve_by_value_set(
 
 /// Decide VALID_OBJECT from the object the value set names, if it names one.
 ///
-/// is_valid_object() answers false for every automatic object: the scope
-/// tracking it would need is #if 0'd out at the end of this file. The syntactic
+/// is_valid_object() answers false for every automatic object. The syntactic
 /// path never reaches it, because a named object returns its declared extent
 /// and drops this conjunct. Do the same once the value set has named the
 /// object, which is valid for as long as it is live (#7464); the extent is
@@ -254,29 +253,6 @@ bool goto_symext::is_valid_object(const symbolt &symbol)
   // dynamic?
   if (symbol.get_type().dynamic())
     return false;
-
-// current location?
-#if 0
-  // XXX jmorse - disabled on moving local_variables to name records. It only
-  // ever contains l1 names; any lookup of symbol.name isn't going to work
-  // because that's a global name.
-  //
-  // XXX re-enable to be able to check for stack-var-out-of-scope problems
-  if(cur_state->source.is_set &&
-     cur_state->source.pc->local_variables.find(symbol.name)!=
-     cur_state->source.pc->local_variables.end())
-    return true;
-
-  // search call stack frames
-  for(goto_symext::statet::call_stackt::const_iterator
-      it=cur_state->call_stack.begin();
-      it!=cur_state->call_stack.end();
-      it++)
-    if(it->calling_location.is_set &&
-       it->calling_location.pc->local_variables.find(symbol.name)!=
-       it->calling_location.pc->local_variables.end())
-      return true;
-#endif
 
   return false;
 }
