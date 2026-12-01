@@ -8,6 +8,8 @@
 #include <util/irep/migrate.h>
 #include <util/message/message.h>
 
+#include <unordered_set>
+
 std::string indent_str_irep2(unsigned int indent);
 
 // Parameter names are not part of a function's type (C++ [dcl.fct]p5, C11
@@ -501,5 +503,18 @@ irep_idt quantifier_bound_name(const expr2tc &binder);
 /** As quantifier_bound_name, but empty unless @p binder is (a typecast of)
  *  address_of(symbol), i.e. unless it names the bound variable directly. */
 irep_idt quantifier_direct_bound_name(const expr2tc &binder);
+
+/** Whether an object of @p type can hold a pointer. Conservative on an
+ *  unresolved tag. */
+bool holds_pointer(const type2tc &type);
+
+/** Whether @p root casts an integer other than a null pointer constant to a
+ *  pointer, or reads a pointer out of the bytes of another object, as a union
+ *  member or a memcpy into a pointer does (#10798). Subterms in @p seen are
+ *  skipped and added to it. */
+bool casts_int_to_pointer(
+  const expr2tc &root,
+  std::unordered_set<const expr2t *> &seen);
+bool casts_int_to_pointer(const expr2tc &root);
 
 #endif /* UTIL_IREP2_UTILS_H_ */

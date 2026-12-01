@@ -3,6 +3,9 @@
 #include <util/lang/c_types.h>
 #include <util/irep/pad_names.h>
 
+#include <algorithm>
+#include <functional>
+
 void make_not(expr2tc &expr)
 {
   if (is_true(expr))
@@ -717,4 +720,46 @@ irep_idt quantifier_direct_bound_name(const expr2tc &binder)
 {
   const expr2tc sym = strip_typecasts(binder);
   return is_address_of2t(sym) ? quantifier_bound_name(sym) : irep_idt();
+}
+
+bool holds_pointer(const type2tc &type)
+{
+  if (is_pointer_type(type) || is_symbol_type(type))
+    return true;
+  if (is_array_type(type) || is_vector_type(type))
+    return holds_pointer(array_or_vector_subtype(type));
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const std::vector<type2tc> members = struct_union_members(type);
+  return std::any_of(members.begin(), members.end(), holds_pointer);
+}
+
+bool casts_int_to_pointer(
+  const expr2tc &root,
+  std::unordered_set<const expr2t *> &seen)
+{
+  bool found = false;
+  std::function<void(const expr2tc &)> walk = [&](const expr2tc &e) {
+    if (!e || found || !seen.insert(e.get()).second)
+      return;
+    if (is_typecast2t(e) && is_pointer_type(e->type))
+    {
+      const expr2tc &from = to_typecast2t(e).from;
+      found = !is_pointer_type(from->type) &&
+              !(is_constant_int2t(from) && to_constant_int2t(from).value == 0);
+    }
+    else if (
+      is_byte_update2t(e) ||
+      (is_member2t(e) && is_union_type(to_member2t(e).source_value->type)))
+      found = holds_pointer(e->type);
+    e->foreach_operand([&](const expr2tc &op) { walk(op); });
+  };
+  walk(root);
+  return found;
+}
+
+bool casts_int_to_pointer(const expr2tc &root)
+{
+  std::unordered_set<const expr2t *> seen;
+  return casts_int_to_pointer(root, seen);
 }
