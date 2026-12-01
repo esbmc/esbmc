@@ -743,9 +743,8 @@ andersent::node_id andersent::eval_value(const expr2tc &r, unsigned loc)
     return unconstrained();
 
   // A nameable l-value read as a value: its own node already holds its targets.
-  if (
-    const expr2tc base = base_object(r);
-    is_symbol2t(base) || is_dynamic_object2t(base))
+  if (const expr2tc base = base_object(r);
+      is_symbol2t(base) || is_dynamic_object2t(base))
     return get_node(base);
 
   if (
@@ -1057,6 +1056,28 @@ void andersent::handle_other(const expr2tc &code, unsigned loc)
   widen_call(expr2tc(), args, loc);
 }
 
+/// Symex assigns `p = &obj` from an assumed `p == &obj`
+/// (goto_symext::propagate_assume_equality), so read the equality as a store.
+void andersent::handle_assume(const expr2tc &guard, unsigned loc)
+{
+  expr2tc c = guard;
+  while (is_typecast2t(c))
+    c = to_typecast2t(c).from;
+  if (!is_equality2t(c))
+    return;
+  const auto strip = [](expr2tc e) {
+    while (is_typecast2t(e) && to_typecast2t(e).from->type == e->type)
+      e = to_typecast2t(e).from;
+    return e;
+  };
+  const expr2tc lhs = strip(to_equality2t(c).side_1);
+  const expr2tc rhs = strip(to_equality2t(c).side_2);
+  if (is_symbol2t(lhs) && is_address_of2t(rhs))
+    handle_assign(lhs, rhs, loc);
+  else if (is_symbol2t(rhs) && is_address_of2t(lhs))
+    handle_assign(rhs, lhs, loc);
+}
+
 void andersent::collect_constraints(const goto_functionst &goto_functions)
 {
   // Code the entry point never reaches cannot write anything; a linked model
@@ -1077,10 +1098,11 @@ void andersent::collect_constraints(const goto_functionst &goto_functions)
 
     forall_goto_program_instructions (i_it, f_it->second.body)
     {
+      const unsigned loc = i_it->location_number;
+      if (i_it->is_assume())
+        handle_assume(i_it->guard, loc);
       if (is_nil_expr(i_it->code))
         continue;
-
-      const unsigned loc = i_it->location_number;
 
       if (i_it->is_assign())
       {

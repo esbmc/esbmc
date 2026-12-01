@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto-slice --no-pointer-check
+^VERIFICATION FAILED$

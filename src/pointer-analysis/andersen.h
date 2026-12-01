@@ -346,6 +346,7 @@ protected:
   /// Lowers an OTHER instruction: the ones that only read are dropped, the
   /// rest may write through any pointer operand.
   void handle_other(const expr2tc &code, unsigned location_number);
+  void handle_assume(const expr2tc &guard, unsigned location_number);
 
   /// Binds arguments to formals and the return value to the LHS.
   void handle_function_call(
