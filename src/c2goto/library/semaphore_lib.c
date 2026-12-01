@@ -148,6 +148,18 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+int sem_getvalue(sem_t *__restrict __sem, int *__restrict __sval)
+{
+__ESBMC_HIDE:;
+  __ESBMC_atomic_begin();
+  sem_init_check(__sem);
+  // POSIX allows 0 or a negative count while threads wait; report 0.
+  int count = __ESBMC_sem_count_field(*__sem);
+  *__sval = count < 0 ? 0 : count;
+  __ESBMC_atomic_end();
+  return 0;
+}
+
 int sem_destroy(sem_t *__sem)
 {
 __ESBMC_HIDE:;
