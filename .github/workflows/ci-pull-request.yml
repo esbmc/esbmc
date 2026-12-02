@@ -54,7 +54,7 @@ jobs:
 
   linux-test-summary:
     name: linux-test-summary
-    needs: [linux-build, linux-regression, cpython-check]
+    needs: [linux-build, linux-regression, cpython-check, ci-helpers]
     if: ${{ always() }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
