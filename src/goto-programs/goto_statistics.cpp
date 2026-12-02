@@ -1,6 +1,20 @@
 #include <goto-programs/goto_statistics.h>
+#include <algorithm>
 #include <util/base/filesystem.h>
 #include <util/message/message.h>
+
+namespace
+{
+bool is_library_source(std::string file)
+{
+  if (file_operations::is_bundled_source(file))
+    return true;
+
+  std::replace(file.begin(), file.end(), '\\', '/');
+  return file.find("/c2goto/library/") != std::string::npos ||
+         file.find("/esbmc-python-astgen-") != std::string::npos;
+}
+} // namespace
 
 goto_statisticst collect_goto_statistics(const goto_functionst &functions)
 {
@@ -11,8 +25,8 @@ goto_statisticst collect_goto_statistics(const goto_functionst &functions)
       if (!instruction.is_backwards_goto())
         continue;
 
-      const bool library = file_operations::is_bundled_source(
-        instruction.location.get_file().as_string());
+      const bool library =
+        is_library_source(instruction.location.get_file().as_string());
       ++(library ? stats.library_loops : stats.user_loops);
     }
   return stats;
