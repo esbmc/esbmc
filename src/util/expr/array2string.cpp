@@ -4,7 +4,7 @@
 bool array2string(const symbolt &src, expr2tc &dest)
 {
   const type2tc &type = src.get_type2();
-  if (!is_array_type(type))
+  if (is_nil_type(type) || !is_array_type(type))
     return true;
 
   const type2tc &elem = to_array_type(type).subtype;
@@ -12,7 +12,7 @@ bool array2string(const symbolt &src, expr2tc &dest)
     return true;
 
   const expr2tc &value = src.get_value2();
-  if (!is_constant_array2t(value))
+  if (is_nil_expr(value) || !is_constant_array2t(value))
     return true;
 
   const std::vector<expr2tc> &members =
