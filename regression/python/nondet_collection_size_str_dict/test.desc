@@ -1,0 +1,5 @@
+CORE
+main.py
+--nondet-collection-size 10 --unwind 9
+holds at most 8 entries, not --nondet-collection-size 10
+^VERIFICATION SUCCESSFUL$

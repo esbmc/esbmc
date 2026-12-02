@@ -61,6 +61,8 @@ assert divide(10, b) >= 0
 
 `nondet_int()` and `__VERIFIER_nondet_int()` model Python's unbounded `int` as a 64-bit value and leave out `-2**63`, so they return a value in `[-(2**63 - 1), 2**63 - 1]` and `abs()` of one is always representable. A property that fails only outside that range is reported `VERIFICATION SUCCESSFUL`. Under `--ir`, `-2**63` is not left out ([#9923](https://github.com/esbmc/esbmc/pull/9923)).
 
+`nondet_list()` and `nondet_dict()` return a collection of 0 to 8 elements. `--nondet-collection-size N` changes that bound for every call that does not give its own `max_size`, so the bound can stay out of the program under test. A list of more than 8 elements is built partly in an ordinary loop, so `--unwind` must reach `N`, and that loop counts toward k under `--k-induction`. A dict with `str` keys still holds at most 8 entries, and ESBMC warns when `N` is larger.
+
 Use `__ESBMC_cover()` with `--multi-property` to check reachability of specific program points:
 
 ```python
