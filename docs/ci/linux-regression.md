@@ -4,9 +4,9 @@ The Linux tests of the PR workflow (`.github/workflows/ci-pull-request.yml`)
 run as:
 
 ```
-linux-build (build, bundle, producer tests) ─► 7 module jobs ─┐
-cpython-check (scripts/check_python_tests.sh) ───────────────┼─► linux-test-summary
-ci-helpers ────────────────────────────────────────────────┘
+Linux / Build ESBMC (llvm-22 DebugOpt) ─► 7 regression shards ─┐
+Linux / CPython regression check ─────────────────────────────┼─► Linux / Regression summary
+Linux / CI helper tests ──────────────────────────────────────┘
 ```
 
 - `linux-build` and `cpython-check` start together.
@@ -16,7 +16,7 @@ ci-helpers ───────────────────────
   Only that test step uses `continue-on-error`: its report is judged by the
   summary, so a test failure does not suppress the seven module jobs. Build,
   planning and bundle failures still block them.
-- `linux-test-summary` always runs and is the required check of the Linux
+- `Linux / Regression summary` always runs and is the required check of the Linux
   tests. It fails unless the build, the CPython check, `ci-helpers` and every
   module job succeeded, and every report holds the producer's plan and bundle
   with no problem. `ci-helpers` runs the partition, bundle, gate, harness-skip
@@ -119,7 +119,8 @@ A failure, a `Timeout`, a "Not Run" (missing executable), a repeated name or a
 truncated file fails it. The JUnit counters are not used: CTest counts a
 missing executable as skipped.
 
-`linux-test-summary` fails unless the build, the CPython check, `ci-helpers`
+`Linux / Regression summary` fails unless the build, the CPython check,
+`ci-helpers`
 and every module job succeeded, the producer published its plan and bundle digests,
 and the latest report of the producer and of
 every shard carries the producer's plan digest and bundle digest with no
@@ -135,7 +136,7 @@ old green producer report. An expired bundle means a new run.
 
 An administrator must update branch protection or the applicable ruleset:
 
-1. Require `linux-test-summary` and obtain a successful run on the current
+1. Require `Linux / Regression summary` and obtain a successful run on the current
    PR revision before merging. Older PRs must update their base or rerun
    with a revision containing the new workflow; an old green check is not
    evidence for the new gate.
