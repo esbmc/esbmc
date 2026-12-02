@@ -13,6 +13,7 @@ import ci_results
 import ci_selection
 import linux_tests
 from test_bundle import tool_project
+from test_selection import pr_suite
 
 SHARDS = ci_selection.shard_executors()
 
@@ -49,8 +50,7 @@ class SummaryTest(unittest.TestCase):
             "run", "--build-dir", self.build, "--plan", self.plan_path, "--probes", self.probes,
             "--executor", executor, "--out-dir", out
         ]
-        if executor != "producer":
-            args += ["--bundle-sha256", bundle]
+        args += ["--bundle-sha256", bundle]
         linux_tests.main(args)
 
     def set_tool_exit(self, code):
@@ -104,16 +104,22 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("python-2 ran bundle", text)
 
+    def test_a_producer_report_of_another_bundle_fails(self):
+        self.run_executor("producer", attempt=2, bundle="c" * 64)
+        code, text = self.summary()
+        self.assertEqual(code, 1, text)
+        self.assertIn("producer ran bundle", text)
+
     def test_a_report_of_another_plan_fails(self):
         with open(self.plan_path, encoding="utf-8") as fp:
             plan = json.load(fp)
         plan["digest"] = "f" * 64
         with open(self.plan_path, "w", encoding="utf-8") as fp:
             json.dump(plan, fp)
-        self.run_executor("numpy-1", attempt=2)
+        self.run_executor("numpy", attempt=2)
         code, text = self.summary()
         self.assertEqual(code, 1)
-        self.assertIn("numpy-1 ran plan " + "f" * 64, text)
+        self.assertIn("numpy ran plan " + "f" * 64, text)
 
     def test_the_latest_attempt_wins_even_when_it_fails(self):
         self.set_tool_exit(1)
@@ -121,6 +127,50 @@ class SummaryTest(unittest.TestCase):
         code, text = self.summary()
         self.assertEqual(code, 1)
         self.assertIn("c-and-tools: ctest exited", text)
+
+
+class ProducerReportTest(unittest.TestCase):
+
+    def test_producer_report_is_required_even_when_the_job_succeeds(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                tests = pr_suite()
+                for test in tests:
+                    test["command"] = [sys.executable, "-c", "assert 6 * 7 == 42"]
+                tests[0]["command"] = [sys.executable, "-c", f"assert {not fail}"]
+                tmp, build = ci_fixture.project(tests)
+                self.addCleanup(tmp.cleanup)
+                plan = ci_selection.make_plan(build)
+                plan_path = os.path.join(tmp.name, "plan.json")
+                probes = os.path.join(tmp.name, "probes.json")
+                for path, data in ((plan_path, plan), (probes, {})):
+                    with open(path, "w", encoding="utf-8") as stream:
+                        json.dump(data, stream)
+                results = os.path.join(tmp.name, "results")
+                for executor in plan["executors"]:
+                    code = linux_tests.main([
+                        "run", "--build-dir", build, "--plan", plan_path, "--probes", probes,
+                        "--executor", executor, "--bundle-sha256", "b" * 64, "--out-dir",
+                        os.path.join(results, f"linux-result-{executor}-1")
+                    ])
+                    self.assertEqual(code, int(fail and executor == "producer"))
+                args = [
+                    "summary", "--needs",
+                    needs(), "--results-dir", results, "--plan-digest", plan["digest"],
+                    "--bundle-sha256", "b" * 64
+                ]
+                self.assertEqual(linux_tests.main(args), int(fail))
+                latest = os.path.join(results, "linux-result-producer-2")
+                with self.assertRaises(FileNotFoundError):
+                    linux_tests.main([
+                        "run", "--build-dir", build, "--plan", plan_path, "--probes",
+                        os.path.join(tmp.name, "missing-probes.json"), "--executor", "producer",
+                        "--bundle-sha256", "b" * 64, "--out-dir", latest
+                    ])
+                self.assertFalse(os.path.exists(os.path.join(latest, "report.json")))
+                self.assertEqual(linux_tests.main(args), 1)
+                shutil.rmtree(os.path.join(results, "linux-result-producer-1"))
+                self.assertEqual(linux_tests.main(args), 1)
 
 
 class ExpectedFailureVerdictTest(unittest.TestCase):

@@ -24,7 +24,7 @@ def pr_suite():
         ci_fixture.regression("regression/esbmc-cpp11/lambda/d", "esbmc-cpp11/lambda/"),
     ]
     for label in ("numpy/", "python/"):
-        for test in ("t", "u"):
+        for test in ("t", "u", "v"):
             tests.append(ci_fixture.regression(f"regression/{label}{test}", label))
     for label in ci_selection.PYTHON_BENCHMARK_LABELS:
         tests.append(ci_fixture.regression(f"regression/{label}t", label))
@@ -51,8 +51,15 @@ class PlanTest(unittest.TestCase):
                          ["regression/esbmc/a[z3]", "regression/floats-regression/b"])
         self.assertEqual(sorted(executors["cpp"]),
                          ["regression/esbmc-cpp/cpp/c", "regression/esbmc-cpp11/lambda/d"])
-        self.assertEqual(sorted(executors["numpy-1"] + executors["numpy-2"]),
-                         ["regression/numpy/t", "regression/numpy/u"])
+        self.assertEqual(
+            set(executors), {
+                "producer", "numpy", "python-1", "python-2", "python-3", "python-benchmarks", "cpp",
+                "c-and-tools"
+            })
+        self.assertEqual(sorted(executors["numpy"]),
+                         ["regression/numpy/t", "regression/numpy/u", "regression/numpy/v"])
+        for shard, case in enumerate(("t", "u", "v"), 1):
+            self.assertEqual(executors[f"python-{shard}"], [f"regression/python/{case}"])
         self.assertEqual(len(executors["python-benchmarks"]),
                          len(ci_selection.PYTHON_BENCHMARK_LABELS))
 
@@ -76,7 +83,7 @@ class PlanTest(unittest.TestCase):
         anded = ci_selection.show_only(self.build, ["-LE", "^numpy/$", "-LE", "^python/$"])
         union = ci_selection.show_only(self.build, ["-LE", "^(numpy/|python/)$"])
         self.assertEqual(len(anded), len(pr_suite()))
-        self.assertEqual(len(union), len(pr_suite()) - 4)
+        self.assertEqual(len(union), len(pr_suite()) - 6)
 
     def test_a_build_without_the_pr_budget_is_refused(self):
         subprocess.run(["cmake", "-DESBMC_REGRESS_TIMEOUT=1200", self.build],
@@ -142,10 +149,12 @@ class InventoryTest(unittest.TestCase):
                     self.plan_of(tests)
 
     def test_a_module_smaller_than_its_shard_count_is_rejected(self):
-        # With one NumPy test, CTest's `-I 2,,2` does not select nothing: it
+        # With one Python test, CTest's `-I 2,,3` does not select nothing: it
         # repeats the test the first shard already has.
-        tests = [t for t in pr_suite() if t["name"] != "regression/numpy/u"]
-        with self.assertRaisesRegex(SelectionError, "selected by numpy-"):
+        tests = [
+            t for t in pr_suite() if t["name"] not in ("regression/python/u", "regression/python/v")
+        ]
+        with self.assertRaisesRegex(SelectionError, "selected by python-"):
             self.plan_of(tests)
 
     def test_an_empty_executor_is_rejected(self):

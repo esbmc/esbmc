@@ -20,7 +20,7 @@ class ResourcesTest(unittest.TestCase):
         inventory = Path(tmp.name) / "inventory.json"
         inventory.write_text('{"tests": []}', encoding="utf-8")
         junit = Path(tmp.name) / "junit.xml"
-        args = SimpleNamespace(out_dir=tmp.name, executor="numpy-1")
+        args = SimpleNamespace(out_dir=tmp.name, executor="numpy")
         self.assertEqual(linux_tests._timing_report(args, inventory, junit), [])
         junit.write_text("<testsuite>", encoding="utf-8")
         self.assertEqual(linux_tests._timing_report(args, inventory, junit), [])
@@ -43,7 +43,7 @@ class ResourcesTest(unittest.TestCase):
                 plan = {
                     "digest": "test",
                     "executors": {
-                        "numpy-1": [test["name"]]
+                        "numpy": [test["name"]]
                     },
                     "tests": {
                         test["name"]: record
@@ -58,7 +58,7 @@ class ResourcesTest(unittest.TestCase):
                     sys.executable,
                     str(helper), "run", "--build-dir", build, "--plan",
                     str(plan_path), "--probes",
-                    str(probes), "--executor", "numpy-1", "--out-dir",
+                    str(probes), "--executor", "numpy", "--out-dir",
                     str(out), "--jobs", "2"
                 ],
                                         capture_output=True,
@@ -82,7 +82,8 @@ class ResourcesTest(unittest.TestCase):
         tmp, build = ci_fixture.project(tests)
         self.addCleanup(tmp.cleanup)
         with open(os.path.join(tmp.name, "CMakeLists.txt"), "a", encoding="utf-8") as cmake:
-            cmake.write(f'include("{module}")\n')
+            cmake.write(f'list(APPEND CMAKE_MODULE_PATH "{module.parent}")\n')
+            cmake.write('include(RegressionMemory)\n')
             cmake.write('set(ESBMC_REGRESS_MEMORY_LIMIT 8192)\n')
             cmake.write('set(ESBMC_REGRESS_MEMORY_LIMIT_python 6144)\n')
             cmake.write('set(ESBMC_REGRESS_MEMORY_LIMIT_numpy 4096)\n')
