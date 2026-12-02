@@ -5033,3 +5033,17 @@ The six `irep2*` tests in the sample pass the flag in their own `test.desc`, so 
 it twice and ESBMC rejected the command line; they are not divergences and are excluded.
 
 Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP.
+
+## 97. A third Python A/B stride sample: no divergence (2026-12-02)
+
+§95 and §96 each found a difference. This sample takes every twenty-fourth CORE test under
+`regression/python` from the eleventh, in directory order: 392 tests. Each runs with the options of
+its `test.desc` and a 40 s limit, with and without `--python-irep2-adjust-only`, under Z3; the
+first `VERIFICATION` or `ERROR` line is compared. Tests whose own flags name `irep2` are skipped.
+
+No test differs in verdict, error or abort. The sample overlaps §96's by construction only where
+the two strides coincide. It does not measure property counts, claim lists or run time, so §96's
+two non-verdict findings are not extended or closed by it.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP,
+the rest of the Python suite.
