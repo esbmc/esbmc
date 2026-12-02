@@ -73,6 +73,8 @@ struct property_resultt
   property_verdictt verdict;
   std::string note;
   property_locationt loc;
+  /// The claim was discharged only because the path to it is infeasible.
+  bool vacuous = false;
 };
 
 /// One verdict per property for a whole verification run.
@@ -88,6 +90,8 @@ class property_verdict_tablet
 public:
   /// Records \p verdict for \p property at \p loc, annotated with \p note.
   /// Keeps the dominant verdict when the property has already been checked.
+  /// A \p vacuous discharge is Unknown, but yields to a real Passed: one
+  /// thread interleaving can make a claim unreachable while another reaches it.
   /// Safe to call from parallel solver threads.
   ///
   /// \p loc is required rather than defaulted: the report sorts and groups on
@@ -97,7 +101,8 @@ public:
     const std::string &property,
     property_verdictt verdict,
     const property_locationt &loc,
-    const std::string &note = "");
+    const std::string &note = "",
+    bool vacuous = false);
 
   /// Raises every NotChecked entry recorded since the last begin_round() or
   /// clear() to Passed. Call only once the run has established that *all*

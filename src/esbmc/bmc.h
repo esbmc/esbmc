@@ -114,11 +114,14 @@ protected:
   /// Whether the invariant leaves one claim no way to be avoided (#10642).
   bool invariant_refutes(const symex_target_equationt &eq, size_t claim_index);
 
-  // Set by the vacuity probe when at least one kept claim discharged
-  // vacuously; consulted by report_result to map the final verdict from
-  // SUCCESSFUL to UNKNOWN. Atomic because multi_property_check writes from
-  // parallel job threads.
-  std::atomic<bool> vacuity_detected{false};
+  // Set by the vacuity probe: a claim maps to true while every thread
+  // interleaving that reached it discharged it vacuously. Consulted by
+  // report_result to map the final verdict from SUCCESSFUL to UNKNOWN.
+  // Guarded because multi_property_check writes from parallel job threads.
+  void note_vacuity(const std::string &claim_key, bool vacuous);
+  bool vacuity_detected() const;
+  mutable std::mutex vacuity_mutex;
+  std::map<std::string, bool> vacuous_claims;
 
   // Set when a violated claim was only violated downstream of a
   // --loop-invariant-check havoc; consulted by report_result to map a verdict
