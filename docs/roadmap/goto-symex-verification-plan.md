@@ -12976,6 +12976,24 @@ can see it without a clock. Symex alone, `--no-unwinding-assertions
 1.111 s, ×1.9 to ×2.3 per doubling. Not done: Bitwuzla, claim counts over the
 full corpus, the Mode C proof.
 
+**Re-confirmed on master (2026-12-02, Linux x86-64, Release, Z3 4.8.12,
+Ubuntu 24.04, LLVM 18, master `8c8d9b190`).** `scalbrk` and `scalret` with
+`--unwind N --no-unwinding-assertions --smt-formula-only`, one run each, N =
+400 / 800 / 1600 / 3200 / 6400 / 12800. `scalbrk` symex 0.054 / 0.114 / 0.246 /
+0.583 / 1.11 / 2.53 s, slicing 0.011 / 0.030 / 0.100 / 0.185 / 0.586 / 1.27 s,
+encoding 0.013 / 0.040 / 0.126 / 0.227 / 0.830 / 1.92 s. `scalret` symex 0.085 /
+0.121 / 0.246 / 0.597 / 1.14 / 2.58 s. Growth is x1.9 to x2.4 per doubling in
+all three passes; assignments are 14N + 16 before slicing. The problem does not
+reproduce, so Q1 stays closed on growth. `q1_exit_merge_growth{,_fail}`,
+`q3_exit_merge_pointer{,_fail}`, `q6_uintptr_var_stale_pointer{,_fail}` and
+`irep2guardalgebratest` pass. `ctest -L 'esbmc/' -j3 --timeout 45`, cut at the
+10-minute cap after 756 of 3,950 tests: the four failures (`02_eureka23`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `gcc_popcount_01`) are the ones
+earlier entries record as failing on master in this sandbox. The build used
+`-DENABLE_BUNDLE_LIBC_32BIT=Off`, because the 32-bit libc model does not build
+with LLVM 18 here (`_Float16` in `neon.c`). Not done: Bitwuzla, claim counts
+over the full corpus, the Mode C proof.
+
 #### Q2. The guard walks clone every node they pass (P2, symex, constant factor)
 
 `cached_prefix_expr` (`irep2_guard.cpp:131`) and `common_pointer_prefix_size`
