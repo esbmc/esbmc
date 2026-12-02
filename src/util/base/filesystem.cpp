@@ -516,5 +516,6 @@ void file_operations::create_path_and_write(
   if (!boost::filesystem::exists(p.parent_path()))
     boost::filesystem::create_directories(p.parent_path());
 
-  std::ofstream(path).write(s, n);
+  // Text mode would rewrite line ends on Windows, and not every file is text.
+  std::ofstream(path, std::ios::binary).write(s, n);
 }
