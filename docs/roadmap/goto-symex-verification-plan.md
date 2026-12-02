@@ -13558,6 +13558,30 @@ one. The 16, 4 formula has 161 `int_to_ptr` symbols in both. This is the probe
 the previous entry asked for. Not done: the prototype was not rebuilt, so
 whether it removes the slowness is unmeasured; Bitwuzla; the corpus.
 
+**The prototype on the slow probe, and why it is unsound (2026-12-02, Linux
+x86-64, Release, Z3 4.8.12 only, master `010b913e3`).** The `constant_propagation`
+prototype was rebuilt: it carries `(uintptr_t)p` when `p` is a symbol, or a
+member or index of one with a symbol-and-constant index, so `(T *)a` folds back
+to `p`. Probe is `var` with nondet globals and `s != 123456789 || nondet_int()`,
+flags of §16.6, "Runtime decision procedure", one run each, master / prototype,
+N, C = 16, 4 / 16, 8 / 32, 8: 2.5 / 0.6 s, 27.7 / 2.3 s, 171 / 10.7 s. The
+formula has no `int_to_ptr` symbol under the prototype; `nest_16_8` on master is
+1.0 s, so the fold brings `var` to the adjacent-cast cost. It is not kept,
+because it changes verdicts. With `int *p = nondet_int() ? &x : &y; uintptr_t a
+= (uintptr_t)p; p = &z; int *q = (int *)a;`, the fold rewrites `q` to `p#1`,
+and a read of `*q` is probably dereferenced against `p`'s value set after the
+strong update, `{z}` (hypothesis; only the verdicts were observed). `q6_uintptr_var_stale_pointer` (assert `*q == 1 || *q == 2`) is
+`VERIFICATION SUCCESSFUL` on master and a false `FAILED` under the prototype;
+`_fail` (assert `*q == 3`) is `FAILED` on master and a false `SUCCESSFUL`
+under it. So a carried read of a pointer that is later strongly updated is not safe
+(#10940's question), and the fold needs the source's value as of the cast. Both tests pass on master and are pinned so any
+future fold meets them. Of 944 `regression/esbmc/` tests run under the prototype
+before the 10-minute cap, the only failures (`02_eureka23`, `gcc_popcount_01`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`) fail on master too, so the
+corpus does not see this. Not done: a fold that keeps the source's value set
+(for example only when the source symbol is not assigned again before the
+cast, or by copying the value set entry to `a`), Bitwuzla, the full corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
