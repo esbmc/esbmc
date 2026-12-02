@@ -2999,3 +2999,23 @@ within the 2x bar against w8.
 Not measured: Bitwuzla (not built here), trace text under Bitwuzla, the
 assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
 stays unmet on those.
+
+### 8.55 Phase 3: assert-enabled sample on master `b1b0f45a2`
+
+Z3 (Ubuntu 24.04 `libz3` package), `CMAKE_BUILD_TYPE=Debug` (asserts live,
+no `-O1`), `-DENABLE_BUNDLE_LIBC_32BIT=Off` because the 32-bit libc model does
+not build with the sandbox's clang 18 (`_Float16`). Every twentieth directory
+of `regression/esbmc`, `regression/esbmc-cpp/cpp` and
+`regression/field-sensitivity` at offset 3 (274), `CORE` tests only, tests that
+name a solver, k-induction, parallel, witness, multi-property, termination,
+incremental, CHERI, LTL or the flag skipped: 208 run, each command without and
+with `--field-sensitive-ssa`, 25 s per run, 4 in parallel, first `VERIFICATION`
+line compared. This is a different slice from §8.49, not a replacement.
+
+- Verdict changes: 0. Neither side gave a verdict (timeout) in 5 tests.
+- Output with the flag containing a failed assertion, invariant violation,
+  abort or segmentation fault that the run without it lacks: 0.
+
+Not measured: Bitwuzla, the full suites, the Python suite, trace-text
+classification, the unreachability harnesses, SV-COMP. The Phase 3 gate stays
+unmet on those.

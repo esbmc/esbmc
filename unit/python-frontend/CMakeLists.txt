@@ -43,7 +43,9 @@ if(_python_model_diff_interp)
     add_test(NAME python_model_diff
              COMMAND ${_python_model_diff_interp} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(python_model_diff PROPERTIES LABELS "python")
+    # test_parser_bytecode.py checks what the binary bundles.
+    set_tests_properties(python_model_diff PROPERTIES LABELS "python"
+      ENVIRONMENT "ESBMC_BINARY=$<TARGET_FILE:esbmc>")
   else()
     message(STATUS "python_model_diff: pytest/hypothesis not found, skipping")
   endif()

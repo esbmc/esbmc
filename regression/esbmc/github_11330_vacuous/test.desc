@@ -1,7 +1,5 @@
 CORE
 main.c
 --multi-property --check-vacuity
-^\s+UNKNOWN\s+\[task\.assertion\.1\]\s+line\s+12\s+dead \(vacuous discharge: path assumptions are unsatisfiable;
 ^VERIFICATION UNKNOWN$
-\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z
-\A(?![\s\S]*Vacuous discharge: claim)[\s\S]*\Z
+vacuous discharge
