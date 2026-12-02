@@ -737,8 +737,8 @@ void goto_symext::symex_assign_symbol(
   // Special case when the lhs is an array access, we need to get the
   // right symbol for the index
   expr2tc new_lhs = full_lhs;
-  if (is_index2t(new_lhs))
-    cur_state->rename(to_index2t(new_lhs).index);
+  for (expr2tc *e = &new_lhs; is_index2t(*e); e = &to_index2t(*e).source_value)
+    cur_state->rename(to_index2t(*e).index);
 
   if (is_member_ref2t(rhs))
     // In pointer-to-member, the following assignment will occur:
