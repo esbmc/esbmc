@@ -3819,6 +3819,27 @@ static bool is_heap_object(const expr2tc &obj, const namespacet &ns)
          !has_prefix(id, "symex_dynamic::alloca::");
 }
 
+static expr2tc array_access_out_of_bounds(
+  const expr2tc &offset,
+  const expr2tc &array_size,
+  const BigInt &width)
+{
+  if (is_constant_int2t(array_size))
+  {
+    const BigInt &size = to_constant_int2t(array_size).value;
+    // For offsets within the object, adding the access width cannot wrap.
+    if (
+      size >= width && size + width < BigInt::power2(size_type2()->get_width()))
+      return greaterthan2tc(
+        offset, constant_int2tc(size_type2(), size - width));
+  }
+
+  const expr2tc end =
+    add2tc(size_type2(), offset, constant_int2tc(size_type2(), width));
+  return or2tc(
+    greaterthan2tc(offset, array_size), greaterthan2tc(end, array_size));
+}
+
 void dereferencet::bounds_check(
   const expr2tc &expr,
   const expr2tc &offset,
@@ -3934,6 +3955,9 @@ void dereferencet::bounds_check(
     expr2tc subtype_size =
       constant_int2tc(size_type2(), type_byte_size(subtype));
     arrsize = mul2tc(size_type2(), total_elems, subtype_size);
+    // Keep --ir's unbounded byte-size product out of the bit-vector rewrite.
+    if (!options.get_bool_option("int-encoding"))
+      simplify(arrsize);
   }
 
   // Transforming offset to bytes
@@ -3941,19 +3965,9 @@ void dereferencet::bounds_check(
     size_type2(), div2tc(offset->type, offset, gen_long(offset->type, 8)));
   simplify(unsigned_offset);
 
-  // Then, expressions as to whether the access is over or under the array
-  // size.
-  expr2tc access_size_e = constant_int2tc(size_type2(), BigInt(access_size));
-  expr2tc upper_byte = add2tc(size_type2(), unsigned_offset, access_size_e);
-
-  expr2tc gt = greaterthan2tc(unsigned_offset, arrsize);
-  expr2tc gt2 = greaterthan2tc(upper_byte, arrsize);
-  expr2tc is_in_bounds = or2tc(gt, gt2);
-
-  // Report these as assertions; they'll be simplified away if they're constant
-
   guard2tc tmp_guard1(guard);
-  tmp_guard1.add(is_in_bounds);
+  tmp_guard1.add(
+    array_access_out_of_bounds(unsigned_offset, arrsize, access_size));
   dereference_failure(
     "array bounds",
     is_heap_object(expr, ns) ? "array bounds violated: heap object"
