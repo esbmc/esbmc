@@ -1136,6 +1136,27 @@ This includes what the clang frontend prints, such as compiler warnings and the
 reported as `ERROR: Cannot open FILE` and the run stops
 ([#10781](https://github.com/esbmc/esbmc/pull/10781)).
 
+## Printing statistics
+
+```sh
+esbmc file.c --statistics
+```
+
+`--statistics` prints counts about the run, one per line, so a tool such as
+BenchExec can read them from the log
+([#700](https://github.com/esbmc/esbmc/issues/700)):
+
+```
+GOTO loops (user): 1
+GOTO loops (library): 2
+```
+
+A loop is a backwards `GOTO`, the definition `--show-loops` uses. `library`
+counts the loops in ESBMC's bundled operational models. The count is taken from
+the GOTO program as generated, before any later pass transforms it, so it
+includes loops in functions that are never called. `--statistics` cannot be
+combined with `--k-induction-parallel`.
+
 ## When an option value swallows another option
 
 `boost::program_options` takes the next token as a value-taking option's value,

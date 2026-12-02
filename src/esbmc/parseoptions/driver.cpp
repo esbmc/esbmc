@@ -107,6 +107,7 @@ extern "C"
 /// docs/roadmap/multi-property-strategy-plan.md). The other flags listed turn
 /// --multi-property on. The TS strategies never run under this driver, yet
 /// they drop the loop-entry flags its inductive step needs (#10154).
+/// --statistics would print once per forked process.
 /// --termination runs the sequential driver instead.
 static bool k_induction_parallel_conflicts(const cmdlinet &cmdline)
 {
@@ -120,7 +121,8 @@ static bool k_induction_parallel_conflicts(const cmdlinet &cmdline)
         "ts-bmc",
         "ts-pdr",
         "ts-check",
-        "ts-btor2"})
+        "ts-btor2",
+        "statistics"})
     if (cmdline.isset(incompatible))
     {
       log_error(
