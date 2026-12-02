@@ -1,0 +1,3 @@
+regression/esbmc/statistics_loops
+regression/esbmc/statistics_loops_fail
+regression/esbmc-unix/statistics_kinduction_parallel_reject
