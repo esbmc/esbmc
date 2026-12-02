@@ -259,7 +259,8 @@ static bool array_loop_summary_disabled(const cmdlinet &cmdline)
   return false;
 }
 
-/// With --static-race-check, prints the check's answer and exits.
+/// With --static-race-check, prints the check's answer and exits: 0 when it
+/// proves no data race, 2 when it cannot decide.
 static void answer_static_race_check(
   const cmdlinet &cmdline,
   const goto_functionst &goto_functions,
@@ -267,13 +268,18 @@ static void answer_static_race_check(
 {
   if (!cmdline.isset("static-race-check"))
     return;
-  const static_race_resultt result =
-    static_race_check(goto_functions, namespacet(context));
+  static_race_resultt result;
+  if (
+    cmdline.isset("function") &&
+    std::string(cmdline.getval("function")) != "main")
+    result.reason = "the entry function is not main";
+  else
+    result = static_race_check(goto_functions, namespacet(context));
   if (result.race_free)
     log_status("Static race check: no data race");
   else
     log_status("Static race check: unknown, {}", result.reason);
-  exit(0);
+  exit(result.race_free ? 0 : 2);
 }
 
 /// --partial-order checks races on its events after symex instead.
