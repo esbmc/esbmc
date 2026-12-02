@@ -15,3 +15,4 @@ new_unit_test(invariant-synthesis-predicates-test "invariant_synthesis_predicate
 new_unit_test(native-expression-code-operand-test "native_expression_code_operand.test.cpp" "test_goto_factory;clangcppfrontend;clibs;filesystem;langapi")
 new_unit_test(native-delegated-code-test "native_delegated_code.test.cpp" "test_goto_factory;clangcppfrontend;clibs;filesystem;langapi")
 new_unit_test(native-decline-guards-test "native_decline_guards.test.cpp" "test_goto_factory;clangcppfrontend;clibs;filesystem;langapi")
+new_unit_test(loop-members-test "loop_members.test.cpp" "test_goto_factory;gotoprograms;gotoalgorithms;langapi")
