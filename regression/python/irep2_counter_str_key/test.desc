@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 4 --python-irep2-adjust-only
+^VERIFICATION SUCCESSFUL$

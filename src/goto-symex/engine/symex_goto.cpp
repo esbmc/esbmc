@@ -877,10 +877,32 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   expr2tc negated_cond = guard;
   make_not(negated_cond);
 
+  auto assume_loop_exit = [&]() {
+    expr2tc guarded_expr = negated_cond;
+    cur_state->guard.guard_expr(guarded_expr);
+    guard_by_interleaving(guarded_expr);
+    target->assumption(
+      cur_state->guard.as_expr(), guarded_expr, cur_state->source, first_loop);
+  };
+
   if (!no_unwinding_assertions)
   {
     // generate unwinding assertion
     claim(negated_cond, "unwinding assertion loop " + i2string(loop_number));
+
+    // The cut path must stay dead after the callee returns (issue #11263).
+    // An assumption after the claim does that without keeping the narrowed
+    // guard in every caller. Under --partial-order an assumption would also
+    // prune threads that run earlier, so the frame keeps the guard instead.
+    if (options.get_bool_option("partial-order"))
+    {
+      if (options.get_bool_option("deadlock-check"))
+        halt_thread_at_bound(guard);
+      else if (!cur_state->call_stack.empty())
+        cur_state->top().halted = true;
+    }
+    else if (!cur_state->guard.is_false())
+      assume_loop_exit();
   }
   else
   {
@@ -891,16 +913,7 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 
     // generate unwinding assumption, unless we permit partial loops
     if (!halt_thread_at_bound(guard))
-    {
-      expr2tc guarded_expr = negated_cond;
-      cur_state->guard.guard_expr(guarded_expr);
-      guard_by_interleaving(guarded_expr);
-      target->assumption(
-        cur_state->guard.as_expr(),
-        guarded_expr,
-        cur_state->source,
-        first_loop);
-    }
+      assume_loop_exit();
 
     // This assumption SILENTLY discards every path that needed one more
     // iteration -- there is no unwinding assertion to flag it, so a run
@@ -918,10 +931,6 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 
   // add to state guard to prevent further assignments
   cur_state->guard.add(negated_cond);
-
-  // The cut path stays dead after the callee returns (issue #11263).
-  if (!cur_state->call_stack.empty())
-    cur_state->top().halted = true;
 }
 
 BigInt goto_symext::loop_unwind_bound(unsigned id)

@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-11-30; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-01; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -27,17 +27,18 @@ traced out of this subsystem into `src/pointer-analysis`.
 **Still open (2026-10-01):**
 
 - Not fixed, by the row's own record: **R4** (unchecked `*ns.lookup`, now 10
-  sites, no witness), **R8** (the `#if 0` block in `symex_valid_object.cpp`
-  is a dead-code candidate), and the **R25/R38** `--force-malloc-success` /
+  sites, no witness), **R8** (`is_valid_object`'s stack arm is a
+  dead-code candidate; the preprocessed-out text is gone), and the **R25/R38** `--force-malloc-success` /
   `--force-realloc-success` exemption, open by decision and pinned KNOWNBUG by
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R52, R54, R60, R61, R64, R65, R68/R74, the
+- Residuals recorded in the rows of R54, R60, R61, R64, R65, R68/R74, the
   second R69, R70 and R75. Each row says what is left. Re-probed on master
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
   closed, and R54's lambda, block-local and same-macro shapes give correct
-  verdicts, so only R52's `--ssa-trace` text remains a known gap.
+  verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
+  so no R52 residual remains.
 - Self-verification: WI-4, WI-5 and WI-6 (§13.6).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
@@ -763,7 +764,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R5** | **Medium (soundness detector disabled)** — discharged, §15 M4 | `check_for_duplicate_assigns` — the *only* in-tree checker for the core SSA invariant I10 — merely `log_status`es duplicates and then reports "Checked N insns". It never fails, and nothing calls it in a normal run. | `symex_target_equationt::check_for_duplicate_assigns`, `symex_target_equation.cpp` | H-B1 | Turn it into a validator returning a bool; run it under a debug/CI flag over the whole regression corpus. |
 | **R6** | **Medium (unsound pruning, opt-in flag)** — mechanism pinned, §15 M6 (cont.); witnessed and **FIXED** by **#6785**, §15 M9 (R6) | `state_hashing_level2t::make_assignment` keys `current_hashes` by the **L0** original name, acknowledged in-code ("XXX — consider whether to use l1 names instead. Recursion, reentrancy."). Two states that differ only in the L1 activation of a recursive local therefore fingerprint identically ⇒ `hit_hashes` prunes a genuinely different state ⇒ missed interleaving. Severity is bounded by `--state-hashing` being opt-in. | `execution_state.cpp:~1342-1378`; `reachability_treet::hit_hashes`, `reachability_tree.h:352` | H-A8-style model + **H-C4** | Key by the L1 name record (or mix call-stack depth into `generate_hash`). The unproven step is the "equal fingerprints are bisimilar" claim at `reachability_tree.cpp:420`: the fingerprint omits call-stack depth, so two states at one pc with equal L0→value maps but different recursion depths collide while resuming into different continuations. H-C4's state-hashing leg is clean (255/0) and four targeted programs produced no verdict-changing prune, so a witness must make the bug reachable *exclusively* behind the colliding state. **Witness found and fixed, §15 M9 (R6): recursion is not required.** One function called from two sites stands at one pc with one L0 map and returns to different places, which collides just as well and is far easier to build; `f(); f(); assert(0);` behind a cswitch point is missed under `--state-hashing` and reported without it, on both solvers. Depth would not have separated those two states either — they sit at equal depth — so the remedy this row proposed is insufficient, and **#6785** mixes each frame's `calling_location` instead. |
 | **R7** | **Low–Medium (UB) — refined, §15 M1** | `previous_frame()` computes `*(--(--call_stack.end()))` with no size check. `call_stackt` is a `std::vector<framet>`, so at size 1 this evaluates `--begin()`, forming a pointer before the start of the array — undefined by [expr.add]/4 **whether or not it is dereferenced**, not merely a bad read. The second clause of the original finding ("returns a reference a subsequent `pop_frame` invalidates") does **not** hold: `pop_back` invalidates only the reference to the erased last element, and `previous_frame` returns the second-to-last. The precondition holds today by construction — the sole call site does `new_frame(...)` on the preceding line — but nothing states it in the shipped binary (R1). | `goto_symex_statet::previous_frame`; sole caller `goto_symext::symex_function_call_code`; [expr.add]/4 | `unit/goto-symex/frame_lifecycle.test.cpp` (Tier B, discharged) | Add a release-checked precondition **as part of R1's `SYMEX_INVARIANT` work in M3**, so the macro lands once with its cost measured; index (`call_stack[size() - 2]`) rather than decrementing an iterator. |
-| **R8** | **Medium (documented model gap)** — **re-characterised, §15 M9 (R8): the missed-bug clause is false** | `is_valid_object` returns `false` for **every** non-static, non-dynamic symbol: the stack-scope branch is `#if 0`'d out with "XXX re-enable to be able to check for stack-var-out-of-scope problems". Stack-object validity is therefore not modelled, and `dynamic_allocation.cpp` compensates by *assuming* `invalid_pointer` applies only to dynamic objects ("we never update `__ESBMC_alloc` for stack ptrs"). Net effect on stack-lifetime bugs (use-after-scope) is a **missed-bug** direction. | `goto_symext::is_valid_object`, `symex_valid_object.cpp:85-118`; `dynamic_allocation.cpp:110-116` | H-A10 + a targeted `regression/esbmc` use-after-scope corpus | Quantify with a dedicated corpus before attempting a fix; the fix is a model change, not a patch. |
+| **R8** | **Medium (documented model gap)** — **re-characterised, §15 M9 (R8): the missed-bug clause is false** | `is_valid_object` returns `false` for **every** non-static, non-dynamic symbol: the stack-scope branch is `#if 0`'d out with "XXX re-enable to be able to check for stack-var-out-of-scope problems". Stack-object validity is therefore not modelled, and `dynamic_allocation.cpp` compensates by *assuming* `invalid_pointer` applies only to dynamic objects ("we never update `__ESBMC_alloc` for stack ptrs"). Net effect on stack-lifetime bugs (use-after-scope) is a **missed-bug** direction. | `goto_symext::is_valid_object`, `symex_valid_object.cpp:85-118`; `dynamic_allocation.cpp:110-116` | H-A10 + a targeted `regression/esbmc` use-after-scope corpus | Quantify with a dedicated corpus before attempting a fix; the fix is a model change, not a patch. **2026-12-01:** the `#if 0` text is deleted (it was never compiled, so no behaviour moves); `is_valid_object` and its `return false` stay, pending the C-Dead argument of §15 M9 (R8). |
 | **R9** | **Low–Medium (approximation direction unproven)** — **all three pinned**, §15 M9 (R9) and M9 (R9 cont.) | Three documented "sound over-approximation" claims are unproven: value-set filtering after a pointer havoc (`symex_assign.cpp:554-576`), the non-scalar uninterpreted-function fallback (`symex_function.cpp:418-449`), and the function-pointer target enumeration over an over-approximated value set (`symex_function.cpp:806-839`). Each *argues* the direction in a comment; none was checked. | cited lines; `unit/goto-symex/overapproximation.test.cpp` | H-B6 + H-C1/H-C3 | All three are now Tier-B predicates over the produced equation, each mutation-confirmed: disabling the compatibility filter, and dropping its empty-list guard, fail one case apiece. **Claim 1 is pinned too** — the `pc->inductive_step_instruction` gate is reachable after all, since `goto_k_induction` is a free function a fixture can run over a `goto_factory` program (§15 M9 (R9 cont.)). Its two cases separate three mutants: keeping the sinks, keeping only the sinks, and deleting the `!filtered.empty()` guard, the last of which silently costs a dereference its safety checks. |
 | **R10** | **Low (latent UB)** — **FIXED**, §15 M9 (R10) | `renaming::level2t::name_record`'s `name_record() = default` leaves `lev`, `l1_num`, `t_num` **and the derived `hash`** indeterminate (contrast `level1t::name_record`, which initialises `base_name("")`). No current default-construction site was found, but a future one (`std::optional`, map default-insert, array of records) would read indeterminate memory in `compare`/`hash`. | `renaming.h:143-214` | `unit/goto-symex/renaming.test.cpp` (Tier B, discharged) | **Fixed.** Default member initialisers on all four fields, and the hash computation factored into a private `compute_hash()` both constructors call — the fix has to give `hash` a value *consistent with* the fields, not merely a defined one, because `compare()` short-circuits on it. Not latent in the weak sense the row implied: with the original `= default`, a test that merely default-constructs a record **traps** (SIGTRAP, exit 133). |
 | **R11** | **Confirmed — mechanism corrected, see R18, §15 M6** | MPOR's independence decision consumes `thread_last_reads`/`thread_last_writes`, populated via `get_expr_globals`, which resolves pointer operands through the *current* value set. If a write through a pointer whose value set is incomplete (or whose entry is `unknown`) is missed, the dependency is missed and an interleaving is dropped — **unsound**. `get_expr_globals` also early-returns entirely under `--data-races-check-only`. | `execution_statet::get_expr_globals`, `check_mpor_dependency`; `reachability_treet::ever_written_globals`/`address_taken_globals` | H-A6 (relation) + **H-C4** (end-to-end) | **Answered.** An `unknown` entry does not force a conservative dependency — the `dest` loop skips anything that is not an `object_descriptor2t` over a `symbol2t`, with no fallback. But that is *not* the reachable defect: the witness in R18 shows the missed dependency comes from resolving only **one** pointer level, so a nested dereference is recorded against the intermediate pointer. R11's suspicion was right and its stated mechanism was wrong. Superseded by R18. |
@@ -9420,7 +9421,10 @@ on both solvers).
 
 **Residuals, all aborting on master too.** An array of vectors is now a nested
 SMT array, which `--array-flattener` rejects (`Can't create array of arrays`)
-and Boolector presumably also rejects. Aborts that persist on the same
+and Boolector presumably also rejects. **2026-12-01:** under `--array-flattener` a Release build
+did not abort on this but crashed with SIGSEGV (the `mk_array_symbol` assert is compiled out); it now
+reports `--array-flattener does not support arrays of vectors` (`array_of_vector_flattener`).
+Support itself is not done. Aborts that persist on the same
 constructs: `flatten_to_bitvector` has no vector case (a union holding
 `v4i a[2]`), the simplifier drops the lane index pushing a subscript through a
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of
@@ -12699,7 +12703,53 @@ the host-dependent parse failure the Status block already records for
 (`level1t` set and read back, and its mutated twin) were not run here, so the
 immer release-path wall of 2026-09-25 to 09-27 is neither confirmed nor
 cleared on this host. Next step: find why the macro is empty under
-ESBMC's clang flags, or run WI-4 on the macOS host that parsed.
+ESBMC's clang flags, or run WI-4 on the macOS host that parsed. (Found
+2026-12-01: the next entry.)
+
+### M9 (WI-4, the Boost parse error) — 2026-12-01, a stub `config.hpp` shadows the host's
+
+The 2026-11-29 entry asked why `BOOST_SYMBOL_VISIBLE` is empty under ESBMC's
+clang flags. It is not empty, it is undefined, and ESBMC's own library causes
+it. Measured at master `eb5d12846`, Linux x86-64, Release, Z3 4.8.12, Ubuntu
+24.04 (Boost 1.83, LLVM 18).
+
+`src/cpp/library/boost/config.hpp` is a stub whose body is only its include
+guard, and the frontend puts the library directory ahead of the host's include
+path. So `#include <boost/config.hpp>` from `boost/program_options/config.hpp`
+defines `BOOST_CONFIG_HPP` and nothing else, and every Boost macro the host
+headers rely on is missing. A three-line check shows it: after
+`#include <boost/config.hpp>`, `BOOST_SYMBOL_EXPORT`, `BOOST_VERSION` and
+`BOOST_COMPILER` are all undefined under `esbmc --parse-tree-only` and defined
+under `clang++`. `src/cpp/library/boost/cstdint.hpp` shadows the host's
+the same way (`boost::uint32_t` and `boost::uint64_t` are missing).
+
+Pre-including the host's two headers lets the §13 probe parse, with no change
+to ESBMC:
+
+```sh
+build/src/esbmc/esbmc probe.cpp <the -I and --std c++23 flags of §13> \
+  -Wc,-include,/usr/include/boost/config.hpp \
+  -Wc,-include,/usr/include/boost/cstdint.hpp --z3
+```
+
+Without them the probe is a `PARSING ERROR`; with only `config.hpp` it has 20
+errors, all from `cstdint`; with both, `--parse-tree-only` reports none.
+Defining `BOOST_SYMBOL_VISIBLE=` alone is not enough (`BOOST_CONSTEXPR` is
+next). The pre-includes are a probe workaround, not a fix: the stubs are there
+for programs that include the library's mini-Boost (`asio`, `bind`,
+`filesystem`), and removing or completing them is a change to the C++ operational
+model that needs the `esbmc-cpp` corpus.
+
+With the probe parsing, the WI-4 gate is still missed on this host. An empty
+`main` that includes `renaming.h` reaches `VERIFICATION SUCCESSFUL` in 59.5 s
+(static initialisers only). `renaming::level1t l1;` with `--unwind 2
+--no-unwinding-assertions` is still unwinding at `--timeout 60`, in immer's
+`delete_deep` (`hamts/node.hpp:1113`), as the 2026-09-25 entry recorded on
+macOS. So the host-dependent parse failure is closed as a cause and the
+immer wall is confirmed on Linux. Not done: a longer run of the `level1t`
+driver, the mutated twin, a regression test or change for the stub, Bitwuzla.
+
+---
 
 ## 16. Scale: the quadratic costs
 
@@ -13139,6 +13189,101 @@ change, with 166 assignments both ways. `--program-only` on
 the `arr` probe at M = 512 does not finish in 20 s on the base build (the
 `c_expr2stringt::get_symbols` printer), so the times above are the "Symex
 completed" line, taken before the print.
+
+**Item 1, the subject lookup (2026-12-01, Linux x86-64, Release, Z3 4.8.12,
+master `8a556e9d6`).** Callgrind on `s9785_int` at M = 512 put the remaining
+growth in `expr2t::cmp`, 4x per doubling from M = 256, called from
+`collect_arm_ranges`. The subject of an arm is `(off % 160) - c`-shaped with a
+different `c` per arm, so `arm_subjects` holds about M distinct expressions
+(126 to 128 at M = 128) and `index_of` scanned it with a deep `==` for every
+conjunct: Θ(M²) comparisons per store. It is now an `unordered_map` keyed by
+the expression's hash. Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, "Symex completed", 38 assignments both times), before /
+after, `int` M = 1024, three runs each: 4.30 / 4.11 / 4.25 s and 2.12 / 1.87 /
+1.68 s. M = 256 0.31 / 0.35 s, M = 512 0.94 / 0.79 s, so the gain starts at
+M = 512. `arr` is unchanged within noise (M = 1024 13.4 to 13.8 s before and
+after) and its profile is still not taken. Growth per doubling for `int` is
+still about x2.5. Of 38 tests matching `struct_arm_guards`, `intptr_struct`,
+`github_9221`, `byte_update` and `github_9785_*` (the two
+`github_9785_int_base_stores` tests that did not finish in 280 s are not in the
+set), all pass. Not done: the broad `esbmc/` label (cut off at the 10-minute cap
+at about 920 of 3,920 tests, failures not inspected), Bitwuzla, `arr`, item 2,
+`altera_jtaguart`, the Mode C proof. No test pins the speed-up; the verdict
+tests pass without it.
+
+A second probe (eight stores, `--no-slice --unwind 1`, three runs each),
+before / after: `int` M = 2048 11.0 to 11.9 / 4.2 to 4.9 s; after the change,
+growth per doubling is x2.4 to M = 1024 and x2.8 to M = 2048. A hull shortcut for the pairwise
+`arm_ranges_disjoint` test was tried and dropped: it hit on every arm and
+changed nothing outside noise.
+
+**`arr`'s profile (2026-12-01, Linux x86-64, Release, Z3 4.8.12, master
+`0e43e760d`, which has #11303).** Probe as above, eight stores, `--no-slice
+--unwind 1 --smt-formula-only`, "Symex completed", three runs each, mean of
+the three. `int` M = 256 / 512 / 1024 / 2048: 0.43 / 1.24 / 3.17 / 8.04 s.
+`arr`: 3.62 / 8.18 / 19.03 / 53.70 s. Growth per doubling is x2.5 to x2.9 for
+`int` and x2.3 to x2.8 for `arr`, so neither is linear yet, and `arr` costs
+about 7x `int` at the same M. Callgrind of `arr` at M = 128 (37 assignments):
+`symex_assign` is 3.78 G of 6.5 G instructions, and 2.32 G of that is the
+`symex_assign_symbol` calls (35 in all, most of the cost in the ones that
+write the merged size-M value): `expr2t::simplify` 0.90 G, `goto_symex_statet::assignment`
+(the `get_original_name_rec` memo walk) 0.75 G, `goto_symex_statet::rename`
+0.66 G. `merge_member_stores` is 4 M, so the merge itself is not the cost. For
+`arr` the whole-struct walks, each Θ(M) per store, now outweigh the per-arm
+guard work. That points at item 2 (a route that never builds the size-M merged
+value), not at more guard work. Each of the M arms of `arr` carries a `with`
+over a two-element array, which is the 7x. Nothing was changed. Not done:
+item 2, `altera_jtaguart`, Bitwuzla, a profile of `int`, the Mode C proof.
+
+**`arr`, re-measured and sampled (2026-12-01, Linux x86-64, Release, Z3
+4.8.12, master `849991988`).** Probe as above, one run each, "Symex completed",
+38 assignments throughout. `int` M = 128 / 256 / 512: 0.16 / 0.40 / 0.88 s.
+`arr` M = 128 / 256 / 512: 1.00 / 2.46 / 6.65 s, so `arr` still grows x2.5 to
+x2.7 per doubling and costs 4 to 7x `int`. Callgrind of `arr`, total
+instructions at M = 64 / 128 / 256: 4.57 G / 6.85 G / 12.00 G; the start-up
+share is not separated, so the growth is read from the last two (x3 in the
+increment). At M = 256, `malloc` and `free` are about 40% of self cost and
+`expr2t::clone` 2%, so the cost is many short-lived nodes, not detaching
+shared ones. Inclusive: `symex_assign_member_arms` 50%, of which
+`symex_assign_symbol` 44% (`simplify` 23%, `goto_symex_statet::assignment`
+14.5%) and the dereference that builds the arms 14%. Stack samples of an
+M = 1024 run (14 gdb samples) land in `rename` and `assignment` under the
+final `symex_assign_array` of `ports = with(ports, 0, merged)`, which is the
+write of the size-M merged value, not the per-arm collection. This agrees with
+the entry above: item 2 (no size-M merged value) is the next change, and it is
+too large to start without a design. Nothing was changed. Not done: item 2,
+a symbol-level breakdown of the allocations, Bitwuzla, `altera_jtaguart`.
+
+**`int`'s profile, and the member-offset walk (2026-12-01, Linux x86-64,
+Release, Z3 4.8.12, master `4aed07083`).** Probe as above (eight stores,
+`--no-slice --unwind 1 --smt-formula-only`, 28 assignments, two runs each).
+Callgrind on `int` at M = 128 / 512 / 1024, inclusive instructions:
+`symex_assign_symbol` 0.44 / 2.27 / 5.89 G (the write of the size-M merged
+value), `dereferencet::construct_from_dyn_struct_offset` 0.14 / 1.10 / 3.64 G,
+`arm_ranges_disjoint` 0.08 G at M = 512 and 0.31 G at M = 1024, which is 1 to
+2% of the run. The dereference grew x7.8 for x4 in M. Cause:
+`type_sizet::member_offset_bits` walks the members before the one asked for
+and sizes each, and `construct_from_dyn_struct_offset` asks for every member,
+so each store cost Θ(M²). `member_offset_bits` now keeps a table of member
+offsets per struct type, filled in member order up to the furthest member asked
+for (not kept when a symbol type was followed, as for `record_sizes`). Symex
+time ("Symex completed"), before / after, two runs each: M = 256 0.36 / 0.30 s,
+M = 512 0.86 to 0.93 / 0.64 to 0.66 s, M = 1024 2.28 to 2.38 / 1.86 s, M = 2048
+6.4 to 6.7 / 5.3 s. `construct_from_dyn_struct_offset` at M = 512 / 1024 falls
+from 1.10 / 3.64 G to 0.61 / 1.65 G instructions; the whole run from 15.17 G
+to 13.17 G at M = 1024. Growth per doubling is still x2.8 (M = 1024 to 2048),
+so `int` is not linear. What is left, from the same profile at M = 1024:
+`symex_assign_symbol` 45% of the run, unchanged, which is item 2's size-M
+merged value; and `add_arms_from` 0.99 G, of which `spanning_step` 0.55 G,
+because each of the M calls runs `migrate_type_back` and `type_byte_size_bits`
+over the whole struct to get the same step. Hoisting it out of the per-member
+loop is the next self-contained step. `unit/util/type_byte_size.test.cpp` pins
+the lookup (repeated and out-of-order, repeated names, a symbol-typed member);
+it passes without the change, so the speed-up is measured, not asserted. All 36
+tests matching `struct_arm_guards`, `intptr_struct`, `github_9221`,
+`byte_update` and `github_9785` pass (the two `github_9785_int_base_stores`
+tests excluded). Not done: item 2, `arr`, `altera_jtaguart`, Bitwuzla, the Mode
+C proof.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 

@@ -1771,11 +1771,14 @@ public:
        above); the IREP2-native adjuster resolves a symbol source to an
        array/vector and rewrites a pointer source `p[i]` to `*(p+i)` before
        symex. A pointer source arises when a legacy `index` over a decayed
-       array (a Python string, char*) is migrated via get_value2(). */
+       array (a Python string, char*) is migrated via get_value2(). An
+       `empty_id` source (an untyped Python parameter indexed) is rewritten to
+       `*((T *)&base + i)` by the same adjuster. */
     assert(
       is_array_type(source) || is_vector_type(source) ||
       source->type->type_id == type2t::symbol_id ||
-      source->type->type_id == type2t::pointer_id);
+      source->type->type_id == type2t::pointer_id ||
+      source->type->type_id == type2t::empty_id);
   }
   index2t(const index2t &ref) = default;
 

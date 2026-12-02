@@ -967,7 +967,7 @@ TEST_CASE("clocks fit every event and a stop time after them", "[po]")
   CHECK_FALSE(deadlocked(eq, timed({0, 1, 2, 3}, 4)));
 }
 
-TEST_CASE("other claims hold until every thread ends", "[po]")
+TEST_CASE("a claim holds until the events it needs have happened", "[po]")
 {
   contextt ctx;
   namespacet ns(ctx);
@@ -991,13 +991,49 @@ TEST_CASE("other claims hold until every thread ends", "[po]")
   {
     if (!step.is_assert() || step.comment == "Deadlocked state")
       continue;
+    const bool race = step.comment != "user claim";
     for (unsigned at : {2u, 3u})
     {
       expr2tc cond = step.cond;
       substitute(cond, timed({1, 2}, at));
       simplify(cond);
       REQUIRE(is_constant_bool2t(cond));
-      // Thread 1's read is still pending at 2, so the claim holds vacuously.
+      // The user claim needs only thread 0's write. The race also needs
+      // thread 1's read, still pending at 2, so it holds there vacuously.
+      CHECK(is_true(cond) == (race && at == 2));
+    }
+  }
+}
+
+TEST_CASE("a claim waits for its own thread's earlier events", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::SHARED_WRITE, x(1));
+  add_event(eq, 0, symex_targett::SHARED_WRITE, x(2));
+  symex_targett::sourcet source;
+  eq.assertion(
+    gen_true_expr(),
+    gen_false_expr(),
+    gen_true_expr(),
+    "user claim",
+    {},
+    source,
+    0);
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  for (const auto &step : eq.SSA_steps)
+  {
+    if (!step.is_assert() || step.comment != "user claim")
+      continue;
+    for (unsigned at : {2u, 3u})
+    {
+      expr2tc cond = step.cond;
+      substitute(cond, timed({1, 2}, at));
+      simplify(cond);
+      REQUIRE(is_constant_bool2t(cond));
+      // The second write is still pending at 2, so the claim is not reached.
       CHECK(is_true(cond) == (at == 2));
     }
   }

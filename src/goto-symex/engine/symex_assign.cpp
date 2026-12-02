@@ -1296,14 +1296,11 @@ void goto_symext::narrow_arm_range(
  * Other conjuncts only shrink the set further, so ignoring them is sound. */
 void goto_symext::collect_arm_ranges(
   const expr2tc &cond,
-  std::vector<expr2tc> &subjects,
+  std::unordered_map<expr2tc, size_t, irep2_hash> &subjects,
   std::vector<arm_range> &ranges)
 {
   auto index_of = [&subjects](const expr2tc &subject) {
-    auto it = std::find(subjects.begin(), subjects.end(), subject);
-    if (it == subjects.end())
-      it = subjects.insert(subjects.end(), subject);
-    return static_cast<size_t>(it - subjects.begin());
+    return subjects.try_emplace(subject, subjects.size()).first->second;
   };
   if (is_and2t(cond))
   {

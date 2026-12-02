@@ -1,0 +1,5 @@
+CORE
+main.py
+--python-irep2-adjust-only --show-claims
+^  file .*main\.py line 3 column 0$
+^  file .*library/python/list\.c line 152 column 3 function __ESBMC_list_size$
