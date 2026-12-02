@@ -18,6 +18,18 @@ def workflow(name):
 
 class WorkflowTest(unittest.TestCase):
 
+    def test_linux_check_names_are_stable(self):
+        jobs = workflow("ci-pull-request.yml")["jobs"]
+        expected = {
+            "ci-helpers": "Linux / CI helper tests",
+            "linux-build": "Linux / Build ESBMC (llvm-22 DebugOpt)",
+            "linux-regression": "Linux / Regression shards",
+            "cpython-check": "Linux / CPython regression check",
+            "linux-test-summary": "Linux / Regression summary",
+        }
+        self.assertEqual(
+            {job: jobs[job]["name"] for job in expected}, expected)
+
     def test_shards_do_not_depend_on_cpython(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
         self.assertEqual(jobs["linux-regression"]["needs"], ["linux-build"])
