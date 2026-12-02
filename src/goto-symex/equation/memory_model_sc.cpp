@@ -526,10 +526,18 @@ void memory_model_sct::claim_no_deadlock()
   if (main_it == per_thread.end())
     return;
 
+  // A thread whose spawn is still pending at the stop time cannot run.
+  std::map<unsigned, std::vector<expr2tc>> unspawned;
+  for (size_t s : spawns)
+    unspawned[thread_of(*events[s].step)].push_back(
+      and2tc(events[s].step->guard, not2tc(done(s))));
+
   std::vector<expr2tc> all_wait;
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};
+    for (const expr2tc &pending : unspawned[thread])
+      waiting.push_back(pending);
     // Shared across the iterations, so the formula grows linearly.
     expr2tc earlier_done = gen_true_expr();
     for (size_t id : ids)
