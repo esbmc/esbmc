@@ -13359,6 +13359,27 @@ skipping the compare could save is 1.5% of the run, inside noise. No code was
 changed. The next Q5 step is still item 2, which needs a design. Not done:
 item 2, `arr`, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Where the growth between doublings goes, and the struct-type compares
+(2026-12-02, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master
+`da9214797`).** Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, 43 assignments), "Symex completed", one run each. `int`
+M = 128 / 256 / 512 / 1024: 0.18 / 0.51 / 0.95 / 2.41 s. `arr` M = 128 / 256 /
+512 / 1024: 0.93 / 2.73 / 6.94 / 16.5 s, so both still grow x2.0 to x2.9 per
+doubling. Callgrind of `int` at M = 128 / 256 / 512, total 3.75 G / 4.94 G /
+7.65 G instructions; the increments are 1.19 G and 2.71 G (x2.3), so the start-up
+cost is about 2.6 G and the M-dependent part about 1.1 G, 2.4 G and 5.1 G.
+Self cost of what grows: `malloc` / `free` family 0.35 G to 0.80 G, `do_type_crc`'s
+`feed_bigint` 87 M to 174 M (x2), `expr2t::simplify` 49 M to 147 M (x3),
+`generic_cmp_type<struct_type2t>` 23 M to 92 M (x4). No one function holds more
+than about 10% of the increment, so the cost is spread over node creation, not
+in one walk. The last one is the only quadratic: at M = 512 it runs 4.2 M times
+from 8,244 `type2t::cmp` calls, that is M member compares for each compare of
+two M-member struct types that are equal but not the same node. A pointer-equal
+test (`this == &o`) at the top of `type2t::cmp` was tried and not kept: `int` M
+= 256 / 512 / 1024 0.37 / 1.34 / 2.19 s and `arr` 2.76 / 6.95 / 18.4 s, the same
+as before within noise, so the compared types are distinct nodes. Nothing was
+changed. Not done: item 2, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
