@@ -3118,7 +3118,7 @@ class LoopMixin:
 
     # Mirrors `_MAX_NONDET_STR_KEYS` in models/nondet.py.
     _MAX_NONDET_STR_KEYS = 8
-    _warned_str_key_cap = False
+    _str_key_cap_warned: Set[tuple] = set()
 
     def _nondet_callee_name(self, node):
         """Name of the function `node` refers to, else None.
@@ -3279,16 +3279,24 @@ class LoopMixin:
             return self._nondet_list_builder(slot(0, "elem_type"), resolve), max_size_node
 
         key = resolve(slot(0, "key_type"), self._NONDET_DICT_KEY_TYPES, "key_type")
-        if key == "str" and default_bound and not LoopMixin._warned_str_key_cap and \
-                self.nondet_collection_size > self._MAX_NONDET_STR_KEYS:
-            # Once per run: a module can be preprocessed more than once.
-            LoopMixin._warned_str_key_cap = True
-            print(
-                f"warning: a str-keyed nondet_dict holds at most {self._MAX_NONDET_STR_KEYS} "
-                f"entries, not --nondet-collection-size {self.nondet_collection_size}",
-                file=sys.stderr)
         val = resolve(slot(1, "value_type"), self._NONDET_DICT_VALUE_TYPES, "value_type")
+        if key == "str" and default_bound:
+            self._warn_str_key_cap(call)
         return f"_nondet_dict_{key}_{val}", max_size_node
+
+    def _warn_str_key_cap(self, call):
+        """Warn that the default bound exceeds the str key table, once per call site:
+        the annotation pre-pass and the rewrite both resolve each call."""
+        site = (self.module_name, call.lineno)
+        if self.nondet_collection_size <= self._MAX_NONDET_STR_KEYS or \
+                site in self._str_key_cap_warned:
+            return
+        self._str_key_cap_warned.add(site)
+        print(
+            f"warning: {self.module_name}:{call.lineno}: a str-keyed nondet_dict holds at most "
+            f"{self._MAX_NONDET_STR_KEYS} entries, not --nondet-collection-size "
+            f"{self.nondet_collection_size}",
+            file=sys.stderr)
 
     def _rewrite_nondet_collection_call(self, call):
         """Rewrite a nondet collection call to its monomorphic builder.

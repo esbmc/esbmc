@@ -63,7 +63,7 @@ from typing import Any
 
 # Shared default maximum size for nondet collections. Mirrored by
 # `nondet_collection_size` in preprocessor/loop_mixin.py, which applies it when
-# a call omits the bound, and which --nondet-collection-size overrides.
+# a call omits the bound; --nondet-collection-size changes that copy, not this.
 _DEFAULT_NONDET_SIZE: int = 8
 
 # Length of the str key table below, and so the largest str-keyed dict this
