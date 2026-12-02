@@ -760,54 +760,64 @@ void clang_c_adjust_irep2::adjust_base_to_derived(expr2tc &expr)
     adjusted);
 }
 
+/// The address of one arm of a conditional operand. An arm that already binds
+/// a plain lvalue to the reference type is address_of(lvalue); taking its
+/// address again would address a pointer value (#11183).
+expr2tc
+clang_c_adjust_irep2::conditional_arm_address(const expr2tc &arm, bool implicit)
+{
+  const bool is_ref_ptr =
+    is_pointer_type(arm->type) &&
+    to_pointer_type(arm->type).ref_kind != pointer_ref_kindt::NONE;
+  if (is_ref_ptr && is_address_of2t(arm))
+    return address_of2tc(
+      to_pointer_type(arm->type).subtype,
+      to_address_of2t(arm).ptr_obj,
+      to_address_of2t(arm).implicit);
+
+  // The converter binds a plain lvalue arm with a cast to the reference
+  // type; the address is that of the lvalue, not of its value cast.
+  if (
+    is_ref_ptr && is_typecast2t(arm) && !is_nil_expr(to_typecast2t(arm).from) &&
+    !is_pointer_type(to_typecast2t(arm).from->type) &&
+    ns.follow(to_pointer_type(arm->type).subtype)->type_id ==
+      to_typecast2t(arm).from->type->type_id)
+  {
+    const expr2tc &lvalue = to_typecast2t(arm).from;
+    return address_of2tc(lvalue->type, lvalue, implicit);
+  }
+
+  expr2tc addr = address_of2tc(arm->type, arm, implicit);
+  adjust_address_of(addr);
+  return addr;
+}
+
+/// &(cond ? x : y) is (cond ? &x : &y), as clang_c_adjust::adjust_address_of
+/// distributes it. Returns false, leaving expr alone, when the arms are absent
+/// or differ in type.
+bool clang_c_adjust_irep2::distribute_address_of_conditional(expr2tc &expr)
+{
+  const address_of2t &a = to_address_of2t(expr);
+  const if2t &i = to_if2t(a.ptr_obj);
+  if (
+    is_nil_expr(i.true_value) || is_nil_expr(i.false_value) ||
+    i.true_value->type != i.false_value->type)
+    return false;
+
+  const expr2tc addr_true = conditional_arm_address(i.true_value, a.implicit);
+  const expr2tc addr_false = conditional_arm_address(i.false_value, a.implicit);
+  expr = if2tc(addr_true->type, i.cond, addr_true, addr_false, i.location);
+  return true;
+}
+
 void clang_c_adjust_irep2::adjust_address_of(expr2tc &expr)
 {
   const address_of2t &a = to_address_of2t(expr);
   if (is_nil_expr(a.ptr_obj))
     return;
 
-  // &(cond ? x : y) is (cond ? &x : &y), as clang_c_adjust::adjust_address_of
-  // distributes it. An arm that already binds a plain lvalue to the reference
-  // type is address_of(lvalue); taking its address again would address a
-  // pointer value (#11183).
-  if (is_if2t(a.ptr_obj))
-  {
-    const if2t &i = to_if2t(a.ptr_obj);
-    if (
-      !is_nil_expr(i.true_value) && !is_nil_expr(i.false_value) &&
-      i.true_value->type == i.false_value->type)
-    {
-      auto arm_address = [&](const expr2tc &arm) -> expr2tc {
-        if (
-          is_address_of2t(arm) && is_pointer_type(arm->type) &&
-          to_pointer_type(arm->type).ref_kind != pointer_ref_kindt::NONE)
-          return address_of2tc(
-            to_pointer_type(arm->type).subtype,
-            to_address_of2t(arm).ptr_obj,
-            to_address_of2t(arm).implicit);
-        // The converter binds a plain lvalue arm with a cast to the reference
-        // type; the address is that of the lvalue, not of its value cast.
-        if (
-          is_typecast2t(arm) && is_pointer_type(arm->type) &&
-          to_pointer_type(arm->type).ref_kind != pointer_ref_kindt::NONE &&
-          !is_nil_expr(to_typecast2t(arm).from) &&
-          !is_pointer_type(to_typecast2t(arm).from->type) &&
-          ns.follow(to_pointer_type(arm->type).subtype)->type_id ==
-            to_typecast2t(arm).from->type->type_id)
-        {
-          const expr2tc &lvalue = to_typecast2t(arm).from;
-          return address_of2tc(lvalue->type, lvalue, a.implicit);
-        }
-        expr2tc addr = address_of2tc(arm->type, arm, a.implicit);
-        adjust_address_of(addr);
-        return addr;
-      };
-      const expr2tc addr_true = arm_address(i.true_value);
-      const expr2tc addr_false = arm_address(i.false_value);
-      expr = if2tc(addr_true->type, i.cond, addr_true, addr_false, i.location);
-      return;
-    }
-  }
+  if (is_if2t(a.ptr_obj) && distribute_address_of_conditional(expr))
+    return;
 
   // A call returning T& or T&&, or a reference member, is a pointer flagged as
   // a reference. Its address is that of the referenced object, not of the
@@ -870,9 +880,8 @@ void clang_c_adjust_irep2::adjust_struct(expr2tc &expr)
   // inserts no bit-field pad (scope-clang-cpp-irep2.md §8.3).
   type2tc padded;
   const std::string tag = "tag-" + to_struct_type(t).name.as_string();
-  if (
-    const symbolt *s = ns.lookup(irep_idt(tag));
-    s != nullptr && s->get_type().is_struct())
+  if (const symbolt *s = ns.lookup(irep_idt(tag));
+      s != nullptr && s->get_type().is_struct())
     padded = s->get_type2();
 
   // No tag symbol under that name: a struct declared inside a Solidity contract
@@ -1936,11 +1945,10 @@ void clang_c_adjust_irep2::adjust_index(expr2tc &expr)
   expr2tc index_expr = idx.index;
 
   // The operands may be the other way round: `i[a]` is legal C.
-  if (
-    const type2tc a = ns.follow(array_expr->type),
-    i = ns.follow(index_expr->type);
-    !is_array_type(a) && !is_pointer_type(a) &&
-    (is_array_type(i) || is_pointer_type(i)))
+  if (const type2tc a = ns.follow(array_expr->type),
+      i = ns.follow(index_expr->type);
+      !is_array_type(a) && !is_pointer_type(a) &&
+      (is_array_type(i) || is_pointer_type(i)))
     std::swap(array_expr, index_expr);
 
   // migrate_type(index_type()), not index_type2(): despite the name they are
