@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--clang-cpp-irep2-adjust-only
+^VERIFICATION FAILED$
+array bounds violated

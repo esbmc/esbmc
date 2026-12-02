@@ -445,3 +445,60 @@ TEST_CASE(
     REQUIRE(type_byte_size_expr(record, &wide) == gen_ulong(8));
   }
 }
+
+TEST_CASE(
+  "member_offset_bits answers repeated and out-of-order lookups alike",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const type2tc s = struct_of(
+    {get_int8_type(), get_int32_type(), get_int64_type(), get_int16_type()},
+    {"a", "b", "c", "d"},
+    "S");
+
+  for (int round = 0; round < 2; round++)
+  {
+    REQUIRE(member_offset_bits(s, "c", &ns) == 40);
+    REQUIRE(member_offset_bits(s, "a", &ns) == 0);
+    REQUIRE(member_offset_bits(s, "d", &ns) == 104);
+    REQUIRE(member_offset_bits(s, "b", &ns) == 8);
+  }
+  // A name that is not a member gives the size of the whole struct.
+  REQUIRE(member_offset_bits(s, "missing", &ns) == 120);
+}
+
+TEST_CASE(
+  "member_offset_bits of a repeated name is its first occurrence",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const type2tc s = struct_of(
+    {get_int8_type(), get_int32_type(), get_int64_type()},
+    {"x", "x", "y"},
+    "Dup");
+
+  REQUIRE(member_offset_bits(s, "y", &ns) == 40);
+  REQUIRE(member_offset_bits(s, "x", &ns) == 0);
+}
+
+TEST_CASE(
+  "member_offset_bits follows a symbol-typed member through the namespace",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const type2tc inner = add_type_symbol(
+    ctx,
+    "Inner",
+    struct_of({get_int32_type(), get_int32_type()}, {"p", "q"}, "Inner"));
+  const type2tc s =
+    struct_of({inner, get_int8_type()}, {"in", "tail"}, "Outer");
+
+  REQUIRE(member_offset_bits(s, "tail", &ns) == 64);
+  REQUIRE(member_offset_bits(s, "tail", &ns) == 64);
+}

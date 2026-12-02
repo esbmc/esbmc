@@ -120,7 +120,17 @@ configure_project() {
   printf "Running CMake:"
   printf " %q" "${cmd[@]}"
   echo
-  "${cmd[@]}"
+  # GitHub's release CDN fails single requests (HTTP 618). A failed fetch
+  # leaves no stamp, so configuring again retries just that download.
+  local attempt
+  for attempt in 1 2 3; do
+    "${cmd[@]}" 2>&1 | tee cmake-configure.log && break
+    grep -qE 'download failed|Failed to download|unable to access|Could not resolve host' cmake-configure.log ||
+      error "CMake configure failed"
+    [[ $attempt -lt 3 ]] || error "CMake configure failed to download a dependency 3 times"
+    log "A dependency download failed; configuring again in 30 s"
+    sleep 30
+  done
   cd "$ROOT_DIR"
 }
 

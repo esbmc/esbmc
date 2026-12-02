@@ -474,8 +474,9 @@ private:
   bool check_deadlock_call(const std::string &name) const
   {
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // keeps, the deadlock claim would take a pending trylock for a waiting
-    // lock, and it does not tell a rwlock's read locks from its write locks.
+    // reads as a bound cut; the deadlock claim would take a pending trylock
+    // for a waiting lock, and it does not tell a rwlock's read locks from its
+    // write locks.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||

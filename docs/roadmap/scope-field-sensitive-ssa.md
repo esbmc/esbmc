@@ -40,6 +40,9 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, C++ and Python suites under Bitwuzla 0.9.0 on master `8a556e9d6`:
+> no verdict changes with the flag forced on (§8.52); partial runs, other gate
+> parts open.
 > Phase 3, C suite under Bitwuzla 0.9.0 on master `7cb2d175e`: no verdict
 > changes with the flag forced on (§8.51); a partial run, other gate parts open.
 > Phase 3, trace-text classification of the C suite on master `90283f672`: 30
@@ -2930,3 +2933,89 @@ archive download.
 Not measured: C++ and Python under Bitwuzla, trace text under Bitwuzla,
 k-induction, the assert-enabled build, the unreachability harnesses,
 SV-COMP, the corpus 2x bar. The Phase 3 gate stays unmet on those.
+
+### 8.52 Phase 3: C++ and Python under Bitwuzla on master `8a556e9d6`
+
+Bitwuzla 0.9.0 with Z3 beside it, RelWithDebInfo build of master
+`8a556e9d6`, 4 jobs. `CORE` tests whose options name no solver, `--smtlib`,
+k-induction, termination, falsification, incremental, parallel, witness,
+output or timeout option, run with `--bitwuzla` with and without
+`--field-sensitive-ssa`, 25 s per run, one run each; the first `VERIFICATION`
+line is compared.
+
+| Suite | Compared | No `VERIFICATION` line on both sides | Verdict changes with the flag |
+|---|---|---|---|
+| `esbmc-cpp/cpp` (whole run, 4 min) | 935 | 17 | 0 |
+| `python` (cut at the 10-minute cap, directories up to `github_10228_fail`) | 1392 | 71 | 0 |
+
+A second run with §8.51's method (20 s per run, 10-minute cap) over the
+whole `esbmc-cpp` tree compared 2058 tests with 0 verdict changes. Two tests,
+`vector_reserve_realloc{,_fail}`, hit the 20 s limit under load without the
+flag and agree when rerun alone. Building with
+`-DENABLE_BITWUZLA=On` and no Boolector fails at `cpmaddpackage`, because
+`src/solvers/bitwuzla/CMakeLists.txt` does not `include(CPM)`.
+
+Not measured: the rest of the Python suite under Bitwuzla, trace text under
+Bitwuzla, k-induction under Bitwuzla, the assert-enabled build, the
+unreachability harnesses, SV-COMP, the corpus 2x bar under Bitwuzla. The
+Phase 3 gate stays unmet on those.
+
+### 8.53 Phase 3: k-induction suites under Z3 on master `0e43e760d`
+
+Z3 4.8.12, RelWithDebInfo build of master `0e43e760d`, 4 runs in parallel.
+`CORE` tests of `regression/k-induction` and `regression/k-induction-parallel`
+whose options name no solver, `--smtlib` or the flag itself, run with and
+without `--field-sensitive-ssa`, 30 s per run, one run each; the first
+`VERIFICATION` line is compared. The run finished inside the 10-minute cap.
+
+| | Tests |
+|---|---|
+| Compared | 337 |
+| No `VERIFICATION` line on both sides (timeout or other error) | 11 |
+| Verdict changes with the flag | 0 |
+
+Not measured: k-induction under Bitwuzla (not built here), trace text, the
+assert-enabled build, the unreachability harnesses, SV-COMP, the corpus 2x
+bar. The Phase 3 gate stays unmet on those.
+
+### 8.54 Phase 3: corpus 2x bar under Z3 on master `849991988`
+
+Z3 (Ubuntu 24.04 `libz3` package), RelWithDebInfo build of master
+`849991988`, 4-core sandbox, one run each, `test.desc` options without
+`--smtlib`, 100 s limit, wall seconds, flag off / flag on. Every flag-on run
+verifies and w2048 is within 2x of w8.
+
+| Row | w8 | w512 | w2048 |
+|---|---|---|---|
+| `global_callee` | 0.9 / 0.7 | 1.8 / 0.8 | 6.2 / 0.7 |
+| `local_addr_once` | 3.4 / 0.3 | 6.1 / 0.5 | 16.8 / 0.5 |
+| `local_writes` | 3.2 / 0.4 | 5.7 / 0.4 | 17.1 / 0.4 |
+| `plc_db` | 7.4 / 0.6 | 100 (limit) / 0.6 | 100 (limit) / 0.7 |
+| `repro7521` | 1.2 / 1.2 | 1.2 / 1.4 | 1.3 / 1.8 |
+
+`repro7521` with the flag is 1.4x slower at w2048 than without; it stays
+within the 2x bar against w8.
+
+Not measured: Bitwuzla (not built here), trace text under Bitwuzla, the
+assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
+stays unmet on those.
+
+### 8.55 Phase 3: assert-enabled sample on master `b1b0f45a2`
+
+Z3 (Ubuntu 24.04 `libz3` package), `CMAKE_BUILD_TYPE=Debug` (asserts live,
+no `-O1`), `-DENABLE_BUNDLE_LIBC_32BIT=Off` because the 32-bit libc model does
+not build with the sandbox's clang 18 (`_Float16`). Every twentieth directory
+of `regression/esbmc`, `regression/esbmc-cpp/cpp` and
+`regression/field-sensitivity` at offset 3 (274), `CORE` tests only, tests that
+name a solver, k-induction, parallel, witness, multi-property, termination,
+incremental, CHERI, LTL or the flag skipped: 208 run, each command without and
+with `--field-sensitive-ssa`, 25 s per run, 4 in parallel, first `VERIFICATION`
+line compared. This is a different slice from §8.49, not a replacement.
+
+- Verdict changes: 0. Neither side gave a verdict (timeout) in 5 tests.
+- Output with the flag containing a failed assertion, invariant violation,
+  abort or segmentation fault that the run without it lacks: 0.
+
+Not measured: Bitwuzla, the full suites, the Python suite, trace-text
+classification, the unreachability harnesses, SV-COMP. The Phase 3 gate stays
+unmet on those.
