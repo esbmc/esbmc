@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-01; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-02; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -12748,6 +12748,26 @@ With the probe parsing, the WI-4 gate is still missed on this host. An empty
 macOS. So the host-dependent parse failure is closed as a cause and the
 immer wall is confirmed on Linux. Not done: a longer run of the `level1t`
 driver, the mutated twin, a regression test or change for the stub, Bitwuzla.
+
+### M9 (WI-4, the `level1t` driver) — 2026-12-02, symex runs out of memory in immer's release loop
+
+Measured at master `346e20176`, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04
+(Boost 1.83, LLVM 18, 15 GB host). The driver is §13's probe with the two
+Boost pre-includes of the 2026-12-01 entry and no `shim.h` (it now collides
+with the model's `is_standard_layout` and `is_trivial`): `level1t l1;`, then
+`current_names.set(r, 1u); set(r, 2u);`, then `find(r)` and
+`__ESBMC_assert(*p == 2u)`. The mutated twin asserts `*p == 1u`. Flags: `--std
+c++23 --unwind 3 --no-unwinding-assertions --z3`.
+
+Both drivers parse and convert (GOTO program creation 52 s, processing 4 s),
+and symex enters immer's `delete_deep_shift` (`hamts/node.hpp:1127`) and
+`destroy_n` (`util.hpp:109`), as on macOS. Neither reaches a verdict: the
+kernel killed the two runs (started together) for memory at 8.4 GB and 13.9 GB
+of resident set, before the 580 s cap. So the wall is memory as well as time,
+and WI-4's gate (parse and verify in under 60 s) is missed by a wide margin.
+The plan's accept-the-negative-result branch applies: keep Tier A. Not done: a
+single run alone for its peak RSS, a driver that avoids the release path
+(a `level1t` that is never updated), Bitwuzla.
 
 ---
 
