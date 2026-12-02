@@ -354,8 +354,9 @@ The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
 or `no-data-race` task as `--partial-order --incremental-bmc`, and falls back
 to the default command when that run reaches no verdict within half the time
 budget and 4 GB; `--sv-comp` no longer adds
-falsification rounds under `--partial-order` (`partial_order_sv_comp*`). Two
-ConcurrencySafety run definitions pass it, for the benchexec run.
+falsification rounds under `--partial-order` (`partial_order_sv_comp*`). No run
+definition here passes it; a benchmark branch adds them to
+`ConcurrencySafety.xml`.
 
 That run's first attempt gave 689 wrong `false` verdicts, all from
 `--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during

@@ -111,15 +111,6 @@
     </tasks>
   </rundefinition>
 
-  <rundefinition name="SV-COMP27_unreach-call_partial-order">
-    <requiredfiles>$HOME/witness-files/${rundefinition_name}/${taskdef_name}/witness.yml</requiredfiles>
-    <option name="--witness">$HOME/witness-files/${rundefinition_name}/${taskdef_name}/witness.yml</option>
-    <tasks name="C.unreach-call.Concurrency">
-      <includesfile>$HOME/sv-benchmarks/c/Concurrency.set</includesfile>
-      <propertyfile>$HOME/sv-benchmarks/c/properties/unreach-call.prp</propertyfile>
-    </tasks>
-  </rundefinition>
-
   <rundefinition name="SV-COMP27_valid-memsafety">
     <requiredfiles>$HOME/witness-files/${rundefinition_name}/${taskdef_name}/witness.yml</requiredfiles>
     <option name="--witness">$HOME/witness-files/${rundefinition_name}/${taskdef_name}/witness.yml</option>
