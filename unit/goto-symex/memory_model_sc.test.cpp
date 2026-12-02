@@ -982,7 +982,8 @@ TEST_CASE("a claim holds until the events it needs have happened", "[po]")
     "user claim",
     {},
     source,
-    0);
+    0,
+    "");
   memory_model_sct model(true, true);
   model.run(eq.SSA_steps);
   CHECK(model.claims_added() == 2);
@@ -1020,7 +1021,8 @@ TEST_CASE("a claim waits for its own thread's earlier events", "[po]")
     "user claim",
     {},
     source,
-    0);
+    0,
+    "");
   memory_model_sct(false, true).run(eq.SSA_steps);
 
   for (const auto &step : eq.SSA_steps)
@@ -1058,7 +1060,8 @@ struct halted_joint
       comment,
       {},
       source,
-      0);
+      0,
+      "");
   }
 
   halted_joint()
@@ -1149,7 +1152,7 @@ TEST_CASE("a join on a thread that ends returns", "[po]")
   add_event(eq, 0, symex_targett::SHARED_READ, x(2));
   symex_targett::sourcet source;
   eq.assertion(
-    gen_true_expr(), gen_false_expr(), gen_true_expr(), "", {}, source, 0);
+    gen_true_expr(), gen_false_expr(), gen_true_expr(), "", {}, source, 0, "");
   eq.event(h, symex_targett::HALT, expr2tc(), source);
   add_event(eq, 1, symex_targett::SHARED_WRITE, x(1));
   memory_model_sct().run(eq.SSA_steps);

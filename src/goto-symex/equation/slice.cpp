@@ -652,6 +652,7 @@ bool claim_slicer::run_on(Steps &steps)
                                 : property_key(*it->source.pc, claim_comment);
         claim_ploc = property_location(*it->source.pc, claim_comment);
         claim_instruction = &*it->source.pc;
+        claim_instance = it->instance;
         claim_after_invariant_havoc = seen_invariant_havoc;
         continue;
       }

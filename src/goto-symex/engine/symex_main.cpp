@@ -189,7 +189,8 @@ void goto_symext::assertion(
     msg,
     cur_state->gen_stack_trace(),
     cur_state->source,
-    first_loop);
+    first_loop,
+    options.get_bool_option("check-vacuity") ? cur_state->instance_key() : "");
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)

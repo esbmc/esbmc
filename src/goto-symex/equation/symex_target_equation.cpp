@@ -468,7 +468,8 @@ void symex_target_equationt::assertion(
   const std::string &msg,
   std::vector<stack_framet> stack_trace,
   const sourcet &source,
-  unsigned loop_number)
+  unsigned loop_number,
+  const irep_idt &instance)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -482,6 +483,7 @@ void symex_target_equationt::assertion(
   if (!stack_trace.empty())
     SSA_step.stack_trace_payload() = std::move(stack_trace);
   SSA_step.loop_number = loop_number;
+  SSA_step.instance = instance;
 
   if (debug_print)
     debug_print_step(SSA_step);
