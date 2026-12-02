@@ -13380,6 +13380,25 @@ test (`this == &o`) at the top of `type2t::cmp` was tried and not kept: `int` M
 as before within noise, so the compared types are distinct nodes. Nothing was
 changed. Not done: item 2, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Cost per store, and per member of a store (2026-12-02, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `8c8d9b190`).** Probe as
+above, `--no-slice --unwind 1 --smt-formula-only`, "Symex completed", one run
+each, 29 assignments. Start-up is not the cause of the growth: M = 8 takes
+0.010 s (`int`) and 0.066 s (`arr`). `int` M = 128 / 256 / 512 / 1024: 0.171 /
+0.374 / 0.939 / 2.75 s (x2.2, x2.5, x2.9). `arr`: 1.08 / 2.62 / 6.69 / 15.8 s
+(x2.4, x2.6, x2.4). Stores at M = 1024 (`int`), 1 / 2 / 4 / 8 / 16 stores:
+0.47 / 0.74 / 1.24 / 2.92 / 6.26 s, 22 / 23 / 25 / 29 / 37 assignments. Each
+store after the first costs about 0.3 s, so the time is linear in the number of
+stores and the growth in M is inside one store: about M^1.1 to M^1.5 from
+M = 128 to 1024. A store builds one arm per member, so Θ(M) per
+store is the floor of the arm form; only item 2, a store that never builds the
+size-M value, can go below it. Callgrind of `arr` at M = 64 (4.7 G
+instructions), inclusive: `goto_symex_statet::rename` 91%,
+`get_original_name_rec` 72% and `replace_dynamic_allocation` 64%. These
+overlap through recursion and are not additive; they match the earlier
+profiles, where the walks of the size-M merged value dominate. No code was changed. Not done: item 2,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
