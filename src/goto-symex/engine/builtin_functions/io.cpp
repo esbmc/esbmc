@@ -954,13 +954,10 @@ void goto_symext::fold_printf_char_arrays(std::list<expr2tc> &args)
       // leaving it as an array lets the formatter apply a sound object-size
       // length bound (strlen <= size-1) instead of under-approximating the
       // %s contribution to "" (length 0).
-      const exprt &val = s.get_value();
-      if (val.is_nil() || val.operands().empty())
-        continue;
-      exprt dest;
+      expr2tc dest;
       if (array2string(s, dest))
         continue;
-      migrate_expr(dest, arg);
+      arg = dest;
     }
   }
 }
