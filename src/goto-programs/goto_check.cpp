@@ -38,6 +38,10 @@ public:
       enable_overflow_check(options.get_bool_option("overflow-check")),
       enable_unsigned_overflow_check(
         options.get_bool_option("unsigned-overflow-check")),
+      enable_signed_underflow_check(
+        options.get_bool_option("signed-underflow-check")),
+      enable_unsigned_underflow_check(
+        options.get_bool_option("unsigned-underflow-check")),
       enable_ub_shift_check(options.get_bool_option("ub-shift-check")),
       enable_nan_check(options.get_bool_option("nan-check")),
       enable_is_instance_check(options.get_bool_option("is-instance-check")),
@@ -181,6 +185,8 @@ protected:
   bool disable_unlimited_scanf_check;
   bool enable_overflow_check;
   bool enable_unsigned_overflow_check;
+  bool enable_signed_underflow_check;
+  bool enable_unsigned_underflow_check;
   bool enable_ub_shift_check;
   bool enable_nan_check;
   bool enable_is_instance_check;
@@ -525,15 +531,37 @@ static expr2tc no_overflow_claim(const expr2tc &expr)
         typecast2tc(u, e2))));
 }
 
+/// The claim that @p expr does not wrap below its type's minimum, or nil when
+/// it cannot. A signed sum or difference that overflows lands below the
+/// minimum exactly when its first operand is negative, a product exactly when
+/// the operand signs differ; unsigned arithmetic underflows only by subtracting
+/// or negating past zero, where every overflow is an underflow.
+static expr2tc no_underflow_claim(const expr2tc &expr)
+{
+  if (!is_signedbv_type(expr->type))
+    return is_sub2t(expr) || is_neg2t(expr) ? no_overflow_claim(expr)
+                                            : expr2tc();
+  if (!is_add2t(expr) && !is_sub2t(expr) && !is_mul2t(expr))
+    return expr2tc();
+  const expr2tc &a = *expr->get_sub_expr(0);
+  const expr2tc &b = *expr->get_sub_expr(1);
+  const expr2tc a_neg = lessthan2tc(a, gen_zero(a->type));
+  const expr2tc negative =
+    is_mul2t(expr) ? notequal2tc(a_neg, lessthan2tc(b, gen_zero(b->type)))
+                   : a_neg;
+  return or2tc(not2tc(overflow2tc(expr)), not2tc(negative));
+}
+
 void goto_checkt::overflow_check(
   const expr2tc &expr,
   const guard2tc &guard,
   const locationt &loc)
 {
   const bool reverts = loc.get("#sol_checked") == "1";
-  const bool reports = enable_overflow_check ||
-                       enable_unsigned_overflow_check || enable_ub_shift_check;
-  if (!reports && !reverts)
+  if (
+    !enable_overflow_check && !enable_unsigned_overflow_check &&
+    !enable_ub_shift_check && !enable_signed_underflow_check &&
+    !enable_unsigned_underflow_check && !reverts)
     return;
 
   // Don't check shift right
@@ -545,14 +573,8 @@ void goto_checkt::overflow_check(
 
   // First, check type.
   const type2tc &type = ns.follow(expr->type);
-  if (config.language.lid == language_idt::SOLIDITY)
-  {
-    if (!is_signedbv_type(type) && !is_unsignedbv_type(type))
-      return;
-  }
-  else if (
-    !is_signedbv_type(type) &&
-    (!enable_unsigned_overflow_check || !is_unsignedbv_type(type)))
+  const bool is_signed = is_signedbv_type(type);
+  if (!is_signed && !is_unsignedbv_type(type))
     return;
 
   // Don't check pointer overflow
@@ -568,16 +590,46 @@ void goto_checkt::overflow_check(
     config.language.cpp_std >= cxx_stdt::cpp20)
     return;
 
-  const expr2tc claim = no_overflow_claim(expr);
-  if (reports)
+  // --unsigned-overflow-check extends the signed check to unsigned types;
+  // --ub-shift-check covers the overflow of a signed left shift only.
+  const bool full =
+    config.language.lid == language_idt::SOLIDITY
+      ? enable_overflow_check || enable_unsigned_overflow_check ||
+          enable_ub_shift_check
+    : is_signed ? enable_overflow_check || enable_unsigned_overflow_check ||
+                    (enable_ub_shift_check && is_shl2t(expr))
+                : enable_unsigned_overflow_check;
+  if (full)
+  {
+    const expr2tc claim = no_overflow_claim(expr);
     add_guarded_claim(
       claim,
       "arithmetic overflow on " + get_expr_id(expr),
       "overflow",
       loc,
       guard);
+    if (reverts)
+      add_revert_assumption(claim, loc, guard);
+    return;
+  }
+
   if (reverts)
-    add_revert_assumption(claim, loc, guard);
+  {
+    add_revert_assumption(no_overflow_claim(expr), loc, guard);
+    return;
+  }
+
+  if (!(is_signed ? enable_signed_underflow_check
+                  : enable_unsigned_underflow_check))
+    return;
+  const expr2tc no_underflow = no_underflow_claim(expr);
+  if (!is_nil_expr(no_underflow))
+    add_guarded_claim(
+      no_underflow,
+      "arithmetic underflow on " + get_expr_id(expr),
+      "overflow",
+      loc,
+      guard);
 }
 
 void goto_checkt::add_revert_assumption(

@@ -1297,8 +1297,10 @@ void esbmc_parseoptionst::apply_loop_invariants(
     goto_synthesise_loop_invariants(
       goto_functions,
       overflow_checkst{
-        options.get_bool_option("overflow-check"),
-        options.get_bool_option("unsigned-overflow-check")},
+        options.get_bool_option("overflow-check") ||
+          options.get_bool_option("signed-underflow-check"),
+        options.get_bool_option("unsigned-overflow-check") ||
+          options.get_bool_option("unsigned-underflow-check")},
       k_induction_ran);
 
   goto_loop_invariant(goto_functions, context, use_frame_rule);

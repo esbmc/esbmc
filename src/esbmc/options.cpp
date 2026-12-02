@@ -1019,6 +1019,14 @@ const struct group_opt_templ all_cmd_options[] = {
     {"unsigned-overflow-check",
      NULL,
      "Enable arithmetic over- and underflow check for unsigned integers"},
+    {"signed-underflow-check",
+     NULL,
+     "Enable arithmetic underflow check for signed integers, without the "
+     "overflow half of --overflow-check"},
+    {"unsigned-underflow-check",
+     NULL,
+     "Enable arithmetic underflow check for unsigned integers (subtraction "
+     "or negation past zero), without the overflow half"},
     {"ub-shift-check",
      NULL,
      "Enable undefined behavior check on shift operations"},

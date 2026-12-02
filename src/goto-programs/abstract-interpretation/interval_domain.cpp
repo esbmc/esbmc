@@ -1881,6 +1881,8 @@ void interval_domaint::set_options(const optionst &options)
   keep_checked_arithmetic =
     options.get_bool_option("overflow-check") ||
     options.get_bool_option("unsigned-overflow-check") ||
+    options.get_bool_option("signed-underflow-check") ||
+    options.get_bool_option("unsigned-underflow-check") ||
     options.get_bool_option("ub-shift-check");
 
   auto fixpoint_str = options.get_option("interval-analysis-extrapolate-limit");
