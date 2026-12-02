@@ -1,0 +1,5 @@
+CORE
+count.goto
+--binary --function _RNvNtCsbaWoAQzkqt5_1h6proofs5count --unwind 2
+^  FAILED +\[proofs::count\.assertion\.2\] +line +9 +KANI_CHECK_ID
+^VERIFICATION FAILED$
