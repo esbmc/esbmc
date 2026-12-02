@@ -1,6 +1,6 @@
 # Adds tests as regression
 include(CTest)
-include("${CMAKE_CURRENT_SOURCE_DIR}/../scripts/cmake/RegressionMemory.cmake")
+include(RegressionMemory)
 enable_testing()
 
 # Use Python3_EXECUTABLE if set (from build.sh), otherwise find Python

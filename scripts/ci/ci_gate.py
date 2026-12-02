@@ -24,21 +24,25 @@ def job_problems(needs, required):
 
 
 def latest_reports(results_dir):
-    """executor -> report of its latest attempt among the downloaded artifacts."""
+    """Read only each executor's newest artifact, even if it has no report."""
     latest = {}
     for entry in sorted(os.listdir(results_dir)):
         match = _RESULT_DIR.match(entry)
         if not match:
             continue
         attempt = int(match["attempt"])
+        executor = match["executor"]
+        previous = latest.get(executor)
+        if previous is None or previous[0] < attempt:
+            latest[executor] = (attempt, entry)
+    reports = {}
+    for executor, (_, entry) in latest.items():
         for root, _, files in os.walk(os.path.join(results_dir, entry)):
             if "report.json" in files:
                 with open(os.path.join(root, "report.json"), encoding="utf-8") as fp:
                     report = json.load(fp)
-                previous = latest.get(report["executor"])
-                if previous is None or previous[0] < attempt:
-                    latest[report["executor"]] = (attempt, report)
-    return {executor: report for executor, (_, report) in latest.items()}
+                reports[executor] = report
+    return reports
 
 
 def report_problems(reports, executors, plan_digest, bundle_sha256):
