@@ -35,7 +35,12 @@ without a pinned flag).** Ten rows differ between legacy and the flag. Four were
 not dereference a reference-typed operand as `clang_c_adjust` does, so `&at(a)`
 took the address of the call's temporary; both `_fail` rows gave a false
 SUCCESSFUL. Fixed, pinned by `irep2_addr_of_{ref_call,operator_index}{,_fail}`.
-Still diverging: `github_11183_addr_of_mixed_cond`, `reference_member_temporary`
+`reference_member_temporary{,_fail}` agree again (2026-12-02): `adjust_struct`
+returned early when a literal needed no new pad, leaving an outer literal typed
+with the converter's unpadded inline copy of a nested padded struct, so a member
+after it was read at the wrong position (pinned by `irep2_nested_padded_literal{,_fail}`
+and `irep2_reference_member_temporary{,_fail}`).
+Still diverging: `github_11183_addr_of_mixed_cond`
 and `user_placement_new` (SUCCESSFUL on legacy, FAILED under the flag),
 `github_7797_regex` (`Unexpected type in int/ptr typecast`), and
 `array_unique_ptr_hash_id{,_fail}` (a Z3 4.8.12 assertion under the flag, not

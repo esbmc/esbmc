@@ -851,7 +851,14 @@ void clang_c_adjust_irep2::adjust_struct(expr2tc &expr)
   const struct_type2t &st = to_struct_type(padded);
   std::vector<expr2tc> ops = to_constant_struct2t(expr).datatype_members;
   if (ops.size() == st.members.size())
+  {
+    // The operands were walked first, so a nested literal is already padded
+    // while this one still names the converter's inline type, whose member
+    // types are the unpadded ones; retype it to the tag's layout.
+    if (expr->type != padded)
+      expr = constant_struct2tc(padded, ops);
     return;
+  }
 
   ops = pad_struct_operands(st, ops);
   // A residual mismatch is not this pass's to guess at: leave the literal as
