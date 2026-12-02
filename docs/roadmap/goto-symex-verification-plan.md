@@ -13344,6 +13344,21 @@ lookup and then compared deeply with the equal entry. Nothing was changed. Not
 done: item 2, a tree that skips that compare, `altera_jtaguart`, Bitwuzla, the
 Mode C proof.
 
+**The subject compare in `collect_arm_ranges`, measured and not worth
+changing (2026-12-02, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18,
+master `8f563f7a7`).** The entry above put 0.52 G of `int` M = 256 in
+`expr2t::operator==` under `collect_arm_ranges`. That figure does not
+reproduce. Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, 30 assignments), "Symex completed", two runs each, `int`
+M = 256 / 512 / 1024: 0.30 to 0.33 / 0.75 to 0.80 / 2.04 to 2.11 s. Callgrind
+of M = 256, 4.66 G instructions in all: `collect_arm_ranges` is 114 M
+inclusive (2.4%), and `expr2t::operator==` under it 71 M (1.5%).
+`symex_assign_member_arms` is 1.28 G (27.6%), `symex_assign_symbol` 1.03 G
+(22.1%), `construct_from_dyn_struct_offset` 0.25 G (5.3%). The most that
+skipping the compare could save is 1.5% of the run, inside noise. No code was
+changed. The next Q5 step is still item 2, which needs a design. Not done:
+item 2, `arr`, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
