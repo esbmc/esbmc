@@ -1102,7 +1102,29 @@ def has_invariants(witness_path):
     return re.search(r"\binvariant\b", f.read()) is not None
 
 
+# --static-race-check proves race freedom before any unwinding, so a loop with
+# no fixed bound does not stop it (#11325); unknown goes on to BMC. Only the
+# whole line counts: an unknown answer quotes file names. The flags are the
+# ones it was measured with, since dargs rewrite the GOTO program first.
+STATIC_RACE_FREE = re.compile(r"^Static race check: no data race$", re.MULTILINE)
+STATIC_RACE_TIMEOUT = 120
+
+
+def statically_race_free(prop, arch, benchmark, witness_path):
+  """Whether --static-race-check proves a no-data-race task race-free. The
+  property takes no correctness witness, so a TRUE needs none; a witness to
+  validate goes to BMC."""
+  if prop != Property.datarace or witness_path:
+    return False
+  cmd_line = f"{esbmc_path}--sv-comp {benchmark} --{arch} --static-race-check"
+  output = run(cmd_line, STATIC_RACE_TIMEOUT).decode()
+  return STATIC_RACE_FREE.search(output) is not None
+
+
 def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode):
+  if statically_race_free(prop, arch, benchmark, witness_path):
+    return Result.success
+
   if witness_path and validate_mode == "violation":
     strat = "incr"
 
