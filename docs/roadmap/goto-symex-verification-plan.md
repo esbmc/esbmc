@@ -13524,6 +13524,19 @@ provenance argument is still unwritten. Reopen it with a probe that is slow on
 master and loses its `int_to_ptr` symbols under the prototype. Not done:
 Bitwuzla, the corpus, any committed change.
 
+**The probe that is slow on master (2026-12-02, Linux x86-64, Release, Z3
+4.8.12 only, master `4f2588be8`).** The two `var` probes above differ in the
+globals' initial values and the assertion. `var` with nondet globals
+(`g_k = nondet_int();`, as in `obj_N_C.c`) and `s != 123456789 || nondet_int()`
+is the slow one; the same program with `int g_k = k;` is not. Flags of §16.6,
+wall time ("Runtime decision procedure" within 0.5 s of it), one run each,
+N, C = 16, 4 / 16, 8 / 32, 8: nondet 4.4 / 20.8 / 110.8 s, constant 2.1 / 5.8 /
+11.9 s. The nondet runs end `VERIFICATION FAILED`, the constant ones
+`VERIFICATION SUCCESSFUL`, so the gap is a satisfiable query against a refuted
+one. The 16, 4 formula has 161 `int_to_ptr` symbols in both. This is the probe
+the previous entry asked for. Not done: the prototype was not rebuilt, so
+whether it removes the slowness is unmeasured; Bitwuzla; the corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
