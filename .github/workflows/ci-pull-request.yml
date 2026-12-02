@@ -24,6 +24,11 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v6
+    - name: Install workflow test dependencies
+      run: |
+        python3 -m venv "$RUNNER_TEMP/ci-helpers-venv"
+        "$RUNNER_TEMP/ci-helpers-venv/bin/python" -m pip install PyYAML==6.0.4
+        echo "$RUNNER_TEMP/ci-helpers-venv/bin" >> "$GITHUB_PATH"
     - name: Run the helper tests
       run: python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py' -v
     - name: Check regression timing report
@@ -41,7 +46,7 @@ jobs:
       check-python-regressions: false
 
   linux-regression:
-    needs: [linux-build, cpython-check]
+    needs: [linux-build]
     uses: ./.github/workflows/aux-test-linux.yml
     with:
       executors: ${{ needs.linux-build.outputs.shard-executors }}

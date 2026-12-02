@@ -177,7 +177,7 @@ def _run_problems(args, consumers):
     problems = ci_gate.job_problems(json.loads(args.needs), args.required.split(","))
     if not args.plan_digest or not args.bundle_sha256:
         problems.append("the producer published no plan digest or bundle digest")
-    problems += ci_gate.report_problems(reports, ["producer"], args.plan_digest, None)
+    problems += ci_gate.report_problems(reports, ["producer"], args.plan_digest, args.bundle_sha256)
     problems += ci_gate.report_problems(reports, consumers, args.plan_digest, args.bundle_sha256)
     return reports, problems
 
