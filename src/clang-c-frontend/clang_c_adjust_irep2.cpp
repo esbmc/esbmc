@@ -880,8 +880,9 @@ void clang_c_adjust_irep2::adjust_struct(expr2tc &expr)
   // inserts no bit-field pad (scope-clang-cpp-irep2.md §8.3).
   type2tc padded;
   const std::string tag = "tag-" + to_struct_type(t).name.as_string();
-  if (const symbolt *s = ns.lookup(irep_idt(tag));
-      s != nullptr && s->get_type().is_struct())
+  if (
+    const symbolt *s = ns.lookup(irep_idt(tag));
+    s != nullptr && s->get_type().is_struct())
     padded = s->get_type2();
 
   // No tag symbol under that name: a struct declared inside a Solidity contract
@@ -1945,10 +1946,11 @@ void clang_c_adjust_irep2::adjust_index(expr2tc &expr)
   expr2tc index_expr = idx.index;
 
   // The operands may be the other way round: `i[a]` is legal C.
-  if (const type2tc a = ns.follow(array_expr->type),
-      i = ns.follow(index_expr->type);
-      !is_array_type(a) && !is_pointer_type(a) &&
-      (is_array_type(i) || is_pointer_type(i)))
+  if (
+    const type2tc a = ns.follow(array_expr->type),
+    i = ns.follow(index_expr->type);
+    !is_array_type(a) && !is_pointer_type(a) &&
+    (is_array_type(i) || is_pointer_type(i)))
     std::swap(array_expr, index_expr);
 
   // migrate_type(index_type()), not index_type2(): despite the name they are
