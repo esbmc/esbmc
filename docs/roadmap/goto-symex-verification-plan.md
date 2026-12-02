@@ -13329,6 +13329,21 @@ profile already named, the size-M merged value written by
 `symex_assign_symbol` (45% of the run), which is item 2. Not done: item 2, a
 profile on a tree with #11333, Bitwuzla, `altera_jtaguart`, the Mode C proof.
 
+**Re-measured on a tree with #11333, and where `int` M = 256 spends its
+instructions (2026-12-02, Linux x86-64, Release, Z3 4.8.12, master
+`2ebbbcba0`).** Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, 37 assignments throughout, one run each, "Symex
+completed"). `int` M = 128 / 256 / 512 / 1024 / 2048: 0.15 / 0.45 / 1.01 / 4.18 /
+11.4 s. `arr` M = 128 / 256 / 512: 1.00 / 2.20 / 5.23 s. `--no-simplify` does
+not move `int` (M = 512 1.06 / 1.03 s, M = 1024 3.26 / 3.88 s), so that flag
+is not an ablation of the `simplify` in `symex_assign_symbol`. Callgrind of
+`int` at M = 256, 5.16 G instructions: `malloc` and `free` are 29% of self
+cost, `irept::detatch` 5.4%, and `collect_arm_ranges` accounts for 0.52 G (10%)
+in `expr2t::operator==`, because each conjunct's subject is found by a hash
+lookup and then compared deeply with the equal entry. Nothing was changed. Not
+done: item 2, a tree that skips that compare, `altera_jtaguart`, Bitwuzla, the
+Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
