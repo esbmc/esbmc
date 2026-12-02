@@ -35,8 +35,12 @@ without a pinned flag).** Ten rows differ between legacy and the flag. Four were
 not dereference a reference-typed operand as `clang_c_adjust` does, so `&at(a)`
 took the address of the call's temporary; both `_fail` rows gave a false
 SUCCESSFUL. Fixed, pinned by `irep2_addr_of_{ref_call,operator_index}{,_fail}`.
-Still diverging: `github_11183_addr_of_mixed_cond`, `reference_member_temporary`
-and `user_placement_new` (SUCCESSFUL on legacy, FAILED under the flag),
+`github_11183_addr_of_mixed_cond` was a false FAILED: `adjust_address_of` did not
+distribute over a conditional, so `&(c ? a : elem(2))` took the address of a
+reference-typed `if` whose lvalue arm was the cast `(int &)a`, a NULL pointer
+at the dereference. Fixed, pinned by `irep2_addr_of_mixed_cond{,_fail}`.
+Still diverging: `reference_member_temporary` and `user_placement_new`
+(SUCCESSFUL on legacy, FAILED under the flag),
 `github_7797_regex` (`Unexpected type in int/ptr typecast`), and
 `array_unique_ptr_hash_id{,_fail}` (a Z3 4.8.12 assertion under the flag, not
 investigated). Other directories of `regression/esbmc-cpp` were not run.
