@@ -13285,6 +13285,30 @@ tests matching `struct_arm_guards`, `intptr_struct`, `github_9221`,
 tests excluded). Not done: item 2, `arr`, `altera_jtaguart`, Bitwuzla, the Mode
 C proof.
 
+**The spanning-step hoist and the byte lookup, tried and not kept
+(2026-12-01, Linux x86-64, Release, Z3 4.8.12, built at `8a556e9d6`, which
+does not have #11333; nothing was run on a tree with it).** Two changes
+aimed at what the entry above left over, each measured alone against the same
+binary built without it. Probe as above (`s9785_<int|arr>_M_8`, eight stores,
+`--no-slice --unwind 1 --smt-formula-only`, 29 assignments), "Symex completed",
+two runs each, baseline / change.
+- `add_arms_from` took `spanning_step` and the struct's size once per
+  `construct_from_dyn_struct_offset` call instead of once per member. `int` M =
+  256 / 512 / 1024: 0.34 / 0.89 / 3.30 s against 0.33 / 0.87 / 3.48 s. `arr` M =
+  256 / 512 / 1024: 2.10 / 5.49 / 13.6 s against 2.00 / 5.63 / 13.9 s.
+- `byte_of_struct` found the member holding a byte by binary search over the
+  member offsets, scanning back from there, instead of from member 0. `int` M =
+  256 / 512 / 1024: 0.33 / 0.72 / 3.10 s (one run) against the baseline above;
+  `arr` 2.28 / 5.49 / 13.8 s.
+Both are inside run-to-run noise, and the SMT-LIB text of `int` and `arr` at
+M = 256 is byte-identical with the first change. Neither cost is where the
+time is. `spanning_step` is therefore not the 0.55 G the profile's
+`add_arms_from` figure suggested to hoist, and the member scan in
+`byte_of_struct` is not the quadratic. The remaining candidate is the one the
+profile already named, the size-M merged value written by
+`symex_assign_symbol` (45% of the run), which is item 2. Not done: item 2, a
+profile on a tree with #11333, Bitwuzla, `altera_jtaguart`, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
