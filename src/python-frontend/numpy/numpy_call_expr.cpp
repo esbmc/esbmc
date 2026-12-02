@@ -15796,17 +15796,6 @@ exprt numpy_call_expr::get()
       return arg;
     };
 
-    // Used by full()/eye()/identity()/linspace() below, which build
-    // numeric (not boolean) literals -- kept local since that shape
-    // materialization is unrelated to the comparison/logical evaluation
-    // above and out of this fix's scope.
-    auto make_constant = [](const auto &value) {
-      nlohmann::json out;
-      out["_type"] = "Constant";
-      out["value"] = value;
-      return out;
-    };
-
     auto make_list = [](const std::vector<nlohmann::json> &elts) {
       nlohmann::json out;
       out["_type"] = "List";

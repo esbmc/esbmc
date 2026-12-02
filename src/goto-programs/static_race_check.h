@@ -32,6 +32,8 @@ struct static_race_resultt
 ///    function without a body, and thread calls that run code the check
 ///    does not follow (pthread_once, C11 threads) are not decided. Inline
 ///    assembly is dropped by the frontend, as for every other check.
+///  - an index or pointer offset stays inside the object it starts from, so
+///    race freedom holds for executions without out-of-bounds accesses.
 ///  - only C: a C++ main has another name, so C++ is never decided.
 static_race_resultt
 static_race_check(const goto_functionst &goto_functions, const namespacet &ns);
