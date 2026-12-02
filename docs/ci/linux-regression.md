@@ -4,13 +4,18 @@ The Linux tests of the PR workflow (`.github/workflows/ci-pull-request.yml`)
 run as:
 
 ```
-linux-build (build, tests without the regression label, bundle) ─┐
-cpython-check (scripts/check_python_tests.sh) ────────────────────┴─► 7 module jobs ─► linux-test-summary
+linux-build (build, bundle, producer tests) ─► 7 module jobs ─┐
+cpython-check (scripts/check_python_tests.sh) ───────────────┼─► linux-test-summary
+ci-helpers ────────────────────────────────────────────────┘
 ```
 
 - `linux-build` and `cpython-check` start together.
-- The module jobs (`linux-regression`) start only when both passed, and run
-  the regression from the bundle `linux-build` exported, without rebuilding.
+- The module jobs (`linux-regression`) depend only on `linux-build` and run
+  the regression from its bundle, without rebuilding or waiting for CPython.
+- The producer uploads the bundle before running its non-regression tests.
+  Only that test step uses `continue-on-error`: its report is judged by the
+  summary, so a test failure does not suppress the seven module jobs. Build,
+  planning and bundle failures still block them.
 - `linux-test-summary` always runs and is the required check of the Linux
   tests. It fails unless the build, the CPython check, `ci-helpers` and every
   module job succeeded, and every report holds the producer's plan and bundle
@@ -33,15 +38,15 @@ so the budget cannot be lost by dropping the reconfigure. Tests without the
 | Executor | CTest selection |
 |---|---|
 | `producer` (in `linux-build`) | `-LE '^(regression)$'`: unit tests and other tests without the `regression` label |
-| `numpy-1`, `numpy-2` | `-L '^(numpy/)$'`, `-I i,,2` |
-| `python-1`, `python-2` | `-L '^(python/)$'`, `-I i,,2` |
+| `numpy` | `-L '^(numpy/)$'` |
+| `python-1`, `python-2`, `python-3` | `-L '^(python/)$'`, `-I i,,3` |
 | `python-benchmarks` | quixbugs, humaneval, mopsa, consensus, ai-generated-code, python-coverage, python-contracts, typeevalpy |
 | `cpp` | `-L '^esbmc-cpp[0-9]*/.*$'`: every `esbmc-cpp*` suite |
 | `c-and-tools` | every other `regression` test, so a new suite is never left out |
 
 Every module also excludes `python-intensive/`. The modules and their shard
-counts live in `MODULES` in `scripts/ci/ci_selection.py`; NumPy and Python
-are split in two because they hold most of the test time.
+counts live in `MODULES` in `scripts/ci/ci_selection.py`; Python has three
+shards and NumPy one, reflecting NumPy's lower cost after #11228.
 `linux_tests.py plan` asks CTest for each selection and fails unless the
 producer and the shards cover the baseline exactly once; it also fails on a
 test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_LOCK`, `RUN_SERIAL` or `PROCESSORS`,
@@ -118,9 +123,13 @@ missing executable as skipped.
 and every module job succeeded, the producer published its plan and bundle digests,
 and the latest report of the producer and of
 every shard carries the producer's plan digest and bundle digest with no
-problem. Re-running a failed shard reuses the producer's bundle and publishes
-a new attempt; the latest attempt counts even when it fails. An expired
-bundle means a new run.
+problem. A successful `linux-build` is not proof that producer tests passed:
+the summary rejects their failed, missing or incomplete report. CPython
+remains mandatory in the summary, but its failure no longer hides regression
+results. Re-running a failed shard reuses the producer's bundle and publishes
+a new attempt; the latest artifact counts even if it has no report. Producer
+reports also carry the current bundle digest, so rebuilding cannot reuse an
+old green producer report. An expired bundle means a new run.
 
 ## Required check and rollback
 
@@ -147,24 +156,41 @@ checks together, without leaving a period with no Linux test gate.
 
 ## Sizing
 
-The modules were sized from the per-test durations of PR job 112391675659
-(`Run tests` 4h46m45s, 23,067 tests), striped as `-I i,,k` does and run on two
-slots:
+Measured in [run 46777198704](https://github.com/esbmc/esbmc/actions/runs/46777198704)
+on 2026-12-02 UTC, after #11228, with the previous two-NumPy/two-Python
+layout. CTest minutes come from `Total Test time (real)`; job minutes span
+the first and last log timestamps and exclude time queued before the job.
 
-| Module job | Simulated minutes |
-|---|---|
-| `numpy-1`, `numpy-2` | 53.8, 53.8 |
-| `python-1`, `python-2` | 38.7, 38.3 |
-| `c-and-tools` | 48.0 |
-| `python-benchmarks` | 26.6 |
-| `cpp` | 24.3 |
+| Previous module job | CTest minutes | Job minutes |
+|---|---|---|
+| `numpy-1` | 24.0 | 25.3 |
+| `numpy-2` | 24.0 | 25.3 |
+| `python-1` | 56.0 | 57.8 |
+| `python-2` | 40.9 | 75.8 |
+| `c-and-tools` | 47.2 | 48.1 |
+| `python-benchmarks` | 8.7 | 10.5 |
+| `cpp` | 25.5 | 26.8 |
 
-These are simulations: queueing, runtime setup, bundle transfer and the
-contention of a module run alone are not in them.
+In `python-2`, runtime installation ran from 00:38:45 to 01:12:42 UTC
+(about 34 minutes). Its 76-minute job was not 76 minutes of tests.
+
+The new layout assigns one runner to NumPy and three to Python, keeping
+seven regression jobs, `-j2` and all test budgets unchanged. Measure the new
+layout before claiming a wall-time improvement: striping is by index, not
+duration, and an extra shard cannot fix a slow runtime installation. The
+older sizing simulation predates #11228 and is no longer the sizing baseline.
 
 ## Commands
 
+Run the helper suite on **Linux** with Python, CMake/CTest, Git, `tar`,
+`zstd` and `ldd` installed. It exercises Linux packaging and `/proc` memory
+accounting and is not a macOS test suite. Use a virtual environment for its
+workflow-parser dependency:
+
 ```sh
+python3 -m venv /tmp/esbmc-ci-tests
+. /tmp/esbmc-ci-tests/bin/activate
+python3 -m pip install PyYAML==6.0.4
 python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py'
 python3 scripts/ci/test_regression_timing_report.py
 python3 scripts/ci/linux_tests.py plan --build-dir build --out plan.json
