@@ -3283,9 +3283,10 @@ class LoopMixin:
                 self.nondet_collection_size > self._MAX_NONDET_STR_KEYS:
             # Once per run: a module can be preprocessed more than once.
             LoopMixin._warned_str_key_cap = True
-            print(f"warning: a str-keyed nondet_dict holds at most {self._MAX_NONDET_STR_KEYS} "
-                  f"entries, not --nondet-collection-size {self.nondet_collection_size}",
-                  file=sys.stderr)
+            print(
+                f"warning: a str-keyed nondet_dict holds at most {self._MAX_NONDET_STR_KEYS} "
+                f"entries, not --nondet-collection-size {self.nondet_collection_size}",
+                file=sys.stderr)
         val = resolve(slot(1, "value_type"), self._NONDET_DICT_VALUE_TYPES, "value_type")
         return f"_nondet_dict_{key}_{val}", max_size_node
 
