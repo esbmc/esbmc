@@ -2,6 +2,7 @@
 import ci_fixture  # pylint: disable=wrong-import-order
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -69,21 +70,35 @@ class SkipAndRunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.suite = os.path.join(self.tmp.name, "suite")
-        ci_fixture.write_case(self.suite, "thorough", "THOROUGH")
-        ci_fixture.write_case(self.suite, "needs_z3", "CORE", requires=["z3_binary"])
-        ci_fixture.write_case(self.suite, "needs_headers", "CORE", requires=["host_cxx_headers"])
-        ci_fixture.write_case(self.suite, "plain", "CORE")
-        ci_fixture.write_case(self.suite, "needs_long", "CORE", requires=["long_timeout"])
+        self.write_case("thorough", "THOROUGH")
+        self.write_case("needs_z3", "CORE", requires=["z3_binary"])
+        self.write_case("needs_headers", "CORE", requires=["host_cxx_headers"])
+        self.write_case("plain", "CORE")
+        self.write_case("fails", "CORE", program="assert False\n")
+        self.write_case("needs_long", "CORE", requires=["long_timeout"])
+
+    def write_case(self, name, mode, requires=(), program="print(6 * 7)\n"):
+        path = os.path.join(self.suite, name)
+        os.makedirs(path)
+        with open(os.path.join(path, "main.py"), "w", encoding="utf-8") as fp:
+            fp.write(program)
+        lines = [mode, "main.py", "", *[f"REQUIRES {c}" for c in requires], "^42$"]
+        with open(os.path.join(path, "test.desc"), "w", encoding="utf-8") as fp:
+            fp.write("\n".join(lines) + "\n")
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def case(self, name, exit_code=10, capabilities="lp64_host"):
+    def case(self, name, capabilities="lp64_host", tool=sys.executable, modes=("CORE", )):
         return ci_fixture.regression(
             f"regression/suite/{name}", "suite/",
-            ci_fixture.harness_command(exit_code, self.suite, name, capabilities=capabilities))
+            ci_fixture.harness_command(self.suite,
+                                       name,
+                                       capabilities=capabilities,
+                                       tool=tool,
+                                       modes=modes))
 
-    def evaluate(self, tests, probes=None):
+    def run_cases(self, tests, expected=SKIPPED):
         project = os.path.join(self.tmp.name, "project")
         os.makedirs(project, exist_ok=True)
         ci_fixture.write_project(project, tests)
@@ -97,12 +112,26 @@ class SkipAndRunTest(unittest.TestCase):
                 for t in ci_selection.show_only(build, [])
             },
         }
-        expected = [t["name"] for t in tests]
-        return ci_results.evaluate_run(expected, ci_results.read_junit(junit), exit_code,
-                                       ci_results.RunContext(plan, probes or {}, HARNESS))
+        results = ci_results.read_junit(junit)
+        self.assertEqual(set(results), {t["name"] for t in tests})
+        for result in results.values():
+            self.assertEqual(result[0], expected)
+        context = ci_results.RunContext(plan, {}, HARNESS)
+        return results, exit_code, context
+
+    def evaluate(self, tests, expected=SKIPPED):
+        results, exit_code, context = self.run_cases(tests, expected)
+        return ci_results.evaluate_run(list(results), results, exit_code, context)
 
     def test_skips_the_harness_explains_pass(self):
         self.assertEqual(self.evaluate([self.case("thorough"), self.case("needs_z3")]), [])
+
+    def test_granted_mode_and_capability_execute_the_program(self):
+        tests = [
+            self.case("thorough", modes=("CORE", "THOROUGH")),
+            self.case("needs_z3", capabilities="z3_binary")
+        ]
+        self.assertEqual(self.evaluate(tests, expected=PASSED), [])
 
     def long_timeout_case(self, environment):
         test = self.case("needs_long", capabilities="lp64_host,long_timeout")
@@ -113,7 +142,7 @@ class SkipAndRunTest(unittest.TestCase):
         # The harness drops long_timeout once ESBMC_REGRESS_TIMEOUT_MAX narrows
         # the 1200s budget below 600s, from the test's environment or the run's.
         long_budget = "ESBMC_REGRESS_TIMEOUT=1200"
-        self.assertTrue(self.evaluate([self.long_timeout_case(long_budget)]))
+        self.assertEqual(self.evaluate([self.long_timeout_case(long_budget)], expected=PASSED), [])
         capped = long_budget + ";ESBMC_REGRESS_TIMEOUT_MAX=45"
         self.assertEqual(self.evaluate([self.long_timeout_case(capped)]), [])
         saved = os.environ.get("ESBMC_REGRESS_TIMEOUT_MAX")
@@ -126,22 +155,29 @@ class SkipAndRunTest(unittest.TestCase):
             else:
                 os.environ["ESBMC_REGRESS_TIMEOUT_MAX"] = saved
 
-    def test_an_unexplained_skip_fails(self):
-        problems = self.evaluate([self.case("plain")])
-        self.assertTrue(any("no reason" in p for p in problems), problems)
-
-    def test_a_skip_needs_the_capability_to_be_absent(self):
-        problems = self.evaluate([self.case("needs_z3", capabilities="z3_binary")])
-        self.assertTrue(any("no reason" in p for p in problems), problems)
+    def test_a_real_skip_cannot_justify_an_incompatible_inventory(self):
+        test = self.case("needs_z3")
+        results, exit_code, context = self.run_cases([test])
+        for other in (self.case("plain"), self.case("needs_z3", capabilities="z3_binary")):
+            with self.subTest(command=other["command"]):
+                context.plan["tests"][test["name"]]["command"] = other["command"]
+                problems = ci_results.evaluate_run(list(results), results, exit_code, context)
+                self.assertTrue(any("no reason" in p for p in problems), problems)
 
     def test_dynamic_capabilities_come_from_the_producer_probes(self):
-        missing = {"esbmc": {"host_cxx_headers": False}}
-        present = {"esbmc": {"host_cxx_headers": True}}
-        self.assertEqual(self.evaluate([self.case("needs_headers")], missing), [])
-        self.assertTrue(self.evaluate([self.case("needs_headers")], present))
+        missing_tool = os.path.join(self.tmp.name, "missing-esbmc")
+        test = self.case("needs_headers", tool=missing_tool)
+        results, exit_code, context = self.run_cases([test])
+        probes = ci_results.probe_capabilities(context.plan, HARNESS)
+        self.assertFalse(probes[missing_tool]["host_cxx_headers"])
+        context = context._replace(probes=probes)
+        self.assertEqual(ci_results.evaluate_run(list(results), results, exit_code, context), [])
+        probes[missing_tool]["host_cxx_headers"] = True
+        problems = ci_results.evaluate_run(list(results), results, exit_code, context)
+        self.assertTrue(any("no reason" in p for p in problems), problems)
 
     def test_failure_and_exit_code_are_reported(self):
-        problems = self.evaluate([self.case("plain", exit_code=1)])
+        problems = self.evaluate([self.case("fails")], expected=FAILED)
         self.assertTrue(any("exited" in p for p in problems), problems)
         self.assertTrue(any("failed" in p for p in problems), problems)
 

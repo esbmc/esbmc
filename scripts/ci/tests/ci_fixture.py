@@ -56,11 +56,13 @@ def write_case(suite, name, mode, requires=()):
         fp.write("\n".join(body) + "\n")
 
 
-def harness_command(exit_code, suite, name, capabilities="", tool="esbmc"):
-    """A command shaped like add_esbmc_regression_test's, exiting with `exit_code`."""
+def harness_command(suite, name, capabilities="", tool=sys.executable, modes=("CORE", )):
+    """Run the regression harness; its mode and capability checks decide skips."""
+    harness = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "regression", "testing_tool.py"))
     return [
-        "/bin/sh", "-c", f"exit {exit_code}", "--", f"--tool={tool}", f"--regression={suite}",
-        "--modes", "CORE", f"--file={name}", f"--capabilities={capabilities}"
+        sys.executable, harness, f"--tool={tool}", f"--regression={suite}", "--modes", *modes,
+        f"--file={name}", f"--capabilities={capabilities}"
     ]
 
 
