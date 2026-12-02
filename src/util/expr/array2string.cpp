@@ -1,4 +1,5 @@
 #include <util/expr/array2string.h>
+#include <irep2/irep2_utils.h>
 
 bool array2string(const symbolt &src, expr2tc &dest)
 {
