@@ -37,7 +37,8 @@ class PreflightTest(unittest.TestCase):
     def test_a_matching_runner_passes(self):
         self.assertTrue(self.probes)
         self.assertEqual(self.preflight(), 0)
-        self.assertEqual(self.preflight(executor="numpy-2"), 0)
+        self.assertEqual(self.preflight(executor="numpy"), 0)
+        self.assertEqual(self.preflight(executor="python-3"), 0)
 
     def test_another_producer_plan_is_refused(self):
         self.assertEqual(self.preflight(digest="0" * 64), 1)

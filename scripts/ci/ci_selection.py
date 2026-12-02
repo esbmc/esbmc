@@ -50,8 +50,8 @@ def anchored(labels):
 # (module, regex of its suite labels, shards). The last module takes every other
 # regression test, so a new suite is never left out.
 MODULES = (
-    ("numpy", anchored(["numpy/"]), 2),
-    ("python", anchored(["python/"]), 2),
+    ("numpy", anchored(["numpy/"]), 1),
+    ("python", anchored(["python/"]), 3),
     ("python-benchmarks", anchored(PYTHON_BENCHMARK_LABELS), 1),
     ("cpp", CPP_LABELS, 1),
     ("c-and-tools", None, 1),
