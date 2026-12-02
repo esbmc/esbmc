@@ -79,6 +79,16 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn(f"job {job} is {result}", text)
 
+    def test_ci_helpers_must_succeed(self):
+        for state in ("failure", "cancelled", "skipped", "missing"):
+            with self.subTest(state=state):
+                jobs = json.loads(needs(**{"ci-helpers": state}))
+                if state == "missing":
+                    del jobs["ci-helpers"]
+                code, text = self.summary(json.dumps(jobs))
+                self.assertEqual(code, 1, text)
+                self.assertIn(f"job ci-helpers is {state}", text)
+
     def test_a_missing_module_report_fails(self):
         shutil.rmtree(os.path.join(self.results, "linux-result-cpp-1"))
         code, text = self.summary()
