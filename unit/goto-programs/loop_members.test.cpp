@@ -126,6 +126,23 @@ TEST_CASE("loop_members follows the loop, not its layout", "[goto_loops]")
     }
   }
 
+  SECTION("A back edge that falls through into a head is not one of its own")
+  {
+    std::istringstream src(
+      "int main() { int i = 0, j, k = 0, a = 0, b = 0;"
+      "  while (i < 3) {"
+      "    j = 0; do { a = 1; j++; } while (j < 3);"
+      "    while (k < 3) { b = 1; k++; }"
+      "    i++; }"
+      "  return 0; }");
+    program P = goto_factory::get_goto_functions(src);
+    const goto_programt &body = main_body(P);
+    const auto loops = loops_of(body);
+    REQUIRE(loops.size() == 3);
+    CHECK(assigns(body, loops[1], 'b'));
+    CHECK_FALSE(assigns(body, loops[1], 'a'));
+  }
+
   SECTION("An outer loop holds its inner loop, which holds only its own body")
   {
     std::istringstream src(
