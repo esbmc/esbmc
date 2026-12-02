@@ -5012,3 +5012,24 @@ untouched. `irep2_func_str_compare{,_fail}` pin both verdicts; without the arm b
 Run: the two new tests, `github_8473`, 82 of 84 `irep2*`/`python_irep2*` tests, and 1008 unit tests.
 The two failures (`irep2_only_class_attr_append{,_fail}`) need Bitwuzla, which this build lacks.
 Not run: SV-COMP, other solvers, the full Python suite.
+
+## 96. A second Python A/B stride sample: no verdict divergence (2026-12-02)
+
+§95's sample took 830 CORE Python tests. This one takes a disjoint 784 (every twelfth CORE test
+from the seventh, in directory order), runs each with and without `--python-irep2-adjust-only`
+under Z3 with the options of its `test.desc` and a 40 s limit, and compares the verdict line.
+
+No test changed verdict. Three tests differ otherwise:
+
+- `github_10365` (93 vs 96 properties) and `github_8373_dict_str_function_call_fail` (72 vs 71).
+  `--show-claims` lists the same 36 and 32 claims under both settings, except that legacy wraps a
+  `char` operand of an equality with a constant in `(signed int)` and the flag does not. The
+  property counts differ after symex, not in the claims the frontend emits.
+- `github_8966` gives `VERIFICATION SUCCESSFUL` under both, in 10 s on legacy and 37 s under the
+  flag. It hit the 40 s limit once under four parallel jobs, which is how it was noticed. It is a
+  slowdown to add to the `github_10501_fail` entry in Phase 3, not a verdict difference.
+
+The six `irep2*` tests in the sample pass the flag in their own `test.desc`, so the harness passed
+it twice and ESBMC rejected the command line; they are not divergences and are excluded.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP.
