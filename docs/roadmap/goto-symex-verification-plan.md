@@ -9420,7 +9420,13 @@ on both solvers).
 
 **Residuals, all aborting on master too.** An array of vectors is now a nested
 SMT array, which `--array-flattener` rejects (`Can't create array of arrays`)
-and Boolector presumably also rejects. Aborts that persist on the same
+and Boolector presumably also rejects. **`--array-flattener` is now a clean
+error (2026-12-02, Linux x86-64, Release, Z3, master `8a556e9d6`).** The
+rejection was an `assert` in `array_convt::mk_array_symbol`, compiled out in
+Release, so `a[0][0] = c` on `vector_size(16) int a[1]` ended in SIGSEGV; it
+now throws, and the run ends `ERROR: SMT solver failed` with the reason
+(`array_flattener_vector_element`). The encoding itself is not added: the
+flattener has no element sort for a vector. Boolector was not built here. Aborts that persist on the same
 constructs: `flatten_to_bitvector` has no vector case (a union holding
 `v4i a[2]`), the simplifier drops the lane index pushing a subscript through a
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of

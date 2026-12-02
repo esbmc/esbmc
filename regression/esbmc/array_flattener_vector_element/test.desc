@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3 --array-flattener
+^ERROR: The array flattener cannot encode an array whose element is an array or a vector
+^ERROR: SMT solver failed$

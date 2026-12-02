@@ -101,10 +101,10 @@ smt_astt array_convt::mk_array_symbol(
   smt_sortt ms,
   smt_sortt subtype)
 {
-  assert(
-    subtype->id != SMT_SORT_ARRAY &&
-    "Can't create array of arrays with "
-    "array flattener. Should be flattened elsewhere");
+  if (subtype->id == SMT_SORT_ARRAY)
+    throw std::string(
+      "The array flattener cannot encode an array whose element is an array "
+      "or a vector; use a solver's native arrays");
 
   // Create new AST storage
   array_ast *mast = new_ast(ms);
