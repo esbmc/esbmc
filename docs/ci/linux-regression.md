@@ -12,9 +12,10 @@ cpython-check (scripts/check_python_tests.sh) ───────────�
 - The module jobs (`linux-regression`) start only when both passed, and run
   the regression from the bundle `linux-build` exported, without rebuilding.
 - `linux-test-summary` always runs and is the required check of the Linux
-  tests. It fails unless the build, the CPython check and every module job
-  succeeded, and every report holds the producer's plan and bundle with no
-  problem.
+  tests. It fails unless the build, the CPython check, `ci-helpers` and every
+  module job succeeded, and every report holds the producer's plan and bundle
+  with no problem. `ci-helpers` runs the partition, bundle, gate, harness-skip
+  and timing-report tests independently of the build.
 
 This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
 and other Python suites with one shared build.
@@ -89,6 +90,10 @@ mismatch fails the shard; it never becomes a new skip.
 multilib, the Python packages); `scripts/build.sh` takes its Python packages
 from the same script.
 
+The reusable build adds two inputs: `linux-test-layout` (default `legacy`)
+and `check-python-regressions` (default `true`). Other callers keep running
+their tests and CPython check in the build job unless they opt in.
+
 ## Results and the summary
 
 Each executor runs `ctest ... -j2 --no-tests=error --output-junit` under
@@ -109,8 +114,8 @@ A failure, a `Timeout`, a "Not Run" (missing executable), a repeated name or a
 truncated file fails it. The JUnit counters are not used: CTest counts a
 missing executable as skipped.
 
-`linux-test-summary` fails unless the build, the CPython check and every
-module job succeeded, the producer published its plan and bundle digests,
+`linux-test-summary` fails unless the build, the CPython check, `ci-helpers`
+and every module job succeeded, the producer published its plan and bundle digests,
 and the latest report of the producer and of
 every shard carries the producer's plan digest and bundle digest with no
 problem. Re-running a failed shard reuses the producer's bundle and publishes
@@ -119,9 +124,26 @@ bundle means a new run.
 
 ## Required check and rollback
 
-Branch protection must require `linux-test-summary` instead of any of the
-previous `static llvm-22 DebugOpt` Linux build/test checks, which no longer
-run. Rolling back means reverting the commits that replaced those jobs.
+An administrator must update branch protection or the applicable ruleset:
+
+1. Require `linux-test-summary` and obtain a successful run on the current
+   PR revision before merging. Older PRs must update their base or rerun
+   with a revision containing the new workflow; an old green check is not
+   evidence for the new gate.
+2. Remove any required checks corresponding to these four removed jobs;
+   keep unrelated required checks unchanged:
+
+| Removed job | Previous check name |
+|---|---|
+| `build-ubuntu` | `static llvm-22 DebugOpt / Build ESBMC (ubuntu-24.04)` |
+| `build-ubuntu-python` | `static llvm-22 DebugOpt (python) / Build ESBMC (ubuntu-24.04)` |
+| `build-ubuntu-numpy` | `static llvm-22 DebugOpt (numpy) / Build ESBMC (ubuntu-24.04)` |
+| `build-ubuntu-pyother` | `static llvm-22 DebugOpt (pyother) / Build ESBMC (ubuntu-24.04)` |
+
+The summary includes `ci-helpers`; a separate required helper check is not
+necessary. A failed, cancelled, skipped or missing helper job fails the summary.
+For rollback, revert the replacement commits and restore the previous required
+checks together, without leaving a period with no Linux test gate.
 
 ## Sizing
 
@@ -144,5 +166,11 @@ contention of a module run alone are not in them.
 
 ```sh
 python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py'
+python3 scripts/ci/test_regression_timing_report.py
 python3 scripts/ci/linux_tests.py plan --build-dir build --out plan.json
 ```
+
+Skip tests invoke `regression/testing_tool.py` through CTest, using small
+Python programs for executable cases. They check actual mode/capability skips,
+execution when allowed, timeout-cap handling and rejection of inconsistent
+inventory/probe records. No ESBMC build is needed for these harness checks.
