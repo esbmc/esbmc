@@ -39,9 +39,10 @@ jobs:
       run-cpython-check: false # python-cpython-check below runs it
 
   # Runs the Python tests under CPython, which needs no ESBMC build: the same
-  # interpreter and packages as the Python job (scripts/build.sh), so a test
-  # means the same in both. A missing package would pass for the failure a
-  # _fail test expects, hence the import check.
+  # interpreter as the Python job and the packages scripts/build.sh installs
+  # (scripts/python-requirements.txt), so a test means the same in both. A
+  # missing package would pass for the failure a _fail test expects, hence the
+  # check that the interpreter sees each one.
   python-cpython-check:
     name: CPython check of the Python tests
     runs-on: ubuntu-24.04
@@ -53,8 +54,8 @@ jobs:
       run: |
         export PATH="/bin:$PATH"
         python3 --version
-        python3 -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
-        python3 -c 'import hypothesis, mypy, pyparsing, pytest, toml, tomli'
+        python3 -m pip install --user --break-system-packages -r scripts/python-requirements.txt
+        python3 -c 'import importlib.metadata as m, sys; [m.version(n) for n in open(sys.argv[1]).read().split()]' scripts/python-requirements.txt
     - name: Check Python regression tests
       run: |
         set -o pipefail
