@@ -40,6 +40,9 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, corpus 2x bar and `regression/k-induction` under Bitwuzla 0.9.0 on
+> master `b85ce15c6`: 0 verdict changes in 283 tests, every corpus row within
+> 2x (§8.56); other gate parts open.
 > Phase 3, C++ and Python suites under Bitwuzla 0.9.0 on master `8a556e9d6`:
 > no verdict changes with the flag forced on (§8.52); partial runs, other gate
 > parts open.
@@ -3019,3 +3022,32 @@ line compared. This is a different slice from §8.49, not a replacement.
 Not measured: Bitwuzla, the full suites, the Python suite, trace-text
 classification, the unreachability harnesses, SV-COMP. The Phase 3 gate stays
 unmet on those.
+
+### 8.56 Phase 3: corpus 2x bar and k-induction under Bitwuzla on master `b85ce15c6`
+
+Bitwuzla 0.9.0 (built by ESBMC's CMake with Z3 4.13.3 beside it),
+RelWithDebInfo, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`. The
+Bitwuzla CaDiCaL subproject (`rel-2.1.2`) was cloned by hand into
+`subprojects/` because the sandbox proxy refuses the archive download.
+
+Corpus, `test.desc` options with `--bitwuzla`, one run each, 100 s limit,
+wall seconds, flag off / flag on. Every run verifies.
+
+| Row | w8 | w512 | w2048 |
+|---|---|---|---|
+| `global_callee` | 0.6 / 0.6 | 1.1 / 0.7 | 2.7 / 1.0 |
+| `local_addr_once` | 3.7 / 0.5 | 4.5 / 0.6 | 7.0 / 0.5 |
+| `local_writes` | 2.7 / 0.4 | 3.3 / 0.4 | 6.6 / 0.5 |
+| `plc_db` | 0.4 / 0.4 | 0.6 / 0.4 | 1.1 / 0.5 |
+| `repro7521` | 1.2 / 1.4 | 1.1 / 1.2 | 1.2 / 1.6 |
+
+With the flag, w2048 is within 2x of w8 on every row.
+
+`regression/k-induction`: `CORE` tests whose options name no solver,
+`--smtlib`, the flag, witness, parallel, output, termination or multi-property
+option, run with `--bitwuzla` with and without the flag, 30 s per run, 4 in
+parallel, first `VERIFICATION` line compared. 283 tests compared, 0 verdict
+changes, 8 with no verdict on both sides.
+
+Not measured: trace text under Bitwuzla, `k-induction-parallel`, an
+assert-enabled Bitwuzla build, SV-COMP. The Phase 3 gate stays unmet on those.
