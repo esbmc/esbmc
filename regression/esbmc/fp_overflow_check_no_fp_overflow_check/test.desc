@@ -1,0 +1,4 @@
+CORE
+main.c
+--fp-overflow-check --no-fp-overflow-check
+^VERIFICATION SUCCESSFUL$

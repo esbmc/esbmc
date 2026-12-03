@@ -979,8 +979,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "(C11 6.3.1.4p1); the rest of --overflow-check is unaffected"},
     {"no-fp-overflow-check",
      NULL,
-     "Do not check floating-point arithmetic for overflow; integer overflow "
-     "checks under --overflow-check are unaffected"},
+     "Do not check floating-point arithmetic for overflow, even under "
+     "--overflow-check or --fp-overflow-check (integer checks are unaffected)"},
     {"no-unlimited-scanf-check",
      NULL,
      "Do not do overflow check for scanf/fscanf with unlimited character "
@@ -1008,7 +1008,10 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Enable runtime isinstance assertions for annotated code"},
     {"memory-leak-check", NULL, "Enable memory leak check"},
-    {"overflow-check", NULL, "Enable arithmetic over- and underflow check"},
+    {"overflow-check",
+     NULL,
+     "Enable arithmetic over- and underflow check (also turns on "
+     "--signed-underflow-check and --fp-overflow-check)"},
     {"restrict-check",
      NULL,
      "Check C restrict-qualified pointer parameters do not alias"},
@@ -1018,15 +1021,21 @@ const struct group_opt_templ all_cmd_options[] = {
      "not alias"},
     {"unsigned-overflow-check",
      NULL,
-     "Enable arithmetic over- and underflow check for unsigned integers"},
+     "Enable arithmetic over- and underflow check for signed and unsigned "
+     "integers (also turns on --signed-underflow-check and "
+     "--unsigned-underflow-check)"},
     {"signed-underflow-check",
      NULL,
      "Enable arithmetic underflow check for signed integers, without the "
      "overflow half of --overflow-check"},
+    {"fp-overflow-check",
+     NULL,
+     "Enable floating-point overflow to infinity check, without the integer "
+     "checks of --overflow-check"},
     {"unsigned-underflow-check",
      NULL,
-     "Enable arithmetic underflow check for unsigned integers (subtraction "
-     "or negation past zero), without the overflow half"},
+     "Enable unsigned arithmetic underflow check (subtraction or negation past "
+     "zero), without the overflow half of --unsigned-overflow-check"},
     {"ub-shift-check",
      NULL,
      "Enable undefined behavior check on shift operations"},

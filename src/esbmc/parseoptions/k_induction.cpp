@@ -1048,6 +1048,7 @@ std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
         "overflow-check",
         "signed-underflow-check",
         "unsigned-underflow-check",
+        "fp-overflow-check",
         "printf-check",
         "struct-fields-check",
         "volatile-check",

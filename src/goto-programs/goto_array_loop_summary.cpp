@@ -641,6 +641,7 @@ unsigned goto_array_loop_summary(
                        options.get_bool_option("unsigned-overflow-check") ||
                        options.get_bool_option("signed-underflow-check") ||
                        options.get_bool_option("unsigned-underflow-check") ||
+                       options.get_bool_option("fp-overflow-check") ||
                        options.get_bool_option("ub-shift-check") ||
                        options.get_bool_option("nan-check") ||
                        options.get_bool_option("clz-zero-check");

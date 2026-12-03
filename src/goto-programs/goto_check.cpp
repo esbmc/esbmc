@@ -42,13 +42,16 @@ public:
         options.get_bool_option("signed-underflow-check")),
       enable_unsigned_underflow_check(
         options.get_bool_option("unsigned-underflow-check")),
+      enable_fp_overflow_check(
+        (options.get_bool_option("fp-overflow-check") ||
+         options.get_bool_option("overflow-check")) &&
+        !options.get_bool_option("no-fp-overflow-check")),
       enable_ub_shift_check(options.get_bool_option("ub-shift-check")),
       enable_nan_check(options.get_bool_option("nan-check")),
       enable_is_instance_check(options.get_bool_option("is-instance-check")),
       enable_clz_zero_check(options.get_bool_option("clz-zero-check")),
       disable_fp_conversion_check(
-        options.get_bool_option("no-fp-conversion-check")),
-      disable_fp_overflow_check(options.get_bool_option("no-fp-overflow-check"))
+        options.get_bool_option("no-fp-conversion-check"))
   {
   }
 
@@ -187,12 +190,12 @@ protected:
   bool enable_unsigned_overflow_check;
   bool enable_signed_underflow_check;
   bool enable_unsigned_underflow_check;
+  bool enable_fp_overflow_check;
   bool enable_ub_shift_check;
   bool enable_nan_check;
   bool enable_is_instance_check;
   bool enable_clz_zero_check;
   bool disable_fp_conversion_check;
-  bool disable_fp_overflow_check;
 };
 
 void goto_checkt::div_by_zero_check(
@@ -231,7 +234,7 @@ void goto_checkt::float_overflow_check(
   const guard2tc &guard,
   const locationt &loc)
 {
-  if (!enable_overflow_check || disable_fp_overflow_check)
+  if (!enable_fp_overflow_check)
     return;
 
   // First, check type.
