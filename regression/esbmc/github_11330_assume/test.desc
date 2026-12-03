@@ -1,0 +1,6 @@
+KNOWNBUG
+main.c
+--multi-property --check-vacuity
+^\s+PASSED\s+\[main\.assertion\.1\]\s+line\s+22\s+end$
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*vacuous)[\s\S]*\Z

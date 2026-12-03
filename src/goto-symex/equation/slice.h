@@ -71,6 +71,8 @@ public:
   std::string claim_key;
   /// The instruction the kept claim was raised at.
   const goto_programt::instructiont *claim_instruction = nullptr;
+  /// Which execution of it, under --check-vacuity.
+  irep_idt claim_instance;
   property_locationt claim_ploc;
   std::string claim_property;
   /// The kept claim's description and source position, for the property

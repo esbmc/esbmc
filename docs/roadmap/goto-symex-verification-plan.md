@@ -12976,6 +12976,24 @@ can see it without a clock. Symex alone, `--no-unwinding-assertions
 1.111 s, ×1.9 to ×2.3 per doubling. Not done: Bitwuzla, claim counts over the
 full corpus, the Mode C proof.
 
+**Re-confirmed on master (2026-12-02, Linux x86-64, Release, Z3 4.8.12,
+Ubuntu 24.04, LLVM 18, master `8c8d9b190`).** `scalbrk` and `scalret` with
+`--unwind N --no-unwinding-assertions --smt-formula-only`, one run each, N =
+400 / 800 / 1600 / 3200 / 6400 / 12800. `scalbrk` symex 0.054 / 0.114 / 0.246 /
+0.583 / 1.11 / 2.53 s, slicing 0.011 / 0.030 / 0.100 / 0.185 / 0.586 / 1.27 s,
+encoding 0.013 / 0.040 / 0.126 / 0.227 / 0.830 / 1.92 s. `scalret` symex 0.085 /
+0.121 / 0.246 / 0.597 / 1.14 / 2.58 s. Growth is x1.9 to x2.4 per doubling in
+all three passes; assignments are 14N + 16 before slicing. The problem does not
+reproduce, so Q1 stays closed on growth. `q1_exit_merge_growth{,_fail}`,
+`q3_exit_merge_pointer{,_fail}`, `q6_uintptr_var_stale_pointer{,_fail}` and
+`irep2guardalgebratest` pass. `ctest -L 'esbmc/' -j3 --timeout 45`, cut at the
+10-minute cap after 756 of 3,950 tests: the four failures (`02_eureka23`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `gcc_popcount_01`) are the ones
+earlier entries record as failing on master in this sandbox. The build used
+`-DENABLE_BUNDLE_LIBC_32BIT=Off`, because the 32-bit libc model does not build
+with LLVM 18 here (`_Float16` in `neon.c`). Not done: Bitwuzla, claim counts
+over the full corpus, the Mode C proof.
+
 #### Q2. The guard walks clone every node they pass (P2, symex, constant factor)
 
 `cached_prefix_expr` (`irep2_guard.cpp:131`) and `common_pointer_prefix_size`
@@ -13359,6 +13377,46 @@ skipping the compare could save is 1.5% of the run, inside noise. No code was
 changed. The next Q5 step is still item 2, which needs a design. Not done:
 item 2, `arr`, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Where the growth between doublings goes, and the struct-type compares
+(2026-12-02, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master
+`da9214797`).** Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, 43 assignments), "Symex completed", one run each. `int`
+M = 128 / 256 / 512 / 1024: 0.18 / 0.51 / 0.95 / 2.41 s. `arr` M = 128 / 256 /
+512 / 1024: 0.93 / 2.73 / 6.94 / 16.5 s, so both still grow x2.0 to x2.9 per
+doubling. Callgrind of `int` at M = 128 / 256 / 512, total 3.75 G / 4.94 G /
+7.65 G instructions; the increments are 1.19 G and 2.71 G (x2.3), so the start-up
+cost is about 2.6 G and the M-dependent part about 1.1 G, 2.4 G and 5.1 G.
+Self cost of what grows: `malloc` / `free` family 0.35 G to 0.80 G, `do_type_crc`'s
+`feed_bigint` 87 M to 174 M (x2), `expr2t::simplify` 49 M to 147 M (x3),
+`generic_cmp_type<struct_type2t>` 23 M to 92 M (x4). No one function holds more
+than about 10% of the increment, so the cost is spread over node creation, not
+in one walk. The last one is the only quadratic: at M = 512 it runs 4.2 M times
+from 8,244 `type2t::cmp` calls, that is M member compares for each compare of
+two M-member struct types that are equal but not the same node. A pointer-equal
+test (`this == &o`) at the top of `type2t::cmp` was tried and not kept: `int` M
+= 256 / 512 / 1024 0.37 / 1.34 / 2.19 s and `arr` 2.76 / 6.95 / 18.4 s, the same
+as before within noise, so the compared types are distinct nodes. Nothing was
+changed. Not done: item 2, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Cost per store, and per member of a store (2026-12-02, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `8c8d9b190`).** Probe as
+above, `--no-slice --unwind 1 --smt-formula-only`, "Symex completed", one run
+each, 29 assignments. Start-up is not the cause of the growth: M = 8 takes
+0.010 s (`int`) and 0.066 s (`arr`). `int` M = 128 / 256 / 512 / 1024: 0.171 /
+0.374 / 0.939 / 2.75 s (x2.2, x2.5, x2.9). `arr`: 1.08 / 2.62 / 6.69 / 15.8 s
+(x2.4, x2.6, x2.4). Stores at M = 1024 (`int`), 1 / 2 / 4 / 8 / 16 stores:
+0.47 / 0.74 / 1.24 / 2.92 / 6.26 s, 22 / 23 / 25 / 29 / 37 assignments. Each
+store after the first costs about 0.3 s, so the time is linear in the number of
+stores and the growth in M is inside one store: about M^1.1 to M^1.5 from
+M = 128 to 1024. A store builds one arm per member, so Θ(M) per
+store is the floor of the arm form; only item 2, a store that never builds the
+size-M value, can go below it. Callgrind of `arr` at M = 64 (4.7 G
+instructions), inclusive: `goto_symex_statet::rename` 91%,
+`get_original_name_rec` 72% and `replace_dynamic_allocation` 64%. These
+overlap through recursion and are not additive; they match the earlier
+profiles, where the walks of the size-M merged value dominate. No code was changed. Not done: item 2,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -13523,6 +13581,43 @@ kept: it widens what the state carries for a gain inside noise, and the
 provenance argument is still unwritten. Reopen it with a probe that is slow on
 master and loses its `int_to_ptr` symbols under the prototype. Not done:
 Bitwuzla, the corpus, any committed change.
+
+**The probe that is slow on master (2026-12-02, Linux x86-64, Release, Z3
+4.8.12 only, master `4f2588be8`).** The two `var` probes above differ in the
+globals' initial values and the assertion. `var` with nondet globals
+(`g_k = nondet_int();`, as in `obj_N_C.c`) and `s != 123456789 || nondet_int()`
+is the slow one; the same program with `int g_k = k;` is not. Flags of §16.6,
+wall time ("Runtime decision procedure" within 0.5 s of it), one run each,
+N, C = 16, 4 / 16, 8 / 32, 8: nondet 4.4 / 20.8 / 110.8 s, constant 2.1 / 5.8 /
+11.9 s. The nondet runs end `VERIFICATION FAILED`, the constant ones
+`VERIFICATION SUCCESSFUL`, so the gap is a satisfiable query against a refuted
+one. The 16, 4 formula has 161 `int_to_ptr` symbols in both. This is the probe
+the previous entry asked for. Not done: the prototype was not rebuilt, so
+whether it removes the slowness is unmeasured; Bitwuzla; the corpus.
+
+**The prototype on the slow probe, and why it is unsound (2026-12-02, Linux
+x86-64, Release, Z3 4.8.12 only, master `010b913e3`).** The `constant_propagation`
+prototype was rebuilt: it carries `(uintptr_t)p` when `p` is a symbol, or a
+member or index of one with a symbol-and-constant index, so `(T *)a` folds back
+to `p`. Probe is `var` with nondet globals and `s != 123456789 || nondet_int()`,
+flags of §16.6, "Runtime decision procedure", one run each, master / prototype,
+N, C = 16, 4 / 16, 8 / 32, 8: 2.5 / 0.6 s, 27.7 / 2.3 s, 171 / 10.7 s. The
+formula has no `int_to_ptr` symbol under the prototype; `nest_16_8` on master is
+1.0 s, so the fold brings `var` to the adjacent-cast cost. It is not kept,
+because it changes verdicts. With `int *p = nondet_int() ? &x : &y; uintptr_t a
+= (uintptr_t)p; p = &z; int *q = (int *)a;`, the fold rewrites `q` to `p#1`,
+and a read of `*q` is probably dereferenced against `p`'s value set after the
+strong update, `{z}` (hypothesis; only the verdicts were observed). `q6_uintptr_var_stale_pointer` (assert `*q == 1 || *q == 2`) is
+`VERIFICATION SUCCESSFUL` on master and a false `FAILED` under the prototype;
+`_fail` (assert `*q == 3`) is `FAILED` on master and a false `SUCCESSFUL`
+under it. So a carried read of a pointer that is later strongly updated is not safe
+(#10940's question), and the fold needs the source's value as of the cast. Both tests pass on master and are pinned so any
+future fold meets them. Of 944 `regression/esbmc/` tests run under the prototype
+before the 10-minute cap, the only failures (`02_eureka23`, `gcc_popcount_01`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`) fail on master too, so the
+corpus does not see this. Not done: a fold that keeps the source's value set
+(for example only when the source symbol is not assigned again before the
+cast, or by copying the value set entry to `a`), Bitwuzla, the full corpus.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

@@ -948,6 +948,8 @@ unsigned int execution_statet::add_thread(const goto_programt *prog)
 
   unsigned int thread_nr = threads_state.size();
   new_state.source.thread_nr = thread_nr;
+  if (art1->options.get_bool_option("check-vacuity"))
+    new_state.spawn_site = cur_state->instance_key();
   new_state.guard = cur_state->guard;
   new_state.global_guard.make_true();
   new_state.global_guard.add(get_guard_identifier());

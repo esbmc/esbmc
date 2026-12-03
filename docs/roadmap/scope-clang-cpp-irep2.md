@@ -35,11 +35,16 @@ without a pinned flag).** Ten rows differ between legacy and the flag. Four were
 not dereference a reference-typed operand as `clang_c_adjust` does, so `&at(a)`
 took the address of the call's temporary; both `_fail` rows gave a false
 SUCCESSFUL. Fixed, pinned by `irep2_addr_of_{ref_call,operator_index}{,_fail}`.
+`reference_member_temporary{,_fail}` agree again (2026-12-02): `adjust_struct`
+returned early when a literal needed no new pad, leaving an outer literal typed
+with the converter's unpadded inline copy of a nested padded struct, so a member
+after it was read at the wrong position (pinned by `irep2_nested_padded_literal{,_fail}`
+and `irep2_reference_member_temporary{,_fail}`).
 `github_11183_addr_of_mixed_cond` was a false FAILED: `adjust_address_of` did not
 distribute over a conditional, so `&(c ? a : elem(2))` took the address of a
 reference-typed `if` whose lvalue arm was the cast `(int &)a`, a NULL pointer
 at the dereference. Fixed, pinned by `irep2_addr_of_mixed_cond{,_fail}`.
-Still diverging: `reference_member_temporary` and `user_placement_new`
+Still diverging: `user_placement_new`
 (SUCCESSFUL on legacy, FAILED under the flag),
 `github_7797_regex` (`Unexpected type in int/ptr typecast`), and
 `array_unique_ptr_hash_id{,_fail}` (a Z3 4.8.12 assertion under the flag, not
@@ -47,7 +52,7 @@ investigated). Other directories of `regression/esbmc-cpp` were not run.
 
 Still open:
 
-- the three divergences above, the regex abort and the Z3 assertion;
+- the `user_placement_new` divergence, the regex abort and the Z3 assertion;
 - the `need_vptr_init` write, which needs a design decision (§13);
 - making the flag the default, which needs an SV-COMP run (§8.5);
 - the converter's B-1.
