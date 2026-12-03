@@ -13442,6 +13442,17 @@ the exclusions, leaving `symex_assign_member_arms` unchanged until it exists.
 Not done: that predicate, item 2, `altera_jtaguart`, Bitwuzla, the Mode C
 proof.
 
+**Item 2, the type predicate (2026-12-03).** `is_flat_integer_struct`
+(`util/expr/type_byte_size.h`) holds for a struct of at least one member, each a
+pointer or a signed or unsigned integer whose width is a whole number of bytes,
+after `ns.follow`. It rejects bool, float, array, union, nested struct and
+bit-field members. It has no caller yet: `symex_assign_member_arms` is
+unchanged, and so is every verdict. Three unit tests in `type_byte_size_test`
+cover each exclusion, and replacing the width test by `true` fails the
+bit-field case. Not done: the bounds check, the straddling store and the
+`--big-endian` order from the list above, item 2 itself, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:

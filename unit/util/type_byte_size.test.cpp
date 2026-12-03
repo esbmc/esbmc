@@ -502,3 +502,72 @@ TEST_CASE(
   REQUIRE(member_offset_bits(s, "tail", &ns) == 64);
   REQUIRE(member_offset_bits(s, "tail", &ns) == 64);
 }
+
+TEST_CASE(
+  "is_flat_integer_struct accepts whole-byte integers and pointers",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const type2tc flat = struct_of(
+    {get_int32_type(), unsignedbv_type2tc(8), int_ptr(), get_int64_type()},
+    {"a", "b", "p", "c"},
+    "Flat");
+  REQUIRE(is_flat_integer_struct(flat, ns));
+
+  const type2tc sym = add_type_symbol(ctx, "Flat", flat);
+  REQUIRE(is_flat_integer_struct(sym, ns));
+
+  const type2tc sym_member = struct_of(
+    {add_type_symbol(ctx, "Word", get_int32_type()), int_ptr()},
+    {"w", "p"},
+    "Wrapped");
+  REQUIRE(is_flat_integer_struct(sym_member, ns));
+}
+
+TEST_CASE(
+  "is_flat_integer_struct rejects every other member kind",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const auto with_member = [](const type2tc &m) {
+    return struct_of({get_int32_type(), m}, {"a", "m"}, "S");
+  };
+
+  REQUIRE(is_flat_integer_struct(with_member(get_int8_type()), ns));
+
+  // A bit-field member is narrower than a byte or not a whole number of them.
+  REQUIRE_FALSE(is_flat_integer_struct(with_member(unsignedbv_type2tc(3)), ns));
+  REQUIRE_FALSE(
+    is_flat_integer_struct(with_member(unsignedbv_type2tc(12)), ns));
+  REQUIRE_FALSE(is_flat_integer_struct(with_member(get_bool_type()), ns));
+
+  REQUIRE_FALSE(is_flat_integer_struct(with_member(float_type2()), ns));
+  REQUIRE_FALSE(is_flat_integer_struct(with_member(double_type2()), ns));
+
+  const type2tc arr = array_type2tc(
+    get_int32_type(), constant_int2tc(get_uint32_type(), BigInt(4)), false);
+  REQUIRE_FALSE(is_flat_integer_struct(with_member(arr), ns));
+
+  const type2tc inner = struct_of({get_int32_type()}, {"x"}, "Inner");
+  REQUIRE_FALSE(is_flat_integer_struct(with_member(inner), ns));
+  REQUIRE_FALSE(is_flat_integer_struct(
+    with_member(union_of({get_int32_type()}, {"x"}, "U")), ns));
+}
+
+TEST_CASE(
+  "is_flat_integer_struct requires a non-empty struct",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  REQUIRE_FALSE(is_flat_integer_struct(struct_of({}, {}, "Empty"), ns));
+  REQUIRE_FALSE(is_flat_integer_struct(get_int32_type(), ns));
+  REQUIRE_FALSE(is_flat_integer_struct(int_ptr(), ns));
+  REQUIRE_FALSE(is_flat_integer_struct(
+    union_of({get_int32_type(), get_int64_type()}, {"a", "b"}, "U"), ns));
+}
