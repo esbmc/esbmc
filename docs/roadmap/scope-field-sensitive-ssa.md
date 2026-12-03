@@ -40,6 +40,8 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, `regression/k-induction-parallel` under Bitwuzla 0.9.0 on master
+> `e1279c9c3`: 0 verdict changes in 48 tests (§8.57); other gate parts open.
 > Phase 3, corpus 2x bar and `regression/k-induction` under Bitwuzla 0.9.0 on
 > master `b85ce15c6`: 0 verdict changes in 283 tests, every corpus row within
 > 2x (§8.56); other gate parts open.
@@ -3051,3 +3053,20 @@ changes, 8 with no verdict on both sides.
 
 Not measured: trace text under Bitwuzla, `k-induction-parallel`, an
 assert-enabled Bitwuzla build, SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.57 Phase 3: `k-induction-parallel` under Bitwuzla on master `e1279c9c3`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`. The Bitwuzla CaDiCaL
+subproject (`rel-2.1.2`) was cloned by hand into `subprojects/` and the
+`packagefiles/cadical` overlay copied into it, because the sandbox proxy
+refuses the archive download.
+
+`CORE` tests of `regression/k-induction-parallel` whose options name no
+solver, `--smtlib`, the flag, witness, multi-property, termination, output or
+CHERI option, run with `--bitwuzla` with and without the flag, 30 s per run,
+4 in parallel, first `VERIFICATION` line compared: 48 tests compared, 0 verdict
+changes, 0 with no verdict on both sides.
+
+Not measured: trace text under Bitwuzla, an assert-enabled Bitwuzla build,
+SV-COMP. The Phase 3 gate stays unmet on those.
