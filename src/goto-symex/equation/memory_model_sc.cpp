@@ -98,9 +98,12 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
   return conjunction(same);
 }
 
-/// \p footprint with its object replaced by \p value.
+/// \p footprint with its object replaced by \p value; a nil footprint is the
+/// whole object.
 expr2tc rebase(expr2tc footprint, const expr2tc &value)
 {
+  if (is_nil_expr(footprint))
+    return value;
   expr2tc *e = &footprint;
   while (is_index2t(*e) || is_member2t(*e))
     e = is_index2t(*e) ? &to_index2t(*e).source_value
@@ -330,80 +333,80 @@ void memory_model_sct::read_from()
     // With no write to read from, the read keeps its unconstrained value.
     if (it == writes.end())
       continue;
-    const std::vector<size_t> &write_ids = it->second;
-    const bool by_part = written_whole_first(write_ids);
-
+    const bool by_part = written_whole_first(it->second);
     for (size_t r : read_ids)
+      read_from(r, it->second, by_part);
+  }
+}
+
+/// A read of one element or field sees the latest write that touches it.
+/// Writes to other parts are updates that carry it over, and the whole write
+/// first in the object's writes touches every part.
+void memory_model_sct::read_from(
+  size_t r,
+  const std::vector<size_t> &write_ids,
+  bool by_part)
+{
+  const eventt &read = events[r];
+  const expr2tc part = by_part ? part_read(*read.step) : expr2tc();
+  const expr2tc value =
+    is_nil_expr(part) ? value_read(*read.step) : rebase(part, read.step->lhs);
+
+  std::vector<expr2tc> choices;
+  for (size_t w : write_ids)
+  {
+    // A thread never reads its own later write, nor an update its own.
+    if (same_thread(w, r) && w >= r)
+      continue;
+    const expr2tc touched = touches(w, part);
+    if (is_false(touched))
+      continue;
+
+    const eventt &write = events[w];
+    expr2tc rf = symbol2tc(
+      get_bool_type(),
+      "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
+    choices.push_back(rf);
+
+    constrain(
+      implies2tc(
+        rf,
+        conjunction(
+          {write.step->guard,
+           touched,
+           same_value(value, rebase(part, write.step->lhs)),
+           before(w, r)})),
+      read);
+
+    // From-read: a write ordered after the one read from comes after the
+    // read too, so the read sees the latest write. For an update this
+    // also keeps every other write out from between the two.
+    for (size_t later : write_ids)
     {
-      const eventt &read = events[r];
-      const expr2tc part = by_part ? part_read(*read.step) : expr2tc();
-      // A read of one element or field sees the latest write that touches it.
-      // Writes to other parts are updates that carry it over, and the whole
-      // write first in the object's writes touches every part.
-      auto touches = [&](size_t w) {
-        if (is_nil_expr(part))
-          return gen_true_expr();
-        expr2tc common = overlap(events[w].step->original_lhs, part);
-        simplify(common);
-        return common;
-      };
-      const expr2tc value = is_nil_expr(part) ? value_read(*read.step)
-                                              : rebase(part, read.step->lhs);
-
-      std::vector<expr2tc> choices;
-      for (size_t w : write_ids)
-      {
-        // A thread never reads its own later write, nor an update its own.
-        if (same_thread(w, r) && w >= r)
-          continue;
-        const expr2tc touched = touches(w);
-        if (is_false(touched))
-          continue;
-
-        const eventt &write = events[w];
-        expr2tc rf = symbol2tc(
-          get_bool_type(),
-          "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
-        choices.push_back(rf);
-
-        const expr2tc written =
-          is_nil_expr(part) ? write.step->lhs : rebase(part, write.step->lhs);
-        constrain(
-          implies2tc(
-            rf,
-            conjunction(
-              {write.step->guard,
-               touched,
-               same_value(value, written),
-               before(w, r)})),
-          read);
-
-        // From-read: a write ordered after the one read from comes after the
-        // read too, so the read sees the latest write. For an update this
-        // also keeps every other write out from between the two.
-        for (size_t later : write_ids)
-        {
-          if (later == w || later == r)
-            continue;
-          const expr2tc later_touched = touches(later);
-          if (is_false(later_touched))
-            continue;
-          constrain(
-            implies2tc(
-              conjunction(
-                {rf,
-                 events[later].step->guard,
-                 later_touched,
-                 before(w, later)}),
-              before(r, later)),
-            read);
-        }
-      }
-
-      if (!choices.empty())
-        constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+      const expr2tc later_touched = touches(later, part);
+      if (later == w || later == r || is_false(later_touched))
+        continue;
+      constrain(
+        implies2tc(
+          conjunction(
+            {rf, events[later].step->guard, later_touched, before(w, later)}),
+          before(r, later)),
+        read);
     }
   }
+
+  if (!choices.empty())
+    constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+}
+
+/// When write \p w touches \p part: always, for the whole object.
+expr2tc memory_model_sct::touches(size_t w, const expr2tc &part) const
+{
+  if (is_nil_expr(part))
+    return gen_true_expr();
+  expr2tc common = overlap(events[w].step->original_lhs, part);
+  simplify(common);
+  return common;
 }
 
 /// The element or field a plain read names, or nil for a read of the whole

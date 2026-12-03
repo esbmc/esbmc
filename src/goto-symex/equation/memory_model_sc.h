@@ -101,6 +101,8 @@ private:
   void program_order();
   void write_order();
   void read_from();
+  void read_from(size_t r, const std::vector<size_t> &write_ids, bool by_part);
+  expr2tc touches(size_t w, const expr2tc &part) const;
   expr2tc part_read(const symex_target_equationt::SSA_stept &step) const;
   bool written_whole_first(const std::vector<size_t> &write_ids) const;
   void thread_order();
