@@ -1840,9 +1840,6 @@ void goto_convertt::do_function_call_symbol(
   }
   else if (base_name == "__builtin_trap")
   {
-    // __builtin_trap is noreturn: end the path like abort() in
-    // src/c2goto/library/stdlib.c, including its abnormal-termination leak
-    // check, instead of falling through a bodyless call.
     if (config.options.get_bool_option("memory-leak-check"))
       emit_assert_fail_noreturn(function.location(), dest);
     else
