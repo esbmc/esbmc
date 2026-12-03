@@ -3,6 +3,7 @@
 #include <utility>
 #include <langapi/language_util.h>
 #include <irep2/irep2.h>
+#include <irep2/irep2_utils.h>
 #include <util/message/message.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
@@ -157,10 +158,14 @@ bool renaming::level2t::has_usable_constant(const valuet &entry) const
   const expr2tc &value = entry.constant;
   if (is_nil_expr(value))
     return false;
-  if (!is_typecast2t(value))
+  if (
+    !is_typecast2t(value) || !is_number_type(value) ||
+    value->type->get_width() != config.ansi_c.pointer_width())
     return true;
   const expr2tc &from = to_typecast2t(value).from;
   if (!is_symbol2t(from) || !is_pointer_type(from))
+    return true;
+  if (to_symbol2t(from).thename == "NULL")
     return true;
   expr2tc l1 = from;
   symbol2t &key = to_symbol2t(l1);
