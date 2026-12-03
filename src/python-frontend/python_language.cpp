@@ -106,6 +106,17 @@ static void append_parser_flags(std::vector<std::string> &args)
     !config.options.get_bool_option("no-python-typed-lists") &&
     !config.options.get_bool_option("is-instance-check"))
     args.push_back("--typed-lists");
+
+  const std::string size = config.options.get_option("nondet-collection-size");
+  if (!size.empty())
+  {
+    if (std::stoi(size) < 0)
+    {
+      log_error("--nondet-collection-size must not be negative\n");
+      exit(1);
+    }
+    args.push_back("--nondet-collection-size=" + size);
+  }
 }
 
 // The interpreter named by --python, else the first of python3/python on
