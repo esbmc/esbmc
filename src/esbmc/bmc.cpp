@@ -39,7 +39,6 @@
 #include <goto-symex/equation/memory_model_sc.h>
 #include <goto-symex/trace/sarif.h>
 #include <goto-symex/equation/symex_symmetry.h>
-#include <goto-symex/trace/xml_goto_trace.h>
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>

@@ -41,7 +41,6 @@ add_library(symex
   trace/goto_trace.cpp
   trace/build_goto_trace.cpp
   trace/printf_formatter.cpp
-  trace/xml_goto_trace.cpp
   trace/html.cpp
   trace/json.cpp
   trace/sarif.cpp
