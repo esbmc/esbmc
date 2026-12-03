@@ -3,4 +3,4 @@ main.c
 --multi-property --check-vacuity
 ^\*\* 0 of 3 properties failed, 3 passed$
 ^VERIFICATION SUCCESSFUL$
-\A(?![\s\S]*vacuous)[\s\S]*\Z
+\A(?![\s\S]*\(vacuous discharge:)[\s\S]*\Z

@@ -179,4 +179,7 @@ property_verdict_tablet &verdict_table(const property_locationt &loc);
 /// while its round is incomplete.
 bool withholds_proofs(const optionst &options);
 
+/// Whether --check-vacuity probes a claim of this property class.
+bool is_vacuity_probe_candidate(const std::string &claim_property);
+
 #endif

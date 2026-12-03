@@ -182,6 +182,7 @@ goto_symext::goto_symext(
     memory_leak_check(options.get_bool_option("memory-leak-check")),
     no_reachable_memleak(options.get_bool_option("no-reachable-memory-leak")),
     no_assertions(options.get_bool_option("no-assertions")),
+    check_vacuity(options.get_bool_option("check-vacuity")),
     no_simplify(options.get_bool_option("no-simplify")),
     no_unwinding_assertions(options.get_bool_option("no-unwinding-assertions")),
     partial_loops(options.get_bool_option("partial-loops")),
@@ -342,6 +343,7 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   memory_leak_check = sym.memory_leak_check;
   no_reachable_memleak = sym.no_reachable_memleak;
   no_assertions = sym.no_assertions;
+  check_vacuity = sym.check_vacuity;
   no_simplify = sym.no_simplify;
   no_unwinding_assertions = sym.no_unwinding_assertions;
   partial_loops = sym.partial_loops;

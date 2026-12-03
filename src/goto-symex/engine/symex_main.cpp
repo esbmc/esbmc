@@ -17,6 +17,7 @@
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
 #include <util/base/prefix.h>
+#include <util/base/filesystem.h>
 #include <util/symtab/pretty.h>
 #include <util/irep/std_expr.h>
 #include <util/base/time_stopping.h>
@@ -82,12 +83,15 @@ void goto_symext::claim(
   // simplify the renamed expression to potentially optimize the claim
   do_simplify(new_expr);
 
-  if (is_true(new_expr) && !claim_probes_vacuity)
+  if (is_true(new_expr))
   {
     // A claim the simplifier discharged holds in every mode, not only under
     // --multi-property, so record it either way (discussion #7023).
     record_property_verdict(msg, property_verdictt::Passed);
+  }
 
+  if (is_true(new_expr) && !claim_probes_vacuity)
+  {
     if (options.get_bool_option("multi-property"))
       // Track trivially verified claims
       ++simplified_claims;
@@ -191,9 +195,8 @@ void goto_symext::assertion(
     cur_state->source,
     first_loop,
     // A claim kept on a dead path has no instance: no execution reaches it.
-    options.get_bool_option("check-vacuity") && !cur_state->guard.is_false()
-      ? cur_state->instance_key()
-      : "");
+    check_vacuity && !cur_state->guard.is_false() ? cur_state->instance_key()
+                                                  : "");
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
@@ -412,6 +415,9 @@ void goto_symext::symex_step(reachability_treet &art)
 
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
+
+  if (!cur_state->guard.is_false())
+    cur_state->guard_assumed_false = false;
 
   // depth exceeded?
   {
@@ -642,6 +648,12 @@ void goto_symext::symex_assume()
   else
     assume(cond);
   propagate_assume_equality(cond);
+  // An operational model's assumption is not one the user stated.
+  const std::string file =
+    cur_state->source.pc->location.get_file().as_string();
+  cur_state->guard_assumed_false =
+    cur_state->guard.is_false() && !file_operations::is_bundled_source(file) &&
+    file.find("c2goto/library") == std::string::npos;
 }
 
 std::string goto_symext::assertion_message(
@@ -679,12 +691,14 @@ void goto_symext::symex_assert()
   // --check-vacuity can only report a user claim that reaches the equation,
   // so keep one that symex knows is dead or true (#11368).
   const bool probed =
-    options.get_bool_option("check-vacuity") &&
+    check_vacuity &&
     is_vacuity_probe_candidate(instruction.location.property().as_string());
 
   if (cur_state->guard.is_false())
   {
-    if (probed)
+    // Only a dead assumption: a path the unwind bound or a return cut is not
+    // something the user stated.
+    if (probed && cur_state->guard_assumed_false)
     {
       ++total_claims;
       assertion(gen_true_expr(), assertion_message(ns, instruction));
@@ -704,7 +718,9 @@ void goto_symext::symex_assert()
   simplify_python_builtins(tmp);
 
   claim_skips_deferred = instruction.location.get_bool("ends_path");
-  claim_probes_vacuity = probed;
+  // A k-step base case's unwind bound cuts the paths past it, so a claim it
+  // would otherwise discharge says nothing there.
+  claim_probes_vacuity = probed && !(k_induction && base_case);
   claim(
     tmp,
     msg,

@@ -2135,6 +2135,8 @@ protected:
   /** Flag as to whether we're checking user assertions. Corresponds to
    *  the option --no-assertions */
   bool no_assertions;
+  /** Corresponds to the option --check-vacuity */
+  bool check_vacuity;
   /** Flag as to whether we're not simplifying exprs. Corresponds to
    *  the option --no-simplify */
   bool no_simplify;

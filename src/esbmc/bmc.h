@@ -127,6 +127,12 @@ protected:
   };
   /// Keyed by claim key and SSA_stept::instance.
   std::map<std::pair<std::string, irep_idt>, vacuity_probet> vacuity_probes;
+  /// Claims symex emitted on a live path in some equation of the run, probed
+  /// or not: each overrules the claim's dead-path copies.
+  std::set<std::string> live_claims;
+  void note_live_claims(const symex_target_equationt &eq);
+  /// A copy symex kept on a dead path: unreachable by construction.
+  bool is_dead_copy(const claim_slicer &claim) const;
   std::mutex vacuity_mutex;
 
   /// Probes the discharged claim kept in \p eq; returns whether it is vacuous.

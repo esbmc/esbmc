@@ -120,7 +120,8 @@ public:
   public:
     sourcet source;
     symex_targett::step_typet type;
-    /// An assertion's goto_symex_statet::instance_key(), under --check-vacuity.
+    /// An assertion's goto_symex_statet::instance_key(), under --check-vacuity;
+    /// empty for a claim symex kept on a path an assumption made dead.
     irep_idt instance;
 
     bool is_assert() const
@@ -485,9 +486,5 @@ std::ostream &
 operator<<(std::ostream &out, const symex_target_equationt::SSA_stept &step);
 std::ostream &
 operator<<(std::ostream &out, const symex_target_equationt &equation);
-
-/// Whether --check-vacuity probes a claim of this property class: only the
-/// claims the user wrote.
-bool is_vacuity_probe_candidate(const std::string &claim_property);
 
 #endif

@@ -2373,9 +2373,8 @@ bool bmct::probe_vacuity(
   const claim_slicer &claim,
   bool warn)
 {
-  // A claim symex kept on a dead path has no instance (#11368).
-  const bool dead = claim.claim_instance.empty();
-  const smt_resultt result = dead ? P_UNSATISFIABLE : check_vacuity(eq);
+  const smt_resultt result =
+    is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq);
   const bool vacuous = result == P_UNSATISFIABLE;
 
   std::lock_guard lock(vacuity_mutex);
@@ -2391,24 +2390,36 @@ bool bmct::probe_vacuity(
   return vacuous;
 }
 
+void bmct::note_live_claims(const symex_target_equationt &eq)
+{
+  if (!options.get_bool_option("check-vacuity"))
+    return;
+  std::lock_guard lock(vacuity_mutex);
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assert() && !step.instance.empty())
+      live_claims.insert(
+        property_key(*step.source.pc, id2string(step.comment)));
+}
+
+bool bmct::is_dead_copy(const claim_slicer &claim) const
+{
+  // #11368: symex gives such a copy no instance.
+  return options.get_bool_option("check-vacuity") &&
+         claim.claim_instance.empty();
+}
+
 void bmct::report_vacuous_claims()
 {
   static const std::string causes =
     "possible causes include an over-constrained loop invariant, requires "
     "clause, or upstream assume";
-  // Dead-path copies count only for a claim with no probed live execution.
-  std::set<std::string> live;
-  for (const auto &[id, probe] : vacuity_probes)
-    if (!id.second.empty())
-      live.insert(id.first);
-
   std::set<std::string> reported;
   for (const auto &[id, probe] : vacuity_probes)
   {
     const std::string &key = id.first;
     if (
       !probe.vacuous || probe.reached ||
-      (id.second.empty() && live.count(key)) ||
+      (id.second.empty() && live_claims.count(key)) ||
       !reported.insert(key).second)
       continue;
 
@@ -3040,6 +3051,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     }
 
     seed_property_verdicts(*eq);
+    note_live_claims(*eq);
 
     if (
       options.get_bool_option("program-only") ||
@@ -3868,7 +3880,7 @@ smt_resultt bmct::multi_property_check(
       // or a warm k-induction / --incremental-bmc run keeps re-symexing the
       // claims a cold one had already dropped -- the opposite of the point
       // (esbmc/esbmc#7143). Same guard as the P_UNSATISFIABLE arm below.
-      if (clears_proved_claims)
+      if (clears_proved_claims && !is_dead_copy(claim))
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
         clear_verified_claims_in_goto(claim, is_goto_cov);
@@ -4301,7 +4313,8 @@ smt_resultt bmct::multi_property_check(
       // when we find a property proven correct in
       // either forward condition or inductive step; a claim whose proof is
       // withheld stays for the next base case to solve.
-      if (clears_proved_claims)
+      // A dead copy proves nothing about its live executions.
+      if (clears_proved_claims && !is_dead_copy(claim))
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
         clear_verified_claims_in_goto(claim, is_goto_cov);
