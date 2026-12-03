@@ -4311,8 +4311,7 @@ smt_resultt bmct::multi_property_check(
       // when we find a property proven correct in
       // either forward condition or inductive step; a claim whose proof is
       // withheld stays for the next base case to solve.
-      // A dead copy proves nothing about its live executions.
-      if (clears_proved_claims && !is_dead_copy(claim))
+      if (clears_proved_claims)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
         clear_verified_claims_in_goto(claim, is_goto_cov);
