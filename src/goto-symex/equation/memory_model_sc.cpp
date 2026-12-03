@@ -6,6 +6,7 @@
 #include <bit>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -215,19 +216,32 @@ struct haltst
   std::map<unsigned, std::vector<expr2tc>> halts;
   std::map<unsigned, std::vector<std::pair<expr2tc, unsigned>>> joins;
   std::map<unsigned, expr2tc> stuck;
+  std::set<unsigned> visiting;
+  bool assumed = false;
 
   /// When \p thread never ends: it halts at an unwinding bound, or it joins
-  /// a thread that never ends.
+  /// a thread that never ends. Threads that join one another in a cycle wait
+  /// forever, so a revisit counts as never ending. A value computed under
+  /// that assumption holds only for this start and is not kept.
   expr2tc never_ends(unsigned thread)
   {
     if (auto it = stuck.find(thread); it != stuck.end())
       return it->second;
-    // A thread that joins itself, directly or not, waits at the join.
-    stuck[thread] = gen_false_expr();
+    if (!visiting.insert(thread).second)
+    {
+      assumed = true;
+      return gen_true_expr();
+    }
+    const bool outer = std::exchange(assumed, false);
     std::vector<expr2tc> all = halts[thread];
     for (const auto &[guard, joined] : joins[thread])
       all.push_back(and2tc(guard, never_ends(joined)));
-    return stuck[thread] = all.empty() ? gen_false_expr() : disjunction(all);
+    expr2tc result = all.empty() ? gen_false_expr() : disjunction(all);
+    visiting.erase(thread);
+    if (!assumed)
+      stuck[thread] = result;
+    assumed |= outer;
+    return result;
   }
 };
 } // namespace
@@ -249,7 +263,12 @@ void memory_model_sct::block_on_halted_joins(
         h.joins[step.source.thread_nr].emplace_back(
           and2tc(step.guard, names), k);
   }
-  if (h.halts.empty())
+  bool any_stuck = false;
+  for (const auto &[thread, unused] : h.joins)
+    any_stuck |= !is_false(h.never_ends(thread));
+  for (const auto &[thread, unused] : h.halts)
+    any_stuck |= !is_false(h.never_ends(thread));
+  if (!any_stuck)
     return;
 
   std::map<unsigned, expr2tc> blocked;
@@ -359,10 +378,15 @@ void memory_model_sct::thread_order()
   for (size_t j : joins)
     for (const auto &[names, k] : joined(*events[j].step))
       if (auto it = per_thread.find(k); it != per_thread.end())
+      {
+        std::vector<expr2tc> returns{events[j].step->guard, names};
+        // A join the prefix stops before has not returned.
+        if (deadlocks)
+          returns.push_back(done(j));
         constrain(
-          implies2tc(
-            and2tc(events[j].step->guard, names), before(it->second.back(), j)),
+          implies2tc(conjunction(returns), before(it->second.back(), j)),
           events[j]);
+      }
 }
 
 void memory_model_sct::atomic_sections()
