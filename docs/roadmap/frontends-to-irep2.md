@@ -22,7 +22,7 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 | 0 — Option F spike | no-go for C/C++ (§36); Solidity's `sol_class` dropped (§37). What landed instead is an unreflected `irep_idt` field: `cpp_type` on the bitvector and float type kinds (§80), `cformat` on the constant kinds (#7864) | §36, §37, §80 |
 | 1 — dispatcher to 100 % | done. 0 declines over 8 660 corpus tests (§29–§30); the five origin sites (§84–§86), the remaining guards (§87–§93) and the whole-body fallback (§94) are settled. `--no-irep2-native-body` is an accepted no-op. Not run: SV-COMP, other solvers | §29–§31, §84–§94 |
 | 2 — W3 removal | struck (§37.3). B-4 is still not met: `cpp_expr2string.cpp`, `goto2c/expr2c.cpp`, `c_expr2string.cpp` and `clang_cpp_exception_id.cpp` read the spelling off legacy nodes | §33.4, §37 |
-| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Re-run on 2026-11-30 with Z3: `precedence2` and `return13-fail` agree with legacy, `missing-return14_fail` agrees since `coerce_ternary_branch` takes the address of a struct arm (pinned by `irep2_ternary_struct_arm_fail`), and `github_3866{,_fail}` agree with legacy since the general assignment arm casts between a pointer and an integer (pinned by `irep2_list_gen_ptr_int{,_fail}`). `github_10124_same_type_fail` aborted ("got code, expected pointer") until `decay_array_arguments` took the address of a code-typed argument bound to a pointer parameter (pinned by `irep2_github_10124_same_type{,_fail}_codearg`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `github_7359_mixed_arity` (an untyped parameter indexed) crashed under the flag with `irep2_cast_error` in `goto_check`; the index arm now rewrites an empty-typed source to `*((T *)&base + i)` as `clang_c_adjust::adjust_index` does (pinned by `irep2_empty_source_index`). `__ESBMC_list_eq` still unwinds without bound. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
+| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Re-run on 2026-11-30 with Z3: `precedence2` and `return13-fail` agree with legacy, `missing-return14_fail` agrees since `coerce_ternary_branch` takes the address of a struct arm (pinned by `irep2_ternary_struct_arm_fail`), and `github_3866{,_fail}` agree with legacy since the general assignment arm casts between a pointer and an integer (pinned by `irep2_list_gen_ptr_int{,_fail}`). `github_10124_same_type_fail` aborted ("got code, expected pointer") until `decay_array_arguments` took the address of a code-typed argument bound to a pointer parameter (pinned by `irep2_github_10124_same_type{,_fail}_codearg`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `github_7359_mixed_arity` (an untyped parameter indexed) crashed under the flag with `irep2_cast_error` in `goto_check`; the index arm now rewrites an empty-typed source to `*((T *)&base + i)` as `clang_c_adjust::adjust_index` does (pinned by `irep2_empty_source_index`). Under the flag `typecheck` returned before `prune_unreferenced_library_functions`, so all 440 library functions stayed in the GOTO program and `--show-claims` listed their claims (`github_10259_enumerate` pins their absence); the prune now runs before the branch (pinned by `irep2_prune_library_claims{,_used}`). `__ESBMC_list_eq` still unwinds without bound. `github_10501_fail` (CORE, `--unwind 4`) gave no verdict in 120 s under the flag against 1.5 s on legacy. The adjuster rewrites `&"x"` to `&"x"[0]`, and `same_object2t::do_simplify` left `SAME-OBJECT(&"x"[0], &"x")` undecided, so the key copied by `list_push` stayed symbolic and every `Counter` lookup branched (5 735 symex assignments against 1 543). `handle_symmetric_cases` now roots an element of a string literal at the literal (pinned by `irep2_counter_str_key{,_fail}` and the `same_object_fold` unit test). The earlier `list_find_index` / `values_equal` reading was a symptom of that, not a model hang. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
 | 4 — shared kit | done | §38 |
 | 5 — jimple | done | `scope-jimple-irep2.md` |
 | 6 — clang-c | open. The two value writes are blocked on IREP2 having no bitfield type, a struct's `methods()` not crossing the seam, and the tag symbol not existing when the value is migrated | `scope-clang-c-irep2.md` §153, §160–§162 |
@@ -4996,3 +4996,81 @@ Run: the 17 flag tests, 444 switch/label/goto/loop/temporary/4715 regressions ac
 `esbmc-cpp/cpp`, `esbmc-solidity` and `jimple`, and 928 unit tests, all passing. Not run: the full
 `-L esbmc` suite (over the 10 minute cap), SV-COMP, other solvers.
 
+
+## 95. A function compared with a string aborts in Z3 under the Python flag (2026-12-01)
+
+A stride sample of 830 CORE Python tests, run with and without `--python-irep2-adjust-only`,
+disagreed on one test: `github_8473` (`f is not s`, a function against a string). Under the flag
+Z3 stopped with "Sorts struct_type_pointer_struct and (Array (_ BitVec 2) (_ BitVec 8)) are
+incompatible". Legacy emits `&f == &s[0]`; the flag left `f == s`, because the equality arm of
+`python_adjust` only reconciled a Boolean with a number and nothing decayed the operands.
+
+The arm now takes the address of a code-typed operand and decays an array operand to `&a[0]` when
+either side has code type, which reproduces legacy's GOTO for this program. Other equalities are
+untouched. `irep2_func_str_compare{,_fail}` pin both verdicts; without the arm both fail.
+
+Run: the two new tests, `github_8473`, 82 of 84 `irep2*`/`python_irep2*` tests, and 1008 unit tests.
+The two failures (`irep2_only_class_attr_append{,_fail}`) need Bitwuzla, which this build lacks.
+Not run: SV-COMP, other solvers, the full Python suite.
+
+## 96. A second Python A/B stride sample: no verdict divergence (2026-12-02)
+
+§95's sample took 830 CORE Python tests. This one takes a disjoint 784 (every twelfth CORE test
+from the seventh, in directory order), runs each with and without `--python-irep2-adjust-only`
+under Z3 with the options of its `test.desc` and a 40 s limit, and compares the verdict line.
+
+No test changed verdict. Three tests differ otherwise:
+
+- `github_10365` (93 vs 96 properties) and `github_8373_dict_str_function_call_fail` (72 vs 71).
+  `--show-claims` lists the same 36 and 32 claims under both settings, except that legacy wraps a
+  `char` operand of an equality with a constant in `(signed int)` and the flag does not. The
+  property counts differ after symex, not in the claims the frontend emits.
+- `github_8966` gives `VERIFICATION SUCCESSFUL` under both, in 10 s on legacy and 37 s under the
+  flag. It hit the 40 s limit once under four parallel jobs, which is how it was noticed. It is a
+  slowdown to add to the `github_10501_fail` entry in Phase 3, not a verdict difference.
+
+The six `irep2*` tests in the sample pass the flag in their own `test.desc`, so the harness passed
+it twice and ESBMC rejected the command line; they are not divergences and are excluded.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP.
+
+## 97. A third Python A/B stride sample: no divergence (2026-12-02)
+
+§95 and §96 each found a difference. This sample takes every twenty-fourth CORE test under
+`regression/python` from the eleventh, in directory order: 392 tests. Each runs with the options of
+its `test.desc` and a 40 s limit, with and without `--python-irep2-adjust-only`, under Z3; the
+first `VERIFICATION` or `ERROR` line is compared. Tests whose own flags name `irep2` are skipped.
+
+No test differs in verdict, error or abort. The sample overlaps §96's by construction only where
+the two strides coincide. It does not measure property counts, claim lists or run time, so §96's
+two non-verdict findings are not extended or closed by it.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP,
+the rest of the Python suite.
+
+## 98. The coverage side-effect pass takes the guard as an expr2tc (2026-12-03)
+
+`goto_coverage_rm::remove_sideeffect` migrated each instrumented assertion's guard to a legacy
+`exprt`, called `remove_sideeffects`, and migrated it back. It now passes the guard to the
+`expr2tc` overload, which makes the same round trip only for a guard that has a side effect or is
+a ternary.
+
+`--goto-functions-only` output is identical before and after over the 197 regression inputs whose
+`test.desc` names a coverage or dead-code option. Only C++ inputs reach a side-effecting guard,
+for example `assert(c.next() == 3)`. `goto-coverage/cov_rm_sideeffect_guard` pins it: without the
+call, ESBMC dies with SIGSEGV on that input.
+
+Run: `-L goto-coverage` (148 of 150 pass; the two `negating_property_line_*` failures are an
+option this build does not register) and 1009 unit tests. Not run: SV-COMP, other solvers.
+
+## 99. Three goto-programs symbol writes take IREP2 directly (2026-12-03)
+
+`add_race_assertions` (the `__ESBMC_races_flag` value), `lower_longjmp` (the `$setjmp_token$` slot
+type) and `lift_call_expressions` (the declared callee type) each migrated an IREP2 value back to
+a legacy node only to hand it to `symbolt::set_value` / `set_type`. They now call the `expr2tc` /
+`type2tc` overloads, so the symbol stores the IREP2 form natively.
+
+`--goto-functions-only` output, timing lines aside, is identical before and after on
+`github_9906_dead_frame`, `github_9906_thread` and `github_10991_race_fail`, with and without
+`--data-races-check`. The change is behaviour-preserving, so no new test fails when it is reverted;
+the existing tests that reach these passes pin it. Not run: SV-COMP, other solvers.

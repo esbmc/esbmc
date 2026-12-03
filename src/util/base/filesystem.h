@@ -22,6 +22,10 @@ inline constexpr const char *ESBMC_VFS_ROOT = "/esbmc-vfs";
  *         library sources rather than user code. */
 bool is_bundled_source(std::string_view file);
 
+/** @brief True if @p file is operational-model code: bundled, or one of the
+ *         c2goto library sources that keep their build-tree path. */
+bool is_model_source(std::string_view file);
+
 /**
  * @brief Read-only contents of a file, either bundled into the ESBMC binary
  *        or read from disk.

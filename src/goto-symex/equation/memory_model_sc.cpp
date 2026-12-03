@@ -6,6 +6,7 @@
 #include <bit>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -138,8 +139,11 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   for (const auto &step : steps)
     if (step.is_event() && !step.ignore)
       threads.insert(step.source.thread_nr);
-  block_on_halted_joins(steps);
+  if (!deadlocks)
+    block_on_halted_joins(steps);
   collect(steps);
+  if (deadlocks)
+    uncut = cuts_not_reached();
   program_order();
   write_order();
   read_from();
@@ -150,8 +154,7 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
     data_races();
   if (deadlocks)
   {
-    complete_runs_only(steps);
-    complete_runs_only(claims);
+    reached_claims_only(steps);
     claim_no_deadlock();
   }
 
@@ -213,19 +216,32 @@ struct haltst
   std::map<unsigned, std::vector<expr2tc>> halts;
   std::map<unsigned, std::vector<std::pair<expr2tc, unsigned>>> joins;
   std::map<unsigned, expr2tc> stuck;
+  std::set<unsigned> visiting;
+  bool assumed = false;
 
   /// When \p thread never ends: it halts at an unwinding bound, or it joins
-  /// a thread that never ends.
+  /// a thread that never ends. Threads that join one another in a cycle wait
+  /// forever, so a revisit counts as never ending. A value computed under
+  /// that assumption holds only for this start and is not kept.
   expr2tc never_ends(unsigned thread)
   {
     if (auto it = stuck.find(thread); it != stuck.end())
       return it->second;
-    // A thread that joins itself, directly or not, waits at the join.
-    stuck[thread] = gen_false_expr();
+    if (!visiting.insert(thread).second)
+    {
+      assumed = true;
+      return gen_true_expr();
+    }
+    const bool outer = std::exchange(assumed, false);
     std::vector<expr2tc> all = halts[thread];
     for (const auto &[guard, joined] : joins[thread])
       all.push_back(and2tc(guard, never_ends(joined)));
-    return stuck[thread] = all.empty() ? gen_false_expr() : disjunction(all);
+    expr2tc result = all.empty() ? gen_false_expr() : disjunction(all);
+    visiting.erase(thread);
+    if (!assumed)
+      stuck[thread] = result;
+    assumed |= outer;
+    return result;
   }
 };
 } // namespace
@@ -247,7 +263,12 @@ void memory_model_sct::block_on_halted_joins(
         h.joins[step.source.thread_nr].emplace_back(
           and2tc(step.guard, names), k);
   }
-  if (h.halts.empty())
+  bool any_stuck = false;
+  for (const auto &[thread, unused] : h.joins)
+    any_stuck |= !is_false(h.never_ends(thread));
+  for (const auto &[thread, unused] : h.halts)
+    any_stuck |= !is_false(h.never_ends(thread));
+  if (!any_stuck)
     return;
 
   std::map<unsigned, expr2tc> blocked;
@@ -357,10 +378,15 @@ void memory_model_sct::thread_order()
   for (size_t j : joins)
     for (const auto &[names, k] : joined(*events[j].step))
       if (auto it = per_thread.find(k); it != per_thread.end())
+      {
+        std::vector<expr2tc> returns{events[j].step->guard, names};
+        // A join the prefix stops before has not returned.
+        if (deadlocks)
+          returns.push_back(done(j));
         constrain(
-          implies2tc(
-            and2tc(events[j].step->guard, names), before(it->second.back(), j)),
+          implies2tc(conjunction(returns), before(it->second.back(), j)),
           events[j]);
+      }
 }
 
 void memory_model_sct::atomic_sections()
@@ -376,7 +402,7 @@ void memory_model_sct::atomic_sections()
         begin = id;
       else if (type == symex_targett::ATOMIC_END && depth > 0 && --depth == 0)
         isolate(begin, id);
-      else if (type == symex_targett::HALT && depth > 0)
+      else if (type == symex_targett::HALT && depth > 0 && !deadlocks)
         halt_inside(begin, id);
       else if (depth > 0)
         in_atomic.insert(id);
@@ -468,6 +494,8 @@ void memory_model_sct::data_races()
     for (size_t w : write_ids)
       for (size_t other : accesses)
         if (
+          !(is_atomic_access(object, events[w].step->original_lhs) &&
+            is_atomic_access(object, events[other].step->original_lhs)) &&
           !same_thread(w, other) &&
           !(in_atomic.count(w) && in_atomic.count(other)) &&
           (w < other ||
@@ -487,6 +515,10 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
   if (is_false(common))
     return;
   std::vector<expr2tc> adjacent{common, or2tc(before(a, b), before(b, a))};
+  // An undone lock orders nothing, so both accesses must have happened, in an
+  // execution that reaches no cut.
+  if (deadlocks)
+    adjacent.insert(adjacent.end(), {done(a), done(b), uncut});
   for (size_t c = 0; c < events.size(); ++c)
     if (c != a && c != b && !is_atomic_bound(c))
       adjacent.push_back(implies2tc(
@@ -520,10 +552,18 @@ void memory_model_sct::claim_no_deadlock()
   if (main_it == per_thread.end())
     return;
 
+  // A thread whose spawn is still pending at the stop time cannot run.
+  std::map<unsigned, std::vector<expr2tc>> unspawned;
+  for (size_t s : spawns)
+    unspawned[thread_of(*events[s].step)].push_back(
+      and2tc(events[s].step->guard, not2tc(done(s))));
+
   std::vector<expr2tc> all_wait;
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};
+    for (const expr2tc &pending : unspawned[thread])
+      waiting.push_back(pending);
     // Shared across the iterations, so the formula grows linearly.
     expr2tc earlier_done = gen_true_expr();
     for (size_t id : ids)
@@ -542,6 +582,7 @@ void memory_model_sct::claim_no_deadlock()
   symex_target_equationt::SSA_stept &step = claims.back();
   step.type = symex_targett::ASSERT;
   step.guard = gen_true_expr();
+  all_wait.push_back(uncut);
   step.cond_neg = conjunction(all_wait);
   step.cond = not2tc(step.cond_neg);
   step.source = events[main_it->second.back()].step->source;
@@ -593,23 +634,49 @@ expr2tc memory_model_sct::held(
   return disjunction(held);
 }
 
-/// Each claim other than the deadlock one is violated only by an execution
-/// that runs every thread to its end, as without a stop time.
-void memory_model_sct::complete_runs_only(
+/// A claim is violated by a prefix that reaches it: its thread's spawn and
+/// earlier events have happened. Other threads need not finish, so a run that
+/// deadlocks after the claim, or holds a mutex past a bound cut, still counts.
+void memory_model_sct::reached_claims_only(
   symex_target_equationt::SSA_stepst &steps) const
 {
-  std::vector<expr2tc> all;
-  for (const auto &[thread, ids] : per_thread)
-    all.push_back(finished(thread));
-  const expr2tc all_finished = conjunction(all);
+  std::map<unsigned, expr2tc> reached;
+  auto upto = [this, &reached](unsigned thread) -> expr2tc & {
+    return reached.try_emplace(thread, uncut).first->second;
+  };
+  for (size_t s : spawns)
+  {
+    expr2tc &r = upto(thread_of(*events[s].step));
+    r = and2tc(r, implies2tc(events[s].step->guard, done(s)));
+  }
 
+  size_t id = 0;
   for (auto &step : steps)
-    if (step.is_assert())
+  {
+    expr2tc &r = upto(step.source.thread_nr);
+    if (step.is_event() && !step.ignore)
     {
-      step.cond = implies2tc(all_finished, step.cond);
-      if (!is_nil_expr(step.cond_neg))
-        step.cond_neg = and2tc(all_finished, step.cond_neg);
+      assert(events[id].step == &step);
+      r = and2tc(r, implies2tc(step.guard, done(id++)));
     }
+    else if (step.is_assert())
+    {
+      step.cond = implies2tc(r, step.cond);
+      if (!is_nil_expr(step.cond_neg))
+        step.cond_neg = and2tc(r, step.cond_neg);
+    }
+  }
+}
+
+/// With \p deadlocks a HALT marks a bound cut or a failed assumption, and an
+/// execution that reaches one is not counted.
+expr2tc memory_model_sct::cuts_not_reached() const
+{
+  std::vector<expr2tc> all;
+  for (size_t id = 0; id < events.size(); ++id)
+    if (events[id].step->type == symex_targett::HALT)
+      all.push_back(implies2tc(events[id].step->guard, not2tc(done(id))));
+  return conjunction(all);
 }
 
 expr2tc memory_model_sct::finished(unsigned thread) const
@@ -654,6 +721,40 @@ bool memory_model_sct::is_atomic_object(const irep_idt &object) const
 {
   const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
   return symbol && symbol->get_type().get_bool("#atomic");
+}
+
+/// Whether \p footprint names an _Atomic field or element of \p object.
+bool memory_model_sct::is_atomic_access(
+  const irep_idt &object,
+  const expr2tc &footprint) const
+{
+  const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
+  if (!symbol)
+    return false;
+  typet type = symbol->get_type();
+  for (const expr2tc &step : access_path(footprint))
+  {
+    type = ns->follow(type);
+    if (is_member2t(step) && type.id() == typet::t_struct)
+    {
+      const struct_typet &s = to_struct_type(type);
+      const irep_idt &name = to_member2t(step).member;
+      const struct_typet::componentt *c = nullptr;
+      for (const auto &comp : s.components())
+        if (comp.get_name() == name)
+          c = &comp;
+      if (!c)
+        return false;
+      type = c->type();
+    }
+    else if (is_index2t(step) && type.is_array())
+      type = type.subtype();
+    else
+      return false;
+    if (type.get_bool("#atomic"))
+      return true;
+  }
+  return false;
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const

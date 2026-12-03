@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <unordered_map>
 #include <pointer-analysis/dereference.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -1569,8 +1570,9 @@ protected:
     std::vector<member_store> stores;
     /** not2t of the enclosing arms' conditions, applied at the leaves. */
     std::vector<negated_arm> negated_arms;
-    /** The distinct expressions the arm conditions bound by constants. */
-    std::vector<expr2tc> arm_subjects;
+    /** The distinct expressions the arm conditions bound by constants, each
+     *  with its index. */
+    std::unordered_map<expr2tc, size_t, irep2_hash> arm_subjects;
   };
 
   static void narrow_arm_range(
@@ -1580,7 +1582,7 @@ protected:
     const std::optional<BigInt> &hi);
   static void collect_arm_ranges(
     const expr2tc &cond,
-    std::vector<expr2tc> &subjects,
+    std::unordered_map<expr2tc, size_t, irep2_hash> &subjects,
     std::vector<arm_range> &ranges);
   static bool arm_ranges_disjoint(
     const std::vector<arm_range> &a,
@@ -1999,6 +2001,8 @@ protected:
   /** Set while claim() handles a Python assert's own condition, which needs
    *  no deferred assumption. */
   bool claim_skips_deferred = false;
+  /** Set while claim() handles a user claim --check-vacuity probes. */
+  bool claim_probes_vacuity = false;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -2131,6 +2135,8 @@ protected:
   /** Flag as to whether we're checking user assertions. Corresponds to
    *  the option --no-assertions */
   bool no_assertions;
+  /** Corresponds to the option --check-vacuity */
+  bool check_vacuity;
   /** Flag as to whether we're not simplifying exprs. Corresponds to
    *  the option --no-simplify */
   bool no_simplify;
@@ -2143,6 +2149,9 @@ protected:
   /** Flag as to whether we're doing a k-induction. Corresponds to
    *  the options --k-induction and --k-induction-parallel */
   bool k_induction;
+  /** Whether a strategy runs k steps: k-induction, incremental BMC,
+   *  falsification or termination. */
+  bool k_step;
   /** Flag as to whether we're doing a k-induction base case. Corresponds to
    *  the option --base-case */
   bool base_case;

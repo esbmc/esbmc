@@ -19,28 +19,31 @@
 /// A spawned thread's events follow its spawn and precede every join on it,
 /// and no other thread's event falls inside an atomic section. A join on a
 /// symbolic thread id waits for the thread whose id it takes.
-/// A thread that halts at an unwinding bound never ends, and neither does a
-/// thread that joins it: neither that join nor any later event happens. One
-/// that halts inside an atomic section keeps every other event before it.
+/// Without \p deadlocks, a thread that halts at an unwinding bound never
+/// ends, and neither does a thread that joins it: neither that join nor any
+/// later event happens. One that halts inside an atomic section keeps every
+/// other event before it.
 /// A lock is taken only if every earlier lock of its mutex was released
 /// before it, and a trylock finds it busy only if a lock is held then.
 /// Two read locks of a rwlock need no release between them, and a rwlock
 /// is released only by the thread that holds it.
-/// An execution in which a thread waits forever for a lock is not
-/// one of these, so its violations are not reported.
+/// Without \p deadlocks, an execution in which a thread waits forever for a
+/// lock is not one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
 /// Each event keeps its clock in its cond, for the trace to order steps by.
 /// With \p races, a claim at the end of the equation for each pair of
 /// conflicting events of different threads states that no execution places
 /// them next to each other. Two events inside atomic sections never race,
-/// and neither do accesses to an _Atomic object (C11 5.1.2.4p25), which \p ns
-/// identifies, or to distinct elements or fields of an array or struct, as
-/// each event's footprint (its original_lhs) names them.
-/// With \p deadlocks, the events whose clock is below a free stop time form a
-/// prefix of the execution, and only the locks in it need a release before
-/// them. A claim states that no prefix leaves main, and every other thread
-/// that has events left, waiting on a held mutex or an unfinished thread.
-/// Every other claim then holds only over executions that run to the end.
+/// and neither do accesses to an _Atomic object or field (C11 5.1.2.4p25),
+/// which \p ns identifies, or to distinct elements or fields of an array or
+/// struct, as each event's footprint (its original_lhs) names them. With \p
+/// deadlocks, the events whose clock is below a free stop time form a prefix of
+/// the execution, and only the locks in it need a release before them. A claim
+/// states that no prefix leaves main, and every other thread that has events
+/// left, waiting on a held mutex or an unfinished thread. Every other claim is
+/// checked on each prefix that reaches it, so a run in which some thread never
+/// finishes still counts. A prefix that reaches a HALT, a bound cut or a failed
+/// assumption, counts for no claim.
 class memory_model_sct : public ssa_step_algorithm
 {
 public:
@@ -88,6 +91,7 @@ private:
   const bool deadlocks;
   const namespacet *const ns;
   size_t n_claims = 0;
+  expr2tc uncut = gen_true_expr();
 
   joinedt joined(const symex_target_equationt::SSA_stept &join) const;
   void block_on_halted_joins(symex_target_equationt::SSA_stepst &steps) const;
@@ -101,7 +105,8 @@ private:
   void data_races();
   void claim_no_race(size_t a, size_t b);
   void claim_no_deadlock();
-  void complete_runs_only(symex_target_equationt::SSA_stepst &steps) const;
+  void reached_claims_only(symex_target_equationt::SSA_stepst &steps) const;
+  expr2tc cuts_not_reached() const;
   expr2tc finished(unsigned thread) const;
   expr2tc waits(size_t id) const;
   expr2tc held(
@@ -114,5 +119,6 @@ private:
   expr2tc before(size_t a, size_t b) const;
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
+  bool is_atomic_access(const irep_idt &object, const expr2tc &footprint) const;
   bool same_thread(size_t a, size_t b) const;
 };

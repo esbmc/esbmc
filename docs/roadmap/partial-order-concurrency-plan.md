@@ -28,6 +28,8 @@ event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
 thread's writes into the next. `--incremental-bmc` and `--falsification`
 raise its unwinding bound. The effort figures are estimates.
+Phase 5 (§4) is new: it takes what Iekkë, second to Theta in C.Concurrency at
+SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 **Origin:** [#10296](https://github.com/esbmc/esbmc/issues/10296), which found
 `--schedule` unsound and slow, and its
 [effort estimate](https://github.com/esbmc/esbmc/issues/10296#issuecomment-6798263610).
@@ -35,7 +37,7 @@ raise its unwinding bound. The effort figures are estimates.
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-11-30.
+**Last updated:** 2026-12-01.
 
 ## 1. Goal
 
@@ -194,8 +196,10 @@ object.
 
 `--deadlock-check` frees a stop time: the events before it are a prefix, and
 only its locks need a release. The claim is that no prefix leaves main, and
-every other thread with events left, waiting on a held mutex or on a join;
-the other claims need every thread to finish. Condition waits, which wake at
+every other thread with events left, waiting on a held mutex or on a join.
+The other claims are checked on every prefix that reaches them: the claim's
+thread and its spawn have run that far, and the prefix reaches no HALT (a
+bound cut or a failed assumption). Condition waits, which wake at
 will here, and `pthread_exit`, which lets threads outlive main, are rejected
 under the check.
 
@@ -236,8 +240,9 @@ disagreements:
   records a HALT event instead of that assumption, and a join on a halted
   thread does not return, so only the joiner's later events and claims
   drop out; a thread halted inside an atomic section keeps every other
-  event before it (`partial_order_loop_bound*`). `--deadlock-check` keeps
-  the assumption. A lock may also wait forever: the thread halts before it,
+  event before it (`partial_order_loop_bound*`). Under `--deadlock-check`
+  no claim counts an execution that reaches the HALT
+  (`partial_order_deadlock_*cut*`). A lock may also wait forever: the thread halts before it,
   so a mutex that is never released, because its holder stopped at a bound
   or ended, no longer hides the other threads' earlier violations
   (`partial_order_lock_*`). A recursion past its bound now also records a
@@ -499,6 +504,83 @@ error-checking is rejected, since a LOCK event cannot model an owner's relock
 or the errors such a mutex returns (`partial_order_mutexattr*`,
 `partial_order_reject_mutexattr_recursive`).
 
+### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
+
+Iekkë (§8) is CBMC with Deagle's front end and two concurrency encodings: a
+bounded-round one for finding bugs and CBMC's partial order, the encoding
+`--partial-order` follows, for proofs. Its repository records clause
+ablations and corpus runs on SV-COMP's `Concurrency.set`, so each item below
+starts from a number measured on CBMC, not on ESBMC. Each step measures the
+ESBMC side first and drops the item if the prize is not there. In order:
+
+1. **A static race-freedom check** (2–3 weeks). Before any unwinding, a pass
+   on the GOTO program reports a program race-free when every pair of
+   conflicting accesses from code that can run concurrently is ordered by
+   create and join in `main`, holds a common mutex named by a constant
+   address, or lies in atomic sections; anything else it cannot decide
+   exactly is unknown. Iekkë's `--static-race-check` answers race-free on 561
+   of 933 expected race-free `no-data-race` tasks and on none of 310 racy
+   ones. Where a task's loops have no fixed bound, no amount of unwinding
+   proves it, and ESBMC timed out on 838 of the 1227 `no-data-race` tasks at
+   SV-COMP 2027. The pass needs no event encoding and can reuse the object
+   analysis of `partial_order_scope.cpp`.
+2. **Thread-private objects** (1 week). A global that one thread alone reads
+   and writes is still an event under `--partial-order`, with reads-from
+   choices that its thread's program order already fixes. On 76 hard
+   `no-data-race` tasks Iekkë finds such objects in every one, 60.4% of the
+   objects on average (thread-id arrays local to `main` among them), and
+   moving them out of the event set cut one task's formula by 20.7%. It gates
+   the change on the objects holding at least 1% of the shared accesses,
+   since below that the renumbering only perturbed the solver (1.44x slower
+   on `elimination_backoff_stack`). An object one thread touches cannot race,
+   so the race check loses nothing.
+3. **Reads-from by index for arrays** (2–3 weeks). An element write is an
+   update of the whole array here, as in Iekkë's chain, and there arrays held
+   64–90% of the clauses on the `pthread-ext` stacks and queues. Its
+   `--array-rf` answers a read of `a[j]` by matching it against the writes at
+   index `j` and keeps the array out of the value flow: 2.4x to 10.2x fewer
+   clauses on those tasks and no verdict difference in 537 runs. Here the
+   analogue restricts a read's reads-from choice and its from-read
+   constraints to writes whose index may equal its own. Whether ESBMC pays
+   the same cost through SMT array equalities is unmeasured; measure the
+   share of the formula in array objects first. Its first version ordered
+   the candidates wrongly and proved a reachable violation away, which no
+   `no-data-race` sweep could see (§5).
+4. **Shared pointers by fixpoint** (2–3 weeks). Symex runs the threads in a
+   fixed order, so a thread run before the one that publishes a pointer never
+   learns its target. That is why a global pointer is accepted only if every
+   value is a global's address, and a thread argument that may reach a local
+   is rejected. Iekkë repeats symex, topping up each shared pointer read with
+   the value sets collected so far, until a pass adds nothing, and counts only
+   a converged run as a proof. Seeding every pointer from the union instead
+   widened them all and hid a real race (`per-thread-array-join-counter-race-4`).
+   This would bring the 78 tasks the scope check rejected on 2026-11-28 into
+   scope, as far as their pointers go.
+5. **A bounded-round mode, `--partial-order --rounds K`** (4–6 weeks,
+   go/no-go). The paper's encoding: threads run round-robin in spawn order
+   for K rounds; per thread and round a context-switch point says which events
+   run; per object, write and round one chain variable holds the object's
+   latest value; a read is a K-way choice over the chain. Its size is linear in
+   K and the number of events, against the quadratic reads-from and cubic
+   from-read constraints of §1, and it needs no clocks. The events, guards,
+   thread ids and atomic sections of phases 0 to 3 are its input; only the
+   memory-model pass is new. Two parts of Iekkë make it more than a bug
+   finder. `--infer-rounds` bounds the rounds any execution of the unwound
+   program needs, 1 plus the most backward conflict edges on a happens-before
+   path, so a run at that bound is complete; and one formula built for B
+   rounds answers every R ≤ B under solver assumptions that switch rounds off.
+   **Go** if it decides, within the bound the default's `--context-bound`
+   would use, tasks that `--partial-order` times out on.
+
+Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
+change on the 176 tasks where it applies), `--refined-pointer-analysis`
+against pointer fan-out (1.9x more clauses), and a write-chain prefix scan
+(12x slower). Two are not measured there but cost little to try: cutting a
+loop iteration that changes no shared write count and no local the loop
+writes, so a wait loop unwinds fully (`--spin-loop-reduction`), and running
+the compiled program under UBSan or AddressSanitizer before the wrapper
+reports a TRUE, which caught 6 of the 8 deep wrong TRUEs Iekkë had.
+
 ## 5. Tests
 
 Every construct a phase adds gets a `VERIFICATION FAILED` /
@@ -508,12 +590,21 @@ verdict. The three `github_10296_*` programs are the first pairs. A Catch2 test
 under `unit/goto-symex/` checks the constraints the memory-model pass emits for
 a hand-built two-thread equation.
 
+A change to how values flow (phase 5 items 2 to 5) is validated on
+`unreach-call`, with a reachable violation among its tests: a race verdict
+depends on which events happen, not on what they read, so a `no-data-race`
+sweep cannot see a value bug. Iekkë's `--array-rf` passed an A/B on 76 such
+tasks while proving a reachable violation away. An ablation checks that its
+flag reached the run by the formula size, not by the verdict: Iekkë's
+partial-order reduction is on by default with `--rounds`, which voided every
+earlier ablation that only omitted `--por`.
+
 ## 6. Risks
 
 - **Pointers and arrays.** A shared dereference expands to one event per
   object the pointer may reach, and a whole-array write multiplies them.
   Value-set precision decides whether phase 1 is affordable; CBMC has the same
-  weakness.
+  weakness. Phase 5 items 3 and 4 are Iekkë's answers on CBMC.
 - **Loops.** Loops in threads grow the event count, and the reads-from choices
   grow quadratically with it.
 - **Operational model.** The pthread model reads scheduler state such as
@@ -529,3 +620,63 @@ a hand-built two-thread equation.
 - Weak memory models. TSO and PSO would add 2–3 weeks; the SV-COMP
   `pthread-wmm` tasks are already instrumented and do not need them.
 - Effort figures beyond estimates; none has been checked against a prototype.
+- That Iekkë's measurements (§8) carry over. They were taken on CBMC's SAT
+  encoding; phase 5 measures each one on ESBMC before building it.
+
+## 8. Iekkë
+
+Sources: Di Biase, Fischer, La Torre, Schrammel and Parlato, *Iekkë: A
+Bounded-Round Partial-Order Encoding Verification Tool for Concurrent C
+Programs*, SPLASH Companion '26, pp. 150–155
+([doi:10.1145/3837729.3840491](https://doi.org/10.1145/3837729.3840491));
+the [repository](https://github.com/pac-lab00/Iekke) at `49edd4e4`
+(2026-11-26), whose design notes are `src/goto-symex/lazy_po.md`,
+`por_soundness.md` and `evaluation.md`; and the SV-COMP 2027 result files.
+
+**The paper.** Iekkë keeps CBMC's parsing, unwinding, SSA and traces and
+replaces only the concurrency constraints. Threads run round-robin for k
+rounds; a chain variable per write and round carries each object's latest
+value, and a read is a k-way choice over the chain, so every constraint class
+is linear in k and in the shared events (its Table 1). It won bronze in the
+Concurrency category of SV-COMP 2026 with 2689 correct answers of 3124, 44
+spurious bugs, mostly from CBMC's points-to analysis, and 22 missed ones,
+mostly from the fixed k = 3.
+
+**Version 2.0, which entered SV-COMP 2027, is a portfolio.** The wrapper
+deepens (unwind, rounds) from (2, 2) and reports FALSE only from that bounded
+search. A TRUE needs a proof run: CBMC's partial order without rounds, or the
+rounds at the `--infer-rounds` bound, with `--unwinding-assertions` at unwind 2
+to 1024 and the shared pointers' value sets converged; for `no-data-race` the
+static check of phase 5 comes first. Commit `daafdc82` attributes this rule to
+the SV-COMP 2027 chairs. The 2027 rules page did not state it on 2026-12-01;
+it requires a confirmed correctness witness for a TRUE in Concurrency
+`unreach-call` and `no-overflow`. The partial-order proof runs needed one
+change ESBMC already has: a race needs the two accesses to be adjacent
+(phase 2), since requiring only that both happen reported lock-protected
+pairs (commit `6f6bfbce`).
+
+**SV-COMP 2027, C.Concurrency** (3152 tasks, 900 s; scores from the results
+page, counts from the XML):
+
+| tool | score | correct true | correct false | wrong | timeouts |
+|---|---|---|---|---|---|
+| Theta (gold) | 3368 | 1507 | 665 | 0 | |
+| Iekkë (silver) | 3363 | 1507 | 771 | 7 | 6 |
+| Deagle (bronze) | 3253 | 1491 | 695 | 2 | |
+| ESBMC (8th) | 1942 | 681 | 585 | 4 | 1777 |
+
+| property | Iekkë | ESBMC |
+|---|---|---|
+| `no-data-race` (1227) | 1784 | 461 |
+| `no-overflow` (753) | 885 | 618 |
+| `unreach-call` (789) | 732 | 619 |
+| `valid-memsafety` (383) | 272 | 185 |
+
+ESBMC ran `-s kinduction`, whose concurrency path does not use
+`--partial-order`. Iekkë answers 1019 tasks correctly that ESBMC does not:
+386 in `pthread-wmm`, 202 in `weaver`, 88 in `pthread`, 76 in
+`goblint-regression`. ESBMC times out on 958 of them, and 1601 of its 1777
+timeouts are on expected-true tasks. The gap is proofs, and `no-data-race`
+most of all. ESBMC also lost 46 `no-data-race` FALSE answers whose witnesses
+were not confirmed. That points phase 4's wrapper decision at these 1019
+tasks, and phase 5 at items 1 and 2 before the bounded-round mode.

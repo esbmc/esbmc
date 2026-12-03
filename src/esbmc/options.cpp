@@ -275,6 +275,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"nondet-str-length",
       boost::program_options::value<int>()->default_value(16)->value_name("nr"),
       "Set maximum length for non-deterministic strings (default is 16)"},
+     {"nondet-collection-size",
+      boost::program_options::value<int>()->value_name("nr"),
+      "Set the size bound of a nondet_list()/nondet_dict() call that gives "
+      "none (default is 8)"},
      {"python-typed-lists",
       NULL,
       "Keep a list whose every element is an int in an int64 array instead of "
@@ -964,6 +968,12 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Enable data races check and only focus on race checks to reduce "
      "thread interleaving"},
+    {"static-race-check",
+     NULL,
+     "Decide data-race freedom on the GOTO program, before any unwinding, "
+     "print the answer and exit (status 0: no data race, 2: unknown); it "
+     "answers no data race only when it can prove it, for executions free "
+     "of out-of-bounds accesses, and unknown otherwise"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",

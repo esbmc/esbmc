@@ -735,8 +735,7 @@ void insert_abort_call_markers_for_function(
 void goto_termination(
   goto_functionst &goto_functions,
   contextt &context,
-  optionst &options,
-  const namespacet &ns)
+  optionst &options)
 {
   // Build the Aborts summary first so insert_abort_call_markers_for_
   // function can recognise abort/_Exit/__assert_fail and user-level

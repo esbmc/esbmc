@@ -120,7 +120,17 @@ configure_project() {
   printf "Running CMake:"
   printf " %q" "${cmd[@]}"
   echo
-  "${cmd[@]}"
+  # GitHub's release CDN fails single requests (HTTP 618). A failed fetch
+  # leaves no stamp, so configuring again retries just that download.
+  local attempt
+  for attempt in 1 2 3; do
+    "${cmd[@]}" 2>&1 | tee cmake-configure.log && break
+    grep -qE 'download failed|Failed to download|unable to access|Could not resolve host' cmake-configure.log ||
+      error "CMake configure failed"
+    [[ $attempt -lt 3 ]] || error "CMake configure failed to download a dependency 3 times"
+    log "A dependency download failed; configuring again in 30 s"
+    sleep 30
+  done
   cd "$ROOT_DIR"
 }
 
@@ -438,7 +448,7 @@ install_gmp_linux() {
 
 install_python_deps_linux() {
   log "Installing Python dependencies"
-  python3 -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+  python3 -m pip install --user --break-system-packages -r "$SCRIPT_DIR/python-requirements.txt"
   meson --version
 }
 
@@ -460,9 +470,9 @@ install_python_deps_macos() {
   export PATH="$py312_bin:$HOME/Library/Python/3.12/bin:$PATH"
 
   if [[ -n "${VIRTUAL_ENV:-}" ]]; then
-    pip install meson mypy pyparsing toml tomli pytest hypothesis
+    pip install -r "$SCRIPT_DIR/python-requirements.txt"
   else
-    "$py312" -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+    "$py312" -m pip install --user --break-system-packages -r "$SCRIPT_DIR/python-requirements.txt"
   fi
 
   meson --version

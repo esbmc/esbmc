@@ -1957,29 +1957,15 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
     abort();
   }
 
-  // V.4.4 (esbmc/esbmc#4715): the function body is always lowered through the
-  // IREP2 round-trip. get_value2() returns the IREP2 body directly when a
-  // frontend stored it (e.g. the Python frontend post-adjust), or lazily
-  // forward-migrates the legacy body for other frontends; migrate_expr_back
-  // then yields the codet goto_convert_rec consumes. The pre-V.4.4 legacy
-  // bypass (to_code(symbol.get_value())) and the --no-irep2-bodies escape hatch
-  // are gone — this is the only body path.
-  exprt roundtrip_body_storage = migrate_expr_back(symbol.get_value2());
-  // Re-attach the per-statement source locations the round-trip dropped from
-  // value operands, so goto_convert-generated instructions stay located.
-  restore_value_locations(roundtrip_body_storage, locationt());
-  const codet &code = to_code(roundtrip_body_storage);
-
   // The closing-brace location is the END_FUNCTION instruction's location; for
   // an empty function body it is the *only* located instruction, so losing it
   // leaves the whole function unlocated and passes keyed on instruction
   // location skip it (e.g. --branch-function-coverage stops counting the
-  // function entry point). code_block2t now carries #end_location through the
-  // round-trip (W1, esbmc/esbmc#4715), so read it straight off the body block.
+  // function entry point). code_block2t carries it (W1, esbmc/esbmc#4715).
+  const expr2tc &body2 = symbol.get_value2();
   locationt end_location;
-  if (code.get_statement() == "block")
-    end_location =
-      static_cast<const locationt &>(to_code_block(code).end_location());
+  if (is_code_block2t(body2))
+    end_location = to_code_block2t(body2).end_location;
   else
     end_location.make_nil();
 
@@ -1998,11 +1984,10 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
 
   // W1-loc keystone (esbmc/esbmc#4715): the body goes through the IREP2-native
   // dispatcher, which consumes code_*2t directly and inherits statement
-  // locations onto value operands. `code`/`end_location` above are still
-  // computed from the round-trip. The dispatcher aborts on a construct it
+  // locations onto value operands. The dispatcher aborts on a construct it
   // cannot convert (docs/roadmap/frontends-to-irep2.md §93), so
   // there is no whole-body fallback to goto_convert_rec.
-  if (!try_convert_body_native(symbol.get_value2(), f.body))
+  if (!try_convert_body_native(body2, f.body))
   {
     log_error(
       "goto_convert: native body conversion declined `{}'",

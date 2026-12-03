@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
 #include <unordered_map>
 #include <irep2/irep2_utils.h>
 #include <irep2/irep2_type.h>
@@ -41,29 +42,56 @@ struct type_sizet
 /* A dereference sizes the whole pointed-to object on every access, so without
  * this a field access costs time linear in the record's width (#7521). */
 thread_local std::unordered_map<type2tc, BigInt, type2_hash> record_sizes;
+
+/* The offsets of a struct's members, filled in member order up to the furthest
+ * one asked for. Without it a walk over all M members costs Θ(M²). */
+struct member_offset_table
+{
+  std::unordered_map<irep_idt, BigInt, std::hash<irep_idt>> by_name;
+  size_t done = 0;
+  BigInt next = 0;
+};
+thread_local std::unordered_map<type2tc, member_offset_table, type2_hash>
+  member_offset_tables;
 } // namespace
 
 BigInt
 type_sizet::member_offset_bits(const type2tc &type, const irep_idt &member)
 {
-  BigInt result = 0;
-
   // empty union generate an array
   if (!is_struct_type(type))
-    return result;
+    return 0;
 
-  unsigned idx = 0;
+  member_offset_table &table = member_offset_tables[type];
+  if (auto hit = table.by_name.find(member); hit != table.by_name.end())
+    return hit->second;
+
+  const bool followed_outer = followed_symbol;
+  followed_symbol = false;
+
+  // A repeated name takes the offset of its first occurrence, and the size of
+  // the member asked for is never computed.
   const struct_type2t &thetype = to_struct_type(type);
-  for (auto const &it : thetype.members)
+  std::optional<BigInt> result;
+  while (table.done < thetype.members.size() && !result)
   {
-    if (thetype.member_names[idx] == member.as_string())
-      break;
-
-    result += size_bits(it);
-    idx++;
+    const irep_idt &name = thetype.member_names[table.done];
+    table.by_name.emplace(name, table.next);
+    if (name == member)
+      result = table.next;
+    else
+    {
+      table.next += size_bits(thetype.members[table.done]);
+      table.done++;
+    }
   }
+  if (!result)
+    result = table.next;
 
-  return result;
+  if (followed_symbol)
+    member_offset_tables.erase(type);
+  followed_symbol |= followed_outer;
+  return *result;
 }
 
 BigInt member_offset_bits(
@@ -375,6 +403,25 @@ BigInt type_sizet::record_size_bits(const type2tc &type)
     record_sizes.emplace(type, size);
   followed_symbol |= followed_outer;
   return size;
+}
+
+bool is_flat_integer_struct(const type2tc &type, const namespacet &ns)
+{
+  const type2tc followed = ns.follow(type);
+  if (!is_struct_type(followed))
+    return false;
+
+  const std::vector<type2tc> &members = to_struct_type(followed).members;
+  if (members.empty())
+    return false;
+
+  return std::all_of(members.begin(), members.end(), [&ns](const type2tc &m) {
+    const type2tc member = ns.follow(m);
+    if (is_pointer_type(member))
+      return true;
+    return (is_signedbv_type(member) || is_unsignedbv_type(member)) &&
+           member->get_width() % config.ansi_c.char_width == 0;
+  });
 }
 
 BigInt type_byte_size_bits(const type2tc &type, const namespacet *ns)

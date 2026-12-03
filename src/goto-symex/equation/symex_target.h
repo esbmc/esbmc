@@ -106,7 +106,8 @@ public:
     const std::string &msg,
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
-    unsigned loop_number) = 0;
+    unsigned loop_number,
+    const irep_idt &instance) = 0;
 
   /// Record a --partial-order event. \p symbol is the SSA symbol a shared
   /// read or write accesses, the thread id a spawn creates or a join waits

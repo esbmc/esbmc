@@ -19,25 +19,40 @@ in the order written, and several numbers repeat (two §3.1–§3.17 series, two
 §7 series). Source comments cite these numbers, so they are not renumbered;
 a citation of §3.14, §3.15, §3.17, §7.2 or §7.4 may mean either copy.
 
-**§8.5's "every row agrees" no longer holds.** #7984 (merged 2026-09-25, after
-the census) added lazy initialisation of a dynamic local static, and the flag
-path does not reproduce it. Five of its seven tests diverge under the flag:
+**§8.5's "every row agrees" held again for #7984's tests (2026-12-01).**
+`has_dynamic_local_init` opted out under the flag on the belief that the
+adjuster drops the declaration's marker. The marker is now the `$init_guard`
+symbol, which the round trip keeps, so the opt-out only made the flag path hoist
+the initializer into `__ESBMC_main` (eager initialisation, a false SUCCESSFUL
+for `static_local_dynamic_init_fail`). With the opt-out removed, all thirteen
+`static_local_*` tests agree with legacy under the flag; the
+`irep2_static_local_*` tests pin four of them under the flag. A whole-corpus
+census has not been rerun.
 
-| test | expected | under the flag |
-|---|---|---|
-| `static_local_dynamic_init_fail` | FAILED | **SUCCESSFUL** (false proof) |
-| `static_local_ctor_once` | SUCCESSFUL | FAILED |
-| `static_local_dynamic_init` | SUCCESSFUL | FAILED |
-| `static_local_init_throw` | SUCCESSFUL | FAILED |
-| `static_local_trivial_copy` | SUCCESSFUL | FAILED |
-
-`cxx14_elided_copy_static` (#8041) agrees on verdict, but under the flag
-`s=make(7)` moves into `__ESBMC_main` with no `s$init_guard`. A census of the
-corpus as it stands now has not been run.
+**Corpus re-census (2026-12-01, Z3 4.8.12, `regression/esbmc-cpp/cpp`, CORE rows
+without a pinned flag).** Ten rows differ between legacy and the flag. Four were
+`github_11179_addr_of_{ref_call,operator_index}{,_fail}`: `adjust_address_of` did
+not dereference a reference-typed operand as `clang_c_adjust` does, so `&at(a)`
+took the address of the call's temporary; both `_fail` rows gave a false
+SUCCESSFUL. Fixed, pinned by `irep2_addr_of_{ref_call,operator_index}{,_fail}`.
+`reference_member_temporary{,_fail}` agree again (2026-12-02): `adjust_struct`
+returned early when a literal needed no new pad, leaving an outer literal typed
+with the converter's unpadded inline copy of a nested padded struct, so a member
+after it was read at the wrong position (pinned by `irep2_nested_padded_literal{,_fail}`
+and `irep2_reference_member_temporary{,_fail}`).
+`github_11183_addr_of_mixed_cond` was a false FAILED: `adjust_address_of` did not
+distribute over a conditional, so `&(c ? a : elem(2))` took the address of a
+reference-typed `if` whose lvalue arm was the cast `(int &)a`, a NULL pointer
+at the dereference. Fixed, pinned by `irep2_addr_of_mixed_cond{,_fail}`.
+Still diverging: `user_placement_new`
+(SUCCESSFUL on legacy, FAILED under the flag),
+`github_7797_regex` (`Unexpected type in int/ptr typecast`), and
+`array_unique_ptr_hash_id{,_fail}` (a Z3 4.8.12 assertion under the flag, not
+investigated). Other directories of `regression/esbmc-cpp` were not run.
 
 Still open:
 
-- the static-local divergence above, then a re-census;
+- the `user_placement_new` divergence, the regex abort and the Z3 assertion;
 - the `need_vptr_init` write, which needs a design decision (§13);
 - making the flag the default, which needs an SV-COMP run (§8.5);
 - the converter's B-1.
