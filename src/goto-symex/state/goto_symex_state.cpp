@@ -1279,8 +1279,12 @@ void goto_symex_statet::rename_own_type(expr2tc &expr)
   const type2tc &type = std::as_const(expr)->type;
   if (has_symbolic_array_size(type))
   {
+    // Keep a with2t's type its renamed source's (#11198).
     type2tc renamed = type;
-    rename_array_sizes(renamed);
+    if (is_with2t(expr))
+      renamed = to_with2t(std::as_const(expr)).source_value->type;
+    else
+      rename_array_sizes(renamed);
     if (renamed != type)
       expr = expr->with_type(renamed);
   }

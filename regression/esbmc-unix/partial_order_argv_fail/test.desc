@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^VERIFICATION FAILED$
+^ *FAILED +\[main\.assertion\.1\] +line +16 +assertion g == 0$
