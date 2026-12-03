@@ -353,6 +353,24 @@ void goto_loopst::function_summaryt::bind_arguments(
   written_pointers = std::move(bound);
 }
 
+void goto_loopst::function_summaryt::drop_callee_locals(
+  const goto_functiont &callee)
+{
+  std::unordered_set<irep_idt, irep_id_hash> locals;
+  if (is_code_type(callee.type))
+    for (const irep_idt &name : to_code_type(callee.type).argument_names)
+      locals.insert(name);
+  for (const auto &instr : callee.body.instructions)
+    if (instr.is_decl())
+      locals.insert(to_code_decl2t(instr.code).value);
+
+  for (loopst::loop_varst *vars : {&modified, &unmodified})
+    for (auto it = vars->begin(); it != vars->end();)
+      it = is_symbol2t(*it) && locals.count(to_symbol2t(*it).thename)
+             ? vars->erase(it)
+             : std::next(it);
+}
+
 void goto_loopst::collect_loop_symbols(
   const expr2tc &expr,
   loopst::loop_varst &out) const
@@ -486,6 +504,7 @@ bool goto_loopst::summarise_call(
         written_ptrs.push_back(arg);
   callee_summary.bind_arguments(
     goto_functions.function_map.at(callee), call.operands);
+  callee_summary.drop_callee_locals(goto_functions.function_map.at(callee));
   merge_summary(callee_summary, local);
   return complete;
 }
@@ -656,6 +675,7 @@ void goto_loopst::get_modified_variables(
     compute_function_summary(identifier, function_names, summary);
     summary.bind_arguments(
       goto_functions.function_map.at(identifier), function_call.operands);
+    summary.drop_callee_locals(goto_functions.function_map.at(identifier));
     apply_callee_summary(*loop, summary, function_call);
   }
   else if (
