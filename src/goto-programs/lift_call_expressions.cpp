@@ -1,6 +1,5 @@
 #include <goto-programs/lift_call_expressions.h>
 #include <irep2/irep2_utils.h>
-#include <util/irep/migrate.h>
 #include <util/symtab/symbol_generator.h>
 
 namespace
@@ -83,8 +82,7 @@ void lift_call_expressions(contextt &context, goto_functionst &goto_functions)
         const sideeffect2t &call = to_sideeffect2t(nested);
         const type2tc &ret_type = call.type;
 
-        symbolt &tmp =
-          gen.new_symbol(context, migrate_type_back(ret_type), "lifted");
+        symbolt &tmp = gen.new_symbol(context, ret_type, "lifted");
         expr2tc tmp_expr = symbol2tc(ret_type, tmp.id);
 
         for (expr2tc *holder : holders)
