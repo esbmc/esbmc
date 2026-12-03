@@ -45,6 +45,7 @@
 #include <langapi/mode.h>
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/irep/location.h>
@@ -3491,11 +3492,8 @@ static void prioritize_source_claims(
       ++counter;
       if (counter > remaining_claims)
         break;
-      const std::string file = step.source.pc->location.get_file().as_string();
-      const bool is_library =
-        file.find("c2goto/library") != std::string::npos ||
-        file.find("/library/") != std::string::npos;
-      is_user[counter] = !is_library;
+      is_user[counter] = !file_operations::is_model_source(
+        step.source.pc->location.get_file().as_string());
     }
     std::stable_sort(jobs.begin(), jobs.end(), [&is_user](size_t a, size_t b) {
       return is_user[a] && !is_user[b];
@@ -3880,7 +3878,7 @@ smt_resultt bmct::multi_property_check(
       // or a warm k-induction / --incremental-bmc run keeps re-symexing the
       // claims a cold one had already dropped -- the opposite of the point
       // (esbmc/esbmc#7143). Same guard as the P_UNSATISFIABLE arm below.
-      if (clears_proved_claims && !is_dead_copy(claim))
+      if (clears_proved_claims)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
         clear_verified_claims_in_goto(claim, is_goto_cov);

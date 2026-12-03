@@ -88,17 +88,17 @@ void goto_symext::claim(
     // A claim the simplifier discharged holds in every mode, not only under
     // --multi-property, so record it either way (discussion #7023).
     record_property_verdict(msg, property_verdictt::Passed);
-  }
 
-  if (is_true(new_expr) && !claim_probes_vacuity)
-  {
-    if (options.get_bool_option("multi-property"))
-      // Track trivially verified claims
-      ++simplified_claims;
+    if (!claim_probes_vacuity)
+    {
+      if (options.get_bool_option("multi-property"))
+        // Track trivially verified claims
+        ++simplified_claims;
 
-    // Strengthen the claim by assuming it when trivially true
-    assume(claim_expr);
-    return;
+      // Strengthen the claim by assuming it when trivially true
+      assume(claim_expr);
+      return;
+    }
   }
 
   // Interval-based assertion pruning (--interval-symex-assert). Evaluate the
@@ -107,7 +107,8 @@ void goto_symext::claim(
   // let every query succeed. Only prune on TRUE: a FALSE verdict still needs
   // the solver to produce a counterexample.
   if (
-    options.get_bool_option("interval-symex-assert") && interval_domain_state &&
+    options.get_bool_option("interval-symex-assert") &&
+    !(claim_probes_vacuity && is_true(new_expr)) && interval_domain_state &&
     !interval_domain_state->is_bottom() &&
     interval_domaint::eval_boolean_expression(
       claim_expr, *interval_domain_state)
@@ -649,11 +650,10 @@ void goto_symext::symex_assume()
     assume(cond);
   propagate_assume_equality(cond);
   // An operational model's assumption is not one the user stated.
-  const std::string file =
-    cur_state->source.pc->location.get_file().as_string();
   cur_state->guard_assumed_false =
-    cur_state->guard.is_false() && !file_operations::is_bundled_source(file) &&
-    file.find("c2goto/library") == std::string::npos;
+    check_vacuity && cur_state->guard.is_false() &&
+    !file_operations::is_model_source(
+      cur_state->source.pc->location.get_file().as_string());
 }
 
 std::string goto_symext::assertion_message(
@@ -696,8 +696,7 @@ void goto_symext::symex_assert()
 
   if (cur_state->guard.is_false())
   {
-    // Only a dead assumption: a path the unwind bound or a return cut is not
-    // something the user stated.
+    // Only a path the user's own assumption killed.
     if (probed && cur_state->guard_assumed_false)
     {
       ++total_claims;
@@ -720,7 +719,7 @@ void goto_symext::symex_assert()
   claim_skips_deferred = instruction.location.get_bool("ends_path");
   // A k-step base case's unwind bound cuts the paths past it, so a claim it
   // would otherwise discharge says nothing there.
-  claim_probes_vacuity = probed && !(k_induction && base_case);
+  claim_probes_vacuity = probed && !(k_step && base_case);
   claim(
     tmp,
     msg,

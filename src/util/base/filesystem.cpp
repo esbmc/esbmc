@@ -232,6 +232,12 @@ bool file_operations::is_bundled_source(std::string_view file)
          is_sep(file[root.size() + 1]);
 }
 
+bool file_operations::is_model_source(std::string_view file)
+{
+  return is_bundled_source(file) ||
+         file.find("c2goto/library") != std::string_view::npos;
+}
+
 filesystemt &filesystemt::get()
 {
   static filesystemt instance;

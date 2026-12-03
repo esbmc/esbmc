@@ -2149,6 +2149,9 @@ protected:
   /** Flag as to whether we're doing a k-induction. Corresponds to
    *  the options --k-induction and --k-induction-parallel */
   bool k_induction;
+  /** Whether a strategy runs k steps: k-induction, incremental BMC,
+   *  falsification or termination. */
+  bool k_step;
   /** Flag as to whether we're doing a k-induction base case. Corresponds to
    *  the option --base-case */
   bool base_case;
