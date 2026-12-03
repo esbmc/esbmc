@@ -13732,6 +13732,33 @@ decision procedure", one run each), master / fold, N, C = 16, 4 / 16, 8 /
 without the change and passes with it. Not done: SV-COMP, Bitwuzla, a pointer
 read through `ptrs[i]` directly (not via a symbol), the full corpus.
 
+**The fold, widened to an indexed read (2026-12-03, Linux x86-64, Release, Z3
+4.13.3 only, master `0527ed724`).** The fold above took only a pointer symbol,
+so `uintptr_t a = (uintptr_t)ptrs[i]; int *p = (int *)a;` kept its chain: after
+renaming the source is `{&g0, ...}[(long)i#1]`, an index into a constant array.
+The carried source may now be a symbol, a constant array or struct, or an index
+or member of one, with an index that is a symbol or a constant (or a cast of
+one). `has_usable_constant` checks that every L2 symbol in it is still current,
+not only a bare symbol. Probe `idx_N_C.c` (`obj_N_C.c` with C reads of
+`*(int *)(uintptr_t)ptrs[i]` through a variable `a`, nondet globals, `s !=
+123456789 || nondet_int()`), flags of §16.6, "Runtime decision procedure", one
+run each, master / change, N, C = 16, 4 / 16, 8 / 32, 8: 1.9 / 0.8 s, 46.1 /
+4.4 s, 133.3 / 14.3 s; verdicts unchanged (`FAILED`). `int_to_ptr` symbols at
+16, 4: 161 / 0. `q6_uintptr_index_fold_formula` has 13 on master and 0 with the
+change. An array element overwritten after the cast does not bite, because
+array value sets are weakly updated, but a struct member does:
+`q6_uintptr_member_stale{,_fail}` (cast `h.f`, then `h.f = &z`) pass on master
+and with the change, and both give the wrong verdict when the currency check is
+replaced by `true`. An index that is any other expression (`ptrs[n % 2]`) still
+builds the chain. 49 of the 51 tests named `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*`, `github_9221*` or `github_9785*` pass; `github_9785_int_base_stores{,_fail}` do
+not finish in 240 s on this host with master or with the change (same 166
+assignments). `ctest -L 'esbmc/'` without those two, cut at the 10-minute
+cap: 947 pass, and the four failures (`02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `gcc_popcount_01`) are the ones earlier entries
+record as failing on master in this sandbox. Not done: SV-COMP, Bitwuzla, the
+full corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
