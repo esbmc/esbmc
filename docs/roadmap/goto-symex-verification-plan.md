@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-02; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-03; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13416,6 +13416,31 @@ instructions), inclusive: `goto_symex_statet::rename` 91%,
 overlap through recursion and are not additive; they match the earlier
 profiles, where the walks of the size-M merged value dominate. No code was changed. Not done: item 2,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Item 2, what it has to prove, and a re-measure (2026-12-03, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, built at `8a556e9d6`, which does
+not have #11367). Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, 38 assignments), "Symex completed", one run each. `int`
+M = 128 / 256 / 512: 0.17 / 0.47 / 1.36 s. `arr` M = 128 / 256 / 512: 1.15 /
+2.98 / 7.02 s. Growth per doubling is x2.8 and x2.9 for `int`, x2.6 and x2.4
+for `arr`, so the problem reproduces. Nothing was changed. The arm form builds
+one arm and one guard per member, so each store costs Θ(M) nodes whatever the
+encoding of the merged value; only a store that emits
+`byte_update(base, offset, value)` without the arms is O(1) in M. That route is
+sound only when all of these hold, and each needs a test before it is taken:
+- every member is a flat integer or pointer of fixed width (no float, array,
+  bit-field, union or nested struct), so the byte layout the solver sees is
+  the one `member_offset_bits` computes;
+- the store's byte offset and width are checked against the object, so the
+  arm form's failed-symbol arm (the out-of-bounds claim) is still produced
+  apart from the update;
+- a store that straddles two members writes both, as the spanning arms of
+  `add_arms_from` do (#10045); `intptr_struct_store{,_fail}` pin it;
+- under `--big-endian` the byte order is the one R76 fixed.
+The first self-contained step is the type predicate alone, with a unit test over
+the exclusions, leaving `symex_assign_member_arms` unchanged until it exists.
+Not done: that predicate, item 2, `altera_jtaguart`, Bitwuzla, the Mode C
+proof.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
