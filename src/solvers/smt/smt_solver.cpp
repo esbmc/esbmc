@@ -1507,9 +1507,15 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       // Raise 2^shift, then multiply first operand by that value. If it's
       // negative, what to do? FIXME.
-      smt_astt powval = int_shift_op_array->select(this, shl.side_2);
-      args[1] = powval;
-      a = mk_mul(args[0], args[1]);
+      // The table stops at 2^63; a constant count past it is a real power
+      // (#11173). A symbolic count keeps the table, as a power of one is a
+      // nonlinear term every shift would carry.
+      if (
+        is_constant_int2t(shl.side_2) &&
+        to_constant_int2t(shl.side_2).value >= 64)
+        a = mk_shl(args[0], args[1]);
+      else
+        a = mk_mul(args[0], int_shift_op_array->select(this, shl.side_2));
     }
     else
     {
