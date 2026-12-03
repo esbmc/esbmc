@@ -82,7 +82,7 @@ void goto_symext::claim(
   // simplify the renamed expression to potentially optimize the claim
   do_simplify(new_expr);
 
-  if (is_true(new_expr))
+  if (is_true(new_expr) && !claim_probes_vacuity)
   {
     // A claim the simplifier discharged holds in every mode, not only under
     // --multi-property, so record it either way (discussion #7023).
@@ -190,7 +190,10 @@ void goto_symext::assertion(
     cur_state->gen_stack_trace(),
     cur_state->source,
     first_loop,
-    options.get_bool_option("check-vacuity") ? cur_state->instance_key() : "");
+    // A claim kept on a dead path has no instance: no execution reaches it.
+    options.get_bool_option("check-vacuity") && !cur_state->guard.is_false()
+      ? cur_state->instance_key()
+      : "");
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
@@ -653,9 +656,6 @@ std::string goto_symext::assertion_message(
 
 void goto_symext::symex_assert()
 {
-  if (cur_state->guard.is_false())
-    return;
-
   // Don't convert if it's a user-provided assertion and we're running in
   // no assertion mode. Exception: coverage instrumentation asserts inherit
   // user_provided(true) so they show up in counterexample traces — they
@@ -676,6 +676,22 @@ void goto_symext::symex_assert()
   if (instruction.inductive_assertion && !inductive_step)
     return;
 
+  // --check-vacuity can only report a user claim that reaches the equation,
+  // so keep one that symex knows is dead or true (#11368).
+  const bool probed =
+    options.get_bool_option("check-vacuity") &&
+    is_vacuity_probe_candidate(instruction.location.property().as_string());
+
+  if (cur_state->guard.is_false())
+  {
+    if (probed)
+    {
+      ++total_claims;
+      assertion(gen_true_expr(), assertion_message(ns, instruction));
+    }
+    return;
+  }
+
   const std::string msg = assertion_message(ns, instruction);
 
   expr2tc tmp = split_rewrite(instruction.guard);
@@ -688,12 +704,14 @@ void goto_symext::symex_assert()
   simplify_python_builtins(tmp);
 
   claim_skips_deferred = instruction.location.get_bool("ends_path");
+  claim_probes_vacuity = probed;
   claim(
     tmp,
     msg,
     instruction.location.user_provided() &&
       instruction.location.property() == "assertion");
   claim_skips_deferred = false;
+  claim_probes_vacuity = false;
 }
 
 /* The frontend must bind __ESBMC_new_object's result to a pointer; a

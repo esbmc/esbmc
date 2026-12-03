@@ -330,6 +330,24 @@ void convert_internal_step(
 }
 } // namespace
 
+// True when a discharged claim is a candidate for vacuity probing. Vacuity
+// asks whether a claim held only because its path was dead, which is a
+// question about what the user meant to state -- so the probe is limited to
+// claims the user wrote. An auto-generated safety check (overflow, array
+// bounds, ...) discharged on an unreachable failure path is the intended
+// result, not a warning, and every correct program with bounded arithmetic
+// produces some (#5327). Naming the admitted claims rather than the rejected
+// ones also keeps a newly added built-in check from poisoning verdicts.
+// Excluded for a second reason: the loop-invariant pass's own synthetic
+// assertions sit under an ASSUME(false) terminator, so any claim after the
+// first loop's inductive step would always probe vacuous.
+bool is_vacuity_probe_candidate(const std::string &claim_property)
+{
+  return claim_property == "assertion" ||
+         claim_property == "contract ensures" ||
+         claim_property == "assigns compliance";
+}
+
 symex_target_equationt::symex_target_equationt(
   const symex_target_equationt &whole,
   const std::vector<sliced_stept> &slice)

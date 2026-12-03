@@ -1,0 +1,6 @@
+CORE
+main.c
+--check-vacuity
+^WARNING: Vacuous discharge: claim 'true 2 at file \S*main\.c line 9
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*claim 'true 1)[\s\S]*\Z

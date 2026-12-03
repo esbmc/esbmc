@@ -2001,6 +2001,8 @@ protected:
   /** Set while claim() handles a Python assert's own condition, which needs
    *  no deferred assumption. */
   bool claim_skips_deferred = false;
+  /** Set while claim() handles a user claim --check-vacuity probes. */
+  bool claim_probes_vacuity = false;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,

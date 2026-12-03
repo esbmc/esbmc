@@ -869,24 +869,6 @@ smt_resultt bmct::check_vacuity(symex_target_equationt &local_eq) const
   return solver->dec_solve();
 }
 
-// True when a discharged claim is a candidate for vacuity probing. Vacuity
-// asks whether a claim held only because its path was dead, which is a
-// question about what the user meant to state -- so the probe is limited to
-// claims the user wrote. An auto-generated safety check (overflow, array
-// bounds, ...) discharged on an unreachable failure path is the intended
-// result, not a warning, and every correct program with bounded arithmetic
-// produces some (#5327). Naming the admitted claims rather than the rejected
-// ones also keeps a newly added built-in check from poisoning verdicts.
-// Excluded for a second reason: the loop-invariant pass's own synthetic
-// assertions sit under an ASSUME(false) terminator, so any claim after the
-// first loop's inductive step would always probe vacuous.
-static bool is_vacuity_probe_candidate(const std::string &claim_property)
-{
-  return claim_property == "assertion" ||
-         claim_property == "contract ensures" ||
-         claim_property == "assigns compliance";
-}
-
 static bool is_shown_in_program(const symex_target_equationt::SSA_stept &step)
 {
   return step.is_assert() || step.is_assignment() || step.is_assume() ||
@@ -2391,7 +2373,9 @@ bool bmct::probe_vacuity(
   const claim_slicer &claim,
   bool warn)
 {
-  const smt_resultt result = check_vacuity(eq);
+  // A claim symex kept on a dead path has no instance (#11368).
+  const bool dead = claim.claim_instance.empty();
+  const smt_resultt result = dead ? P_UNSATISFIABLE : check_vacuity(eq);
   const bool vacuous = result == P_UNSATISFIABLE;
 
   std::lock_guard lock(vacuity_mutex);
@@ -2412,11 +2396,20 @@ void bmct::report_vacuous_claims()
   static const std::string causes =
     "possible causes include an over-constrained loop invariant, requires "
     "clause, or upstream assume";
+  // Dead-path copies count only for a claim with no probed live execution.
+  std::set<std::string> live;
+  for (const auto &[id, probe] : vacuity_probes)
+    if (!id.second.empty())
+      live.insert(id.first);
+
   std::set<std::string> reported;
   for (const auto &[id, probe] : vacuity_probes)
   {
     const std::string &key = id.first;
-    if (!probe.vacuous || probe.reached || !reported.insert(key).second)
+    if (
+      !probe.vacuous || probe.reached ||
+      (id.second.empty() && live.count(key)) ||
+      !reported.insert(key).second)
       continue;
 
     vacuity_detected = true;
