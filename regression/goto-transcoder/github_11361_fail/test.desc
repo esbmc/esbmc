@@ -1,5 +1,7 @@
 CORE
 count.goto
 --binary --function _RNvNtCsbaWoAQzkqt5_1h6proofs5count --unwind 2
-^  FAILED +\[proofs::count\.assertion\.2\] +line +9 +KANI_CHECK_ID
+^  (FAILED|NOT CHECKED) +\[proofs::count\.assertion\.2\] +line +9 +KANI_CHECK_ID\S*::h_0$
+^  (FAILED|NOT CHECKED) +\[proofs::count\.assertion\.8\] +line +10 +KANI_CHECK_ID\S*::h_2$
+^\*\* 1 of 9 properties failed, 8 not checked$
 ^VERIFICATION FAILED$
