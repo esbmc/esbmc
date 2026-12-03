@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --multi-property
+^VERIFICATION FAILED$
+^ *FAILED +\[t.assertion.1\]
