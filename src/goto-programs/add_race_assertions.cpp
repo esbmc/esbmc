@@ -59,7 +59,7 @@ void w_guardst::add_initialization(goto_programt &goto_program)
   new_symbol.name = new_symbol.id;
   set_symbol_type(new_symbol, flag_type);
   new_symbol.static_lifetime = true;
-  new_symbol.set_value(migrate_expr_back(all_false));
+  new_symbol.set_value(all_false);
   const symbolt &flag = *context.move_symbol_to_context(new_symbol);
 
   expr2tc flag_symbol;

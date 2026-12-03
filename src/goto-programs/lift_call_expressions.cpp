@@ -119,7 +119,7 @@ void lift_call_expressions(contextt &context, goto_functionst &goto_functions)
           fsym.mode = "C";
           fsym.name = callee;
           fsym.id = callee;
-          fsym.set_type(migrate_type_back(call.operand->type));
+          fsym.set_type(call.operand->type);
           fsym.is_extern = true;
           context.add(fsym);
         }
