@@ -470,6 +470,8 @@ void memory_model_sct::data_races()
     for (size_t w : write_ids)
       for (size_t other : accesses)
         if (
+          !(is_atomic_access(object, events[w].step->original_lhs) &&
+            is_atomic_access(object, events[other].step->original_lhs)) &&
           !same_thread(w, other) &&
           !(in_atomic.count(w) && in_atomic.count(other)) &&
           (w < other ||
@@ -695,6 +697,40 @@ bool memory_model_sct::is_atomic_object(const irep_idt &object) const
 {
   const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
   return symbol && symbol->get_type().get_bool("#atomic");
+}
+
+/// Whether \p footprint names an _Atomic field or element of \p object.
+bool memory_model_sct::is_atomic_access(
+  const irep_idt &object,
+  const expr2tc &footprint) const
+{
+  const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
+  if (!symbol)
+    return false;
+  typet type = symbol->get_type();
+  for (const expr2tc &step : access_path(footprint))
+  {
+    type = ns->follow(type);
+    if (is_member2t(step) && type.id() == typet::t_struct)
+    {
+      const struct_typet &s = to_struct_type(type);
+      const irep_idt &name = to_member2t(step).member;
+      const struct_typet::componentt *c = nullptr;
+      for (const auto &comp : s.components())
+        if (comp.get_name() == name)
+          c = &comp;
+      if (!c)
+        return false;
+      type = c->type();
+    }
+    else if (is_index2t(step) && type.is_array())
+      type = type.subtype();
+    else
+      return false;
+    if (type.get_bool("#atomic"))
+      return true;
+  }
+  return false;
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const

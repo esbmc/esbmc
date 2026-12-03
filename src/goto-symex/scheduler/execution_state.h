@@ -497,7 +497,7 @@ public:
   /** --partial-order: the element or field \p part of a shared global, with
    *  its indices renamed, or nil if \p part is the whole object or is not
    *  reached by name. */
-  expr2tc footprint(const expr2tc &part);
+  expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
 
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */

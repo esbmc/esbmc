@@ -34,16 +34,16 @@
 /// With \p races, a claim at the end of the equation for each pair of
 /// conflicting events of different threads states that no execution places
 /// them next to each other. Two events inside atomic sections never race,
-/// and neither do accesses to an _Atomic object (C11 5.1.2.4p25), which \p ns
-/// identifies, or to distinct elements or fields of an array or struct, as
-/// each event's footprint (its original_lhs) names them.
-/// With \p deadlocks, the events whose clock is below a free stop time form a
-/// prefix of the execution, and only the locks in it need a release before
-/// them. A claim states that no prefix leaves main, and every other thread
-/// that has events left, waiting on a held mutex or an unfinished thread.
-/// Every other claim is checked on each prefix that reaches it, so a run in
-/// which some thread never finishes still counts. A prefix that reaches a
-/// HALT, a bound cut or a failed assumption, counts for no claim.
+/// and neither do accesses to an _Atomic object or field (C11 5.1.2.4p25),
+/// which \p ns identifies, or to distinct elements or fields of an array or
+/// struct, as each event's footprint (its original_lhs) names them. With \p
+/// deadlocks, the events whose clock is below a free stop time form a prefix of
+/// the execution, and only the locks in it need a release before them. A claim
+/// states that no prefix leaves main, and every other thread that has events
+/// left, waiting on a held mutex or an unfinished thread. Every other claim is
+/// checked on each prefix that reaches it, so a run in which some thread never
+/// finishes still counts. A prefix that reaches a HALT, a bound cut or a failed
+/// assumption, counts for no claim.
 class memory_model_sct : public ssa_step_algorithm
 {
 public:
@@ -119,5 +119,6 @@ private:
   expr2tc before(size_t a, size_t b) const;
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
+  bool is_atomic_access(const irep_idt &object, const expr2tc &footprint) const;
   bool same_thread(size_t a, size_t b) const;
 };
