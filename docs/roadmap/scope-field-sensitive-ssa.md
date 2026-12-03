@@ -3070,3 +3070,26 @@ changes, 0 with no verdict on both sides.
 
 Not measured: trace text under Bitwuzla, an assert-enabled Bitwuzla build,
 SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.58 Phase 3: assert-enabled Bitwuzla sample on master `3504bdc74`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one
+`CMAKE_BUILD_TYPE=Debug` build (asserts live), 4-core sandbox,
+`-DENABLE_BUNDLE_LIBC_32BIT=Off`. The Bitwuzla CaDiCaL subproject
+(`rel-2.1.2`) was cloned by hand, as in §8.56. Same slice as §8.55 (every
+twentieth directory of `regression/esbmc`, `regression/esbmc-cpp/cpp` and
+`regression/field-sensitivity` at offset 3, `CORE` tests only, tests naming a
+solver, k-induction, parallel, witness, multi-property, termination,
+incremental, CHERI, LTL or the flag skipped), each command run with
+`--bitwuzla` without and with `--field-sensitive-ssa`, 40 s per run, 4 in
+parallel, first `VERIFICATION` line compared: 219 tests.
+
+- Verdict changes: 1, `vector_reserve_realloc`: no verdict without the flag
+  (timeout), `VERIFICATION SUCCESSFUL` with it. No correct verdict was lost.
+- Neither side gave a verdict in 11 tests.
+- Output with the flag containing a failed assertion, invariant violation,
+  abort or segmentation fault that the run without it lacks: 0.
+
+Not measured: trace text under Bitwuzla, the full suites under an
+assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
+stays unmet on those.
