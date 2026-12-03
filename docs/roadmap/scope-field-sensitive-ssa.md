@@ -40,6 +40,11 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, unreachability harnesses and C trace text under Z3 and Bitwuzla
+> 0.9.0 on master `b4c370936`: every new branch of #11025, #11120 and #11208
+> is reached, and the C trace text keeps every verdict and violated property
+> (§8.59); the full suites under an assert-enabled build and SV-COMP stay
+> open.
 > Phase 3, `regression/k-induction-parallel` under Bitwuzla 0.9.0 on master
 > `e1279c9c3`: 0 verdict changes in 48 tests (§8.57); other gate parts open.
 > Phase 3, corpus 2x bar and `regression/k-induction` under Bitwuzla 0.9.0 on
@@ -3093,3 +3098,77 @@ parallel, first `VERIFICATION` line compared: 219 tests.
 Not measured: trace text under Bitwuzla, the full suites under an
 assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
 stays unmet on those.
+
+### 8.59 Phase 3: unreachability harnesses and C trace text under Bitwuzla on master `b4c370936`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, the Bitwuzla CaDiCaL
+subproject cloned by hand as in §8.56.
+
+Unreachability harnesses. 15 programs, each with `__ESBMC_unreachable()`
+after the access it exercises, run with `--enable-unreachability-intrinsic
+--unwind 10` (`a3` adds `--no-bounds-check`), under `--z3` and `--bitwuzla`,
+with and without `--field-sensitive-ssa`. All 60 runs report `VERIFICATION
+FAILED` at the `__ESBMC_unreachable()` line. Objects split with the flag:
+
+| Program | Shape | Split |
+|---|---|---|
+| `n1` | nested struct, member-of-member writes and reads | 2 |
+| `n2` | nested struct copied whole into a split nested struct | 4 |
+| `n3` | `p->in.b` through a pointer to a nested struct | 2 |
+| `n4` | `p->in.a[1]` through a pointer: index above the member chain | 0 |
+| `n5` | 4099 leaves, over the 4096 cap: top level only | 1 |
+| `n6` | nondet whole write to a nested struct with a pointer leaf | 2 |
+| `n7` | `__ESBMC_assume(p->in.ok)`: a guard that is a member chain over a dereference | 2 |
+| `a1` | array of structs, constant in-bounds indices | 4 |
+| `a2` | array of structs, symbolic index | 0 |
+| `a3` | array of structs, constant index out of bounds | 0 |
+| `a4` | struct holding an array of structs, copied from an unsplit one | 8 |
+| `a5` | 4096-element array (split) beside a 4097-element one (not) | 4097 |
+| `a6` | address of an array element taken | 0 |
+| `w1` | structs only copied whole (`b ? s1 : s2`); only the result `r` is split | 1 |
+| `w2` | address-taken struct reached by `p->x` | 1 |
+
+To show that the src branches themselves run, not only the program paths, a
+temporary build put an `fprintf(stderr, ...)` probe on each branch the three
+PRs added in `split_structs.cpp` and `symex_assign.cpp` (constant index in
+and out of bounds and not constant, dynamic-index exclusion, member and index
+`fielded`, the member-chain climb and its three exits in `keeps_field_path`,
+`leaf_count` of an array, the element cap, nesting on and off for members and
+array elements, the four `used_by_field` outcomes, `whole` of an array,
+`field_of` by index and by recursion, the four right-hand-side cases of
+`split_leaves` and its recursion, and the nondet leaf skip in
+`symex_assign_split`). Over the 15 programs every probe fired, under both
+solvers; `keeps_field_path`'s all-members exit fires only in `n7`. The probes
+were reverted and the binary rebuilt before the trace run below.
+
+C trace text. Every `CORE` test of `regression/esbmc` that expects
+`VERIFICATION FAILED` and whose options name no solver, `--smtlib`,
+k-induction, incremental, parallel, witness, termination, falsification,
+multi-property, test generation, CHERI, LTL, timeout or the flag itself,
+run with `--bitwuzla` with and without the flag, 20 s per run, 4 in
+parallel, inside the 10-minute cap; output compared after dropping the lines
+§8.50 drops.
+
+| | Tests |
+|---|---|
+| Run | 1318 |
+| Timeout on either side | 0 |
+| Exit code or verdict differs | 0 |
+| Violated property differs | 0 |
+| Output differs only in the dropped lines | 1266 |
+| Output differs otherwise | 25 |
+
+24 of the 25 are in §8.50's Z3 list. The 25th, `github_10981` (added by
+#11396 after §8.50), drops the steps for `t` (`t` is split; §8.6, second
+row) and prints `tmp = { .v=(unsigned long int)(&y) }` where master prints
+`tmp = { .v=0xFFFFFFFFE75FFFF8 }`; the flag run's next step, `r = tmp`,
+prints `r = { .v=0xFFFFFFFFE75FFFF8 }`, so the value is the same (§8.6, third
+row). The other 24 were not re-read under Bitwuzla line by line. §8.50's
+`github_10789_gmtime_fail` gives the same filtered text under Bitwuzla with and without
+the flag; its `github_1533`, `github_10888_fail` and three `github_7597-*`
+tests name `--z3` or `--multi-property` and were not run here.
+
+Not measured: the full suites under an assert-enabled build, the C++ and
+Python trace text under Bitwuzla, SV-COMP. The Phase 3 gate stays unmet on
+those.
