@@ -62,8 +62,7 @@ void property_verdict_tablet::record(
   const std::string &property,
   property_verdictt verdict,
   const property_locationt &loc,
-  const std::string &note,
-  bool vacuous)
+  const std::string &note)
 {
   if (verdict == property_verdictt::Failed)
     violation = true;
@@ -71,19 +70,15 @@ void property_verdict_tablet::record(
   std::lock_guard lock(mutex);
   recorded_this_round.insert(property);
   auto [it, inserted] =
-    results.emplace(property, property_resultt{verdict, note, loc, vacuous});
+    results.emplace(property, property_resultt{verdict, note, loc});
   if (inserted)
     return;
   // An instance recorded off a SKIP carries no condition; keep the one taken
   // while the ASSERT was intact.
   expr2tc condition =
     is_nil_expr(loc.condition) ? it->second.loc.condition : loc.condition;
-  const bool supersedes_vacuous =
-    it->second.vacuous && !vacuous && verdict >= property_verdictt::Passed;
-  const bool yields_to_passed =
-    vacuous && it->second.verdict == property_verdictt::Passed;
-  if (supersedes_vacuous || (!yields_to_passed && verdict > it->second.verdict))
-    it->second = property_resultt{verdict, note, loc, vacuous};
+  if (verdict > it->second.verdict)
+    it->second = property_resultt{verdict, note, loc};
   it->second.loc.condition = condition;
 }
 

@@ -51,6 +51,7 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
   source = state.source;
   variable_instance_nums = state.variable_instance_nums;
   loop_iterations = state.loop_iterations;
+  spawn_site = state.spawn_site;
   function_unwind = state.function_unwind;
   use_value_set = state.use_value_set;
   no_propagation = state.no_propagation;
@@ -1572,6 +1573,23 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
     os << spaces << "Next instruction to be executed:" << "\n";
     source.pc->output_instruction(ns, "", os);
   }
+}
+
+std::string goto_symex_statet::instance_key() const
+{
+  // Addresses, not location numbers: --bidirectional renumbers mid-run.
+  std::ostringstream key;
+  key << spawn_site;
+  for (const framet &frame : call_stack)
+  {
+    // The top-level frame has no call site (see gen_stack_trace()).
+    if (!frame.function_identifier.empty() && frame.calling_location.is_set)
+      key << '/' << &*frame.calling_location.pc;
+    for (const auto &[loop, count] : frame.unwinds)
+      key << ' ' << loop << '=' << integer2string(count);
+  }
+  key << '/' << &*source.pc;
+  return key.str();
 }
 
 std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const
