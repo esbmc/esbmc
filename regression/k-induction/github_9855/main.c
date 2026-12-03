@@ -2,8 +2,9 @@
 #include <stdint.h>
 unsigned int __VERIFIER_nondet_uint(void);
 typedef struct { uint32_t offset; uint32_t size; } buffer_info_t;
-void unreachable_update(buffer_info_t *const buf, uint32_t n, uint32_t base)
+void unreachable_update(buffer_info_t *const *bufp, uint32_t n, uint32_t base)
 {
+  buffer_info_t *buf = *bufp;
   for (uint32_t id = 0u; id < n; id++) { buf[id].offset = base + id; }
 }
 static uint32_t g_counter;
