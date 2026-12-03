@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.c
 --check-vacuity
 ^VERIFICATION SUCCESSFUL$

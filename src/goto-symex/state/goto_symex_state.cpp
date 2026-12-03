@@ -46,6 +46,7 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
 {
   num_instructions = state.num_instructions;
   thread_ended = state.thread_ended;
+  guard_assumed_false = state.guard_assumed_false;
   guard = state.guard;
   global_guard = state.global_guard;
   source = state.source;

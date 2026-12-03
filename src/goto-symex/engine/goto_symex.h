@@ -2001,6 +2001,8 @@ protected:
   /** Set while claim() handles a Python assert's own condition, which needs
    *  no deferred assumption. */
   bool claim_skips_deferred = false;
+  /** Set while claim() handles a user claim --check-vacuity probes. */
+  bool claim_probes_vacuity = false;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -2133,6 +2135,8 @@ protected:
   /** Flag as to whether we're checking user assertions. Corresponds to
    *  the option --no-assertions */
   bool no_assertions;
+  /** Corresponds to the option --check-vacuity */
+  bool check_vacuity;
   /** Flag as to whether we're not simplifying exprs. Corresponds to
    *  the option --no-simplify */
   bool no_simplify;
@@ -2145,6 +2149,9 @@ protected:
   /** Flag as to whether we're doing a k-induction. Corresponds to
    *  the options --k-induction and --k-induction-parallel */
   bool k_induction;
+  /** Whether a strategy runs k steps: k-induction, incremental BMC,
+   *  falsification or termination. */
+  bool k_step;
   /** Flag as to whether we're doing a k-induction base case. Corresponds to
    *  the option --base-case */
   bool base_case;

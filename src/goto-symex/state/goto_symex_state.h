@@ -530,6 +530,9 @@ public:
 
   /** Current state guard of this thread. */
   guard2tc guard;
+  /** Whether an ASSUME instruction made the guard false; read only while it
+   *  is false. */
+  bool guard_assumed_false = false;
   /** Guard of global context. */
   guard2tc global_guard;
   /** Current program location of this thread. */

@@ -182,10 +182,15 @@ goto_symext::goto_symext(
     memory_leak_check(options.get_bool_option("memory-leak-check")),
     no_reachable_memleak(options.get_bool_option("no-reachable-memory-leak")),
     no_assertions(options.get_bool_option("no-assertions")),
+    check_vacuity(options.get_bool_option("check-vacuity")),
     no_simplify(options.get_bool_option("no-simplify")),
     no_unwinding_assertions(options.get_bool_option("no-unwinding-assertions")),
     partial_loops(options.get_bool_option("partial-loops")),
     k_induction(options.is_kind()),
+    k_step(
+      k_induction || options.get_bool_option("incremental-bmc") ||
+      options.get_bool_option("falsification") ||
+      options.get_bool_option("termination")),
     base_case(options.get_bool_option("base-case")),
     forward_condition(options.get_bool_option("forward-condition")),
     inductive_step(options.get_bool_option("inductive-step")),
@@ -342,10 +347,12 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   memory_leak_check = sym.memory_leak_check;
   no_reachable_memleak = sym.no_reachable_memleak;
   no_assertions = sym.no_assertions;
+  check_vacuity = sym.check_vacuity;
   no_simplify = sym.no_simplify;
   no_unwinding_assertions = sym.no_unwinding_assertions;
   partial_loops = sym.partial_loops;
   k_induction = sym.k_induction;
+  k_step = sym.k_step;
   base_case = sym.base_case;
   forward_condition = sym.forward_condition;
   inductive_step = sym.inductive_step;
