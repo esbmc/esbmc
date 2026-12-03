@@ -1,7 +1,6 @@
 #include <transition-system/ts_flatten.h>
 
 #include <irep2/irep2_utils.h>
-#include <util/irep/migrate.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
 #include <util/symtab/symbol.h>
@@ -82,7 +81,7 @@ void flatten_loops(goto_functionst &goto_functions, contextt &context)
   sym.id = "c:@F@main@ts_location";
   sym.name = "ts_location";
   sym.mode = "C";
-  sym.set_type(migrate_type_back(loc_type));
+  sym.set_type(loc_type);
   sym.lvalue = true;
   context.move_symbol_to_context(sym);
   const expr2tc loc = symbol2tc(loc_type, sym.id);
