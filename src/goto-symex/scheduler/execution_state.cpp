@@ -406,33 +406,39 @@ void execution_statet::symex_step(reachability_treet &art)
     symex_call(art, instruction);
     break;
   case RETURN:
-    if (
-      !state.guard.is_false() ||
-      !is_cur_state_guard_false(state.guard.as_expr()))
-    {
-      expr2tc thecode = instruction.code, assign;
-      if (make_return_assignment(assign, thecode))
-      {
-        auto saved_source = cur_state->source;
-        cur_state->source = cur_state->top().calling_location;
-        if (!partial_order || !partial_order_update(assign, false, guard2tc()))
-          goto_symext::symex_assign(assign);
-        cur_state->source = saved_source;
-      }
-      // symex_return falsifies the path guard, and analyze_assign ignores a
-      // false guard, so a shared write performed by the return assignment
-      // offers no context-switch point unless analyzed first. The guard a
-      // switch here must chain is likewise the one from before the return
-      // (issue #6558).
-      analyze_assign(assign);
-      last_transition.parent_guard = threads_state[active_thread].guard;
-      symex_return(thecode);
-    }
-    state.source.pc++;
+    symex_return_instruction(instruction);
     break;
   default:
     goto_symext::symex_step(art);
   }
+}
+
+void execution_statet::symex_return_instruction(
+  const goto_programt::instructiont &instruction)
+{
+  statet &state = get_active_state();
+  if (
+    !state.guard.is_false() || !is_cur_state_guard_false(state.guard.as_expr()))
+  {
+    expr2tc thecode = instruction.code, assign;
+    if (make_return_assignment(assign, thecode))
+    {
+      auto saved_source = cur_state->source;
+      cur_state->source = cur_state->top().calling_location;
+      if (!partial_order || !partial_order_update(assign, false, guard2tc()))
+        goto_symext::symex_assign(assign);
+      cur_state->source = saved_source;
+    }
+    // symex_return falsifies the path guard, and analyze_assign ignores a
+    // false guard, so a shared write performed by the return assignment
+    // offers no context-switch point unless analyzed first. The guard a
+    // switch here must chain is likewise the one from before the return
+    // (issue #6558).
+    analyze_assign(assign);
+    last_transition.parent_guard = threads_state[active_thread].guard;
+    symex_return(thecode);
+  }
+  state.source.pc++;
 }
 
 void execution_statet::symex_assign(
