@@ -5086,3 +5086,18 @@ overload and drop the unused `migrate.h` include.
 flatten pass runs later). The change is behaviour-preserving, so no new test fails when it is
 reverted; the `ts_pdr` and `ts_bmc` regression tests reach both sites. Not run: SV-COMP, other
 solvers.
+
+## 102. Three clang-c entry-point symbol types are built as IREP2 (2026-12-03)
+
+`clang_c_maint` built the `__ESBMC_main` and `__ESBMC_static_destructors` function types and the
+`argv` string-length slot type as legacy `code_typet` / `uint_type()` only to migrate them forward
+into `symbolt::set_type`. It now builds the IREP2 form directly (`code_type2tc` with no arguments
+and an empty return, and `uint_type2()`), which is what `migrate_type` produced from those inputs.
+The `argv` string slot type and both symbol values are still legacy.
+
+`--symbol-table-only` and `--goto-functions-only` output, timing lines aside, is identical before
+and after on the `argc_argv*`, `atexit-1`, `github_1583_argv_smt_symex_guard`, `github_10239`,
+`github_10382` and `00_big_endian_01` inputs (also with `--argv-max-args 2`), and on `argc_argv`
+with `--no-library`, which reaches the static-destructors write (the C library otherwise defines the
+symbol first). The change is behaviour-preserving, so no new test fails when it is reverted. Not
+run: SV-COMP, other solvers.
