@@ -334,6 +334,19 @@ static bool is_immutable_value(const expr2tc &expr)
  * pre-#7597 folding is unchanged. */
 static constexpr unsigned symbolic_chain_bound = 1024;
 
+/// A read out of another object's member or element, as wide as a pointer: it
+/// may hold an address round-tripped through an integer, and value_sett
+/// resolves it against that object's current points-to set, which has moved on
+/// by the time a copy is read (#10981).
+static bool is_pointer_width_member_read(const expr2tc &e)
+{
+  const expr2tc *b = &e;
+  while (is_typecast2t(*b))
+    b = &to_typecast2t(*b).from;
+  return (is_member2t(*b) || is_index2t(*b)) && is_bv_type((*b)->type) &&
+         (*b)->type->get_width() >= config.ansi_c.pointer_width();
+}
+
 /// Whether a `with` update value may be carried, counting in @p symbolic the
 /// ones only is_immutable_value accepts -- the class #7597 admits, and the one
 /// symbolic_chain_bound caps.
@@ -342,6 +355,8 @@ static bool update_may_propagate(
   const expr2tc &value,
   unsigned &symbolic)
 {
+  if (is_pointer_width_member_read(value))
+    return false;
   if (state.constant_propagation(value))
     return true;
   if (!is_immutable_value(value))

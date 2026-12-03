@@ -40,7 +40,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
   so no R52 residual remains.
-- Self-verification: WI-4, WI-5 and WI-6 (§13.6).
+- Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure is ESBMC's
+  empty bundled `boost/config.hpp` (§15 M9, WI-4 re-measured 2026-12-03).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -12780,6 +12781,43 @@ single run alone for its peak RSS, a driver that avoids the release path
 
 ---
 
+### M9 (WI-4 re-measured) — 2026-12-03, the Boost parse failure is ESBMC's own `boost/config.hpp`
+
+Measured at master `538a6eb85`, Linux x86-64, Release, Z3, Ubuntu 24.04 with
+Boost 1.83, LLVM 18. The 2026-11-29 entry asked why `BOOST_SYMBOL_VISIBLE` is
+empty under ESBMC's clang flags. It is not defined at all, and the flags are
+not the cause. ESBMC bundles a Boost subset in `src/cpp/library/boost` and
+serves it through `-isystem /esbmc-vfs/cpp`, ahead of `/usr/include`. Its
+`boost/config.hpp` is an include guard and nothing else, so
+`#include <boost/config.hpp>` defines no `BOOST_*` macro, and the system
+`boost/program_options/errors.hpp` then reads `class BOOST_SYMBOL_VISIBLE
+error` as a class named `BOOST_SYMBOL_VISIBLE`. Two lines reproduce it, and
+plain `clang++-18 -fsyntax-only -std=c++23` accepts them:
+
+```cpp
+#include <boost/program_options/errors.hpp>
+int main() {}
+```
+
+Defining the three `BOOST_SYMBOL_*` macros on the command line only moves the
+failure to `BOOST_CONSTEXPR` and `BOOST_CXX14_CONSTEXPR` in
+`boost/type_traits`, so a stub of three macros is not a fix. With
+`src/cpp/library/boost` moved out of the tree for one build (not committed),
+the two-line file verifies and the WI-4 probe (`renaming::level1t l1;`,
+`--std c++23 --unwind 3`) parses and converts. It then gave no verdict:
+the run was cut at 1 m 57 s, unwinding `delete_deep` and `destroy_n` in
+immer's HAMT, when the sandbox's memory limit killed a process. That is the
+release-path wall of 2026-09-25, so WI-4 still misses its 60 s gate on this
+host, and the Boost failure was the only thing in front of it.
+
+Not done: removing or completing the bundled tree. No regression test
+includes a `<boost/...>` header (`github_6063*`, `placeholders_distinct_types`
+and `github_5905_sol_standalone` only mention Boost in comments, and
+`regression/witnesses/files/graph.c` is a witness input), so nothing here pins
+the stubs; the choice between deleting the tree and completing it is for its
+own PR. Not run: Bitwuzla, the WI-4 drivers beyond `level1t l1;`, and the
+regression suites against the tree-less build.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -13461,6 +13499,19 @@ cover each exclusion, and replacing the width test by `true` fails the
 bit-field case. Not done: the bounds check, the straddling store and the
 `--big-endian` order from the list above, item 2 itself, `altera_jtaguart`,
 Bitwuzla, the Mode C proof.
+
+**Item 2, attempted and not started (2026-12-03, Linux x86-64, Ubuntu 24.04).**
+A run that picked Q5 item 2 could not build ESBMC: `cmake` stops at `Could NOT
+find Boost`, and `apt-get update` cannot reach the Ubuntu mirrors, so Boost,
+Z3 and the LLVM headers cannot be installed. Nothing was built or run, and no
+code changed. The only call site to wire is `symex_assign_if` at
+`engine/symex_assign.cpp:1411`, where `struct_written_by_arms(lhs)` yields the
+base and `symex_assign_member_arms` is entered. A byte-update route would
+branch there when `is_flat_integer_struct(base->type, ns)` holds. It must keep
+`symex_assign_exclusive_if`'s failed-symbol arm, so the out-of-bounds claim is
+unchanged, and needs a build to compare verdicts on `intptr_struct_store{,_fail}`
+and `github_9785_*` before and after. Next run: take this item on a machine
+that can build.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 

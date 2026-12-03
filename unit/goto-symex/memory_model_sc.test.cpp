@@ -453,6 +453,57 @@ TEST_CASE("an update never reads its own write", "[po]")
   }
 }
 
+/// Events 0: W x#1, 1: W x#2 under guard g, 2: R x#3, all in thread 0, and
+/// 3: SPAWN 1, so another thread exists but never touches x.
+struct private_objectt
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+  const expr2tc g = symbol2tc(get_bool_type(), "g");
+
+  private_objectt()
+  {
+    symex_targett::sourcet source;
+    add_event(eq, 0, symex_targett::SHARED_WRITE, x(1));
+    eq.event(g, symex_targett::SHARED_WRITE, x(2), source);
+    add_event(eq, 0, symex_targett::SHARED_READ, x(3));
+    add_event(eq, 0, symex_targett::SPAWN, thread_id(1));
+    memory_model_sct().run(eq.SSA_steps);
+  }
+
+  bool holds(bool second_write, int read) const
+  {
+    return all_hold(
+      eq,
+      {{x(1), num(0)},
+       {x(2), num(1)},
+       {x(3), num(read)},
+       {g, second_write ? gen_true_expr() : gen_false_expr()},
+       {clock(0), tick(0)},
+       {clock(1), tick(1)},
+       {clock(2), tick(2)},
+       {clock(3), tick(3)}});
+  }
+};
+
+TEST_CASE("a private object needs no reads-from choice", "[po]")
+{
+  private_objectt f;
+  for (const auto &step : f.eq.SSA_steps)
+    for (unsigned w = 0; w < 2; ++w)
+      CHECK_FALSE(mentions(step.cond, rf(w, 2)));
+}
+
+TEST_CASE("a private read takes the latest write that happens", "[po]")
+{
+  private_objectt f;
+  CHECK(f.holds(true, 1));
+  CHECK_FALSE(f.holds(true, 0));
+  CHECK(f.holds(false, 0));
+  CHECK_FALSE(f.holds(false, 1));
+}
+
 /// Events 0: LOCK m, 1: UNLOCK m (thread 0), 2: LOCK m (thread 1), which it
 /// never releases.
 struct lockst

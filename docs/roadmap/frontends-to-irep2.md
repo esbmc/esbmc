@@ -5074,3 +5074,15 @@ a legacy node only to hand it to `symbolt::set_value` / `set_type`. They now cal
 `github_9906_dead_frame`, `github_9906_thread` and `github_10991_race_fail`, with and without
 `--data-races-check`. The change is behaviour-preserving, so no new test fails when it is reverted;
 the existing tests that reach these passes pin it. Not run: SV-COMP, other solvers.
+
+## 100. Transition-system symbol types take IREP2 directly (2026-12-03)
+
+`ts_extraction` (thread-local marker symbols) and `ts_flatten` (the `ts_location` local) migrated a
+`type2tc` back to a legacy type only to hand it to `symbolt::set_type`. They now call the `type2tc`
+overload and drop the unused `migrate.h` include.
+
+`--goto-functions-only` and `--symbol-table-only` output on `ts_pdr_branches` and
+`ts_pdr_branches_fail` is identical to master, though neither dump reaches these symbols (the
+flatten pass runs later). The change is behaviour-preserving, so no new test fails when it is
+reverted; the `ts_pdr` and `ts_bmc` regression tests reach both sites. Not run: SV-COMP, other
+solvers.

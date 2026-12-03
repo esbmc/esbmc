@@ -5,7 +5,6 @@
 #include <goto-symex/scheduler/reachability_tree.h>
 #include <irep2/irep2_utils.h>
 #include <langapi/language_util.h>
-#include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/symtab/symbol.h>
 
@@ -301,7 +300,7 @@ expr2tc add_marker(
   sym.id = kind + std::to_string(index);
   sym.name = sym.id;
   sym.mode = "C";
-  sym.set_type(migrate_type_back(type));
+  sym.set_type(type);
   sym.lvalue = true;
   sym.static_lifetime = true;
   sym.is_thread_local = true;

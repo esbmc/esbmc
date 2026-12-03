@@ -69,6 +69,9 @@ protected:
     void bind_arguments(
       const goto_functiont &callee,
       const std::vector<expr2tc> &arguments);
+    /// Drop the callee's parameters and locals: out of scope at the call, so
+    /// the caller's loop neither writes nor reads them (#11385).
+    void drop_callee_locals(const goto_functiont &callee);
   };
   std::unordered_map<irep_idt, function_summaryt, irep_id_hash>
     function_summary_cache;

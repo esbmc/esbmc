@@ -6,7 +6,7 @@ void set(int *q)
   *q = 1;
 }
 
-void fill(int *p)
+void fill(int **pp)
 {
   unsigned i = 0;
 head:
@@ -14,14 +14,14 @@ head:
     goto out;
   goto latch;
 out:
-  set(p);
+  set(*pp);
   return;
 latch:
   i++;
   goto head;
 }
 
-void (*keep)(int *) = fill;
+void (*keep)(int **) = fill;
 
 int main(void)
 {
