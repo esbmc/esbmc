@@ -1273,6 +1273,11 @@ expr2tc execution_statet::fresh_shared_value(expr2tc sym)
   return sym;
 }
 
+static expr2tc sole_element(const std::set<expr2tc> &s)
+{
+  return s.size() == 1 ? *s.begin() : expr2tc();
+}
+
 bool execution_statet::partial_order_update(
   const expr2tc &code,
   const bool hidden,
@@ -1315,9 +1320,8 @@ bool execution_statet::partial_order_update(
   const expr2tc value = materialise_old_snapshot(assign.source, guard);
   // A write through a pointer to the whole of one object names the same
   // fields as a write to the object itself.
-  const expr2tc part = footprint(
-    strip_lvalue_casts(lhs),
-    written.size() == 1 ? *written.begin() : expr2tc());
+  const expr2tc part =
+    footprint(strip_lvalue_casts(lhs), sole_element(written));
 
   // A write through a pointer to one of several objects leaves the others
   // with their old value, so it updates each of them.
