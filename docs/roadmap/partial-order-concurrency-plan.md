@@ -1,6 +1,7 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-12-03):** phases 1 to 3 merged; phase 4 in progress; phase 5
+item 1 merged and item 2 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -37,7 +38,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-01.
+**Last updated:** 2026-12-03.
 
 ## 1. Goal
 
@@ -571,6 +572,19 @@ ESBMC side first and drops the item if the prize is not there. In order:
    rounds answers every R ≤ B under solver assumptions that switch rounds off.
    **Go** if it decides, within the bound the default's `--context-bound`
    would use, tasks that `--partial-order` times out on.
+
+Done, item 2: an object whose reads and writes all come from one thread
+gets no reads-from choice and no from-read constraint; each read takes the
+latest earlier write that happens, as an if-then-else over its thread's
+writes (`partial_order_private*`). Every global's initialiser is a write by
+main, so only objects main alone uses qualify, such as a global array of
+thread ids. On the §2 mutex counter with the ids in a global array (Z3
+4.8.12, 2026-12-03), for 2 to 5 threads, the formula drops from 121, 236,
+411 and 661 assignments to 97, 170, 271 and 406, and the time from 0.4, 0.8,
+3.6 and 14.5 s to 0.4, 0.7, 1.8 and 10.5 s. On `esbmc-unix{,2}` (20 s each)
+no `--partial-order` verdict changes, and the 14 slowest tests it decides
+take the same time within noise. A global one spawned thread uses, apart
+from main's initialiser, is not covered yet.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
