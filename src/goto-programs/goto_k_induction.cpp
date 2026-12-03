@@ -1145,29 +1145,19 @@ public:
   }
 
 private:
-  /// Location numbers from a loop head to its back edge.
-  struct ranget
-  {
-    unsigned head;
-    unsigned back;
-
-    bool contains(unsigned location) const
-    {
-      return head <= location && location <= back;
-    }
-  };
-
-  /// A body's loops and direct calls, by location number.
+  /// A body's loops (see loop_members) and direct calls, by location number.
   struct shapet
   {
-    std::vector<ranget> loops;
+    std::vector<std::unordered_set<unsigned>> loops;
     std::vector<std::pair<unsigned, irep_idt>> calls;
 
     bool in_loop(unsigned location) const
     {
       return std::any_of(
-        loops.begin(), loops.end(), [location](const ranget &l) {
-          return l.contains(location);
+        loops.begin(),
+        loops.end(),
+        [location](const std::unordered_set<unsigned> &loop) {
+          return loop.count(location) != 0;
         });
     }
   };
@@ -1188,19 +1178,26 @@ loop_shapest::loop_shapest(const goto_functionst &goto_functions)
     if (!it->second.body_available)
       continue;
     shapet &shape = shapes[it->first];
-    for (const instructiont &instr : it->second.body.instructions)
+    const goto_programt &body = it->second.body;
+    for (auto instr = body.instructions.begin();
+         instr != body.instructions.end();
+         ++instr)
     {
-      const unsigned loc = instr.location_number;
-      if (instr.is_goto())
-        for (const auto &target : instr.targets)
+      const unsigned loc = instr->location_number;
+      if (instr->is_goto())
+        for (const auto &target : instr->targets)
           if (target->location_number <= loc)
-            shape.loops.push_back({target->location_number, loc});
+          {
+            std::unordered_set<unsigned> &loop = shape.loops.emplace_back();
+            for (const instructiont *member : loop_members(body, target, instr))
+              loop.insert(member->location_number);
+          }
       if (
-        instr.is_function_call() &&
-        is_symbol2t(to_code_function_call2t(instr.code).function))
+        instr->is_function_call() &&
+        is_symbol2t(to_code_function_call2t(instr->code).function))
       {
         const irep_idt &callee =
-          to_symbol2t(to_code_function_call2t(instr.code).function).thename;
+          to_symbol2t(to_code_function_call2t(instr->code).function).thename;
         shape.calls.emplace_back(loc, callee);
       }
     }
@@ -3362,7 +3359,9 @@ bool goto_k_induction(
     // function nothing calls.
     const bool decides =
       !it->second.body.hide && reachable.count(it->first) != 0;
-    goto_loopst loops(it->first, goto_functions, it->second);
+    // An exit path laid out before the back edge runs once, after the loop,
+    // so its writes need no havoc (#11364).
+    goto_loopst loops(it->first, goto_functions, it->second, true);
     std::vector<iterationt> iterations;
     for (const loopst &loop : loops.get_loops())
       iterations.push_back(

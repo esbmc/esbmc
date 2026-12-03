@@ -440,10 +440,12 @@ static bool bridge_binary_entry_point(
   if (cbmc_additions && goto_functions.function_map.count("__CPROVER__start"))
     retarget_esbmc_main(goto_functions, "__CPROVER__start");
   else if (cbmc_additions)
-    log_warning(
-      "CBMC goto-binary support is experimental: no entry point to bridge "
-      "(no __CPROVER__start and no --function), so __ESBMC_main wraps the "
-      "boilerplate main and the verdict may be unsound.");
+  {
+    log_error(
+      "CBMC goto-binary has no entry point: no __CPROVER__start and no "
+      "--function. Pass --function <harness>.");
+    return true;
+  }
 
   return false;
 }

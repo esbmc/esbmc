@@ -3112,8 +3112,13 @@ class LoopMixin:
     _NONDET_SCALAR_SUFFIXES = ("int", "float", "bool", "str", "char", "complex")
 
     # Mirrors `_DEFAULT_NONDET_SIZE` in models/nondet.py; applied here because
-    # the rewrite always passes the bound explicitly.
-    _DEFAULT_NONDET_COLLECTION_SIZE = 8
+    # the rewrite always passes the bound explicitly. --nondet-collection-size
+    # overrides it (parser_cli.py).
+    nondet_collection_size = 8
+
+    # Mirrors `_MAX_NONDET_STR_KEYS` in models/nondet.py.
+    _MAX_NONDET_STR_KEYS = 8
+    _str_key_cap_warned: Set[tuple] = set()
 
     def _nondet_callee_name(self, node):
         """Name of the function `node` refers to, else None.
@@ -3249,8 +3254,9 @@ class LoopMixin:
 
         keywords = self._nondet_collection_keywords(call, func_name)
         max_size_node = keywords.get("max_size", max_size_node)
-        if max_size_node is None:
-            max_size_node = ast.Constant(value=self._DEFAULT_NONDET_COLLECTION_SIZE)
+        default_bound = max_size_node is None
+        if default_bound:
+            max_size_node = ast.Constant(value=self.nondet_collection_size)
 
         def slot(index, kw_name):
             fallback = positional[index] if len(positional) > index else None
@@ -3274,7 +3280,23 @@ class LoopMixin:
 
         key = resolve(slot(0, "key_type"), self._NONDET_DICT_KEY_TYPES, "key_type")
         val = resolve(slot(1, "value_type"), self._NONDET_DICT_VALUE_TYPES, "value_type")
+        if key == "str" and default_bound:
+            self._warn_str_key_cap(call)
         return f"_nondet_dict_{key}_{val}", max_size_node
+
+    def _warn_str_key_cap(self, call):
+        """Warn that the default bound exceeds the str key table, once per call site:
+        the annotation pre-pass and the rewrite both resolve each call."""
+        site = (self.module_name, call.lineno)
+        if self.nondet_collection_size <= self._MAX_NONDET_STR_KEYS or \
+                site in self._str_key_cap_warned:
+            return
+        self._str_key_cap_warned.add(site)
+        print(
+            f"warning: {self.module_name}:{call.lineno}: a str-keyed nondet_dict holds at most "
+            f"{self._MAX_NONDET_STR_KEYS} entries, not --nondet-collection-size "
+            f"{self.nondet_collection_size}",
+            file=sys.stderr)
 
     def _rewrite_nondet_collection_call(self, call):
         """Rewrite a nondet collection call to its monomorphic builder.

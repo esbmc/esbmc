@@ -46,6 +46,7 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
 {
   num_instructions = state.num_instructions;
   thread_ended = state.thread_ended;
+  guard_assumed_false = state.guard_assumed_false;
   guard = state.guard;
   global_guard = state.global_guard;
   source = state.source;
@@ -1100,6 +1101,18 @@ bool goto_symex_statet::constant_propagation_reference(
   return false;
 }
 
+/// `(uintptr_t)p#k`, which level2t::rename carries only while `p` stays at
+/// generation k, so that `(T *)a` folds back to `p`.
+static bool is_pointer_width_int_of_pointer_symbol(const expr2tc &e)
+{
+  if (!is_typecast2t(e) || !is_scalar_type(e) || is_pointer_type(e))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  return is_symbol2t(from) && is_pointer_type(from) &&
+         config.ansi_c.cheri == configt::ansi_ct::CHERI_OFF &&
+         e->type->get_width() == config.ansi_c.pointer_width();
+}
+
 /// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
 /// with the @p updates to carry over the name it defines instead.
 static expr2tc propagated_value(
@@ -1108,6 +1121,9 @@ static expr2tc propagated_value(
   const expr2tc &rhs,
   std::vector<const with2t *> &updates)
 {
+  if (
+    is_pointer_width_int_of_pointer_symbol(rhs) && state.propagation_enabled())
+    return rhs;
   if (!state.constant_propagation(rhs))
     return expr2tc();
   updates = split_chain_updates(state, rhs, lhs);

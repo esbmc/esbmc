@@ -448,6 +448,10 @@ public:
    *  @return True if constant propagation should be enabled.
    */
   bool constant_propagation(const expr2tc &expr) const;
+  bool propagation_enabled() const
+  {
+    return !no_propagation;
+  }
 
   /**
    *  Re-offer the `with` updates of @p rhs that constant_propagation refuses
@@ -526,6 +530,9 @@ public:
 
   /** Current state guard of this thread. */
   guard2tc guard;
+  /** Whether an ASSUME instruction made the guard false; read only while it
+   *  is false. */
+  bool guard_assumed_false = false;
   /** Guard of global context. */
   guard2tc global_guard;
   /** Current program location of this thread. */

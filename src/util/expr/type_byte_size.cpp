@@ -405,6 +405,25 @@ BigInt type_sizet::record_size_bits(const type2tc &type)
   return size;
 }
 
+bool is_flat_integer_struct(const type2tc &type, const namespacet &ns)
+{
+  const type2tc followed = ns.follow(type);
+  if (!is_struct_type(followed))
+    return false;
+
+  const std::vector<type2tc> &members = to_struct_type(followed).members;
+  if (members.empty())
+    return false;
+
+  return std::all_of(members.begin(), members.end(), [&ns](const type2tc &m) {
+    const type2tc member = ns.follow(m);
+    if (is_pointer_type(member))
+      return true;
+    return (is_signedbv_type(member) || is_unsignedbv_type(member)) &&
+           member->get_width() % config.ansi_c.char_width == 0;
+  });
+}
+
 BigInt type_byte_size_bits(const type2tc &type, const namespacet *ns)
 {
   return type_sizet(ns).size_bits(type);

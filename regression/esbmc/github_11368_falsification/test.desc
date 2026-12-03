@@ -1,0 +1,5 @@
+CORE
+main.c
+--falsification --check-vacuity
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*Vacuous discharge)[\s\S]*\Z

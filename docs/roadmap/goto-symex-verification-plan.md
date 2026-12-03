@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-02; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-03; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -34,7 +34,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
 - Residuals recorded in the rows of R54, R60, R61, R64, R65, R68/R74, the
-  second R69, R70 and R75. Each row says what is left. Re-probed on master
+  second R69, R70 and R75. The first R69's "nondet count with struct
+  elements" residual does not reproduce on master 2026-12-03 (§15 M9 (R80)). Each row says what is left. Re-probed on master
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
@@ -9587,6 +9588,14 @@ result against master under Z3.
 
 Left open: R69's nondet count with struct elements is unchanged.
 
+**Re-probed (2026-12-03, Linux x86-64, Release, Z3 4.8.12, master `538a6eb85`).**
+The nondet-count residual no longer reproduces. With `n` nondet and assumed in
+[2, 3], `new C[n]{C(1)}` (user constructors `C(int)`, `C()`) gives `p[0].v == 1`
+and `p[1].v == 7`; with `n` assumed equal to 3, `new C[n]{C(1), C(2)}` and
+`new S[n]{S{1, 2}}` (`struct S { int a = 5; int b; }`) give the listed values
+and the filler `{5, 0}` on the tail. Every assertion passes, `--unwind 5`.
+Not done: a regression test, other solvers, an unbounded count.
+
 ---
 
 ### M9 (R72) — 2026-09-29, the base subobject that won the tie
@@ -13417,6 +13426,42 @@ overlap through recursion and are not additive; they match the earlier
 profiles, where the walks of the size-M merged value dominate. No code was changed. Not done: item 2,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, what it has to prove, and a re-measure (2026-12-03, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, built at `8a556e9d6`, which does
+not have #11367). Probe as above (eight stores, `--no-slice --unwind 1
+--smt-formula-only`, 38 assignments), "Symex completed", one run each. `int`
+M = 128 / 256 / 512: 0.17 / 0.47 / 1.36 s. `arr` M = 128 / 256 / 512: 1.15 /
+2.98 / 7.02 s. Growth per doubling is x2.8 and x2.9 for `int`, x2.6 and x2.4
+for `arr`, so the problem reproduces. Nothing was changed. The arm form builds
+one arm and one guard per member, so each store costs Θ(M) nodes whatever the
+encoding of the merged value; only a store that emits
+`byte_update(base, offset, value)` without the arms is O(1) in M. That route is
+sound only when all of these hold, and each needs a test before it is taken:
+- every member is a flat integer or pointer of fixed width (no float, array,
+  bit-field, union or nested struct), so the byte layout the solver sees is
+  the one `member_offset_bits` computes;
+- the store's byte offset and width are checked against the object, so the
+  arm form's failed-symbol arm (the out-of-bounds claim) is still produced
+  apart from the update;
+- a store that straddles two members writes both, as the spanning arms of
+  `add_arms_from` do (#10045); `intptr_struct_store{,_fail}` pin it;
+- under `--big-endian` the byte order is the one R76 fixed.
+The first self-contained step is the type predicate alone, with a unit test over
+the exclusions, leaving `symex_assign_member_arms` unchanged until it exists.
+Not done: that predicate, item 2, `altera_jtaguart`, Bitwuzla, the Mode C
+proof.
+
+**Item 2, the type predicate (2026-12-03).** `is_flat_integer_struct`
+(`util/expr/type_byte_size.h`) holds for a struct of at least one member, each a
+pointer or a signed or unsigned integer whose width is a whole number of bytes,
+after `ns.follow`. It rejects bool, float, array, union, nested struct and
+bit-field members. It has no caller yet: `symex_assign_member_arms` is
+unchanged, and so is every verdict. Three unit tests in `type_byte_size_test`
+cover each exclusion, and replacing the width test by `true` fails the
+bit-field case. Not done: the bounds check, the straddling store and the
+`--big-endian` order from the list above, item 2 itself, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -13618,6 +13663,23 @@ before the 10-minute cap, the only failures (`02_eureka23`, `gcc_popcount_01`,
 corpus does not see this. Not done: a fold that keeps the source's value set
 (for example only when the source symbol is not assigned again before the
 cast, or by copying the value set entry to `a`), Bitwuzla, the full corpus.
+
+**The fold, kept while the source is current (2026-12-03, Linux x86-64, Release,
+Z3 only, master `e1279c9c3`).** `assignment()` now carries `(uintptr_t)p#k`
+when `p#k` is a pointer symbol and the integer has the pointer's width (not
+CHERI), and `level2t::rename` substitutes it only while `p` is still at
+generation k (`carried_pointer_is_current`). Otherwise the read keeps the name
+`a#n`, as on master. This is the "not assigned again before the cast" rule the
+previous entry asked for; a reassignment, a join that gives `p` a new
+generation, or a popped frame all change `p`'s current generation, so the
+fold declines. `q6_uintptr_var_stale_pointer{,_fail}` pass, and
+`q6_uintptr_var_join_stale{,_fail}` pin the join case. The slow probe (`var`,
+nondet globals, `s != 123456789 || nondet_int()`, flags of §16.6, "Runtime
+decision procedure", one run each), master / fold, N, C = 16, 4 / 16, 8 /
+32, 8: 4.9 / 1.5 s, 41.8 / 2.1 s, 119.6 / 20.8 s. `int_to_ptr` symbols in the
+`--smt-formula-only` text of the 16, 4 probe: 161 / 0. `q6_uintptr_var_fold_formula` fails
+without the change and passes with it. Not done: SV-COMP, Bitwuzla, a pointer
+read through `ptrs[i]` directly (not via a symbol), the full corpus.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

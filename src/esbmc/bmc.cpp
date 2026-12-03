@@ -45,6 +45,7 @@
 #include <langapi/mode.h>
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/irep/location.h>
@@ -867,24 +868,6 @@ smt_resultt bmct::check_vacuity(symex_target_equationt &local_eq) const
   local_eq.convert(
     *solver, symex_target_equationt::assertion_modet::PathReachable);
   return solver->dec_solve();
-}
-
-// True when a discharged claim is a candidate for vacuity probing. Vacuity
-// asks whether a claim held only because its path was dead, which is a
-// question about what the user meant to state -- so the probe is limited to
-// claims the user wrote. An auto-generated safety check (overflow, array
-// bounds, ...) discharged on an unreachable failure path is the intended
-// result, not a warning, and every correct program with bounded arithmetic
-// produces some (#5327). Naming the admitted claims rather than the rejected
-// ones also keeps a newly added built-in check from poisoning verdicts.
-// Excluded for a second reason: the loop-invariant pass's own synthetic
-// assertions sit under an ASSUME(false) terminator, so any claim after the
-// first loop's inductive step would always probe vacuous.
-static bool is_vacuity_probe_candidate(const std::string &claim_property)
-{
-  return claim_property == "assertion" ||
-         claim_property == "contract ensures" ||
-         claim_property == "assigns compliance";
 }
 
 static bool is_shown_in_program(const symex_target_equationt::SSA_stept &step)
@@ -2391,7 +2374,8 @@ bool bmct::probe_vacuity(
   const claim_slicer &claim,
   bool warn)
 {
-  const smt_resultt result = check_vacuity(eq);
+  const smt_resultt result =
+    is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq);
   const bool vacuous = result == P_UNSATISFIABLE;
 
   std::lock_guard lock(vacuity_mutex);
@@ -2407,6 +2391,24 @@ bool bmct::probe_vacuity(
   return vacuous;
 }
 
+void bmct::note_live_claims(const symex_target_equationt &eq)
+{
+  if (!options.get_bool_option("check-vacuity"))
+    return;
+  std::lock_guard lock(vacuity_mutex);
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assert() && !step.instance.empty())
+      live_claims.insert(
+        property_key(*step.source.pc, id2string(step.comment)));
+}
+
+bool bmct::is_dead_copy(const claim_slicer &claim) const
+{
+  // #11368: symex gives such a copy no instance.
+  return options.get_bool_option("check-vacuity") &&
+         claim.claim_instance.empty();
+}
+
 void bmct::report_vacuous_claims()
 {
   static const std::string causes =
@@ -2416,7 +2418,10 @@ void bmct::report_vacuous_claims()
   for (const auto &[id, probe] : vacuity_probes)
   {
     const std::string &key = id.first;
-    if (!probe.vacuous || probe.reached || !reported.insert(key).second)
+    if (
+      !probe.vacuous || probe.reached ||
+      (id.second.empty() && live_claims.count(key)) ||
+      !reported.insert(key).second)
       continue;
 
     vacuity_detected = true;
@@ -3047,6 +3052,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     }
 
     seed_property_verdicts(*eq);
+    note_live_claims(*eq);
 
     if (
       options.get_bool_option("program-only") ||
@@ -3486,11 +3492,8 @@ static void prioritize_source_claims(
       ++counter;
       if (counter > remaining_claims)
         break;
-      const std::string file = step.source.pc->location.get_file().as_string();
-      const bool is_library =
-        file.find("c2goto/library") != std::string::npos ||
-        file.find("/library/") != std::string::npos;
-      is_user[counter] = !is_library;
+      is_user[counter] = !file_operations::is_model_source(
+        step.source.pc->location.get_file().as_string());
     }
     std::stable_sort(jobs.begin(), jobs.end(), [&is_user](size_t a, size_t b) {
       return is_user[a] && !is_user[b];

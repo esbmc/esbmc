@@ -120,7 +120,8 @@ public:
   public:
     sourcet source;
     symex_targett::step_typet type;
-    /// An assertion's goto_symex_statet::instance_key(), under --check-vacuity.
+    /// An assertion's goto_symex_statet::instance_key(), under --check-vacuity;
+    /// empty for a claim symex kept on a path an assumption made dead.
     irep_idt instance;
 
     bool is_assert() const
