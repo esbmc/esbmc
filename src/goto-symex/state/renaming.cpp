@@ -3,6 +3,7 @@
 #include <utility>
 #include <langapi/language_util.h>
 #include <irep2/irep2.h>
+#include <irep2/irep2_utils.h>
 #include <util/message/message.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
@@ -152,6 +153,30 @@ void renaming::level1t::rename(expr2tc &expr)
   }
 }
 
+bool renaming::level2t::has_usable_constant(const valuet &entry) const
+{
+  const expr2tc &value = entry.constant;
+  if (is_nil_expr(value))
+    return false;
+  if (
+    !is_typecast2t(value) || !is_number_type(value) ||
+    value->type->get_width() != config.ansi_c.pointer_width())
+    return true;
+  const expr2tc &from = to_typecast2t(value).from;
+  if (!is_symbol2t(from) || !is_pointer_type(from))
+    return true;
+  if (to_symbol2t(from).thename == "NULL")
+    return true;
+  expr2tc l1 = from;
+  symbol2t &key = to_symbol2t(l1);
+  key.rlevel = key.rlevel == symbol_renaming_level::level2_global
+                 ? symbol_renaming_level::level1_global
+                 : symbol_renaming_level::level1;
+  const valuet *cur = current_names.find(name_record(key));
+  return cur != nullptr && cur->count == key.level2_num &&
+         cur->node_id == key.node_num;
+}
+
 void renaming::level2t::rename(expr2tc &expr)
 {
   // rename all the symbols with their last known value
@@ -189,7 +214,7 @@ void renaming::level2t::rename(expr2tc &expr)
       else
         lev = symbol_renaming_level::level2;
 
-      if (!is_nil_expr(it->constant))
+      if (has_usable_constant(*it))
         expr = it->constant; // sym is now invalid reference
       else
         expr = symbol2tc(

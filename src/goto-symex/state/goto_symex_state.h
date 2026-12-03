@@ -448,6 +448,10 @@ public:
    *  @return True if constant propagation should be enabled.
    */
   bool constant_propagation(const expr2tc &expr) const;
+  bool propagation_enabled() const
+  {
+    return !no_propagation;
+  }
 
   /**
    *  Re-offer the `with` updates of @p rhs that constant_propagation refuses

@@ -13644,6 +13644,23 @@ corpus does not see this. Not done: a fold that keeps the source's value set
 (for example only when the source symbol is not assigned again before the
 cast, or by copying the value set entry to `a`), Bitwuzla, the full corpus.
 
+**The fold, kept while the source is current (2026-12-03, Linux x86-64, Release,
+Z3 only, master `e1279c9c3`).** `assignment()` now carries `(uintptr_t)p#k`
+when `p#k` is a pointer symbol and the integer has the pointer's width (not
+CHERI), and `level2t::rename` substitutes it only while `p` is still at
+generation k (`carried_pointer_is_current`). Otherwise the read keeps the name
+`a#n`, as on master. This is the "not assigned again before the cast" rule the
+previous entry asked for; a reassignment, a join that gives `p` a new
+generation, or a popped frame all change `p`'s current generation, so the
+fold declines. `q6_uintptr_var_stale_pointer{,_fail}` pass, and
+`q6_uintptr_var_join_stale{,_fail}` pin the join case. The slow probe (`var`,
+nondet globals, `s != 123456789 || nondet_int()`, flags of §16.6, "Runtime
+decision procedure", one run each), master / fold, N, C = 16, 4 / 16, 8 /
+32, 8: 4.9 / 1.5 s, 41.8 / 2.1 s, 119.6 / 20.8 s. `int_to_ptr` symbols in the
+`--smt-formula-only` text of the 16, 4 probe: 161 / 0. `q6_uintptr_var_fold_formula` fails
+without the change and passes with it. Not done: SV-COMP, Bitwuzla, a pointer
+read through `ptrs[i]` directly (not via a symbol), the full corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
