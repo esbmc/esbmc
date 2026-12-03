@@ -2,6 +2,6 @@ CORE
 main.py
 --nondet-collection-size 10 --unwind 9
 main.py:2: a str-keyed nondet_dict holds at most 8 entries, not --nondet-collection-size 10
-main.py:4: a str-keyed nondet_dict holds at most 8
+main.py:7: a str-keyed nondet_dict holds at most 8
 \A(?![\s\S]*main\.py:2: a str[\s\S]*main\.py:2: a str)[\s\S]*\Z
 ^VERIFICATION SUCCESSFUL$
