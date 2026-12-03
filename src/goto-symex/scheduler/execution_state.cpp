@@ -1189,12 +1189,19 @@ void execution_statet::record_shared_reads(
       parts.size() == 1 ? footprint(*parts.begin()) : expr2tc());
 }
 
-expr2tc execution_statet::footprint(const expr2tc &part)
+expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
 {
-  if (!is_part_of(part) || !is_symbol2t(whole_object(part)))
+  if (!is_part_of(part))
+    return expr2tc();
+  const expr2tc root = whole_object(part);
+  const bool through_pointee = !is_nil_expr(pointee) &&
+                               is_dereference2t(root) &&
+                               root->type == pointee->type;
+  if (!is_symbol2t(root) && !through_pointee)
     return expr2tc();
   expr2tc renamed = part;
-  for (expr2tc *e = &renamed; is_part_of(*e);)
+  expr2tc *e = &renamed;
+  for (; is_part_of(*e);)
     if (is_index2t(*e))
     {
       cur_state->rename(to_index2t(*e).index);
@@ -1202,6 +1209,8 @@ expr2tc execution_statet::footprint(const expr2tc &part)
     }
     else
       e = &to_member2t(*e).source_value;
+  if (through_pointee)
+    *e = pointee;
   return renamed;
 }
 
@@ -1304,7 +1313,11 @@ bool execution_statet::partial_order_update(
   };
   snapshot_operands(lhs);
   const expr2tc value = materialise_old_snapshot(assign.source, guard);
-  const expr2tc part = footprint(strip_lvalue_casts(lhs));
+  // A write through a pointer to the whole of one object names the same
+  // fields as a write to the object itself.
+  const expr2tc part = footprint(
+    strip_lvalue_casts(lhs),
+    written.size() == 1 ? *written.begin() : expr2tc());
 
   // A write through a pointer to one of several objects leaves the others
   // with their old value, so it updates each of them.
