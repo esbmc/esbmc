@@ -2706,27 +2706,6 @@ void addressed_symbols(
     });
 }
 
-/// Whether a reachable instruction that may run inside a loop frees heap
-/// memory. The inductive step havocs what the loop writes but not which
-/// objects earlier iterations freed, so a later access to one passes.
-bool loop_frees_heap(
-  const goto_functionst &goto_functions,
-  const loop_shapest &shapes,
-  const std::unordered_set<irep_idt, irep_id_hash> &reachable)
-{
-  forall_goto_functions (it, goto_functions)
-  {
-    if (!it->second.body_available || reachable.count(it->first) == 0)
-      continue;
-    for (const auto &instr : it->second.body.instructions)
-      if (
-        !is_nil_expr(instr.code) && is_code_free2t(instr.code) &&
-        shapes.in_loop(it->first, instr.location_number))
-        return true;
-  }
-  return false;
-}
-
 /// The variables whose address the program takes anywhere.
 std::unordered_set<irep_idt, irep_id_hash>
 address_taken_symbols(const goto_functionst &goto_functions)
@@ -3438,9 +3417,7 @@ bool goto_k_induction(
       "earlier iterations. Disabling inductive step");
     disable_inductive_step = true;
   }
-  if (
-    !config.options.get_bool_option("no-pointer-check") &&
-    loop_frees_heap(goto_functions, shapes, reachable))
+  if (!derives)
   {
     log_warning(
       "k-induction cannot tell which objects a loop freed in earlier "
