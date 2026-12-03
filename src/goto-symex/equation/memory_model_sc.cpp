@@ -427,7 +427,9 @@ bool memory_model_sct::written_whole_first(
 {
   const symex_target_equationt::SSA_stept &first =
     *events[write_ids.front()].step;
-  return is_nil_expr(first.original_lhs) && is_true(first.guard);
+  expr2tc guard = first.guard;
+  simplify(guard);
+  return is_nil_expr(first.original_lhs) && is_true(guard);
 }
 
 void memory_model_sct::thread_order()
