@@ -13500,6 +13500,19 @@ bit-field case. Not done: the bounds check, the straddling store and the
 `--big-endian` order from the list above, item 2 itself, `altera_jtaguart`,
 Bitwuzla, the Mode C proof.
 
+**Item 2, attempted and not started (2026-12-03, Linux x86-64, Ubuntu 24.04).**
+A run that picked Q5 item 2 could not build ESBMC: `cmake` stops at `Could NOT
+find Boost`, and `apt-get update` cannot reach the Ubuntu mirrors, so Boost,
+Z3 and the LLVM headers cannot be installed. Nothing was built or run, and no
+code changed. The only call site to wire is `symex_assign_if` at
+`engine/symex_assign.cpp:1411`, where `struct_written_by_arms(lhs)` yields the
+base and `symex_assign_member_arms` is entered. A byte-update route would
+branch there when `is_flat_integer_struct(base->type, ns)` holds. It must keep
+`symex_assign_exclusive_if`'s failed-symbol arm, so the out-of-bounds claim is
+unchanged, and needs a build to compare verdicts on `intptr_struct_store{,_fail}`
+and `github_9785_*` before and after. Next run: take this item on a machine
+that can build.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
