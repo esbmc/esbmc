@@ -2631,6 +2631,24 @@ bool loop_allocates_heap(
   return false;
 }
 
+/// Adds to \p taken the variables whose storage \p obj, the operand of an
+/// address-of, may lie in. A dereference reads its pointer, so `&p->f` takes
+/// no address of `p` (#9788); an address-of inside it is found by the caller.
+void addressed_symbols(
+  const expr2tc &obj,
+  std::unordered_set<irep_idt, irep_id_hash> &taken)
+{
+  if (is_member2t(obj))
+    addressed_symbols(to_member2t(obj).source_value, taken);
+  else if (is_index2t(obj))
+    addressed_symbols(to_index2t(obj).source_value, taken);
+  else if (!is_dereference2t(obj))
+    for_each_subexpr(obj, [&taken](const expr2tc &o) {
+      if (is_symbol2t(o))
+        taken.insert(to_symbol2t(o).thename);
+    });
+}
+
 /// The variables whose address the program takes anywhere.
 std::unordered_set<irep_idt, irep_id_hash>
 address_taken_symbols(const goto_functionst &goto_functions)
@@ -2640,12 +2658,8 @@ address_taken_symbols(const goto_functionst &goto_functions)
     for (const auto &instr : it->second.body.instructions)
       for (const expr2tc &e : {instr.code, instr.guard})
         for_each_subexpr(e, [&taken](const expr2tc &sub) {
-          if (!is_address_of2t(sub))
-            return;
-          for_each_subexpr(to_address_of2t(sub).ptr_obj, [&](const expr2tc &o) {
-            if (is_symbol2t(o))
-              taken.insert(to_symbol2t(o).thename);
-          });
+          if (is_address_of2t(sub))
+            addressed_symbols(to_address_of2t(sub).ptr_obj, taken);
         });
   return taken;
 }
