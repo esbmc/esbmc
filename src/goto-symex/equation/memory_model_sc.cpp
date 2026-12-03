@@ -243,6 +243,16 @@ struct haltst
     assumed |= outer;
     return result;
   }
+
+  bool any_stuck()
+  {
+    bool any = false;
+    for (const auto &[thread, unused] : joins)
+      any |= !is_false(never_ends(thread));
+    for (const auto &[thread, unused] : halts)
+      any |= !is_false(never_ends(thread));
+    return any;
+  }
 };
 } // namespace
 
@@ -263,12 +273,7 @@ void memory_model_sct::block_on_halted_joins(
         h.joins[step.source.thread_nr].emplace_back(
           and2tc(step.guard, names), k);
   }
-  bool any_stuck = false;
-  for (const auto &[thread, unused] : h.joins)
-    any_stuck |= !is_false(h.never_ends(thread));
-  for (const auto &[thread, unused] : h.halts)
-    any_stuck |= !is_false(h.never_ends(thread));
-  if (!any_stuck)
+  if (!h.any_stuck())
     return;
 
   std::map<unsigned, expr2tc> blocked;
