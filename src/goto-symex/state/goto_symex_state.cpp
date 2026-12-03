@@ -1120,8 +1120,7 @@ static expr2tc propagated_value(
   std::vector<const with2t *> &updates)
 {
   if (
-    is_pointer_width_int_of_pointer_symbol(rhs) &&
-    state.propagation_enabled())
+    is_pointer_width_int_of_pointer_symbol(rhs) && state.propagation_enabled())
     return rhs;
   if (!state.constant_propagation(rhs))
     return expr2tc();
