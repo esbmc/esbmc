@@ -516,10 +516,11 @@ def partial_order_verdict(output, prop):
   return res if res == Result.success or Result.is_fail(res) else None
 
 
-def verify_partial_order(command_line, strat, prop, benchmark, witness_path):
-  """The verdict under --partial-order, or None when the task is not a threaded
-  one it covers, is a witness validation, or the run reaches no verdict."""
-  if (witness_path or prop not in PARTIAL_ORDER_PROPERTIES
+def verify_partial_order(requested, command_line, strat, prop, benchmark, witness_path):
+  """The verdict under --partial-order, or None when it was not requested, the
+  task is not a threaded one it covers, is a witness validation, or the run
+  reaches no verdict."""
+  if (not requested or witness_path or prop not in PARTIAL_ORDER_PROPERTIES
       or not check_if_benchmark_contains_pthread(benchmark)):
     return None
   output = run(partial_order_command_line(command_line, strat), PARTIAL_ORDER_TIMEOUT)
@@ -1178,8 +1179,8 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
     esbmc_command_line += "--witness " + witness_path + " "
 
   started = time.monotonic()
-  result = partial_order and verify_partial_order(esbmc_command_line, strat, prop, benchmark,
-                                                  witness_path)
+  result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
+                                witness_path)
   if result:
     return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:

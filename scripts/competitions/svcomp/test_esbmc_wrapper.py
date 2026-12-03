@@ -1589,14 +1589,16 @@ class PartialOrderScopeTest(unittest.TestCase):
             f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
             f.flush()
             threaded = f.name
-            self.assertIsNone(wrapper.verify_partial_order("", "incr", wrapper.Property.reach,
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
                                                            threaded, "witness.yml"))
-            self.assertIsNone(wrapper.verify_partial_order("", "incr", wrapper.Property.memory,
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.memory,
+                                                           threaded, None))
+            self.assertIsNone(wrapper.verify_partial_order(False, "", "incr", wrapper.Property.reach,
                                                            threaded, None))
         with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
             f.write("int main() { return 0; }\n")
             f.flush()
-            self.assertIsNone(wrapper.verify_partial_order("", "incr", wrapper.Property.reach,
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
                                                            f.name, None))
 
 
