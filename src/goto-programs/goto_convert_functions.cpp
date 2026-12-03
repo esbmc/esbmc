@@ -652,8 +652,7 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     };
 
-    exprt lhs = migrate_expr_back(assign.target);
-    if (has_sideeffect(lhs) || lhs.id() == "if")
+    if (has_sideeffect(assign.target) || is_if2t(assign.target))
       return delegate_to_legacy();
 
     // convert_assign()'s function-call special case (goto_convert.cpp)
@@ -692,6 +691,7 @@ bool goto_convert_functionst::convert_native_rec(
       for (const expr2tc &arg : se.arguments)
         args_legacy.push_back(migrate_expr_back(arg));
 
+      exprt lhs = migrate_expr_back(assign.target);
       do_function_call(
         lhs, function_legacy, args_legacy, assign.location, dest);
       return true;
@@ -704,7 +704,7 @@ bool goto_convert_functionst::convert_native_rec(
     // migrate_expr anyway), the source is not a code-typed statement, and
     // neither side touches a C11 _Atomic object (which would take the
     // convert_assign_atomic path). Decide with the exact predicates
-    // convert_assign uses, on a throwaway legacy view of the two operands; any
+    // convert_assign uses, applied to the IREP2 operands; any
     // richer shape falls back so flag-on stays byte-identical to flag-off.
     //
     // A top-level ternary is the one non-side-effect shape remove_sideeffects
@@ -713,10 +713,10 @@ bool goto_convert_functionst::convert_native_rec(
     // --validate-violation-witness it lowers `c ? a : b` to a DECL/IF/GOTO
     // branch, which a single ASSIGN would not reproduce. Mirror that exact
     // entry condition so we fall back on it.
-    exprt rhs = migrate_expr_back(assign.source);
     if (
-      has_sideeffect(rhs) || rhs.id() == "if" || rhs.type().is_code() ||
-      is_atomic_symbol(lhs, ns) || has_atomic_read(rhs, ns))
+      has_sideeffect(assign.source) || is_if2t(assign.source) ||
+      is_code_type(assign.source->type) ||
+      is_atomic_symbol(assign.target, ns) || has_atomic_read(assign.source, ns))
       return delegate_to_legacy();
 
     // For side-effect-free operands the instruction convert_assign emits is
