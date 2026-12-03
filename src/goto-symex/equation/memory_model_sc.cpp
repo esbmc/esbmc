@@ -333,9 +333,16 @@ void memory_model_sct::read_from()
     // With no write to read from, the read keeps its unconstrained value.
     if (it == writes.end())
       continue;
-    const bool by_part = written_whole_first(it->second);
+    const std::vector<size_t> &write_ids = it->second;
+    if (is_private(read_ids, write_ids))
+    {
+      private_read_from(read_ids, write_ids);
+      continue;
+    }
+
+    const bool by_part = written_whole_first(write_ids);
     for (size_t r : read_ids)
-      read_from(r, it->second, by_part);
+      read_from(r, write_ids, by_part);
   }
 }
 
@@ -433,6 +440,39 @@ bool memory_model_sct::written_whole_first(
   expr2tc guard = first.guard;
   simplify(guard);
   return is_nil_expr(first.original_lhs) && is_true(guard);
+}
+
+/// One thread alone accesses the object, so program order fixes each read's
+/// write: the latest earlier write that happens. No reads-from choice and no
+/// from-read constraint is needed.
+void memory_model_sct::private_read_from(
+  const std::vector<size_t> &read_ids,
+  const std::vector<size_t> &write_ids)
+{
+  for (size_t r : read_ids)
+  {
+    expr2tc latest;
+    std::vector<expr2tc> happened;
+    for (size_t w : write_ids)
+    {
+      if (w >= r)
+        break;
+      const symex_target_equationt::SSA_stept &write = *events[w].step;
+      happened.push_back(write.guard);
+      latest = is_nil_expr(latest)
+                 ? write.lhs
+                 : if2tc(write.lhs->type, write.guard, write.lhs, latest);
+    }
+    if (happened.empty())
+      continue;
+    const eventt &read = events[r];
+    constrain(
+      implies2tc(
+        read.step->guard,
+        and2tc(
+          disjunction(happened), same_value(value_read(*read.step), latest))),
+      read);
+  }
 }
 
 void memory_model_sct::thread_order()
@@ -826,6 +866,16 @@ bool memory_model_sct::is_atomic_access(
       return true;
   }
   return false;
+}
+
+bool memory_model_sct::is_private(
+  const std::vector<size_t> &read_ids,
+  const std::vector<size_t> &write_ids) const
+{
+  const size_t first = write_ids.front();
+  auto other = [&](size_t id) { return !same_thread(id, first); };
+  return std::none_of(read_ids.begin(), read_ids.end(), other) &&
+         std::none_of(write_ids.begin(), write_ids.end(), other);
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const

@@ -14,6 +14,8 @@
 /// clocks an SC execution: program order within a thread, a total order on
 /// the writes to each object, and for each read a choice of the write it
 /// reads from, which must be the latest write to that object before the read.
+/// An object that one thread alone accesses needs no such choice: each read
+/// takes the latest write program order puts before it.
 /// A write that updates part of an object, such as an array element, also
 /// reads the object, atomically with its write. A read of one element or
 /// field chooses only among the writes that may touch it, and compares only
@@ -105,6 +107,9 @@ private:
   expr2tc touches(size_t w, const expr2tc &part) const;
   expr2tc part_read(const symex_target_equationt::SSA_stept &step) const;
   bool written_whole_first(const std::vector<size_t> &write_ids) const;
+  void private_read_from(
+    const std::vector<size_t> &read_ids,
+    const std::vector<size_t> &write_ids);
   void thread_order();
   void atomic_sections();
   void mutexes();
@@ -126,5 +131,8 @@ private:
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
   bool is_atomic_access(const irep_idt &object, const expr2tc &footprint) const;
+  bool is_private(
+    const std::vector<size_t> &read_ids,
+    const std::vector<size_t> &write_ids) const;
   bool same_thread(size_t a, size_t b) const;
 };
