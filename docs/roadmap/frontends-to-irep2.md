@@ -5047,3 +5047,18 @@ two non-verdict findings are not extended or closed by it.
 
 Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP,
 the rest of the Python suite.
+
+## 98. The coverage side-effect pass takes the guard as an expr2tc (2026-12-03)
+
+`goto_coverage_rm::remove_sideeffect` migrated each instrumented assertion's guard to a legacy
+`exprt`, called `remove_sideeffects`, and migrated it back. It now passes the guard to the
+`expr2tc` overload, which makes the same round trip only for a guard that has a side effect or is
+a ternary.
+
+`--goto-functions-only` output is identical before and after over the 197 regression inputs whose
+`test.desc` names a coverage or dead-code option. Only C++ inputs reach a side-effecting guard,
+for example `assert(c.next() == 3)`. `goto-coverage/cov_rm_sideeffect_guard` pins it: without the
+call, ESBMC dies with SIGSEGV on that input.
+
+Run: `-L goto-coverage` (148 of 150 pass; the two `negating_property_line_*` failures are an
+option this build does not register) and 1009 unit tests. Not run: SV-COMP, other solvers.
