@@ -7,6 +7,7 @@ from preprocessor.numpy_returned_views import lower_numpy_returned_views
 from preprocessor.path_dependent_attributes import lower_path_dependent_attributes
 from preprocessor import *
 
+
 class ModuleLifecycleMixin:
     pytype_module_name: str | None
     is_entry_module: bool
@@ -90,7 +91,11 @@ class ModuleLifecycleMixin:
                 "[PREPROCESSOR PYTYPE MODULE]",
                 repr(self.pytype_module_name),
             )
-            node = pytype_infer.annotate_tree(node, module_name=self.pytype_module_name, defer_function_signatures=(not self.is_entry_module),)
+            node = pytype_infer.annotate_tree(
+                node,
+                module_name=self.pytype_module_name,
+                defer_function_signatures=(not self.is_entry_module),
+            )
 
             print("After pytype annotation module:")
             print(ast.unparse(node))
