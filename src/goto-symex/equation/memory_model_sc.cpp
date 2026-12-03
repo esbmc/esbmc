@@ -98,6 +98,17 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
   return conjunction(same);
 }
 
+/// \p footprint with its object replaced by \p value.
+expr2tc rebase(expr2tc footprint, const expr2tc &value)
+{
+  expr2tc *e = &footprint;
+  while (is_index2t(*e) || is_member2t(*e))
+    e = is_index2t(*e) ? &to_index2t(*e).source_value
+                       : &to_member2t(*e).source_value;
+  *e = value;
+  return footprint;
+}
+
 unsigned thread_of(const symex_target_equationt::SSA_stept &step)
 {
   return to_constant_int2t(step.lhs).value.to_uint64();
@@ -320,15 +331,33 @@ void memory_model_sct::read_from()
     if (it == writes.end())
       continue;
     const std::vector<size_t> &write_ids = it->second;
+    const bool by_part = written_whole_first(write_ids);
 
     for (size_t r : read_ids)
     {
       const eventt &read = events[r];
+      const expr2tc part = by_part ? part_read(*read.step) : expr2tc();
+      // A read of one element or field sees the latest write that touches it.
+      // Writes to other parts are updates that carry it over, and the whole
+      // write first in the object's writes touches every part.
+      auto touches = [&](size_t w) {
+        if (is_nil_expr(part))
+          return gen_true_expr();
+        expr2tc common = overlap(events[w].step->original_lhs, part);
+        simplify(common);
+        return common;
+      };
+      const expr2tc value = is_nil_expr(part) ? value_read(*read.step)
+                                              : rebase(part, read.step->lhs);
+
       std::vector<expr2tc> choices;
       for (size_t w : write_ids)
       {
         // A thread never reads its own later write, nor an update its own.
         if (same_thread(w, r) && w >= r)
+          continue;
+        const expr2tc touched = touches(w);
+        if (is_false(touched))
           continue;
 
         const eventt &write = events[w];
@@ -337,12 +366,15 @@ void memory_model_sct::read_from()
           "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
         choices.push_back(rf);
 
+        const expr2tc written =
+          is_nil_expr(part) ? write.step->lhs : rebase(part, write.step->lhs);
         constrain(
           implies2tc(
             rf,
             conjunction(
               {write.step->guard,
-               same_value(value_read(*read.step), write.step->lhs),
+               touched,
+               same_value(value, written),
                before(w, r)})),
           read);
 
@@ -350,18 +382,52 @@ void memory_model_sct::read_from()
         // read too, so the read sees the latest write. For an update this
         // also keeps every other write out from between the two.
         for (size_t later : write_ids)
-          if (later != w && later != r)
-            constrain(
-              implies2tc(
-                conjunction({rf, events[later].step->guard, before(w, later)}),
-                before(r, later)),
-              read);
+        {
+          if (later == w || later == r)
+            continue;
+          const expr2tc later_touched = touches(later);
+          if (is_false(later_touched))
+            continue;
+          constrain(
+            implies2tc(
+              conjunction(
+                {rf,
+                 events[later].step->guard,
+                 later_touched,
+                 before(w, later)}),
+              before(r, later)),
+            read);
+        }
       }
 
       if (!choices.empty())
         constrain(implies2tc(read.step->guard, disjunction(choices)), read);
     }
   }
+}
+
+/// The element or field a plain read names, or nil for a read of the whole
+/// object.
+expr2tc
+memory_model_sct::part_read(const symex_target_equationt::SSA_stept &step) const
+{
+  if (step.type != symex_targett::SHARED_READ)
+    return expr2tc();
+  const expr2tc &footprint = step.original_lhs;
+  return !is_nil_expr(footprint) &&
+             (is_index2t(footprint) || is_member2t(footprint))
+           ? footprint
+           : expr2tc();
+}
+
+/// Whether the first write to an object writes all of it, unconditionally:
+/// the initialiser does, so every part has a write to read from.
+bool memory_model_sct::written_whole_first(
+  const std::vector<size_t> &write_ids) const
+{
+  const symex_target_equationt::SSA_stept &first =
+    *events[write_ids.front()].step;
+  return is_nil_expr(first.original_lhs) && is_true(first.guard);
 }
 
 void memory_model_sct::thread_order()

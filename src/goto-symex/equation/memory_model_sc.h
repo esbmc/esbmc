@@ -15,7 +15,9 @@
 /// the writes to each object, and for each read a choice of the write it
 /// reads from, which must be the latest write to that object before the read.
 /// A write that updates part of an object, such as an array element, also
-/// reads the object, atomically with its write.
+/// reads the object, atomically with its write. A read of one element or
+/// field chooses only among the writes that may touch it, and compares only
+/// that part.
 /// A spawned thread's events follow its spawn and precede every join on it,
 /// and no other thread's event falls inside an atomic section. A join on a
 /// symbolic thread id waits for the thread whose id it takes.
@@ -99,6 +101,8 @@ private:
   void program_order();
   void write_order();
   void read_from();
+  expr2tc part_read(const symex_target_equationt::SSA_stept &step) const;
+  bool written_whole_first(const std::vector<size_t> &write_ids) const;
   void thread_order();
   void atomic_sections();
   void mutexes();
