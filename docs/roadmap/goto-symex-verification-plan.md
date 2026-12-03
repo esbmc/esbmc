@@ -34,7 +34,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
 - Residuals recorded in the rows of R54, R60, R61, R64, R65, R68/R74, the
-  second R69, R70 and R75. Each row says what is left. Re-probed on master
+  second R69, R70 and R75. The first R69's "nondet count with struct
+  elements" residual does not reproduce on master 2026-12-03 (§15 M9 (R80)). Each row says what is left. Re-probed on master
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
@@ -9586,6 +9587,14 @@ failed properties, the fix only the one that is really false. Both change
 result against master under Z3.
 
 Left open: R69's nondet count with struct elements is unchanged.
+
+**Re-probed (2026-12-03, Linux x86-64, Release, Z3 4.8.12, master `538a6eb85`).**
+The nondet-count residual no longer reproduces. With `n` nondet and assumed in
+[2, 3], `new C[n]{C(1)}` (user constructors `C(int)`, `C()`) gives `p[0].v == 1`
+and `p[1].v == 7`; with `n` assumed equal to 3, `new C[n]{C(1), C(2)}` and
+`new S[n]{S{1, 2}}` (`struct S { int a = 5; int b; }`) give the listed values
+and the filler `{5, 0}` on the tail. Every assertion passes, `--unwind 5`.
+Not done: a regression test, other solvers, an unbounded count.
 
 ---
 
