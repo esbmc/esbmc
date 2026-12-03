@@ -415,7 +415,8 @@ void execution_statet::symex_step(reachability_treet &art)
       {
         auto saved_source = cur_state->source;
         cur_state->source = cur_state->top().calling_location;
-        goto_symext::symex_assign(assign);
+        if (!partial_order || !partial_order_update(assign, false, guard2tc()))
+          goto_symext::symex_assign(assign);
         cur_state->source = saved_source;
       }
       // symex_return falsifies the path guard, and analyze_assign ignores a
