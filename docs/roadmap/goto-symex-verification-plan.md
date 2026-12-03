@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-02; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-03; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13600,6 +13600,23 @@ before the 10-minute cap, the only failures (`02_eureka23`, `gcc_popcount_01`,
 corpus does not see this. Not done: a fold that keeps the source's value set
 (for example only when the source symbol is not assigned again before the
 cast, or by copying the value set entry to `a`), Bitwuzla, the full corpus.
+
+**The fold, kept while the source is current (2026-12-03, Linux x86-64, Release,
+Z3 only, master `e1279c9c3`).** `assignment()` now carries `(uintptr_t)p#k`
+when `p#k` is a pointer symbol and the integer has the pointer's width (not
+CHERI), and `level2t::rename` substitutes it only while `p` is still at
+generation k (`carried_pointer_is_current`). Otherwise the read keeps the name
+`a#n`, as on master. This is the "not assigned again before the cast" rule the
+previous entry asked for; a reassignment, a join that gives `p` a new
+generation, or a popped frame all change `p`'s current generation, so the
+fold declines. `q6_uintptr_var_stale_pointer{,_fail}` pass, and
+`q6_uintptr_var_join_stale{,_fail}` pin the join case. The slow probe (`var`,
+nondet globals, `s != 123456789 || nondet_int()`, flags of §16.6, "Runtime
+decision procedure", one run each), master / fold, N, C = 16, 4 / 16, 8 /
+32, 8: 4.9 / 1.5 s, 41.8 / 2.1 s, 119.6 / 20.8 s. `int_to_ptr` symbols in the
+`--smt-formula-only` text of the 16, 4 probe: 161 / 0. `q6_uintptr_var_fold_formula` fails
+without the change and passes with it. Not done: SV-COMP, Bitwuzla, a pointer
+read through `ptrs[i]` directly (not via a symbol), the full corpus.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
