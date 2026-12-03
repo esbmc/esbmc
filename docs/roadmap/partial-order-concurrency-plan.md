@@ -1,7 +1,7 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-03):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 and 2 merged, item 3 in review. Phase 0 is
+items 1 and 2 merged, item 3 and the rest of item 2 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -583,8 +583,10 @@ thread ids. On the §2 mutex counter with the ids in a global array (Z3
 411 and 661 assignments to 97, 170, 271 and 406, and the time from 0.4, 0.8,
 3.6 and 14.5 s to 0.4, 0.7, 1.8 and 10.5 s. On `esbmc-unix{,2}` (20 s each)
 no `--partial-order` verdict changes, and the 14 slowest tests it decides
-take the same time within noise. A global one spawned thread uses, apart
-from main's initialiser, is not covered yet.
+take the same time within noise. An object one spawned thread uses is
+private to it too, if its spawner writes it only before the one spawn of
+that thread, as an initialiser does, with no halt before the spawn
+(`partial_order_private_spawned*`).
 
 Done, item 3: a plain read of one element or field chooses only among the
 writes that may touch it, as their footprints name them, and compares only
