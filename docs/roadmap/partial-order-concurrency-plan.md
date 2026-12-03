@@ -1,6 +1,7 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-11-30):** phases 1 to 3 merged; phase 4 in progress. Phase 0 is
+**Status (2026-12-03):** phases 1 to 3 merged; phase 4 in progress; phase 5
+item 1 merged, items 2 and 3 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -37,7 +38,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-01.
+**Last updated:** 2026-12-03.
 
 ## 1. Goal
 
@@ -571,6 +572,20 @@ ESBMC side first and drops the item if the prize is not there. In order:
    rounds answers every R ≤ B under solver assumptions that switch rounds off.
    **Go** if it decides, within the bound the default's `--context-bound`
    would use, tasks that `--partial-order` times out on.
+
+Done, item 3: a plain read of one element or field chooses only among the
+writes that may touch it, as their footprints name them, and compares only
+that part; its from-read constraints cover only those writes too. A write
+to another part is an update, which carries the part over. This needs a
+whole write first, which the initialiser is (`partial_order_array_rf*`,
+`partial_order_struct_rf*`). On a program where T threads each write
+`a[k]` and read `a[k+1]` of an 8-element array (Z3 4.8.12, 2026-12-03), for
+2 to 6 threads, the formula drops from 117, 247, 459, 777 and 1225
+assignments to 97, 175, 291, 457 and 685, and the time from 0.5, 0.5, 0.7,
+3.1 and 21.0 s to 0.4, 0.4, 0.4, 0.5 and 0.6 s; the default times out at
+120 s from 4 threads. On `esbmc-unix{,2}` (20 s each) no `--partial-order`
+verdict changes on the 366 tests it does not reject, and the 291 it decides
+take 115.9 s in total against 119.4 s.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
