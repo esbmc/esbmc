@@ -518,6 +518,10 @@ void goto_symext::symex_step(reachability_treet &art)
     // names it as written.
     split_rewrite_operands(call.operands);
 
+    // A body's result slot is dereferenced by the return's assignment, so the
+    // callee's writes to the slot's pointers count (C++17 [expr.ass]p1, and
+    // clang's order in C) (#11447).
+    const expr2tc slot = call.ret;
     if (!is_nil_expr(call.ret))
     {
       dereference(call.ret, dereferencet::WRITE);
@@ -586,6 +590,7 @@ void goto_symext::symex_step(reachability_treet &art)
         return;
     }
 
+    call.ret = slot;
     symex_function_call(deref_code);
   }
   break;
