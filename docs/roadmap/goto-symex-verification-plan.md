@@ -13722,6 +13722,26 @@ have them. Next step: make the dereference layer hand over that pair for a
 `is_flat_integer_struct` base, then wire the branch. Not done: that, item 2,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, the probe rebuilt from §16.6's text, nothing changed (2026-12-04,
+Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `27bde4386`).**
+`apt-get` reached the mirrors this time, so the recipe above built ESBMC (887
+targets, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, 4 cores). The `s9785_int_<M>_8`
+sources are not in the tree, so the probe was regenerated from §16.6's
+description (`i` assumed `<= 0`, eight stores of nondet `s` at `base + 4*(1 + s
+% (M-1))`, one read at a nondet member, assert `r != 0x12345678u ||
+nondet_int()`), with `--no-pointer-check --no-bounds-check --no-align-check
+--no-slice --unwind 1`, one run each. "Symex completed": M = 8 / 16 0.010 /
+0.032 s, M = 128 / 256 0.175 / 0.403 s, 46 assignments throughout, in line with
+the entries above. "Runtime decision procedure": M = 8 / 16 10.9 / 36.5 s, M =
+32 not finished in 120 s, and all `VERIFICATION FAILED`. The earlier entries
+report `SUCCESSFUL` at 0.4 s for M = 8, so this rebuild is a different formula
+(its read is at a nondet member) and its solver times cannot be compared with
+theirs. Nothing was changed and no prototype was run. Next step: commit the
+generator to `regression/` or `scripts/` with the probe's exact read, so the
+solver-time comparisons of this item can be reproduced; then make the
+dereference layer hand over the offset and width pair. Not done: that, item 2,
+`arr`, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
