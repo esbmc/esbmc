@@ -1116,14 +1116,35 @@ bool goto_symex_statet::constant_propagation_reference(
   return false;
 }
 
-/// `(uintptr_t)p#k`, which level2t::rename carries only while `p` stays at
-/// generation k, so that `(T *)a` folds back to `p`.
-static bool is_pointer_width_int_of_pointer_symbol(const expr2tc &e)
+static bool is_carried_index(const expr2tc &e)
+{
+  const expr2tc &v = is_typecast2t(e) ? to_typecast2t(e).from : e;
+  return is_symbol2t(v) || is_constant_int2t(v);
+}
+
+/// A symbol, a constant aggregate, or an index or member of one, with an
+/// index that is a symbol or a constant.
+static bool is_carried_pointer_read(const expr2tc &e)
+{
+  if (is_symbol2t(e) || is_constant_array2t(e) || is_constant_struct2t(e))
+    return true;
+  if (is_index2t(e))
+    return is_carried_pointer_read(to_index2t(e).source_value) &&
+           is_carried_index(to_index2t(e).index);
+  if (is_member2t(e))
+    return is_carried_pointer_read(to_member2t(e).source_value);
+  return false;
+}
+
+/// `(uintptr_t)r` for a pointer read `r`, which level2t::rename carries only
+/// while every symbol in `r` stays at its generation, so that `(T *)a` folds
+/// back to `r`.
+static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
 {
   if (!is_typecast2t(e) || !is_scalar_type(e) || is_pointer_type(e))
     return false;
   const expr2tc &from = to_typecast2t(e).from;
-  return is_symbol2t(from) && is_pointer_type(from) &&
+  return is_pointer_type(from) && is_carried_pointer_read(from) &&
          config.ansi_c.cheri == configt::ansi_ct::CHERI_OFF &&
          e->type->get_width() == config.ansi_c.pointer_width();
 }
@@ -1136,8 +1157,7 @@ static expr2tc propagated_value(
   const expr2tc &rhs,
   std::vector<const with2t *> &updates)
 {
-  if (
-    is_pointer_width_int_of_pointer_symbol(rhs) && state.propagation_enabled())
+  if (is_pointer_width_int_of_pointer_read(rhs) && state.propagation_enabled())
     return rhs;
   if (!state.constant_propagation(rhs))
     return expr2tc();
