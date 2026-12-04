@@ -306,7 +306,7 @@ public:
     find_join_results(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
-      if (!is_user_function(name.as_string(), fn))
+      if (!is_partial_order_user_function(name, fn))
         continue;
       const bool starts_thread = start_functions.count(name) != 0;
       for (const auto &instruction : fn.body.instructions)
@@ -335,16 +335,6 @@ private:
   const locationt *foreign_pointer_value = nullptr;
   std::set<irep_idt> start_functions;
   bool reads_join_results = false;
-
-  static bool
-  is_user_function(const std::string &name, const goto_functiont &fn)
-  {
-    return fn.body_available && !fn.body.hide &&
-           name.find("__ESBMC") == std::string::npos &&
-           !fn.body.instructions.empty() &&
-           !file_operations::is_bundled_source(
-             fn.body.instructions.front().location.get_file().as_string());
-  }
 
   bool reject(const std::string &what, const locationt *at = nullptr) const
   {
@@ -700,7 +690,7 @@ private:
   {
     for (const auto &[name, fn] : goto_functions.function_map)
     {
-      if (is_user_function(name.as_string(), fn))
+      if (is_partial_order_user_function(name, fn))
         continue;
       for (const auto &instruction : fn.body.instructions)
         if (instruction.is_assign() && takes_pointer_address(instruction.code))
@@ -840,4 +830,15 @@ bool partial_order_in_scope(
   return scope_checkt(ns, false, races, deadlocks).check(goto_functions) &&
          (!verifying ||
           scope_checkt(ns, true, races, deadlocks).check(goto_functions));
+}
+
+bool is_partial_order_user_function(
+  const irep_idt &name,
+  const goto_functiont &fn)
+{
+  return fn.body_available && !fn.body.hide &&
+         name.as_string().find("__ESBMC") == std::string::npos &&
+         !fn.body.instructions.empty() &&
+         !file_operations::is_bundled_source(
+           fn.body.instructions.front().location.get_file().as_string());
 }

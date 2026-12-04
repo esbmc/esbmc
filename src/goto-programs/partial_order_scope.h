@@ -26,6 +26,12 @@ bool partial_order_in_scope(
   bool races,
   bool deadlocks);
 
+/// Whether \p fn, named \p name, is user code rather than an operational
+/// model.
+bool is_partial_order_user_function(
+  const irep_idt &name,
+  const goto_functiont &fn);
+
 /// Whether \p name is a user global whose accesses --partial-order records
 /// as events. The operational model's own state is not one.
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name);
