@@ -2041,6 +2041,42 @@ bool rewrite_array_set_fill(irept &code)
   return true;
 }
 
+// True if `op`, seen through its casts, points to one-byte integers.
+bool points_to_bytes(const irept &op)
+{
+  const irept *e = &op;
+  while (e->id() == "typecast" && !e->get_sub().empty())
+    e = &e->get_sub().front();
+  const irept &type = e->find("type");
+  if (type.id() != "pointer")
+    return false;
+  const irept elem = complex_elem_type(type);
+  std::size_t bytes = 0;
+  return (elem.id() == "signedbv" || elem.id() == "unsignedbv") &&
+         element_bytes(elem, bytes) && bytes == 1;
+}
+
+// Rewrites `ARRAY_SET p v` whose target is not a whole array, such as a heap
+// buffer or an offset into an object, into a byte fill from p to the end of
+// its object (synthesize_cprover_additions). CBMC fills elements of the
+// object's own type, which a byte fill matches when the fill is zero or the
+// object holds bytes; a byte pointer is taken as the latter, so a nonzero fill
+// through a char * into a wider-typed object still differs from CBMC (#11424).
+bool rewrite_array_set_call(irept &code)
+{
+  const irept::subt ops = code.get_sub();
+  if (
+    ops.size() != 2 || ops[0].find("type").id() != "pointer" ||
+    !(points_to_bytes(ops[0]) || is_zero_fill(ops[1])))
+    return false;
+
+  irept value(irep_idt("typecast"));
+  value.add("type") = static_cast<const irept &>(unsigned_char_type());
+  value.get_sub().push_back(ops[1]);
+  make_call(code, "c:@F@__cbmc_array_set_impl", {ops[0], value});
+  return true;
+}
+
 // Rewrites `ARRAY_COPY dst src` / `ARRAY_REPLACE dst src` into the whole-array
 // `ASSIGN dst := src`, which both reduce to when the two arrays have the same
 // type. They part company only when the extents differ, and neither remainder
@@ -2186,6 +2222,8 @@ const char *rewrite_whole_object_codet(
       return "16";
     if (rewrite_array_set_fill(code))
       return "13";
+    if (rewrite_array_set_call(code))
+      return "16";
   }
   else if (stmt == "array_copy" || stmt == "array_replace")
   {

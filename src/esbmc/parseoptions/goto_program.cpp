@@ -957,6 +957,11 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "    memcpy((unsigned char *)d + sn, tail, dn - sn);\n"
     "  }\n"
     "}\n"
+    // cbmc_adapter's byte fill for __CPROVER_array_set through a pointer.
+    "void __cbmc_array_set_impl(void *d, unsigned char v)\n"
+    "{\n"
+    "  memset(d, v, __ESBMC_builtin_object_size(d, 0));\n"
+    "}\n"
     "extern int __fpclassifyf(float);\n"
     "extern int __fpclassifyd(double);\n"
     "extern int __fpclassifyl(long double);\n"
@@ -987,6 +992,7 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "  (void *)posix_memalign, (void *)aligned_alloc,\n"
     "  (void *)__cbmc_is_fresh_impl, (void *)__cbmc_is_fresh_check_impl,\n"
     "  (void *)__cbmc_array_copy_impl, (void *)__cbmc_array_replace_impl,\n"
+    "  (void *)__cbmc_array_set_impl,\n"
     // cbmc_adapter's havoc_object target, which symex runs as an intrinsic
     // but goto_inline needs listed as a function.
     "  (void *)__ESBMC_havoc_object_unchecked,\n"
