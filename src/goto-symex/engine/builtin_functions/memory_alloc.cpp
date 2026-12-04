@@ -667,6 +667,17 @@ void goto_symext::bound_dynamic_object_size(const code_assign2t &code)
     bound_on, constant_int2tc(bound_on->type, max_object_size())));
 }
 
+/// A wrapper's malloc(n) sees its caller's sizeof(T) through n: type the
+/// object T, as malloc(sizeof(T)) is, so pointers in it are not stored and read
+/// back as bytes (#9693).
+static void type_by_passed_sizeof(type2tc &type, expr2tc &size)
+{
+  if (!is_sizeof2t(size) || type != char_type2())
+    return;
+  type = to_sizeof2t(size).sizeof_type;
+  size = gen_one(size->type);
+}
+
 expr2tc goto_symext::symex_mem(
   const bool is_malloc,
   const expr2tc &lhs,
@@ -692,14 +703,7 @@ expr2tc goto_symext::symex_mem(
   {
     cur_state->rename(size);
 
-    // A wrapper's malloc(n) sees its caller's sizeof(T) through n: type the
-    // object T, as malloc(sizeof(T)) is, so pointers in it are not stored and
-    // read back as bytes (#9693).
-    if (is_sizeof2t(size) && type == char_type2())
-    {
-      type = to_sizeof2t(size).sizeof_type;
-      size = gen_one(size->type);
-    }
+    type_by_passed_sizeof(type, size);
 
     // Classify the request on unconditionally simplified copies: --no-simplify
     // must not blind the checks below, because an unsatisfiable request that
