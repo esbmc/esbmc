@@ -1309,7 +1309,8 @@ public:
   derivationst(
     const goto_functionst &goto_functions,
     const loop_shapest &shapes,
-    std::unordered_set<irep_idt, irep_id_hash> unsettled);
+    std::unordered_set<irep_idt, irep_id_hash> unsettled,
+    const contextt *context);
 
   /// Whether an integer variable or load may hold no address, by the
   /// points-to sets.
@@ -1370,7 +1371,12 @@ public:
     {
       if (is_nil_expr(d.value) || d.in_own_loop)
         return {};
-      values.push_back(d.value);
+      if (
+        d.argument_source &&
+        !pointer_address_taken.count(to_symbol2t(d.value).thename))
+        values.push_back(*d.argument_source);
+      else
+        values.push_back(d.value);
     }
     return values;
   }
@@ -1385,6 +1391,8 @@ private:
     irep_idt callee;
     unsigned location;
     bool in_own_loop = false;
+    // Borrowed from the preceding GOTO assignment, only for write footprints.
+    const expr2tc *argument_source = nullptr;
   };
 
   struct tracedt
@@ -1436,9 +1444,11 @@ private:
   void record(
     const goto_functionst &goto_functions,
     const irep_idt &function,
-    const instructiont &instr,
+    goto_programt::const_targett it,
+    goto_programt::const_targett begin,
     bool in_loop,
-    bool in_own_loop);
+    bool in_own_loop,
+    const contextt *context);
 
   bool query(
     const irep_idt &function,
@@ -1530,13 +1540,41 @@ void derivationst::define(
     looped_here.insert(name);
 }
 
+const code_assign2t *local_pointer_copy(
+  goto_programt::const_targett call,
+  goto_programt::const_targett begin,
+  const contextt *context)
+{
+  if (!context || call->is_target() || call == begin)
+    return nullptr;
+  const auto previous = std::prev(call);
+  if (!previous->is_assign())
+    return nullptr;
+  const auto &copy = to_code_assign2t(previous->code);
+  if (
+    !is_symbol2t(copy.target) || !is_symbol2t(copy.source) ||
+    !is_pointer_type(copy.target->type) ||
+    copy.target->type != copy.source->type)
+    return nullptr;
+  const auto *local = context->find_symbol(to_symbol2t(copy.target).thename);
+  const auto *source = context->find_symbol(to_symbol2t(copy.source).thename);
+  if (
+    !local || local->static_lifetime || local->get_type().cmt_volatile() ||
+    !source || source->get_type().cmt_volatile())
+    return nullptr;
+  return &copy;
+}
+
 void derivationst::record(
   const goto_functionst &goto_functions,
   const irep_idt &function,
-  const instructiont &instr,
+  goto_programt::const_targett it,
+  goto_programt::const_targett begin,
   bool in_loop,
-  bool in_own_loop)
+  bool in_own_loop,
+  const contextt *context)
 {
+  const instructiont &instr = *it;
   get_address_taken(instr.code, pointer_address_taken);
   get_address_taken(instr.guard, pointer_address_taken);
   if (instr.is_decl())
@@ -1571,16 +1609,23 @@ void derivationst::record(
       !is_code_type(callee->second.type))
       return;
     const auto &names = to_code_type(callee->second.type).argument_names;
+    const auto *copy = local_pointer_copy(it, begin, context);
     for (size_t i = 0; i < std::min(names.size(), call.operands.size()); ++i)
-      defs[names[i]].emplace_back(
-        call.operands[i], irep_idt{}, instr.location_number);
+    {
+      const expr2tc &arg = call.operands[i];
+      auto &def =
+        defs[names[i]].emplace_back(arg, irep_idt{}, instr.location_number);
+      if (copy && copy->target == arg)
+        def.argument_source = &copy->source;
+    }
   }
 }
 
 derivationst::derivationst(
   const goto_functionst &goto_functions,
   const loop_shapest &shapes,
-  std::unordered_set<irep_idt, irep_id_hash> unsettled)
+  std::unordered_set<irep_idt, irep_id_hash> unsettled,
+  const contextt *context)
   : unsettled(std::move(unsettled))
 {
   forall_goto_functions (it, goto_functions)
@@ -1601,7 +1646,14 @@ derivationst::derivationst(
          !is_nil_expr(to_code_function_call2t(pc->code).ret));
       const bool own =
         defines_symbol && shapes.in_own_loop(it->first, pc->location_number);
-      record(goto_functions, it->first, *pc, caller_in_loop || own, own);
+      record(
+        goto_functions,
+        it->first,
+        pc,
+        body.begin(),
+        caller_in_loop || own,
+        own,
+        context);
     }
   }
 }
@@ -3392,7 +3444,7 @@ bool goto_k_induction(
     config.options.get_bool_option("no-pointer-check") &&
     !config.options.get_bool_option("memory-leak-check");
   const derivationst derivations(
-    goto_functions, shapes, unsettled_by_loops(goto_functions));
+    goto_functions, shapes, unsettled_by_loops(goto_functions), context);
   const bool derives = config.options.get_bool_option("no-pointer-check") ||
                        !loop_may(goto_functions, shapes, reachable, frees);
 
