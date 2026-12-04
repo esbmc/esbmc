@@ -1138,6 +1138,11 @@ public:
   /// some loop: one of its own function, or one that calls it.
   bool in_loop(const irep_idt &function, unsigned location) const;
 
+  bool called_from_loop(const irep_idt &function) const
+  {
+    return called_in_loop.count(function) != 0;
+  }
+
   /// Whether it is inside a loop of \p function itself.
   bool in_own_loop(const irep_idt &function, unsigned location) const
   {
@@ -1231,8 +1236,7 @@ loop_shapest::reached_from(std::vector<irep_idt> functions) const
 
 bool loop_shapest::in_loop(const irep_idt &function, unsigned location) const
 {
-  return called_in_loop.count(function) != 0 ||
-         shapes.at(function).in_loop(location);
+  return called_from_loop(function) || in_own_loop(function, location);
 }
 
 /// What a pointer the loop writes through is computed from: the pointers in
@@ -1568,7 +1572,8 @@ void derivationst::record(
       return;
     const auto &names = to_code_type(callee->second.type).argument_names;
     for (size_t i = 0; i < std::min(names.size(), call.operands.size()); ++i)
-      defs[names[i]].push_back({call.operands[i], {}, instr.location_number});
+      defs[names[i]].emplace_back(
+        call.operands[i], irep_idt{}, instr.location_number);
   }
 }
 
@@ -1585,13 +1590,19 @@ derivationst::derivationst(
     if (is_code_type(it->second.type))
       for (const irep_idt &arg : to_code_type(it->second.type).argument_names)
         owner.emplace(arg, it->first);
-    for (const instructiont &instr : it->second.body.instructions)
-      record(
-        goto_functions,
-        it->first,
-        instr,
-        shapes.in_loop(it->first, instr.location_number),
-        shapes.in_own_loop(it->first, instr.location_number));
+    const bool caller_in_loop = shapes.called_from_loop(it->first);
+    const auto &body = it->second.body.instructions;
+    for (auto pc = body.begin(); pc != body.end(); ++pc)
+    {
+      const bool defines_symbol =
+        pc->is_assign() ||
+        (pc->is_decl() && !is_nil_expr(to_code_decl2t(pc->code).init)) ||
+        (pc->is_function_call() &&
+         !is_nil_expr(to_code_function_call2t(pc->code).ret));
+      const bool own =
+        defines_symbol && shapes.in_own_loop(it->first, pc->location_number);
+      record(goto_functions, it->first, *pc, caller_in_loop || own, own);
+    }
   }
 }
 
