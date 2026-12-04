@@ -508,8 +508,22 @@ public:
   bool is_foreign_shared_local(const expr2tc &sym) const;
 
   /** --partial-order: if \p lhs is a shared global pointer, add what it now
-   *  points to to its targets. Aborts if that is not null or a global. */
+   *  points to to its targets. Aborts if that is not null, a global or a
+   *  heap object main allocates. */
   void collect_pointer_targets(const expr2tc &lhs);
+
+  /** --partial-order: whether \p e, at L0, is a global, a shared local or a
+   *  shared heap object, whose accesses are events. */
+  bool is_event_object(const expr2tc &e) const;
+
+  /** --partial-order: record who allocated each heap object past the first
+   *  \p before of dynamic_memory and, if a pointer's targets name it, its
+   *  nondet contents as a write. */
+  void record_allocations(size_t before);
+
+  /** --partial-order: abort if \p instruction frees a pointer that may
+   *  point to a shared heap object. */
+  void reject_shared_free(const goto_programt::instructiont &instruction);
 
   /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
    *  may reach. */
