@@ -1,7 +1,8 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 4 and the first part of item 5 merged, `--infer-rounds` in review. Phase 0 is
+items 1 to 4 and the first part of item 5 merged, `--infer-rounds` and the
+item 5 go/no-go measurements in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -646,7 +647,29 @@ is the SC model's (`partial_order_infer_rounds*`). The bound counts events,
 not Iekkë's backward edges per happens-before path, so it is looser: on
 the §2 mutex counter (Z3 4.13.3, 2026-12-04) it gives 9, 14 and 19 rounds
 for 2 to 4 threads, and takes 0.5, 3.2 and 64.9 s against 0.4, 0.4 and
-2.1 s without it. A per-path bound and the go/no-go measurements are next.
+2.1 s without it.
+
+Item 5 go/no-go measurements (Bitwuzla 0.9.0, 30 s and 5 GB each, 3 jobs on
+4 cores, 2026-12-04). On the 405 `unreach-call` tasks of the 12 `c/pthread*`
+directories at sv-benchmarks `631007d`, plain `--partial-order` decides 288,
+every verdict right (median 8.0 s, 275 of them in `pthread-wmm`); the scope
+check rejects 49, 33 for a global pointer assigned other than a global's
+address; 20 time out and 48 run out of memory. On those 68, `--rounds 3`,
+the bound SV-COMP's `--falsify-context-bound` uses, reports 7 violations
+(the `pthread-wmm` `mix006`, `mix008`, `mix014`, `mix018`, `mix023`,
+`safe023` and `safe032` tasks, median 1.0 s) and proves 4 tasks safe up to
+the bound, all 11 among the 20 timeouts. It misses the violations of
+`triangular-longer-2` and `triangular-longest-2`, which need more rounds;
+`--rounds 2` misses 9. The default at `--context-bound 3` decides the same
+11 (median 2.9 s) and 5 more among the 48 out of memory (`lamport` and four
+`pthread-ext` stacks), which the round model still runs out of memory on,
+since symex unwinds the threads' loops without a bound. `--infer-rounds`
+decides one of the 68 (`mix018`, 27.9 s). `--rounds` with Bitwuzla fails
+with "SMT solver failed" on `pthread-deagle/circular_buffer_ok` (equality
+over constant arrays); Z3 proves it. So the criterion as stated holds, 11
+tasks `--partial-order` times out on are decided within the bound, but none
+that the default at that bound does not decide. A per-path bound for
+`--infer-rounds` is the next step if the maintainer decides go.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
