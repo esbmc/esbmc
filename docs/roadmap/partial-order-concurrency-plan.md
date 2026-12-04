@@ -1,11 +1,12 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 and 2 merged, items 3 and 4 in review. Phase 0 is
+items 1 to 3 merged, item 4 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
-pointers that point only to globals, with threads created
+pointers that point only to globals and through thread arguments that
+point to main's locals, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -591,7 +592,13 @@ but a call's result. Symex records what the pointer points to after each
 write, a read of it may see all of those targets, and if a write adds one
 after a read missed it, symex runs again from the start. A target that is
 not null or a shared global stops the run (`partial_order_pointer_copy*`).
-Heap objects and pointers to locals are the next step.
+
+In review, item 4, second part, stacked on the first: a thread argument may
+point to a local of main, or to an element or field of one. Its accesses
+are events, named by the local, and a thread's access claims that the local
+has not ended yet, as the default does once main's frame is gone. A local
+declared again in a loop, a local of another function and `--data-races-check`
+are still rejected (`partial_order_thread_arg_local*`). Heap objects are next.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
