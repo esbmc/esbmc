@@ -756,6 +756,10 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
     id.find("__ESBMC") != std::string::npos ||
     id.find("pthread_lib") != std::string::npos)
     return false;
+  // argc' and envp_size' are never assigned; argv' and envp' are excluded by
+  // type and unreachable from other threads under the scope check (#11409).
+  if (id == "argc'" || id == "argv'" || id == "envp'" || id == "envp_size'")
+    return false;
   const symbolt *symbol = ns.lookup(name);
   return symbol && symbol->static_lifetime && !symbol->is_thread_local &&
          !symbol->get_type().is_code() &&
