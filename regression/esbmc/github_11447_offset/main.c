@@ -1,6 +1,5 @@
-/* #11447: the byte offset into *p is read at the call, before f moves p. */
+/* #11447: *p = f() writes at the offset p has before or after f moves it. */
 #include <assert.h>
-int nondet_int(void);
 long long s, t;
 short *p;
 short f(void) { p = (short *)((char *)&t + 6); return 1; }

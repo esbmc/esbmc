@@ -1,4 +1,4 @@
 regression/esbmc/github_11447
 regression/esbmc/github_11447_fail
-regression/esbmc/github_11447_offset
-regression/esbmc/github_11447_offset_fail
+regression/esbmc-cpp/cpp/github_11447
+regression/esbmc-cpp/cpp/github_11447_fail

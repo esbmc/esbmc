@@ -5187,3 +5187,55 @@ solvers, the full suite.
 `make_exception_storage` still stores a legacy type and value: the legacy `gen_zero` returns nil
 for a symbol type (and a struct with a nil member for a symbol-typed member), where
 `gen_zero(type2tc)` aborts, so switching it needs the thrown types followed first.
+
+## 106. The `--assign-param-nondet` temporaries take IREP2 types directly (2026-12-04)
+
+`assign_params_as_non_det` built the types of its two temporaries as legacy nodes: `p#temp` from the
+legacy pointer parameter's subtype, followed one level through the tag symbol's `get_type()`, and
+`p#temp_bool` as `bool_typet()`. `get_default_symbol` now takes a `type2tc`: the pointee comes from
+the IREP2 pointer subtype the pass already reads, followed one level through the tag symbol's
+`get_type2()`, and the flag is `get_bool_type()`. The IREP2 form of both symbols is unchanged,
+since the tag symbol's `get_type2()` is `migrate_type` of the same legacy type the old path stored.
+
+`--goto-functions-only`, `--symbol-table-only` and the full verification output are identical
+before and after, timing lines aside, on `github_2083_1` and on probes with `int *`, `struct *`,
+`union *`, a self-referential struct, `int **`, `const char *`, an array parameter, `enum *`,
+`double *`, `_Bool *`, `void *`, a function pointer and, in C++, class, derived-class, template
+and reference parameters. The legacy form of `p#temp`'s type is now `migrate_type_back` of the
+IREP2 type, so it lacks attributes IREP2 does not carry: `#location`, a union's natural
+`alignment`, and a C++ class's `methods`, `access` and `is_vtptr`. `--output-goto` binaries differ
+for those inputs; reloading them gives the same verification output. No test pins that difference.
+
+`assign_param_nondet_ptr_{struct,int}` pin the temporaries' types in the GOTO dump: dropping the
+follow fails the struct test, typing the flag as `int` fails both, and typing `p#temp` as the
+pointer fails the int test. Before this, no test reached the pointer branch of the pass.
+
+Not changed: on master the guard `IF !p#temp_bool` is inserted before the flag's `DECL` and
+assignment, so it reads the flag before it is declared. That is the pass's instruction order, not
+its types, and is left for a separate fix.
+
+Not run: SV-COMP, other solvers, the full `-L esbmc` suite.
+
+## 107. The CBMC reader's rounding mode and the symex guard symbol take IREP2 (2026-12-04)
+
+`read_cbmc_goto_object` defined `c:@__ESBMC_rounding_mode`, when no earlier step had, with the
+legacy `int_type()` and `gen_zero(int_type())`. It now stores `int_type2()` and
+`gen_zero(int_type2())`, which is what `migrate_type` / `migrate_expr` produced from those inputs,
+and drops the `expr_util.h` include it no longer uses. The `reachability_treet` constructor stored
+the `execution_statet::guard_execution_name` symbol's type as `bool_typet()`; it now stores
+`get_bool_type()`.
+
+Under the driver the rounding-mode branch is not reached: `synthesize_cprover_additions` defines
+the symbol first, and `--no-cprover-additions` stops at "main symbol not found". The
+`read_cbmc_goto_object` unit test calls the reader with no C frontend, and now checks the type
+(IREP2 and legacy views) and the zero value. Storing `gen_one` or `uint_type2()` fails it; on
+master the `gen_one` mutant passed, since the test checked only the type id.
+
+Nothing reads the guard symbol's stored type: `execution_statet::get_guard_identifier` builds its
+`symbol2tc` with `get_bool_type()`, and storing `get_uint_type(32)` instead changes no verdict on
+the 856 `esbmc` and `esbmc-unix` tests that create a thread. No test pins it, as in §100.
+
+Run with Z3: unit (1019), `goto-transcoder` (470), `cbmc` (268), and the 856 threaded tests, all
+passing except `github_6831_smt_during_symex_{crash,safe}`, which request Bitwuzla (not built
+here) and give the expected verdicts with Z3 before and after. Not run: SV-COMP, other solvers,
+the full suite.

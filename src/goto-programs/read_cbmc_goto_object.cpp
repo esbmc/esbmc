@@ -3,9 +3,9 @@
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/goto_program_irep.h>
+#include <irep2/irep2_utils.h>
 #include <util/lang/c_types.h>
 #include <util/config/config.h>
-#include <util/expr/expr_util.h>
 #include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/irep/std_expr.h>
@@ -430,7 +430,8 @@ static void add_loop_invariants(const irept &function_irep, goto_programt &body)
     {
       const goto_programt::targett head = ins->targets.front();
       marker.location = head->location;
-      marker.location.property(kCbmcLoopContractProperty);
+      marker.invariant_owner =
+        goto_programt::instructiont::invariant_ownert::cbmc_contract;
       marker.function = head->function;
       const goto_programt::targett placed =
         body.instructions.insert(head, std::move(marker));
@@ -496,8 +497,8 @@ bool read_cbmc_goto_object(
     rounding_mode.static_lifetime = true;
     rounding_mode.file_local = false;
     rounding_mode.is_extern = false;
-    rounding_mode.set_type(int_type());
-    rounding_mode.set_value(gen_zero(int_type()));
+    rounding_mode.set_type(int_type2());
+    rounding_mode.set_value(gen_zero(int_type2()));
     context.add(rounding_mode);
   }
 

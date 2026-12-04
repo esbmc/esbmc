@@ -50,9 +50,6 @@
 // Shared helper: extract the loop invariant near a loop head
 // ---------------------------------------------------------------------------
 
-const char *const kSynthesisedInvariantProperty = "synthesised-loop-invariant";
-const char *const kCbmcLoopContractProperty = "cbmc-loop-contract";
-
 /// The base case and inductive step of one invariant carry the same number,
 /// so checked_loop_invariants pairs them without reading their guards.
 static const irep_idt invariant_claim_key = "#invariant_claim";
@@ -120,9 +117,8 @@ static bool is_compiler_temp(goto_programt::const_targett t)
 /// immediately before its own loop head.
 static bool is_tool_placed_invariant(const goto_programt::instructiont &i)
 {
-  const std::string &tag = i.location.property().as_string();
-  return tag == kSynthesisedInvariantProperty ||
-         tag == kCbmcLoopContractProperty;
+  return i.invariant_owner !=
+         goto_programt::instructiont::invariant_ownert::user;
 }
 
 /// Hands \p collect each further LOOP_INVARIANT of the loop whose first one
@@ -427,8 +423,8 @@ inner_back_edges_to_head(goto_programt &body, const loopst &loop)
   const goto_programt::targett head = loop.get_original_loop_head();
   std::vector<goto_programt::targett> edges;
   if (
-    find_loop_invariant_before(body, head)->location.property() !=
-    kCbmcLoopContractProperty)
+    find_loop_invariant_before(body, head)->invariant_owner !=
+    goto_programt::instructiont::invariant_ownert::cbmc_contract)
     return edges;
   for (auto it = std::next(head); it != loop.get_original_loop_exit(); ++it)
     if (

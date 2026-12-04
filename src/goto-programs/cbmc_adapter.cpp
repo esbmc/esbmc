@@ -1913,18 +1913,20 @@ bool is_zero_fill(const irept &v)
   return !val.empty() && val.find_first_not_of('0') == std::string::npos;
 }
 
+// `e` seen through its casts.
+const irept &strip_typecasts(const irept &e)
+{
+  const irept *s = &e;
+  while (s->id() == "typecast" && !s->get_sub().empty())
+    s = &s->get_sub().front();
+  return *s;
+}
+
 // True if `i` is a literal zero subscript, tolerating the width-coercing cast
 // CBMC wraps an array index in.
 bool is_zero_index(const irept &i)
 {
-  const irept *e = &i;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return false;
-    e = &e->get_sub().front();
-  }
-  return is_zero_fill(*e);
+  return is_zero_fill(strip_typecasts(i));
 }
 
 // Turns `code` into the call `callee(args...)`, discarding any result.
@@ -1980,14 +1982,7 @@ bool rewrite_java_array_set(
 // assignment cannot express, so only the decayed form is accepted.
 const irept *whole_array_target(const irept &op)
 {
-  const irept *e = &op;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return nullptr;
-    e = &e->get_sub().front();
-  }
-
+  const irept *e = &strip_typecasts(op);
   if (e->id() != "address_of" || e->get_sub().empty())
     return nullptr;
   e = &e->get_sub().front();
@@ -2038,6 +2033,44 @@ bool rewrite_array_set_fill(irept &code)
   code.get_sub().clear();
   code.get_sub().push_back(*target);
   code.get_sub().push_back(fill);
+  return true;
+}
+
+// True if `op`, seen through its casts, points to one-byte integers.
+bool points_to_bytes(const irept &op)
+{
+  const irept &type = strip_typecasts(op).find("type");
+  const irept elem = complex_elem_type(type);
+  std::size_t bytes = 0;
+  return type.id() == "pointer" &&
+         (elem.id() == "signedbv" || elem.id() == "unsignedbv") &&
+         element_bytes(elem, bytes) && bytes == 1;
+}
+
+// Rewrites `ARRAY_SET p v` whose target is not a whole array, such as a heap
+// buffer or an offset into an object, into a byte fill from p to the end of
+// its object (synthesize_cprover_additions). CBMC fills elements of the
+// object's own type, which a byte fill matches when the fill is zero or the
+// object holds bytes; a byte pointer is taken as the latter, so a nonzero fill
+// through a char * into a wider-typed object differs from CBMC and warns
+// (cbmc_array_set_byte_pointer_typed, #11424).
+bool rewrite_array_set_call(irept &code)
+{
+  const irept::subt ops = code.get_sub();
+  if (
+    ops.size() != 2 || ops[0].find("type").id() != "pointer" ||
+    !(points_to_bytes(ops[0]) || is_zero_fill(ops[1])))
+    return false;
+
+  if (!is_zero_fill(ops[1]))
+    log_warning(
+      "CBMC adapter: __CPROVER_array_set through a byte pointer fills bytes; "
+      "CBMC fills the elements of the object's own type, which differs for "
+      "a nonzero fill into an array of wider elements");
+  irept value(irep_idt("typecast"));
+  value.add("type") = static_cast<const irept &>(unsigned_char_type());
+  value.get_sub().push_back(ops[1]);
+  make_call(code, "c:@F@__cbmc_array_set_impl", {ops[0], value});
   return true;
 }
 
@@ -2186,6 +2219,8 @@ const char *rewrite_whole_object_codet(
       return "16";
     if (rewrite_array_set_fill(code))
       return "13";
+    if (rewrite_array_set_call(code))
+      return "16";
   }
   else if (stmt == "array_copy" || stmt == "array_replace")
   {

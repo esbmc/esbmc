@@ -249,6 +249,36 @@ void each_pointer_assignment(
     }
 }
 
+/// A local of main whose address \p arg, a thread argument, is, or nil.
+expr2tc shared_local_of(
+  const namespacet &ns,
+  const irep_idt &function,
+  const expr2tc &arg)
+{
+  const expr2tc a = strip_casts(arg);
+  if (function != "c:@F@main" || !is_address_of2t(a))
+    return expr2tc();
+  const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
+  if (!is_symbol2t(obj) || !is_partial_order_type(obj->type))
+    return expr2tc();
+  const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
+  return symbol && !symbol->static_lifetime ? obj : expr2tc();
+}
+
+/// Calls \p f on each pthread_create in \p goto_functions, with the function
+/// that makes it.
+template <typename F>
+void each_thread_create(const goto_functionst &goto_functions, F f)
+{
+  for (const auto &[name, fn] : goto_functions.function_map)
+    for (const auto &instruction : fn.body.instructions)
+      if (
+        instruction.is_function_call() &&
+        callee_name(to_code_function_call2t(instruction.code)) ==
+          "pthread_create")
+        f(name, to_code_function_call2t(instruction.code));
+}
+
 class scope_checkt
 {
 public:
@@ -263,6 +293,7 @@ public:
   bool check(const goto_functionst &goto_functions)
   {
     functions = &goto_functions;
+    shared_locals = partial_order_shared_locals(goto_functions, ns);
     find_foreign_pointer_values(goto_functions);
     // Whether or not a user function names it: a C++ dynamic initialiser can
     // read it in __ESBMC_main, and symex widens it there too (#11229).
@@ -275,7 +306,7 @@ public:
     find_join_results(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
-      if (!is_user_function(name.as_string(), fn))
+      if (!is_partial_order_user_function(name, fn))
         continue;
       const bool starts_thread = start_functions.count(name) != 0;
       for (const auto &instruction : fn.body.instructions)
@@ -299,20 +330,11 @@ private:
   const bool deadlocks;
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
+  std::set<irep_idt> shared_locals;
   /// The first call that returns into a shared global pointer.
   const locationt *foreign_pointer_value = nullptr;
   std::set<irep_idt> start_functions;
   bool reads_join_results = false;
-
-  static bool
-  is_user_function(const std::string &name, const goto_functiont &fn)
-  {
-    return fn.body_available && !fn.body.hide &&
-           name.find("__ESBMC") == std::string::npos &&
-           !fn.body.instructions.empty() &&
-           !file_operations::is_bundled_source(
-             fn.body.instructions.front().location.get_file().as_string());
-  }
 
   bool reject(const std::string &what, const locationt *at = nullptr) const
   {
@@ -531,6 +553,10 @@ private:
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
+    // Symex names the local by its owner's frame, and the race check walks
+    // globals by name.
+    if (create && races && !shared_locals.empty())
+      return reject("a thread argument that points to a local of main");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
     if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
@@ -590,6 +616,12 @@ private:
   {
     while (is_typecast2t(arg))
       arg = to_typecast2t(arg).from;
+    if (is_address_of2t(arg))
+    {
+      const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
+      if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
+        return true;
+    }
     return is_null(arg) || is_shared_address(arg) || !has_pointer(arg);
   }
 
@@ -658,7 +690,7 @@ private:
   {
     for (const auto &[name, fn] : goto_functions.function_map)
     {
-      if (is_user_function(name.as_string(), fn))
+      if (is_partial_order_user_function(name, fn))
         continue;
       for (const auto &instruction : fn.body.instructions)
         if (instruction.is_assign() && takes_pointer_address(instruction.code))
@@ -752,6 +784,21 @@ std::map<irep_idt, std::vector<expr2tc>> partial_order_pointer_values(
   return values;
 }
 
+std::set<irep_idt> partial_order_shared_locals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns)
+{
+  std::set<irep_idt> locals;
+  each_thread_create(
+    goto_functions,
+    [&](const irep_idt &function, const code_function_call2t &call) {
+      const expr2tc local = shared_local_of(ns, function, call.operands.back());
+      if (!is_nil_expr(local))
+        locals.insert(to_symbol2t(local).thename);
+    });
+  return locals;
+}
+
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 {
   const std::string id = name.as_string();
@@ -783,4 +830,15 @@ bool partial_order_in_scope(
   return scope_checkt(ns, false, races, deadlocks).check(goto_functions) &&
          (!verifying ||
           scope_checkt(ns, true, races, deadlocks).check(goto_functions));
+}
+
+bool is_partial_order_user_function(
+  const irep_idt &name,
+  const goto_functiont &fn)
+{
+  return fn.body_available && !fn.body.hide &&
+         name.as_string().find("__ESBMC") == std::string::npos &&
+         !fn.body.instructions.empty() &&
+         !file_operations::is_bundled_source(
+           fn.body.instructions.front().location.get_file().as_string());
 }

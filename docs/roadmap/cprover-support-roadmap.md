@@ -149,6 +149,7 @@ and the symbol/function table layout.
 | Computed `goto` (GNU labels-as-values): `address_of(label)` → unique `(void *)K` constant so CBMC's lowered label-address equality chain resolves (§4.4, Phase 2) | ✅ (PR #6161) | `cbmc_adapter.cpp::fix_expression` |
 | `__CPROVER_havoc_object`: `HAVOC_OBJECT &obj` → `ASSIGN obj := side_effect("nondet")` over the whole containing object; a pointer *value* operand is still declined (§4.4, Phase 2) | ✅ (PR #6830) | `cbmc_adapter.cpp::rewrite_havoc_object` |
 | `__CPROVER_array_set`: `ARRAY_SET &arr[0] v` → `ASSIGN arr := array_of((elem)v)` when the array is a whole object; member arrays / non-zero offsets / heap pointers still declined (§4.4, Phase 2) | ✅ (PR #6833) | `cbmc_adapter.cpp::rewrite_array_set_fill` |
+| `__CPROVER_array_set` through a pointer: a byte fill from the pointer to the end of its object, when the pointer is to bytes or the fill is zero; the fill is a byte loop, so a symbolic extent needs `--unwind` (§4.4) | ✅ (PR #11450) | `cbmc_adapter.cpp::rewrite_array_set_call` |
 | `__CPROVER_array_copy` / `__CPROVER_array_replace`: `ARRAY_COPY dst src` → `ASSIGN dst := src` for same-extent whole-object arrays; mismatched extents declined (§4.4, Phase 2) | ✅ (PR #6834) | `cbmc_adapter.cpp::rewrite_array_copy` |
 | `__CPROVER_array_equal`: `ARRAY_EQUAL lhs rhs result` → `ASSIGN result := lhs[i] == rhs[i] && …` elementwise, because ESBMC's whole-array `==` reports may-differ on equal arrays (§4.4, Phase 2) | ✅ (PR #6836) | `cbmc_adapter.cpp::rewrite_array_equal` |
 | Contracts `requires` bridge: `__CPROVER_enforce_requires_is_fresh(&p, n, map)` -> `__cbmc_is_fresh_impl(&p, n)` in the additions, which allocates and writes through; closes a FAILED-vs-SUCCESSFUL false alarm. Separation map dropped (§4.6, Phase 4) | ✅ (PR #7405) | `cbmc_adapter.cpp::fix_builtin_call`, `parseoptions/goto_program.cpp::synthesize_cprover_additions` |
@@ -726,13 +727,20 @@ extent is the pointee array's own, which is exactly what an `array_of` over that
 expresses, so the recovered target supplies what the operand does not. `rewrite_array_set_fill`
 rewrites the instruction into `ASSIGN arr := array_of((elem)v)`. Two constraints, both found by
 probing CBMC rather than assumed:
-- **The target must be an array-typed *symbol*.** CBMC fills the whole object the pointer lands
-  in, which coincides with the array only when the array *is* the entire object. A member array
-  (`&s.a[0]`) is declined: CBMC clobbers the rest of `s` too, so filling only `s.a` would report
-  SUCCESSFUL where CBMC reports a violation — a soundness divergence, not a weaker result.
-  Pinned by `cbmc_array_set_member`. The same reasoning rules out a non-zero subscript, a 2-D
-  array (CBMC's own answer there is its outer-element semantics, not an element fill) and a
-  heap pointer, all still declined.
+- **The target must be an array-typed *symbol*.** CBMC (6.11, measured) fills from the pointer
+  to the end of the object it lands in, by that object's element type, so an `array_of` over the
+  array matches only when the array *is* the entire object. A non-zero subscript and a 2-D array
+  are left to the pointer rewrite below or declined.
+
+**Through a pointer (PR #11450, #11424).** `rewrite_array_set_call` turns any other
+`ARRAY_SET p v` into `__cbmc_array_set_impl(p, (unsigned char)v)`, a `memset` from `p` to the
+end of its object. That matches CBMC when the fill is zero or the object holds bytes, which is
+taken from `p` pointing to bytes (Kani's buffers, verify-rust-std #804). A nonzero fill through
+a `char *` into an object CBMC types with wider elements (`(char *)int_array`, or
+`malloc(k * sizeof(int))`) differs, so the adapter warns; `cbmc_array_set_byte_pointer_typed` is
+the KNOWNBUG. Other pointers with a nonzero fill, such as the `int` member in
+`cbmc_array_set_member` (CBMC leaves `a[1] == 0x04040404`), are still declined. An invalid
+pointer raises ESBMC's own dereference properties, which CBMC does not report.
 - **The fill is *converted* to the element type, not reinterpreted** — `__CPROVER_array_set(d, 5)`
   on a `double[]` leaves `5.0`, and a `char[]` takes `(char)300` — so the value is wrapped in a
   typecast. Without it a differently-kinded fill reaches the solver as an `array_of` whose

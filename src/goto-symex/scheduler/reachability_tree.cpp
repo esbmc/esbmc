@@ -22,7 +22,7 @@ reachability_treet::reachability_treet(
 {
   // Put a few useful symbols in the symbol table.
   symbolt sym;
-  sym.set_type(bool_typet());
+  sym.set_type(get_bool_type());
   sym.id = execution_statet::guard_execution_name;
   sym.name = execution_statet::guard_execution_name;
   context.move(sym);
@@ -1014,6 +1014,8 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
         "that a thread reads before another thread assigns it a new target");
       abort();
     }
+    // Each pass must give a heap object the name its targets record.
+    execution_statet::reset_dynamic_counter();
     setup_for_new_explore();
   }
 
