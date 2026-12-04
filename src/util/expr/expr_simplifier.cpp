@@ -4720,6 +4720,58 @@ fold_distinct_objects_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
   return expr2tc();
 }
 
+// The named object an address points into, through constant pointer
+// arithmetic, casts, indices and members; nil for any other root.
+static expr2tc named_root_object(const expr2tc &ptr)
+{
+  const expr2tc &p = peel_pointer_offsets(ptr);
+  if (!is_address_of2t(p))
+    return expr2tc();
+  expr2tc obj = to_address_of2t(p).ptr_obj;
+  while (is_member2t(obj) || is_index2t(obj))
+    obj = is_member2t(obj) ? to_member2t(obj).source_value
+                           : to_index2t(obj).source_value;
+  return is_symbol2t(obj) ? obj : expr2tc();
+}
+
+// `p == q`, or the same through a cast to an integer at least as wide as an
+// address, for two addresses into one named object. Both are that object's
+// base plus an offset, so they are equal exactly when the offsets are, modulo
+// the address width (#11159).
+static expr2tc
+fold_same_object_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
+{
+  const unsigned width = ptraddr_type2()->get_width();
+  const auto address = [width](const expr2tc &e) -> expr2tc {
+    if (is_pointer_type(e))
+      return e;
+    if (
+      is_typecast2t(e) && is_bv_type(e) && e->type->get_width() >= width &&
+      is_pointer_type(to_typecast2t(e).from))
+      return to_typecast2t(e).from;
+    return expr2tc();
+  };
+  if (is_pointer_type(s1) != is_pointer_type(s2))
+    return expr2tc();
+  const expr2tc p1 = address(s1), p2 = address(s2);
+  if (is_nil_expr(p1) || is_nil_expr(p2))
+    return expr2tc();
+  const expr2tc root = named_root_object(p1);
+  if (is_nil_expr(root) || root != named_root_object(p2))
+    return expr2tc();
+
+  expr2tc o1 = pointer_offset2tc(signed_size_type2(), p1);
+  expr2tc o2 = pointer_offset2tc(signed_size_type2(), p2);
+  simplify(o1);
+  simplify(o2);
+  if (!is_constant_int2t(o1) || !is_constant_int2t(o2))
+    return expr2tc();
+  const BigInt diff =
+    (to_constant_int2t(o1).value - to_constant_int2t(o2).value) %
+    BigInt::power2(width);
+  return diff.is_zero() == eq ? gen_true_expr() : gen_false_expr();
+}
+
 // Returns a Boolean constant when a pointer comparison is decidable,
 // nil otherwise. `eq` selects the polarity. A pointer value is an
 // (object, offset) pair. No object lives at address zero, so
@@ -4780,6 +4832,9 @@ expr2tc equality2t::do_simplify() const
     return gen_true_expr();
 
   if (expr2tc r = simplify_pointer_cmp(side_1, side_2, true))
+    return r;
+
+  if (expr2tc r = fold_same_object_cmp(side_1, side_2, true))
     return r;
 
   // If we're dealing with floatbvs, call IEEE_equalitytor instead
@@ -4875,6 +4930,9 @@ expr2tc notequal2t::do_simplify() const
     return gen_false_expr();
 
   if (expr2tc r = simplify_pointer_cmp(side_1, side_2, false))
+    return r;
+
+  if (expr2tc r = fold_same_object_cmp(side_1, side_2, false))
     return r;
 
   // If we're dealing with floatbvs, call IEEE_notequalitytor instead
