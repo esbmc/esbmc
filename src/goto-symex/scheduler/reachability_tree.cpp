@@ -22,7 +22,7 @@ reachability_treet::reachability_treet(
 {
   // Put a few useful symbols in the symbol table.
   symbolt sym;
-  sym.set_type(bool_typet());
+  sym.set_type(get_bool_type());
   sym.id = execution_statet::guard_execution_name;
   sym.name = execution_statet::guard_execution_name;
   context.move(sym);
