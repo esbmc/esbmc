@@ -214,9 +214,37 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
   return false;
 }
 
+/// --rounds bounds the turns --partial-order's threads take. Its memory model
+/// has no race or deadlock claims yet.
+static bool rounds_conflicts(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("rounds"))
+    return false;
+
+  if (!cmdline.isset("partial-order"))
+  {
+    log_error("--rounds needs --partial-order");
+    return true;
+  }
+  if (atoi(cmdline.getval("rounds")) < 1)
+  {
+    log_error("--rounds needs at least one round");
+    return true;
+  }
+  for (const char *incompatible :
+       {"data-races-check", "data-races-check-only", "deadlock-check"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error("--rounds cannot be combined with --{}", incompatible);
+      return true;
+    }
+  return false;
+}
+
 static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 {
-  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline);
+  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline) ||
+         rounds_conflicts(cmdline);
 }
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a

@@ -72,7 +72,7 @@ public:
     return n_claims;
   }
 
-private:
+protected:
   struct eventt
   {
     const symex_target_equationt::SSA_stept *step;
@@ -97,7 +97,31 @@ private:
   size_t n_claims = 0;
   expr2tc uncut = gen_true_expr();
 
+  /// The value a read, or an update of part of an object, observes.
+  static const expr2tc &
+  value_read(const symex_target_equationt::SSA_stept &step);
+  /// \p a == \p b, element by element for an array of constant size and
+  /// field by field for a struct: some solvers, Bitwuzla among them, do not
+  /// decide an equality with a constant array that is not a top-level
+  /// assertion.
+  static expr2tc same_value(const expr2tc &a, const expr2tc &b);
+
+  /// How many clock values the events need.
+  virtual size_t clock_values(size_t n_events) const
+  {
+    return n_events;
+  }
+  virtual void isolate(size_t begin, size_t end);
+
   joinedt joined(const symex_target_equationt::SSA_stept &join) const;
+  /// Clears the last run's state, numbers the events and gives each a clock.
+  void start(symex_target_equationt::SSA_stepst &steps);
+  void thread_order();
+  void atomic_sections();
+  void mutexes();
+  void constrain(const expr2tc &cond, const eventt &about);
+
+private:
   void block_on_halted_joins(symex_target_equationt::SSA_stepst &steps) const;
   void collect(symex_target_equationt::SSA_stepst &steps);
   void program_order();
@@ -110,9 +134,6 @@ private:
   void private_read_from(
     const std::vector<size_t> &read_ids,
     const std::vector<size_t> &write_ids);
-  void thread_order();
-  void atomic_sections();
-  void mutexes();
   void data_races();
   void claim_no_race(size_t a, size_t b);
   void claim_no_deadlock();
@@ -124,9 +145,7 @@ private:
     const irep_idt &mutex,
     const std::function<expr2tc(size_t)> &happened) const;
   expr2tc done(size_t id) const;
-  void isolate(size_t begin, size_t end);
   void halt_inside(size_t begin, size_t halt);
-  void constrain(const expr2tc &cond, const eventt &about);
   expr2tc before(size_t a, size_t b) const;
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
