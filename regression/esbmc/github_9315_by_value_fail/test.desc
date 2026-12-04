@@ -1,0 +1,5 @@
+CORE
+main.c
+--32
+^VERIFICATION FAILED$
+assertion g\(0, 5, 6\) == 6

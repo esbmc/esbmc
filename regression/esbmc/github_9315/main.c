@@ -18,11 +18,16 @@ static int copy2(int n, va_list ap, ...)
   return a * 10 + b;
 }
 
+static int first(va_list ap)
+{
+  return va_arg(ap, int);
+}
+
 static int g(int n, ...)
 {
   va_list ap;
   va_start(ap, n);
-  int r = n ? mid(0, ap, 9) : copy2(0, ap, 7, 8);
+  int r = n == 1 ? mid(0, ap, 9) : n == 2 ? first(ap) : copy2(0, ap, 7, 8);
   va_end(ap);
   return r;
 }
@@ -30,6 +35,7 @@ static int g(int n, ...)
 int main()
 {
   assert(g(1, 3) == 3);
+  assert(g(2, 4) == 4);
   assert(g(0, 5, 6) == 56);
   return 0;
 }
