@@ -4,6 +4,7 @@
 #include <util/symtab/namespace.h>
 
 #include <map>
+#include <set>
 #include <vector>
 
 /// Whether the user code in \p goto_functions stays inside what the
@@ -34,6 +35,12 @@ bool is_partial_order_user_function(
 /// Whether \p name is a user global whose accesses --partial-order records
 /// as events. The operational model's own state is not one.
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name);
+
+/// The locals of main whose address main passes to pthread_create. Their
+/// accesses are events, named by the local, as a global's are.
+std::set<irep_idt> partial_order_shared_locals(
+  const goto_functionst &goto_functions,
+  const namespacet &ns);
 
 /// The types of the globals --partial-order handles: scalars, and arrays and
 /// structs of them. An array or a struct is one object; an assignment to an

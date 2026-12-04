@@ -13584,6 +13584,68 @@ no 32-bit libc and no Boolector. This does not touch the arm form, so
 is what `s9785` does; rerunning the byte-store prototype above on top of
 this lowering; `arr`; `altera_jtaguart`; Bitwuzla; SV-COMP.
 
+**Item 2, a word store through the byte route on top of the lowering,
+measured and not kept (2026-12-04, Linux x86-64, Release, Z3 4.8.12 only,
+Ubuntu 24.04, LLVM 18, master `5b1968674`).** The prototype sent every integer
+access at a dynamic offset into a struct of integer members, pointers excluded,
+down the byte path that `construct_from_dyn_struct_offset` already takes for a
+one-byte access: bitcast the struct and stitch W/8 `byte_extract`s, so a store
+becomes W/8 byte updates, each lowered by member by the entry above. Probe
+`s9785_int_<M>_8.c` (§16.6, eight stores, the read asserted with
+`r != 0x12345678u || nondet_int()`, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1`), one run each, master / prototype.
+"Symex completed" with `--smt-formula-only`: M = 128 0.164 / 0.003 s, M = 256
+0.425 / 0.006 s, M = 512 0.994 / 0.005 s, M = 1024 2.657 / 0.006 s;
+assignments 45 / 69. "Runtime decision procedure" at M = 8: 3.07 / 569.3 s,
+both `SUCCESSFUL`; at M = 16 master takes 6.95 s and the prototype does not
+finish in 150 s. Symex is flat in M, but the solver is about 190x slower. The
+SMT-LIB text at M = 16 has 1,024 `bvshl` against none on master: each of the
+32 byte updates becomes, in each of the 16 members, a `byte_update` of a
+32-bit member at the symbolic offset `off - start_k`, encoded as a `bv255`
+mask and shift. Verdicts agree on `q5_uniform_struct_store{,_fail}`,
+`q5_struct_byte_store{,_fail}` and `intptr_struct_store{,_fail}`. Not kept;
+no code changed. The lowering moved the mask and shift from the struct into
+each member, and that is still too costly once a word store becomes W/8 byte
+stores. The next step is to encode the update within one member as a split over
+its W/8 constant byte positions, or to keep one W-bit update per member for a
+word store. Not done: either of those, `arr`, `altera_jtaguart`, Bitwuzla,
+SV-COMP.
+
+**Item 2 on top of the byte-store lowering, and as one word store, measured
+and not kept (2026-12-04, Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04,
+LLVM 18, master `5b1968674`).** `s9785_int_M_8` (§16.6, `--no-slice --unwind
+1`), one run each, "Symex completed" / "Runtime decision procedure". Master:
+M = 8 / 128 / 256 / 512 0.007 / 0.126 / 0.271 / 0.744 s and 0.046 / 0.085 /
+0.107 / 0.193 s, 28 assignments. Each variant takes a store into a struct whose
+members all have the access type out of `construct_from_dyn_struct_offset`
+before the arms, guarded by the arms' bounds (and `off % W == 0` below word
+alignment).
+- Four byte stores, which #11430 lowers per member: symex 0.004 / 0.012 /
+  0.016 s at M = 8 / 128 / 256, 52 assignments; solving 0.533 s at M = 8, and
+  not finished in 300 s at M = 128 or 256. The lowering fires (no 256-bit
+  shift), but each member's byte update at a symbolic offset is a 32-bit shift:
+  512 `bvshl` at M = 8, none on master.
+- One word-wide `byte_update` at `(off / W) * (W / 8)`, which the encoder lowers
+  to `ite(offset == start_k, value, member_k)` per member when every member has
+  the store's width: symex 0.002 / 0.010 / 0.017 s, 28 assignments; solving
+  0.110 / 5.44 / 40.1 s. On the struct itself, without the bit-vector casts:
+  symex 0.002 / 0.011 / 0.016 / 0.033 s, solving 0.127 / 5.23 / 134.6 /
+  184.8 s at M = 8 / 128 / 256 / 512.
+Z3 4.8.12 on the M = 128 SMT-LIB file: master 0.23 s, the word store 3.76 s.
+The formula is not larger (M = 32: 111 KB against 122 KB, 329 `ite` against
+289) and has no shift. Testing the member index (`q == k`) instead of the byte
+offset gave 7.7 s at M = 128, and range tests on the dividend, the atoms the
+read arms use, 5.2 s and 98.9 s at M = 128 / 256, so neither the division
+nor unshared atoms is the cause. Two differences remain untested: each store
+is a guarded assignment (eight `guard:` steps, none on master, whose
+`ite(guard, store, old)` is over the whole array), and the integer-to-pointer
+casts double (15 against 7 at M = 8, Q6's cost). Verdicts agree with master on
+`q5_uniform_struct_store{,_fail}`, `q5_struct_byte_store{,_fail,_big_endian}`
+and `intptr_struct_store{,_fail}`. Not kept; no code changed. Next step: make
+the word store's assignment unguarded, as `merge_member_stores` makes the
+arms', and find where the extra casts come from, before measuring again. Not
+done: those two, `arr`, `altera_jtaguart`, Bitwuzla.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
