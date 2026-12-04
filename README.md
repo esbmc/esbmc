@@ -72,6 +72,8 @@ Two further backends drive external one-shot solver processes over SMT-LIB2 file
 
 Both are one-shot backends: incremental strategies (`--k-induction`, `--incremental-bmc`, ...) are rejected, and counterexamples require a local interactive SMT-LIB2 model solver (`--bitwuzllob-model-prog` / `--neurosym-model-prog`, e.g. `"z3 -in"`) or `--result-only`.
 
+ESBMC can also translate the GOTO program it builds to Lean 4 (`--goto2lean`, an experimental prototype). The result is a set of Lean definitions and a theorem stating that no assertion fails, including ESBMC's own checks such as array bounds and overflow. Lean then proves the theorem or prints a counterexample, using `bv_decide` for loop-free programs or a loop invariant supplied by the user or an LLM. The translation works on any front end that produces a GOTO program and has been tested with C, C++ and Python; anything outside the supported fragment is rejected rather than translated approximately. See [Lean Translation](https://esbmc.github.io/docs/lean/).
+
 ## Installing ESBMC
 
 ### Ubuntu
