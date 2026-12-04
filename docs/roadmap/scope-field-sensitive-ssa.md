@@ -44,8 +44,9 @@ may start with that exception recorded.**
 > `b4c370936`: no verdict or violated property changes in 430 C++ and 1358
 > Python failing tests; the C++ differences fall under §8.6 or drop claims
 > master proves, and the Python ones are run-to-run or a reordered formula
-> (§8.60). The rest of the Python suite, the assert-enabled full suites and
-> SV-COMP stay open.
+> (§8.60). The remaining 1714 Python failing tests keep every verdict and
+> violated property, and their 3 text differences are run-to-run (§8.61). The
+> assert-enabled full suites and SV-COMP stay open.
 > Phase 3, unreachability harnesses and C trace text under Z3 and Bitwuzla
 > 0.9.0 on master `b4c370936`: every new branch of #11025, #11120 and #11208
 > is reached, and the C trace text keeps every verdict and violated property
@@ -3247,3 +3248,36 @@ Python, the 11. In all 11 the flag splits no object.
 
 Not measured: the rest of the Python suite, the full suites under an
 assert-enabled build, SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.61 Phase 3: the rest of the Python trace text under Bitwuzla on master `b4c370936`
+
+Same build, selection and filter as §8.60, over the Python directories after
+`github_8354_missing_method_fail` (the cut of §8.60), run with `--bitwuzla`
+with and without the flag, 20 s per run, 4 in parallel, in two runs inside the
+10-minute cap. With §8.60 this covers all 3072 selected Python tests (§8.60
+counted 3074; the selection now gives 3072 and the same 1358 up to the cut).
+
+| | Tests |
+|---|---|
+| Run | 1714 |
+| Splits an object with the flag | 67 |
+| Timeout on either side | 2 |
+| Exit code or verdict differs | 0 |
+| Violated property differs | 0 |
+| Output differs only in the dropped lines, or not at all | 1709 |
+| Output differs otherwise | 3 |
+
+- The two timeouts, `github_8947_nondet_dict_fn_fail` and
+  `typed_dict_defaultdict_fail`, timed out on both sides. Run alone with a
+  150 s limit they take about 40 s and 70 s, report `VERIFICATION FAILED`
+  both ways with the same violated property and the same filtered text, and
+  split no object.
+- The 3 differences, `github_8971_pass_static_fail`,
+  `github_9799_tagged_attr_fail` and `tagged_attr_store_fail`, are each one
+  `ESBMC_unpack_temp_<address>` name, the run-to-run row of §8.60. The other
+  lines are the same.
+- The dropped lines that differ are only timings, assignment and VCC counts,
+  the splits notice, one clib summary and one thread warning.
+
+Not measured: the full suites under an assert-enabled build, SV-COMP. The
+Phase 3 gate stays unmet on those.
