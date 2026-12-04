@@ -10,18 +10,6 @@
 #include <unordered_set>
 #include <vector>
 
-/// Property tag that goto_synthesise_loop_invariants stamps on the
-/// LOOP_INVARIANT markers it emits. The extractor here accepts a tagged marker
-/// only when it sits immediately before the loop head it is being extracted
-/// for; a user-written __ESBMC_loop_invariant carries no tag and keeps the
-/// looser proximity rule. Without the tag the two passes share nothing but a
-/// 10-instruction window, and a synthesised invariant silently attaches itself
-/// to whichever loop happens to be nearby.
-extern const char *const kSynthesisedInvariantProperty;
-/// Tag the CBMC goto-binary reader stamps on a loop contract's marker, which it
-/// places immediately before that loop's head; same rule as above.
-extern const char *const kCbmcLoopContractProperty;
-
 namespace loop_invariant
 {
 /// Instructions with no effect a caller needs to account for: no write to a
