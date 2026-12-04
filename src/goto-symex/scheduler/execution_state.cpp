@@ -1383,8 +1383,6 @@ bool execution_statet::partial_order_update(
     written = shared_pointees(pointer);
   if (written.empty())
     return false;
-  for (const expr2tc &sym : written)
-    claim_local_live(pointer, sym);
 
   // Evaluate the value, the indices and the pointer first: what they read of
   // a written object was recorded as a separate read, which another thread's
@@ -1420,7 +1418,10 @@ bool execution_statet::partial_order_update(
   std::vector<std::pair<expr2tc, expr2tc>> updates;
   if (!cur_state->guard.is_false())
     for (const expr2tc &sym : written)
+    {
+      claim_local_live(pointer, sym);
       updates.emplace_back(sym, fresh_shared_value(sym));
+    }
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old] : updates)
   {
