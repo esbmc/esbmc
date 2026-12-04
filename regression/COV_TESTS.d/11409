@@ -1,2 +1,4 @@
+regression/esbmc-unix/github_11409
+regression/esbmc-unix/github_11409_fail
 regression/esbmc-unix/partial_order_argv_index
 regression/esbmc-unix/partial_order_argv_index_fail
