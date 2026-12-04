@@ -1088,14 +1088,23 @@ expr2tc assigned_pointer(expr2tc lhs)
   return is_dereference2t(lhs) ? to_dereference2t(lhs).value : expr2tc();
 }
 
-/// The shared globals that \p lhs, a pointer target dereferenced into a
-/// choice between objects (a call's result slot), may name.
+/// The object or choice of objects an already dereferenced \p lhs writes,
+/// seen through casts, elements, fields and byte extracts.
+expr2tc dereferenced_root(expr2tc lhs)
+{
+  for (lhs = whole_object(strip_lvalue_casts(lhs)); is_byte_extract2t(lhs);)
+    lhs = whole_object(strip_lvalue_casts(to_byte_extract2t(lhs).source_value));
+  return lhs;
+}
+
+/// The shared globals that \p lhs, a pointer target dereferenced before the
+/// assignment (a call's result slot), may name.
 void chosen_objects(
   const expr2tc &lhs,
   const namespacet &ns,
   std::set<expr2tc> &objects)
 {
-  const expr2tc e = whole_object(strip_lvalue_casts(lhs));
+  const expr2tc e = dereferenced_root(lhs);
   if (is_if2t(e))
   {
     chosen_objects(to_if2t(e).true_value, ns, objects);
@@ -1322,7 +1331,7 @@ bool execution_statet::partial_order_update(
   const expr2tc pointer = assigned_pointer(assign.target);
   if (!is_nil_expr(pointer))
     written = shared_pointees(pointer);
-  else if (is_if2t(whole_object(strip_lvalue_casts(assign.target))))
+  else if (!is_symbol2t(whole_object(strip_lvalue_casts(assign.target))))
     chosen_objects(assign.target, ns, written);
   if (written.empty())
     return false;
