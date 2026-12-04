@@ -13702,6 +13702,26 @@ this Z3. Not kept; only R152's fix is. Not done: which part of the formula
 the solver spends the time on (the arm form's offset is `off % 128`, the word
 store's `(off % 128) / 8`), `arr`, `altera_jtaguart`, Bitwuzla.
 
+**Item 2, build recipe and re-measure (2026-12-04, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, LLVM 18, master `85749da12`).** The previous entry's
+build failure is an environment problem with a fix. `apt-get install
+libboost-all-dev libz3-dev z3 libclang-18-dev llvm-18-dev bison flex libfmt-dev
+libedit-dev` supplies the dependencies, and the bundled 32-bit libc model needs
+`libc6-dev-i386` and, with LLVM 18, `-DENABLE_BUNDLE_LIBC_32BIT=Off` (its
+`neon.c` uses `_Float16`, which LLVM 18 rejects under `--32`). Configured with
+`-DENABLE_Z3=On -DENABLE_PYTHON_FRONTEND=Off -DCMAKE_BUILD_TYPE=Release`, 4
+cores, `ninja esbmc` finishes in about 15 minutes. The probe of §16.6 (eight
+stores, `--no-slice --unwind 1 --smt-formula-only`, the three flags there, 39
+assignments, one run each) still reproduces. Symex time, `int` M = 128 / 256 /
+512: 0.17 / 0.60 / 1.18 s; `arr`: 1.29 / 3.72 / 7.71 s. Nothing was changed.
+Reading `symex_assign_member_arms` showed why item 2 is not a one-run change:
+the arms reach it already split per member by the dereference layer, with the
+byte offset inside each arm's condition, so a byte-update route needs the
+offset and width as one value at the call site, and `symex_assign_if` does not
+have them. Next step: make the dereference layer hand over that pair for a
+`is_flat_integer_struct` base, then wire the branch. Not done: that, item 2,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
