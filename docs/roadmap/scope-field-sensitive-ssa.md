@@ -3335,6 +3335,11 @@ violation, abort or segmentation fault.
   splits no object; the `--program-only` equations hold the same steps in a
   different order, apart from run-to-run `ESBMC_unpack_temp_<address>` names
   (§8.60's reordering row).
+- A separate run of the `regression/esbmc` and `regression/esbmc-cpp/cpp`
+  `CORE` subset (3923 tests, same build) also saw C `github_2312_9`
+  (`--unwind 20 --no-unwinding-assertions`) time out at 20 s with the flag
+  only. Run alone with a 150 s limit it reports `VERIFICATION SUCCESSFUL` both
+  ways, 19 s without the flag and 18 s with it: a 20 s boundary case.
 
 Not measured: the remaining 7577 Python tests under this build (§8.63),
 Bitwuzla under an assert-enabled build beyond §8.58's sample, SV-COMP. The
