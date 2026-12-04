@@ -1700,7 +1700,7 @@ bool execution_statet::partial_order_exit(
   {
     // The trampoline stored what the start function returned.
     const symbolt *values = ns.lookup("c:@__ESBMC_pthread_end_values");
-    const type2tc type = migrate_type(values->get_type());
+    const type2tc type = migrate_symbol_type(*values);
     record_end_value(index2tc(
       to_array_type(type).subtype,
       symbol2tc(type, values->id),

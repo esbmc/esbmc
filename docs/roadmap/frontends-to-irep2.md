@@ -5215,3 +5215,32 @@ assignment, so it reads the flag before it is declared. That is the pass's instr
 its types, and is left for a separate fix.
 
 Not run: SV-COMP, other solvers, the full `-L esbmc` suite.
+
+## 107. Seven symbol-type reads in goto-programs and symex take the stored IREP2 form (2026-12-04)
+
+Seven sites read a symbol's legacy type only to migrate it forward: `lower_longjmp`'s `global`,
+`remove_exceptions`' `mk_global`, its two `direct_base_offset` lookups of a derived class's tag
+and its vtable symbol, `intrinsic_init_thread_local`'s left-hand side, and
+`execution_statet::partial_order_exit`'s read of `__ESBMC_pthread_end_values`. They now call
+`migrate_symbol_type`, which returns the stored `get_type2()` and, in an asserting build, checks
+that it survives the legacy round trip. When the legacy form was written last, `get_type2()` is
+`migrate_type(get_type())` by construction; when the IREP2 form was, the two agree wherever that
+round trip is stable.
+
+A temporary probe compared `migrate_type(get_type())` with `get_type2()` at each site over 614
+regression inputs (`longjmp` users, `__thread` users, `--partial-order` tests, `try_catch` and the
+other C++ tests that throw): 7 261 calls, every site reached (`longjmp` 64, `mk_global` 1 392,
+derived-tag lookups 239, vtable 20, thread-local seed 5 029, end values 517), no mismatch. The full
+verification output of the same inputs matches master, aside from timing lines, witness UUIDs, the
+order of `--parallel-solving` log lines, and four inputs that hit a 60 s cap on master's run but
+not on this one.
+
+`thread_local_struct_seed{,_fail}` pin the per-thread seed of a struct-typed `__thread` global with
+a non-zero initialiser, which the existing `int`-typed tests did not: skipping the seed fails the
+first, and seeding with zero fails the first and makes the second pass.
+
+Not changed: `intrinsic_init_thread_local` still reads the initial value from the legacy
+`get_value()` and falls back to the legacy `gen_zero`, which returns nil for a symbol type where
+`gen_zero(type2tc)` aborts (the same blocker as `make_exception_storage`, §105).
+
+Not run: SV-COMP, other solvers, the full suite.
