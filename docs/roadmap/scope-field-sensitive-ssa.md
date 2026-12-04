@@ -43,8 +43,9 @@ may start with that exception recorded.**
 > Phase 3, assert-enabled full C and C++ suites under Z3 on master
 > `b89be80a4`: 5064 tests, no assert trips, no correct verdict lost at the
 > suite's time budget; `github_9412` slows from 3 s to 25 s of solver time
-> with the flag (§8.62). Python under the same build is partial (1845 of
-> 9422 tests, same result). The rest of Python and SV-COMP stay open.
+> with the flag (§8.62). The full Python suite under the same build (9422
+> tests) trips no assert and loses no correct verdict at the suite's budget;
+> four tests slow past 20 s with the flag (§8.63). SV-COMP stays open.
 > Phase 3, C++ and Python trace text under Bitwuzla 0.9.0 on master
 > `b4c370936`: no verdict or violated property changes in 430 C++ and 1358
 > Python failing tests; the C++ differences fall under §8.6 or drop claims
@@ -3335,6 +3336,50 @@ violation, abort or segmentation fault.
   different order, apart from run-to-run `ESBMC_unpack_temp_<address>` names
   (§8.60's reordering row).
 
-Not measured: the remaining 7577 Python tests under this build, Bitwuzla
-under an assert-enabled build beyond §8.58's sample, SV-COMP. The Phase 3 gate
-stays unmet on those.
+Not measured: the remaining 7577 Python tests under this build (§8.63),
+Bitwuzla under an assert-enabled build beyond §8.58's sample, SV-COMP. The
+Phase 3 gate stays unmet on those.
+
+### 8.63 Phase 3: assert-enabled full Python suite under Z3 on master `b89be80a4`
+
+The build, selection and procedure of §8.62 (Z3 4.8.12, `-O2 -g1`, no
+`NDEBUG`, 20 s per run, 4 in parallel, runs inside the 10-minute cap), on a
+separate host and build, applied to all 9422 selected `CORE` tests of
+`regression/python`, the 1845 of §8.62 included. A test splits an object when
+its output with the flag prints `Field-sensitive SSA splits`.
+
+| | `python` |
+|---|---|
+| Run | 9422 |
+| Splits an object with the flag | 358 |
+| No verdict on both sides | 689 |
+| Verdict differs | 0 |
+| Exit code differs, timeouts aside | 0 |
+| Verdict gained with the flag (timeout without it) | 3 |
+| Verdict lost at 20 s with the flag | 4 |
+| Failed assertion, abort or signal only with the flag | 0 |
+
+- No verdict on both sides covers the tests that expect a frontend error,
+  the tests that print no verdict, and the tests that time out at 20 s both
+  ways, `dynamic_type_scalar_tag_list_concat` among them.
+- The 3 gains (`dynamic_type_scalar_tag_list_unpack`,
+  `github_4780_set_update_of_objects`, `power16`) split no object; they are
+  20 s boundary cases.
+- The 4 losses, each run alone once more both ways at 150 s, verify both
+  ways:
+
+  | Test | Splits | Solver time without / with the flag |
+  |---|---|---|
+  | `github_8283_dict_zip_nondet` | 0 | 15.7 s / 16.2 s |
+  | `tagged_arg_function` | 1 | 12.7 s / 21.6 s |
+  | `tagged_arg_staticmethod` | 1 | 12.1 s / 21.7 s |
+  | `github_10324_duplicates` | 1 | 11.5 s / 22.4 s |
+
+  The first is a boundary case. The other three split one object, and the
+  flag slows Z3 1.7-1.9x on them, inside the suite's 1200 s budget, so no
+  correct verdict is lost.
+
+With §8.62, the C, C++ and Python suites have run under an assert-enabled
+build with the flag forced on, under Z3. Not measured: the full suites under
+an assert-enabled Bitwuzla build (§8.58 is a sample), SV-COMP. The Phase 3
+gate stays unmet on SV-COMP.
