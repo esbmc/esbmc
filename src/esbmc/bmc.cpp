@@ -36,15 +36,16 @@
 #include <goto-symex/symex_invariant.h>
 #include <goto-symex/trace/goto_trace.h>
 #include <goto-symex/equation/features.h>
+#include <goto-symex/equation/memory_model_rounds.h>
 #include <goto-symex/equation/memory_model_sc.h>
 #include <goto-symex/trace/sarif.h>
 #include <goto-symex/equation/symex_symmetry.h>
-#include <goto-symex/trace/xml_goto_trace.h>
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/irep/location.h>
@@ -166,23 +167,17 @@ static bool reports_multi_property_verdict(const optionst &options)
          !strategy_owns_property_table(options);
 }
 
-/// Record what a solver's UNSAT earned \p property. Only a proof needs backing:
-/// where withholds_proofs() says the phase cannot make one, the claim stays
-/// undecided. A vacuous discharge is not a proof but a diagnosis of the path,
-/// which a bounded round establishes as well as a conclusive one, so it is
-/// recorded either way -- and it has to be, since a k-step run reports the
-/// vacuity nowhere else.
+/// Record the proof a solver's UNSAT earned \p property, unless
+/// withholds_proofs() says the phase cannot make one, in which case the claim
+/// stays undecided.
 static void record_discharge(
   bool withhold_proofs,
   const std::string &property,
-  property_verdictt verdict,
-  const property_locationt &loc,
-  const std::string &note = "")
+  const property_locationt &loc)
 {
-  if (withhold_proofs && verdict == property_verdictt::Passed)
-    return;
-
-  goto_functionst::property_verdicts.record(property, verdict, loc, note);
+  if (!withhold_proofs)
+    goto_functionst::property_verdicts.record(
+      property, property_verdictt::Passed, loc);
 }
 
 /// The closing line of a report that does not account for every property.
@@ -245,7 +240,11 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   // The next block will initialize the algorithms used for the analysis.
   {
     const bool partial_order = opts.get_bool_option("partial-order");
-    if (partial_order)
+    if (partial_order && !opts.get_option("rounds").empty())
+      algorithms.emplace_back(
+        std::make_unique<memory_model_roundst>(
+          std::stoul(opts.get_option("rounds"))));
+    else if (partial_order)
       algorithms.emplace_back(
         std::make_unique<memory_model_sct>(
           opts.get_bool_option("data-races-check"),
@@ -873,24 +872,6 @@ smt_resultt bmct::check_vacuity(symex_target_equationt &local_eq) const
   local_eq.convert(
     *solver, symex_target_equationt::assertion_modet::PathReachable);
   return solver->dec_solve();
-}
-
-// True when a discharged claim is a candidate for vacuity probing. Vacuity
-// asks whether a claim held only because its path was dead, which is a
-// question about what the user meant to state -- so the probe is limited to
-// claims the user wrote. An auto-generated safety check (overflow, array
-// bounds, ...) discharged on an unreachable failure path is the intended
-// result, not a warning, and every correct program with bounded arithmetic
-// produces some (#5327). Naming the admitted claims rather than the rejected
-// ones also keeps a newly added built-in check from poisoning verdicts.
-// Excluded for a second reason: the loop-invariant pass's own synthetic
-// assertions sit under an ASSUME(false) terminator, so any claim after the
-// first loop's inductive step would always probe vacuous.
-static bool is_vacuity_probe_candidate(const std::string &claim_property)
-{
-  return claim_property == "assertion" ||
-         claim_property == "contract ensures" ||
-         claim_property == "assigns compliance";
 }
 
 static bool is_shown_in_program(const symex_target_equationt::SSA_stept &step)
@@ -2392,6 +2373,79 @@ bool bmct::proves_loop_invariants() const
          proves_the_program();
 }
 
+bool bmct::probe_vacuity(
+  symex_target_equationt &eq,
+  const claim_slicer &claim,
+  bool warn)
+{
+  const smt_resultt result =
+    is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq);
+  const bool vacuous = result == P_UNSATISFIABLE;
+
+  std::lock_guard lock(vacuity_mutex);
+  vacuity_probet &probe =
+    vacuity_probes[{claim.claim_key, claim.claim_instance}];
+  probe.claim = claim.claim_cstr;
+  probe.loc = claim.claim_ploc;
+  probe.warn |= warn;
+  probe.vacuous |= vacuous;
+  // --slice-assumes drops assumptions the path depends on.
+  probe.reached |=
+    result == P_SATISFIABLE && !options.get_bool_option("slice-assumes");
+  return vacuous;
+}
+
+void bmct::note_live_claims(const symex_target_equationt &eq)
+{
+  if (!options.get_bool_option("check-vacuity"))
+    return;
+  std::lock_guard lock(vacuity_mutex);
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assert() && !step.instance.empty())
+      live_claims.insert(
+        property_key(*step.source.pc, id2string(step.comment)));
+}
+
+bool bmct::is_dead_copy(const claim_slicer &claim) const
+{
+  // #11368: symex gives such a copy no instance.
+  return options.get_bool_option("check-vacuity") &&
+         claim.claim_instance.empty();
+}
+
+void bmct::report_vacuous_claims()
+{
+  static const std::string causes =
+    "possible causes include an over-constrained loop invariant, requires "
+    "clause, or upstream assume";
+  std::set<std::string> reported;
+  for (const auto &[id, probe] : vacuity_probes)
+  {
+    const std::string &key = id.first;
+    if (
+      !probe.vacuous || probe.reached ||
+      (id.second.empty() && live_claims.count(key)) ||
+      !reported.insert(key).second)
+      continue;
+
+    vacuity_detected = true;
+    if (probe.warn)
+      log_warning(
+        "Vacuous discharge: claim '{}' has unsatisfiable path assumptions; "
+        "{}.",
+        probe.claim,
+        causes);
+    else
+      // Recorded even where proofs are withheld: a k-step run reports the
+      // vacuity nowhere else.
+      goto_functionst::property_verdicts.record(
+        key,
+        property_verdictt::Unknown,
+        probe.loc,
+        "vacuous discharge: path assumptions are unsatisfiable; " + causes);
+  }
+}
+
 bool bmct::proves_the_program() const
 {
   return !vacuity_detected && !ltl_uninstrumented && run_fully_proved(options);
@@ -2507,10 +2561,34 @@ void bmct::report_result(smt_resultt &res)
   }
 }
 
+void bmct::write_pending_sarif()
+{
+  if (
+    dead_store_sarif_written ||
+    (dead_store_advisories.empty() && sarif_violation_list.empty()) ||
+    options.get_option("sarif-output").empty())
+    return;
+  sarif_violation_report(options, sarif_violation_list, dead_store_advisories);
+  dead_store_sarif_written = true;
+}
+
+void bmct::record_sarif_violations(const goto_tracet &trace, bool is_goto_cov)
+{
+  if (is_goto_cov || options.get_option("sarif-output").empty())
+    return;
+  std::lock_guard lock(sarif_violation_mutex);
+  for (auto &v : sarif_violations(trace))
+    if (
+      std::find(sarif_violation_list.begin(), sarif_violation_list.end(), v) ==
+      sarif_violation_list.end())
+      sarif_violation_list.push_back(std::move(v));
+}
+
 smt_resultt bmct::start_bmc()
 {
   std::shared_ptr<symex_target_equationt> eq;
   smt_resultt res = run(eq);
+  report_vacuous_claims();
 
   // The dead-code advisory is emitted here, once, rather than from
   // report_coverage inside multi_property_check: that runs per thread
@@ -2571,14 +2649,7 @@ smt_resultt bmct::start_bmc()
   // emission. Emit an advisory-only SARIF document here if none was written
   // with a trace, so the advisory is not silently dropped (the textual
   // advisory prints unconditionally in the driver).
-  if (
-    !dead_store_sarif_written && !dead_store_advisories.empty() &&
-    !options.get_option("sarif-output").empty())
-  {
-    goto_tracet empty_trace;
-    sarif_goto_trace(options, ns, empty_trace, dead_store_advisories);
-    dead_store_sarif_written = true;
-  }
+  write_pending_sarif();
 
   if (symex)
   {
@@ -2985,6 +3056,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     }
 
     seed_property_verdicts(*eq);
+    note_live_claims(*eq);
 
     if (
       options.get_bool_option("program-only") ||
@@ -3098,15 +3170,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
         if (!is_vacuity_probe_candidate(keeper.claim_property))
           continue;
 
-        if (check_vacuity(vac_eq) == P_UNSATISFIABLE)
-        {
-          log_warning(
-            "Vacuous discharge: claim '{}' has unsatisfiable path "
-            "assumptions; possible causes include an over-constrained loop "
-            "invariant, requires clause, or upstream assume.",
-            keeper.claim_cstr);
-          vacuity_detected = true;
-        }
+        probe_vacuity(vac_eq, keeper, /*warn=*/true);
       }
     }
 
@@ -3432,11 +3496,8 @@ static void prioritize_source_claims(
       ++counter;
       if (counter > remaining_claims)
         break;
-      const std::string file = step.source.pc->location.get_file().as_string();
-      const bool is_library =
-        file.find("c2goto/library") != std::string::npos ||
-        file.find("/library/") != std::string::npos;
-      is_user[counter] = !is_library;
+      is_user[counter] = !file_operations::is_model_source(
+        step.source.pc->location.get_file().as_string());
     }
     std::stable_sort(jobs.begin(), jobs.end(), [&is_user](size_t a, size_t b) {
       return is_user[a] && !is_user[b];
@@ -3552,7 +3613,6 @@ smt_resultt bmct::multi_property_check(
   // Initial values
   smt_resultt final_result = P_UNSATISFIABLE;
   std::mutex result_mutex;
-  std::atomic<size_t> ce_counter{0};
   // How many claims this run has decided (a solver verdict came back), for the
   // partial report of a loop that did not finish.
   std::atomic<size_t> decided_claims{0};
@@ -3680,7 +3740,7 @@ smt_resultt bmct::multi_property_check(
    * 3. Generate a Counter-Example (or Witness)
    *
    * This job also affects the environment by using:
-   * - &ce_counter: for generating the Counter Example file name
+   * - ce_counter: for generating the Counter Example file name
    * - &final_result: if the current instance is SAT, then we known that the
    * current k contains a bug
    *
@@ -3689,7 +3749,6 @@ smt_resultt bmct::multi_property_check(
    */
   auto job_function = [this,
                        &eq,
-                       &ce_counter,
                        &decided_claims,
                        &final_result,
                        &result_mutex,
@@ -3817,11 +3876,7 @@ smt_resultt bmct::multi_property_check(
                                cone_key,
                                cached_proof))
     {
-      record_discharge(
-        withhold_proofs,
-        claim.claim_key,
-        property_verdictt::Passed,
-        claim_ploc);
+      record_discharge(withhold_proofs, claim.claim_key, claim_ploc);
 
       // A reused proof has to leave the run in the state a fresh one would,
       // or a warm k-induction / --incremental-bmc run keeps re-symexing the
@@ -3916,9 +3971,7 @@ smt_resultt bmct::multi_property_check(
       options.get_bool_option("check-vacuity") &&
       is_vacuity_probe_candidate(claim.claim_property))
     {
-      is_vacuous = (check_vacuity(local_eq) == P_UNSATISFIABLE);
-      if (is_vacuous)
-        vacuity_detected = true;
+      is_vacuous = probe_vacuity(local_eq, claim, /*warn=*/false);
     }
 
     proof_cache_store(
@@ -3942,15 +3995,11 @@ smt_resultt bmct::multi_property_check(
     if (!is_cov_silent)
     {
       if (solver_result == P_UNSATISFIABLE)
-        record_discharge(
-          withhold_proofs,
-          claim.claim_key,
-          is_vacuous ? property_verdictt::Unknown : property_verdictt::Passed,
-          claim_ploc,
-          is_vacuous ? "vacuous discharge: path assumptions are unsatisfiable; "
-                       "possible causes include an over-constrained loop "
-                       "invariant, requires clause, or upstream assume"
-                     : "");
+      {
+        // report_vacuous_claims() records a vacuous one.
+        if (!is_vacuous)
+          record_discharge(withhold_proofs, claim.claim_key, claim_ploc);
+      }
       else if (solver_result == P_SATISFIABLE)
       {
         solver_ptr = &record_satisfiable_claim(
@@ -4146,6 +4195,7 @@ smt_resultt bmct::multi_property_check(
           generate_html_report(witness_id, ns, w.trace, options);
         if (want_json)
           generate_json_report(witness_id, ns, w.trace);
+        record_sarif_violations(w.trace, is_goto_cov);
         if (want_pytest)
           pytest_gen.collect(local_eq, *solver_ptr);
         if (want_ctest)

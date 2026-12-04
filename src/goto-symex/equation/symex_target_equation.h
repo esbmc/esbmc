@@ -72,7 +72,8 @@ public:
     const std::string &msg,
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
-    unsigned loop_number) override;
+    unsigned loop_number,
+    const irep_idt &instance) override;
 
   void renumber(
     const expr2tc &guard,
@@ -85,7 +86,8 @@ public:
     step_typet type,
     const expr2tc &symbol,
     const sourcet &source,
-    const expr2tc &old = expr2tc()) override;
+    const expr2tc &old = expr2tc(),
+    const expr2tc &footprint = expr2tc()) override;
 
   // `runtime_encoded_equationt` overrides `convert` and supports only the
   // default mode; incremental BMC callers must run probes through the
@@ -118,6 +120,9 @@ public:
   public:
     sourcet source;
     symex_targett::step_typet type;
+    /// An assertion's goto_symex_statet::instance_key(), under --check-vacuity;
+    /// empty for a claim symex kept on a path an assumption made dead.
+    irep_idt instance;
 
     bool is_assert() const
     {
@@ -225,6 +230,7 @@ public:
     SSA_stept(const SSA_stept &o)
       : source(o.source),
         type(o.type),
+        instance(o.instance),
         guard(o.guard),
         lhs(o.lhs),
         rhs(o.rhs),
@@ -307,6 +313,7 @@ public:
       : step(step),
         source(step.source),
         type(step.type),
+        instance(step.instance),
         guard(step.guard),
         lhs(step.lhs),
         rhs(step.rhs),
@@ -323,6 +330,7 @@ public:
     const SSA_stept &step;
     const sourcet &source;
     const symex_targett::step_typet &type;
+    const irep_idt &instance;
     const expr2tc &guard, &lhs, &rhs, &original_lhs, &havoc_entry;
     const irep_idt &comment;
     expr2tc cond, original_rhs;
@@ -463,6 +471,8 @@ public:
   std::unique_ptr<solver_statet> solver_state;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
+  /// First step flushed so far; steps spliced in front of it were not encoded.
+  SSA_stepst::iterator cvt_first;
 };
 
 extern inline bool operator<(

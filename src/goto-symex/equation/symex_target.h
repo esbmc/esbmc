@@ -35,6 +35,10 @@ public:
     ATOMIC_END,
     LOCK,
     UNLOCK,
+    // A pthread_mutex_trylock that found its mutex held.
+    BUSY,
+    // A pthread_rwlock_rdlock: it excludes write locks only.
+    RDLOCK,
     HALT
   };
 
@@ -102,18 +106,22 @@ public:
     const std::string &msg,
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
-    unsigned loop_number) = 0;
+    unsigned loop_number,
+    const irep_idt &instance) = 0;
 
   /// Record a --partial-order event. \p symbol is the SSA symbol a shared
   /// read or write accesses, the thread id a spawn creates or a join waits
   /// for, and nil for an atomic-section event or a halt. A write that updates
   /// part of an object also reads it: \p old names the value it updates.
+  /// \p footprint is the element or field of the object the access touches,
+  /// with its indices renamed, or nil for all of it.
   virtual void event(
     const expr2tc &guard,
     step_typet type,
     const expr2tc &symbol,
     const sourcet &source,
-    const expr2tc &old = expr2tc()) = 0;
+    const expr2tc &old = expr2tc(),
+    const expr2tc &footprint = expr2tc()) = 0;
 
   // Renumber the pointer object of a given symbol
   virtual void renumber(

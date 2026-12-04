@@ -46,11 +46,13 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
 {
   num_instructions = state.num_instructions;
   thread_ended = state.thread_ended;
+  guard_assumed_false = state.guard_assumed_false;
   guard = state.guard;
   global_guard = state.global_guard;
   source = state.source;
   variable_instance_nums = state.variable_instance_nums;
   loop_iterations = state.loop_iterations;
+  spawn_site = state.spawn_site;
   function_unwind = state.function_unwind;
   use_value_set = state.use_value_set;
   no_propagation = state.no_propagation;
@@ -332,6 +334,19 @@ static bool is_immutable_value(const expr2tc &expr)
  * pre-#7597 folding is unchanged. */
 static constexpr unsigned symbolic_chain_bound = 1024;
 
+/// A read out of another object's member or element, as wide as a pointer: it
+/// may hold an address round-tripped through an integer, and value_sett
+/// resolves it against that object's current points-to set, which has moved on
+/// by the time a copy is read (#10981).
+static bool is_pointer_width_member_read(const expr2tc &e)
+{
+  const expr2tc *b = &e;
+  while (is_typecast2t(*b))
+    b = &to_typecast2t(*b).from;
+  return (is_member2t(*b) || is_index2t(*b)) && is_bv_type((*b)->type) &&
+         (*b)->type->get_width() >= config.ansi_c.pointer_width();
+}
+
 /// Whether a `with` update value may be carried, counting in @p symbolic the
 /// ones only is_immutable_value accepts -- the class #7597 admits, and the one
 /// symbolic_chain_bound caps.
@@ -340,6 +355,8 @@ static bool update_may_propagate(
   const expr2tc &value,
   unsigned &symbolic)
 {
+  if (is_pointer_width_member_read(value))
+    return false;
   if (state.constant_propagation(value))
     return true;
   if (!is_immutable_value(value))
@@ -1129,6 +1146,47 @@ static bool extends_carried_chain(
   return to_with2t(rhs).source_value.get() == carried.get();
 }
 
+/// Symbols and integer constants combined by casts and arithmetic.
+static bool is_carried_index(const expr2tc &e)
+{
+  if (is_symbol2t(e) || is_constant_int2t(e))
+    return true;
+  if (!is_typecast2t(e) && !is_arith_expr(e))
+    return false;
+  bool carried = true;
+  e->foreach_operand([&carried](const expr2tc &op) {
+    carried = carried && is_carried_index(op);
+  });
+  return carried;
+}
+
+/// A symbol, a constant aggregate, or an index or member of one, with an
+/// index that is_carried_index accepts.
+static bool is_carried_pointer_read(const expr2tc &e)
+{
+  if (is_symbol2t(e) || is_constant_array2t(e) || is_constant_struct2t(e))
+    return true;
+  if (is_index2t(e))
+    return is_carried_pointer_read(to_index2t(e).source_value) &&
+           is_carried_index(to_index2t(e).index);
+  if (is_member2t(e))
+    return is_carried_pointer_read(to_member2t(e).source_value);
+  return false;
+}
+
+/// `(uintptr_t)r` for a pointer read `r`, which level2t::rename carries only
+/// while every symbol in `r` stays at its generation, so that `(T *)a` folds
+/// back to `r`.
+static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
+{
+  if (!is_typecast2t(e) || !is_scalar_type(e) || is_pointer_type(e))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  return is_pointer_type(from) && is_carried_pointer_read(from) &&
+         config.ansi_c.cheri == configt::ansi_ct::CHERI_OFF &&
+         e->type->get_width() == config.ansi_c.pointer_width();
+}
+
 /// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
 /// with the @p updates to carry over the name it defines instead.
 /// @p extends_carried: @p rhs extends @p lhs's carried array chain.
@@ -1139,6 +1197,8 @@ static expr2tc propagated_value(
   bool extends_carried,
   std::vector<const with2t *> &updates)
 {
+  if (is_pointer_width_int_of_pointer_read(rhs) && state.propagation_enabled())
+    return rhs;
   if (
     extends_carried ? !extension_propagates(state, rhs)
                     : !state.constant_propagation(rhs))
@@ -1211,7 +1271,15 @@ void goto_symex_statet::assignment(
   {
     // update value sets
     expr2tc l1_rhs = shallow_array_update(rhs, l1_lhs, extends_carried);
-    level2.get_original_name(l1_rhs);
+    // value_sett::assign reads only the arms of an if, never its condition.
+    if (is_if2t(l1_rhs))
+    {
+      if2t &ite = to_if2t(l1_rhs);
+      level2.get_original_name(ite.true_value);
+      level2.get_original_name(ite.false_value);
+    }
+    else
+      level2.get_original_name(l1_rhs);
 
     value_set.assign(l1_lhs, l1_rhs);
   }
@@ -1616,6 +1684,23 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
     os << spaces << "Next instruction to be executed:" << "\n";
     source.pc->output_instruction(ns, "", os);
   }
+}
+
+std::string goto_symex_statet::instance_key() const
+{
+  // Addresses, not location numbers: --bidirectional renumbers mid-run.
+  std::ostringstream key;
+  key << spawn_site;
+  for (const framet &frame : call_stack)
+  {
+    // The top-level frame has no call site (see gen_stack_trace()).
+    if (!frame.function_identifier.empty() && frame.calling_location.is_set)
+      key << '/' << &*frame.calling_location.pc;
+    for (const auto &[loop, count] : frame.unwinds)
+      key << ' ' << loop << '=' << integer2string(count);
+  }
+  key << '/' << &*source.pc;
+  return key.str();
 }
 
 std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const

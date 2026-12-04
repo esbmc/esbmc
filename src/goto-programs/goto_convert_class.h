@@ -27,6 +27,9 @@ public:
   /// body dispatcher so it gates an assignment exactly as convert_assign does.
   static bool has_atomic_read(const exprt &expr, const namespacet &ns);
 
+  static bool is_atomic_symbol(const expr2tc &expr, const namespacet &ns);
+  static bool has_atomic_read(const expr2tc &expr, const namespacet &ns);
+
   goto_convertt(contextt &_context, optionst &_options)
     : context(_context),
       options(_options),

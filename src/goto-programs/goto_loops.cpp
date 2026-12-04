@@ -54,6 +54,10 @@ bool check_var_name(const expr2tc &expr)
   symbol2t s = to_symbol2t(expr);
   std::string identifier = s.thename.as_string();
 
+  // fesetround writes this global, so the loop modifies it (#11195).
+  if (identifier == "c:@__ESBMC_rounding_mode")
+    return true;
+
   std::size_t found = identifier.find("__ESBMC_");
   if (found != std::string::npos)
     return false;
@@ -91,6 +95,56 @@ bool check_var_name(const expr2tc &expr)
     return false;
 
   return true;
+}
+
+std::unordered_set<const goto_programt::instructiont *> loop_members(
+  const goto_programt &program,
+  goto_programt::const_targett head,
+  goto_programt::const_targett latch)
+{
+  using instructiont = goto_programt::instructiont;
+  // Forward from the head, never through it again, noting each edge taken.
+  std::unordered_set<const instructiont *> reached{&*head};
+  std::unordered_map<const instructiont *, std::vector<const instructiont *>>
+    predecessors;
+  std::vector<goto_programt::const_targett> work{head};
+  goto_programt::const_targetst successors;
+  while (!work.empty())
+  {
+    const goto_programt::const_targett from = work.back();
+    work.pop_back();
+    program.get_successors(from, successors);
+    // A run may go on past a failed assertion (--multi-property, #7900).
+    if (from->is_assert() && is_false(from->guard))
+      successors.push_back(std::next(from));
+    for (const goto_programt::const_targett &to : successors)
+    {
+      if (to == program.instructions.end())
+        continue;
+      predecessors[&*to].push_back(&*from);
+      if (reached.insert(&*to).second)
+        work.push_back(to);
+    }
+  }
+
+  // Back from every back edge to the head along those edges, stopping at the
+  // head: two back edges to one head make one loop. A loop around this one
+  // also re-enters the head, but not by a backward jump to it.
+  std::vector<const instructiont *> back{&*latch};
+  for (const instructiont *from : predecessors[&*head])
+    if (from->is_backwards_goto() && from->targets.front() == head)
+      back.push_back(from);
+  std::unordered_set<const instructiont *> members(back.begin(), back.end());
+  members.insert(&*head);
+  while (!back.empty())
+  {
+    const instructiont *to = back.back();
+    back.pop_back();
+    for (const instructiont *from : predecessors[to])
+      if (members.insert(from).second)
+        back.push_back(from);
+  }
+  return members;
 }
 
 void goto_loopst::find_function_loops()
@@ -138,8 +192,6 @@ void goto_loopst::create_function_loop(
   goto_programt::instructionst::iterator loop_head,
   goto_programt::instructionst::iterator loop_exit)
 {
-  goto_programt::instructionst::iterator it = loop_head;
-
   function_loops.push_front(loopst());
   function_loopst::iterator it1 = function_loops.begin();
 
@@ -151,21 +203,21 @@ void goto_loopst::create_function_loop(
   std::vector<irep_idt> function_names;
   function_names.push_back(function_name);
 
-  // Copy the loop body
-  std::size_t size = 0;
-  while (it != loop_exit)
+  if (members_only)
   {
-    // This should be done only when we're running k-induction
-    // Maybe a flag on the class?
-    get_modified_variables(it, it1, function_names);
-    ++it;
-
-    // Count the number of instruction
-    ++size;
+    const auto members = loop_members(goto_function.body, loop_head, loop_exit);
+    for (auto i = goto_function.body.instructions.begin();
+         i != goto_function.body.instructions.end();
+         ++i)
+      if (members.count(&*i))
+        get_modified_variables(i, it1, function_names);
   }
+  else
+    for (auto i = loop_head; i != loop_exit; ++i)
+      get_modified_variables(i, it1, function_names);
 
   // Include loop_exit
-  it1->set_size(size + 1);
+  it1->set_size(std::distance(loop_head, loop_exit) + 1);
 }
 
 /// True when a write target is storage reached through a pointer (`*p = ...`,
@@ -301,6 +353,24 @@ void goto_loopst::function_summaryt::bind_arguments(
   written_pointers = std::move(bound);
 }
 
+void goto_loopst::function_summaryt::drop_callee_locals(
+  const goto_functiont &callee)
+{
+  std::unordered_set<irep_idt, irep_id_hash> locals;
+  if (is_code_type(callee.type))
+    for (const irep_idt &name : to_code_type(callee.type).argument_names)
+      locals.insert(name);
+  for (const auto &instr : callee.body.instructions)
+    if (instr.is_decl())
+      locals.insert(to_code_decl2t(instr.code).value);
+
+  for (loopst::loop_varst *vars : {&modified, &unmodified})
+    for (auto it = vars->begin(); it != vars->end();)
+      it = is_symbol2t(*it) && locals.count(to_symbol2t(*it).thename)
+             ? vars->erase(it)
+             : std::next(it);
+}
+
 void goto_loopst::collect_loop_symbols(
   const expr2tc &expr,
   loopst::loop_varst &out) const
@@ -434,6 +504,7 @@ bool goto_loopst::summarise_call(
         written_ptrs.push_back(arg);
   callee_summary.bind_arguments(
     goto_functions.function_map.at(callee), call.operands);
+  callee_summary.drop_callee_locals(goto_functions.function_map.at(callee));
   merge_summary(callee_summary, local);
   return complete;
 }
@@ -604,6 +675,7 @@ void goto_loopst::get_modified_variables(
     compute_function_summary(identifier, function_names, summary);
     summary.bind_arguments(
       goto_functions.function_map.at(identifier), function_call.operands);
+    summary.drop_callee_locals(goto_functions.function_map.at(identifier));
     apply_callee_summary(*loop, summary, function_call);
   }
   else if (

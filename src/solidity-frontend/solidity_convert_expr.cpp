@@ -2918,9 +2918,9 @@ bool solidity_convertert::get_binary_operator_expr(
       if (get_expr(callee_arg_json, literal_type, size_expr))
         return true;
 
-      // get sizeof
+      // rhs is the calloc, of type void *, so size by the target's elements
       exprt size_of_expr;
-      get_size_of_expr(rt.subtype(), size_of_expr);
+      get_size_of_expr(lt.subtype(), size_of_expr);
 
       // do array copy
       side_effect_expr_function_callt acpy_call;

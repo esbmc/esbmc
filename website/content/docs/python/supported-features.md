@@ -102,7 +102,7 @@ This page is a reference of all Python language constructs, data structures, and
 - `insert(i, x)`: Insert at position; handles index at/beyond end, within bounds, and empty lists
 - `count(x)`: Return the number of occurrences of a value
 - `index(x[, start[, end]])`: Return the position of the first occurrence of a value; the optional `start`/`end` bounds search the slice `l[start:end]` and return the absolute index (CPython slice-clamping semantics), raising `ValueError` if not found
-- `in` operator: Membership testing (`2 in [1, 2, 3]`), including membership of a user-class instance by identity (`obj in [obj]`)
+- `in` operator: Membership testing (`2 in [1, 2, 3]`), including membership of a user-class instance by identity (`obj in [obj]`) for a class that, with its subclasses, defines no `__eq__`
 - `del l[i]`: Remove the element at a constant index; `del l[i:j]` removes a slice
 - **Slice assignment**: `l[i:j] = src` and the extended form `l[i:j:k] = src`, including grow/shrink replacement (step 1), step > 1 (CPython requires matching lengths), and negative step (`l[::-1] = src`)
 - `+` operator: List concatenation (`[1,2] + [3,4]`). A definite non-list right operand (`[1,2] + 3`, `[1,2] + "x"`) raises a catchable `TypeError`, matching CPython's `can only concatenate list (not "int") to list`; an unknown/`Any`-typed operand is left alone rather than misfiring on imprecise typing
@@ -385,14 +385,17 @@ Supported on a tagged variable:
 - **`x is None`**, folded against a literal `None` — a tagged variable never
   holds one.
 - **`==` between two tagged variables**, dispatched on the tag, with the numeric
-  arm fixed-width and the `str` arm under a compile-time bound. `bool` and
-  `int` compare equal, so `True == 1` holds as it does in CPython.
+  arm fixed-width and the `str` arm under a compile-time bound. `bool`,
+  `int` and `float` compare by value, so `True == 1` and `2.0 == 2` hold as they
+  do in CPython ([#10449](https://github.com/esbmc/esbmc/pull/10449)).
 - **`<`, `<=`, `>`, `>=`** against a literal and between two tagged variables,
   dispatched through a shared three-way result and composed against zero with
   the operator asked for. Comparing a tagged variable with a string literal
   reuses the literal's own length as the loop bound, so it stays a compile-time
-  constant. A type mismatch between two tagged operands raises `TypeError`.
-- **`+`, `-`, `*`, `/` against a literal**, numeric, plus string concatenation
+  constant. A `str` against a number raises `TypeError`; an `int` against a
+  `float` is compared exactly.
+- **`+`, `-`, `*`, `/` against a literal**, numeric (not for a tag holding a
+  `float`), plus string concatenation
   for `+`; **`+`, `-` and `/` between two tagged operands**, raising `TypeError`
   when either turns out non-numeric. The result of `+` is itself tagged, since
   whether it added or concatenated is not known until run time — and an
@@ -449,7 +452,7 @@ The `--strict-types` flag enables type compatibility validation for function arg
 | `reversed(iter)` | Lowered to an index-based `while` loop in `for` form; `reversed(range(...))` is rewritten to an equivalent forward `range(...)` |
 | `filter(pred, iter)` | Lowered to an index-based `while` loop guarded by `pred` in `for` form |
 | `map(f, iter)` | Lowered when the map is consumed whole and once — by `list()`, by unpacking (`a, b = map(int, xs)`) or by a `for` loop — including a map bound to a name whose only use is the next statement. A map read twice is refused, because a second pass over CPython's exhausted iterator yields nothing |
-| `hash(x)` | Equal arguments hash equally: an `int` hashes as CPython does (`n mod 2**61 - 1`, with `-1` mapped to `-2`) and a `str` through a deterministic model |
+| `hash(x)` | An `int` hashes as CPython does (`n mod 2**61 - 1`, with `-1` mapped to `-2`), a `str` through a deterministic model, and an instance whose class defines `__hash__` through that method (`-1` mapped to `-2`) ([#10930](https://github.com/esbmc/esbmc/pull/10930)); equal arguments of these kinds hash equally. An instance of a class that defines `__eq__` but not `__hash__` fails an `Unsupported:` check; any other instance gets an unconstrained value on each call |
 | `list()` | Zero-arg constructor lowers to an empty list literal. `list(iterable)` over a list, `range`, or tuple (`list((2, 3))`, `list(t)`) builds a real list; `list("abc")` over a constant string yields a list of single-character strings. `list(bytes)` is rejected with a clean diagnostic (CPython would produce a list of ints). |
 | `isinstance(obj, type)` | Runtime type checking, including over a [dynamically-typed](#dynamic-typing) variable. `isinstance(x, object)` is `True` unless the program defines its own class named `object` |
 | `float("nan")`, `float("inf")` | Special values (case-insensitive, whitespace-tolerant) |
@@ -543,7 +546,7 @@ See also: [Random Operational Model](/docs/python/random-operational-model)
 ## Collections Module (`collections`)
 
 - **`defaultdict(default_factory)`**: Dict subclass that returns a default value for missing keys; modelled as a plain `dict` with a nondeterministic default. When the dict has no value annotation, the value type is inferred from the factory or from a subscript assignment in the enclosing function: built-in type factories (`defaultdict(int)`, `float`, `bool`, `str`), nullary `lambda` factories whose body is a constant or a built-in constructor call (`defaultdict(lambda: float('inf'))`), and constant literal assignments (`d[k] = 5`, `0.0`, `True`, `"x"`) all map to the matching value type, so `min`/`max`/comparisons over `d[k]` no longer fall back to `char *`
-- **`Counter`**: Mapping of elements to integer counts, constructed empty (`Counter()`); supports `__getitem__` and `__setitem__` with `int`, `str` or `(int, int)` keys (a missing key reads 0), `values()`, `clear()`, `update()` with no argument, and boolean truthiness ([#10551](https://github.com/esbmc/esbmc/pull/10551), [#10697](https://github.com/esbmc/esbmc/pull/10697))
+- **`Counter`**: Mapping of elements to integer counts, constructed empty (`Counter()` or `Counter([])`; a non-empty argument fails a check, see [Limitations](/docs/python/limitations#collections-module)); supports `__getitem__` and `__setitem__` with `int`, `str` or `(int, int)` keys (a missing key reads 0), `values()`, `clear()`, `update()` with no argument, and boolean truthiness ([#10551](https://github.com/esbmc/esbmc/pull/10551), [#10697](https://github.com/esbmc/esbmc/pull/10697))
 - **`deque`**: List-backed double-ended queue; supports construction, indexing, `__setitem__`, `append()`, and the FIFO-front methods `popleft()` (front pop) and `appendleft()` (front insert), enabling FIFO/BFS patterns. Aliased imports such as `from collections import deque as Queue` resolve correctly
 - **`OrderedDict`**: Supports construction and basic indexing / `append` / `__setitem__`
 - **`namedtuple`**: a module-level `namedtuple` class is lowered to plain tuples: each constructor call becomes the tuple of its arguments in field order (keywords and constant `defaults=` included), and a field read on a name bound only by that constructor becomes a subscript. Other uses of the class, and field reads on values whose class is unknown, are refused

@@ -3,6 +3,7 @@
 
 #include <deque>
 #include <map>
+#include <set>
 #include <goto-programs/goto_program.h>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/engine/goto_symex.h>
@@ -268,6 +269,21 @@ public:
    *  @return Symex result holding every thread's steps and events
    */
   goto_symext::symex_resultt generate_partial_order_formula();
+
+  /** --partial-order: what each shared global pointer, by name, was seen to
+   *  point to at its writes, kept across the symex passes. A pass is stale
+   *  if a write added a target after a read of the pointer had missed it. */
+  struct partial_order_pointerst
+  {
+    std::map<irep_idt, std::set<expr2tc>> targets;
+    std::set<irep_idt> read;
+    bool stale = false;
+    /// The heap objects some pointer's targets name. Their accesses are
+    /// events.
+    std::set<irep_idt> heap;
+    /// The thread that allocates each heap object.
+    std::map<irep_idt, unsigned int> heap_owners;
+  } partial_order_pointers;
 
   /**
    *  Reset ex_state stack to unexplored state.

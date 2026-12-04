@@ -105,6 +105,23 @@ the next, by assigning non-deterministic values to all variables written in a
 loop body, assuming *k-1* invariants and checking the invariant at the *k*th
 iteration.
 
+In ESBMC, sequential `--k-induction` assumes a program claim on the first *k-1*
+unwindings of a loop and asserts it only on the last when the base case at the
+same *k* has already checked those iterations: the loop is the outermost one
+around the claim in a function that runs once per execution, and the base case
+cut no other loop at the bound. Elsewhere, and under `--k-induction-parallel`,
+`--termination` or a depth limit, the claim is asserted on every unwinding, so a
+property that is only *k*-inductive can stay `UNKNOWN`
+([#11191](https://github.com/esbmc/esbmc/pull/11191)).
+
+When the havoc cannot soundly stand for what earlier iterations did, ESBMC
+prints a warning ending `Disabling inductive step`, and only the base case and
+forward condition run: a violation is still found, but a correct program whose
+loops cannot be fully unwound ends `VERIFICATION UNKNOWN` at the last k-step.
+One such case is a loop that may `free`, `delete` or
+`realloc` heap memory, unless `--no-pointer-check` is given
+([#11400](https://github.com/esbmc/esbmc/pull/11400)).
+
 The algorithm starts at *k = 1* and increases it, incrementally analysing the
 program until it finds a bug (base case satisfiable), proves correctness (base
 case unsatisfiable and either the forward condition or inductive step

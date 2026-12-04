@@ -10,9 +10,11 @@
 #include <goto-symex/witness/witnesses.h>
 #include <goto-symex/testgen/pytest.h>
 #include <goto-symex/testgen/ctest.h>
+#include <goto-symex/trace/sarif.h>
 #include <langapi/language_ui.h>
 #include <list>
 #include <map>
+#include <mutex>
 #include <set>
 #include <solvers/smt/smt_result.h>
 #include <solvers/solve.h>
@@ -40,6 +42,10 @@ public:
   // its own document — so start_bmc() does not write a second one. There is a
   // single SARIF output path, so a second write would truncate the first.
   bool dead_store_sarif_written = false;
+  // Violations of every claim a --multi-property run solved, written to SARIF
+  // as one document by start_bmc().
+  std::vector<sarif_violation_t> sarif_violation_list;
+  std::mutex sarif_violation_mutex;
   enum ltl_res
   {
     ltl_res_good,
@@ -108,11 +114,40 @@ protected:
   /// Whether the invariant leaves one claim no way to be avoided (#10642).
   bool invariant_refutes(const symex_target_equationt &eq, size_t claim_index);
 
-  // Set by the vacuity probe when at least one kept claim discharged
-  // vacuously; consulted by report_result to map the final verdict from
-  // SUCCESSFUL to UNKNOWN. Atomic because multi_property_check writes from
-  // parallel job threads.
-  std::atomic<bool> vacuity_detected{false};
+  /// What the vacuity probes found for one execution of a claim. An
+  /// interleaving may be an infeasible schedule, so an execution is vacuous
+  /// only if no interleaving reached it (#11330).
+  struct vacuity_probet
+  {
+    std::string claim;
+    property_locationt loc;
+    bool warn = false;
+    bool vacuous = false;
+    bool reached = false;
+  };
+  /// Keyed by claim key and SSA_stept::instance.
+  std::map<std::pair<std::string, irep_idt>, vacuity_probet> vacuity_probes;
+  /// Claims symex emitted on a live path in some equation of the run, probed
+  /// or not: each overrules the claim's dead-path copies.
+  std::set<std::string> live_claims;
+  void note_live_claims(const symex_target_equationt &eq);
+  /// A copy symex kept on a dead path: unreachable by construction.
+  bool is_dead_copy(const claim_slicer &claim) const;
+  std::mutex vacuity_mutex;
+
+  /// Probes the discharged claim kept in \p eq; returns whether it is vacuous.
+  /// Safe to call from multi_property_check's parallel job threads.
+  bool probe_vacuity(
+    symex_target_equationt &eq,
+    const claim_slicer &claim,
+    bool warn);
+
+  /// Reports the claims with an execution no interleaving reached.
+  void report_vacuous_claims();
+
+  // Set by report_vacuous_claims(); consulted by report_result to map the
+  // final verdict from SUCCESSFUL to UNKNOWN.
+  bool vacuity_detected = false;
 
   // Set when a violated claim was only violated downstream of a
   // --loop-invariant-check havoc; consulted by report_result to map a verdict
@@ -276,6 +311,10 @@ private:
 
   /// Print goto_functionst::reported_verdicts in a section of their own.
   void report_reported_properties() const;
+  // Writes the SARIF document start_bmc() owes when no trace path wrote one.
+  void write_pending_sarif();
+  // Adds a --multi-property witness's violations to the SARIF document.
+  void record_sarif_violations(const goto_tracet &trace, bool is_goto_cov);
 
   /// Whether the run left paths unexplored: it stopped before deciding every
   /// claim, cut a loop at its bound, or failed or never decided an unwinding

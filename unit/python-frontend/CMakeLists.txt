@@ -16,6 +16,7 @@ new_unit_test(model_path_test "model_path_test.cpp" "${PYTHON_TEST_LIBS}")
 new_unit_test(model_goto_blob_test "model_goto_blob_test.cpp" "${PYTHON_TEST_LIBS};gotoprograms;langapi;util_esbmc;bigint")
 new_unit_test(element_type_registry_test "element_type_registry_test.cpp" "${PYTHON_TEST_LIBS};util_esbmc;bigint")
 new_unit_test(dense_spectrum_test "dense_spectrum_test.cpp" "${PYTHON_TEST_LIBS}")
+new_unit_test(model_reach_test "model_reach_test.cpp" "${PYTHON_TEST_LIBS}")
 if(NOT WIN32)
 new_unit_test(function_call_expr_error_test "function_call_expr_error_test.cpp" "${PYTHON_TEST_LIBS};util_esbmc;bigint")
 endif()
@@ -42,7 +43,9 @@ if(_python_model_diff_interp)
     add_test(NAME python_model_diff
              COMMAND ${_python_model_diff_interp} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}
              WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(python_model_diff PROPERTIES LABELS "python")
+    # test_parser_bytecode.py checks what the binary bundles.
+    set_tests_properties(python_model_diff PROPERTIES LABELS "python"
+      ENVIRONMENT "ESBMC_BINARY=$<TARGET_FILE:esbmc>")
   else()
     message(STATUS "python_model_diff: pytest/hypothesis not found, skipping")
   endif()

@@ -177,6 +177,10 @@ public:
     /** Record of source of function call. Used when returning from the function
      *  to the caller. */
     symex_targett::sourcet calling_location;
+    /** This call's own unwinding counters, for instance_key(): the thread's
+     *  loop_iterations is shared by every call, so a recursive one resets its
+     *  caller's (#11330). */
+    std::map<unsigned, BigInt> unwinds;
 
     /** End of function instruction location. Jumped to after an in-body return
      * instruction. */
@@ -249,6 +253,12 @@ public:
     /** Record if the function body is hidden */
     bool hidden;
 
+    /** A --partial-order halt or a loop cut at the unwind bound in this
+     *  activation, or in one it called, narrowed the guard, which records no
+     *  assumption step; returning must keep the narrowed guard rather than
+     *  restore entry_guard. */
+    bool halted;
+
     /** The stack size of the frame. */
     BigInt stack_frame_total;
 
@@ -258,6 +268,7 @@ public:
         va_cursor(UINT_MAX),
         va_limit(UINT_MAX),
         hidden(false),
+        halted(false),
         stack_frame_total(0)
     {
       level1.thread_id = thread_id;
@@ -442,6 +453,10 @@ public:
    *  @return True if constant propagation should be enabled.
    */
   bool constant_propagation(const expr2tc &expr) const;
+  bool propagation_enabled() const
+  {
+    return !no_propagation;
+  }
 
   /**
    *  Re-offer the `with` updates of @p rhs that constant_propagation refuses
@@ -487,6 +502,16 @@ public:
   std::vector<stack_framet> gen_stack_trace() const;
 
   /**
+   *  Name the execution of the instruction this thread is about to run, for
+   *  the vacuity probe (#11330): by the spawn that started the thread, and
+   *  each frame's call site and unwinding counters. Two executions never share
+   *  a name; one execution may get two in different interleavings, which can
+   *  only keep a vacuity warning. Thread numbers would not do, as spawn order
+   *  varies.
+   */
+  std::string instance_key() const;
+
+  /**
    *  Fixup types after renaming: we might rename a symbol that we
    *  believe to be a uint32_t ptr, to be what it points at, the address
    *  of a byte array. The renaming process changes the ptr type of the
@@ -510,6 +535,9 @@ public:
 
   /** Current state guard of this thread. */
   guard2tc guard;
+  /** Whether an ASSUME instruction made the guard false; read only while it
+   *  is false. */
+  bool guard_assumed_false = false;
   /** Guard of global context. */
   guard2tc global_guard;
   /** Current program location of this thread. */
@@ -524,6 +552,8 @@ public:
    *  it. */
   typedef std::unordered_map<unsigned, BigInt> loop_iterationst;
   loop_iterationst loop_iterations;
+  /** The spawning thread's instance_key() at the spawn; empty for main. */
+  irep_idt spawn_site;
   /** Record of how many times we've unwound function recursion. */
   std::map<irep_idt, BigInt> function_unwind;
 

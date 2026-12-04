@@ -260,6 +260,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"python-no-fold",
       NULL,
       "Disable NumPy constant folding in the Python frontend"},
+     {"python-all-model-functions",
+      NULL,
+      "Convert every function of an imported operational model (numpy, "
+      "math, ...), not only those the program can reach"},
      {"python-math-ulps",
       boost::program_options::value<int>()->value_name("n"),
       "How many ulps a math or NumPy transcendental function's result may "
@@ -271,6 +275,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"nondet-str-length",
       boost::program_options::value<int>()->default_value(16)->value_name("nr"),
       "Set maximum length for non-deterministic strings (default is 16)"},
+     {"nondet-collection-size",
+      boost::program_options::value<int>()->value_name("nr"),
+      "Set the size bound of a nondet_list()/nondet_dict() call that gives "
+      "none (default is 8)"},
      {"python-typed-lists",
       NULL,
       "Keep a list whose every element is an int in an int64 array instead of "
@@ -720,6 +728,15 @@ const struct group_opt_templ all_cmd_options[] = {
      "Encode concurrency as one formula that orders shared accesses, with no "
      "context bound (prototype: accepts globals of scalar or array type, and "
      "verifies no assumptions yet)"},
+    {"rounds",
+     boost::program_options::value<int>()->value_name("K"),
+     "With --partial-order, check only the executions in which the threads "
+     "take turns, in thread-number order, for at most K rounds"},
+    {"spin-loop-reduction",
+     NULL,
+     "With --partial-order, drop each loop iteration that writes no shared "
+     "global and leaves the loop's locals unchanged, so a wait loop needs no "
+     "unwinding beyond its productive iterations"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Limit number of context switches for each thread"},
@@ -960,6 +977,12 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Enable data races check and only focus on race checks to reduce "
      "thread interleaving"},
+    {"static-race-check",
+     NULL,
+     "Decide data-race freedom on the GOTO program, before any unwinding, "
+     "print the answer and exit (status 0: no data race, 2: unknown); it "
+     "answers no data race only when it can prove it, for executions free "
+     "of out-of-bounds accesses, and unknown otherwise"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",
@@ -1254,12 +1277,9 @@ const struct group_opt_templ all_cmd_options[] = {
      "bypass and the --no-irep2-bodies escape hatch have been removed."},
     {"no-irep2-native-body",
      NULL,
-     "Convert function bodies through the whole-body legacy round-trip "
-     "instead of the IREP2-native goto_convert (esbmc/esbmc#4715). The native "
-     "path consumes code_*2t directly and inherits the statement location "
-     "onto value operands at consumption; a body containing an unsupported "
-     "construct falls back to the round-trip either way, so this is a "
-     "diagnostic escape hatch, not a semantic switch."}}},
+     "Deprecated no-op (accepted for backward compatibility). Function "
+     "bodies are always converted by the IREP2-native goto_convert; the "
+     "whole-body legacy fallback has been removed (esbmc/esbmc#4715)."}}},
   {"end", {{"", NULL, "End of options"}}},
   {"Hidden Options",
    {{"depth", boost::program_options::value<int>(), "Instruction"},

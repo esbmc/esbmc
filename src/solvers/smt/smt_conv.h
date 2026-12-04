@@ -108,4 +108,8 @@ private:
   std::vector<expr2tc> last_assumptions;
 };
 
+/** The distance between consecutive elements of type @p row in a flattened
+ *  array: 1 for a scalar, the product of the padded extents for an array. */
+expr2tc row_stride(const type2tc &row);
+
 #endif /* _ESBMC_PROP_SMT_SMT_CONV_H_ */

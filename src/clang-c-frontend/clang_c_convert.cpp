@@ -16,6 +16,7 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Basic/Builtins.h>
 #include <clang/Index/USRGeneration.h>
 #include <clang/Frontend/ASTUnit.h>
+#include <llvm/Support/Regex.h>
 #include <llvm/Support/raw_os_ostream.h>
 #include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
@@ -505,13 +506,11 @@ bool clang_c_convertert::get_struct_union_class_methods_decls(
 
 /// A C++ function-local static whose initializer is not a constant runs it
 /// on the first pass through the declaration ([stmt.dcl]/3), so it must not be
-/// hoisted into static_lifetime_init. The IREP2 adjuster, which drops the
-/// declaration's marker, keeps the hoisted form.
+/// hoisted into static_lifetime_init.
 bool clang_c_convertert::has_dynamic_local_init(const clang::VarDecl &vd) const
 {
   return ASTContext->getLangOpts().CPlusPlus && vd.isStaticLocal() &&
-         vd.hasInit() && !vd.hasConstantInitialization() &&
-         !config.options.get_bool_option("clang-cpp-irep2-adjust-only");
+         vd.hasInit() && !vd.hasConstantInitialization();
 }
 
 /// The static-storage arm of get_var: converts @p vd's initializer and adds
@@ -4157,8 +4156,19 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (get_type(cast.getType(), t))
       return true;
 
-    if (get_expr(*cast.getSubExpr(), new_expr))
+    // C++ materialises a prvalue operand, which converts to a reference to
+    // the temporary; the bits to reinterpret are the prvalue's.
+    const clang::Expr *src = cast.getSubExpr();
+    if (const auto *mt = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(src))
+      src = mt->getSubExpr();
+
+    if (get_expr(*src, new_expr))
       return true;
+
+    // A call returning T& or T&& converts to a pointer flagged as a
+    // reference; the bits to reinterpret are those of the referenced object.
+    if (is_lvalue_or_rvalue_reference(new_expr.type()))
+      new_expr = dereference_exprt(new_expr, new_expr.type());
 
     // __builtin_bit_cast / std::bit_cast must reinterpret the value's
     // byte-level representation, NOT perform an arithmetic conversion.  Using
@@ -4293,10 +4303,11 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
   return true;
 }
 
-/// `__builtin_copysign` and the other `__builtin_` spellings of a <math.h>
-/// function have no body; the plain name has an operational model. Those
-/// that clang_c_adjust lowers by their own spelling keep it.
-bool clang_c_convertert::is_unlowered_math_builtin(
+/// `__builtin_copysign`, `__builtin_strchr` and the other `__builtin_`
+/// spellings of a <math.h> or <string.h> function have no body; the plain
+/// name has an operational model. Those that clang_c_adjust lowers by their
+/// own spelling keep it.
+bool clang_c_convertert::is_unlowered_libc_builtin(
   const std::string &name) const
 {
   llvm::StringRef lib_name(name);
@@ -4306,8 +4317,10 @@ bool clang_c_convertert::is_unlowered_math_builtin(
     return false;
 
   unsigned lib_id = ASTContext->Idents.get(lib_name).getBuiltinID();
-  return lib_id && llvm::StringRef(
-                     ASTContext->BuiltinInfo.getHeaderName(lib_id)) == "math.h";
+  if (!lib_id)
+    return false;
+  llvm::StringRef header(ASTContext->BuiltinInfo.getHeaderName(lib_id));
+  return header == "math.h" || header == "string.h";
 }
 
 void clang_c_convertert::rewrite_builtin_ref(
@@ -4331,15 +4344,35 @@ void clang_c_convertert::rewrite_builtin_ref(
   if (const auto *fd = llvm::dyn_cast<clang::FunctionDecl>(&d))
   {
     unsigned builtin_id = fd->getBuiltinID();
+    // A libc that defines `strchr` by calling `__builtin_strchr` must keep
+    // calling the builtin, or the rewrite turns the call into recursion.
+    llvm::StringRef plain = llvm::StringRef(name).drop_front(
+      llvm::StringRef(name).starts_with("__builtin_") ? 10 : 0);
+    bool in_own_definition = current_functionDecl &&
+                             current_functionDecl->getIdentifier() &&
+                             current_functionDecl->getName() == plain;
     if (
-      builtin_id && ASTContext->BuiltinInfo.isLibFunction(builtin_id) &&
+      builtin_id && !in_own_definition &&
+      ASTContext->BuiltinInfo.isLibFunction(builtin_id) &&
       (std::find(
          builtins_to_rewrite.begin(), builtins_to_rewrite.end(), name) !=
          builtins_to_rewrite.end() ||
-       is_unlowered_math_builtin(name)))
+       is_unlowered_libc_builtin(name)))
     {
       boost::replace_all(name, "__builtin_", "");
       boost::replace_all(id, "__builtin_", "");
+    }
+    // arm_neon.h's contiguous and interleaved loads and stores, lane gets and
+    // sets, min/max, bitwise selects, widening moves, shifts and multiplies
+    // and extracts, modelled in the C library's neon.c.
+    static const llvm::Regex neon_modelled(
+      "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
+      "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
+      "mull_v|movl_v|shll_n_v)$");
+    if (builtin_id && neon_modelled.match(name))
+    {
+      boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");
+      boost::replace_all(id, "__builtin_neon_", "__ESBMC_neon_");
     }
   }
 }

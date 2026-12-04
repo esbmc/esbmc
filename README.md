@@ -22,6 +22,13 @@ We provide background materials and publications to help you understand what ESB
 
 Our main website is [esbmc.org](http://esbmc.org). 
 
+### Using ESBMC in industry?
+
+If your organization uses ESBMC on real products or services, please tell us. Each report becomes evidence of ESBMC's impact for the UK Research Excellence Framework, which supports continued funding for the project. The form takes about ten minutes, and you can describe your organization by sector instead of naming it.
+
+* [Report publicly](https://github.com/esbmc/esbmc/issues/new?template=industry-use.yml) as a GitHub issue.
+* [Report confidentially](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) if the details cannot be public.
+
 ### Features
 
 ESBMC detects software errors by simulating a finite prefix of the program's execution with all possible inputs. Classes of implementation errors that can be detected include:
@@ -64,6 +71,8 @@ Two further backends drive external one-shot solver processes over SMT-LIB2 file
  * `--neurosym` runs NeuroSym, a neural-guided SMT solver (a GAN proposes candidate models, with a Z3 fallback preserving soundness and completeness) for the QF_BV fragment (`--neurosym-prog`, default `python main.py %f`, run from a NeuroSym checkout with Python, PyTorch and Z3 installed). ESBMC flattens arrays, structs and floating-point to pure bit-vectors for it; integer/real mode (`--ir`) is not supported.
 
 Both are one-shot backends: incremental strategies (`--k-induction`, `--incremental-bmc`, ...) are rejected, and counterexamples require a local interactive SMT-LIB2 model solver (`--bitwuzllob-model-prog` / `--neurosym-model-prog`, e.g. `"z3 -in"`) or `--result-only`.
+
+ESBMC can also translate the GOTO program it builds to Lean 4 (`--goto2lean`, an experimental prototype). The result is a set of Lean definitions and a theorem stating that no assertion fails, including ESBMC's own checks such as array bounds and overflow. Lean then proves the theorem or prints a counterexample, using `bv_decide` for loop-free programs or a loop invariant supplied by the user or an LLM. The translation works on any front end that produces a GOTO program and has been tested with C, C++ and Python; anything outside the supported fragment is rejected rather than translated approximately. See [Lean Translation](https://esbmc.github.io/docs/lean/).
 
 ## Installing ESBMC
 

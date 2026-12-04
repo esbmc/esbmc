@@ -1145,29 +1145,19 @@ public:
   }
 
 private:
-  /// Location numbers from a loop head to its back edge.
-  struct ranget
-  {
-    unsigned head;
-    unsigned back;
-
-    bool contains(unsigned location) const
-    {
-      return head <= location && location <= back;
-    }
-  };
-
-  /// A body's loops and direct calls, by location number.
+  /// A body's loops (see loop_members) and direct calls, by location number.
   struct shapet
   {
-    std::vector<ranget> loops;
+    std::vector<std::unordered_set<unsigned>> loops;
     std::vector<std::pair<unsigned, irep_idt>> calls;
 
     bool in_loop(unsigned location) const
     {
       return std::any_of(
-        loops.begin(), loops.end(), [location](const ranget &l) {
-          return l.contains(location);
+        loops.begin(),
+        loops.end(),
+        [location](const std::unordered_set<unsigned> &loop) {
+          return loop.count(location) != 0;
         });
     }
   };
@@ -1188,19 +1178,26 @@ loop_shapest::loop_shapest(const goto_functionst &goto_functions)
     if (!it->second.body_available)
       continue;
     shapet &shape = shapes[it->first];
-    for (const instructiont &instr : it->second.body.instructions)
+    const goto_programt &body = it->second.body;
+    for (auto instr = body.instructions.begin();
+         instr != body.instructions.end();
+         ++instr)
     {
-      const unsigned loc = instr.location_number;
-      if (instr.is_goto())
-        for (const auto &target : instr.targets)
+      const unsigned loc = instr->location_number;
+      if (instr->is_goto())
+        for (const auto &target : instr->targets)
           if (target->location_number <= loc)
-            shape.loops.push_back({target->location_number, loc});
+          {
+            std::unordered_set<unsigned> &loop = shape.loops.emplace_back();
+            for (const instructiont *member : loop_members(body, target, instr))
+              loop.insert(member->location_number);
+          }
       if (
-        instr.is_function_call() &&
-        is_symbol2t(to_code_function_call2t(instr.code).function))
+        instr->is_function_call() &&
+        is_symbol2t(to_code_function_call2t(instr->code).function))
       {
         const irep_idt &callee =
-          to_symbol2t(to_code_function_call2t(instr.code).function).thename;
+          to_symbol2t(to_code_function_call2t(instr->code).function).thename;
         shape.calls.emplace_back(loc, callee);
       }
     }
@@ -1250,6 +1247,9 @@ struct rootst
   loopst::loop_varst objects;
   /// Whether it is, in part, an object allocated in the iteration.
   bool allocated = false;
+  /// Whether it may, in part, reach no object symex resolves: it is
+  /// unconstrained, or made from an integer that holds no address.
+  bool unresolved = false;
 
   bool empty() const
   {
@@ -1262,6 +1262,7 @@ struct rootst
     read_before.insert(other.read_before.begin(), other.read_before.end());
     objects.insert(other.objects.begin(), other.objects.end());
     allocated |= other.allocated;
+    unresolved |= other.unresolved;
   }
 };
 
@@ -1850,7 +1851,17 @@ bool derivationst::trace(queryt &q, const expr2tc &value) const
   if (is_symbol2t(value))
     return trace_symbol(q, value);
   if (is_typecast2t(value))
-    return trace(q, to_typecast2t(value).from);
+  {
+    const expr2tc &from = to_typecast2t(value).from;
+    rootst roots;
+    queryt sub = q.sub(roots);
+    const bool traced = trace(sub, from);
+    roots.unresolved |=
+      is_pointer_type(value) && !is_pointer_type(from) && roots.empty() &&
+      !(is_constant_int2t(from) && to_constant_int2t(from).value.is_zero());
+    q.out.merge(roots);
+    return traced;
+  }
   if (is_address_of2t(value))
     return trace_address(q, to_address_of2t(value).ptr_obj);
   if (is_sideeffect2t(value))
@@ -1858,7 +1869,10 @@ bool derivationst::trace(queryt &q, const expr2tc &value) const
     // An unconstrained pointer reaches no object symex resolves. An object
     // allocated before the loop is one the step has to havoc.
     if (!allocates(value))
+    {
+      q.out.unresolved = true;
       return to_sideeffect2t(value).kind == sideeffect2t::allockind::nondet;
+    }
     if (q.outside)
       return false;
     q.out.allocated = true;
@@ -2048,8 +2062,11 @@ bool derivationst::trace_def(queryt &q, const deft &def) const
   // A function without a body returns a nondet value, unless symex runs it.
   const auto it = returns.find(def.callee);
   if (it == returns.end())
+  {
+    q.out.unresolved = true;
     return !has_prefix(def.callee.as_string(), "c:@F@__ESBMC") &&
            !has_prefix(def.callee.as_string(), "c:@F@__builtin");
+  }
   return trace_once(q, def.callee, false, [&](queryt &sub) {
     return std::all_of(
       it->second.begin(), it->second.end(), [&](const expr2tc &value) {
@@ -2318,9 +2335,13 @@ struct loop_writest
   andersent &points_to;
   const derivationst &derivations;
   const write_footprintt &footprint;
-  /// Whether symex drops a write through a pointer it cannot resolve, which
-  /// tracing a pointer to what it derives from relies on.
+  /// Whether symex drops a write through a pointer it cannot resolve, which a
+  /// trace to an allocation or to an unresolved value relies on.
   bool drops_unresolved;
+  /// Whether a trace to roots symex resolves covers a write. With pointer
+  /// checks on it does not once a loop may free: the step keeps no record of
+  /// what earlier iterations freed, and would find the pointer valid.
+  bool derives;
   const std::unordered_set<irep_idt, irep_id_hash> &address_taken;
   const iterationt &iteration;
   /// Whether an uncovered write here disables the inductive step.
@@ -2396,16 +2417,32 @@ bool cover_write(const loop_writest &w, const expr2tc &ptr, covert &cover)
 {
   const targetst t = targets_of(w.points_to, w.loop, ptr);
   rootst roots;
-  const bool derived =
-    w.drops_unresolved &&
-    w.derivations.roots(
-      w.function, w.address_taken, w.iteration, w.addressless(), ptr, roots) &&
-    std::none_of(
+  const char *underived = "";
+  if (!w.derives)
+    underived = "a loop may free memory, and pointer checks are on";
+  else if (!w.derivations.roots(
+             w.function,
+             w.address_taken,
+             w.iteration,
+             w.addressless(),
+             ptr,
+             roots))
+    underived = "no root at the head";
+  else if (
+    std::any_of(
       roots.read_before.begin(),
       roots.read_before.end(),
       [&w](const expr2tc &root) {
         return dead_at_head(w, to_symbol2t(root).thename);
-      });
+      }))
+    underived = "a root is dead at the head";
+  else if (!w.drops_unresolved && (roots.allocated || roots.unresolved))
+    underived = roots.allocated
+                  ? "it may reach an object the iteration allocates, and "
+                    "pointer or leak checks are on"
+                  : "it may reach an object symex cannot resolve, and pointer "
+                    "or leak checks are on";
+  const bool derived = !*underived;
   // An unconstrained pointer writes no named object: symex sends such a write
   // to an invalid object. An empty set is different — no constraint reached
   // the pointer, so the analysis knows nothing about it.
@@ -2415,13 +2452,14 @@ bool cover_write(const loop_writest &w, const expr2tc &ptr, covert &cover)
     if (messaget::state.target("k-induction", VerbosityLevel::Debug))
       log_debug(
         "k-induction",
-        "cannot name what {} may point to at {}: {}{}",
+        "cannot name what {} may point to at {}: {}{}; underived: {}",
         ptr->pretty(0),
         w.loop.get_original_loop_head()->location.as_string(),
         t.anything ? "anything"
         : t.heap   ? "heap"
                    : "nothing",
-        w.decides ? "" : " (does not decide the step)");
+        w.decides ? "" : " (does not decide the step)",
+        underived);
     return false;
   }
 
@@ -2505,7 +2543,7 @@ bool havoc_written_objects(const loop_writest &w, loopst::loop_varst &through)
            w.derivations.assigned_in_loop(name) || names(cover.objects, name) ||
            names(clobbered, name) ||
            (cover.anything && w.address_taken.count(name)) ||
-           (w.drops_unresolved && !settled_at_head(w, ptr));
+           !settled_at_head(w, ptr);
   };
   for (auto it = std::find_if(pointees.begin(), pointees.end(), moves);
        it != pointees.end();
@@ -2614,24 +2652,58 @@ bool pin_havoced_pointers(
   return true;
 }
 
-/// Whether a loop may allocate heap memory: some reachable function allocates
-/// at an instruction that may run inside a loop, its own or a caller's.
-bool loop_allocates_heap(
+/// Whether \p code frees heap memory, as a realloc may.
+bool frees(const expr2tc &code)
+{
+  if (is_nil_expr(code))
+    return false;
+  if (
+    is_code_free2t(code) || is_code_cpp_delete2t(code) ||
+    is_code_cpp_del_array2t(code))
+    return true;
+  bool found = false;
+  for_each_subexpr(code, [&found](const expr2tc &e) {
+    found |= is_sideeffect2t(e) &&
+             to_sideeffect2t(e).kind == sideeffect2t::allockind::realloc;
+  });
+  return found;
+}
+
+/// Whether some reachable function runs code that \p does at an instruction
+/// that may run inside a loop, its own or a caller's.
+bool loop_may(
   const goto_functionst &goto_functions,
   const loop_shapest &shapes,
-  const std::unordered_set<irep_idt, irep_id_hash> &reachable)
+  const std::unordered_set<irep_idt, irep_id_hash> &reachable,
+  const std::function<bool(const expr2tc &)> &does)
 {
   forall_goto_functions (it, goto_functions)
   {
     if (!it->second.body_available || reachable.count(it->first) == 0)
       continue;
     for (const auto &instr : it->second.body.instructions)
-      if (
-        allocates(instr.code, true) &&
-        shapes.in_loop(it->first, instr.location_number))
+      if (does(instr.code) && shapes.in_loop(it->first, instr.location_number))
         return true;
   }
   return false;
+}
+
+/// Adds to \p taken the variables whose storage \p obj, the operand of an
+/// address-of, may lie in. A dereference reads its pointer, so `&p->f` takes
+/// no address of `p` (#9788); an address-of inside it is found by the caller.
+void addressed_symbols(
+  const expr2tc &obj,
+  std::unordered_set<irep_idt, irep_id_hash> &taken)
+{
+  if (is_member2t(obj))
+    addressed_symbols(to_member2t(obj).source_value, taken);
+  else if (is_index2t(obj))
+    addressed_symbols(to_index2t(obj).source_value, taken);
+  else if (!is_dereference2t(obj))
+    for_each_subexpr(obj, [&taken](const expr2tc &o) {
+      if (is_symbol2t(o))
+        taken.insert(to_symbol2t(o).thename);
+    });
 }
 
 /// The variables whose address the program takes anywhere.
@@ -2643,12 +2715,8 @@ address_taken_symbols(const goto_functionst &goto_functions)
     for (const auto &instr : it->second.body.instructions)
       for (const expr2tc &e : {instr.code, instr.guard})
         for_each_subexpr(e, [&taken](const expr2tc &sub) {
-          if (!is_address_of2t(sub))
-            return;
-          for_each_subexpr(to_address_of2t(sub).ptr_obj, [&](const expr2tc &o) {
-            if (is_symbol2t(o))
-              taken.insert(to_symbol2t(o).thename);
-          });
+          if (is_address_of2t(sub))
+            addressed_symbols(to_address_of2t(sub).ptr_obj, taken);
         });
   return taken;
 }
@@ -3303,19 +3371,19 @@ bool goto_k_induction(
   const auto address_taken = address_taken_symbols(goto_functions);
   const loop_shapest shapes(goto_functions);
 
-  // Objects allocated in the iteration, and the callee locals derivationst
-  // finds never assigned, need no havoc only while symex drops a write through
-  // a pointer it cannot resolve: a pointer check claims that pointer valid, and
+  // Objects allocated in the iteration, and pointers that reach no object
+  // symex resolves, need no havoc only while symex drops a write through a
+  // pointer it cannot resolve: a pointer check claims that pointer valid, and
   // the step assumes the claims of its early iterations. A leak check would
-  // also miss the objects that earlier iterations allocated.
+  // also miss the objects that earlier iterations allocated. Roots that symex
+  // resolves at the head need neither (#9788).
   const bool drops_unresolved =
     config.options.get_bool_option("no-pointer-check") &&
     !config.options.get_bool_option("memory-leak-check");
   const derivationst derivations(
-    goto_functions,
-    shapes,
-    drops_unresolved ? unsettled_by_loops(goto_functions)
-                     : std::unordered_set<irep_idt, irep_id_hash>());
+    goto_functions, shapes, unsettled_by_loops(goto_functions));
+  const bool derives = config.options.get_bool_option("no-pointer-check") ||
+                       !loop_may(goto_functions, shapes, reachable, frees);
 
   const write_footprintt footprint(
     goto_functions,
@@ -3340,11 +3408,20 @@ bool goto_k_induction(
   // prove the leak absent.
   if (
     config.options.get_bool_option("memory-leak-check") &&
-    loop_allocates_heap(goto_functions, shapes, reachable))
+    loop_may(goto_functions, shapes, reachable, [](const expr2tc &code) {
+      return allocates(code, true);
+    }))
   {
     log_warning(
       "k-induction cannot check for leaks the objects a loop allocated in "
       "earlier iterations. Disabling inductive step");
+    disable_inductive_step = true;
+  }
+  if (!derives)
+  {
+    log_warning(
+      "k-induction cannot tell which objects a loop freed in earlier "
+      "iterations. Disabling inductive step");
     disable_inductive_step = true;
   }
   disable_inductive_step |= enters_loop_conditionally(
@@ -3362,11 +3439,12 @@ bool goto_k_induction(
     // function nothing calls.
     const bool decides =
       !it->second.body.hide && reachable.count(it->first) != 0;
-    goto_loopst loops(it->first, goto_functions, it->second);
+    // An exit path laid out before the back edge runs once, after the loop,
+    // so its writes need no havoc (#11364).
+    goto_loopst loops(it->first, goto_functions, it->second, true);
     std::vector<iterationt> iterations;
     for (const loopst &loop : loops.get_loops())
-      iterations.push_back(
-        drops_unresolved ? iteration_of(it->second, loop) : iterationt());
+      iterations.push_back(iteration_of(it->second, loop));
     auto iteration = iterations.cbegin();
     for (auto &loop : loops.get_loops())
       if (
@@ -3381,6 +3459,7 @@ bool goto_k_induction(
            derivations,
            footprint,
            drops_unresolved,
+           derives,
            address_taken,
            *iteration++,
            decides},

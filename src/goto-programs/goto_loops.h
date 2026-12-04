@@ -5,6 +5,7 @@
 #include <goto-programs/loopst.h>
 #include <util/irep/std_types.h>
 #include <unordered_map>
+#include <unordered_set>
 
 /// True for symbols that name genuine user storage — excludes ESBMC
 /// internals, return-value temporaries, k-induction-generated names, etc.
@@ -12,12 +13,24 @@
 /// reuse it when filtering value-set objects (issue #5230).
 bool check_var_name(const expr2tc &expr);
 
+/// The instructions of the loop through \p head, whose back edge \p latch is
+/// one of: those on a path from the head back to it. Code on an exit path is
+/// not among them, wherever the program lays it out, and a body block laid out
+/// past the back edge is (#11364). A failed assertion does not end a path.
+std::unordered_set<const goto_programt::instructiont *> loop_members(
+  const goto_programt &program,
+  goto_programt::const_targett head,
+  goto_programt::const_targett latch);
+
 class goto_loopst
 {
 protected:
   irep_idt function_name;
   goto_functionst &goto_functions;
   goto_functiont &goto_function;
+  /// Collect a loop's writes over loop_members rather than over every
+  /// instruction from its head to its back edge.
+  bool members_only;
 
   typedef std::list<loopst> function_loopst;
   function_loopst function_loops;
@@ -56,6 +69,9 @@ protected:
     void bind_arguments(
       const goto_functiont &callee,
       const std::vector<expr2tc> &arguments);
+    /// Drop the callee's parameters and locals: out of scope at the call, so
+    /// the caller's loop neither writes nor reads them (#11385).
+    void drop_callee_locals(const goto_functiont &callee);
   };
   std::unordered_map<irep_idt, function_summaryt, irep_id_hash>
     function_summary_cache;
@@ -119,10 +135,12 @@ public:
   goto_loopst(
     const irep_idt &_function_name,
     goto_functionst &_goto_functions,
-    goto_functiont &_goto_function)
+    goto_functiont &_goto_function,
+    bool _members_only = false)
     : function_name(_function_name),
       goto_functions(_goto_functions),
-      goto_function(_goto_function)
+      goto_function(_goto_function),
+      members_only(_members_only)
   {
     find_function_loops();
   }

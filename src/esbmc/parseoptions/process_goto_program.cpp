@@ -24,12 +24,14 @@
 #include <iostream>
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
+#include <goto-programs/static_race_check.h>
 #include <goto-programs/add_restrict_assertions.h>
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/goto_k_induction.h>
+#include <transition-system/ts_flatten.h>
 #include <goto-programs/scalarize_structs.h>
 #include <goto-programs/goto_termination.h>
 #include <esbmc/ranking_synthesis.h>
@@ -255,6 +257,29 @@ static bool array_loop_summary_disabled(const cmdlinet &cmdline)
     if (cmdline.isset(opt))
       return true;
   return false;
+}
+
+/// With --static-race-check, prints the check's answer and exits: 0 when it
+/// proves no data race, 2 when it cannot decide.
+static void answer_static_race_check(
+  const cmdlinet &cmdline,
+  const goto_functionst &goto_functions,
+  const contextt &context)
+{
+  if (!cmdline.isset("static-race-check"))
+    return;
+  static_race_resultt result;
+  if (
+    cmdline.isset("function") &&
+    std::string(cmdline.getval("function")) != "main")
+    result.reason = "the entry function is not main";
+  else
+    result = static_race_check(goto_functions, namespacet(context));
+  if (result.race_free)
+    log_status("Static race check: no data race");
+  else
+    log_status("Static race check: unknown, {}", result.reason);
+  exit(result.race_free ? 0 : 2);
 }
 
 /// --partial-order checks races on its events after symex instead.
@@ -597,6 +622,10 @@ bool esbmc_parseoptionst::process_goto_program(
     bool is_k_induction =
       needs_k_induction_havoc(cmdline, options, ts_strategy_requested());
 
+    // Before interval analysis and the havoc, which then see one loop.
+    if (ts_strategy_requested())
+      flatten_loops(goto_functions, context);
+
     // --termination reuses k-induction's havoc machinery via
     // goto_termination, so the post-havoc invariant injection applies
     // to it too. Treat termination like k-induction for the purpose
@@ -728,7 +757,7 @@ bool esbmc_parseoptionst::process_goto_program(
       // NOT settle it — otherwise the verdict loop short-circuits on the
       // ranking flag and the havoc'd markers would just be dead work.
       if (!ranking_proved)
-        goto_termination(goto_functions, context, options, ns);
+        goto_termination(goto_functions, context, options);
     }
 
     if (
@@ -820,6 +849,8 @@ bool esbmc_parseoptionst::process_goto_program(
       remove_unreachable(goto_functions, false);
 
     goto_functions.update();
+
+    answer_static_race_check(cmdline, goto_functions, context);
 
     if (adds_race_assertions(cmdline))
     {

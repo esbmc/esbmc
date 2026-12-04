@@ -1,5 +1,6 @@
 add_library(symex
   engine/symex_main.cpp
+  engine/inductive_claims.cpp
   engine/symex_assign.cpp
   engine/symex_goto.cpp
   engine/symex_function.cpp
@@ -35,12 +36,12 @@ add_library(symex
   equation/symex_symmetry.cpp
   equation/features.cpp
   equation/ssa_step_algorithm.cpp
+  equation/memory_model_rounds.cpp
   equation/memory_model_sc.cpp
 
   trace/goto_trace.cpp
   trace/build_goto_trace.cpp
   trace/printf_formatter.cpp
-  trace/xml_goto_trace.cpp
   trace/html.cpp
   trace/json.cpp
   trace/sarif.cpp

@@ -17,6 +17,7 @@
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
 #include <util/base/prefix.h>
+#include <util/base/filesystem.h>
 #include <util/symtab/pretty.h>
 #include <util/irep/std_expr.h>
 #include <util/base/time_stopping.h>
@@ -88,13 +89,16 @@ void goto_symext::claim(
     // --multi-property, so record it either way (discussion #7023).
     record_property_verdict(msg, property_verdictt::Passed);
 
-    if (options.get_bool_option("multi-property"))
-      // Track trivially verified claims
-      ++simplified_claims;
+    if (!claim_probes_vacuity)
+    {
+      if (options.get_bool_option("multi-property"))
+        // Track trivially verified claims
+        ++simplified_claims;
 
-    // Strengthen the claim by assuming it when trivially true
-    assume(claim_expr);
-    return;
+      // Strengthen the claim by assuming it when trivially true
+      assume(claim_expr);
+      return;
+    }
   }
 
   // Interval-based assertion pruning (--interval-symex-assert). Evaluate the
@@ -103,7 +107,8 @@ void goto_symext::claim(
   // let every query succeed. Only prune on TRUE: a FALSE verdict still needs
   // the solver to produce a counterexample.
   if (
-    options.get_bool_option("interval-symex-assert") && interval_domain_state &&
+    options.get_bool_option("interval-symex-assert") &&
+    !(claim_probes_vacuity && is_true(new_expr)) && interval_domain_state &&
     !interval_domain_state->is_bottom() &&
     interval_domaint::eval_boolean_expression(
       claim_expr, *interval_domain_state)
@@ -126,26 +131,19 @@ void goto_symext::claim(
     check_incremental(new_expr, msg))
     return; // claim fully resolved by incremental solving
 
+  if (claim_is_induction_hypothesis())
+  {
+    assume(claim_expr);
+    return;
+  }
+
   symex_witness_assert(new_expr, msg, user_assertion);
 
   // add assertion to the target equation
   assertion(new_expr, msg);
 
-  // Convert asserts in assumes, if it's not the last loop iteration
-  // This is a common technique in k-induction to strengthen the induction
-  // hypothesis. also, don't convert assertions added by the bidirectional
-  // search
-  if (
-    inductive_step && first_loop && !cur_state->source.pc->inductive_assertion)
-  {
-    // Fetch the current loop iteration count
-    BigInt unwind = cur_state->loop_iterations[first_loop];
-    if (unwind < max_unwind - 1)
-    {
-      assume(claim_expr);
-      return;
-    }
-  }
+  if (claim_strengthens_inductive_step())
+    assume(claim_expr);
 }
 
 void goto_symext::record_property_verdict(
@@ -196,7 +194,10 @@ void goto_symext::assertion(
     msg,
     cur_state->gen_stack_trace(),
     cur_state->source,
-    first_loop);
+    first_loop,
+    // A claim kept on a dead path has no instance: no execution reaches it.
+    check_vacuity && !cur_state->guard.is_false() ? cur_state->instance_key()
+                                                  : "");
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
@@ -416,6 +417,9 @@ void goto_symext::symex_step(reachability_treet &art)
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
 
+  if (!cur_state->guard.is_false())
+    cur_state->guard_assumed_false = false;
+
   // depth exceeded?
   {
     if (depth_limit != 0 && cur_state->num_instructions > depth_limit)
@@ -514,6 +518,10 @@ void goto_symext::symex_step(reachability_treet &art)
     // names it as written.
     split_rewrite_operands(call.operands);
 
+    // A body's result slot is dereferenced by the return's assignment, so the
+    // callee's writes to the slot's pointers count (C++17 [expr.ass]p1, and
+    // clang's order in C) (#11447).
+    const expr2tc slot = call.ret;
     if (!is_nil_expr(call.ret))
     {
       dereference(call.ret, dereferencet::WRITE);
@@ -582,6 +590,7 @@ void goto_symext::symex_step(reachability_treet &art)
         return;
     }
 
+    call.ret = slot;
     symex_function_call(deref_code);
   }
   break;
@@ -645,6 +654,11 @@ void goto_symext::symex_assume()
   else
     assume(cond);
   propagate_assume_equality(cond);
+  // An operational model's assumption is not one the user stated.
+  cur_state->guard_assumed_false =
+    check_vacuity && cur_state->guard.is_false() &&
+    !file_operations::is_model_source(
+      cur_state->source.pc->location.get_file().as_string());
 }
 
 std::string goto_symext::assertion_message(
@@ -659,9 +673,6 @@ std::string goto_symext::assertion_message(
 
 void goto_symext::symex_assert()
 {
-  if (cur_state->guard.is_false())
-    return;
-
   // Don't convert if it's a user-provided assertion and we're running in
   // no assertion mode. Exception: coverage instrumentation asserts inherit
   // user_provided(true) so they show up in counterexample traces — they
@@ -682,6 +693,23 @@ void goto_symext::symex_assert()
   if (instruction.inductive_assertion && !inductive_step)
     return;
 
+  // --check-vacuity can only report a user claim that reaches the equation,
+  // so keep one that symex knows is dead or true (#11368).
+  const bool probed =
+    check_vacuity &&
+    is_vacuity_probe_candidate(instruction.location.property().as_string());
+
+  if (cur_state->guard.is_false())
+  {
+    // Only a path the user's own assumption killed.
+    if (probed && cur_state->guard_assumed_false)
+    {
+      ++total_claims;
+      assertion(gen_true_expr(), assertion_message(ns, instruction));
+    }
+    return;
+  }
+
   const std::string msg = assertion_message(ns, instruction);
 
   expr2tc tmp = split_rewrite(instruction.guard);
@@ -694,12 +722,16 @@ void goto_symext::symex_assert()
   simplify_python_builtins(tmp);
 
   claim_skips_deferred = instruction.location.get_bool("ends_path");
+  // A k-step base case's unwind bound cuts the paths past it, so a claim it
+  // would otherwise discharge says nothing there.
+  claim_probes_vacuity = probed && !(k_step && base_case);
   claim(
     tmp,
     msg,
     instruction.location.user_provided() &&
       instruction.location.property() == "assertion");
   claim_skips_deferred = false;
+  claim_probes_vacuity = false;
 }
 
 /* The frontend must bind __ESBMC_new_object's result to a pointer; a
@@ -925,11 +957,12 @@ void goto_symext::run_intrinsic(
     ex_state.get_active_state().level2.rename(v2);
 
     // V1 and V2 should have the same type
-    assert(
-      v1->type == v2->type &&
-      v1->expr_id == expr2t::expr_ids::constant_vector_id);
-    auto v1_size = (long int)to_constant_vector2t(v1).datatype_members.size();
+    assert(v1->type == v2->type);
+    const vector_type2t &vec_type = to_vector_type(v1->type);
+    auto v1_size = to_constant_int2t(vec_type.array_size).value.to_int64();
 
+    // Index the lanes rather than read them off a constant_vector2t: a
+    // bit-cast or lane-assigned vector operand is not one.
     std::vector<expr2tc> members;
     for (long unsigned int i = 2; i < func_call.operands.size(); i++)
     {
@@ -937,15 +970,13 @@ void goto_symext::run_intrinsic(
       ex_state.get_active_state().level2.rename(e);
 
       auto index = to_constant_int2t(e).value.to_int64();
+      // TODO: nondet_value
       if (index == -1)
-      {
-        // TODO: nondet_value
-        members.push_back(to_constant_vector2t(v1).datatype_members[0]);
-      }
-      auto vec =
-        index < v1_size ? to_constant_vector2t(v1) : to_constant_vector2t(v2);
-      index = index % v1_size;
-      members.push_back(vec.datatype_members[index]);
+        index = 0;
+      members.push_back(index2tc(
+        vec_type.subtype,
+        index < v1_size ? v1 : v2,
+        gen_ulong(index % v1_size)));
     }
     expr2tc result =
       constant_vector2tc(func_call.ret->type, std::move(members));

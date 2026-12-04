@@ -1,0 +1,6 @@
+CORE
+main.c
+--unwind 2 --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[fill\.assertion\.1\] +line +7 +unwinding assertion loop \d+$
+^  PASSED +\[main\.assertion\.1\] +line +17 +last element written$

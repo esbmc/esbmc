@@ -10,6 +10,7 @@
 #include <langapi/language_util.h>
 #include <solvers/smt/smt_conv.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/shared_subexpr.h>
 #include <util/expr/type_byte_size.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -467,7 +468,8 @@ void symex_target_equationt::assertion(
   const std::string &msg,
   std::vector<stack_framet> stack_trace,
   const sourcet &source,
-  unsigned loop_number)
+  unsigned loop_number,
+  const irep_idt &instance)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -481,6 +483,7 @@ void symex_target_equationt::assertion(
   if (!stack_trace.empty())
     SSA_step.stack_trace_payload() = std::move(stack_trace);
   SSA_step.loop_number = loop_number;
+  SSA_step.instance = instance;
 
   if (debug_print)
     debug_print_step(SSA_step);
@@ -512,7 +515,8 @@ void symex_target_equationt::event(
   step_typet type,
   const expr2tc &symbol,
   const sourcet &source,
-  const expr2tc &old)
+  const expr2tc &old,
+  const expr2tc &footprint)
 {
   SSA_steps.emplace_back();
   SSA_stept &SSA_step = SSA_steps.back();
@@ -520,6 +524,7 @@ void symex_target_equationt::event(
   SSA_step.guard = guard;
   SSA_step.lhs = symbol;
   SSA_step.rhs = old;
+  SSA_step.original_lhs = footprint;
   SSA_step.type = type;
   SSA_step.source = source;
   assert(SSA_step.is_event());
@@ -659,7 +664,11 @@ void symex_target_equationt::SSA_stept::output(
     out << "SPAWN " << to_constant_int2t(lhs).as_ulong() << "\n";
     break;
   case symex_targett::JOIN:
-    out << "JOIN " << to_constant_int2t(lhs).as_ulong() << "\n";
+    out << "JOIN "
+        << (is_constant_int2t(lhs)
+              ? std::to_string(to_constant_int2t(lhs).as_ulong())
+              : from_expr(ns, "", lhs))
+        << "\n";
     break;
   case symex_targett::ATOMIC_BEGIN:
     out << "ATOMIC_BEGIN\n";
@@ -673,6 +682,12 @@ void symex_target_equationt::SSA_stept::output(
   case symex_targett::UNLOCK:
     out << "UNLOCK " << to_symbol2t(lhs).get_symbol_name() << "\n";
     break;
+  case symex_targett::BUSY:
+    out << "BUSY " << to_symbol2t(lhs).get_symbol_name() << "\n";
+    break;
+  case symex_targett::RDLOCK:
+    out << "RDLOCK " << to_symbol2t(lhs).get_symbol_name() << "\n";
+    break;
   case symex_targett::HALT:
     out << "HALT\n";
     break;
@@ -683,13 +698,21 @@ void symex_target_equationt::SSA_stept::output(
   }
 
   if (is_assert() || is_assume() || is_assignment() || is_branching())
-    out << from_expr(ns, "", migrate_expr_back(cond)) << "\n";
+    out << print_with_shared_subexprs(cond, [&](const expr2tc &e) {
+      return from_expr(ns, "", migrate_expr_back(e));
+    }) << "\n";
 
   if (is_assert())
     out << comment << "\n";
 
   if (config.options.get_bool_option("ssa-guards"))
-    out << "Guard: " << from_expr(ns, "", migrate_expr_back(guard)) << "\n";
+    out << "Guard: "
+        << print_with_shared_subexprs(
+             guard,
+             [&](const expr2tc &e) {
+               return from_expr(ns, "", migrate_expr_back(e));
+             })
+        << "\n";
 }
 
 void symex_target_equationt::SSA_stept::short_output(
@@ -816,6 +839,7 @@ runtime_encoded_equationt::runtime_encoded_equationt(
   solver_state->states.emplace_back();
   solver_state->states.back().assumpt_expr = gen_true_expr();
   cvt_progress = SSA_steps.end();
+  cvt_first = SSA_steps.end();
 }
 
 runtime_encoded_equationt::~runtime_encoded_equationt() = default;
@@ -861,6 +885,7 @@ void runtime_encoded_equationt::flush_latest_instructions()
   if (run_it == SSA_steps.end())
   {
     run_it = SSA_steps.begin();
+    cvt_first = run_it;
   }
   else
   {
@@ -936,6 +961,28 @@ void runtime_encoded_equationt::convert(
   assert(
     mode == assertion_modet::Violated &&
     "runtime_encoded_equationt::convert supports only the default mode");
+
+  // Passes such as the --partial-order memory model splice constraints in
+  // front of the steps symex already encoded. They constrain fresh symbols,
+  // so asserting them outright equals assuming them in every claim.
+  for (auto it = SSA_steps.begin();
+       cvt_progress != SSA_steps.end() && it != cvt_first;
+       ++it)
+  {
+    ::convert_internal_step(
+      ns,
+      ssa_trace,
+      ssa_smt_trace,
+      output_count,
+      conv,
+      solver_state->states.back(),
+      *it,
+      assertion_modet::Violated);
+    if (it->is_assume() && !it->ignore)
+      smt_conv.assert_expr(it->cond);
+  }
+  if (cvt_progress != SSA_steps.end())
+    cvt_first = SSA_steps.begin();
 
   // Don't actually convert. We've already done most of the conversion by now
   // (probably), instead flush all unconverted instructions. We don't push

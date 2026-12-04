@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <unordered_map>
 #include <pointer-analysis/dereference.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -525,6 +526,19 @@ protected:
    *  @return True if we've unwound past the unwinding limit.
    */
   bool get_unwind(const symex_targett::sourcet &source, const BigInt &unwind);
+
+  /// The unwinding bound of \p loop: --unwindset, else the per-function
+  /// bound, else max_unwind. 0 means unbounded.
+  BigInt loop_unwind_bound(unsigned loop);
+
+  /// Whether the inductive step may assume, rather than assert, the claim at
+  /// the current pc. See inductive_claims.cpp.
+  bool claim_is_induction_hypothesis();
+  /// Whether the inductive step assumes the claim at the current pc after
+  /// asserting it.
+  bool claim_strengthens_inductive_step();
+  void setup_inductive_claims();
+  void record_base_case_cut(unsigned loop);
 
   /**
    *  Encode unwinding assertions and assumption.
@@ -1535,14 +1549,57 @@ protected:
     expr2tc value;
   };
 
+  /** The values of an arm subject (an index into arm_subjects) that satisfy a
+   *  condition lie in [lo, hi). */
+  struct arm_range
+  {
+    size_t subject;
+    std::optional<BigInt> lo;
+    std::optional<BigInt> hi;
+  };
+
+  struct negated_arm
+  {
+    expr2tc negation;
+    std::shared_ptr<const std::vector<arm_range>> ranges;
+  };
+
   struct member_store_collector
   {
     expr2tc base;
     std::vector<member_store> stores;
+    /** not2t of the enclosing arms' conditions, applied at the leaves. */
+    std::vector<negated_arm> negated_arms;
+    /** The distinct expressions the arm conditions bound by constants, each
+     *  with its index. */
+    std::unordered_map<expr2tc, size_t, irep2_hash> arm_subjects;
   };
+
+  static void narrow_arm_range(
+    std::vector<arm_range> &ranges,
+    size_t subject,
+    const std::optional<BigInt> &lo,
+    const std::optional<BigInt> &hi);
+  static void collect_arm_ranges(
+    const expr2tc &cond,
+    std::unordered_map<expr2tc, size_t, irep2_hash> &subjects,
+    std::vector<arm_range> &ranges);
+  static bool arm_ranges_disjoint(
+    const std::vector<arm_range> &a,
+    const std::vector<arm_range> &b);
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
+
+  /** symex_assign_if for the arms of a struct merged by
+   *  symex_assign_member_arms. */
+  void symex_assign_exclusive_if(
+    const expr2tc &lhs,
+    const expr2tc &full_lhs,
+    expr2tc &rhs,
+    expr2tc &full_rhs,
+    guard2tc &guard,
+    const bool hidden);
 
   /** Record the store of \p rhs to \p lhs under \p guard if \p lhs is reached
    *  from the struct being merged through struct members only; otherwise
@@ -1721,10 +1778,8 @@ protected:
   /** Check the original operand `arg` of a %s or %p conversion: the read of
    *  a %s string, plus the --printf-check claims; `reads_to_nul` is false
    *  when a precision or length modifier changes what %s reads. */
-  void check_printf_pointer_arg(
-    char spec,
-    bool reads_to_nul,
-    const expr2tc &arg);
+  void
+  check_printf_pointer_arg(char spec, bool reads_to_nul, const expr2tc &arg);
   /** Check the read of a non-constant format string, the unrenamed operand
    *  `fmt` (C11 7.21.6.1p2). */
   void check_printf_format(const expr2tc &fmt);
@@ -1812,7 +1867,8 @@ protected:
   bool va_list_is_started(const expr2tc &va_list_expr) const;
   /** Record the started-by-va_start state of the va_list denoted by this
    *  expression, and the va_arg index it reads next, if known (nil if not).
-   *  No-op if the base cannot be resolved to a local variable's symbol. */
+   *  No-op if the base cannot be resolved to a local variable's symbol. A
+   *  pointer va_list is also made to point at itself in the value set. */
   void va_list_mark_started(
     const expr2tc &va_list_expr,
     bool started,
@@ -1831,7 +1887,13 @@ protected:
   std::vector<renaming::level2t::name_record>
   va_list_owner_records(const expr2tc &va_list_expr) const;
   /** va_copy: start dst as src is, reading where src reads next. */
-  void va_list_copy(const expr2tc &dst, const expr2tc &src);
+  void va_list_copy(const expr2tc &dst, const expr2tc &marker_src);
+  /** The va_arg index a va_list reads next; nil when it is not known. */
+  expr2tc va_list_next_index(const expr2tc &va_list_expr);
+  /** A pointer va_list parameter is a copy of the caller's va_list (C11
+   *  7.16p3), so on first use it gets a cursor of its own, starting where
+   *  that va_list reads next. */
+  void va_list_adopt_parameter(const expr2tc &va_list_expr);
   /** The frame whose variadic arguments a va_list reads: the activation that
    *  declared it, which is a caller's when the va_list was passed down.
    *  Falls back to the current frame when that cannot be pinned down. */
@@ -1944,6 +2006,8 @@ protected:
   /** Set while claim() handles a Python assert's own condition, which needs
    *  no deferred assumption. */
   bool claim_skips_deferred = false;
+  /** Set while claim() handles a user claim --check-vacuity probes. */
+  bool claim_probes_vacuity = false;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -1952,6 +2016,18 @@ protected:
 
   /** Loop numbers. */
   unsigned first_loop;
+  /** Base case: loops cut at the unwinding bound, already recorded.
+   *  Inductive step: the loops the base case at the same k cut, read from
+   *  the option "kind-base-cut-loops"; nullopt when no base case at this k
+   *  ran. */
+  std::set<unsigned> cut_loops;
+  std::optional<std::set<unsigned>> base_case_cut_loops;
+  /** Per instruction, the outermost loop enclosing it in its function, keyed
+   *  by instruction address. Built for the inductive step only. */
+  std::shared_ptr<const std::unordered_map<const void *, unsigned>>
+    outermost_loop;
+  /** Outermost loops that run as one instance per execution. */
+  std::shared_ptr<const std::set<unsigned>> single_instance_loops;
   /** Number of assertions executed. */
   unsigned total_claims;
   /** Number of assertions remaining to be discharged. */
@@ -2064,6 +2140,8 @@ protected:
   /** Flag as to whether we're checking user assertions. Corresponds to
    *  the option --no-assertions */
   bool no_assertions;
+  /** Corresponds to the option --check-vacuity */
+  bool check_vacuity;
   /** Flag as to whether we're not simplifying exprs. Corresponds to
    *  the option --no-simplify */
   bool no_simplify;
@@ -2076,6 +2154,9 @@ protected:
   /** Flag as to whether we're doing a k-induction. Corresponds to
    *  the options --k-induction and --k-induction-parallel */
   bool k_induction;
+  /** Whether a strategy runs k steps: k-induction, incremental BMC,
+   *  falsification or termination. */
+  bool k_step;
   /** Flag as to whether we're doing a k-induction base case. Corresponds to
    *  the option --base-case */
   bool base_case;

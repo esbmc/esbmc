@@ -172,7 +172,7 @@ private:
     s.id = id2string(fn) + "::$setjmp_token$" + std::to_string(slots++);
     s.name = s.id;
     s.location = at->location;
-    s.set_type(migrate_type_back(count->type));
+    s.set_type(count->type);
     s.lvalue = true;
     symbolt *added;
     context.move(s, added);

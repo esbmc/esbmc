@@ -409,8 +409,8 @@ void fix_expression(irept &irep)
     // so no new node is needed. Scoped to the CBMC --binary path, so it never
     // perturbs native handling (which never emits
     // count_{leading,trailing}_zeros as an expression). clz(0)/ctz(0) is UB;
-    // CBMC emits its own #bounds_check guard for the zero argument, which is
-    // matched independently.
+    // bit_count_assertions claims the operand is non-zero when #bounds_check
+    // is set.
     const bool leading = irep.id() == "count_leading_zeros";
     const irept operand = irep.get_sub().empty() ? irept() : irep.get_sub()[0];
     const irept optype = operand.find("type"); // operand's bitvector type
@@ -1913,18 +1913,20 @@ bool is_zero_fill(const irept &v)
   return !val.empty() && val.find_first_not_of('0') == std::string::npos;
 }
 
+// `e` seen through its casts.
+const irept &strip_typecasts(const irept &e)
+{
+  const irept *s = &e;
+  while (s->id() == "typecast" && !s->get_sub().empty())
+    s = &s->get_sub().front();
+  return *s;
+}
+
 // True if `i` is a literal zero subscript, tolerating the width-coercing cast
 // CBMC wraps an array index in.
 bool is_zero_index(const irept &i)
 {
-  const irept *e = &i;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return false;
-    e = &e->get_sub().front();
-  }
-  return is_zero_fill(*e);
+  return is_zero_fill(strip_typecasts(i));
 }
 
 // Turns `code` into the call `callee(args...)`, discarding any result.
@@ -1980,14 +1982,7 @@ bool rewrite_java_array_set(
 // assignment cannot express, so only the decayed form is accepted.
 const irept *whole_array_target(const irept &op)
 {
-  const irept *e = &op;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return nullptr;
-    e = &e->get_sub().front();
-  }
-
+  const irept *e = &strip_typecasts(op);
   if (e->id() != "address_of" || e->get_sub().empty())
     return nullptr;
   e = &e->get_sub().front();
@@ -2038,6 +2033,44 @@ bool rewrite_array_set_fill(irept &code)
   code.get_sub().clear();
   code.get_sub().push_back(*target);
   code.get_sub().push_back(fill);
+  return true;
+}
+
+// True if `op`, seen through its casts, points to one-byte integers.
+bool points_to_bytes(const irept &op)
+{
+  const irept &type = strip_typecasts(op).find("type");
+  const irept elem = complex_elem_type(type);
+  std::size_t bytes = 0;
+  return type.id() == "pointer" &&
+         (elem.id() == "signedbv" || elem.id() == "unsignedbv") &&
+         element_bytes(elem, bytes) && bytes == 1;
+}
+
+// Rewrites `ARRAY_SET p v` whose target is not a whole array, such as a heap
+// buffer or an offset into an object, into a byte fill from p to the end of
+// its object (synthesize_cprover_additions). CBMC fills elements of the
+// object's own type, which a byte fill matches when the fill is zero or the
+// object holds bytes; a byte pointer is taken as the latter, so a nonzero fill
+// through a char * into a wider-typed object differs from CBMC and warns
+// (cbmc_array_set_byte_pointer_typed, #11424).
+bool rewrite_array_set_call(irept &code)
+{
+  const irept::subt ops = code.get_sub();
+  if (
+    ops.size() != 2 || ops[0].find("type").id() != "pointer" ||
+    !(points_to_bytes(ops[0]) || is_zero_fill(ops[1])))
+    return false;
+
+  if (!is_zero_fill(ops[1]))
+    log_warning(
+      "CBMC adapter: __CPROVER_array_set through a byte pointer fills bytes; "
+      "CBMC fills the elements of the object's own type, which differs for "
+      "a nonzero fill into an array of wider elements");
+  irept value(irep_idt("typecast"));
+  value.add("type") = static_cast<const irept &>(unsigned_char_type());
+  value.get_sub().push_back(ops[1]);
+  make_call(code, "c:@F@__cbmc_array_set_impl", {ops[0], value});
   return true;
 }
 
@@ -2186,6 +2219,8 @@ const char *rewrite_whole_object_codet(
       return "16";
     if (rewrite_array_set_fill(code))
       return "13";
+    if (rewrite_array_set_call(code))
+      return "16";
   }
   else if (stmt == "array_copy" || stmt == "array_replace")
   {
@@ -2346,32 +2381,173 @@ irept instruction_to_esbmc_irep(
   return result;
 }
 
+// __CPROVER_input/__CPROVER_output are trace-display annotations with no
+// constraint semantics, and migrate_expr has no case for either. JBMC emits
+// `input` for the entry point's arguments, so dropping only `output` left
+// every Java main failing to migrate.
+bool is_trace_io(const cbmc_instructiont &ins)
+{
+  const irep_idt stmt =
+    ins.code.id() != "nil" ? ins.code.find("statement").id() : irep_idt();
+  return stmt == "output" || stmt == "input";
+}
+
+// A condition the claim is evaluated under, or a quantifier whose bound
+// variables it may use.
+struct claim_scopet
+{
+  irept expr;
+  bool binds;
+};
+
+bool is_checked_bit_count(const irept &e)
+{
+  return (e.id() == "count_leading_zeros" ||
+          e.id() == "count_trailing_zeros") &&
+         e.get_sub().size() == 1 && e.find("#bounds_check").id() == "1";
+}
+
+// The assertion that the operand of @p e is non-zero, under @p scopes from the
+// outermost in.
+cbmc_instructiont bit_count_assertion(
+  const irept &e,
+  const std::vector<claim_scopet> &scopes,
+  const irept &location)
+{
+  const irept bool_ty("bool");
+  const irept &operand = e.get_sub()[0];
+  irept claim = mk_binary(
+    "notequal", bool_ty, operand, mk_bv_const(operand.find("type"), 0));
+  for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+  {
+    if (!scope->binds)
+    {
+      claim = mk_binary("=>", bool_ty, scope->expr, claim);
+      continue;
+    }
+    irept forall = scope->expr;
+    forall.id("forall");
+    forall.get_sub()[1] = claim;
+    claim = forall;
+  }
+
+  cbmc_instructiont assertion;
+  assertion.instr_type = 3; // CBMC ASSERT
+  assertion.code = get_nil_irep();
+  assertion.guard = claim;
+  assertion.source_location = location;
+  // A check, not the user's assertion: it must survive --no-assertions.
+  assertion.source_location.user_provided(false);
+  const bool leading = e.id() == "count_leading_zeros";
+  assertion.source_location.set(
+    "comment",
+    std::string("count ") + (leading ? "leading" : "trailing") +
+      " zeros is undefined for value zero");
+  assertion.source_location.set("property_class", "bit count");
+  return assertion;
+}
+
+// CBMC's goto-check asserts that the operand of a count_leading/trailing_zeros
+// marked #bounds_check is non-zero (goto_check_c.cpp, bounds_check_bit_count);
+// the binary carries only the flag. As there, each claim is guarded by the
+// && / || / ?: / ==> operands that decide whether the expression is evaluated,
+// so `x ? clz(x) : 32` raises nothing, and is universally quantified over the
+// variables of an enclosing forall/exists.
+void collect_bit_count_claims(
+  const irept &e,
+  std::vector<claim_scopet> &scopes,
+  const irept &location,
+  std::vector<cbmc_instructiont> &asserts)
+{
+  const irep_idt &id = e.id();
+  const irept::subt &ops = e.get_sub();
+  const irept bool_ty("bool");
+
+  if ((id == "forall" || id == "exists") && ops.size() == 2)
+  {
+    scopes.push_back({e, true});
+    collect_bit_count_claims(ops[1], scopes, location, asserts);
+    scopes.pop_back();
+    return;
+  }
+
+  if (id == "if" && ops.size() == 3)
+  {
+    collect_bit_count_claims(ops[0], scopes, location, asserts);
+    scopes.push_back({ops[0], false});
+    collect_bit_count_claims(ops[1], scopes, location, asserts);
+    scopes.back().expr = mk_unary("not", bool_ty, ops[0]);
+    collect_bit_count_claims(ops[2], scopes, location, asserts);
+    scopes.pop_back();
+    return;
+  }
+
+  if (id == "and" || id == "or" || id == "=>")
+  {
+    const std::size_t depth = scopes.size();
+    for (const irept &op : ops)
+    {
+      collect_bit_count_claims(op, scopes, location, asserts);
+      scopes.push_back({id == "or" ? mk_unary("not", bool_ty, op) : op, false});
+    }
+    scopes.resize(depth);
+    return;
+  }
+
+  for (const irept &op : ops)
+    collect_bit_count_claims(op, scopes, location, asserts);
+
+  if (is_checked_bit_count(e))
+    asserts.push_back(bit_count_assertion(e, scopes, location));
+}
+
+std::vector<cbmc_instructiont>
+bit_count_assertions(const cbmc_instructiont &ins)
+{
+  std::vector<cbmc_instructiont> asserts;
+  std::vector<claim_scopet> scopes;
+  collect_bit_count_claims(ins.code, scopes, ins.source_location, asserts);
+  collect_bit_count_claims(ins.guard, scopes, ins.source_location, asserts);
+  return asserts;
+}
+
 irept function_to_esbmc_irep(const cbmc_functiont &func)
 {
-  // CBMC numbers targets from 1 with a per-instruction target number; ESBMC
-  // uses the instruction's position. Build the reverse map over ALL
-  // instructions first (matching adapter.rs), then emit.
+  // CBMC numbers jump targets; ESBMC uses the position in the emitted program,
+  // which the dropped trace-io instructions and the inserted bit-count
+  // assertions both shift. A jump lands on the first assertion of its target.
+  // config.options predates the --no-standard-checks expansion, so read both.
+  const bool check_bit_count =
+    !config.options.get_bool_option("no-bounds-check") &&
+    !config.options.get_bool_option("no-standard-checks");
+  std::vector<std::vector<cbmc_instructiont>> asserts(func.instructions.size());
   std::map<unsigned, unsigned> target_revmap;
-  for (unsigned i = 0; i < func.instructions.size(); i++)
-    target_revmap[func.instructions[i].target_number] = i;
+  unsigned position = 0;
+  for (std::size_t i = 0; i < func.instructions.size(); ++i)
+  {
+    const cbmc_instructiont &ins = func.instructions[i];
+    target_revmap[ins.target_number] = position;
+    if (is_trace_io(ins))
+      continue;
+    if (check_bit_count)
+      asserts[i] = bit_count_assertions(ins);
+    position += asserts[i].size() + 1;
+  }
 
   irept result(irep_idt("goto-program"));
   // Byte extent per Java array payload symbol, populated at the allocation and
   // read by the ARRAY_SET that follows it. Function-local: JBMC emits the
   // allocate/assign/fill triple within a single function.
   std::unordered_map<std::string, irept> payload_extent;
-  for (const auto &ins : func.instructions)
+  for (std::size_t i = 0; i < func.instructions.size(); ++i)
   {
-    // __CPROVER_input/__CPROVER_output are trace-display annotations with no
-    // constraint semantics, and migrate_expr has no case for either. JBMC emits
-    // `input` for the entry point's arguments, so dropping only `output` left
-    // every Java main failing to migrate.
-    const irep_idt stmt =
-      ins.code.id() != "nil" ? ins.code.find("statement").id() : irep_idt();
-    const bool is_io = stmt == "output" || stmt == "input";
-    if (!is_io)
+    if (is_trace_io(func.instructions[i]))
+      continue;
+    for (const cbmc_instructiont &assertion : asserts[i])
       result.get_sub().push_back(instruction_to_esbmc_irep(
-        ins, target_revmap, func.name, payload_extent));
+        assertion, target_revmap, func.name, payload_extent));
+    result.get_sub().push_back(instruction_to_esbmc_irep(
+      func.instructions[i], target_revmap, func.name, payload_extent));
   }
   return result;
 }

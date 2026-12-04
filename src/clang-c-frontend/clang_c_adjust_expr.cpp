@@ -1138,21 +1138,43 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
     op.id() == "if" && op.operands().size() == 3 &&
     op.op1().type() == op.op2().type())
   {
-    exprt addr_true("address_of");
-    addr_true.copy_to_operands(op.op1());
-    addr_true.location() = expr.location();
-    adjust_address_of(addr_true);
-
-    exprt addr_false("address_of");
-    addr_false.copy_to_operands(op.op2());
-    addr_false.location() = expr.location();
-    adjust_address_of(addr_false);
+    // An arm that binds a plain lvalue to the reference type is already
+    // address_of(lvalue); adjusting address_of(address_of(lvalue)) again
+    // would take the address of a pointer value (#11183).
+    auto arm_address = [&](const exprt &arm) {
+      exprt addr;
+      if (arm.is_address_of() && is_lvalue_or_rvalue_reference(arm.type()))
+      {
+        addr = arm;
+        addr.type().remove("#reference");
+        addr.type().remove("#rvalue_reference");
+        return addr;
+      }
+      addr = exprt("address_of");
+      addr.copy_to_operands(arm);
+      addr.location() = expr.location();
+      adjust_address_of(addr);
+      return addr;
+    };
+    exprt addr_true = arm_address(op.op1());
+    exprt addr_false = arm_address(op.op2());
 
     exprt new_if("if", addr_true.type());
     new_if.copy_to_operands(op.op0(), addr_true, addr_false);
     new_if.location() = expr.location();
     expr.swap(new_if);
     return;
+  }
+
+  // A call returning T& or T&&, or a reference member, converts to a pointer
+  // flagged as a reference. Its address is that of the referenced object,
+  // not of the call's temporary or the member (#11179). A named reference
+  // already arrives dereferenced.
+  if (is_lvalue_or_rvalue_reference(op.type()) && !op.is_dereference())
+  {
+    exprt referent = dereference_exprt(op, op.type());
+    referent.location() = op.location();
+    op.swap(referent);
   }
 
   // special case: address of function designator

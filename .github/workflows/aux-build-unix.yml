@@ -33,6 +33,11 @@ on:
         required: false
         default: ''
         type: string
+      run-cpython-check:
+        description: "Run the Python tests under CPython in the jobs that test them; false when another job does"
+        required: false
+        default: true
+        type: boolean
       linker:
         description: "ESBMC_LINKER passed to build.sh; auto keeps the probe"
         required: false
@@ -108,14 +113,21 @@ jobs:
         path: esbmc-${{ env.PLATFORM }}.zip
     
     - name: Check Python regression tests
-      if: ${{ inputs.testing == true && (inputs.test-shard == '' || inputs.test-shard == 'python') }}
+      if: ${{ inputs.testing == true && inputs.run-cpython-check && (inputs.test-shard == '' || inputs.test-shard == 'python') }}
       run: |
         # Set PATH to include Python 3.12 and user-installed tools (mypy, meson, etc.)
         export PATH="$(brew --prefix python@3.12)/bin:$HOME/Library/Python/3.12/bin:$PATH"
         chmod +x scripts/check_python_tests.sh
         ./scripts/check_python_tests.sh
 
+    # The timing report of the Python and NumPy shards is checked against a
+    # real CTest run before it reads the suite's.
+    - name: Check regression timing report
+      if: ${{ inputs.testing == true && (inputs.test-shard == 'python' || inputs.test-shard == 'numpy') }}
+      run: python3 scripts/ci/test_regression_timing_report.py
+
     - name: Run tests
+      id: tests
       if: ${{ inputs.testing == true }}
       run: |
         # Set PATH to include Python 3.12 and user-installed tools (mypy, meson, etc.)
@@ -123,7 +135,7 @@ jobs:
         cd build/
         if [[ "${{ runner.os }}" == "Linux" ]]; then
           # Runner loss leaves no log (#10866); sample resources to show the cause.
-          ( while sleep 5; do echo "[sample] $(date -u +%T) $(df -h / | awk 'NR==2{print $4" free"}') inodes $(df -i / | awk 'NR==2{print $5}') $(free -m | awk 'NR==2{print $7" MB avail"}') load $(cut -d' ' -f1 /proc/loadavg) procs $(ps -e --no-headers | wc -l) zombies $(ps -eo stat= | grep -c '^Z') threads $(ps -eLf --no-headers | wc -l) fds $(cut -f1 /proc/sys/fs/file-nr) tmp $(find /tmp -maxdepth 1 | wc -l) top $(ps -eo rss=,args= --sort=-rss | head -1 | cut -c1-80)"; done ) &
+          ( while sleep 5; do echo "[sample] $(date -u +%T) $(df -h / | awk 'NR==2{print $4" free"}') inodes $(df -i / | awk 'NR==2{print $5}') $(free -m | awk 'NR==2{print $7" MB avail"}') load $(cut -d' ' -f1 /proc/loadavg) procs $(ps -e --no-headers | wc -l) zombies $(ps -eo stat= | grep -c '^Z') threads $(ps -eLf --no-headers | wc -l) fds $(cut -f1 /proc/sys/fs/file-nr) tmp $(find /tmp -maxdepth 1 | wc -l) top $(ps -eo rss=,args= --sort=-rss | head -1 | cut -c1-80)" | tee -a resource-samples.log; done ) &
         fi
         # Cap the per-test TIMEOUT property at 120s. ctest --timeout is ignored
         # when tests set TIMEOUT via set_tests_properties (regression/CMakeLists.txt),
@@ -172,11 +184,24 @@ jobs:
         if [[ "${{ inputs.operating-system }}" =~ ^macos ]]; then
           ctest -j4 --output-on-failure --progress -L '^python/$|^platform-sensitive$'
         elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          # Runs a selection, keeping its inventory and JUnit file for the
+          # timing report; ctest's exit status is the step's.
+          run_timed() {
+            local evidence="${{ inputs.test-shard }}-evidence/single" status=0 start
+            mkdir -p "$evidence"
+            ctest "$@" --show-only=json-v1 > "$evidence/inventory.json"
+            python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["tests"] else "no test selected")' < "$evidence/inventory.json"
+            start=$(date +%s)
+            ctest "${linux_args[@]}" --output-on-failure --progress --output-junit "$evidence/junit.xml" "$@" . || status=$?
+            echo "wall_seconds=$(( $(date +%s) - start ))" > "$evidence/run.txt"
+            echo "jobs=$jobs mem_budget_gb=$mem mem_limit_mb=$mem_mb timeout=120" >> "$evidence/run.txt"
+            return $status
+          }
           # Python-frontend suites run in their own shards (#10866).
           py='^(python|numpy|quixbugs|humaneval|typeevalpy)/$'
           case "${{ inputs.test-shard }}" in
-            python)  ctest "${linux_args[@]}" --output-on-failure --progress -L '^python/$' -LE python-intensive . ;;
-            numpy)   ctest "${linux_args[@]}" --output-on-failure --progress -L '^numpy/$' -LE python-intensive . ;;
+            python)  run_timed -L '^python/$' -LE python-intensive ;;
+            numpy)   run_timed -L '^numpy/$' -LE python-intensive ;;
             pyother) ctest "${linux_args[@]}" --output-on-failure --progress -L '^(quixbugs|humaneval|typeevalpy)/$' -LE python-intensive . ;;
             rest)    ctest "${linux_args[@]}" --output-on-failure --progress -LE "$py|python-intensive" . ;;
             *)       ctest "${linux_args[@]}" --output-on-failure --progress -LE python-intensive . ;;
@@ -184,3 +209,35 @@ jobs:
         else
           ctest "${linux_args[@]}" --output-on-failure --progress .
         fi
+
+    # Evidence for a timed shard's cost, kept even when tests fail: the
+    # per-test durations, what each harness run concluded and the run's
+    # configuration, memory samples and wall time.
+    - name: Report regression timing
+      if: ${{ always() && (inputs.test-shard == 'python' || inputs.test-shard == 'numpy') && steps.tests.outcome != 'skipped' }}
+      run: |
+        cd build/${{ inputs.test-shard }}-evidence/*/
+        cp ../../resource-samples.log . || true
+        {
+          echo "sha=${{ github.sha }} event=${{ github.event_name }} run=${{ github.run_id }} attempt=${{ github.run_attempt }}"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown} cpus=$(nproc) mem_total_mb=$(free -m | awk 'NR==2{print $2}')"
+          echo "cpu=$(lscpu | sed -n 's/^Model name: *//p')"
+          echo "build_flags=${{ inputs.build-flags }}"
+          grep -E '^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|ENABLE_[A-Z0-9]+):' ../../CMakeCache.txt
+          ../../src/esbmc/esbmc --version
+          python3 --version
+          python3 -c 'import sys; print("cache_tag=" + str(sys.implementation.cache_tag))'
+          ctest --version | head -1
+        } >> run.txt
+        python3 ../../../scripts/ci/regression_timing_report.py \
+          --inventory inventory.json --junit junit.xml \
+          --json timing.json --markdown "$GITHUB_STEP_SUMMARY" \
+          --title "${{ inputs.test-shard == 'numpy' && 'NumPy' || 'Python' }} regression timing ($(basename "$PWD"))"
+
+    - name: Upload regression timing
+      if: ${{ always() && (inputs.test-shard == 'python' || inputs.test-shard == 'numpy') && steps.tests.outcome != 'skipped' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.test-shard }}-timing-${{ github.run_id }}-${{ github.run_attempt }}
+        path: build/${{ inputs.test-shard }}-evidence/
+        if-no-files-found: error

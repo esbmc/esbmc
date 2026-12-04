@@ -11,6 +11,7 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -66,11 +67,12 @@ void add_event(
   unsigned thread,
   symex_targett::step_typet type,
   const expr2tc &sym,
-  const expr2tc &old = expr2tc())
+  const expr2tc &old = expr2tc(),
+  const expr2tc &footprint = expr2tc())
 {
   symex_targett::sourcet source;
   source.thread_nr = thread;
-  eq.event(gen_true_expr(), type, sym, source, old);
+  eq.event(gen_true_expr(), type, sym, source, old, footprint);
 }
 
 bool mentions(const expr2tc &e, const expr2tc &sym)
@@ -314,6 +316,27 @@ TEST_CASE("a spawned thread runs between its spawn and join", "[po]")
   CHECK_FALSE(all_hold(f.eq, clocks(1, 3, 2)));
 }
 
+TEST_CASE("a join on a symbolic id waits for the thread it names", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc tid = symbol2tc(get_uint32_type(), "tid");
+  add_event(eq, 0, symex_targett::JOIN, tid);
+  add_event(eq, 1, symex_targett::SHARED_WRITE, x(1));
+  memory_model_sct().run(eq.SSA_steps);
+
+  const valuation write_first{
+    {clock(0), tick(2)}, {clock(1), tick(1)}, {tid, tick(1)}};
+  valuation join_first{
+    {clock(0), tick(1)}, {clock(1), tick(2)}, {tid, tick(1)}};
+  CHECK(all_hold(eq, write_first));
+  CHECK_FALSE(all_hold(eq, join_first));
+  // An id that names no thread with events does not wait.
+  join_first[tid] = tick(2);
+  CHECK(all_hold(eq, join_first));
+}
+
 /// Events 0: ATOMIC_BEGIN, 1: W x#1, 2: ATOMIC_END (thread 0), 3: W x#2
 /// (thread 1).
 struct atomic_sectiont
@@ -432,6 +455,116 @@ TEST_CASE("an update never reads its own write", "[po]")
   }
 }
 
+/// Events 0: W x#1, 1: W x#2 under guard g, 2: R x#3, all in thread 0, and
+/// 3: SPAWN 1, so another thread exists but never touches x.
+struct private_objectt
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+  const expr2tc g = symbol2tc(get_bool_type(), "g");
+
+  private_objectt()
+  {
+    symex_targett::sourcet source;
+    add_event(eq, 0, symex_targett::SHARED_WRITE, x(1));
+    eq.event(g, symex_targett::SHARED_WRITE, x(2), source);
+    add_event(eq, 0, symex_targett::SHARED_READ, x(3));
+    add_event(eq, 0, symex_targett::SPAWN, thread_id(1));
+    memory_model_sct().run(eq.SSA_steps);
+  }
+
+  bool holds(bool second_write, int read) const
+  {
+    return all_hold(
+      eq,
+      {{x(1), num(0)},
+       {x(2), num(1)},
+       {x(3), num(read)},
+       {g, second_write ? gen_true_expr() : gen_false_expr()},
+       {clock(0), tick(0)},
+       {clock(1), tick(1)},
+       {clock(2), tick(2)},
+       {clock(3), tick(3)}});
+  }
+};
+
+TEST_CASE("a private object needs no reads-from choice", "[po]")
+{
+  private_objectt f;
+  for (const auto &step : f.eq.SSA_steps)
+    for (unsigned w = 0; w < 2; ++w)
+      CHECK_FALSE(mentions(step.cond, rf(w, 2)));
+}
+
+TEST_CASE("a private read takes the latest write that happens", "[po]")
+{
+  private_objectt f;
+  CHECK(f.holds(true, 1));
+  CHECK_FALSE(f.holds(true, 0));
+  CHECK(f.holds(false, 0));
+  CHECK_FALSE(f.holds(false, 1));
+}
+
+/// Events 0: W x#1 (thread 0), 1: SPAWN 1 (thread 0), 2: W x#2 under guard g
+/// and 3: R x#3 (thread 1). With \p write_after_spawn, the spawn comes first.
+struct spawned_private_objectt
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+  const expr2tc g = symbol2tc(get_bool_type(), "g");
+
+  explicit spawned_private_objectt(bool write_after_spawn = false)
+  {
+    symex_targett::sourcet source;
+    source.thread_nr = 1;
+    if (write_after_spawn)
+      add_event(eq, 0, symex_targett::SPAWN, thread_id(1));
+    add_event(eq, 0, symex_targett::SHARED_WRITE, x(1));
+    if (!write_after_spawn)
+      add_event(eq, 0, symex_targett::SPAWN, thread_id(1));
+    eq.event(g, symex_targett::SHARED_WRITE, x(2), source);
+    add_event(eq, 1, symex_targett::SHARED_READ, x(3));
+    memory_model_sct().run(eq.SSA_steps);
+  }
+
+  bool holds(bool second_write, int read) const
+  {
+    return all_hold(
+      eq,
+      {{x(1), num(0)},
+       {x(2), num(1)},
+       {x(3), num(read)},
+       {g, second_write ? gen_true_expr() : gen_false_expr()},
+       {clock(0), tick(0)},
+       {clock(1), tick(1)},
+       {clock(2), tick(2)},
+       {clock(3), tick(3)}});
+  }
+};
+
+TEST_CASE("a spawned thread's object written first by its spawner", "[po]")
+{
+  spawned_private_objectt f;
+  for (const auto &step : f.eq.SSA_steps)
+    for (unsigned w = 0; w < 3; ++w)
+      CHECK_FALSE(mentions(step.cond, rf(w, 3)));
+  CHECK(f.holds(true, 1));
+  CHECK_FALSE(f.holds(true, 0));
+  CHECK(f.holds(false, 0));
+  CHECK_FALSE(f.holds(false, 1));
+}
+
+TEST_CASE("a spawner's write after the spawn keeps reads-from", "[po]")
+{
+  spawned_private_objectt f(true);
+  bool chosen = false;
+  for (const auto &step : f.eq.SSA_steps)
+    chosen |= mentions(step.cond, rf(1, 3));
+  CHECK(chosen);
+}
+
 /// Events 0: LOCK m, 1: UNLOCK m (thread 0), 2: LOCK m (thread 1), which it
 /// never releases.
 struct lockst
@@ -482,6 +615,95 @@ TEST_CASE("an unlock off the path does not release the mutex", "[po]")
   memory_model_sct().run(eq.SSA_steps);
 
   CHECK_FALSE(all_hold(eq, clocks(1, 2, 3)));
+}
+
+/// Events 0: LOCK m, 1: UNLOCK m (thread 0), 2: BUSY m (thread 1).
+TEST_CASE("a trylock finds its mutex busy only while it is held", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::LOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::BUSY, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, clocks(1, 3, 2)));
+  CHECK_FALSE(all_hold(eq, clocks(1, 2, 3)));
+  CHECK_FALSE(all_hold(eq, clocks(2, 3, 1)));
+}
+
+TEST_CASE("a trylock on a mutex nobody locks is never busy", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::BUSY, symbol2tc(get_int32_type(), "c:@m"));
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK_FALSE(all_hold(eq, {{clock(0), tick(1)}}));
+}
+
+valuation times(const std::vector<unsigned> &ticks)
+{
+  valuation v;
+  for (unsigned e = 0; e < ticks.size(); ++e)
+    v[clock(e)] = tick(ticks[e]);
+  return v;
+}
+
+/// Events 0: RDLOCK m, 1: UNLOCK m (thread 0), 2: \p second m, 3: UNLOCK m
+/// (thread 1).
+struct rwlockst
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+
+  explicit rwlockst(symex_targett::step_typet second)
+  {
+    const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+    add_event(eq, 0, symex_targett::RDLOCK, m);
+    add_event(eq, 0, symex_targett::UNLOCK, m);
+    add_event(eq, 1, second, m);
+    add_event(eq, 1, symex_targett::UNLOCK, m);
+    memory_model_sct().run(eq.SSA_steps);
+  }
+};
+
+TEST_CASE("two read locks may be held at once", "[po]")
+{
+  rwlockst f(symex_targett::RDLOCK);
+  CHECK(all_hold(f.eq, times({1, 3, 2, 4})));
+}
+
+TEST_CASE("a write lock waits for a read lock's release", "[po]")
+{
+  rwlockst f(symex_targett::LOCK);
+  CHECK(all_hold(f.eq, times({1, 2, 3, 4})));
+  CHECK(all_hold(f.eq, times({3, 4, 1, 2})));
+  CHECK_FALSE(all_hold(f.eq, times({1, 3, 2, 4})));
+  CHECK_FALSE(all_hold(f.eq, times({2, 4, 1, 3})));
+}
+
+/// Events 0: RDLOCK m, 1: UNLOCK m (thread 0), 2: RDLOCK m, 3: UNLOCK m
+/// (thread 1), 4: LOCK m (thread 2).
+TEST_CASE("only its holder releases a read lock", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::RDLOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m);
+  add_event(eq, 2, symex_targett::LOCK, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, times({1, 4, 2, 3, 5})));
+  CHECK_FALSE(all_hold(eq, times({1, 5, 2, 3, 4})));
 }
 
 TEST_CASE("different mutexes do not exclude each other", "[po]")
@@ -857,7 +1079,7 @@ TEST_CASE("clocks fit every event and a stop time after them", "[po]")
   CHECK_FALSE(deadlocked(eq, timed({0, 1, 2, 3}, 4)));
 }
 
-TEST_CASE("other claims hold until every thread ends", "[po]")
+TEST_CASE("a claim holds until the events it needs have happened", "[po]")
 {
   contextt ctx;
   namespacet ns(ctx);
@@ -872,7 +1094,8 @@ TEST_CASE("other claims hold until every thread ends", "[po]")
     "user claim",
     {},
     source,
-    0);
+    0,
+    "");
   memory_model_sct model(true, true);
   model.run(eq.SSA_steps);
   CHECK(model.claims_added() == 2);
@@ -881,13 +1104,50 @@ TEST_CASE("other claims hold until every thread ends", "[po]")
   {
     if (!step.is_assert() || step.comment == "Deadlocked state")
       continue;
+    const bool race = step.comment != "user claim";
     for (unsigned at : {2u, 3u})
     {
       expr2tc cond = step.cond;
       substitute(cond, timed({1, 2}, at));
       simplify(cond);
       REQUIRE(is_constant_bool2t(cond));
-      // Thread 1's read is still pending at 2, so the claim holds vacuously.
+      // The user claim needs only thread 0's write. The race also needs
+      // thread 1's read, still pending at 2, so it holds there vacuously.
+      CHECK(is_true(cond) == (race && at == 2));
+    }
+  }
+}
+
+TEST_CASE("a claim waits for its own thread's earlier events", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::SHARED_WRITE, x(1));
+  add_event(eq, 0, symex_targett::SHARED_WRITE, x(2));
+  symex_targett::sourcet source;
+  eq.assertion(
+    gen_true_expr(),
+    gen_false_expr(),
+    gen_true_expr(),
+    "user claim",
+    {},
+    source,
+    0,
+    "");
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  for (const auto &step : eq.SSA_steps)
+  {
+    if (!step.is_assert() || step.comment != "user claim")
+      continue;
+    for (unsigned at : {2u, 3u})
+    {
+      expr2tc cond = step.cond;
+      substitute(cond, timed({1, 2}, at));
+      simplify(cond);
+      REQUIRE(is_constant_bool2t(cond));
+      // The second write is still pending at 2, so the claim is not reached.
       CHECK(is_true(cond) == (at == 2));
     }
   }
@@ -912,7 +1172,8 @@ struct halted_joint
       comment,
       {},
       source,
-      0);
+      0,
+      "");
   }
 
   halted_joint()
@@ -1003,7 +1264,7 @@ TEST_CASE("a join on a thread that ends returns", "[po]")
   add_event(eq, 0, symex_targett::SHARED_READ, x(2));
   symex_targett::sourcet source;
   eq.assertion(
-    gen_true_expr(), gen_false_expr(), gen_true_expr(), "", {}, source, 0);
+    gen_true_expr(), gen_false_expr(), gen_true_expr(), "", {}, source, 0, "");
   eq.event(h, symex_targett::HALT, expr2tc(), source);
   add_event(eq, 1, symex_targett::SHARED_WRITE, x(1));
   memory_model_sct().run(eq.SSA_steps);
@@ -1048,4 +1309,188 @@ TEST_CASE("a thread halted in an atomic section keeps others out", "[po]")
   v[clock(1)] = tick(1);
   v[clock(0)] = tick(4);
   CHECK(all_hold(eq, v));
+}
+
+TEST_CASE("a struct read has its write's value field by field", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const type2tc st = struct_type2tc(
+    std::vector<type2tc>{get_int32_type(), get_int32_type()},
+    std::vector<irep_idt>{"a", "b"},
+    std::vector<irep_idt>{"a", "b"},
+    "tag-struct s");
+  auto s = [&](unsigned version) {
+    return symbol2tc(
+      st, "c:@s", symbol2t::renaming_level::level2_global, 0, version);
+  };
+  add_event(eq, 0, symex_targett::SHARED_WRITE, s(1));
+  add_event(eq, 1, symex_targett::SHARED_READ, s(2));
+  memory_model_sct().run(eq.SSA_steps);
+
+  std::function<bool(const expr2tc &)> struct_equality = [&](const expr2tc &e) {
+    if (is_nil_expr(e))
+      return false;
+    if (is_equality2t(e) && is_struct_type(to_equality2t(e).side_1))
+      return true;
+    bool found = false;
+    e->foreach_operand(
+      [&](const expr2tc &op) { found = found || struct_equality(op); });
+    return found;
+  };
+  const expr2tc field_b = member2tc(get_int32_type(), s(2), "b");
+  bool reads_b = false;
+  for (const auto &step : eq.SSA_steps)
+  {
+    CHECK_FALSE(struct_equality(step.cond));
+    reads_b = reads_b || mentions(step.cond, field_b);
+  }
+  CHECK(reads_b);
+}
+
+namespace
+{
+/// Events 0: W \p write (thread 0), 1: R \p read (thread 1), on one object.
+std::vector<const symex_target_equationt::SSA_stept *> race_claims_between(
+  symex_target_equationt &eq,
+  const expr2tc &object,
+  const expr2tc &write,
+  const expr2tc &read)
+{
+  symex_targett::sourcet source;
+  eq.event(
+    gen_true_expr(),
+    symex_targett::SHARED_WRITE,
+    object,
+    source,
+    expr2tc(),
+    write);
+  source.thread_nr = 1;
+  eq.event(
+    gen_true_expr(),
+    symex_targett::SHARED_READ,
+    object,
+    source,
+    expr2tc(),
+    read);
+  memory_model_sct(true).run(eq.SSA_steps);
+  return race_claims(eq);
+}
+} // namespace
+
+TEST_CASE("accesses to distinct fields do not race", "[po]")
+{
+  const type2tc s = struct_type2tc(
+    std::vector<type2tc>{get_int32_type(), get_int32_type()},
+    std::vector<irep_idt>{"a", "b"},
+    std::vector<irep_idt>{"a", "b"},
+    "tag-s",
+    false);
+  const expr2tc g = symbol2tc(s, "c:@g");
+  const expr2tc a = member2tc(get_int32_type(), g, "a");
+  const expr2tc b = member2tc(get_int32_type(), g, "b");
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt apart(ns);
+  CHECK(race_claims_between(apart, g, a, b).empty());
+  symex_target_equationt same(ns);
+  CHECK(race_claims_between(same, g, a, a).size() == 1);
+  symex_target_equationt whole(ns);
+  CHECK(race_claims_between(whole, g, a, expr2tc()).size() == 1);
+}
+
+TEST_CASE("accesses to elements race only at the same index", "[po]")
+{
+  const type2tc arr = array_type2tc(get_int32_type(), gen_ulong(4), false);
+  const expr2tc a = symbol2tc(arr, "c:@a");
+  const expr2tc i = symbol2tc(get_int32_type(), "i");
+  const expr2tc j = symbol2tc(get_int64_type(), "j");
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const auto claims = race_claims_between(
+    eq, a, index2tc(get_int32_type(), a, i), index2tc(get_int32_type(), a, j));
+  REQUIRE(claims.size() == 1);
+  const valuation adjacent = {{clock(0), tick(1)}, {clock(1), tick(2)}};
+  valuation same = adjacent, apart = adjacent;
+  same.emplace(i, num(1));
+  same.emplace(j, constant_int2tc(get_int64_type(), BigInt(1)));
+  apart.emplace(i, num(1));
+  apart.emplace(j, constant_int2tc(get_int64_type(), BigInt(2)));
+  CHECK(races_under(*claims[0], same));
+  CHECK_FALSE(races_under(*claims[0], apart));
+}
+
+/// Events 0: W a#1 whole (thread 0), 1: W a#2 updating a#3 at \p written
+/// (thread 1), 2: R a#4 of a[1] (thread 0).
+std::vector<expr2tc> part_read_conditions(const expr2tc &written)
+{
+  const type2tc arr = array_type2tc(get_int32_type(), gen_ulong(4), false);
+  auto a = [&arr](unsigned version) {
+    return symbol2tc(
+      arr, "c:@a", symbol2t::renaming_level::level2_global, 0, version);
+  };
+  const expr2tc a0 = symbol2tc(arr, "c:@a");
+  auto at = [&a0](const expr2tc &i) {
+    return index2tc(get_int32_type(), a0, i);
+  };
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::SHARED_WRITE, a(1));
+  add_event(eq, 1, symex_targett::SHARED_WRITE, a(2), a(3), at(written));
+  add_event(
+    eq, 0, symex_targett::SHARED_READ, a(4), expr2tc(), at(gen_ulong(1)));
+  memory_model_sct().run(eq.SSA_steps);
+
+  std::vector<expr2tc> conds;
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assume())
+      conds.push_back(step.cond);
+  return conds;
+}
+
+TEST_CASE("a read of an element skips writes to other elements", "[po]")
+{
+  auto mentioned = [](const std::vector<expr2tc> &conds, const expr2tc &sym) {
+    return std::any_of(conds.begin(), conds.end(), [&](const expr2tc &c) {
+      return mentions(c, sym);
+    });
+  };
+  const std::vector<expr2tc> other = part_read_conditions(gen_ulong(0));
+  CHECK(mentioned(other, rf(0, 2)));
+  CHECK_FALSE(mentioned(other, rf(1, 2)));
+
+  const std::vector<expr2tc> same = part_read_conditions(gen_ulong(1));
+  CHECK(mentioned(same, rf(0, 2)));
+  CHECK(mentioned(same, rf(1, 2)));
+
+  const expr2tc i = symbol2tc(get_uint64_type(), "i");
+  CHECK(mentioned(part_read_conditions(i), rf(1, 2)));
+}
+
+TEST_CASE("a read of an element compares only that element", "[po]")
+{
+  const type2tc arr = array_type2tc(get_int32_type(), gen_ulong(4), false);
+  const expr2tc a1 =
+    symbol2tc(arr, "c:@a", symbol2t::renaming_level::level2_global, 0, 1);
+  const expr2tc a4 =
+    symbol2tc(arr, "c:@a", symbol2t::renaming_level::level2_global, 0, 4);
+  const expr2tc one = gen_ulong(1), two = gen_ulong(2);
+  bool compares_one = false, compares_two = false;
+  for (const expr2tc &c : part_read_conditions(gen_ulong(0)))
+  {
+    compares_one |= mentions(
+      c,
+      equality2tc(
+        index2tc(get_int32_type(), a4, one),
+        index2tc(get_int32_type(), a1, one)));
+    compares_two |= mentions(c, index2tc(get_int32_type(), a4, two));
+  }
+  CHECK(compares_one);
+  CHECK_FALSE(compares_two);
 }

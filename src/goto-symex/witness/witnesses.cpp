@@ -1436,6 +1436,128 @@ bool find_nondet_in_expr(const expr2tc &expr)
 #include <goto-symex/equation/slice.h>
 #include <irep2/irep2_utils.h>
 
+static expr2tc zero_fill_aggregate(
+  const type2tc &expected_type,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  smt_convt &smt_conv);
+
+/// row_stride if it is a constant, 0 otherwise.
+static uint64_t constant_stride(const type2tc &row)
+{
+  const expr2tc stride = row_stride(row);
+  return is_constant_int2t(stride) &&
+             to_constant_int2t(stride).value.is_uint64()
+           ? to_constant_int2t(stride).value.to_uint64()
+           : 0;
+}
+
+/// Whether the solver can read one element of the array `root`: it has no term
+/// for a struct in an array, whose value smt_convt::get would rebuild in full
+/// for each element.
+static bool can_read_element(expr2tc root)
+{
+  bool in_member = false;
+  for (;;)
+  {
+    if (is_member2t(root))
+    {
+      in_member = true;
+      root = to_member2t(root).source_value;
+    }
+    else if (is_index2t(root) && !in_member)
+      root = to_index2t(root).source_value;
+    else
+      return is_symbol2t(root);
+  }
+}
+
+/// The model's values for the elements of the array `root_expr`, whose `value`
+/// is a flat row of padded rows, cut short if it is large (#11249). An element
+/// `value` lacks is read on its own; a row it lacks is nil.
+static std::vector<expr2tc> read_flattened_elements(
+  const array_type2t &at,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  uint64_t stride,
+  smt_convt &smt_conv)
+{
+  std::vector<expr2tc> flat;
+  if (value && is_constant_array2t(value))
+    flat = to_constant_array2t(value).datatype_members;
+  std::vector<expr2tc> elems(
+    to_constant_int2t(at.array_size).value.to_uint64());
+  const size_t present = std::min<uint64_t>(elems.size(), flat.size() / stride);
+  const bool readable = can_read_element(root_expr);
+  if (present < elems.size() && !readable && !is_index2t(root_expr))
+    log_warning(
+      "the model value of {} is incomplete: the rest is shown as zero, and "
+      "witnesses that differ only there may repeat",
+      from_expr(root_expr));
+  // zero_fill_aggregate gives a row, as long as its stride here, its own size.
+  for (size_t i = 0; i < present; ++i)
+    elems[i] =
+      is_array_type(at.subtype)
+        ? constant_array2tc(
+            at.subtype,
+            std::vector<expr2tc>(
+              flat.begin() + i * stride, flat.begin() + (i + 1) * stride))
+        : flat[i];
+  if (!is_array_type(at.subtype) && readable)
+    for (size_t i = present; i < elems.size(); ++i)
+      elems[i] = smt_conv.get(
+        index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i)));
+  return elems;
+}
+
+/// zero_fill_aggregate for an array; nil if the solver gives no value for it.
+static expr2tc zero_fill_array(
+  const type2tc &expected_type,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  smt_convt &smt_conv)
+{
+  const array_type2t &at = to_array_type(expected_type);
+  std::vector<expr2tc> elems;
+  // An array that is an element of another is a row of a flattened array.
+  const bool flattened = (is_array_type(at.subtype) || is_index2t(root_expr)) &&
+                         !at.size_is_infinite &&
+                         is_constant_int2t(at.array_size);
+  const uint64_t stride = flattened ? constant_stride(at.subtype) : 0;
+  if (stride)
+    elems = read_flattened_elements(at, value, root_expr, stride, smt_conv);
+  else
+  {
+    expr2tc effective = value;
+    if (!effective || !is_constant_array2t(effective))
+      effective = smt_conv.get_by_ast(root_expr);
+    if (!effective || !is_constant_array2t(effective))
+      return expr2tc();
+    elems = to_constant_array2t(effective).datatype_members;
+    // For concrete-size arrays the SMT layer (smt_convt::get_array) and
+    // frontend migrators populate one element per declared index, so
+    // datatype_members.size() must match array_size. A shortfall is an
+    // upstream invariant violation and would silently truncate the
+    // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
+    // arrays) cannot be checked here.
+    if (is_constant_int2t(at.array_size))
+    {
+      [[maybe_unused]] const BigInt &n = to_constant_int2t(at.array_size).value;
+      assert(
+        n == BigInt(elems.size()) &&
+        "constant_array2t element count != array_type2t::array_size");
+    }
+  }
+
+  for (size_t i = 0; i < elems.size(); ++i)
+  {
+    expr2tc idx_root =
+      index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
+    elems[i] = zero_fill_aggregate(at.subtype, elems[i], idx_root, smt_conv);
+  }
+  return constant_array2tc(expected_type, elems);
+}
+
 // Replace nil and missing aggregate components with zero (and
 // re-query the solver for partially-resolved aggregates) so every
 // witness renders a complete initialiser. SMT models leave
@@ -1518,38 +1640,9 @@ static expr2tc zero_fill_aggregate(
 
   if (is_array_type(expected_type))
   {
-    const array_type2t &at = to_array_type(expected_type);
-    expr2tc effective = value;
-    if (!effective || !is_constant_array2t(effective))
-      effective = smt_conv.get_by_ast(root_expr);
-    if (effective && is_constant_array2t(effective))
-    {
-      const constant_array2t &ca = to_constant_array2t(effective);
-      // For concrete-size arrays the SMT layer (smt_convt::get_array) and
-      // frontend migrators populate one element per declared index, so
-      // datatype_members.size() must match array_size. A shortfall is an
-      // upstream invariant violation and would silently truncate the
-      // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
-      // arrays) cannot be checked here.
-      if (is_constant_int2t(at.array_size))
-      {
-        [[maybe_unused]] const BigInt &n =
-          to_constant_int2t(at.array_size).value;
-        assert(
-          n == BigInt(ca.datatype_members.size()) &&
-          "constant_array2t element count != array_type2t::array_size");
-      }
-      std::vector<expr2tc> members;
-      members.reserve(ca.datatype_members.size());
-      for (size_t i = 0; i < ca.datatype_members.size(); ++i)
-      {
-        expr2tc idx_root =
-          index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
-        members.push_back(zero_fill_aggregate(
-          at.subtype, ca.datatype_members[i], idx_root, smt_conv));
-      }
-      return constant_array2tc(expected_type, members);
-    }
+    expr2tc filled = zero_fill_array(expected_type, value, root_expr, smt_conv);
+    if (filled)
+      return filled;
   }
 
   // Primitive (or unhandled aggregate) leaf. A nil or non-constant value
@@ -1562,8 +1655,8 @@ static expr2tc zero_fill_aggregate(
 
 // Whether little_endian_bits lays out an object of `type` the way a C compiler
 // does: no complex or vector types, no long double (x87 extended, not the
-// IEEE format ESBMC models), and no nested arrays, whose model values
-// zero_fill_aggregate cannot complete.
+// IEEE format ESBMC models), and no nested arrays, whose model values may be
+// incomplete (read_flattened_elements).
 static bool has_known_byte_layout(const type2tc &type)
 {
   auto all_known = [](const std::vector<type2tc> &members) {
