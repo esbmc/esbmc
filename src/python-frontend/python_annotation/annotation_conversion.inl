@@ -3057,6 +3057,21 @@ std::string python_annotation<Json>::get_function_return_type(
   throw std::runtime_error(oss.str());
 }
 
+/// Whether an `except ... as` clause under @p node binds @p name.
+template <class Json>
+static bool binds_handler_name(const Json &node, const std::string &name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "ExceptHandler" &&
+    node.contains("name") && node["name"] == name)
+    return true;
+  if (node.is_structured())
+    for (const auto &child : node)
+      if (binds_handler_name(child, name))
+        return true;
+  return false;
+}
+
 template <class Json>
 std::string python_annotation<Json>::get_type_from_rhs_variable(
   const Json &element,
@@ -3228,6 +3243,11 @@ std::string python_annotation<Json>::get_type_from_rhs_variable(
     // A name read from an import is left to the converter, which types it as
     // it does the name used directly (#8366).
     if (reads_import(rhs_var_name, element["value"]))
+      return "";
+
+    // An `except ... as` name is left to the converter, which types it as it
+    // does in a function body, where handlers are not annotated (#11467).
+    if (binds_handler_name(ast_["body"], rhs_var_name))
       return "";
 
     const auto &lineno = element["lineno"].template get<int>();
