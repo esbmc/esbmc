@@ -1,7 +1,7 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 3 merged, item 4 and the rest of item 2 in review. Phase 0 is
+items 1 to 3 merged, item 4 and the first part of item 5 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -624,6 +624,19 @@ heap objects on each pass so the names match. A heap object a spawned
 thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
+
+In review, item 5, first part: `--partial-order --rounds K` replaces the
+reads-from choices with round values. Threads take turns in thread-number
+order; each event has a round, and its clock follows from that round, its
+thread's place and its position, so spawns, joins, atomic sections and locks
+keep the SC constraints. Per object, one value leaves each turn of a thread
+that writes it, and a read takes its thread's latest earlier write in its
+round or the value its turn began with. Only executions that finish within K
+rounds count; `--data-races-check` and `--deadlock-check` are rejected
+(`partial_order_rounds*`). On the §2 mutex counter (Z3 4.8.12, 2026-12-04),
+for 3, 4 and 5 threads, `--rounds 3` takes 0.4 s each against 0.5, 3.1 and
+15.5 s without it; the variants without the last join stay FAILED.
+`--infer-rounds` and the go/no-go measurements are next.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`

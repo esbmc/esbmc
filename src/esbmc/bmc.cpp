@@ -36,6 +36,7 @@
 #include <goto-symex/symex_invariant.h>
 #include <goto-symex/trace/goto_trace.h>
 #include <goto-symex/equation/features.h>
+#include <goto-symex/equation/memory_model_rounds.h>
 #include <goto-symex/equation/memory_model_sc.h>
 #include <goto-symex/trace/sarif.h>
 #include <goto-symex/equation/symex_symmetry.h>
@@ -239,7 +240,11 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   // The next block will initialize the algorithms used for the analysis.
   {
     const bool partial_order = opts.get_bool_option("partial-order");
-    if (partial_order)
+    if (partial_order && !opts.get_option("rounds").empty())
+      algorithms.emplace_back(
+        std::make_unique<memory_model_roundst>(
+          std::stoul(opts.get_option("rounds"))));
+    else if (partial_order)
       algorithms.emplace_back(
         std::make_unique<memory_model_sct>(
           opts.get_bool_option("data-races-check"),
