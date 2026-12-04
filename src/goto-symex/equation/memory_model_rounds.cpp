@@ -210,7 +210,7 @@ void memory_model_roundst::values()
           type, name + "$" + std::to_string(r) + "$" + std::to_string(thread));
         const expr2tc round = constant_int2tc(round_type, BigInt(r));
         constrain(
-          equality2tc(out, latest_in_round(it->second, round, carried)),
+          same_value(out, latest_in_round(it->second, round, carried)),
           events[it->second.front()]);
         carried = out;
       }

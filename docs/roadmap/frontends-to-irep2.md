@@ -5269,6 +5269,17 @@ Not changed: `intrinsic_init_thread_local` still reads the initial value from th
 
 Not run: SV-COMP, other solvers, the full suite.
 
+## 109. The CBMC static-init zero value reads the stored IREP2 symbol type (2026-12-04)
+
+`cbmc_static_init_value` in `esbmc/parseoptions/goto_program.cpp` built the zero value of a
+global without an initialiser from `migrate_type(sym.get_type())`. It now calls
+`migrate_symbol_type(sym)`, as the other symbol-type reads do. `base_type` resolves symbol types in
+the copy, so the stored type is not modified.
+
+The 392 `goto-transcoder/cbmc*` tests and the `github_2175*` and `goto_binary*` tests pass. Giving
+the zero value a fixed `uint8` type instead fails one `goto-transcoder/cbmc*` test, so no new test.
+The `is_code()` and `is_empty()` filters above still read the legacy type.
+
 ## 110. Contract parameter types come from the function's IREP2 code type (2026-12-04)
 
 Six sites in `contracts.cpp` read a function's parameters from the legacy `code_typet` and migrated

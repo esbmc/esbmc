@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +11 +assertion buf\[1\]\.v == 1$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$
