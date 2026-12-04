@@ -1016,7 +1016,10 @@ public:
    *  formula that never reads an address keeps no arrays (#9785). */
   std::vector<addrspace_storet> addrspace_stores;
   void assert_addrspace_stores(unsigned int version);
-  bool native_addrspace() const;
+  bool eager_addrspace() const;
+  /** Whether the deferred stores go to one array of ranges rather than a
+   *  start and an end array; fixed by the first read. */
+  std::optional<bool> tuple_addrspace;
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
@@ -1418,7 +1421,8 @@ public:
    *  integer and an end address integer. */
   type2tc addr_space_type;
   /** Type of the array of address space allocation records, used where the
-   *  solver has no native arrays; see native_addrspace(). */
+   *  solver has no native arrays, or the formula registers many objects; see
+   *  assert_addrspace_stores(). */
   type2tc addr_space_arr_type;
   /** The objects given an address so far, each mapped to whether it is a heap
    *  object that may be freed. In a list to support pushing and popping. */
