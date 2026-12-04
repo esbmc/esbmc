@@ -3480,6 +3480,13 @@ bool goto_k_induction(
       "earlier iterations. Disabling inductive step");
     disable_inductive_step = true;
   }
+  if (!derives)
+  {
+    log_warning(
+      "k-induction cannot tell which objects a loop freed in earlier "
+      "iterations. Disabling inductive step");
+    disable_inductive_step = true;
+  }
   disable_inductive_step |= enters_loop_conditionally(
     goto_functions, reachable, continue_past_failed_assertions);
   bool uncovered_write = false;

@@ -1,0 +1,4 @@
+KNOWNBUG
+cbmc_array_set_byte_pointer_typed.goto
+--binary
+^VERIFICATION FAILED$
