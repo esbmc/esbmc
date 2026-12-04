@@ -1496,12 +1496,19 @@ void goto_symex_statet::rename_address(
   }
   else if (is_if2t(expr))
   {
-    // Like an index, the condition picks the object, so it is read now: a call
-    // result slot is chosen before the callee runs (C11 6.5.2.2p10, #11447).
+    // Like an index, the condition and offset are values that pick the storage,
+    // so they are read now. For a call's result slot this fixes the pointer
+    // before the callee runs, an order C11 6.5.2.2p10 permits (#11447).
     if2t &ifval = to_if2t(expr);
     rename_quantified(ifval.cond, bound);
     rename_address(ifval.true_value, bound);
     rename_address(ifval.false_value, bound);
+  }
+  else if (is_byte_extract2t(expr))
+  {
+    byte_extract2t &be = to_byte_extract2t(expr);
+    rename_address(be.source_value, bound);
+    rename_quantified(be.source_offset, bound);
   }
   else
   {
