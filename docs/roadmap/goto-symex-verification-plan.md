@@ -13551,6 +13551,39 @@ that the encoder lowers to M member `ite`s, not as a byte shift. The test pair
 is kept: both pass on master and pin the verdicts any later route must give.
 Not done: that encoder lowering, `arr`, `altera_jtaguart`, Bitwuzla.
 
+**Item 2, the encoder lowering for byte stores (2026-12-04, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b89be80a4`).** A byte
+store at a symbolic offset into a struct reaches the encoder as
+`byte_update(bitcast<uN>(s), off, b)`, which `convert_byte_update_bv_mode`
+encodes as a mask and shift over all N bits. When every member of `s` is an
+integer whose width is a whole number of bytes (`is_flat_integer_struct`, its
+first caller, with pointer members excluded because #9227 tracks their stored
+bits on the bit-level path), `convert_byte_update` now updates each member
+under `start_k <= off < end_k`, a member-wide update each. It is exact for any
+offset, aligned or not, because the members tile the struct, and it applies
+only when the update's byte order matches `flatten_to_bitvector`'s. Probe:
+a struct of M `unsigned int` members, three (or four) byte stores at nondet
+offsets below `sizeof`, and `assert(s.m<M-1> != 0x04030201)`, which holds
+with three stores and fails with four. Default flags plus `--no-slice
+--no-pointer-check --no-bounds-check --no-align-check`, "Runtime decision
+procedure", one run each, master / change: three stores, M = 64 0.208 /
+0.011 s, M = 256 3.47 / 0.044 s, M = 1024 56.1 / 0.31 s (`SUCCESSFUL` both);
+four stores, M = 64 0.338 / 0.015 s, M = 256 4.81 / 0.059 s, M = 1024 79.8 /
+0.39 s (`FAILED` both). `q5_struct_byte_store{,_fail,_big_endian}` pin each
+member's bytes for a struct of 1-, 2-, 4- and 8-byte members (with its padding
+member) in both byte orders, and pass on master and with the change; with the
+member offsets left unadvanced, the passing two fail.
+`q5_struct_byte_store_formula` fails on master (a 128-bit `bv255` mask) and
+passes with the change. Of 958 `esbmc/` tests run before the 10-minute cap,
+and 411 matching `byte|struct|union|memcpy|memset|bitfield|endian|packed|offset`,
+the failures (`02_eureka23`, `builtin_clzg_ctzg`, `bundled_headers_from_vfs`,
+`gcc_popcount_01`, `github_8694_32bit_struct_copy`,
+`tuple_const_array_struct_member{,_fail}`) fail on master too, as this build has
+no 32-bit libc and no Boolector. This does not touch the arm form, so
+`s9785_int` and `s9785_arr` are unchanged. Not done: a word store, which
+is what `s9785` does; rerunning the byte-store prototype above on top of
+this lowering; `arr`; `altera_jtaguart`; Bitwuzla; SV-COMP.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
