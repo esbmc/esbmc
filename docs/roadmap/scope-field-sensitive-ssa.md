@@ -40,6 +40,10 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, C and C++ `CORE` suites under an assert-enabled Z3 build on master
+> `b89be80a4`: 3923 tests, no verdict lost, no assert tripped by the flag
+> (§8.62). The Python suite under an assert-enabled build and SV-COMP stay
+> open.
 > Phase 3, C++ and Python trace text under Bitwuzla 0.9.0 on master
 > `b4c370936`: no verdict or violated property changes in 430 C++ and 1358
 > Python failing tests; the C++ differences fall under §8.6 or drop claims
@@ -3281,3 +3285,50 @@ counted 3074; the selection now gives 3072 and the same 1358 up to the cut).
 
 Not measured: the full suites under an assert-enabled build, SV-COMP. The
 Phase 3 gate stays unmet on those.
+
+### 8.62 Phase 3: C and C++ suites under an assert-enabled Z3 build on master `b89be80a4`
+
+Z3 4.8.12 (Ubuntu 24.04 `libz3` package), clang 18, 4-core sandbox,
+`-DENABLE_BUNDLE_LIBC_32BIT=Off`. `CMAKE_BUILD_TYPE=RelWithDebInfo` with
+`CMAKE_{C,CXX}_FLAGS_RELWITHDEBINFO="-O2 -g1"`, so `NDEBUG` is not defined
+and every `assert` is live (the binary imports `__assert_fail`); `-O2` makes
+the whole suites fit where the `Debug` builds of §8.49, §8.55 and §8.58 ran
+only a sample.
+
+Every `CORE` test of `regression/esbmc` and `regression/esbmc-cpp/cpp` whose
+options name no solver, `--smtlib`, k-induction, incremental, parallel,
+witness, multi-property, termination, CHERI, LTL, falsification, test
+generation, interval analysis, timeout, memory limit, output or the flag
+itself, run without and with `--field-sensitive-ssa`, 20 s per run, 4 in
+parallel, in two runs inside the 10-minute cap; first `VERIFICATION` line and
+exit code compared, and the flag's output searched for a failed assertion,
+invariant violation, abort or segmentation fault that the run without it
+lacks.
+
+| | `esbmc` | `esbmc-cpp/cpp` |
+|---|---|---|
+| Run | 2969 | 954 |
+| Splits an object with the flag | 634 | 536 |
+| Same verdict | 2808 | 922 |
+| No verdict on both sides | 160 | 28 |
+| Verdict only with the flag | 0 | 4 |
+| Verdict only without the flag | 1 | 0 |
+| Assert, abort or crash only with the flag | 0 | 0 |
+
+- The 188 tests with no verdict on either side keep the same exit code both
+  ways: 20 time out on both sides; the rest stop with a frontend or
+  option error the test expects (four of these abort by design on both
+  sides, e.g. `init_obj_vlas` with `__ESBMC_init_object does not support
+  VLAs`).
+- `github_2312_9` (`--unwind 20 --no-unwinding-assertions`) times out at
+  20 s with the flag only. Its Z3 solving takes 18.0 s without the flag; run
+  alone with a 150 s limit, both ways report `VERIFICATION SUCCESSFUL`, 19 s
+  without the flag and 18 s with it. The difference is the 20 s limit, not
+  the flag.
+- `map_bound_miss`, `vector_reserve_realloc`, `vector_reserve_realloc_fail`
+  and `vector_reserve_unwind_invariant` time out without the flag and give
+  the verdict their `test.desc` expects with it, as in §8.47 and §8.58.
+
+Not measured: the Python suite under an assert-enabled build, Bitwuzla under
+an assert-enabled build beyond §8.58's sample, SV-COMP. The Phase 3 gate stays
+unmet on those.
