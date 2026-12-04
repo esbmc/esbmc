@@ -737,6 +737,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "With --partial-order, check the executions in which the threads take "
      "turns as --rounds does, with as many rounds as every execution of the "
      "unwound program needs"},
+    {"spin-loop-reduction",
+     NULL,
+     "With --partial-order, drop each loop iteration that writes no shared "
+     "global and leaves the loop's locals unchanged, so a wait loop needs no "
+     "unwinding beyond its productive iterations"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Limit number of context switches for each thread"},

@@ -191,7 +191,8 @@ bool has_user_invariant(
     // runs after some have already been inserted.
     if (
       it->is_loop_invariant() &&
-      it->location.property().as_string() != kSynthesisedInvariantProperty)
+      it->invariant_owner !=
+        goto_programt::instructiont::invariant_ownert::synthesis)
       return true;
     if (breaks_straight_line(it))
       return false;
@@ -831,9 +832,8 @@ void emit_invariant(
   inv.type = LOOP_INVARIANT;
   inv.location = head->location;
   inv.function = head->function;
-  // Claim ownership: the extractor accepts this marker only for the loop head
-  // it sits immediately before. See kSynthesisedInvariantProperty.
-  inv.location.property(kSynthesisedInvariantProperty);
+  inv.invariant_owner =
+    goto_programt::instructiont::invariant_ownert::synthesis;
 
   inv.add_loop_invariant(build_bound_invariant(shape, cond));
   for (const auto &acc : shape.accumulators)
