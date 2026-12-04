@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_return_write_choice
+regression/esbmc-unix/partial_order_return_write_choice_fail
+regression/esbmc-unix/partial_order_return_write_gptr
+regression/esbmc-unix/partial_order_return_write_gptr_fail

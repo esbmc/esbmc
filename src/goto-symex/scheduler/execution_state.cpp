@@ -1090,6 +1090,29 @@ expr2tc assigned_pointer(expr2tc lhs)
   return is_dereference2t(lhs) ? to_dereference2t(lhs).value : expr2tc();
 }
 
+/// The shared globals an assignment to \p lhs may write when \p lhs is a
+/// pointer already resolved to a choice among objects, as a call's result
+/// slot is before the call (#11422).
+void chosen_objects(
+  const expr2tc &lhs,
+  const namespacet &ns,
+  std::set<expr2tc> &objects)
+{
+  const expr2tc e = strip_lvalue_casts(lhs);
+  if (is_if2t(e))
+  {
+    chosen_objects(to_if2t(e).true_value, ns, objects);
+    chosen_objects(to_if2t(e).false_value, ns, objects);
+    return;
+  }
+  const expr2tc root = whole_object(e);
+  if (!is_symbol2t(root))
+    return;
+  const expr2tc sym = symbol2tc(root->type, to_symbol2t(root).thename);
+  if (is_partial_order_event_symbol(sym, ns))
+    objects.insert(sym);
+}
+
 /// The shared globals \p instruction reads by name, at L0, each with the
 /// elements and fields of it that it reads, and the pointers it reads
 /// through.
@@ -1149,10 +1172,16 @@ void partial_order_reads(
     break;
   }
   case FUNCTION_CALL:
-    for (const expr2tc &arg :
-         to_code_function_call2t(instruction.code).operands)
+  {
+    const code_function_call2t &call =
+      to_code_function_call2t(instruction.code);
+    for (const expr2tc &arg : call.operands)
       walk(arg);
+    // Locating the result slot reads the pointer it is written through.
+    if (!is_nil_expr(call.ret))
+      walk_lvalue(call.ret);
     break;
+  }
   case GOTO:
   case ASSERT:
   case ASSUME:
@@ -1361,6 +1390,8 @@ bool execution_statet::partial_order_update(
   const expr2tc pointer = assigned_pointer(assign.target);
   if (!is_nil_expr(pointer))
     written = shared_pointees(pointer);
+  if (is_if2t(strip_lvalue_casts(assign.target)))
+    chosen_objects(assign.target, ns, written);
   if (written.empty())
     return false;
 
