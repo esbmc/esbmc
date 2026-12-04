@@ -25,6 +25,7 @@
 #include <util/expr/base_type.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/migrate.h>
+#include <util/expr/type_byte_size.h>
 #include <set>
 #include <unordered_set>
 #include <iostream>
@@ -457,6 +458,10 @@ static bool bridge_binary_entry_point(
 // \param options - options to be passed through,
 // \param goto_functions - this is where the created GOTO program is stored.
 static void link_cbmc_libc_bodies(goto_functionst &goto_functions);
+static void assign_vla_sizes(
+  const contextt &context,
+  const std::unordered_set<irep_idt, irep_id_hash> &preexisting,
+  goto_functionst &goto_functions);
 static void default_kani_allocation(
   bool cbmc_binary,
   const contextt &context,
@@ -529,6 +534,9 @@ bool esbmc_parseoptionst::create_goto_program(
       // symex sees a bodyless call returning nondet.
       if (cbmc_additions)
         link_cbmc_libc_bodies(goto_functions);
+
+      if (cbmc_binary)
+        assign_vla_sizes(context, preexisting, goto_functions);
 
       if (
         bridge_binary_entry_point(
@@ -775,6 +783,64 @@ static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
     bodyless->second.body = bodied->second.body; // operator= fixes up targets
     bodyless->second.type = bodied->second.type;
     bodyless->second.body_available = true;
+  }
+}
+
+// The byte size of a VLA of type `type`, as generate_dynamic_size_vla computes
+// it, or nil when no dimension is variable or one is infinite.
+static expr2tc vla_byte_size(const type2tc &type, const namespacet &ns)
+{
+  const type2tc size_t2 = size_type2();
+  expr2tc bytes = constant_int2tc(size_t2, BigInt(1));
+  bool variable = false;
+  type2tc elem = type;
+  while (is_array_type(elem))
+  {
+    const array_type2t &arr = to_array_type(elem);
+    if (arr.size_is_infinite)
+      return expr2tc();
+    variable |= !is_constant_int2t(arr.array_size);
+    bytes = mul2tc(size_t2, bytes, typecast2tc(size_t2, arr.array_size));
+    elem = arr.subtype;
+  }
+  if (!variable)
+    return expr2tc();
+  return mul2tc(
+    size_t2, bytes, constant_int2tc(size_t2, type_byte_size(elem, &ns)));
+}
+
+// A CBMC goto-binary declares a VLA by its type alone. The bounds check on a
+// pointer into it reads DYNAMIC_SIZE, which generate_dynamic_size_vla assigns
+// on the native path and nothing assigns here (#11426). The additions in
+// `preexisting` went through goto_convert and are sized already.
+static void assign_vla_sizes(
+  const contextt &context,
+  const std::unordered_set<irep_idt, irep_id_hash> &preexisting,
+  goto_functionst &goto_functions)
+{
+  const namespacet ns(context);
+  for (auto &[name, fn] : goto_functions.function_map)
+  {
+    if (preexisting.count(name))
+      continue;
+    Forall_goto_program_instructions (it, fn.body)
+    {
+      if (!it->is_decl())
+        continue;
+      const code_decl2t &decl = to_code_decl2t(it->code);
+      const expr2tc bytes = vla_byte_size(decl.type, ns);
+      if (is_nil_expr(bytes))
+        continue;
+
+      expr2tc var = symbol2tc(decl.type, decl.value);
+      goto_programt::targett assign = fn.body.insert(std::next(it));
+      assign->type = ASSIGN;
+      assign->code =
+        code_assign2tc(dynamic_size2tc(address_of2tc(decl.type, var)), bytes);
+      assign->location = it->location;
+      assign->function = it->function;
+      it = assign;
+    }
   }
 }
 
