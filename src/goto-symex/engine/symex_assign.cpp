@@ -519,10 +519,11 @@ expr2tc goto_symext::materialise_old_snapshot(
   symbol.id = "symex::" + id2string(symbol.name);
   symbol.lvalue = true;
   symbol.mode = "C";
-  symbol.set_type(ns.follow(migrate_type_back(value->type)));
+  const type2tc type = ns.follow(value->type);
+  symbol.set_type(type);
   new_context.add(symbol);
 
-  expr2tc place = symbol2tc(migrate_symbol_type(symbol), symbol.id);
+  expr2tc place = symbol2tc(type, symbol.id);
   symex_assign(code_assign2tc(place, value), true, guard);
   return place;
 }
