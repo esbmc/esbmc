@@ -1,7 +1,7 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 3 merged, item 4 and the first part of item 5 in review. Phase 0 is
+items 1 to 4 and the first part of item 5 merged, `--infer-rounds` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -603,20 +603,20 @@ assignments to 97, 175, 291, 457 and 685, and the time from 0.5, 0.5, 0.7,
 verdict changes on the 366 tests it does not reject, and the 291 it decides
 take 115.9 s in total against 119.4 s.
 
-In review, item 4, first part: a global pointer may be assigned any value
+Done, item 4, first part: a global pointer may be assigned any value
 but a call's result. Symex records what the pointer points to after each
 write, a read of it may see all of those targets, and if a write adds one
 after a read missed it, symex runs again from the start. A target that is
 not null or a shared global stops the run (`partial_order_pointer_copy*`).
 
-In review, item 4, second part, stacked on the first: a thread argument may
+Done, item 4, second part: a thread argument may
 point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
 declared again in a loop, a local of another function and `--data-races-check`
 are still rejected (`partial_order_thread_arg_local*`).
 
-In review, item 4, third part, stacked on the second: a global pointer may
+Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the
 object, its accesses are events and its allocation writes its nondet
 contents; symex runs again so that earlier accesses count, and renumbers
@@ -625,7 +625,7 @@ thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
 
-In review, item 5, first part: `--partial-order --rounds K` replaces the
+Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
 order; each event has a round, and its clock follows from that round, its
 thread's place and its position, so spawns, joins, atomic sections and locks
@@ -636,7 +636,17 @@ rounds count; `--data-races-check` and `--deadlock-check` are rejected
 (`partial_order_rounds*`). On the §2 mutex counter (Z3 4.8.12, 2026-12-04),
 for 3, 4 and 5 threads, `--rounds 3` takes 0.4 s each against 0.5, 3.1 and
 15.5 s without it; the variants without the last join stay FAILED.
-`--infer-rounds` and the go/no-go measurements are next.
+
+In review, item 5, second part: `--infer-rounds` runs the round model with
+one round plus one per event that may follow an event of a later thread:
+an access that conflicts with a later thread's, a lock or unlock of a mutex
+a later thread uses, or a join on a later thread. An execution passes each
+event once, so every execution of the unwound program fits, and the verdict
+is the SC model's (`partial_order_infer_rounds*`). The bound counts events,
+not Iekkë's backward edges per happens-before path, so it is looser: on
+the §2 mutex counter (Z3 4.13.3, 2026-12-04) it gives 9, 14 and 19 rounds
+for 2 to 4 threads, and takes 0.5, 3.2 and 64.9 s against 0.4, 0.4 and
+2.1 s without it. A per-path bound and the go/no-go measurements are next.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`

@@ -732,6 +732,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->value_name("K"),
      "With --partial-order, check only the executions in which the threads "
      "take turns, in thread-number order, for at most K rounds"},
+    {"infer-rounds",
+     NULL,
+     "With --partial-order, check the executions in which the threads take "
+     "turns as --rounds does, with as many rounds as every execution of the "
+     "unwound program needs"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Limit number of context switches for each thread"},

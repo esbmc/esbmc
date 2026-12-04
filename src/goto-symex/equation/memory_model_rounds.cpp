@@ -1,12 +1,19 @@
 #include <goto-symex/equation/memory_model_rounds.h>
 #include <irep2/irep2_utils.h>
+#include <util/message/message.h>
 
 #include <algorithm>
 #include <bit>
+#include <map>
 #include <string>
 
 bool memory_model_roundst::run(symex_target_equationt::SSA_stepst &steps)
 {
+  if (infer)
+  {
+    rounds = needed_rounds(steps);
+    log_status("--infer-rounds: {} rounds", rounds);
+  }
   start(steps);
   round_clocks();
   values();
@@ -15,6 +22,102 @@ bool memory_model_roundst::run(symex_target_equationt::SSA_stepst &steps)
   mutexes();
   steps.splice(steps.begin(), constraints);
   return true;
+}
+
+namespace
+{
+bool is_lock(symex_targett::step_typet type)
+{
+  return type == symex_targett::LOCK || type == symex_targett::RDLOCK ||
+         type == symex_targett::UNLOCK || type == symex_targett::BUSY;
+}
+
+/// The latest thread that reads, writes, or locks or unlocks each object.
+class latest_accesst
+{
+public:
+  void record(const symex_target_equationt::SSA_stept &step, irep_idt object)
+  {
+    const unsigned t = step.source.thread_nr;
+    last = std::max(last, t);
+    if (step.type == symex_targett::SHARED_READ)
+      raise(reader, object, t);
+    else if (step.type == symex_targett::SHARED_WRITE)
+    {
+      raise(writer, object, t);
+      if (!is_nil_expr(step.rhs))
+        raise(reader, object, t);
+    }
+    else if (is_lock(step.type))
+      raise(locker, object, t);
+  }
+
+  /// Whether \p step may follow an event of a later thread: it conflicts
+  /// with a later thread's access, lock or unlock of \p object, or joins a
+  /// later thread.
+  bool follows_later(
+    const symex_target_equationt::SSA_stept &step,
+    irep_idt object,
+    unsigned joined) const
+  {
+    const unsigned t = step.source.thread_nr;
+    auto after = [&object, t](const std::map<irep_idt, unsigned> &m) {
+      auto it = m.find(object);
+      return it != m.end() && it->second > t;
+    };
+    switch (step.type)
+    {
+    case symex_targett::SHARED_READ:
+      return after(writer);
+    case symex_targett::SHARED_WRITE:
+      return after(writer) || after(reader);
+    case symex_targett::JOIN:
+      return is_constant_int2t(step.lhs) ? joined > t : t != last;
+    default:
+      return is_lock(step.type) && after(locker);
+    }
+  }
+
+private:
+  std::map<irep_idt, unsigned> reader, writer, locker;
+  unsigned last = 0;
+
+  static void raise(std::map<irep_idt, unsigned> &m, irep_idt o, unsigned t)
+  {
+    unsigned &latest = m.try_emplace(o, t).first->second;
+    latest = std::max(latest, t);
+  }
+};
+} // namespace
+
+/// An execution needs a later round only where an event must follow an
+/// event of a later thread in the turn order; symex appends a spawned thread
+/// after its spawner. An execution passes each event once, so one round plus
+/// one per such event is enough for all of them.
+unsigned memory_model_roundst::needed_rounds(
+  const symex_target_equationt::SSA_stepst &steps)
+{
+  auto object = [](const symex_target_equationt::SSA_stept &step) {
+    const bool access = step.type == symex_targett::SHARED_READ ||
+                        step.type == symex_targett::SHARED_WRITE;
+    return access || is_lock(step.type) ? object_of(step) : irep_idt();
+  };
+  latest_accesst latest;
+  for (const auto &step : steps)
+    if (step.is_event() && !step.ignore)
+      latest.record(step, object(step));
+
+  unsigned needed = 1;
+  for (const auto &step : steps)
+  {
+    if (!step.is_event() || step.ignore)
+      continue;
+    const bool known =
+      step.type == symex_targett::JOIN && is_constant_int2t(step.lhs);
+    needed +=
+      latest.follows_later(step, object(step), known ? thread_of(step) : 0);
+  }
+  return needed;
 }
 
 size_t memory_model_roundst::clock_values(size_t n_events) const
