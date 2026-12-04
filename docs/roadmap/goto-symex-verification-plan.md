@@ -13513,6 +13513,29 @@ unchanged, and needs a build to compare verdicts on `intptr_struct_store{,_fail}
 and `github_9785_*` before and after. Next run: take this item on a machine
 that can build.
 
+**Item 2 as byte stores, measured and not kept (2026-12-03, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `cb52933f6`).** The
+prototype took a store into a struct whose members all have the access type
+(the `int` probe's shape) out of `construct_from_dyn_struct_offset` before the
+arms: `if (in_bounds, stitch(byte_extract(s, off + i)), failed)`, with
+`in_bounds` the union of the arm conditions (`0 <= off < M*W`, plus
+`off % W == 0` below word alignment) and `off` rounded down to the member as
+the aligned arm does. Symex assigns it as W/8 `byte_update`s of the struct,
+each O(1) in M. `s9785_int_M_8` (`--no-slice --unwind 1`, flags of §16.6, one
+run each), master / prototype, "Symex completed" and "Runtime decision
+procedure": M = 128 0.157 / 0.008 s and 1.24 / 31.7 s; M = 256 0.187 /
+0.017 s and 5.21 / 87.2 s; M = 512 0.514 / 0.027 s and 51.4 s / not finished
+in 300 s. Assignments 28 / 52. Verdicts agreed where both finished, and
+`q5_uniform_struct_store{,_fail}` (an array element, a nondet member, a
+second store beside it) give the same verdicts on both. Symex becomes flat in
+M, but `convert_byte_update_bv_mode` encodes each byte at a symbolic offset as
+a mask and shift over the whole M·W-bit struct, so the solver pays more than
+the arm form's M `ite`s saved. Not kept. A store that is O(1) in symex has to
+reach the solver as something it can split per member, an aligned-word update
+that the encoder lowers to M member `ite`s, not as a byte shift. The test pair
+is kept: both pass on master and pin the verdicts any later route must give.
+Not done: that encoder lowering, `arr`, `altera_jtaguart`, Bitwuzla.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
