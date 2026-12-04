@@ -98,6 +98,20 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
   return conjunction(same);
 }
 
+/// \p footprint with its object replaced by \p value; a nil footprint is the
+/// whole object.
+expr2tc rebase(expr2tc footprint, const expr2tc &value)
+{
+  if (is_nil_expr(footprint))
+    return value;
+  expr2tc *e = &footprint;
+  while (is_index2t(*e) || is_member2t(*e))
+    e = is_index2t(*e) ? &to_index2t(*e).source_value
+                       : &to_member2t(*e).source_value;
+  *e = value;
+  return footprint;
+}
+
 unsigned thread_of(const symex_target_equationt::SSA_stept &step)
 {
   return to_constant_int2t(step.lhs).value.to_uint64();
@@ -326,47 +340,106 @@ void memory_model_sct::read_from()
       continue;
     }
 
+    const bool by_part = written_whole_first(write_ids);
     for (size_t r : read_ids)
+      read_from(r, write_ids, by_part);
+  }
+}
+
+/// A read of one element or field sees the latest write that touches it.
+/// Writes to other parts are updates that carry it over, and the whole write
+/// first in the object's writes touches every part.
+void memory_model_sct::read_from(
+  size_t r,
+  const std::vector<size_t> &write_ids,
+  bool by_part)
+{
+  const eventt &read = events[r];
+  const expr2tc part = by_part ? part_read(*read.step) : expr2tc();
+  const expr2tc value =
+    is_nil_expr(part) ? value_read(*read.step) : rebase(part, read.step->lhs);
+
+  std::vector<expr2tc> choices;
+  for (size_t w : write_ids)
+  {
+    // A thread never reads its own later write, nor an update its own.
+    if (same_thread(w, r) && w >= r)
+      continue;
+    const expr2tc touched = touches(w, part);
+    if (is_false(touched))
+      continue;
+
+    const eventt &write = events[w];
+    expr2tc rf = symbol2tc(
+      get_bool_type(),
+      "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
+    choices.push_back(rf);
+
+    constrain(
+      implies2tc(
+        rf,
+        conjunction(
+          {write.step->guard,
+           touched,
+           same_value(value, rebase(part, write.step->lhs)),
+           before(w, r)})),
+      read);
+
+    // From-read: a write ordered after the one read from comes after the
+    // read too, so the read sees the latest write. For an update this
+    // also keeps every other write out from between the two.
+    for (size_t later : write_ids)
     {
-      const eventt &read = events[r];
-      std::vector<expr2tc> choices;
-      for (size_t w : write_ids)
-      {
-        // A thread never reads its own later write, nor an update its own.
-        if (same_thread(w, r) && w >= r)
-          continue;
-
-        const eventt &write = events[w];
-        expr2tc rf = symbol2tc(
-          get_bool_type(),
-          "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
-        choices.push_back(rf);
-
-        constrain(
-          implies2tc(
-            rf,
-            conjunction(
-              {write.step->guard,
-               same_value(value_read(*read.step), write.step->lhs),
-               before(w, r)})),
-          read);
-
-        // From-read: a write ordered after the one read from comes after the
-        // read too, so the read sees the latest write. For an update this
-        // also keeps every other write out from between the two.
-        for (size_t later : write_ids)
-          if (later != w && later != r)
-            constrain(
-              implies2tc(
-                conjunction({rf, events[later].step->guard, before(w, later)}),
-                before(r, later)),
-              read);
-      }
-
-      if (!choices.empty())
-        constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+      const expr2tc later_touched = touches(later, part);
+      if (later == w || later == r || is_false(later_touched))
+        continue;
+      constrain(
+        implies2tc(
+          conjunction(
+            {rf, events[later].step->guard, later_touched, before(w, later)}),
+          before(r, later)),
+        read);
     }
   }
+
+  if (!choices.empty())
+    constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+}
+
+/// When write \p w touches \p part: always, for the whole object.
+expr2tc memory_model_sct::touches(size_t w, const expr2tc &part) const
+{
+  if (is_nil_expr(part))
+    return gen_true_expr();
+  expr2tc common = overlap(events[w].step->original_lhs, part);
+  simplify(common);
+  return common;
+}
+
+/// The element or field a plain read names, or nil for a read of the whole
+/// object.
+expr2tc
+memory_model_sct::part_read(const symex_target_equationt::SSA_stept &step) const
+{
+  if (step.type != symex_targett::SHARED_READ)
+    return expr2tc();
+  const expr2tc &footprint = step.original_lhs;
+  return !is_nil_expr(footprint) &&
+             (is_index2t(footprint) || is_member2t(footprint))
+           ? footprint
+           : expr2tc();
+}
+
+/// Whether the first write to an object writes all of it, unconditionally:
+/// the initialiser does, so every part has a write to read from.
+bool memory_model_sct::written_whole_first(
+  const std::vector<size_t> &write_ids) const
+{
+  const symex_target_equationt::SSA_stept &first =
+    *events[write_ids.front()].step;
+  expr2tc guard = first.guard;
+  simplify(guard);
+  return is_nil_expr(first.original_lhs) && is_true(guard);
 }
 
 /// One thread alone accesses the object, so program order fixes each read's
