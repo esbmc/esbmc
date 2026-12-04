@@ -1,8 +1,9 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 4, the first two parts of item 5 and `--spin-loop-reduction`
-merged; the item 5 go/no-go measurements in review. Phase 0 is
+items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
+item 5 go/no-go measurements merged; item 5 awaits the maintainer's
+decision; a Bitwuzla failure in `--rounds` fixed in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -670,6 +671,13 @@ over constant arrays); Z3 proves it. So the criterion as stated holds, 11
 tasks `--partial-order` times out on are decided within the bound, but none
 that the default at that bound does not decide. A per-path bound for
 `--infer-rounds` is the next step if the maintainer decides go.
+
+Fixed: the round model compared an array's value at the end of a turn as a
+whole, and Bitwuzla answers unknown on such an equality over constant
+arrays; it now compares a bounded array element by element, as the reads
+do. With Bitwuzla, `--rounds 3` proves `circular_buffer_ok` (64-bit,
+`--unwind 8 --no-unwinding-assertions`) in 11 s
+(`partial_order_rounds_array_index*`).
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
