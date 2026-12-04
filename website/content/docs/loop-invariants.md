@@ -94,6 +94,13 @@ havoc is reported `UNKNOWN` (`loop invariant too weak`), while the same claim
 on the k-induction branch is still reported `FAILED` when a real execution
 violates it ([#10652](https://github.com/esbmc/esbmc/pull/10652)).
 
+A loop that a jump from outside enters past its head gets neither branch: the
+entry would bypass the base case while Branch 2 assumes the invariant at the
+next head. ESBMC drops its invariants with `loop invariant at <location> not
+used: a jump from outside the loop enters it past its head`, and the loop is
+verified as if it were not annotated
+([#11212](https://github.com/esbmc/esbmc/pull/11212)).
+
 ### `--loop-invariant-check` — Havoc Abstraction Mode
 
 Applies the classic Hoare rule, replacing the annotated loop with:
@@ -166,7 +173,12 @@ Three caveats:
   instead of claiming a proof. Such a loop is left to the unwinder, with a
   warning — `loop invariant at <location> not checked beyond its base case: the
   loop writes through a pointer the havoc cannot cover` — and its base case is
-  still checked, since that runs from the concrete pre-loop state.
+  still checked, since that runs from the concrete pre-loop state. A loop that a
+  jump from outside enters past its head (a `goto` into the body, or a rotated
+  loop entered at its test) is declined the same way, with a warning ending `a
+  jump from outside the loop enters it past its head, bypassing the havoc`, and
+  needs an `--unwind` bound that covers it
+  ([#11199](https://github.com/esbmc/esbmc/pull/11199)).
 - Cutting the loop establishes **partial correctness** only: termination is not
   proved. Use `--termination` separately if you need it.
 
@@ -266,7 +278,10 @@ loops requires further refinement.
 
 **Manual Invariant Specification:** Outside
 [`--synthesise-loop-invariants`](#synthesising-invariants-for-affine-loops),
-which covers one loop shape, users must write the invariants themselves. ESBMC
+which covers one loop shape, and
+[`--llm-invariants`](#synthesising-invariants-with-a-language-model), which
+needs an LLM build and a model command, users must write the invariants
+themselves. ESBMC
 does not infer or validate an invariant before verification. An incorrect
 invariant leads to a failed base-case assertion in `--loop-invariant` mode, or
 an undecided claim in `--loop-invariant-check` mode.
@@ -408,10 +423,12 @@ checked with the `--loop-invariant-check` schema: a conjunct that does not hold
 when the loop is first reached, or is not preserved by one iteration, is dropped,
 and the rest are checked again until all survivors are inductive. The model is
 then told which conjuncts were dropped and why, which are kept, and which
-assertions are still unproved, and is asked for more. After at most
-`--llm-max-rounds` rounds the survivors go to the normal
-`--synthesise-loop-invariants` run, which checks them again and gives the
-verdict, so a wrong answer can cost a proof but never fake one.
+assertions are still unproved, and is asked for more. The rounds stop once no
+assertion is left unproved, when a real violation is found, or after
+`--llm-max-rounds`. The survivors are then attached as loop invariants, and the
+final run checks them again with the `--loop-invariant-check` schema and gives
+the verdict, so a wrong answer can cost a proof but never fake one. The affine
+synthesiser of the previous section does not run under `--llm-invariants`.
 
 ```c
 #include <assert.h>
