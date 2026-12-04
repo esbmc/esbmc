@@ -480,9 +480,23 @@ These are the entry points that `<string.h>`'s `memset`, `memcpy`, `memmove`,
 `memchr` and `memcmp` call, so ordinary code reaches them without naming them.
 ESBMC encodes each one directly rather than unwinding a byte loop — for example
 `memchr` folds the candidate bytes into a single nested-`ite` pointer expression
-instead of branching per byte. That optimisation needs a **constant** length;
-when `n` is non-deterministic ESBMC falls back to the loop-based operational
-model, which is correct but costs an unwind bound.
+instead of branching per byte. A non-deterministic `n` is also encoded without
+a loop in bounded cases: for `memcmp` when both operands are single objects at
+constant offsets and at most 64 bytes are compared (a constant `n` has the same
+cap); for `memcpy` and `memmove` between single scalar or fixed-size array
+objects (not structs or unions) when at most 4096 bytes are reachable from the
+offsets (1024 when an offset is symbolic, which also needs an unsigned `n`, and
+a symbolic destination offset needs a byte-array destination); and, while only
+one thread exists, for `memset` into an integer or integer-array object of at
+most 4096 bytes (1024 at a symbolic offset), or over a symbolic-size byte
+buffer such as `calloc` returns when the fill starts at its beginning and `n`
+is the buffer's own size
+([#11010](https://github.com/esbmc/esbmc/pull/11010),
+[#11018](https://github.com/esbmc/esbmc/pull/11018),
+[#11032](https://github.com/esbmc/esbmc/pull/11032),
+[#11080](https://github.com/esbmc/esbmc/pull/11080)). Otherwise, and for
+`memchr` with a non-deterministic `n`, ESBMC falls back to the loop-based
+operational model, which is correct but costs an unwind bound.
 
 Call them by name when you want the encoded form regardless of what the program
 includes:
