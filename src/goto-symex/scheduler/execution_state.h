@@ -242,6 +242,8 @@ public:
     reachability_treet &art,
     const goto_programt::instructiont &instruction);
 
+  void symex_return_instruction(const goto_programt::instructiont &instruction);
+
   /**
    *  Symbolically assign a value.
    *  Entirely handed off to goto_symext::symex_assign. However this method

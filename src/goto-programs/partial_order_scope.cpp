@@ -755,9 +755,16 @@ std::map<irep_idt, std::vector<expr2tc>> partial_order_pointer_values(
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 {
   const std::string id = name.as_string();
+  // argc' is never written after the entry point and sizes argv's type, so a
+  // fresh name per read would give argv' one type, and one object, per read
+  // (#11409).
   if (
     id.find("__ESBMC") != std::string::npos ||
-    id.find("pthread_lib") != std::string::npos)
+    id.find("pthread_lib") != std::string::npos || id == "argc'")
+    return false;
+  // argc' and envp_size' are never assigned; argv' and envp' are excluded by
+  // type and unreachable from other threads under the scope check (#11409).
+  if (id == "argc'" || id == "argv'" || id == "envp'" || id == "envp_size'")
     return false;
   const symbolt *symbol = ns.lookup(name);
   return symbol && symbol->static_lifetime && !symbol->is_thread_local &&

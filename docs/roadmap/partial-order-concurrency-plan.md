@@ -1,7 +1,7 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 and 2 merged, items 3 and 4 in review. Phase 0 is
+items 1 to 3 merged, item 4 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -585,6 +585,20 @@ thread ids. On the §2 mutex counter with the ids in a global array (Z3
 no `--partial-order` verdict changes, and the 14 slowest tests it decides
 take the same time within noise. A global one spawned thread uses, apart
 from main's initialiser, is not covered yet.
+
+Done, item 3: a plain read of one element or field chooses only among the
+writes that may touch it, as their footprints name them, and compares only
+that part; its from-read constraints cover only those writes too. A write
+to another part is an update, which carries the part over. This needs a
+whole write first, which the initialiser is (`partial_order_array_rf*`,
+`partial_order_struct_rf*`). On a program where T threads each write
+`a[k]` and read `a[k+1]` of an 8-element array (Z3 4.8.12, 2026-12-03), for
+2 to 6 threads, the formula drops from 117, 247, 459, 777 and 1225
+assignments to 97, 175, 291, 457 and 685, and the time from 0.5, 0.5, 0.7,
+3.1 and 21.0 s to 0.4, 0.4, 0.4, 0.5 and 0.6 s; the default times out at
+120 s from 4 threads. On `esbmc-unix{,2}` (20 s each) no `--partial-order`
+verdict changes on the 366 tests it does not reject, and the 291 it decides
+take 115.9 s in total against 119.4 s.
 
 In review, item 4, first part: a global pointer may be assigned any value
 but a call's result. Symex records what the pointer points to after each
