@@ -3760,7 +3760,7 @@ void dereferencet::valid_check(
         return;
       }
 
-      if (is_write(mode))
+      if (is_write(mode) && !mode.havoc)
         read_only_write_check(object, guard);
     }
   }

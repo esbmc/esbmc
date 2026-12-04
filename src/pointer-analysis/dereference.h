@@ -219,6 +219,10 @@ public:
      */
     unsigned unaligned : 1;
 
+    /** A write the program does not make: a contract's havoc of a target it
+     *  may assign, which can be a const object the code never writes. */
+    unsigned havoc : 1;
+
     /* Intentionally provide no comparison operators in order to avoid counter-
      * intuitive results when comparing, e.g., an unaligned mode with one of
      * the (!unaligned) dereferencet::(READ|WRITE|FREE|INTERNAL) constants.
@@ -250,6 +254,7 @@ public:
   static const constexpr modet WRITE = {modet::WRITE, false};
   static const constexpr modet FREE = {modet::FREE, false};
   static const constexpr modet INTERNAL = {modet::INTERNAL, false};
+  static const constexpr modet HAVOC = {modet::WRITE, false, true};
 
   /** Take an expression and dereference it.
    *  This will descend through the whole of the expression given, and

@@ -2193,6 +2193,35 @@ bool rewrite_havoc_object(irept &code)
   return true;
 }
 
+// DFCC (goto-instrument --dfcc) havocs each target of a write set with
+// `*__havoc_target := nondet`. The program does not make that write, and the
+// target may be a const object the contract lists but the code never writes,
+// so it becomes __ESBMC_havoc_target, which symex runs without the read-only
+// check (#11475).
+bool rewrite_contract_havoc(irept &code)
+{
+  if (
+    code.id() == "nil" || code.find("statement").id() != "assign" ||
+    code.get_sub().size() != 2)
+    return false;
+  const irept &lhs = code.get_sub()[0];
+  const irept &rhs = code.get_sub()[1];
+  if (
+    lhs.id() != "dereference" || lhs.get_sub().size() != 1 ||
+    lhs.get_sub()[0].id() != "symbol" || rhs.id() != "side_effect" ||
+    rhs.find("statement").id() != "nondet")
+    return false;
+  const std::string &id = lhs.get_sub()[0].find("identifier").id_string();
+  const size_t pos = id.rfind("::__havoc_target");
+  if (pos == std::string::npos)
+    return false;
+  const std::string suffix = id.substr(pos + 16);
+  if (!suffix.empty() && suffix[0] != '$')
+    return false;
+  make_call(code, "c:@F@__ESBMC_havoc_target", {lhs.get_sub()[0]});
+  return true;
+}
+
 // CBMC's whole-object codet statements are size-implicit: `array_set`
 // (__CPROVER_array_set: set every element of the pointed-to array) and
 // `array_equal` take the extent from the pointee's type, which nothing here
@@ -2307,8 +2336,11 @@ irept instruction_to_esbmc_irep(
   // ESBMC expects code arguments inside "operands".
   irept code = ins.code;
 
+  // 16 is FUNCTION_CALL (shared numbering, see map_cbmc_instruction_type).
   const char *whole_object_kind =
-    rewrite_whole_object_codet(code, payload_extent);
+    rewrite_contract_havoc(code)
+      ? "16"
+      : rewrite_whole_object_codet(code, payload_extent);
 
   const bool rewrote_builtin_call = fix_builtin_call(code);
   irept operands;
