@@ -143,6 +143,22 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       return true;
     }
 
+  const std::string fallback = cmdline.getval("ts-fallback");
+  if (fallback != "none" && fallback != "bmc" && fallback != "bidirectional")
+  {
+    log_error(
+      "--ts-fallback must be none, bmc or bidirectional; got '{}'", fallback);
+    return true;
+  }
+  // --ts-check and --ts-btor2 stop before any engine runs.
+  for (const char *stops : {"ts-check", "ts-btor2"})
+    if (fallback != "none" && cmdline.isset(stops))
+    {
+      log_error(
+        "--ts-fallback {} cannot be combined with --{}", fallback, stops);
+      return true;
+    }
+
   // --ts-pdr runs instead of the BMC engine, which these flags configure.
   for (const char *bmc : {"ts-bmc", "ts-fresh-solver", "ts-push-pop"})
     if (cmdline.isset("ts-pdr") && cmdline.isset(bmc))
