@@ -390,9 +390,7 @@ void execution_statet::symex_step(reachability_treet &art)
     breakpoint();
 
   record_shared_reads(instruction);
-  if (
-    partial_order && instruction.is_other() && is_code_free2t(instruction.code))
-    reject_shared_free(to_code_free2t(instruction.code).operand);
+  reject_shared_free(instruction);
 
   switch (instruction.type)
   {
@@ -1400,11 +1398,15 @@ void execution_statet::record_allocations(size_t before)
   }
 }
 
-void execution_statet::reject_shared_free(const expr2tc &ptr)
+void execution_statet::reject_shared_free(
+  const goto_programt::instructiont &instruction)
 {
-  if (cur_state->guard.is_false())
+  if (
+    !partial_order || !instruction.is_other() ||
+    !is_code_free2t(instruction.code) || cur_state->guard.is_false())
     return;
-  for (const expr2tc &sym : shared_pointees(ptr))
+  for (const expr2tc &sym :
+       shared_pointees(to_code_free2t(instruction.code).operand))
     if (art1->partial_order_pointers.heap.count(to_symbol2t(sym).thename))
     {
       log_error(

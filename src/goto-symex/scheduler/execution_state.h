@@ -519,9 +519,9 @@ public:
    *  nondet contents as a write. */
   void record_allocations(size_t before);
 
-  /** --partial-order: abort if \p ptr, which the program frees, may point
-   *  to a shared heap object. */
-  void reject_shared_free(const expr2tc &ptr);
+  /** --partial-order: abort if \p instruction frees a pointer that may
+   *  point to a shared heap object. */
+  void reject_shared_free(const goto_programt::instructiont &instruction);
 
   /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
    *  may reach. */
