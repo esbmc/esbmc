@@ -13989,6 +13989,21 @@ reassigned after the cast) pass on both. The 52 tests named `q6_*`,
 master too. An index with a bitwise operator (`n & 15`) or a read of another
 array still builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus.
 
+**The fold, widened to a bitwise index (2026-12-04, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `85749da12`).** The index of a carried
+read may now also use `&`, `|`, `^`, `~`, `<<` and `>>` (`is_carried_index`),
+so `(uintptr_t)ptrs[n & 15]` folds. Probe: N nondet globals, C casts of
+`ptrs[(n + k) & (N - 1)]` read through `*(int *)`, `s != 123456789` asserted,
+flags of section 16.6 with `--no-slice`, wall time, one run each, master /
+change, N, C = 16, 4 / 16, 8 / 32, 8: 3.90 / 1.01 s, 13.57 / 3.00 s, 92.42 /
+9.40 s; verdicts unchanged (`FAILED`).
+`q6_uintptr_bitwise_index_fold_formula` fails on master and passes with the
+change; `q6_uintptr_bitwise_index_stale{,_fail}` pass on both. The 49 tests
+named `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` and
+`github_9785_{push,formula}*` pass. A read of another array as the index still
+builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus, a 32-bit build
+(the sandbox's clang cannot build the 32-bit C model).
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
