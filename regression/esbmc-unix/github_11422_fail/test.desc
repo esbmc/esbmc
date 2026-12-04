@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --multi-property
+^ *FAILED +\[main\.assertion\.2\] +line +30 +assertion a \+ b == 0$
+^ *FAILED +\[main\.assertion\.3\] +line +31 +assertion d == 0$
+^VERIFICATION FAILED$
