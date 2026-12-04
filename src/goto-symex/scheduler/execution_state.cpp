@@ -1111,6 +1111,32 @@ expr2tc assigned_pointer(expr2tc lhs)
   return is_dereference2t(lhs) ? to_dereference2t(lhs).value : expr2tc();
 }
 
+/// The object or choice of objects an already dereferenced \p lhs writes,
+/// seen through casts, elements, fields and byte extracts.
+expr2tc dereferenced_root(expr2tc lhs)
+{
+  for (lhs = whole_object(strip_lvalue_casts(lhs)); is_byte_extract2t(lhs);)
+    lhs = whole_object(strip_lvalue_casts(to_byte_extract2t(lhs).source_value));
+  return lhs;
+}
+
+/// The shared objects that \p lhs, a pointer target dereferenced before the
+/// assignment (a call's result slot), may name.
+void chosen_objects(
+  const expr2tc &lhs,
+  const std::function<bool(const expr2tc &)> &is_event,
+  std::set<expr2tc> &objects)
+{
+  const expr2tc e = dereferenced_root(lhs);
+  if (is_if2t(e))
+  {
+    chosen_objects(to_if2t(e).true_value, is_event, objects);
+    chosen_objects(to_if2t(e).false_value, is_event, objects);
+  }
+  else if (is_event(e))
+    objects.insert(symbol2tc(e->type, to_symbol2t(e).thename));
+}
+
 /// The shared globals \p instruction reads by name, at L0, each with the
 /// elements and fields of it that it reads, and the pointers it reads
 /// through.
@@ -1134,15 +1160,7 @@ void partial_order_reads(
       is_partial_order_event_symbol(whole_object(e), ns, shared_locals))
     {
       reads[whole_object(e)].insert(e);
-      for (expr2tc part = e; is_part_of(part);)
-        if (is_index2t(part))
-        {
-          walk(to_index2t(part).index);
-          part = to_index2t(part).source_value;
-        }
-        else
-          part = to_member2t(part).source_value;
-      return;
+      return walk_lvalue(e);
     }
     if (is_partial_order_event_symbol(e, ns, shared_locals))
       reads[e].insert(e);
@@ -1173,10 +1191,15 @@ void partial_order_reads(
     break;
   }
   case FUNCTION_CALL:
-    for (const expr2tc &arg :
-         to_code_function_call2t(instruction.code).operands)
+  {
+    const code_function_call2t &call =
+      to_code_function_call2t(instruction.code);
+    for (const expr2tc &arg : call.operands)
       walk(arg);
+    if (!is_nil_expr(call.ret))
+      walk_lvalue(call.ret);
     break;
+  }
   case GOTO:
   case ASSERT:
   case ASSUME:
@@ -1466,21 +1489,31 @@ static expr2tc sole_element(const std::set<expr2tc> &s)
   return s.size() == 1 ? *s.begin() : expr2tc();
 }
 
+std::set<expr2tc> execution_statet::updated_objects(const expr2tc &target)
+{
+  const expr2tc pointer = assigned_pointer(target);
+  if (!is_nil_expr(pointer))
+    return shared_pointees(pointer);
+  std::set<expr2tc> written;
+  const expr2tc aggregate = assigned_aggregate(target);
+  if (!is_nil_expr(aggregate) && is_event_object(aggregate))
+    written.insert(aggregate);
+  else if (!is_symbol2t(whole_object(strip_lvalue_casts(target))))
+    chosen_objects(
+      target, [this](const expr2tc &e) { return is_event_object(e); }, written);
+  return written;
+}
+
 bool execution_statet::partial_order_update(
   const expr2tc &code,
   const bool hidden,
   const guard2tc &guard)
 {
   const code_assign2t &assign = to_code_assign2t(code);
-  std::set<expr2tc> written;
-  const expr2tc aggregate = assigned_aggregate(assign.target);
-  if (!is_nil_expr(aggregate) && is_event_object(aggregate))
-    written.insert(aggregate);
-  const expr2tc pointer = assigned_pointer(assign.target);
-  if (!is_nil_expr(pointer))
-    written = shared_pointees(pointer);
+  const std::set<expr2tc> written = updated_objects(assign.target);
   if (written.empty())
     return false;
+  const expr2tc pointer = assigned_pointer(assign.target);
 
   // Evaluate the value, the indices and the pointer first: what they read of
   // a written object was recorded as a separate read, which another thread's

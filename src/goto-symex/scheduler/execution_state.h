@@ -488,6 +488,11 @@ public:
     const bool hidden,
     const guard2tc &guard);
 
+  /** --partial-order: the shared globals, at L0, that an assignment to
+   *  \p target updates: the array or struct it writes part of, or what the
+   *  pointer or call-result slot it writes through may name. */
+  std::set<expr2tc> updated_objects(const expr2tc &target);
+
   /** --partial-order: set the value set of the shared global pointer \p sym
    *  to every value any thread assigns it, since a read may see any of them. */
   void widen_pointer_value_set(const expr2tc &sym);
