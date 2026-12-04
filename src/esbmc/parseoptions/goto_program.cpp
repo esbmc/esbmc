@@ -525,8 +525,9 @@ bool esbmc_parseoptionst::create_goto_program(
       default_kani_allocation(cbmc_binary, context, options);
 
       // Resolve CBMC's bodyless libc externals (ceil/floor/..., strlen/strcmp/
-      // strncmp) to the operational-model bodies the additions linked, before
-      // symex sees a bodyless call returning nondet.
+      // strncmp) and its library posix_memalign to the operational-model bodies
+      // the additions linked, before symex sees a bodyless call returning
+      // nondet.
       if (cbmc_additions)
         link_cbmc_libc_bodies(goto_functions);
 
@@ -724,7 +725,8 @@ skip_property_classes(const cmdlinet &cmdline, goto_functionst &goto_functions)
 // args using the copied type's parameter names, which match the copied body
 // (goto-symex/engine/symex_function.cpp). The string bodies, and calloc's zero
 // fill, are byte loops, so a call with a symbolic length needs an `--unwind`
-// bound like any other loop.
+// bound like any other loop. posix_memalign is bridged even when it has CBMC's
+// library body (see below).
 static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
 {
   static const char *const libc[] = {
@@ -745,13 +747,12 @@ static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
     "tolower",       "toupper",       "atoi",           "atol",
     "strtol",        "calloc",        "posix_memalign", "aligned_alloc"};
 
-  // CBMC's library bodies for these (goto-instrument --add-library, which
-  // Kani runs) call malloc and constrain no alignment; ESBMC's models do
-  // (#11427).
+  // CBMC's library posix_memalign (goto-instrument --add-library, which Kani
+  // runs) calls malloc and constrains no alignment; ESBMC's model does
+  // (#11427). CBMC's library has no aligned_alloc.
   const auto replaces_cbmc_body =
     [](const std::string &name, const goto_functiont &fn) {
-      return (name == "posix_memalign" || name == "aligned_alloc") &&
-             !fn.body.instructions.empty() &&
+      return name == "posix_memalign" && !fn.body.instructions.empty() &&
              has_prefix(
                fn.body.instructions.front().location.get_file().as_string(),
                "<builtin-library-");
