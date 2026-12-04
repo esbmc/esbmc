@@ -1,0 +1,5 @@
+CORE
+cbmc_vla_pointer_fail.goto
+--binary --multi-property
+^ *PASSED +\[main\.array-bounds-violated\.1\] +line +11 
+^ *FAILED +\[main\.array-bounds-violated\.2\] +line +15 +dereference failure: array bounds violated$

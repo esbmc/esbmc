@@ -119,9 +119,11 @@ void clang_c_maint::add_exit_code(codet &dest, const locationt &location)
     fn.id = static_destructors_id;
     fn.name = "__ESBMC_static_destructors";
     fn.location = location;
-    code_typet type;
-    type.return_type() = empty_typet();
-    fn.set_type(migrate_type(type));
+    fn.set_type(code_type2tc(
+      std::vector<type2tc>(),
+      get_empty_type(),
+      std::vector<irep_idt>(),
+      false));
     fn.set_value(std::move(destructors));
     context.move(fn);
   }
@@ -348,7 +350,7 @@ bool clang_c_maint::clang_main()
           symbolt len_sym;
           len_sym.name = irep_idt(lname);
           len_sym.id = irep_idt("c:@" + lname);
-          len_sym.set_type(migrate_type(uint_type()));
+          len_sym.set_type(uint_type2());
           len_sym.static_lifetime = true;
           len_sym.lvalue = true;
           symbolt *len_ptr = nullptr;
@@ -529,16 +531,10 @@ bool clang_c_maint::clang_main()
   // add "main"
   symbolt new_symbol;
 
-  code_typet main_type;
-  main_type.return_type() = empty_typet();
-
   new_symbol.id = "__ESBMC_main";
   new_symbol.name = "__ESBMC_main";
-  {
-    typet t = new_symbol.get_type();
-    t.swap(main_type);
-    new_symbol.set_type(migrate_type(t));
-  }
+  new_symbol.set_type(code_type2tc(
+    std::vector<type2tc>(), get_empty_type(), std::vector<irep_idt>(), false));
   {
     exprt v = new_symbol.get_value();
     v.swap(init_code);

@@ -992,15 +992,34 @@ goto_symext::symex_resultt reachability_treet::generate_schedule_formula()
 
 goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
 {
-  execution_statet &ex_state = get_cur_state();
-  // A thread spawned along the way is appended, so the bound is re-read.
-  for (unsigned int tid = 0; tid < ex_state.threads_state.size(); ++tid)
+  // Targets only grow, so the passes end.
+  for (;;)
   {
-    ex_state.switch_to_thread(tid);
-    while (ex_state.can_execution_continue())
-      ex_state.symex_step(*this);
+    partial_order_pointers.read.clear();
+    partial_order_pointers.stale = false;
+    execution_statet &ex_state = get_cur_state();
+    // A thread spawned along the way is appended, so the bound is re-read.
+    for (unsigned int tid = 0; tid < ex_state.threads_state.size(); ++tid)
+    {
+      ex_state.switch_to_thread(tid);
+      while (ex_state.can_execution_continue())
+        ex_state.symex_step(*this);
+    }
+    if (!partial_order_pointers.stale)
+      break;
+    if (smt_during_symex)
+    {
+      log_error(
+        "--partial-order --smt-during-symex does not support a global pointer "
+        "that a thread reads before another thread assigns it a new target");
+      abort();
+    }
+    // Each pass must give a heap object the name its targets record.
+    execution_statet::reset_dynamic_counter();
+    setup_for_new_explore();
   }
 
+  execution_statet &ex_state = get_cur_state();
   ++reduction_stats.schedules_explored;
   ex_state.release_symex_caches();
   return ex_state.get_symex_result();
