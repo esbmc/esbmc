@@ -274,6 +274,8 @@ bool symex_dereference_statet::is_live_variable(const expr2tc &symbol)
 
   // Symbol is renamed to at least level 1, fetch the relevant thread data
   const execution_statet &ex_state = goto_symex.art1->get_cur_state();
+  if (ex_state.is_foreign_shared_local(sym))
+    return true;
   const goto_symex_statet &state =
     ex_state.threads_state[to_symbol2t(sym).thread_num];
 

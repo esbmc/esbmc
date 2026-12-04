@@ -278,6 +278,11 @@ public:
     std::map<irep_idt, std::set<expr2tc>> targets;
     std::set<irep_idt> read;
     bool stale = false;
+    /// The heap objects some pointer's targets name. Their accesses are
+    /// events.
+    std::set<irep_idt> heap;
+    /// The thread that allocates each heap object.
+    std::map<irep_idt, unsigned int> heap_owners;
   } partial_order_pointers;
 
   /**

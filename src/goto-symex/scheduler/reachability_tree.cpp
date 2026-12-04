@@ -1014,6 +1014,8 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
         "that a thread reads before another thread assigns it a new target");
       abort();
     }
+    // Each pass must give a heap object the name its targets record.
+    execution_statet::reset_dynamic_counter();
     setup_for_new_explore();
   }
 

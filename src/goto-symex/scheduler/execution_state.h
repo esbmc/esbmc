@@ -492,9 +492,38 @@ public:
    *  to every value any thread assigns it, since a read may see any of them. */
   void widen_pointer_value_set(const expr2tc &sym);
 
+  /** --partial-order: record the declaration or, if not \p live, the end
+   *  of a local whose address main passes to a thread as a write to its
+   *  liveness. The front end assigns the local a nondet value after its
+   *  declaration, which is its first write. */
+  void record_local_lifetime(const expr2tc &code, bool live);
+
+  /** --partial-order: claim that \p local, if another thread's, is live
+   *  where \p ptr points to it. */
+  void claim_local_live(const expr2tc &ptr, const expr2tc &local);
+
+  /** --partial-order: whether \p sym, at L1, is a local of another thread
+   *  that a thread argument reaches. Its owner's run ends before this
+   *  thread's in symex, so claim_local_live checks its lifetime. */
+  bool is_foreign_shared_local(const expr2tc &sym) const;
+
   /** --partial-order: if \p lhs is a shared global pointer, add what it now
-   *  points to to its targets. Aborts if that is not null or a global. */
+   *  points to to its targets. Aborts if that is not null, a global or a
+   *  heap object main allocates. */
   void collect_pointer_targets(const expr2tc &lhs);
+
+  /** --partial-order: whether \p e, at L0, is a global, a shared local or a
+   *  shared heap object, whose accesses are events. */
+  bool is_event_object(const expr2tc &e) const;
+
+  /** --partial-order: record who allocated each heap object past the first
+   *  \p before of dynamic_memory and, if a pointer's targets name it, its
+   *  nondet contents as a write. */
+  void record_allocations(size_t before);
+
+  /** --partial-order: abort if \p instruction frees a pointer that may
+   *  point to a shared heap object. */
+  void reject_shared_free(const goto_programt::instructiont &instruction);
 
   /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
    *  may reach. */
@@ -880,6 +909,10 @@ protected:
   /** --partial-order: per shared global pointer, the null, global-address
    *  and unknown values the program assigns it. */
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
+  /** --partial-order: the locals of main whose address a thread receives. */
+  std::set<irep_idt> shared_locals;
+  /** --partial-order: the shared locals declared so far. */
+  std::set<irep_idt> declared_locals;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
