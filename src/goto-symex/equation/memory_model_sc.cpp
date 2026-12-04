@@ -12,11 +12,6 @@
 
 namespace
 {
-irep_idt object_of(const symex_target_equationt::SSA_stept &step)
-{
-  return to_symbol2t(step.lhs).thename;
-}
-
 /// The elements and fields \p footprint names, from the object outwards.
 std::vector<expr2tc> access_path(expr2tc footprint)
 {
@@ -74,12 +69,19 @@ expr2tc rebase(expr2tc footprint, const expr2tc &value)
   *e = value;
   return footprint;
 }
+} // namespace
 
-unsigned thread_of(const symex_target_equationt::SSA_stept &step)
+irep_idt
+memory_model_sct::object_of(const symex_target_equationt::SSA_stept &step)
+{
+  return to_symbol2t(step.lhs).thename;
+}
+
+unsigned
+memory_model_sct::thread_of(const symex_target_equationt::SSA_stept &step)
 {
   return to_constant_int2t(step.lhs).value.to_uint64();
 }
-} // namespace
 
 const expr2tc &
 memory_model_sct::value_read(const symex_target_equationt::SSA_stept &step)

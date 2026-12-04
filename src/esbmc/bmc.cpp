@@ -220,6 +220,20 @@ static bool is_bounded_round(const optionst &options)
          strategy_owns_property_table(options);
 }
 
+/// --rounds K and --infer-rounds (K = 0) select the round model.
+static std::unique_ptr<ssa_step_algorithm>
+partial_order_memory_model(const optionst &opts, const namespacet &ns)
+{
+  const std::string rounds = opts.get_option("rounds");
+  if (!rounds.empty() || opts.get_bool_option("infer-rounds"))
+    return std::make_unique<memory_model_roundst>(
+      rounds.empty() ? 0 : std::stoul(rounds));
+  return std::make_unique<memory_model_sct>(
+    opts.get_bool_option("data-races-check"),
+    opts.get_bool_option("deadlock-check"),
+    &ns);
+}
+
 bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   : options(opts), context(_context), ns(context), program(funcs)
 {
@@ -240,16 +254,8 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   // The next block will initialize the algorithms used for the analysis.
   {
     const bool partial_order = opts.get_bool_option("partial-order");
-    if (partial_order && !opts.get_option("rounds").empty())
-      algorithms.emplace_back(
-        std::make_unique<memory_model_roundst>(
-          std::stoul(opts.get_option("rounds"))));
-    else if (partial_order)
-      algorithms.emplace_back(
-        std::make_unique<memory_model_sct>(
-          opts.get_bool_option("data-races-check"),
-          opts.get_bool_option("deadlock-check"),
-          &ns));
+    if (partial_order)
+      algorithms.emplace_back(partial_order_memory_model(opts, ns));
 
     // Run cache if user has specified the option
     if (
