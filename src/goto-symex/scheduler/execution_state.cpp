@@ -1090,27 +1090,31 @@ expr2tc assigned_pointer(expr2tc lhs)
   return is_dereference2t(lhs) ? to_dereference2t(lhs).value : expr2tc();
 }
 
-/// The shared globals an assignment to \p lhs may write when \p lhs is a
-/// pointer already resolved to a choice among objects, as a call's result
-/// slot is before the call (#11422).
-void chosen_objects(
-  const expr2tc &lhs,
+/// Adds to \p objects the shared globals \p e names, where \p e may be a part,
+/// a byte range or a choice of objects, as a dereference resolves to (#11422).
+void insert_shared_roots(
+  const expr2tc &e,
   const namespacet &ns,
   std::set<expr2tc> &objects)
 {
-  const expr2tc e = strip_lvalue_casts(lhs);
-  if (is_if2t(e))
+  const expr2tc s = strip_lvalue_casts(e);
+  if (is_if2t(s))
   {
-    chosen_objects(to_if2t(e).true_value, ns, objects);
-    chosen_objects(to_if2t(e).false_value, ns, objects);
-    return;
+    insert_shared_roots(to_if2t(s).true_value, ns, objects);
+    insert_shared_roots(to_if2t(s).false_value, ns, objects);
   }
-  const expr2tc root = whole_object(e);
-  if (!is_symbol2t(root))
-    return;
-  const expr2tc sym = symbol2tc(root->type, to_symbol2t(root).thename);
-  if (is_partial_order_event_symbol(sym, ns))
-    objects.insert(sym);
+  else if (is_index2t(s))
+    insert_shared_roots(to_index2t(s).source_value, ns, objects);
+  else if (is_member2t(s))
+    insert_shared_roots(to_member2t(s).source_value, ns, objects);
+  else if (is_byte_extract2t(s))
+    insert_shared_roots(to_byte_extract2t(s).source_value, ns, objects);
+  else if (is_symbol2t(s))
+  {
+    const expr2tc sym = symbol2tc(s->type, to_symbol2t(s).thename);
+    if (is_partial_order_event_symbol(sym, ns))
+      objects.insert(sym);
+  }
 }
 
 /// The shared globals \p instruction reads by name, at L0, each with the
@@ -1352,14 +1356,8 @@ std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)
 
   for (const expr2tc &obj : dest)
   {
-    if (!is_object_descriptor2t(obj))
-      continue;
-    const expr2tc root = whole_object(to_object_descriptor2t(obj).object);
-    if (!is_symbol2t(root))
-      continue;
-    const expr2tc sym = symbol2tc(root->type, to_symbol2t(root).thename);
-    if (is_partial_order_event_symbol(sym, ns))
-      pointees.insert(sym);
+    if (is_object_descriptor2t(obj))
+      insert_shared_roots(to_object_descriptor2t(obj).object, ns, pointees);
   }
   return pointees;
 }
@@ -1390,8 +1388,9 @@ bool execution_statet::partial_order_update(
   const expr2tc pointer = assigned_pointer(assign.target);
   if (!is_nil_expr(pointer))
     written = shared_pointees(pointer);
-  if (is_if2t(strip_lvalue_casts(assign.target)))
-    chosen_objects(assign.target, ns, written);
+  else if (
+    is_nil_expr(aggregate) && !is_symbol2t(strip_lvalue_casts(assign.target)))
+    insert_shared_roots(assign.target, ns, written);
   if (written.empty())
     return false;
 

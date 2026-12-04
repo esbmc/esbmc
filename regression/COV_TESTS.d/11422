@@ -2,3 +2,9 @@ regression/esbmc-unix/partial_order_return_write_choice
 regression/esbmc-unix/partial_order_return_write_choice_fail
 regression/esbmc-unix/partial_order_return_write_gptr
 regression/esbmc-unix/partial_order_return_write_gptr_fail
+regression/esbmc-unix/partial_order_return_write_bytes
+regression/esbmc-unix/partial_order_return_write_bytes_fail
+regression/esbmc-unix/partial_order_return_write_race
+regression/esbmc-unix/partial_order_return_write_race_fail
+regression/esbmc-cpp/cpp/partial_order_return_write_member
+regression/esbmc-cpp/cpp/partial_order_return_write_member_fail

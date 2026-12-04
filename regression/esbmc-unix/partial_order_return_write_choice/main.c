@@ -2,7 +2,6 @@
 #include <pthread.h>
 
 int a, b;
-int nondet_int(void);
 
 int one(void)
 {
