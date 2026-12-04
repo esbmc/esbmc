@@ -13551,6 +13551,39 @@ that the encoder lowers to M member `ite`s, not as a byte shift. The test pair
 is kept: both pass on master and pin the verdicts any later route must give.
 Not done: that encoder lowering, `arr`, `altera_jtaguart`, Bitwuzla.
 
+**Item 2, the encoder lowering for byte stores (2026-12-04, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b89be80a4`).** A byte
+store at a symbolic offset into a struct reaches the encoder as
+`byte_update(bitcast<uN>(s), off, b)`, which `convert_byte_update_bv_mode`
+encodes as a mask and shift over all N bits. When every member of `s` is an
+integer whose width is a whole number of bytes (`is_flat_integer_struct`, its
+first caller, with pointer members excluded because #9227 tracks their stored
+bits on the bit-level path), `convert_byte_update` now updates each member
+under `start_k <= off < end_k`, a member-wide update each. It is exact for any
+offset, aligned or not, because the members tile the struct, and it applies
+only when the update's byte order matches `flatten_to_bitvector`'s. Probe:
+a struct of M `unsigned int` members, three (or four) byte stores at nondet
+offsets below `sizeof`, and `assert(s.m<M-1> != 0x04030201)`, which holds
+with three stores and fails with four. Default flags plus `--no-slice
+--no-pointer-check --no-bounds-check --no-align-check`, "Runtime decision
+procedure", one run each, master / change: three stores, M = 64 0.208 /
+0.011 s, M = 256 3.47 / 0.044 s, M = 1024 56.1 / 0.31 s (`SUCCESSFUL` both);
+four stores, M = 64 0.338 / 0.015 s, M = 256 4.81 / 0.059 s, M = 1024 79.8 /
+0.39 s (`FAILED` both). `q5_struct_byte_store{,_fail,_big_endian}` pin each
+member's bytes for a struct of 1-, 2-, 4- and 8-byte members (with its padding
+member) in both byte orders, and pass on master and with the change; with the
+member offsets left unadvanced, the passing two fail.
+`q5_struct_byte_store_formula` fails on master (a 128-bit `bv255` mask) and
+passes with the change. Of 958 `esbmc/` tests run before the 10-minute cap,
+and 411 matching `byte|struct|union|memcpy|memset|bitfield|endian|packed|offset`,
+the failures (`02_eureka23`, `builtin_clzg_ctzg`, `bundled_headers_from_vfs`,
+`gcc_popcount_01`, `github_8694_32bit_struct_copy`,
+`tuple_const_array_struct_member{,_fail}`) fail on master too, as this build has
+no 32-bit libc and no Boolector. This does not touch the arm form, so
+`s9785_int` and `s9785_arr` are unchanged. Not done: a word store, which
+is what `s9785` does; rerunning the byte-store prototype above on top of
+this lowering; `arr`; `altera_jtaguart`; Bitwuzla; SV-COMP.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -13796,6 +13829,27 @@ cap: 947 pass, and the four failures (`02_eureka23`, `builtin_clzg_ctzg`,
 `bundled_headers_from_vfs`, `gcc_popcount_01`) are the ones earlier entries
 record as failing on master in this sandbox. Not done: SV-COMP, Bitwuzla, the
 full corpus.
+
+**The fold, widened to an arithmetic index (2026-12-04, Linux x86-64, Release,
+Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b89be80a4`).** The index of a
+carried read may now be any tree of symbols and integer constants under casts
+and arithmetic (`is_arith_expr`), so `(uintptr_t)ptrs[n % N]` folds as
+`ptrs[i]` did. The currency check is unchanged: it already checks every L2
+symbol in the source. Probe `mod_N_C.c` is `idx_N_C.c` with the index written
+`n % N` for a nondet `n`; `sym_N_C.c` assigns `n %= N` first and indexes by
+`n`. Flags of §16.6, "Runtime decision procedure", one run each, master /
+change, N, C = 16, 4 / 16, 8 / 32, 8: `mod` 5.95 / 0.83 s, 30.3 / 1.69 s,
+155.7 / 16.8 s; `sym` 0.55 / 0.57 s, 2.31 / 1.68 s, 12.6 / 12.8 s. Verdicts
+unchanged (`FAILED`). `int_to_ptr` symbols in `mod_16_4`: 161 / 0.
+`q6_uintptr_arith_index_fold_formula` has 13 on master and 0 with the change;
+`q6_uintptr_arith_index_stale{,_fail}` (index variable and both elements
+reassigned after the cast) pass on both. The 52 tests named `q6_*`,
+`ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` or `github_9785*`
+(without `github_9785_int_base_stores`) pass. `ctest -L 'esbmc/'`, cut at the
+10-minute cap after 954 of 4,006 tests: the four failures (`02_eureka23`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `gcc_popcount_01`) fail on
+master too. An index with a bitwise operator (`n & 15`) or a read of another
+array still builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

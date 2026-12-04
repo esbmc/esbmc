@@ -52,9 +52,9 @@ verdicts, 12 agree by coincidence: ESBMC fails a different property.
 | Cause | Harnesses | Tracked |
 |---|---|---|
 | `__CPROVER_r_ok` in a goto-binary raises its own "invalidated dynamic object" claim, even inside an `\|\|` that is already true | about 840 (#744, #807, #741) | esbmc#11421 |
-| `array_set` whole-object operations are refused on the `--binary` path | 205 (#804) | none yet |
-| Array-bounds alarm in `__memmove_impl` (`string.c:428`) | 20 (#764) | none yet |
-| `!data.is_null() && data.is_aligned()` precondition fails (`slice/iter.rs:4207`) | 74 (#744) | none yet |
+| `__CPROVER_array_set` on a heap buffer is refused on the `--binary` path | 205 (#804) | esbmc#11424 |
+| A VLA in a goto-binary gets no dynamic size, so a read through a pointer into it fails the bounds check (reached via `__CPROVER_havoc_slice`, reported in `__memmove_impl`) | 20 (#764) | esbmc#11426 |
+| `posix_memalign` keeps CBMC's unaligned library body, so `data.is_aligned()` fails (`slice/iter.rs:4207`); CBMC passes only through its object encoding | 74 (#744) | esbmc#11427 |
 
 Fixing esbmc#11421 alone would bring #807 and #744 close to the top three.
 
