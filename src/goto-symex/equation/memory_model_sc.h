@@ -14,8 +14,9 @@
 /// clocks an SC execution: program order within a thread, a total order on
 /// the writes to each object, and for each read a choice of the write it
 /// reads from, which must be the latest write to that object before the read.
-/// An object that one thread alone accesses needs no such choice: each read
-/// takes the latest write program order puts before it.
+/// An object that one thread alone accesses, apart from writes its spawner
+/// makes before spawning it, needs no such choice: each read takes the latest
+/// write program order puts before it.
 /// A write that updates part of an object, such as an array element, also
 /// reads the object, atomically with its write. A read of one element or
 /// field chooses only among the writes that may touch it, and compares only
