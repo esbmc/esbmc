@@ -5,8 +5,8 @@ items 1 to 3 merged, item 4 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
-pointers that point only to globals and through thread arguments that
-point to main's locals, with threads created
+pointers that point only to globals and to heap objects main allocates,
+and through thread arguments that point to main's locals, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -598,7 +598,16 @@ point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
 declared again in a loop, a local of another function and `--data-races-check`
-are still rejected (`partial_order_thread_arg_local*`). Heap objects are next.
+are still rejected (`partial_order_thread_arg_local*`).
+
+In review, item 4, third part, stacked on the second: a global pointer may
+point to a heap object main allocates. Once a pointer's targets name the
+object, its accesses are events and its allocation writes its nondet
+contents; symex runs again so that earlier accesses count, and renumbers
+heap objects on each pass so the names match. A heap object a spawned
+thread allocates, and `free` of a shared one, are still rejected, since
+symex runs main first and the operational model's heap state is not an
+event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
