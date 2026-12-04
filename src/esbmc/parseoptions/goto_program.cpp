@@ -770,6 +770,29 @@ static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
   }
 }
 
+// The byte size of a VLA of type `type`, as generate_dynamic_size_vla computes
+// it, or nil when no dimension is variable or one is infinite.
+static expr2tc vla_byte_size(const type2tc &type, const namespacet &ns)
+{
+  const type2tc size_t2 = size_type2();
+  expr2tc bytes = constant_int2tc(size_t2, BigInt(1));
+  bool variable = false;
+  type2tc elem = type;
+  while (is_array_type(elem))
+  {
+    const array_type2t &arr = to_array_type(elem);
+    if (arr.size_is_infinite)
+      return expr2tc();
+    variable |= !is_constant_int2t(arr.array_size);
+    bytes = mul2tc(size_t2, bytes, typecast2tc(size_t2, arr.array_size));
+    elem = arr.subtype;
+  }
+  if (!variable)
+    return expr2tc();
+  return mul2tc(
+    size_t2, bytes, constant_int2tc(size_t2, type_byte_size(elem, &ns)));
+}
+
 // A CBMC goto-binary declares a VLA by its type alone. The bounds check on a
 // pointer into it reads DYNAMIC_SIZE, which generate_dynamic_size_vla assigns
 // on the native path and nothing assigns here (#11426). The additions in
@@ -789,11 +812,8 @@ static void assign_vla_sizes(
       if (!it->is_decl())
         continue;
       const code_decl2t &decl = to_code_decl2t(it->code);
-      if (
-        !is_array_type(decl.type) || to_array_type(decl.type).size_is_infinite)
-        continue;
-      expr2tc bytes = type_byte_size_expr(decl.type, &ns);
-      if (is_constant_int2t(bytes))
+      const expr2tc bytes = vla_byte_size(decl.type, ns);
+      if (is_nil_expr(bytes))
         continue;
 
       expr2tc var = symbol2tc(decl.type, decl.value);
