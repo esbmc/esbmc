@@ -13584,6 +13584,33 @@ no 32-bit libc and no Boolector. This does not touch the arm form, so
 is what `s9785` does; rerunning the byte-store prototype above on top of
 this lowering; `arr`; `altera_jtaguart`; Bitwuzla; SV-COMP.
 
+**Item 2, a word store through the byte route on top of the lowering,
+measured and not kept (2026-12-04, Linux x86-64, Release, Z3 4.8.12 only,
+Ubuntu 24.04, LLVM 18, master `5b1968674`).** The prototype sent every integer
+access at a dynamic offset into a struct of integer members, pointers excluded,
+down the byte path that `construct_from_dyn_struct_offset` already takes for a
+one-byte access: bitcast the struct and stitch W/8 `byte_extract`s, so a store
+becomes W/8 byte updates, each lowered by member by the entry above. Probe
+`s9785_int_<M>_8.c` (§16.6, eight stores, the read asserted with
+`r != 0x12345678u || nondet_int()`, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1`), one run each, master / prototype.
+"Symex completed" with `--smt-formula-only`: M = 128 0.164 / 0.003 s, M = 256
+0.425 / 0.006 s, M = 512 0.994 / 0.005 s, M = 1024 2.657 / 0.006 s;
+assignments 45 / 69. "Runtime decision procedure" at M = 8: 3.07 / 569.3 s,
+both `SUCCESSFUL`; at M = 16 master takes 6.95 s and the prototype does not
+finish in 150 s. Symex is flat in M, but the solver is about 190x slower. The
+SMT-LIB text at M = 16 has 1,024 `bvshl` against none on master: each of the
+32 byte updates becomes, in each of the 16 members, a `byte_update` of a
+32-bit member at the symbolic offset `off - start_k`, encoded as a `bv255`
+mask and shift. Verdicts agree on `q5_uniform_struct_store{,_fail}`,
+`q5_struct_byte_store{,_fail}` and `intptr_struct_store{,_fail}`. Not kept;
+no code changed. The lowering moved the mask and shift from the struct into
+each member, and that is still too costly once a word store becomes W/8 byte
+stores. The next step is to encode the update within one member as a split over
+its W/8 constant byte positions, or to keep one W-bit update per member for a
+word store. Not done: either of those, `arr`, `altera_jtaguart`, Bitwuzla,
+SV-COMP.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
