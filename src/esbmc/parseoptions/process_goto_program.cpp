@@ -1184,7 +1184,8 @@ void esbmc_parseoptionst::seed_ts_with_llm_invariants(
     options,
     *llm::make_client(cfg),
     atoi(cmdline.getval("llm-max-rounds")),
-    cmdline.isset("loop-frame-rule"));
+    cmdline.isset("loop-frame-rule"),
+    true);
 
   // A user's marker is unproven, so only synthesis markers become assumes.
   const auto proven = [](const goto_programt::instructiont &i) {
