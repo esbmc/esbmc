@@ -929,6 +929,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R138** | **High (false SUCCESSFUL and false FAILED, default configuration)** — R129's open note, §15 M9 (R138); **FIXED** for a bounded output, same entry | **`sprintf` and `snprintf` of a nondet value through anything but `%d`, `%i` or `%u` left the destination unchanged.** R129 stores text and those three conversions only, so `char b[4]; sprintf(b, "%x", x);` with a nondet `x` raised no bounds violation, and after `char b[12] = "abcdefghijk"; int r = sprintf(b, "%x", x);` `b[r]` still read the old text, so `assert(b[r] == '\0')` was FAILED. | `sprintf_output` and `format_printf_output`, `src/goto-symex/engine/builtin_functions/io.cpp`; `regression/esbmc/sprintf_symbolic_output{,_fail}` | — | **Fixed** when the formatter bounds the output at 1024 characters or fewer: the call writes nondet characters up to a length within those bounds and a NUL after them, each write bounds-checked. |
 | **R141** | **High (false SUCCESSFUL and false FAILED, default configuration)** — found reading `nextafter.c` while checking the open notes of PR #8296, §15 M9 (R141); **FIXED**, same entry | **`nextafter` from an infinity returned the infinity.** The model's `FP_INFINITE` case left the value unchanged, so `nextafter(INFINITY, 0.0)` was `INFINITY` rather than `DBL_MAX`, and `nextafterf` was the same: `assert(isinf(nextafter(INFINITY, 0.0)))` was SUCCESSFUL. The `nextafter-spec` and `nextafterf-spec` tests asserted the wrong result. | `src/c2goto/library/libm/nextafter.c`; `regression/esbmc/nextafter_from_infinity{,_fail}`; `regression/floats-regression/nextafter{,f}-spec` | — | **Fixed** by stepping an infinity's bits like a finite value's. `nextafterl` and `nexttoward` still have no model. |
 | **R137** | **High (false SUCCESSFUL and false FAILED, default configuration)** — R121's open note on `vsprintf` and `vsnprintf`, §15 M9 (R137); **FIXED** for a format that takes no argument, same entry | **`vsprintf` and `vsnprintf` never wrote their destination.** `symex_sprintf_store` stored only `sprintf` and `snprintf` output, so after `vsprintf(b, "xy", ap)` the buffer kept its old text and `char b[4]; vsprintf(b, "hello", ap);` raised no bounds violation. | `symex_sprintf_store` and `format_printf_output`, `src/goto-symex/engine/builtin_functions/io.cpp`; `regression/esbmc/vsprintf_stores_output{,_fail}` | — | **Fixed** when the format is constant and needs no argument: the output is stored as for `sprintf`. A conversion that reads the `va_list` still leaves the destination unchanged. |
+| **R152** | **Low (counterexample omits a step, default configuration)** — found tracing §16 Q5's doubled casts, §15 M9 (R152); **FIXED**, same entry | **An assignment's SSA step recorded its guard unrenamed.** `symex_assign_symbol` renamed the rhs, which carries the guard, but appended the guard to the step as it was, with L1 names (`SAME-OBJECT(p?1!0, &a)`). Those names are free in the formula, so the trace builder read the step's guard from unconstrained symbols: after `int *p = nondet_int() ? &a : &b; *p = 5;` the counterexample of `assert(a != 5)` showed `p = &a` and no `*p = 5`. `begin_step` also encoded the guard as a second term, so each guarded store through an integer-derived pointer converted its casts twice. | `symex_assign_symbol`, `src/goto-symex/engine/symex_assign.cpp`; `regression/esbmc/guarded_store_trace{,_fail}` | — | **Fixed**: the guard is renamed and simplified in the state before the write, as the rhs reads it. The guard also feeds the pointer-flatten ties of `record_flattened_pointer`; no verdict changed by that is known. |
 
 ---
 
@@ -12708,6 +12709,35 @@ and three `goto-transcoder` tests), and the macOS build's
 
 ---
 
+### M9 (R152) — 2026-12-04, the guard a step kept unrenamed
+
+Found while tracing why §16 Q5's word-store prototype converted twice as many
+integer-to-pointer casts as master (16 against 8 on `s9785_int_8_8`). The
+store is a guarded assignment, and `--program-only` showed its step guard as
+`SAME-OBJECT((unsigned int *)(base?1!0 + (unsigned long int)(4 * (1 + 0 %
+3))), &ports)`: L1 names, not simplified, while the rhs had
+`(unsigned int *)(base?1!0&0#1 + 4)`. `symex_assign_symbol` renamed the rhs
+after wrapping it in `if(guard, rhs, lhs)`, then appended the original guard
+to the step. Master does this for every store through a pointer with more than
+one target. `begin_step` converts the step guard, so it is a second term with
+its own casts, over symbols nothing constrains, and `build_goto_trace` drops a
+step whose guard is false in the model. With
+`int *p = nondet_int() ? &a : &b; *p = 5; __ESBMC_assert(a != 5, "")` the
+counterexample showed `p = &a` and no `*p = 5`.
+
+**Fixed** by renaming and simplifying the guard in the state before the write
+and recording that on the step. `guarded_store_trace_fail` pins the trace
+line; it fails on master and passes with the change. Its twin
+`guarded_store_trace` passes on both: the defect is in the trace, and no
+verdict change is known. The step guard also guards the pointer-flatten ties
+of `record_flattened_pointer`, where free names weaken a tie; no program was
+found where that changes a verdict. Of the 797 `esbmc/` tests run before the
+10-minute cap, 4 fail (`02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `gcc_popcount_01`), and they fail on master too in
+this build, which has no 32-bit libc. The 56 tests matching `_trace`,
+`intptr_struct`, `q5_`, `struct_arm_guards`, `github_9221` and `byte_update`
+pass. Not run: Bitwuzla, the rest of `esbmc/`, SV-COMP.
+
 ### M9 (WI-4 re-measured) — 2026-11-29, the probe stops at a Boost header on Ubuntu 24.04
 
 Measured at master `cdc0a3231`, Linux x86-64, Release, Z3, Ubuntu 24.04 with
@@ -13645,6 +13675,32 @@ and `intptr_struct_store{,_fail}`. Not kept; no code changed. Next step: make
 the word store's assignment unguarded, as `merge_member_stores` makes the
 arms', and find where the extra casts come from, before measuring again. Not
 done: those two, `arr`, `altera_jtaguart`, Bitwuzla.
+
+**Item 2's word store, the two untested differences (2026-12-04, Linux
+x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `d33027a1c`).**
+The entry above left two differences between the word store and the arm form
+untested: the guarded assignment, and the doubled integer-to-pointer casts.
+The prototype was rebuilt from that entry's description (a write into a
+struct whose members all have the access width becomes
+`if(in_bounds, byte_extract(s, off / 8), failed)`, and the encoder lowers a
+word-wide `byte_update` of such a struct to `ite(off == start_k, value, m_k)`
+per member). The doubled casts are R152: the step guard of a guarded
+assignment kept L1 names and was encoded as a second term. With R152 fixed the
+prototype converts 8 casts at M = 8, as master does. A second variant also
+made the store unguarded: `s := if(c, byte_update(s, o, v), s)` assigned
+under the caller's guard only, as `merge_member_stores` does for the arms.
+`s9785_int_M_8` (§16.6, eight stores, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1`), one run each, "Runtime decision
+procedure": master 0.41 / 2.35 / 14.7 s at M = 8 / 128 / 256 (38 assignments,
+symex 0.007 / 0.18 / 0.34 s). Word store with the doubled casts 7.6 s at
+M = 8; with R152's fix 5.8 s; unguarded as well 3.7 s. All three do not finish
+in 150 s at M = 128, where symex takes 0.015 s. Verdicts agree where both
+finish. So neither difference is the cause: a word store at a symbolic offset
+that reaches the solver as M `ite`s on `off == start_k` is still about 10x
+slower at M = 8 and over 60x at M = 128 than the arm form's range tests, on
+this Z3. Not kept; only R152's fix is. Not done: which part of the formula
+the solver spends the time on (the arm form's offset is `off % 128`, the word
+store's `(off % 128) / 8`), `arr`, `altera_jtaguart`, Bitwuzla.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
