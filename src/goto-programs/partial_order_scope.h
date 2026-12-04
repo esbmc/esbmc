@@ -38,8 +38,9 @@ bool is_partial_order_type(const type2tc &t);
 /// values the scope check limits to globals' addresses and null.
 bool is_partial_order_global_type(const type2tc &t);
 
-/// Every value assigned to each shared global pointer, its initialiser
-/// included, by the pointer's name.
+/// The values assigned to each shared global pointer, its initialiser
+/// included, by the pointer's name, that are null, a global's address or
+/// unknown. Symex collects what the others point to as it runs.
 std::map<irep_idt, std::vector<expr2tc>> partial_order_pointer_values(
   const goto_functionst &goto_functions,
   const namespacet &ns);

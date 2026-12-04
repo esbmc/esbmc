@@ -444,6 +444,8 @@ void execution_statet::symex_assign(
 
   goto_symext::symex_assign(code, hidden, guard);
 
+  if (partial_order)
+    collect_pointer_targets(to_code_assign2t(code).target);
   if (partial_order || threads_state.size() >= thread_cswitch_threshold)
     analyze_assign(code);
 }
@@ -1219,26 +1221,85 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
 void execution_statet::widen_pointer_value_set(const expr2tc &sym)
 {
   if (pointer_values.empty())
-  {
-    const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
-    for (const auto &[name, values] :
-         partial_order_pointer_values(goto_functions, ns))
-    {
-      expr2tc any = values.front();
-      for (size_t i = 1; i < values.size(); ++i)
-        any = if2tc(any->type, choice, typecast2tc(any->type, values[i]), any);
-      pointer_values.emplace(name, any);
-    }
-  }
+    pointer_values = partial_order_pointer_values(goto_functions, ns);
 
+  const irep_idt &name = to_symbol2t(sym).thename;
+  auto &pointers = art1->partial_order_pointers;
+  pointers.read.insert(name);
+  std::vector<expr2tc> values;
+  const auto assigned = pointer_values.find(name);
+  if (assigned != pointer_values.end())
+    values = assigned->second;
+  const auto targets = pointers.targets.find(name);
+  if (targets != pointers.targets.end())
+    values.insert(values.end(), targets->second.begin(), targets->second.end());
   // Every global is assigned at least its initialiser.
+  assert(!values.empty());
+
+  const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
   expr2tc lhs = sym;
-  expr2tc rhs =
-    typecast2tc(sym->type, pointer_values.at(to_symbol2t(sym).thename));
+  expr2tc rhs = typecast2tc(sym->type, values.front());
+  for (size_t i = 1; i < values.size(); ++i)
+    rhs = if2tc(sym->type, choice, typecast2tc(sym->type, values[i]), rhs);
   // Value sets hold L1 names; an L0 name would be a second pointer object.
   cur_state->top().level1.rename(lhs);
   cur_state->top().level1.rename(rhs);
   cur_state->value_set.assign(lhs, rhs);
+}
+
+/// A pointer whose value set holds \p object, an entry of a value set, or nil
+/// if \p object is not null or part of a shared global.
+static expr2tc
+pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
+{
+  if (!is_object_descriptor2t(object))
+    return expr2tc();
+  const object_descriptor2t &d = to_object_descriptor2t(object);
+  if (is_null_object2t(d.object))
+    return symbol2tc(type, "NULL");
+  if (!is_partial_order_event_symbol(d.object, ns))
+    return expr2tc();
+  const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
+  const expr2tc address = address_of2tc(obj->type, obj);
+  if (
+    is_constant_int2t(d.offset) && to_constant_int2t(d.offset).value.is_zero())
+    return address;
+  const expr2tc offset = is_constant_int2t(d.offset)
+                           ? d.offset
+                           : symbol2tc(d.offset->type, "partial_order$offset");
+  const type2tc bytes = pointer_type2tc(get_uint8_type());
+  return add2tc(bytes, typecast2tc(bytes, address), offset);
+}
+
+void execution_statet::collect_pointer_targets(const expr2tc &lhs)
+{
+  const expr2tc target = strip_lvalue_casts(lhs);
+  if (
+    cur_state->guard.is_false() || !is_pointer_type(target->type) ||
+    !is_partial_order_event_symbol(target, ns))
+    return;
+
+  const irep_idt &name = to_symbol2t(target).thename;
+  expr2tc ptr = symbol2tc(target->type, name);
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(ptr, objects);
+  auto &pointers = art1->partial_order_pointers;
+  std::set<expr2tc> &targets = pointers.targets[name];
+  for (const expr2tc &object : objects)
+  {
+    const expr2tc value = pointer_to(object, ns, target->type);
+    if (is_nil_expr(value))
+    {
+      log_error(
+        "--partial-order does not support a global pointer assigned other "
+        "than a global's address yet, at {}",
+        cur_state->source.pc->location.as_string());
+      abort();
+    }
+    if (targets.insert(value).second && pointers.read.count(name))
+      pointers.stale = true;
+  }
 }
 
 std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)

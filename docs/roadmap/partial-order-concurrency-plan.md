@@ -1,11 +1,11 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-03):** phases 1 to 3 merged; phase 4 in progress; phase 5
-item 1 merged and item 2 in review. Phase 0 is
+**Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
+items 1 and 2 merged, items 3 and 4 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
-pointers whose values are globals' addresses, with threads created
+pointers that point only to globals, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -38,7 +38,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-03.
+**Last updated:** 2026-12-04.
 
 ## 1. Goal
 
@@ -585,6 +585,13 @@ thread ids. On the §2 mutex counter with the ids in a global array (Z3
 no `--partial-order` verdict changes, and the 14 slowest tests it decides
 take the same time within noise. A global one spawned thread uses, apart
 from main's initialiser, is not covered yet.
+
+In review, item 4, first part: a global pointer may be assigned any value
+but a call's result. Symex records what the pointer points to after each
+write, a read of it may see all of those targets, and if a write adds one
+after a read missed it, symex runs again from the start. A target that is
+not null or a shared global stops the run (`partial_order_pointer_copy*`).
+Heap objects and pointers to locals are the next step.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
