@@ -1116,14 +1116,22 @@ bool goto_symex_statet::constant_propagation_reference(
   return false;
 }
 
+/// Symbols and integer constants combined by casts and arithmetic.
 static bool is_carried_index(const expr2tc &e)
 {
-  const expr2tc &v = is_typecast2t(e) ? to_typecast2t(e).from : e;
-  return is_symbol2t(v) || is_constant_int2t(v);
+  if (is_symbol2t(e) || is_constant_int2t(e))
+    return true;
+  if (!is_typecast2t(e) && !is_arith_expr(e))
+    return false;
+  bool carried = true;
+  e->foreach_operand([&carried](const expr2tc &op) {
+    carried = carried && is_carried_index(op);
+  });
+  return carried;
 }
 
 /// A symbol, a constant aggregate, or an index or member of one, with an
-/// index that is a symbol or a constant.
+/// index that is_carried_index accepts.
 static bool is_carried_pointer_read(const expr2tc &e)
 {
   if (is_symbol2t(e) || is_constant_array2t(e) || is_constant_struct2t(e))
