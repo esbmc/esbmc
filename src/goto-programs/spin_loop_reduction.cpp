@@ -54,9 +54,6 @@ std::set<irep_idt> address_taken(const goto_programt &body)
   return out;
 }
 
-/// The loop that ends in the backward goto \p back, if its body is
-/// straight-line code and branches that stay inside it, with assignments only
-/// to scalar locals that no pointer reaches and to shared global scalars.
 /// A jump from outside into the loop's middle would skip the snapshot that
 /// starts each iteration.
 bool entered_only_at_head(
@@ -72,6 +69,55 @@ bool entered_only_at_head(
   return true;
 }
 
+/// A forward branch whose targets lie in [first, last].
+bool branches_inside(targett it, unsigned first, unsigned last)
+{
+  if (it->is_backwards_goto())
+    return false;
+  for (const auto &t : it->targets)
+    if (t->location_number < first || t->location_number > last)
+      return false;
+  return true;
+}
+
+/// An instruction that neither writes nor transfers control.
+bool is_inert(const goto_programt::instructiont &i)
+{
+  return i.is_skip() || i.is_location() || i.is_assert() || i.is_assume() ||
+         i.type == DEAD || (i.is_other() && is_code_expression2t(i.code));
+}
+
+/// Records the assignment \p it in \p loop, if it writes a scalar local that
+/// no pointer reaches or a shared global scalar.
+bool record_assignment(
+  spin_loopt &loop,
+  targett it,
+  const namespacet &ns,
+  const std::set<irep_idt> &escaped,
+  const std::set<irep_idt> &declared,
+  std::set<irep_idt> &assigned)
+{
+  const expr2tc &lhs = to_code_assign2t(it->code).target;
+  if (!is_symbol2t(lhs) || !(is_number_type(lhs) || is_pointer_type(lhs)))
+    return false;
+  const irep_idt &name = to_symbol2t(lhs).thename;
+  const symbolt *symbol = ns.lookup(name);
+  if (!symbol || escaped.count(name))
+    return false;
+  if (symbol->static_lifetime)
+  {
+    if (!is_partial_order_global(ns, name))
+      return false;
+    loop.shared_writes.push_back(it);
+  }
+  else if (!declared.count(name) && assigned.insert(name).second)
+    loop.locals.push_back(lhs);
+  return true;
+}
+
+/// The loop that ends in the backward goto \p back, if its body is
+/// straight-line code and branches that stay inside it, with assignments only
+/// to scalar locals that no pointer reaches and to shared global scalars.
 std::optional<spin_loopt> analyse_loop(
   const goto_programt &body,
   targett back,
@@ -87,49 +133,15 @@ std::optional<spin_loopt> analyse_loop(
     return {};
 
   std::set<irep_idt> declared, assigned;
-  for (targett it = loop.head; it != std::next(back); ++it)
+  for (targett it = loop.head; it != back; ++it)
   {
-    if (it->is_goto())
-    {
-      if (it != back && it->is_backwards_goto())
-        return {};
-      for (const auto &t : it->targets)
-        if (t->location_number < first || t->location_number > last)
-          return {};
-      continue;
-    }
     if (it->is_decl())
-    {
       declared.insert(to_code_decl2t(it->code).value);
-      continue;
-    }
-    if (it->is_assign())
-    {
-      const expr2tc &lhs = to_code_assign2t(it->code).target;
-      if (!is_symbol2t(lhs))
-        return {};
-      const irep_idt &name = to_symbol2t(lhs).thename;
-      const symbolt *symbol = ns.lookup(name);
-      if (
-        !symbol || escaped.count(name) ||
-        !(is_number_type(lhs) || is_pointer_type(lhs)))
-        return {};
-      if (symbol->static_lifetime)
-      {
-        if (!is_partial_order_global(ns, name))
-          return {};
-        loop.shared_writes.push_back(it);
-      }
-      else if (!declared.count(name) && assigned.insert(name).second)
-        loop.locals.push_back(lhs);
-      continue;
-    }
-    if (
-      it->is_skip() || it->is_location() || it->is_assert() ||
-      it->is_assume() || it->type == DEAD ||
-      (it->is_other() && is_code_expression2t(it->code)))
-      continue;
-    return {};
+    else if (
+      !(it->is_goto() && branches_inside(it, first, last)) && !is_inert(*it) &&
+      !(it->is_assign() &&
+        record_assignment(loop, it, ns, escaped, declared, assigned)))
+      return {};
   }
   return loop;
 }
