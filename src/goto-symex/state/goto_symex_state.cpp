@@ -1494,6 +1494,15 @@ void goto_symex_statet::rename_address(
     rename_address(index.source_value, bound);
     rename_quantified(index.index, bound);
   }
+  else if (is_if2t(expr))
+  {
+    // Like an index, the condition picks the object, so it is read now: a call
+    // result slot is chosen before the callee runs (C11 6.5.2.2p10, #11447).
+    if2t &ifval = to_if2t(expr);
+    rename_quantified(ifval.cond, bound);
+    rename_address(ifval.true_value, bound);
+    rename_address(ifval.false_value, bound);
+  }
   else
   {
     // do this recursively
