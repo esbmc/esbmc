@@ -1385,10 +1385,13 @@ void clang_c_adjust_irep2::adjust_call_signature(expr2tc &expr)
 
     const symbol2t &sym = to_symbol2t(callee);
     callee_symbol = context.find_symbol(sym.thename);
-    if (callee_symbol == nullptr || !callee_symbol->get_type().is_code())
+    if (callee_symbol == nullptr)
       return;
 
-    const type2tc table_type = migrate_type(callee_symbol->get_type());
+    const type2tc table_type = migrate_symbol_type(*callee_symbol);
+    if (!is_code_type(table_type))
+      return;
+
     if (callee->type != table_type)
       *call->callee = symbol2tc(
         table_type,
