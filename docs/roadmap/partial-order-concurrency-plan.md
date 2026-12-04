@@ -1,7 +1,8 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 3 merged, item 4 and the first part of item 5 in review. Phase 0 is
+items 1 to 3 merged; item 4, the first part of item 5 and
+`--spin-loop-reduction` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -646,6 +647,14 @@ loop iteration that changes no shared write count and no local the loop
 writes, so a wait loop unwinds fully (`--spin-loop-reduction`), and running
 the compiled program under UBSan or AddressSanitizer before the wrapper
 reports a TRUE, which caught 6 of the 8 deep wrong TRUEs Iekkë had.
+
+In review: `--spin-loop-reduction` drops a loop iteration that writes no
+shared global and leaves the loop's locals unchanged, by an assumption at
+its end; an iteration that leaves the loop is kept. A loop with a call, an
+inner loop or a write through a pointer is left alone. ESBMC already
+replaces a loop with an empty body by an assumption in every mode, so this
+covers wait loops whose bodies write locals or check claims. The race and
+deadlock checks reject it (`partial_order_spin_loop*`).
 
 ## 5. Tests
 
