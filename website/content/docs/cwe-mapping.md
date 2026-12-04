@@ -114,11 +114,13 @@ from writes — the CWE list keeps both CWE-125 (Out-of-bounds Read) and CWE-787
 ### Non-termination (CWE-835)
 
 The `--termination` strategy refutes the termination property by proving a
-loop's exit condition unreachable (via k-induction or a recurrent set). This
+loop's exit condition unreachable (via k-induction or a recurrent set), or by
+finding a loop state that recurs
+([#10865](https://github.com/esbmc/esbmc/pull/10865)). This
 is [CWE-835](https://cwe.mitre.org/data/definitions/835.html), "Loop with
 Unreachable Exit Condition ('Infinite Loop')". Unlike the property violations
-above, a non-termination verdict is proven by UNSAT and therefore has **no
-counterexample trace**, so ESBMC anchors the CWE annotation to the loop's exit
+above, a non-termination verdict prints **no counterexample trace**, so ESBMC
+anchors the CWE annotation to the loop's exit
 marker. Markers inside ESBMC's own library helpers — such as the
 `while (atexit_count > 0)` loop in `__ESBMC_atexit_handler`, which is linked
 into every program — rank below markers in user code, so the reported location
@@ -321,6 +323,12 @@ schema reference is
 ```
 https://docs.oasis-open.org/sarif/sarif/v2.1.0/cs01/schemas/sarif-schema-2.1.0.json
 ```
+
+Under `--multi-property`, and the options that imply it such as
+`--parallel-solving` and `--all-witnesses`, ESBMC writes one document at the end
+of the run with a result for every violated claim; a violation that several
+witnesses share (same message, file and line) appears once
+([#11142](https://github.com/esbmc/esbmc/pull/11142)).
 
 A minimal example for a NULL-pointer dereference:
 
