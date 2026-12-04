@@ -13584,6 +13584,33 @@ no 32-bit libc and no Boolector. This does not touch the arm form, so
 is what `s9785` does; rerunning the byte-store prototype above on top of
 this lowering; `arr`; `altera_jtaguart`; Bitwuzla; SV-COMP.
 
+**Item 2, a word store through the byte route on top of the lowering,
+measured and not kept (2026-12-04, Linux x86-64, Release, Z3 4.8.12 only,
+Ubuntu 24.04, LLVM 18, master `5b1968674`).** The prototype sent every integer
+access at a dynamic offset into a struct of integer members, pointers excluded,
+down the byte path that `construct_from_dyn_struct_offset` already takes for a
+one-byte access: bitcast the struct and stitch W/8 `byte_extract`s, so a store
+becomes W/8 byte updates, each lowered by member by the entry above. Probe
+`s9785_int_<M>_8.c` (§16.6, eight stores, the read asserted with
+`r != 0x12345678u || nondet_int()`, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1`), one run each, master / prototype.
+"Symex completed" with `--smt-formula-only`: M = 128 0.164 / 0.003 s, M = 256
+0.425 / 0.006 s, M = 512 0.994 / 0.005 s, M = 1024 2.657 / 0.006 s;
+assignments 45 / 69. "Runtime decision procedure" at M = 8: 3.07 / 569.3 s,
+both `SUCCESSFUL`; at M = 16 master takes 6.95 s and the prototype does not
+finish in 150 s. Symex is flat in M, but the solver is about 190x slower. The
+SMT-LIB text at M = 16 has 1,024 `bvshl` against none on master: each of the
+32 byte updates becomes, in each of the 16 members, a `byte_update` of a
+32-bit member at the symbolic offset `off - start_k`, encoded as a `bv255`
+mask and shift. Verdicts agree on `q5_uniform_struct_store{,_fail}`,
+`q5_struct_byte_store{,_fail}` and `intptr_struct_store{,_fail}`. Not kept;
+no code changed. The lowering moved the mask and shift from the struct into
+each member, and that is still too costly once a word store becomes W/8 byte
+stores. The next step is to encode the update within one member as a split over
+its W/8 constant byte positions, or to keep one W-bit update per member for a
+word store. Not done: either of those, `arr`, `altera_jtaguart`, Bitwuzla,
+SV-COMP.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -13829,6 +13856,27 @@ cap: 947 pass, and the four failures (`02_eureka23`, `builtin_clzg_ctzg`,
 `bundled_headers_from_vfs`, `gcc_popcount_01`) are the ones earlier entries
 record as failing on master in this sandbox. Not done: SV-COMP, Bitwuzla, the
 full corpus.
+
+**The fold, widened to an arithmetic index (2026-12-04, Linux x86-64, Release,
+Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b89be80a4`).** The index of a
+carried read may now be any tree of symbols and integer constants under casts
+and arithmetic (`is_arith_expr`), so `(uintptr_t)ptrs[n % N]` folds as
+`ptrs[i]` did. The currency check is unchanged: it already checks every L2
+symbol in the source. Probe `mod_N_C.c` is `idx_N_C.c` with the index written
+`n % N` for a nondet `n`; `sym_N_C.c` assigns `n %= N` first and indexes by
+`n`. Flags of §16.6, "Runtime decision procedure", one run each, master /
+change, N, C = 16, 4 / 16, 8 / 32, 8: `mod` 5.95 / 0.83 s, 30.3 / 1.69 s,
+155.7 / 16.8 s; `sym` 0.55 / 0.57 s, 2.31 / 1.68 s, 12.6 / 12.8 s. Verdicts
+unchanged (`FAILED`). `int_to_ptr` symbols in `mod_16_4`: 161 / 0.
+`q6_uintptr_arith_index_fold_formula` has 13 on master and 0 with the change;
+`q6_uintptr_arith_index_stale{,_fail}` (index variable and both elements
+reassigned after the cast) pass on both. The 52 tests named `q6_*`,
+`ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` or `github_9785*`
+(without `github_9785_int_base_stores`) pass. `ctest -L 'esbmc/'`, cut at the
+10-minute cap after 954 of 4,006 tests: the four failures (`02_eureka23`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `gcc_popcount_01`) fail on
+master too. An index with a bitwise operator (`n & 15`) or a read of another
+array still builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

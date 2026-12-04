@@ -583,8 +583,10 @@ thread ids. On the §2 mutex counter with the ids in a global array (Z3
 411 and 661 assignments to 97, 170, 271 and 406, and the time from 0.4, 0.8,
 3.6 and 14.5 s to 0.4, 0.7, 1.8 and 10.5 s. On `esbmc-unix{,2}` (20 s each)
 no `--partial-order` verdict changes, and the 14 slowest tests it decides
-take the same time within noise. A global one spawned thread uses, apart
-from main's initialiser, is not covered yet.
+take the same time within noise. An object one spawned thread uses is
+private to it too, if its spawner writes it only before the one spawn of
+that thread, as an initialiser does, with no halt before the spawn
+(`partial_order_private_spawned*`).
 
 Done, item 3: a plain read of one element or field chooses only among the
 writes that may touch it, as their footprints name them, and compares only

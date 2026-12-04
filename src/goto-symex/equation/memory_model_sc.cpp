@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -445,9 +446,10 @@ bool memory_model_sct::written_whole_first(
   return is_nil_expr(first.original_lhs) && is_true(guard);
 }
 
-/// One thread alone accesses the object, so program order fixes each read's
-/// write: the latest earlier write that happens. No reads-from choice and no
-/// from-read constraint is needed.
+/// One thread alone accesses the object, apart from writes its spawner makes
+/// before spawning it, so program order fixes each read's write: the latest
+/// earlier write that happens, the spawner's first. No reads-from choice and
+/// no from-read constraint is needed.
 void memory_model_sct::private_read_from(
   const std::vector<size_t> &read_ids,
   const std::vector<size_t> &write_ids)
@@ -456,10 +458,19 @@ void memory_model_sct::private_read_from(
   {
     expr2tc latest;
     std::vector<expr2tc> happened;
-    for (size_t w : write_ids)
+    std::vector<size_t> earlier;
+    std::copy_if(
+      write_ids.begin(),
+      write_ids.end(),
+      std::back_inserter(earlier),
+      [&](size_t w) { return !same_thread(w, r); });
+    std::copy_if(
+      write_ids.begin(),
+      write_ids.end(),
+      std::back_inserter(earlier),
+      [&](size_t w) { return same_thread(w, r) && w < r; });
+    for (size_t w : earlier)
     {
-      if (w >= r)
-        break;
       const symex_target_equationt::SSA_stept &write = *events[w].step;
       happened.push_back(write.guard);
       latest = is_nil_expr(latest)
@@ -875,10 +886,38 @@ bool memory_model_sct::is_private(
   const std::vector<size_t> &read_ids,
   const std::vector<size_t> &write_ids) const
 {
-  const size_t first = write_ids.front();
+  const size_t first = read_ids.front();
   auto other = [&](size_t id) { return !same_thread(id, first); };
-  return std::none_of(read_ids.begin(), read_ids.end(), other) &&
-         std::none_of(write_ids.begin(), write_ids.end(), other);
+  if (std::any_of(read_ids.begin(), read_ids.end(), other))
+    return false;
+  if (std::none_of(write_ids.begin(), write_ids.end(), other))
+    return true;
+
+  // The other writes must all come before the one spawn of the reader's
+  // thread, in the spawner's program order, so they precede all its events.
+  const unsigned owner = events[first].step->source.thread_nr;
+  std::optional<size_t> spawn;
+  for (size_t s : spawns)
+    if (thread_of(*events[s].step) == owner)
+    {
+      if (spawn)
+        return false;
+      spawn = s;
+    }
+  if (!spawn)
+    return false;
+  expr2tc spawned = events[*spawn].step->guard;
+  simplify(spawned);
+  const std::vector<size_t> &spawner =
+    per_thread.at(events[*spawn].step->source.thread_nr);
+  const bool halts_first =
+    std::any_of(spawner.begin(), spawner.end(), [&](size_t id) {
+      return id < *spawn && events[id].step->type == symex_targett::HALT;
+    });
+  return is_true(spawned) && !halts_first &&
+         std::all_of(write_ids.begin(), write_ids.end(), [&](size_t w) {
+           return !other(w) || (same_thread(w, *spawn) && w < *spawn);
+         });
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const
