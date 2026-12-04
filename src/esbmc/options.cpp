@@ -728,6 +728,10 @@ const struct group_opt_templ all_cmd_options[] = {
      "Encode concurrency as one formula that orders shared accesses, with no "
      "context bound (prototype: accepts globals of scalar or array type, and "
      "verifies no assumptions yet)"},
+    {"rounds",
+     boost::program_options::value<int>()->value_name("K"),
+     "With --partial-order, check only the executions in which the threads "
+     "take turns, in thread-number order, for at most K rounds"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Limit number of context switches for each thread"},

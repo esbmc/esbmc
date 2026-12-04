@@ -17,44 +17,6 @@ irep_idt object_of(const symex_target_equationt::SSA_stept &step)
   return to_symbol2t(step.lhs).thename;
 }
 
-/// The value a read, or an update of part of an object, observes.
-const expr2tc &value_read(const symex_target_equationt::SSA_stept &step)
-{
-  return step.type == symex_targett::SHARED_WRITE ? step.rhs : step.lhs;
-}
-
-/// \p a == \p b, element by element for an array of constant size and field
-/// by field for a struct: some solvers, Bitwuzla among them, do not decide an
-/// equality with a constant array that is not a top-level assertion.
-expr2tc same_value(const expr2tc &a, const expr2tc &b)
-{
-  if (is_struct_type(a->type))
-  {
-    const struct_type2t &type = to_struct_type(a->type);
-    std::vector<expr2tc> fields;
-    for (size_t i = 0; i < type.members.size(); ++i)
-      fields.push_back(same_value(
-        member2tc(type.members[i], a, type.member_names[i]),
-        member2tc(type.members[i], b, type.member_names[i])));
-    return conjunction(fields);
-  }
-  if (!is_array_type(a->type))
-    return equality2tc(a, b);
-  const array_type2t &type = to_array_type(a->type);
-  if (type.size_is_infinite || !is_constant_int2t(type.array_size))
-    return equality2tc(a, b);
-
-  const uint64_t size = to_constant_int2t(type.array_size).value.to_uint64();
-  std::vector<expr2tc> elems;
-  for (uint64_t i = 0; i < size; ++i)
-  {
-    const expr2tc idx = constant_int2tc(index_type2(), BigInt(i));
-    elems.push_back(same_value(
-      index2tc(type.subtype, a, idx), index2tc(type.subtype, b, idx)));
-  }
-  return conjunction(elems);
-}
-
 /// The elements and fields \p footprint names, from the object outwards.
 std::vector<expr2tc> access_path(expr2tc footprint)
 {
@@ -119,6 +81,41 @@ unsigned thread_of(const symex_target_equationt::SSA_stept &step)
 }
 } // namespace
 
+const expr2tc &
+memory_model_sct::value_read(const symex_target_equationt::SSA_stept &step)
+{
+  return step.type == symex_targett::SHARED_WRITE ? step.rhs : step.lhs;
+}
+
+expr2tc memory_model_sct::same_value(const expr2tc &a, const expr2tc &b)
+{
+  if (is_struct_type(a->type))
+  {
+    const struct_type2t &type = to_struct_type(a->type);
+    std::vector<expr2tc> fields;
+    for (size_t i = 0; i < type.members.size(); ++i)
+      fields.push_back(same_value(
+        member2tc(type.members[i], a, type.member_names[i]),
+        member2tc(type.members[i], b, type.member_names[i])));
+    return conjunction(fields);
+  }
+  if (!is_array_type(a->type))
+    return equality2tc(a, b);
+  const array_type2t &type = to_array_type(a->type);
+  if (type.size_is_infinite || !is_constant_int2t(type.array_size))
+    return equality2tc(a, b);
+
+  const uint64_t size = to_constant_int2t(type.array_size).value.to_uint64();
+  std::vector<expr2tc> elems;
+  for (uint64_t i = 0; i < size; ++i)
+  {
+    const expr2tc idx = constant_int2tc(index_type2(), BigInt(i));
+    elems.push_back(same_value(
+      index2tc(type.subtype, a, idx), index2tc(type.subtype, b, idx)));
+  }
+  return conjunction(elems);
+}
+
 /// The threads \p join may wait for, each with the condition that its id
 /// names that thread.
 memory_model_sct::joinedt
@@ -136,27 +133,7 @@ memory_model_sct::joined(const symex_target_equationt::SSA_stept &join) const
 
 bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
 {
-  events.clear();
-  threads.clear();
-  per_thread.clear();
-  reads.clear();
-  writes.clear();
-  spawns.clear();
-  joins.clear();
-  locks.clear();
-  unlocks.clear();
-  busy.clear();
-  rwlocks.clear();
-  in_atomic.clear();
-  constraints.clear();
-  claims.clear();
-
-  for (const auto &step : steps)
-    if (step.is_event() && !step.ignore)
-      threads.insert(step.source.thread_nr);
-  if (!deadlocks)
-    block_on_halted_joins(steps);
-  collect(steps);
+  start(steps);
   if (deadlocks)
     uncut = cuts_not_reached();
   program_order();
@@ -179,6 +156,31 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   return true;
 }
 
+void memory_model_sct::start(symex_target_equationt::SSA_stepst &steps)
+{
+  events.clear();
+  threads.clear();
+  per_thread.clear();
+  reads.clear();
+  writes.clear();
+  spawns.clear();
+  joins.clear();
+  locks.clear();
+  unlocks.clear();
+  busy.clear();
+  rwlocks.clear();
+  in_atomic.clear();
+  constraints.clear();
+  claims.clear();
+
+  for (const auto &step : steps)
+    if (step.is_event() && !step.ignore)
+      threads.insert(step.source.thread_nr);
+  if (!deadlocks)
+    block_on_halted_joins(steps);
+  collect(steps);
+}
+
 void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
 {
   size_t n_events = 0;
@@ -186,7 +188,8 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
     n_events += step.is_event() && !step.ignore;
   // Wide enough for one clock value per event plus the deadlock check's stop
   // time above all of them.
-  clock_type = get_uint_type(std::max<size_t>(1, std::bit_width(n_events)));
+  clock_type =
+    get_uint_type(std::max<size_t>(1, std::bit_width(clock_values(n_events))));
 
   for (auto &step : steps)
   {

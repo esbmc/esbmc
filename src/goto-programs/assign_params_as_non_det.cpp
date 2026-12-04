@@ -1,14 +1,14 @@
 #include <goto-programs/assign_params_as_non_det.h>
 
 symbolt *assign_params_as_non_det::get_default_symbol(
-  typet type,
+  const type2tc &type,
   std::string name,
   std::string id,
   locationt location)
 {
   symbolt symbol;
   symbol.location = std::move(location);
-  symbol.set_type(std::move(type));
+  symbol.set_type(type);
   symbol.name = name;
   symbol.id = id;
 
@@ -112,18 +112,19 @@ bool assign_params_as_non_det::runOnFunction(
       goto_program, it, code_assign2tc(lhs, gen_nondet(l_t)), ASSIGN, l);
 
     // resolve named subtypes for the temp object's symbol
-    typet obj_typet = lhs_sym->get_type().subtype();
-    if (obj_typet.is_symbol())
-      obj_typet = context.find_symbol(obj_typet.identifier())->get_type();
+    const type2tc obj_type =
+      is_symbol_type(subtype)
+        ? context.find_symbol(to_symbol_type(subtype).symbol_name)->get_type2()
+        : subtype;
 
     symbolt *obj_sym = get_default_symbol(
-      obj_typet,
+      obj_type,
       lhs_sym->name.as_string() + "#temp",
       lhs_sym->id.as_string() + "#temp",
       l);
 
     symbolt *flag_sym = get_default_symbol(
-      bool_typet(),
+      get_bool_type(),
       lhs_sym->name.as_string() + "#temp_bool",
       lhs_sym->id.as_string() + "#temp_bool",
       l);
