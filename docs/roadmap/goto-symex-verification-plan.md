@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-03; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-04; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -33,8 +33,9 @@ traced out of this subsystem into `src/pointer-analysis`.
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R54, R60, R61, R64, R65, R68/R74, the
-  second R69, R70 and R75. The first R69's "nondet count with struct
+- Residuals recorded in the rows of R54, R60, R64, R65, R68/R74, the
+  second R69, R70 and R75. R61's residual was closed by R82 and is pinned
+  (§15 M9 (R61 residual)). The first R69's "nondet count with struct
   elements" residual does not reproduce on master 2026-12-03 (§15 M9 (R80)). Each row says what is left. Re-probed on master
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
   closed, and R54's lambda, block-local and same-macro shapes give correct
@@ -877,7 +878,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R74** | **High (a crash, default configuration)** — R60's residual, §15 M9 (R74); **FIXED**, same entry | **A vector operation with one constant operand broadcast the other vector whole.** `distribute_vector_operation`'s mixed case treats the operand that is not a constant vector as a scalar and pairs it with every lane, so `{1,2,3,4} + b` for a vector `b` built lane by lane became `{1 + b, 2 + b, ...}`, a 32-bit lane added to a 128-bit vector, and the SMT layer aborted in `mk_bvadd`. | `distribute_vector_operation`, `src/irep2/irep2_utils.h`; `unit/util/simplify2t.test.cpp`, `regression/esbmc/vector_op_nonconstant_lane{,_fail}` | — | **Fixed**: a vector operand contributes its matching lane. |
 | **R82** | **High (false SUCCESSFUL and false FAILED, default configuration)** — found probing R69's C++14 residual, §15 M9 (R82); **FIXED** for expression statements, same entry | **A temporary in an expression statement outlived it.** `get(C(1));`, `take(C(1));` with a by-value class parameter, `k = get(C(1));` and a `for` increment that builds a temporary ran the destructor at the end of the enclosing block, not at the end of the statement ([class.temporary]/4). `assert(live == 1)` after `get(C(1));` was SUCCESSFUL. Only a declaration's initializer and a discarded `temporary_object` unwound their full-expression's entries. | `convert_block` and `convert_for`, `src/goto-programs/goto_convert.cpp`; the block and `for` arms of `convert_native_rec`, `src/goto-programs/goto_convert_functions.cpp`; `regression/esbmc-cpp/cpp/expression_statement_temporary{,_fail,_legacy}` | — | **Fixed**: an expression statement destroys the temporaries it created when it ends; a declaration, a discarded temporary and an expression statement share `destroy_full_expression_temporaries`. A temporary in an `if`, `while` or `for` condition is still destroyed at block exit. |
 | **R79** | **High (false SUCCESSFUL and false FAILED, default configuration, C++)** — R69's residual, §15 M9 (R79); **FIXED**, same entry | **A temporary in a `return` statement's full-expression was never destroyed.** `int k() { return C(1).v; }` left the destructor count at 0, so `k(); assert(dtors == 0);` verified and `assert(dtors == 1)` failed, in every `--std` mode; native destroys the temporary before `k` returns. `convert_return` dropped every scope-exit entry pushed while lowering the return value, to keep the return slot of `return A(n);` alive, and took the other temporaries with it. | `goto_convertt::convert_return`, `src/goto-programs/goto_convert.cpp`; `regression/esbmc-cpp/cpp/return_temporary_destroyed{,_fail}` | — | **Fixed** for a non-class return value: its temporaries are unwound after the value is captured and before the locals. A temporary in a class-type return value, or in one branch of `?:`, `&&` or `||`, is still not destroyed (open, §15); the class-type case is R100. |
-| **R61** | **High (false SUCCESSFUL, default configuration; aborts)** — found by the H-C1 slicing census, §15 M9 (R61); **FIXED**, same entry | **A flattened VLA's stride is computed in whatever type its sizes have.** `flatten_array_type` multiplied the level sizes in the second level's type, and a VLA size keeps its own (`int`, `long`), while a constant level over a variably-modified element is an `int`. Where the widths differed (`int a[2][m][3]`, `int a[2][3][m]` with `long m`) the multiplication tripped `assert_arith_2ops_consistency` on a symbolic index, or under `--no-slice` on the declaration alone; where they agreed at 32 bits the stride wrapped silently: `int a[2][3][m]` with `3 * m == 2^32 + 2` makes `a[1][0][0]` alias `a[0][0][2]`, a false SUCCESSFUL. | `flatten_array_type`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/vla_{middle_dim,two_dims_flat,middle_dim_decl,stride_wrap_inner,stride_wrap_middle,long_size_truncation}{,_fail}` | — | **Fixed**: the product is taken in `size_t`. |
+| **R61** | **High (false SUCCESSFUL, default configuration; aborts)** — found by the H-C1 slicing census, §15 M9 (R61); **FIXED**, same entry | **A flattened VLA's stride is computed in whatever type its sizes have.** `flatten_array_type` multiplied the level sizes in the second level's type, and a VLA size keeps its own (`int`, `long`), while a constant level over a variably-modified element is an `int`. Where the widths differed (`int a[2][m][3]`, `int a[2][3][m]` with `long m`) the multiplication tripped `assert_arith_2ops_consistency` on a symbolic index, or under `--no-slice` on the declaration alone; where they agreed at 32 bits the stride wrapped silently: `int a[2][3][m]` with `3 * m == 2^32 + 2` makes `a[1][0][0]` alias `a[0][0][2]`, a false SUCCESSFUL. | `flatten_array_type`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/vla_{middle_dim,two_dims_flat,middle_dim_decl,stride_wrap_inner,stride_wrap_middle,long_size_truncation}{,_fail}` | — | **Fixed**: the product is taken in `size_t`. Its residual, a deep VLA size left unrenamed, was fixed by R82 and is pinned by `vla_deep_flat_read{,_fail}` (§15 M9 (R61 residual)). |
 | **R60** | **Medium–High (no verdict, default configuration; an abort)** — found by the H-C1 slicing census, §15 M9 (R60); **FIXED**, same entry | **An array of GCC vectors aborts the SMT layer.** `__attribute__((vector_size(16))) int a[1]; a[0][0] = c;` trips the `mk_store` width assertion on Bitwuzla and Z3: the array's range was the vector's element while each store wrote a whole vector. Behind it, a subscript into a vector read out of an array was lowered as another array dimension (`mk_eq` abort), and a counterexample over such an array aborted in `smt get` and in `get_index_value`. | `get_flattened_array_subtype`, `convert_array_index`, `get_index_value`, `get_by_ast`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/array_of_vector_{store,symbolic,vla}{,_fail}`, `array_of_vector_{ops,trace_fail}` | — | **Fixed**: a vector inside an array is the element, not a dimension, and a vector model is read back as a finite array of its elements. `--array-flattener` and Boolector residuals in §15. |
 | **R53** | **High (false SUCCESSFUL, default configuration)** — found by the G14 re-measure of self-verification, §15 M9 (G14, R53); **FIXED**, same entry | **Template specialisations that differ only in a member-pointer argument share one symbol.** Functions, methods, parameters and variables take clang's USR as their id, and the USR spells a member-pointer type argument as nothing: `get<int A::*>` and `get<long B::*>` are both `c:@F@get<# >#S0_#`, so the last body converted wins for both. A trait read through `get` returns the wrong specialisation's value, and `assert(get(&A::b) == 2)` reports **SUCCESSFUL** under Bitwuzla and Z3 where the native binary aborts. Members of `W<int A::*>` and `W<long B::*>` collide the same way, and so do plain overloads `f(int A::*)` and `f(long B::*)` (`c:@F@f# #`). Records are unaffected: their ids are fully qualified names, which spell `int A::*`. | `clang_cpp_convertert::get_decl_name`, `src/clang-cpp-frontend/clang_cpp_convert.cpp`; `regression/esbmc-cpp/cpp/member_pointer_{,class_}template_arg{,_fail}`, `member_pointer_overload{,_fail}`, `member_pointer_var_template{,_fail}`, `member_pointer_make_tuple`, `nullptr_template_arg{,_fail}` | §13 G14 | **Fixed**: a USR-derived id whose enclosing template arguments or function types print a member pointer gets that text appended; every other id is unchanged. A `nullptr` template argument, spelled as nothing too, is covered by recording its type. |
 | **R54** | **High (false SUCCESSFUL, default configuration, C and C++)** — found while chasing G18, §15 M9 (R54); **FIXED**, same entry | **Same-named local classes share one record.** A named record takes its id from `getFullyQualifiedName`, which omits the enclosing function, so `struct S` in `f` and `struct S` in `g` are one `tag-struct S`, and the second definition is read through the first's layout. In C, two local `struct S` with their members in opposite orders make `*(int *)&s = 7; return s.a;` return 7 in both functions, and a program that aborts natively reports **SUCCESSFUL** under Bitwuzla and Z3. Other layouts abort in `assert_type_compat_for_with` (`irep2_expr.cpp:333`) or `member2t`. A class template specialised on such a class, `Box<S>`, collides the same way. | `clang_c_convertert::get_decl_name`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc/local_struct_{same_tag,nested_macro}{,_fail}`, `regression/esbmc-cpp/cpp/local_{class,enum,member_pointer}_template_arg{,_fail}` | — | **Fixed**: a local record's name gains its enclosing function's id and the definition's line, column and, inside a macro, the raw encoding of its macro location. A record that is, or is a member of, a class template specialisation gains the ids of the function-local declarations among its arguments: records, enums and declaration arguments, through packs, pointers, references, arrays, function types, member pointers and nested specialisations. The suffix is identifier-shaped for goto2c. **Residuals**: locals of blocks and captured regions; two same-named *variables* in one macro expansion, whose clang USRs share the expansion location. |
@@ -9377,7 +9378,7 @@ array with a size narrower than 64 bits; all-constant arrays already use
 k-induction and `cbmc` suites pass, as do all 214 tests with a
 multi-dimensional array in their source.
 
-**Residual, not fixed.** A VLA size deep in an array's type can reach the
+**Residual, not fixed** (closed by R82; §15 M9 (R61 residual)). A VLA size deep in an array's type can reach the
 SMT layer unrenamed, as a free L0 symbol. `int a[2][3][u][m][c]` (all `long`),
 read back through a flat pointer, aborts on master and is a false FAILED on
 this branch, with `m` and `c` named in the formula without SSA suffixes; a
@@ -9387,6 +9388,20 @@ free size can only add counterexamples, not hide one. Normalising VLA sizes to
 source. The census's remaining `--no-slice` aborts are
 `irep2_only_union_value_set_fail` (irep2 plan) and `github_562{,_fail}`
 (`--fixedbv`, R16), besides the `github_7907` group that R60 (#8015) fixes.
+### M9 (R61 residual) — 2026-12-04, closed by R82, now pinned
+
+Re-probed on master `ac08e851f` (Linux x86-64, Release, Z3, LLVM 18). Both
+shapes R61 left open give the native verdict: `int a[2][3][u][m][c]` (all
+`long`) written at `a[i][2][1][2][j]` and read back through a flat `int *`,
+and `int (*p)[n] = a + i; (*p)[j]`, each with a passing and a failing
+assertion. R82's renaming of every non-constant size, through array and
+pointer subtypes, is what closed them. The 2-D shape is already pinned by
+`vla_pointer_stride{,_fail}`; the 5-D one had no test, and
+`vla_deep_flat_read{,_fail}` now pin it. With `rename_array_sizes` cut back
+to the top two levels and no pointer subtypes, the passing half is a false
+FAILED; the failing half fails either way, since a free size only adds
+counterexamples. No code changed.
+
 ### M9 (R60) — 2026-09-27, the H-C1 census reaches arrays of vectors
 
 The H-C1 census compared default slicing with `--no-slice` over 2,492 CORE
@@ -13513,6 +13528,124 @@ unchanged, and needs a build to compare verdicts on `intptr_struct_store{,_fail}
 and `github_9785_*` before and after. Next run: take this item on a machine
 that can build.
 
+**Item 2 as byte stores, measured and not kept (2026-12-03, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `cb52933f6`).** The
+prototype took a store into a struct whose members all have the access type
+(the `int` probe's shape) out of `construct_from_dyn_struct_offset` before the
+arms: `if (in_bounds, stitch(byte_extract(s, off + i)), failed)`, with
+`in_bounds` the union of the arm conditions (`0 <= off < M*W`, plus
+`off % W == 0` below word alignment) and `off` rounded down to the member as
+the aligned arm does. Symex assigns it as W/8 `byte_update`s of the struct,
+each O(1) in M. `s9785_int_M_8` (`--no-slice --unwind 1`, flags of §16.6, one
+run each), master / prototype, "Symex completed" and "Runtime decision
+procedure": M = 128 0.157 / 0.008 s and 1.24 / 31.7 s; M = 256 0.187 /
+0.017 s and 5.21 / 87.2 s; M = 512 0.514 / 0.027 s and 51.4 s / not finished
+in 300 s. Assignments 28 / 52. Verdicts agreed where both finished, and
+`q5_uniform_struct_store{,_fail}` (an array element, a nondet member, a
+second store beside it) give the same verdicts on both. Symex becomes flat in
+M, but `convert_byte_update_bv_mode` encodes each byte at a symbolic offset as
+a mask and shift over the whole M·W-bit struct, so the solver pays more than
+the arm form's M `ite`s saved. Not kept. A store that is O(1) in symex has to
+reach the solver as something it can split per member, an aligned-word update
+that the encoder lowers to M member `ite`s, not as a byte shift. The test pair
+is kept: both pass on master and pin the verdicts any later route must give.
+Not done: that encoder lowering, `arr`, `altera_jtaguart`, Bitwuzla.
+
+**Item 2, the encoder lowering for byte stores (2026-12-04, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b89be80a4`).** A byte
+store at a symbolic offset into a struct reaches the encoder as
+`byte_update(bitcast<uN>(s), off, b)`, which `convert_byte_update_bv_mode`
+encodes as a mask and shift over all N bits. When every member of `s` is an
+integer whose width is a whole number of bytes (`is_flat_integer_struct`, its
+first caller, with pointer members excluded because #9227 tracks their stored
+bits on the bit-level path), `convert_byte_update` now updates each member
+under `start_k <= off < end_k`, a member-wide update each. It is exact for any
+offset, aligned or not, because the members tile the struct, and it applies
+only when the update's byte order matches `flatten_to_bitvector`'s. Probe:
+a struct of M `unsigned int` members, three (or four) byte stores at nondet
+offsets below `sizeof`, and `assert(s.m<M-1> != 0x04030201)`, which holds
+with three stores and fails with four. Default flags plus `--no-slice
+--no-pointer-check --no-bounds-check --no-align-check`, "Runtime decision
+procedure", one run each, master / change: three stores, M = 64 0.208 /
+0.011 s, M = 256 3.47 / 0.044 s, M = 1024 56.1 / 0.31 s (`SUCCESSFUL` both);
+four stores, M = 64 0.338 / 0.015 s, M = 256 4.81 / 0.059 s, M = 1024 79.8 /
+0.39 s (`FAILED` both). `q5_struct_byte_store{,_fail,_big_endian}` pin each
+member's bytes for a struct of 1-, 2-, 4- and 8-byte members (with its padding
+member) in both byte orders, and pass on master and with the change; with the
+member offsets left unadvanced, the passing two fail.
+`q5_struct_byte_store_formula` fails on master (a 128-bit `bv255` mask) and
+passes with the change. Of 958 `esbmc/` tests run before the 10-minute cap,
+and 411 matching `byte|struct|union|memcpy|memset|bitfield|endian|packed|offset`,
+the failures (`02_eureka23`, `builtin_clzg_ctzg`, `bundled_headers_from_vfs`,
+`gcc_popcount_01`, `github_8694_32bit_struct_copy`,
+`tuple_const_array_struct_member{,_fail}`) fail on master too, as this build has
+no 32-bit libc and no Boolector. This does not touch the arm form, so
+`s9785_int` and `s9785_arr` are unchanged. Not done: a word store, which
+is what `s9785` does; rerunning the byte-store prototype above on top of
+this lowering; `arr`; `altera_jtaguart`; Bitwuzla; SV-COMP.
+
+**Item 2, a word store through the byte route on top of the lowering,
+measured and not kept (2026-12-04, Linux x86-64, Release, Z3 4.8.12 only,
+Ubuntu 24.04, LLVM 18, master `5b1968674`).** The prototype sent every integer
+access at a dynamic offset into a struct of integer members, pointers excluded,
+down the byte path that `construct_from_dyn_struct_offset` already takes for a
+one-byte access: bitcast the struct and stitch W/8 `byte_extract`s, so a store
+becomes W/8 byte updates, each lowered by member by the entry above. Probe
+`s9785_int_<M>_8.c` (§16.6, eight stores, the read asserted with
+`r != 0x12345678u || nondet_int()`, `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1`), one run each, master / prototype.
+"Symex completed" with `--smt-formula-only`: M = 128 0.164 / 0.003 s, M = 256
+0.425 / 0.006 s, M = 512 0.994 / 0.005 s, M = 1024 2.657 / 0.006 s;
+assignments 45 / 69. "Runtime decision procedure" at M = 8: 3.07 / 569.3 s,
+both `SUCCESSFUL`; at M = 16 master takes 6.95 s and the prototype does not
+finish in 150 s. Symex is flat in M, but the solver is about 190x slower. The
+SMT-LIB text at M = 16 has 1,024 `bvshl` against none on master: each of the
+32 byte updates becomes, in each of the 16 members, a `byte_update` of a
+32-bit member at the symbolic offset `off - start_k`, encoded as a `bv255`
+mask and shift. Verdicts agree on `q5_uniform_struct_store{,_fail}`,
+`q5_struct_byte_store{,_fail}` and `intptr_struct_store{,_fail}`. Not kept;
+no code changed. The lowering moved the mask and shift from the struct into
+each member, and that is still too costly once a word store becomes W/8 byte
+stores. The next step is to encode the update within one member as a split over
+its W/8 constant byte positions, or to keep one W-bit update per member for a
+word store. Not done: either of those, `arr`, `altera_jtaguart`, Bitwuzla,
+SV-COMP.
+
+**Item 2 on top of the byte-store lowering, and as one word store, measured
+and not kept (2026-12-04, Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04,
+LLVM 18, master `5b1968674`).** `s9785_int_M_8` (§16.6, `--no-slice --unwind
+1`), one run each, "Symex completed" / "Runtime decision procedure". Master:
+M = 8 / 128 / 256 / 512 0.007 / 0.126 / 0.271 / 0.744 s and 0.046 / 0.085 /
+0.107 / 0.193 s, 28 assignments. Each variant takes a store into a struct whose
+members all have the access type out of `construct_from_dyn_struct_offset`
+before the arms, guarded by the arms' bounds (and `off % W == 0` below word
+alignment).
+- Four byte stores, which #11430 lowers per member: symex 0.004 / 0.012 /
+  0.016 s at M = 8 / 128 / 256, 52 assignments; solving 0.533 s at M = 8, and
+  not finished in 300 s at M = 128 or 256. The lowering fires (no 256-bit
+  shift), but each member's byte update at a symbolic offset is a 32-bit shift:
+  512 `bvshl` at M = 8, none on master.
+- One word-wide `byte_update` at `(off / W) * (W / 8)`, which the encoder lowers
+  to `ite(offset == start_k, value, member_k)` per member when every member has
+  the store's width: symex 0.002 / 0.010 / 0.017 s, 28 assignments; solving
+  0.110 / 5.44 / 40.1 s. On the struct itself, without the bit-vector casts:
+  symex 0.002 / 0.011 / 0.016 / 0.033 s, solving 0.127 / 5.23 / 134.6 /
+  184.8 s at M = 8 / 128 / 256 / 512.
+Z3 4.8.12 on the M = 128 SMT-LIB file: master 0.23 s, the word store 3.76 s.
+The formula is not larger (M = 32: 111 KB against 122 KB, 329 `ite` against
+289) and has no shift. Testing the member index (`q == k`) instead of the byte
+offset gave 7.7 s at M = 128, and range tests on the dividend, the atoms the
+read arms use, 5.2 s and 98.9 s at M = 128 / 256, so neither the division
+nor unshared atoms is the cause. Two differences remain untested: each store
+is a guarded assignment (eight `guard:` steps, none on master, whose
+`ite(guard, store, old)` is over the whole array), and the integer-to-pointer
+casts double (15 against 7 at M = 8, Q6's cost). Verdicts agree with master on
+`q5_uniform_struct_store{,_fail}`, `q5_struct_byte_store{,_fail,_big_endian}`
+and `intptr_struct_store{,_fail}`. Not kept; no code changed. Next step: make
+the word store's assignment unguarded, as `merge_member_stores` makes the
+arms', and find where the extra casts come from, before measuring again. Not
+done: those two, `arr`, `altera_jtaguart`, Bitwuzla.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -13731,6 +13864,54 @@ decision procedure", one run each), master / fold, N, C = 16, 4 / 16, 8 /
 `--smt-formula-only` text of the 16, 4 probe: 161 / 0. `q6_uintptr_var_fold_formula` fails
 without the change and passes with it. Not done: SV-COMP, Bitwuzla, a pointer
 read through `ptrs[i]` directly (not via a symbol), the full corpus.
+
+**The fold, widened to an indexed read (2026-12-03, Linux x86-64, Release, Z3
+4.13.3 only, master `0527ed724`).** The fold above took only a pointer symbol,
+so `uintptr_t a = (uintptr_t)ptrs[i]; int *p = (int *)a;` kept its chain: after
+renaming the source is `{&g0, ...}[(long)i#1]`, an index into a constant array.
+The carried source may now be a symbol, a constant array or struct, or an index
+or member of one, with an index that is a symbol or a constant (or a cast of
+one). `has_usable_constant` checks that every L2 symbol in it is still current,
+not only a bare symbol. Probe `idx_N_C.c` (`obj_N_C.c` with C reads of
+`*(int *)(uintptr_t)ptrs[i]` through a variable `a`, nondet globals, `s !=
+123456789 || nondet_int()`), flags of §16.6, "Runtime decision procedure", one
+run each, master / change, N, C = 16, 4 / 16, 8 / 32, 8: 1.9 / 0.8 s, 46.1 /
+4.4 s, 133.3 / 14.3 s; verdicts unchanged (`FAILED`). `int_to_ptr` symbols at
+16, 4: 161 / 0. `q6_uintptr_index_fold_formula` has 13 on master and 0 with the
+change. An array element overwritten after the cast does not bite, because
+array value sets are weakly updated, but a struct member does:
+`q6_uintptr_member_stale{,_fail}` (cast `h.f`, then `h.f = &z`) pass on master
+and with the change, and both give the wrong verdict when the currency check is
+replaced by `true`. An index that is any other expression (`ptrs[n % 2]`) still
+builds the chain. 49 of the 51 tests named `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*`, `github_9221*` or `github_9785*` pass; `github_9785_int_base_stores{,_fail}` do
+not finish in 240 s on this host with master or with the change (same 166
+assignments). `ctest -L 'esbmc/'` without those two, cut at the 10-minute
+cap: 947 pass, and the four failures (`02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `gcc_popcount_01`) are the ones earlier entries
+record as failing on master in this sandbox. Not done: SV-COMP, Bitwuzla, the
+full corpus.
+
+**The fold, widened to an arithmetic index (2026-12-04, Linux x86-64, Release,
+Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b89be80a4`).** The index of a
+carried read may now be any tree of symbols and integer constants under casts
+and arithmetic (`is_arith_expr`), so `(uintptr_t)ptrs[n % N]` folds as
+`ptrs[i]` did. The currency check is unchanged: it already checks every L2
+symbol in the source. Probe `mod_N_C.c` is `idx_N_C.c` with the index written
+`n % N` for a nondet `n`; `sym_N_C.c` assigns `n %= N` first and indexes by
+`n`. Flags of §16.6, "Runtime decision procedure", one run each, master /
+change, N, C = 16, 4 / 16, 8 / 32, 8: `mod` 5.95 / 0.83 s, 30.3 / 1.69 s,
+155.7 / 16.8 s; `sym` 0.55 / 0.57 s, 2.31 / 1.68 s, 12.6 / 12.8 s. Verdicts
+unchanged (`FAILED`). `int_to_ptr` symbols in `mod_16_4`: 161 / 0.
+`q6_uintptr_arith_index_fold_formula` has 13 on master and 0 with the change;
+`q6_uintptr_arith_index_stale{,_fail}` (index variable and both elements
+reassigned after the cast) pass on both. The 52 tests named `q6_*`,
+`ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` or `github_9785*`
+(without `github_9785_int_base_stores`) pass. `ctest -L 'esbmc/'`, cut at the
+10-minute cap after 954 of 4,006 tests: the four failures (`02_eureka23`,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `gcc_popcount_01`) fail on
+master too. An index with a bitwise operator (`n & 15`) or a read of another
+array still builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

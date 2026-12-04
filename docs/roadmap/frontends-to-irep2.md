@@ -5099,6 +5099,95 @@ The change is behaviour-preserving, so no new test fails when it is reverted; th
 `--goto-functions-only`), `goto-binary` and `cbmc` (270 tests) reach the site and pass. Not run:
 SV-COMP, other solvers.
 
+## 102. Three clang-c entry-point symbol types are built as IREP2 (2026-12-03)
+
+`clang_c_maint` built the `__ESBMC_main` and `__ESBMC_static_destructors` function types and the
+`argv` string-length slot type as legacy `code_typet` / `uint_type()` only to migrate them forward
+into `symbolt::set_type`. It now builds the IREP2 form directly (`code_type2tc` with no arguments
+and an empty return, and `uint_type2()`), which is what `migrate_type` produced from those inputs.
+The `argv` string slot type and both symbol values are still legacy.
+
+`--symbol-table-only` and `--goto-functions-only` output, timing lines aside, is identical before
+and after on the `argc_argv*`, `atexit-1`, `github_1583_argv_smt_symex_guard`, `github_10239`,
+`github_10382` and `00_big_endian_01` inputs (also with `--argv-max-args 2`), and on `argc_argv`
+with `--no-library`, which reaches the static-destructors write (the C library otherwise defines the
+symbol first). The change is behaviour-preserving, so no new test fails when it is reverted. Not
+run: SV-COMP, other solvers.
+
+## 103. The symex snapshot symbol takes an IREP2 type directly (2026-12-03)
+
+`goto_symext::materialise_old_snapshot` migrated the snapshotted value's type back to a legacy
+type, followed it with `namespacet::follow(typet)`, stored that, and read the IREP2 form back
+through `migrate_symbol_type`. It now follows the IREP2 type with `namespacet::follow(type2tc)`,
+stores it through `symbolt::set_type(type2tc)` and uses it for the `symbol2tc`.
+
+For a non-symbol type both paths store `migrate_type(migrate_type_back(t))` against `t`; for a
+symbol type, `migrate_type(migrate_type_back(tag.get_type2()))` against `tag.get_type2()`. These
+are equal wherever `migrate_symbol_type`'s round-trip assertion holds. A temporary check comparing
+the two forms ran over the 529 regression tests that use `__ESBMC_old`, `--partial-order` or
+witness validation: 387 calls (signedbv, unsignedbv, pointer, struct, array), no divergence. None
+of them reached the function with a symbol type.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Storing `uint64`
+instead fails 42 of those tests (38 `partial_order_*` tests in `esbmc-unix`, `github_11230{,_fail}` and
+two `github_4219_old_in_forall*` contract tests), so the stored type is pinned.
+`witnesses_validate/reachsafety-correctnesswitness/github_10853_fail` fails identically on
+unmodified master with Z3. Not run: SV-COMP, other solvers.
+
+## 104. The contract checking wrapper reads the function type from IREP2 (2026-12-04)
+
+`code_contractst::generate_checking_wrapper` read the original function's legacy `code_typet`,
+followed a symbol return type with `namespacet::follow(typet)`, migrated it, followed the IREP2
+form again, and stored the legacy type on `__ESBMC_return_value`. The call to the original
+function migrated each legacy parameter type. Both steps now read `migrate_symbol_type` of the
+function: the return type is followed once with `namespacet::follow(type2tc)` and stored through
+`symbolt::set_type(type2tc)`, and the call arguments come from `code_type2t::arguments` and
+`argument_names`, which the code-type arm of `migrate_type` fills from the same parameter types and
+identifiers.
+
+`--goto-functions-only` output, which is printed after the contract pass and shows each wrapper,
+is identical before and after on the 562 inputs of `function_contract` and `python-contracts`, and
+so is the full output, counterexamples included, of the 243 `_fail` tests among them (process ids
+in abort messages aside).
+
+The legacy form of `__ESBMC_return_value`'s type is now `migrate_type_back` of the IREP2 type. A
+temporary probe compared it with the old stored type on the same 562 inputs: equal under `==` in
+all 426 calls, and under `full_eq` in 193. The other 233 differ only in comment attributes IREP2
+does not carry: `#cpp_type` on a `void` (225) or `bool` (3) return type, and `#location` on a
+struct and its components (5). So `--output-goto` binaries differ for those inputs; the verification
+output above does not.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Dropping the
+`follow` fails 5 struct-return tests (`enforce_return_struct_*`, `struct_return_*`); reversing
+the argument order fails 68 `function_contract` tests. Run: `function_contract` (480),
+`python-contracts` (91), the contract tests in `loop-invariants` (5), `esbmc` and `z3` (2), and
+1017 unit tests, all passing. Not run: SV-COMP, other solvers, the rest of `loop-invariants`.
+
+## 105. The exception-state globals take IREP2 directly (2026-12-04)
+
+`create_exception_state_symbols` built the six `__ESBMC_exc_*` globals' types, their zero values
+and the three extern handler-function types as legacy nodes and stored them through
+`symbolt::set_type(typet)` / `set_value(exprt)`. It now builds the IREP2 types (`get_bool_type()`,
+`size_type2()`, `pointer_type2tc(get_empty_type())`, a no-argument `code_type2tc`) and stores
+`gen_zero(type2tc)`. `remove_exceptions`' `init_globals` migrated each global's type back only to
+call the legacy `gen_zero` and migrate the result forward; it now calls `gen_zero(type2tc)`.
+
+`--goto-functions-only` output is identical before and after on 387 inputs (the 190
+`try_catch` tests, 47 other C++ tests that throw, and 150 Python tests that raise or catch), and
+`--symbol-table-only` on the 150 Python inputs, 7 of which list the globals (temporary directory
+names and pointer-valued temporary names aside).
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Seeding the globals
+with `gen_one` fails 181 of the 190 `try_catch` tests; storing `gen_one` as the symbol value, which
+`intrinsic_init_thread_local` reads for each spawned thread, fails 10 of the 17 threaded exception
+tests. Run: `esbmc-cpp/try_catch` (190), the 197 other inputs above (all pass except four Python
+tests that exceed a 60 s cap with identical GOTO), and 1017 unit tests. Not run: SV-COMP, other
+solvers, the full suite.
+
+`make_exception_storage` still stores a legacy type and value: the legacy `gen_zero` returns nil
+for a symbol type (and a struct with a nil member for a symbol-typed member), where
+`gen_zero(type2tc)` aborts, so switching it needs the thrown types followed first.
+
 ## 106. The `--assign-param-nondet` temporaries take IREP2 types directly (2026-12-04)
 
 `assign_params_as_non_det` built the types of its two temporaries as legacy nodes: `p#temp` from the

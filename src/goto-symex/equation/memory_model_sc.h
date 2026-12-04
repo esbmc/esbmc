@@ -14,10 +14,13 @@
 /// clocks an SC execution: program order within a thread, a total order on
 /// the writes to each object, and for each read a choice of the write it
 /// reads from, which must be the latest write to that object before the read.
-/// An object that one thread alone accesses needs no such choice: each read
-/// takes the latest write program order puts before it.
+/// An object that one thread alone accesses, apart from writes its spawner
+/// makes before spawning it, needs no such choice: each read takes the latest
+/// write program order puts before it.
 /// A write that updates part of an object, such as an array element, also
-/// reads the object, atomically with its write.
+/// reads the object, atomically with its write. A read of one element or
+/// field chooses only among the writes that may touch it, and compares only
+/// that part.
 /// A spawned thread's events follow its spawn and precede every join on it,
 /// and no other thread's event falls inside an atomic section. A join on a
 /// symbolic thread id waits for the thread whose id it takes.
@@ -101,6 +104,10 @@ private:
   void program_order();
   void write_order();
   void read_from();
+  void read_from(size_t r, const std::vector<size_t> &write_ids, bool by_part);
+  expr2tc touches(size_t w, const expr2tc &part) const;
+  expr2tc part_read(const symex_target_equationt::SSA_stept &step) const;
+  bool written_whole_first(const std::vector<size_t> &write_ids) const;
   void private_read_from(
     const std::vector<size_t> &read_ids,
     const std::vector<size_t> &write_ids);

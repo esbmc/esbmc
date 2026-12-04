@@ -242,6 +242,8 @@ public:
     reachability_treet &art,
     const goto_programt::instructiont &instruction);
 
+  void symex_return_instruction(const goto_programt::instructiont &instruction);
+
   /**
    *  Symbolically assign a value.
    *  Entirely handed off to goto_symext::symex_assign. However this method
@@ -489,6 +491,10 @@ public:
   /** --partial-order: set the value set of the shared global pointer \p sym
    *  to every value any thread assigns it, since a read may see any of them. */
   void widen_pointer_value_set(const expr2tc &sym);
+
+  /** --partial-order: if \p lhs is a shared global pointer, add what it now
+   *  points to to its targets. Aborts if that is not null or a global. */
+  void collect_pointer_targets(const expr2tc &lhs);
 
   /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
    *  may reach. */
@@ -871,9 +877,9 @@ protected:
   /** --partial-order: run each thread to completion and record its shared
    *  accesses as events instead of offering context switches. */
   bool partial_order;
-  /** --partial-order: per shared global pointer, an expression whose value
-   *  set is every value assigned to it. */
-  std::map<irep_idt, expr2tc> pointer_values;
+  /** --partial-order: per shared global pointer, the null, global-address
+   *  and unknown values the program assigns it. */
+  std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -96,6 +97,20 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
       break;
   }
   return conjunction(same);
+}
+
+/// \p footprint with its object replaced by \p value; a nil footprint is the
+/// whole object.
+expr2tc rebase(expr2tc footprint, const expr2tc &value)
+{
+  if (is_nil_expr(footprint))
+    return value;
+  expr2tc *e = &footprint;
+  while (is_index2t(*e) || is_member2t(*e))
+    e = is_index2t(*e) ? &to_index2t(*e).source_value
+                       : &to_member2t(*e).source_value;
+  *e = value;
+  return footprint;
 }
 
 unsigned thread_of(const symex_target_equationt::SSA_stept &step)
@@ -326,52 +341,112 @@ void memory_model_sct::read_from()
       continue;
     }
 
+    const bool by_part = written_whole_first(write_ids);
     for (size_t r : read_ids)
-    {
-      const eventt &read = events[r];
-      std::vector<expr2tc> choices;
-      for (size_t w : write_ids)
-      {
-        // A thread never reads its own later write, nor an update its own.
-        if (same_thread(w, r) && w >= r)
-          continue;
-
-        const eventt &write = events[w];
-        expr2tc rf = symbol2tc(
-          get_bool_type(),
-          "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
-        choices.push_back(rf);
-
-        constrain(
-          implies2tc(
-            rf,
-            conjunction(
-              {write.step->guard,
-               same_value(value_read(*read.step), write.step->lhs),
-               before(w, r)})),
-          read);
-
-        // From-read: a write ordered after the one read from comes after the
-        // read too, so the read sees the latest write. For an update this
-        // also keeps every other write out from between the two.
-        for (size_t later : write_ids)
-          if (later != w && later != r)
-            constrain(
-              implies2tc(
-                conjunction({rf, events[later].step->guard, before(w, later)}),
-                before(r, later)),
-              read);
-      }
-
-      if (!choices.empty())
-        constrain(implies2tc(read.step->guard, disjunction(choices)), read);
-    }
+      read_from(r, write_ids, by_part);
   }
 }
 
-/// One thread alone accesses the object, so program order fixes each read's
-/// write: the latest earlier write that happens. No reads-from choice and no
-/// from-read constraint is needed.
+/// A read of one element or field sees the latest write that touches it.
+/// Writes to other parts are updates that carry it over, and the whole write
+/// first in the object's writes touches every part.
+void memory_model_sct::read_from(
+  size_t r,
+  const std::vector<size_t> &write_ids,
+  bool by_part)
+{
+  const eventt &read = events[r];
+  const expr2tc part = by_part ? part_read(*read.step) : expr2tc();
+  const expr2tc value =
+    is_nil_expr(part) ? value_read(*read.step) : rebase(part, read.step->lhs);
+
+  std::vector<expr2tc> choices;
+  for (size_t w : write_ids)
+  {
+    // A thread never reads its own later write, nor an update its own.
+    if (same_thread(w, r) && w >= r)
+      continue;
+    const expr2tc touched = touches(w, part);
+    if (is_false(touched))
+      continue;
+
+    const eventt &write = events[w];
+    expr2tc rf = symbol2tc(
+      get_bool_type(),
+      "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
+    choices.push_back(rf);
+
+    constrain(
+      implies2tc(
+        rf,
+        conjunction(
+          {write.step->guard,
+           touched,
+           same_value(value, rebase(part, write.step->lhs)),
+           before(w, r)})),
+      read);
+
+    // From-read: a write ordered after the one read from comes after the
+    // read too, so the read sees the latest write. For an update this
+    // also keeps every other write out from between the two.
+    for (size_t later : write_ids)
+    {
+      const expr2tc later_touched = touches(later, part);
+      if (later == w || later == r || is_false(later_touched))
+        continue;
+      constrain(
+        implies2tc(
+          conjunction(
+            {rf, events[later].step->guard, later_touched, before(w, later)}),
+          before(r, later)),
+        read);
+    }
+  }
+
+  if (!choices.empty())
+    constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+}
+
+/// When write \p w touches \p part: always, for the whole object.
+expr2tc memory_model_sct::touches(size_t w, const expr2tc &part) const
+{
+  if (is_nil_expr(part))
+    return gen_true_expr();
+  expr2tc common = overlap(events[w].step->original_lhs, part);
+  simplify(common);
+  return common;
+}
+
+/// The element or field a plain read names, or nil for a read of the whole
+/// object.
+expr2tc
+memory_model_sct::part_read(const symex_target_equationt::SSA_stept &step) const
+{
+  if (step.type != symex_targett::SHARED_READ)
+    return expr2tc();
+  const expr2tc &footprint = step.original_lhs;
+  return !is_nil_expr(footprint) &&
+             (is_index2t(footprint) || is_member2t(footprint))
+           ? footprint
+           : expr2tc();
+}
+
+/// Whether the first write to an object writes all of it, unconditionally:
+/// the initialiser does, so every part has a write to read from.
+bool memory_model_sct::written_whole_first(
+  const std::vector<size_t> &write_ids) const
+{
+  const symex_target_equationt::SSA_stept &first =
+    *events[write_ids.front()].step;
+  expr2tc guard = first.guard;
+  simplify(guard);
+  return is_nil_expr(first.original_lhs) && is_true(guard);
+}
+
+/// One thread alone accesses the object, apart from writes its spawner makes
+/// before spawning it, so program order fixes each read's write: the latest
+/// earlier write that happens, the spawner's first. No reads-from choice and
+/// no from-read constraint is needed.
 void memory_model_sct::private_read_from(
   const std::vector<size_t> &read_ids,
   const std::vector<size_t> &write_ids)
@@ -380,10 +455,19 @@ void memory_model_sct::private_read_from(
   {
     expr2tc latest;
     std::vector<expr2tc> happened;
-    for (size_t w : write_ids)
+    std::vector<size_t> earlier;
+    std::copy_if(
+      write_ids.begin(),
+      write_ids.end(),
+      std::back_inserter(earlier),
+      [&](size_t w) { return !same_thread(w, r); });
+    std::copy_if(
+      write_ids.begin(),
+      write_ids.end(),
+      std::back_inserter(earlier),
+      [&](size_t w) { return same_thread(w, r) && w < r; });
+    for (size_t w : earlier)
     {
-      if (w >= r)
-        break;
       const symex_target_equationt::SSA_stept &write = *events[w].step;
       happened.push_back(write.guard);
       latest = is_nil_expr(latest)
@@ -799,10 +883,38 @@ bool memory_model_sct::is_private(
   const std::vector<size_t> &read_ids,
   const std::vector<size_t> &write_ids) const
 {
-  const size_t first = write_ids.front();
+  const size_t first = read_ids.front();
   auto other = [&](size_t id) { return !same_thread(id, first); };
-  return std::none_of(read_ids.begin(), read_ids.end(), other) &&
-         std::none_of(write_ids.begin(), write_ids.end(), other);
+  if (std::any_of(read_ids.begin(), read_ids.end(), other))
+    return false;
+  if (std::none_of(write_ids.begin(), write_ids.end(), other))
+    return true;
+
+  // The other writes must all come before the one spawn of the reader's
+  // thread, in the spawner's program order, so they precede all its events.
+  const unsigned owner = events[first].step->source.thread_nr;
+  std::optional<size_t> spawn;
+  for (size_t s : spawns)
+    if (thread_of(*events[s].step) == owner)
+    {
+      if (spawn)
+        return false;
+      spawn = s;
+    }
+  if (!spawn)
+    return false;
+  expr2tc spawned = events[*spawn].step->guard;
+  simplify(spawned);
+  const std::vector<size_t> &spawner =
+    per_thread.at(events[*spawn].step->source.thread_nr);
+  const bool halts_first =
+    std::any_of(spawner.begin(), spawner.end(), [&](size_t id) {
+      return id < *spawn && events[id].step->type == symex_targett::HALT;
+    });
+  return is_true(spawned) && !halts_first &&
+         std::all_of(write_ids.begin(), write_ids.end(), [&](size_t w) {
+           return !other(w) || (same_thread(w, *spawn) && w < *spawn);
+         });
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const

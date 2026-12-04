@@ -1,11 +1,11 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-03):** phases 1 to 3 merged; phase 4 in progress; phase 5
-item 1 merged and item 2 in review. Phase 0 is
+**Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
+items 1 to 3 merged, item 4 and the rest of item 2 in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
-pointers whose values are globals' addresses, with threads created
+pointers that point only to globals, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -38,7 +38,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-03.
+**Last updated:** 2026-12-04.
 
 ## 1. Goal
 
@@ -583,8 +583,31 @@ thread ids. On the §2 mutex counter with the ids in a global array (Z3
 411 and 661 assignments to 97, 170, 271 and 406, and the time from 0.4, 0.8,
 3.6 and 14.5 s to 0.4, 0.7, 1.8 and 10.5 s. On `esbmc-unix{,2}` (20 s each)
 no `--partial-order` verdict changes, and the 14 slowest tests it decides
-take the same time within noise. A global one spawned thread uses, apart
-from main's initialiser, is not covered yet.
+take the same time within noise. An object one spawned thread uses is
+private to it too, if its spawner writes it only before the one spawn of
+that thread, as an initialiser does, with no halt before the spawn
+(`partial_order_private_spawned*`).
+
+Done, item 3: a plain read of one element or field chooses only among the
+writes that may touch it, as their footprints name them, and compares only
+that part; its from-read constraints cover only those writes too. A write
+to another part is an update, which carries the part over. This needs a
+whole write first, which the initialiser is (`partial_order_array_rf*`,
+`partial_order_struct_rf*`). On a program where T threads each write
+`a[k]` and read `a[k+1]` of an 8-element array (Z3 4.8.12, 2026-12-03), for
+2 to 6 threads, the formula drops from 117, 247, 459, 777 and 1225
+assignments to 97, 175, 291, 457 and 685, and the time from 0.5, 0.5, 0.7,
+3.1 and 21.0 s to 0.4, 0.4, 0.4, 0.5 and 0.6 s; the default times out at
+120 s from 4 threads. On `esbmc-unix{,2}` (20 s each) no `--partial-order`
+verdict changes on the 366 tests it does not reject, and the 291 it decides
+take 115.9 s in total against 119.4 s.
+
+In review, item 4, first part: a global pointer may be assigned any value
+but a call's result. Symex records what the pointer points to after each
+write, a read of it may see all of those targets, and if a write adds one
+after a read missed it, symex runs again from the start. A target that is
+not null or a shared global stops the run (`partial_order_pointer_copy*`).
+Heap objects and pointers to locals are the next step.
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`

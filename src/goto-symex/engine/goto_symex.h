@@ -1778,10 +1778,8 @@ protected:
   /** Check the original operand `arg` of a %s or %p conversion: the read of
    *  a %s string, plus the --printf-check claims; `reads_to_nul` is false
    *  when a precision or length modifier changes what %s reads. */
-  void check_printf_pointer_arg(
-    char spec,
-    bool reads_to_nul,
-    const expr2tc &arg);
+  void
+  check_printf_pointer_arg(char spec, bool reads_to_nul, const expr2tc &arg);
   /** Check the read of a non-constant format string, the unrenamed operand
    *  `fmt` (C11 7.21.6.1p2). */
   void check_printf_format(const expr2tc &fmt);
@@ -1869,7 +1867,8 @@ protected:
   bool va_list_is_started(const expr2tc &va_list_expr) const;
   /** Record the started-by-va_start state of the va_list denoted by this
    *  expression, and the va_arg index it reads next, if known (nil if not).
-   *  No-op if the base cannot be resolved to a local variable's symbol. */
+   *  No-op if the base cannot be resolved to a local variable's symbol. A
+   *  pointer va_list is also made to point at itself in the value set. */
   void va_list_mark_started(
     const expr2tc &va_list_expr,
     bool started,
@@ -1888,7 +1887,13 @@ protected:
   std::vector<renaming::level2t::name_record>
   va_list_owner_records(const expr2tc &va_list_expr) const;
   /** va_copy: start dst as src is, reading where src reads next. */
-  void va_list_copy(const expr2tc &dst, const expr2tc &src);
+  void va_list_copy(const expr2tc &dst, const expr2tc &marker_src);
+  /** The va_arg index a va_list reads next; nil when it is not known. */
+  expr2tc va_list_next_index(const expr2tc &va_list_expr);
+  /** A pointer va_list parameter is a copy of the caller's va_list (C11
+   *  7.16p3), so on first use it gets a cursor of its own, starting where
+   *  that va_list reads next. */
+  void va_list_adopt_parameter(const expr2tc &va_list_expr);
   /** The frame whose variadic arguments a va_list reads: the activation that
    *  declared it, which is a caller's when the va_list was passed down.
    *  Falls back to the current frame when that cannot be pinned down. */
