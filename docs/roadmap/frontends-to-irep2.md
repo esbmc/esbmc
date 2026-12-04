@@ -5086,3 +5086,35 @@ overload and drop the unused `migrate.h` include.
 flatten pass runs later). The change is behaviour-preserving, so no new test fails when it is
 reverted; the `ts_pdr` and `ts_bmc` regression tests reach both sites. Not run: SV-COMP, other
 solvers.
+
+## 101. The lifted-call temporary takes an IREP2 type directly (2026-12-03)
+
+`lift_call_expressions` migrated the call's `type2tc` result type back to a legacy type only to
+pass it to `symbol_generator::new_symbol`. It now calls the `type2tc` overload, which stores the
+type through `symbolt::set_type(type2tc)`, and drops the unused `migrate.h` include. This was the
+last `new_symbol` caller outside the frontends that converted an IREP2 type back first.
+
+The change is behaviour-preserving, so no new test fails when it is reverted; the
+`goto-transcoder` suite (464 tests, many of which print a `lifted` temporary under
+`--goto-functions-only`), `goto-binary` and `cbmc` (270 tests) reach the site and pass. Not run:
+SV-COMP, other solvers.
+
+## 103. The symex snapshot symbol takes an IREP2 type directly (2026-12-03)
+
+`goto_symext::materialise_old_snapshot` migrated the snapshotted value's type back to a legacy
+type, followed it with `namespacet::follow(typet)`, stored that, and read the IREP2 form back
+through `migrate_symbol_type`. It now follows the IREP2 type with `namespacet::follow(type2tc)`,
+stores it through `symbolt::set_type(type2tc)` and uses it for the `symbol2tc`.
+
+For a non-symbol type both paths store `migrate_type(migrate_type_back(t))` against `t`; for a
+symbol type, `migrate_type(migrate_type_back(tag.get_type2()))` against `tag.get_type2()`. These
+are equal wherever `migrate_symbol_type`'s round-trip assertion holds. A temporary check comparing
+the two forms ran over the 529 regression tests that use `__ESBMC_old`, `--partial-order` or
+witness validation: 387 calls (signedbv, unsignedbv, pointer, struct, array), no divergence. None
+of them reached the function with a symbol type.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Storing `uint64`
+instead fails 42 of those tests (38 `partial_order_*` tests in `esbmc-unix`, `github_11230{,_fail}` and
+two `github_4219_old_in_forall*` contract tests), so the stored type is pinned.
+`witnesses_validate/reachsafety-correctnesswitness/github_10853_fail` fails identically on
+unmodified master with Z3. Not run: SV-COMP, other solvers.
