@@ -40,6 +40,11 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
+> on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
+> code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
+> boundary case; `github_9412`'s Z3 slowdown does not occur under Bitwuzla
+> (§8.64). SV-COMP stays open.
 > Phase 3, assert-enabled full C and C++ suites under Z3 on master
 > `b89be80a4`: 5064 tests, no assert trips, no correct verdict lost at the
 > suite's time budget; `github_9412` slows from 3 s to 25 s of solver time
@@ -3384,7 +3389,7 @@ build with the flag forced on, under Z3. Not measured: the full suites under
 an assert-enabled Bitwuzla build (§8.58 is a sample), SV-COMP. The Phase 3
 gate stays unmet on SV-COMP.
 
-### 8.64 Phase 3: assert-enabled full C and C++ suites under Bitwuzla on master `81420c913`
+### 8.64 Phase 3: assert-enabled full suites under Bitwuzla on master `81420c913`
 
 Bitwuzla 0.9.0, built from its `0.9.0` tag with the CaDiCaL subproject
 (`rel-2.1.2`) cloned by hand as in §8.56, and Z3 4.8.12 (Ubuntu 24.04
@@ -3394,30 +3399,32 @@ package) in one build, clang 18, 4-core sandbox,
 `-DENABLE_BUNDLE_LIBC_32BIT=Off` as in §8.55.
 
 Selection and procedure as in §8.62, with `--bitwuzla` in place of Z3: every
-`CORE` test of `regression/esbmc`, `regression/esbmc-cpp/cpp` and
-`regression/field-sensitivity`, solver options removed and `--bitwuzla`
+`CORE` test of `regression/esbmc`, `regression/esbmc-cpp/cpp`,
+`regression/field-sensitivity` and `regression/python`, solver options removed and `--bitwuzla`
 appended, tests whose options name the flag, witness, output, parallel,
 CHERI, test generation, HTML or termination skipped. Each command run
 without and with `--field-sensitive-ssa`, 20 s per run, 4 in parallel, in
 runs inside the 10-minute cap; first `VERIFICATION` line, exit code and any
 failed assertion, abort, invariant violation or signal compared.
 
-| | `esbmc` | `esbmc-cpp/cpp` and `field-sensitivity` |
-|---|---|---|
-| Run | 3647 | 1425 |
-| Splits an object with the flag | 769 | 922 |
-| No verdict on both sides | 241 | 34 |
-| Verdict differs | 0 | 0 |
-| Exit code differs, timeouts aside | 0 | 0 |
-| Verdict gained with the flag (timeout without it) | 0 | 2 |
-| Verdict lost at 20 s with the flag | 1 | 0 |
-| Failed assertion, abort or signal only with the flag | 0 | 0 |
+| | `esbmc` | `esbmc-cpp/cpp` and `field-sensitivity` | `python` |
+|---|---|---|---|
+| Run | 3647 | 1425 | 9422 |
+| Splits an object with the flag | 769 | 922 | 297 |
+| No verdict on both sides | 241 | 34 | 671 |
+| Verdict differs | 0 | 0 | 0 |
+| Exit code differs, timeouts aside | 0 | 0 | 0 |
+| Verdict gained with the flag (timeout without it) | 0 | 2 | 0 |
+| Verdict lost at 20 s with the flag | 1 | 0 | 0 |
+| Failed assertion, abort or signal only with the flag | 0 | 0 | 0 |
 
 - No verdict on both sides covers the tests that expect an error and the
-  tests that time out at 20 s both ways (10 C, 2 C++). Three C tests abort
-  on both sides with the error their `test.desc` expects
-  (`array_of_vector_flattener`, `github_7905_struct_refused`,
-  `init_obj_vlas`).
+  tests that time out at 20 s both ways (10 C, 2 C++, 17 Python; none of
+  the Python ones splits an object). Three C and three Python tests abort on
+  both sides with the error their `test.desc` expects.
+- Python `sorted_key_reverse_runtime` and `typed_list_bucketsort` split no
+  object and print `VERIFICATION SUCCESSFUL` both ways; with the flag the
+  process was killed at 20 s after printing it.
 - The 8 tests that time out both ways and split an object, run once more
   both ways at 150 s, verify both ways: `cbrtl_double_range` (49.6 s without
   the flag, 47.7 s with it), `github_8702_strtod` (40.3 s / 43.9 s),
@@ -3435,7 +3442,6 @@ failed assertion, abort, invariant violation or signal compared.
   Z3-specific. Among tests that split an object and take over 5 s, the
   largest Bitwuzla slowdown is `log10_model_fail`, 4.8 s to 7.1 s.
 
-With §8.62, the C and C++ suites have run under an assert-enabled build with
-the flag forced on under both Z3 and Bitwuzla. Not measured: the Python suite
-under an assert-enabled Bitwuzla build, SV-COMP. The Phase 3 gate stays unmet
-on those.
+With §8.62 and §8.63, the C, C++ and Python suites have run under an
+assert-enabled build with the flag forced on under both Z3 and Bitwuzla. Not
+measured: SV-COMP. The Phase 3 gate stays unmet on it.
