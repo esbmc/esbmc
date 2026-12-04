@@ -159,6 +159,33 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       return true;
     }
 
+  // The bidirectional fallback runs on a copy taken before these passes add
+  // their claims or rewrites, so it would report SUCCESSFUL without them.
+  if (fallback == "bidirectional")
+    for (const char *late :
+         {"atomicity-check",
+          "enforce-contract",
+          "replace-call-with-contract",
+          "enforce-all-contracts",
+          "replace-all-contracts",
+          "data-races-check",
+          "data-races-check-only",
+          "restrict-check",
+          "restrict-assume",
+          "ltl",
+          "assertion-coverage",
+          "assertion-coverage-claims",
+          "condition-coverage",
+          "condition-coverage-claims",
+          "condition-coverage-rm",
+          "condition-coverage-claims-rm"})
+      if (cmdline.isset(late))
+      {
+        log_error(
+          "--ts-fallback bidirectional cannot be combined with --{}", late);
+        return true;
+      }
+
   // --ts-pdr runs instead of the BMC engine, which these flags configure.
   for (const char *bmc : {"ts-bmc", "ts-fresh-solver", "ts-push-pop"})
     if (cmdline.isset("ts-pdr") && cmdline.isset(bmc))
