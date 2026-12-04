@@ -728,26 +728,42 @@ skip_property_classes(const cmdlinet &cmdline, goto_functionst &goto_functions)
 static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
 {
   static const char *const libc[] = {
-    "ceilf",         "ceil",          "ceill",     "floorf",   "floor",
-    "floorl",        "truncf",        "trunc",     "truncl",   "roundf",
-    "round",         "roundl",        "copysignf", "copysign", "copysignl",
-    "fminf",         "fmin",          "fminl",     "fmaxf",    "fmax",
-    "fmaxl",         "fdimf",         "fdim",      "fdiml",    "modff",
-    "modf",          "modfl",         "rintf",     "rint",     "rintl",
-    "strlen",        "strcmp",        "strncmp",   "strcpy",   "strncpy",
-    "strcat",        "strncat",       "strchr",    "strrchr",  "__fpclassifyf",
-    "__fpclassifyd", "__fpclassifyl", "isalnum",   "isalpha",  "isblank",
-    "iscntrl",       "isdigit",       "isgraph",   "islower",  "isprint",
-    "fesetround",    "fegetround",    "ispunct",   "isspace",  "isupper",
-    "isxdigit",      "tolower",       "toupper",   "atoi",     "atol",
-    "strtol",        "calloc"};
+    "ceilf",         "ceil",          "ceill",          "floorf",
+    "floor",         "floorl",        "truncf",         "trunc",
+    "truncl",        "roundf",        "round",          "roundl",
+    "copysignf",     "copysign",      "copysignl",      "fminf",
+    "fmin",          "fminl",         "fmaxf",          "fmax",
+    "fmaxl",         "fdimf",         "fdim",           "fdiml",
+    "modff",         "modf",          "modfl",          "rintf",
+    "rint",          "rintl",         "strlen",         "strcmp",
+    "strncmp",       "strcpy",        "strncpy",        "strcat",
+    "strncat",       "strchr",        "strrchr",        "__fpclassifyf",
+    "__fpclassifyd", "__fpclassifyl", "isalnum",        "isalpha",
+    "isblank",       "iscntrl",       "isdigit",        "isgraph",
+    "islower",       "isprint",       "fesetround",     "fegetround",
+    "ispunct",       "isspace",       "isupper",        "isxdigit",
+    "tolower",       "toupper",       "atoi",           "atol",
+    "strtol",        "calloc",        "posix_memalign", "aligned_alloc"};
+
+  // CBMC's library bodies for these (goto-instrument --add-library, which
+  // Kani runs) call malloc and constrain no alignment; ESBMC's models do
+  // (#11427).
+  const auto replaces_cbmc_body =
+    [](const std::string &name, const goto_functiont &fn) {
+      return (name == "posix_memalign" || name == "aligned_alloc") &&
+             !fn.body.instructions.empty() &&
+             has_prefix(
+               fn.body.instructions.front().location.get_file().as_string(),
+               "<builtin-library-");
+    };
 
   for (const char *name : libc)
   {
     auto bodyless = goto_functions.function_map.find(name);
     if (
       bodyless == goto_functions.function_map.end() ||
-      bodyless->second.body_available)
+      (bodyless->second.body_available &&
+       !replaces_cbmc_body(name, bodyless->second)))
       continue;
 
     auto bodied = goto_functions.function_map.find(std::string("c:@F@") + name);
@@ -902,6 +918,7 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "  (void *)tolower,   (void *)toupper,\n"
     "  (void *)atoi,      (void *)atol,     (void *)strtol,\n"
     "  (void *)calloc,    (void *)__cbmc_allocate_impl,\n"
+    "  (void *)posix_memalign, (void *)aligned_alloc,\n"
     "  (void *)__cbmc_is_fresh_impl, (void *)__cbmc_is_fresh_check_impl,\n"
     "  (void *)__cbmc_array_copy_impl, (void *)__cbmc_array_replace_impl,\n"
     // cbmc_adapter's havoc_object target, which symex runs as an intrinsic
