@@ -425,11 +425,9 @@ public:
   {
     auto front = body.instructions.begin();
     auto seed = [&](const expr2tc &g) {
-      expr2tc zero;
-      migrate_expr(gen_zero(migrate_type_back(g->type)), zero);
       auto n = body.insert(front);
       n->make_assignment();
-      n->code = code_assign2tc(g, zero);
+      n->code = code_assign2tc(g, gen_zero(g->type));
       if (front != body.instructions.end())
       {
         n->location = front->location;

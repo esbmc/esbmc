@@ -5162,3 +5162,28 @@ The change is behaviour-preserving, so no new test fails when it is reverted. Dr
 the argument order fails 68 `function_contract` tests. Run: `function_contract` (480),
 `python-contracts` (91), the contract tests in `loop-invariants` (5), `esbmc` and `z3` (2), and
 1017 unit tests, all passing. Not run: SV-COMP, other solvers, the rest of `loop-invariants`.
+
+## 105. The exception-state globals take IREP2 directly (2026-12-04)
+
+`create_exception_state_symbols` built the six `__ESBMC_exc_*` globals' types, their zero values
+and the three extern handler-function types as legacy nodes and stored them through
+`symbolt::set_type(typet)` / `set_value(exprt)`. It now builds the IREP2 types (`get_bool_type()`,
+`size_type2()`, `pointer_type2tc(get_empty_type())`, a no-argument `code_type2tc`) and stores
+`gen_zero(type2tc)`. `remove_exceptions`' `init_globals` migrated each global's type back only to
+call the legacy `gen_zero` and migrate the result forward; it now calls `gen_zero(type2tc)`.
+
+`--goto-functions-only` output is identical before and after on 387 inputs (the 190
+`try_catch` tests, 47 other C++ tests that throw, and 150 Python tests that raise or catch), and
+`--symbol-table-only` on the 150 Python inputs, 7 of which list the globals (temporary directory
+names and pointer-valued temporary names aside).
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Seeding the globals
+with `gen_one` fails 181 of the 190 `try_catch` tests; storing `gen_one` as the symbol value, which
+`intrinsic_init_thread_local` reads for each spawned thread, fails 10 of the 17 threaded exception
+tests. Run: `esbmc-cpp/try_catch` (190), the 197 other inputs above (all pass except four Python
+tests that exceed a 60 s cap with identical GOTO), and 1017 unit tests. Not run: SV-COMP, other
+solvers, the full suite.
+
+`make_exception_storage` still stores a legacy type and value: the legacy `gen_zero` returns nil
+for a symbol type (and a struct with a nil member for a symbol-typed member), where
+`gen_zero(type2tc)` aborts, so switching it needs the thrown types followed first.
