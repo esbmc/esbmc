@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--unwind 5 --clang-cpp-irep2-adjust-only
+^VERIFICATION SUCCESSFUL$

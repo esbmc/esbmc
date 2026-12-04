@@ -17,7 +17,7 @@ supported, see [Limitations](/docs/c-cpp/limitations).
 | C++14 | Full | `std::make_unique` | `regression/esbmc-cpp14` |
 | C++17 | Full | `std::optional`, `std::variant`, `std::any`, `std::string_view` | `regression/esbmc-cpp17` |
 | C++20 | Broad | `std::span`, `<compare>`, `std::source_location`, `<concepts>`, `<numbers>`, `<latch>`, `<semaphore>`, `<stop_token>` | `regression/esbmc-cpp20` |
-| C++23 | Selected | `std::expected`, `<flat_map>`, `<flat_set>`, `<mdspan>` | `regression/esbmc-cpp20` |
+| C++23 | Selected | `std::expected`, `<flat_map>`, `<flat_set>`, `<mdspan>` | `regression/esbmc-cpp23`, `regression/esbmc-cpp` |
 
 The default is C++17. Select a different standard with `--std`, for example
 `--std c++20` or `--std c++03`.
@@ -82,7 +82,7 @@ State 5 file shape.cpp line 25 column 3 function main thread 0
 ----------------------------------------------------
 Violated property:
   file shape.cpp line 25 column 3 function main
-  assertion main
+  assertion s->area() > n
   !((_Bool)((signed long int)(!(return_value$ > n))))
 
 VERIFICATION FAILED
@@ -131,6 +131,9 @@ then produce ambiguity errors at parse time.
 - Under `--std c++14` and earlier, the copy clang elides in `C c = C::make();`
   and `return C(x);` is elided, as it is natively
 - Unions, including anonymous unions
+- A data member of empty class type occupies one byte ([intro.object]/8), so
+  a write through its address stays inside the enclosing object. A
+  `[[no_unique_address]]` member is not given the byte
 - `typeid` on a polymorphic glvalue reports the *dynamic* type, and the
   `type_info` name string is NUL-terminated
 
@@ -142,10 +145,11 @@ then produce ambiguity errors at parse time.
 - Destructor chains for members and bases, including virtual base destructors
 - Destructors run on return paths, for discarded results, and for temporaries
   destroyed mid-expression
-- Objects with static storage duration are destroyed after `main` returns and
-  the `atexit` handlers have run: constructed function-local statics first,
-  then globals in reverse definition order. A failing
-  assertion in such a destructor is reported
+- Objects with static storage duration are destroyed after `main` returns or
+  `exit` is called, once the `atexit` handlers have run: constructed
+  function-local statics first, then globals in reverse definition order. A
+  static array of class type is destroyed element by element in reverse order.
+  A failing assertion in such a destructor is reported
 
 {{< callout type="warning" >}}
 The order in which constructors and destructors run is not correct in every
@@ -158,9 +162,10 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
 - Move constructors and move assignment operators
 - Address-of distributes over a conditional lvalue; class-typed conditionals
   elide their temporaries; a reference parameter binds to the selected arm
-- An lvalue conditional over reference-returning calls stays a reference rather
-  than being copied into a temporary, so a write through it — `(c ? get(v) :
-  get(w)).x = 2;` — reaches the selected object
+- An lvalue conditional over reference-returning calls or reference variables
+  stays a reference rather than being copied into a temporary, so a write
+  through it — `(c ? get(v) : get(w)).x = 2;` or `(c ? ra : rb).x = 2;` —
+  reaches the selected object
 
 ### Lambdas
 
@@ -196,6 +201,11 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
   base subobject rather than the derived object's leading storage
 - Virtual dispatch through a non-arrow member expression — `(*p).f()` and
   `ref.f()` dispatch virtually
+- `&Base::f` converted to a pointer to member function of a derived class binds
+  `this` to the `Base` subobject ([conv.mem]/2), so the call is correct when
+  `Base` is not the first base. See
+  [Limitations](/docs/c-cpp/limitations#inheritance-and-polymorphism) for the
+  conversions that still do not adjust `this`
 
 ### Memory management
 
@@ -228,8 +238,8 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
 
 ### Exceptions
 
-`try` / `catch` / `throw` are supported directly. Passing `--lower-exceptions`
-additionally lowers exception handling into explicit control flow, which enables:
+`try` / `catch` / `throw` are supported. ESBMC always lowers exception handling
+into explicit control flow, which also covers:
 
 - `noexcept` and `throw()` exception specifications
 - Dynamic exception specifications, with `unexpected` / `bad_exception` recovery
@@ -244,9 +254,14 @@ Other exception behaviour:
 - `dynamic_cast<T&>` throws `std::bad_cast` on a failed reference cast
 - `std::out_of_range` is thrown rather than asserted by `at` on `std::vector`,
   `std::string`, `std::deque`, `std::array` and `std::string_view`, by
-  `std::string::substr` and `std::string::erase` on a bad position, and by
-  `std::map::at` and `std::unordered_map::at` on a missing key (`map::at` no
-  longer inserts it)
+  `std::string::substr` and `std::string::erase` on a bad position, by
+  `std::string::insert`, `std::string_view::substr` and `std::string_view::copy`
+  on a position past the end, and by `std::map::at` and `std::unordered_map::at`
+  on a missing key (`map::at` no longer inserts it)
+- `std::vector::reserve` throws `std::length_error` for a request above
+  `max_size()`
+- `std::get` on a `std::variant` that holds another alternative throws
+  `std::bad_variant_access`
 - `std::bad_cast` and `std::bad_typeid` derive from `std::exception` with a
   virtual `what()`
 - The exception-state globals are thread-local, so each thread raises, catches
@@ -282,7 +297,7 @@ by regression tests under `regression/esbmc-cpp*`.
 | `<deque>` | Const iteration; lexicographic `<`/`<=`/`>`/`>=` with const-qualified comparators; `back()` returns `reference`, so `d.back() = x` is a write through the container, and `const_iterator` converts from `iterator` |
 | `<map>` | Const `at`, `emplace`, `try_emplace`, `insert_or_assign`, C++20 `contains`; const `find`/`count`/`lower_bound`/`upper_bound`/`equal_range`. Const iterators compare by position rather than by a cached pair, so two iterators into equal-keyed entries stay distinct. `mapped_type` may be incomplete |
 | `<set>` | Const-correct const iterators, `emplace`, C++20 `contains` |
-| `<unordered_map>`, `<unordered_set>` | `<unordered_map>` provides `std::unordered_multimap` and `<unordered_set>` `std::unordered_multiset`. Per [unord.multimap] the multimap's `insert` never rejects an equivalent key, `erase(k)` removes every match and returns how many, and there is no `operator[]`/`at` |
+| `<unordered_map>`, `<unordered_set>` | All four containers take an `initializer_list`, so `std::unordered_set<int> s{5}` holds one element. `<unordered_map>` provides `std::unordered_multimap` and `<unordered_set>` `std::unordered_multiset`. Per [unord.multimap] the multimap's `insert` never rejects an equivalent key, `erase(k)` removes every match and returns how many, and there is no `operator[]`/`at` |
 | `<array>` | `iterator` / `const_iterator` typedefs; usable in C++11 |
 | `<queue>`, `<stack>`, `<bitset>` | Includes `std::priority_queue` |
 | `<flat_map>`, `<flat_set>` | C++23. Keys are held sorted in a vector; `<flat_map>` keeps keys and mapped values in two containers sorted in step, so its iterator dereferences to a pair of references as [flat.map.overview] specifies. `flat_set::operator==` compares elements rather than comparator equivalence ([tab:container.req]) |
@@ -334,9 +349,9 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 | `<type_traits>` | Classification traits and the `_t` / `_v` forms, including `is_trivial`, `is_standard_layout`, `is_aggregate`, `is_assignable` and the copy/move/destructible variants, `remove_cvref`, `aligned_storage`, `invoke_result`, and the logical traits `conjunction` / `disjunction` / `negation`. Also `is_object`, `is_scalar`, `is_compound`, `is_fundamental`, `rank`, `add_cv`, `add_volatile`, `has_virtual_destructor`, `is_member_object_pointer`, `is_member_function_pointer`, `is_default_constructible`, `is_move_constructible` / `is_move_assignable`, and the `is_nothrow_*` and `is_trivially_*_constructible` families. `is_convertible` is defined by copy-initialization rather than `static_cast`, so an explicit constructor no longer makes it `true` ([meta.rel]). The `_t` aliases that were missing from [meta.trans] are there — `add_volatile_t`, `add_cv_t` and `add_rvalue_reference_t` alongside the traits themselves — and `remove_all_extents` is modelled, with `type_identity` gated on C++20 as P0887R1 specifies |
 | `<utility>` | Including `index_sequence_for` and C++23 `std::unreachable` |
 | `<functional>`, `<memory>`, `<initializer_list>` | `<functional>` has the transparent operation functors (`plus<>`, `less<>`, …), `std::reference_wrapper` with `ref`/`cref` and its call operator, `std::placeholders`, and a `std::function` whose call target is templated on its signature; `<memory>` has `std::allocate_shared`, a correct default-constructed `unique_ptr`, `shared_ptr<void>` and `unique_ptr<void, D>`, the `uninitialized_copy` / `uninitialized_fill` family, and an `allocator_traits` that works with a minimal allocator — `rebind_alloc`, the nothrow copy traits, and `construct`/`destroy` templated on the pointee |
-| `<tuple>` | `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v` |
+| `<tuple>` | `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v`; `tuple_size` and `tuple_element` of a cv-qualified tuple, `pair` or `array`, so `const auto [a, b] = t` binds ([#11181](https://github.com/esbmc/esbmc/pull/11181)) |
 | `<optional>` | `emplace`, `swap`, `std::make_optional`; comparison and ordering against a bare value as well as another `optional` |
-| `<variant>`, `<any>` | `std::visit` calls the visitor on the currently held alternative; the converting constructor does not hijack copies |
+| `<variant>`, `<any>` | `std::visit` calls the visitor on the currently held alternative; the converting constructor does not hijack copies; an alternative need not be default-constructible or copy-assignable, so move-only alternatives work ([#11346](https://github.com/esbmc/esbmc/pull/11346)) |
 | `<expected>` | C++23 |
 | `<compare>` | Includable before C++20 |
 | `<source_location>`, `<span>`, `<bit>` | C++20 |
@@ -362,7 +377,7 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 | --- | --- |
 | `<algorithm>` | Including the C++11 algorithms and `move_backward` |
 | `<numeric>` | `iota`, `gcd`, `lcm`, `reduce` |
-| `<cmath>` | The C99 `<cmath>` functions resolve in namespace `std`, as [cmath.syn] requires: the classifiers `std::isnan`, `std::isinf`, `std::isfinite`, `std::isnormal` and `std::signbit` are re-declared as `std::` overloads lowered to ESBMC's native FP intrinsics, and `std::ilogb`, `logb`, `scalbn`, `scalbln`, `fma`, `remquo`, `lround`, `llround`, `lrint`, `llrint`, `nexttoward` and `nan` resolve as well (`nexttoward` has no model in ESBMC's libc and returns a nondeterministic value). `fmod`, `remainder` and `remquo` lower to the solver's exact FP remainder rather than being computed as `x - y*(int)(x/y)`, which double-rounded and overflowed the cast for a large quotient |
+| `<cmath>` | The C99 `<cmath>` functions resolve in namespace `std`, as [cmath.syn] requires: the classifiers `std::isnan`, `std::isinf`, `std::isfinite`, `std::isnormal` and `std::signbit` are re-declared as `std::` overloads lowered to ESBMC's native FP intrinsics, and `std::ilogb`, `logb`, `scalbn`, `scalbln`, `fma`, `remquo`, `lround`, `llround`, `lrint`, `llrint`, `nexttoward` and `nan` resolve as well. `fmod`, `remainder` and `remquo` lower to the solver's exact FP remainder rather than being computed as `x - y*(int)(x/y)`, which double-rounded and overflowed the cast for a large quotient |
 | `<complex>`, `<random>` | |
 
 `std::min(double, double)` returns `double`. It was declared to return `int`, so
@@ -415,7 +430,8 @@ does not have; and `jthread`.
 `<cinttypes>`, `<ciso646>`, `<climits>`, `<clocale>`, `<cmath>`, `<csetjmp>`,
 `<csignal>`, `<cstdalign>`, `<cstdarg>`, `<cstdbool>`, `<cstddef>`,
 `<cstdint>`, `<cstdio>`, `<cstdlib>`, `<cstring>`, `<ctgmath>`, `<ctime>`,
-`<cuchar>`, `<cwchar>` and `<cwctype>` are available.
+`<cuchar>`, `<cwchar>` and `<cwctype>` are available. `<csetjmp>` declares
+`std::jmp_buf` and `std::longjmp`.
 `<cstdio>` also declares POSIX `getline`, modelled as returning a fresh buffer
 of nondeterministic bytes read from the stream.
 

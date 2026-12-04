@@ -1,5 +1,7 @@
 #include "python_list_internal.h"
 
+#include <python-frontend/set/python_set.h>
+
 using namespace python_expr;
 using namespace python_list_detail;
 
@@ -50,7 +52,8 @@ python_list::list_eq_target python_list::select_list_eq(
   return {
     eq_tagged_sym,
     {th.tagged_scalar_type_id(long_long_int_type()),
-     th.tagged_scalar_type_id(bool_type())}};
+     th.tagged_scalar_type_id(bool_type()),
+     th.tagged_scalar_type_id(double_type())}};
 }
 
 std::optional<expr2tc> python_list::fast_elem_equality(
@@ -66,8 +69,8 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   const bool lhs_tuple = tuples.is_tuple_type(lhs_type);
   const bool rhs_tuple = tuples.is_tuple_type(rhs_type);
 
-  // Same-type numeric/bool compares directly; mixed numeric promotes both
-  // sides to double first. A tuple compares directly only against the
+  // Same-type numeric/bool compares directly; int against float by exact
+  // value, others as doubles. A tuple compares directly only against the
   // identical tuple type: two tuples whose string members were padded to
   // different widths are different struct sorts, which an equality would not
   // relate. Against a number or a bool a tuple is never equal; the runtime
@@ -78,6 +81,10 @@ std::optional<expr2tc> python_list::fast_elem_equality(
     (is_numeric(lhs_type) || lhs_type == bool_type() || lhs_tuple))
   {
   }
+  else if (
+    expr2tc exact =
+      python_converter::exact_int_float_relation("Eq", lhs_val, rhs_val, true))
+    return exact;
   else if (is_numeric(lhs_type) && is_numeric(rhs_type))
   {
     lhs_val = build_typecast(lhs_val, double_type());
@@ -152,6 +159,29 @@ size_t python_list::eq_float_type_id(
            : 0;
 }
 
+/// `a < b`, `a <= b`, `a > b` and `a >= b` on sets: a subset test, and for the
+/// strict forms also that the converse does not hold.
+static exprt set_ordering(
+  python_converter &converter,
+  const nlohmann::json &element,
+  const symbolt &lhs,
+  const symbolt &rhs,
+  const std::string &op)
+{
+  python_set sets(converter, element);
+  const auto subset = [&](const symbolt &small, const symbolt &large) {
+    return sets.build_set_relation_call(
+      build_symbol(small), build_symbol(large), element, "issubset");
+  };
+  const bool left_in_right = op == "Lt" || op == "LtE";
+  const symbolt &small = left_in_right ? lhs : rhs;
+  const symbolt &large = left_in_right ? rhs : lhs;
+  const exprt contained = subset(small, large);
+  if (op == "LtE" || op == "GtE")
+    return contained;
+  return and_exprt(contained, not_exprt(subset(large, small)));
+}
+
 exprt python_list::compare(
   const exprt &l1,
   const exprt &l2,
@@ -205,13 +235,9 @@ exprt python_list::compare(
     if (!(lhs_is_set && rhs_is_set))
       return gen_boolean(op == "NotEq");
 
-    // Python set ordering (< strict subset, <= subset-or-equal, and the > / >=
-    // supersets) requires proper subset checking, which is not yet modelled.
-    // Reject it explicitly rather than silently returning the Eq/NotEq result,
-    // which would be wrong for these operators.
     if (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE")
-      throw std::runtime_error(
-        "set ordering (<, <=, >, >=) is not yet supported");
+      return set_ordering(
+        converter_, list_value_, *lhs_symbol, *rhs_symbol, op);
 
     symbolt *set_eq_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_eq");
@@ -766,10 +792,107 @@ exprt python_list::compare(
     equality2tc(leqr2, op == "Eq" ? gen_true_expr() : gen_false_expr()));
 }
 
+// Lists, tuples, dicts and class instances share one element type id, so the
+// model can only tell a nested list from them by what the frontend recorded.
+bool python_list::holds_list_lookalike(
+  const std::string &list_id,
+  bool if_unrecorded,
+  int depth) const
+{
+  const auto *recorded = elem_types().find(list_id);
+  if (!recorded || depth <= 0)
+    return if_unrecorded;
+  const type_handler &th = converter_.get_type_handler();
+  const typet list_type = th.get_list_type();
+  // None is stored with size 0, which the model already skips.
+  const typet none_type = pointer_typet(bool_type());
+  return std::any_of(recorded->begin(), recorded->end(), [&](const auto &e) {
+    if (e.second == list_type)
+      return e.first.empty()
+               ? if_unrecorded
+               : holds_list_lookalike(e.first, if_unrecorded, depth - 1);
+    return e.second != none_type && th.type_to_string(e.second).empty();
+  });
+}
+
+bool python_list::compares_as_lists(
+  const exprt &item,
+  const symbolt &item_copy,
+  const exprt &list) const
+{
+  const int depth = get_list_compare_depth();
+  return item_copy.get_type() ==
+           converter_.get_type_handler().get_list_type() &&
+         list.is_symbol() &&
+         !holds_list_lookalike(list.identifier().as_string(), true, depth) &&
+         !(item.is_symbol() &&
+           holds_list_lookalike(item.identifier().as_string(), false, depth));
+}
+
+exprt python_list::contains_list(const exprt &item, const exprt &list)
+{
+  const symbolt *func =
+    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_contains_list");
+  assert(func);
+  symbolt &ret = converter_.create_tmp_symbol(
+    list_value_,
+    "contains_tmp",
+    bool_type(),
+    migrate_expr_back(gen_false_expr()));
+  converter_.add_instruction(code_declt(build_symbol(ret)));
+
+  const type_handler &th = converter_.get_type_handler();
+  auto hash_of = [&th](const typet &t) {
+    constant_exprt id(size_type());
+    id.set_value(integer2binary(
+      std::hash<std::string>{}(th.type_to_string(t)),
+      config.ansi_c.address_width));
+    return id;
+  };
+
+  // The inner lists' element types are not recorded, so keep list_eq's
+  // int/float path open: [1] in [[1.0]] holds in Python.
+  code_function_callt call;
+  call.function() = build_symbol(*func);
+  call.lhs() = build_symbol(ret);
+  call.arguments() = {
+    list,
+    item,
+    hash_of(list.type()),
+    from_integer(get_list_compare_depth(), size_type()),
+    hash_of(double_type())};
+  call.type() = bool_type();
+  call.location() = converter_.get_location_from_decl(list_value_);
+  converter_.add_instruction(call);
+  return build_symbol(ret);
+}
+
+void python_list::refuse_skipped_eq(
+  const exprt &list,
+  const exprt &item,
+  const std::string &operation,
+  const locationt &loc)
+{
+  const std::string id =
+    list.is_symbol() ? list.identifier().as_string() : std::string();
+  const symbolt *sym = converter_.find_symbol(id);
+  const std::vector<std::string> dunders =
+    sym && sym->is_set ? std::vector<std::string>{"__hash__", "__eq__"}
+                       : std::vector<std::string>{"__eq__"};
+  converter_.refuse_skipped_dunder(item.type(), dunders, operation, loc) ||
+    converter_.refuse_skipped_element_dunder(id, dunders, operation, loc);
+}
+
 exprt python_list::contains(const exprt &item, const exprt &list)
 {
+  refuse_skipped_eq(
+    list, item, "'in'", converter_.get_location_from_decl(list_value_));
+
   // Get type and size information for the item
   list_elem_info item_info = get_list_element_info(list_value_, item);
+
+  if (compares_as_lists(item, *item_info.elem_symbol, list))
+    return contains_list(build_symbol(*item_info.elem_symbol), list);
 
   // Find the list_contains function
   const symbolt *list_contains_func =
@@ -831,7 +954,9 @@ exprt python_list::contains(const exprt &item, const exprt &list)
         const typet &stored_type = stored_entry.second;
 
         // Check if stored type is a char array (string)
-        if (stored_type.is_array() && stored_type.subtype() == char_type())
+        if (
+          stored_type.is_array() &&
+          type_utils::is_char_storage(stored_type.subtype()))
         {
           // Use the stored string array type instead of void pointer type
           const type_handler type_handler_ = converter_.get_type_handler();
@@ -901,71 +1026,6 @@ exprt python_list::contains(const exprt &item, const exprt &list)
   return result;
 }
 
-exprt python_list::build_min_max_for_mixed_numeric(
-  const exprt &list_arg,
-  const std::string &list_id,
-  const std::string &func_name,
-  irep_idt comparison_op)
-{
-  const auto *recorded = elem_types().find(list_id);
-  if (!recorded)
-    throw std::runtime_error(func_name + "() arg is an empty sequence");
-
-  const auto &type_info = *recorded;
-  const size_t n = type_info.size();
-
-  pointer_typet obj_ptr_type(
-    converter_.get_type_handler().get_list_element_type());
-  const typet double_t = double_type();
-  locationt loc = converter_.get_location_from_decl(list_value_);
-
-  // Declare a temp symbol, emit its declaration, and return its symbol_expr.
-  auto make_tmp = [&](const std::string &name, const typet &type) -> exprt {
-    symbolt &sym =
-      converter_.create_tmp_symbol(list_value_, name, type, exprt());
-    code_declt decl(build_symbol(sym));
-    decl.location() = loc;
-    converter_.add_instruction(decl);
-    return build_symbol(sym);
-  };
-
-  // Access element i from the list and return it promoted to double.
-  auto get_elem_as_double = [&](size_t i) -> exprt {
-    typet orig_type = type_info[i].second;
-    exprt list_at = build_list_at_call(
-      list_arg, from_integer(BigInt(i), size_type()), list_value_);
-    exprt obj = make_tmp("$list_obj$", obj_ptr_type);
-    code_assignt assign_obj(obj, list_at);
-    assign_obj.location() = loc;
-    converter_.add_instruction(assign_obj);
-    exprt val = extract_pyobject_value(obj, orig_type);
-    return orig_type.is_floatbv() ? val : build_typecast(val, double_t);
-  };
-
-  exprt result = make_tmp("$minmax_result$", double_t);
-  code_assignt init(result, get_elem_as_double(0));
-  init.location() = loc;
-  converter_.add_instruction(init);
-
-  for (size_t i = 1; i < n; i++)
-  {
-    exprt elem = make_tmp("$minmax_elem$", double_t);
-    code_assignt assign_elem(elem, get_elem_as_double(i));
-    assign_elem.location() = loc;
-    converter_.add_instruction(assign_elem);
-
-    exprt condition(comparison_op, bool_type());
-    condition.copy_to_operands(elem, result);
-    code_ifthenelset ite;
-    ite.cond() = condition;
-    ite.then_case() = code_assignt(result, elem);
-    ite.location() = loc;
-    ite.location().property("skipped");
-    converter_.add_instruction(ite);
-  }
-
-  return result;
-}
 
 // list.count(x) / list.index(x): both pass (list, &value, type_id, size) to a
 // C model that walks the list comparing elements (same plumbing as remove), and
@@ -978,6 +1038,8 @@ exprt python_list::build_count_index_list_call(
   const std::string &func_id)
 {
   list_elem_info elem_info = get_list_element_info(op, elem);
+  refuse_skipped_eq(
+    build_symbol(list), elem, "list.count()", elem_info.location);
 
   const symbolt *func = converter_.symbol_table().find_symbol(func_id);
   if (!func)
@@ -986,7 +1048,7 @@ exprt python_list::build_count_index_list_call(
   exprt element_arg;
   if (
     elem_info.elem_symbol->get_type().is_pointer() &&
-    elem_info.elem_symbol->get_type().subtype() == char_type())
+    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
@@ -1023,6 +1085,8 @@ exprt python_list::build_index_list_call(
   // asserting __ESBMC_list_index model, which fires an uncatchable property
   // violation. Mirrors the dict KeyError and list.remove ValueError lowerings.
   list_elem_info elem_info = get_list_element_info(op, elem);
+  refuse_skipped_eq(
+    build_symbol(list), elem, "list.index()", elem_info.location);
 
   const symbolt *find_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_try_find_index");
@@ -1033,7 +1097,7 @@ exprt python_list::build_index_list_call(
   exprt element_arg;
   if (
     elem_info.elem_symbol->get_type().is_pointer() &&
-    elem_info.elem_symbol->get_type().subtype() == char_type())
+    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
@@ -1086,6 +1150,8 @@ exprt python_list::build_index_range_list_call(
   const exprt &end)
 {
   list_elem_info elem_info = get_list_element_info(op, elem);
+  refuse_skipped_eq(
+    build_symbol(list), elem, "list.index()", elem_info.location);
 
   const symbolt *func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_index_range");
@@ -1096,7 +1162,7 @@ exprt python_list::build_index_range_list_call(
   exprt element_arg;
   if (
     elem_info.elem_symbol->get_type().is_pointer() &&
-    elem_info.elem_symbol->get_type().subtype() == char_type())
+    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));

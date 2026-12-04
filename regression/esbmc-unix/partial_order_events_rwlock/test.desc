@@ -1,0 +1,7 @@
+CORE
+main.c
+--partial-order --program-only
+^/\* \d+ \*/ Thread 0 file .*main\.c line 8 .*\nRDLOCK c:@rw$
+^/\* \d+ \*/ Thread 0 file .*main\.c line 10 .*\nUNLOCK c:@rw$
+^/\* \d+ \*/ Thread 0 file .*main\.c line 11 .*\nLOCK c:@rw$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

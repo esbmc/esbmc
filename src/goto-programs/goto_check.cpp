@@ -2,6 +2,7 @@
 #include <cctype>
 #include <util/lang/c_builtins.h>
 #include <util/lang/c_expr2string.h>
+#include <util/lang/c_types.h>
 #include <langapi/language_util.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/array_name.h>
@@ -24,6 +25,8 @@ public:
     : ns(_ns),
       options(_options),
       disable_bounds_check(options.get_bool_option("no-bounds-check")),
+      disable_pointer_arith_check(
+        options.get_bool_option("no-pointer-arith-check")),
       disable_pointer_check(options.get_bool_option("no-pointer-check")),
       disable_div_by_zero_check(
         options.get_bool_option("no-div-by-zero-check")),
@@ -39,7 +42,8 @@ public:
       enable_is_instance_check(options.get_bool_option("is-instance-check")),
       enable_clz_zero_check(options.get_bool_option("clz-zero-check")),
       disable_fp_conversion_check(
-        options.get_bool_option("no-fp-conversion-check"))
+        options.get_bool_option("no-fp-conversion-check")),
+      disable_fp_overflow_check(options.get_bool_option("no-fp-overflow-check"))
   {
   }
 
@@ -57,15 +61,34 @@ protected:
     const locationt &loc,
     bool address);
 
+  /// Check the index2t @p index whose address is formed (#10787).
+  void check_index_address(
+    const expr2tc &index,
+    guard2tc &guard,
+    const locationt &loc,
+    bool one_past);
+
   void div_by_zero_check(
     const expr2tc &expr,
     const guard2tc &guard,
     const locationt &loc);
 
+  /// @p address: @p expr only forms an address; @p one_past: the address may
+  /// also be one past the last element (C11 6.5.6p8).
   void bounds_check(
     const expr2tc &expr,
     const guard2tc &guard,
-    const locationt &loc);
+    const locationt &loc,
+    bool address = false,
+    bool one_past = false);
+
+  void add_index_claims(
+    const index2t &ind,
+    const type2tc &t,
+    const guard2tc &guard,
+    const locationt &loc,
+    bool address,
+    bool one_past);
 
   void pointer_rel_check(
     const expr2tc &expr,
@@ -148,6 +171,7 @@ protected:
   std::set<expr2tc> assertions;
 
   bool disable_bounds_check;
+  bool disable_pointer_arith_check;
   bool disable_pointer_check;
   bool disable_div_by_zero_check;
   bool disable_pointer_relation_check;
@@ -159,6 +183,7 @@ protected:
   bool enable_is_instance_check;
   bool enable_clz_zero_check;
   bool disable_fp_conversion_check;
+  bool disable_fp_overflow_check;
 };
 
 void goto_checkt::div_by_zero_check(
@@ -194,7 +219,7 @@ void goto_checkt::float_overflow_check(
   const guard2tc &guard,
   const locationt &loc)
 {
-  if (!enable_overflow_check)
+  if (!enable_overflow_check || disable_fp_overflow_check)
     return;
 
   // First, check type.
@@ -437,6 +462,18 @@ solidity_skips_overflow_check(const expr2tc &expr, const locationt &loc)
          (loc.get("#sol_unchecked") == "1" || is_shl2t(expr));
 }
 
+/* Atomic read-modify-write on a signed type wraps silently (C11 7.17.7.5p3;
+ * GCC gives its __sync/__atomic builtins the same semantics). Their names are
+ * reserved, so a body under one is the frontend's model of that builtin. */
+static bool wraps_signed(const expr2tc &expr, const locationt &loc)
+{
+  const std::string &function = loc.function().as_string();
+  return is_signedbv_type(expr->type) &&
+         (has_prefix(function, "__sync_") ||
+          has_prefix(function, "__atomic_") ||
+          has_prefix(function, "__c11_atomic_"));
+}
+
 static expr2tc overflow_expr(const expr2tc &expr)
 {
   if (is_neg2t(expr))
@@ -445,6 +482,39 @@ static expr2tc overflow_expr(const expr2tc &expr)
   if (is_abs2t(expr))
     return overflow_neg2tc(to_abs2t(expr).value);
   return overflow2tc(expr);
+}
+
+// The claim that `expr` does not overflow. Before C++20, [expr.shift]/2
+// (CWG 1457, which clang also applies to C++98) defines a signed shift of a
+// non-negative E1 when E1 * 2^E2 fits the corresponding unsigned type, so only
+// shifting a bit past the top overflows; `1 << 31` does not. A negative E1 or
+// an out-of-range E2 is the undefined-shift check's.
+static expr2tc no_overflow_claim(const expr2tc &expr)
+{
+  if (
+    !is_shl2t(expr) || !is_signedbv_type(*expr->get_sub_expr(0)) ||
+    config.language.cpp_std < cxx_stdt::cpp98)
+  {
+    expr2tc overflow = overflow_expr(expr);
+    make_not(overflow);
+    return overflow;
+  }
+  const expr2tc &e1 = to_shl2t(expr).side_1;
+  const expr2tc &e2 = to_shl2t(expr).side_2;
+  const type2tc u = get_uint_type(e1->type->get_width());
+  const expr2tc width =
+    constant_int2tc(e2->type, BigInt(e1->type->get_width()));
+  return or2tc(
+    or2tc(
+      lessthan2tc(e1, gen_zero(e1->type)),
+      or2tc(
+        lessthan2tc(e2, gen_zero(e2->type)), greaterthanequal2tc(e2, width))),
+    lessthanequal2tc(
+      typecast2tc(u, e1),
+      lshr2tc(
+        u,
+        constant_int2tc(u, power(2, e1->type->get_width()) - 1),
+        typecast2tc(u, e2))));
 }
 
 void goto_checkt::overflow_check(
@@ -461,7 +531,7 @@ void goto_checkt::overflow_check(
   if (is_lshr2t(expr) || is_ashr2t(expr))
     return;
 
-  if (solidity_skips_overflow_check(expr, loc))
+  if (solidity_skips_overflow_check(expr, loc) || wraps_signed(expr, loc))
     return;
 
   // First, check type.
@@ -489,12 +559,8 @@ void goto_checkt::overflow_check(
     config.language.cpp_std >= cxx_stdt::cpp20)
     return;
 
-  // add overflow subgoal
-  expr2tc overflow = overflow_expr(expr);
-  make_not(overflow);
-
   add_guarded_claim(
-    overflow,
+    no_overflow_claim(expr),
     "arithmetic overflow on " + get_expr_id(expr),
     "overflow",
     loc,
@@ -1129,15 +1195,71 @@ static bool may_be_over_allocated(const expr2tc &expr, const namespacet &ns)
   return false;
 }
 
+// An unsigned index widened to a signed type cannot be negative; --ir does
+// not know that (#9225).
+static bool is_widened_unsigned(const expr2tc &index)
+{
+  return is_typecast2t(index) &&
+         is_unsignedbv_type(to_typecast2t(index).from) &&
+         to_typecast2t(index).from->type->get_width() <
+           index->type->get_width();
+}
+
+// A VLA's size may not fit the index type (#8048), so compare in a type that
+// holds both.
+static expr2tc
+address_upper_bound(const expr2tc &index, const expr2tc &size, bool one_past)
+{
+  type2tc wide = get_int_type(
+    std::max(index->type->get_width(), size->type->get_width()) + 1);
+  expr2tc i = typecast2tc(wide, index);
+  expr2tc n = typecast2tc(wide, size);
+  return one_past ? lessthanequal2tc(i, n) : lessthan2tc(i, n);
+}
+
+void goto_checkt::add_index_claims(
+  const index2t &ind,
+  const type2tc &t,
+  const guard2tc &guard,
+  const locationt &loc,
+  bool address,
+  bool one_past)
+{
+  std::string name = (address ? "pointer arithmetic out of bounds: "
+                              : "array bounds violated: ") +
+                     array_name(ns, ind.source_value);
+  const std::string property = address ? "pointer arithmetic" : "array bounds";
+  const expr2tc &the_index = ind.index;
+
+  // Lower bound: index must be non-negative (>= 0)
+  expr2tc zero = gen_zero(the_index->type);
+  assert(!is_nil_expr(zero));
+
+  if (!(address && is_widened_unsigned(the_index)))
+  {
+    expr2tc lower = greaterthanequal2tc(the_index, zero);
+    add_guarded_claim(lower, name + " lower bound", property, loc, guard);
+  }
+
+  assert(is_array_type(t) || is_vector_type(t));
+
+  const expr2tc &array_size = is_array_type(t) ? to_array_type(t).array_size
+                                               : to_vector_type(t).array_size;
+
+  const expr2tc upper =
+    address ? address_upper_bound(the_index, array_size, one_past)
+            : lessthan2tc(the_index, typecast2tc(the_index->type, array_size));
+  add_guarded_claim(upper, name + " upper bound", property, loc, guard);
+}
+
 void goto_checkt::bounds_check(
   const expr2tc &expr,
   const guard2tc &guard,
-  const locationt &loc)
+  const locationt &loc,
+  bool address,
+  bool one_past)
 {
-  (void)guard;
-  (void)loc;
-
-  if (disable_bounds_check)
+  if (disable_bounds_check || (address && disable_pointer_arith_check))
     return;
 
   if (!is_index2t(expr))
@@ -1179,26 +1301,7 @@ void goto_checkt::bounds_check(
   if (is_array_type(t) && to_array_type(t).size_is_infinite)
     return;
 
-  std::string name =
-    "array bounds violated: " + array_name(ns, ind.source_value);
-  const expr2tc &the_index = ind.index;
-
-  // Lower bound: index must be non-negative (>= 0)
-  expr2tc zero = gen_zero(the_index->type);
-  assert(!is_nil_expr(zero));
-
-  expr2tc lower = greaterthanequal2tc(the_index, zero);
-  add_guarded_claim(lower, name + " lower bound", "array bounds", loc, guard);
-
-  assert(is_array_type(t) || is_vector_type(t));
-
-  const expr2tc &array_size = is_array_type(t) ? to_array_type(t).array_size
-                                               : to_vector_type(t).array_size;
-
-  // Cast size to index type
-  expr2tc casted_size = typecast2tc(the_index->type, array_size);
-  expr2tc upper = lessthan2tc(the_index, casted_size);
-  add_guarded_claim(upper, name + " upper bound", "array bounds", loc, guard);
+  add_index_claims(ind, t, guard, loc, address, one_past);
 }
 
 void goto_checkt::add_guarded_claim(
@@ -1231,6 +1334,17 @@ void goto_checkt::add_guarded_claim(
   }
 }
 
+void goto_checkt::check_index_address(
+  const expr2tc &index,
+  guard2tc &guard,
+  const locationt &loc,
+  bool one_past)
+{
+  check_rec(to_index2t(index).source_value, guard, loc, true);
+  check_rec(to_index2t(index).index, guard, loc, false);
+  bounds_check(index, guard, loc, true, one_past);
+}
+
 void goto_checkt::check_rec(
   const expr2tc &expr,
   guard2tc &guard,
@@ -1249,8 +1363,8 @@ void goto_checkt::check_rec(
       break;
 
     case expr2t::index_id:
-      check_rec(to_index2t(expr).source_value, guard, loc, true);
-      check_rec(to_index2t(expr).index, guard, loc, false);
+      // The element is designated, not read: &a[i].f needs i < size.
+      check_index_address(expr, guard, loc, false);
       break;
 
     default:
@@ -1265,11 +1379,28 @@ void goto_checkt::check_rec(
   switch (expr->expr_id)
   {
   case expr2t::address_of_id:
-    check_rec(to_address_of2t(expr).ptr_obj, guard, loc, true);
+  {
+    expr2tc obj = to_address_of2t(expr).ptr_obj;
+    // The frontend writes &a[i] of array type as &a[i][0]; the zero indexes add
+    // no offset, so a[i] keeps the one-past allowance below.
+    while (is_index2t(obj) && is_index2t(to_index2t(obj).source_value) &&
+           is_constant_int2t(to_index2t(obj).index) &&
+           to_constant_int2t(to_index2t(obj).index).value.is_zero())
+      obj = to_index2t(obj).source_value;
+    if (!is_index2t(obj))
+    {
+      check_rec(obj, guard, loc, true);
+      return;
+    }
+    // &a[i] is a + i, which may point one past the end (C11 6.5.6p8).
+    check_index_address(obj, guard, loc, true);
     return;
+  }
 
   case expr2t::and_id:
   case expr2t::or_id:
+  // `a => b` evaluates b only under a, as `a && b` does (#10941).
+  case expr2t::implies_id:
   {
     assert(is_bool_type(expr));
 
@@ -1325,6 +1456,7 @@ void goto_checkt::check_rec(
 
   case expr2t::forall_id:
   case expr2t::exists_id:
+  case expr2t::array_lambda_id:
     // A quantifier binds a fresh logical variable ranging over its whole type;
     // its body is a pure predicate, not executed code. Runtime safety checks
     // (bounds, overflow, div-by-zero) over the bound variable are meaningless
@@ -1439,13 +1571,28 @@ static bool has_checked_operand(const expr2tc &code)
          is_code_cpp_delete2t(code) || is_code_cpp_del_array2t(code);
 }
 
+/// The first instruction from @p it that k-induction did not add. Its havocs
+/// and entry-condition ASSUME restate expressions the program evaluates, and
+/// checks, elsewhere; a check placed on them would run in the base case too,
+/// on the state before the loop.
+static goto_programt::instructionst::iterator skip_inductive_step(
+  goto_programt::instructionst::iterator it,
+  goto_programt::instructionst::iterator end)
+{
+  while (it != end && it->inductive_step_instruction)
+    ++it;
+  return it;
+}
+
 void goto_checkt::goto_check(goto_programt &goto_program)
 {
+  const goto_programt::instructionst::iterator end =
+    goto_program.instructions.end();
   // Not a ranged loop because we need it to be an iterator :/
   for (goto_programt::instructionst::iterator it =
-         goto_program.instructions.begin();
-       it != goto_program.instructions.end();
-       ++it)
+         skip_inductive_step(goto_program.instructions.begin(), end);
+       it != end;
+       it = skip_inductive_step(std::next(it), end))
   {
     goto_programt::instructiont &i = *it;
     const locationt &loc = i.location;

@@ -139,8 +139,8 @@ exprt python_converter::compare_constants_internal(
   {
     // Check if both are char arrays (strings)
     if (
-      lhs.type().subtype() == char_type() &&
-      rhs.type().subtype() == char_type())
+      type_utils::is_char_storage(lhs.type().subtype()) &&
+      type_utils::is_char_storage(rhs.type().subtype()))
     {
       if (is_class_object(lhs) || is_class_object(rhs))
         return compare_class_objects(op, lhs, rhs);
@@ -262,12 +262,14 @@ exprt python_converter::handle_type_mismatches(
     return nil_exprt();
 
   // Check if both are string types (either array or pointer to char)
-  bool lhs_is_string =
-    (lhs.type().is_array() && lhs.type().subtype() == char_type()) ||
-    (lhs.type().is_pointer() && lhs.type().subtype() == char_type());
-  bool rhs_is_string =
-    (rhs.type().is_array() && rhs.type().subtype() == char_type()) ||
-    (rhs.type().is_pointer() && rhs.type().subtype() == char_type());
+  bool lhs_is_string = (lhs.type().is_array() &&
+                        type_utils::is_char_storage(lhs.type().subtype())) ||
+                       (lhs.type().is_pointer() &&
+                        type_utils::is_char_storage(lhs.type().subtype()));
+  bool rhs_is_string = (rhs.type().is_array() &&
+                        type_utils::is_char_storage(rhs.type().subtype())) ||
+                       (rhs.type().is_pointer() &&
+                        type_utils::is_char_storage(rhs.type().subtype()));
 
   // If both are strings (regardless of array vs pointer), let strcmp handle it
   if (lhs_is_string && rhs_is_string)
@@ -281,8 +283,10 @@ exprt python_converter::handle_type_mismatches(
   if (lhs.type().is_array() && rhs.type().is_array())
   {
     // Check if these are different semantic types (list vs string)
-    bool lhs_is_string_array = (lhs.type().subtype() == char_type());
-    bool rhs_is_string_array = (rhs.type().subtype() == char_type());
+    bool lhs_is_string_array =
+      (type_utils::is_char_storage(lhs.type().subtype()));
+    bool rhs_is_string_array =
+      (type_utils::is_char_storage(rhs.type().subtype()));
 
     // If one is a string array and the other is not, they're different types
     if (lhs_is_string_array != rhs_is_string_array)
@@ -319,7 +323,7 @@ static bool either_is_string(const exprt &lhs, const exprt &rhs)
 static bool is_constant_char_array(const exprt &expr)
 {
   return expr.is_constant() && expr.type().is_array() &&
-         expr.type().subtype() == char_type();
+         type_utils::is_char_storage(expr.type().subtype());
 }
 
 // A pointer to the characters of `expr`, reading an Any (void *) operand as
@@ -327,7 +331,8 @@ static bool is_constant_char_array(const exprt &expr)
 static exprt char_pointer_of(const exprt &expr)
 {
   exprt ptr = expr.type().is_pointer() ? expr : address_of_exprt(expr);
-  if (ptr.type().subtype().is_empty())
+  // An Optional[str] points to a char array; index its chars, not arrays.
+  if (ptr.type().subtype().is_empty() || ptr.type().subtype().is_array())
     ptr = typecast_exprt(ptr, gen_pointer_type(char_type()));
   return ptr;
 }
@@ -808,11 +813,25 @@ static bool is_constant_index(const nlohmann::json &slice)
          index["value"].is_number_integer();
 }
 
-/// True when every read of `name` in `node` indexes it by a constant, so no
-/// statement can replace one of its elements.
+/// Whether @p node is `x, y = name`, which copies the elements of `name`.
+static bool unpacks_name(const nlohmann::json &node, const std::string &name)
+{
+  if (
+    !node.is_object() || node.value("_type", "") != "Assign" ||
+    node["targets"].size() != 1 || node["value"].value("_type", "") != "Name" ||
+    node["value"]["id"] != name)
+    return false;
+  const std::string target = node["targets"][0].value("_type", "");
+  return target == "Tuple" || target == "List";
+}
+
+/// True when every read of `name` in `node` indexes it by a constant or
+/// unpacks it, so no statement can replace one of its elements.
 static bool
 only_read_by_constant_index(const nlohmann::json &node, const std::string &name)
 {
+  if (unpacks_name(node, name))
+    return only_read_by_constant_index(node["targets"], name);
   if (node.is_object())
   {
     const std::string kind = node.value("_type", "");
@@ -849,6 +868,67 @@ folded_list_element(const nlohmann::json &module, const nlohmann::json &node)
   return element;
 }
 
+static bool has_starred(const nlohmann::json &elts)
+{
+  return std::any_of(elts.begin(), elts.end(), [](const nlohmann::json &e) {
+    return e.value("_type", "") == "Starred";
+  });
+}
+
+/// The list and element index that a top-level `x, y = list` binds to
+/// @p name when no other statement binds it, or {"", -1}.
+static std::pair<std::string, long long>
+unpacked_element(const nlohmann::json &module, const std::string &name)
+{
+  for (const auto &stmt : module["body"])
+  {
+    if (
+      stmt.value("_type", "") != "Assign" ||
+      stmt["value"].value("_type", "") != "Name")
+      continue;
+    const std::string list = stmt["value"]["id"].get<std::string>();
+    if (!unpacks_name(stmt, list) || has_starred(stmt["targets"][0]["elts"]))
+      continue;
+    const nlohmann::json &elts = stmt["targets"][0]["elts"];
+    const bool bound_here_only = json_utils::count_name_bindings(stmt, name) ==
+                                 json_utils::count_name_bindings(module, name);
+    for (std::size_t i = 0; bound_here_only && i < elts.size(); ++i)
+      if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
+        return {list, static_cast<long long>(i)};
+  }
+  return {"", -1};
+}
+
+/// "list[i]" when @p node reads element i of a module-level list literal whose
+/// elements are never replaced: `list[i]` with a constant i, or a name bound
+/// only by a top-level `x, y = list`. "" otherwise.
+static std::string
+list_element_read(const nlohmann::json &module, const nlohmann::json &node)
+{
+  std::pair<std::string, long long> element{"", -1};
+  if (
+    node.value("_type", "") == "Subscript" &&
+    node["value"].value("_type", "") == "Name" &&
+    node["slice"].value("_type", "") == "Constant" &&
+    node["slice"]["value"].is_number_integer())
+    element = {
+      node["value"]["id"].get<std::string>(),
+      node["slice"]["value"].get<long long>()};
+  else if (node.value("_type", "") == "Name")
+    element = unpacked_element(module, node["id"].get<std::string>());
+  const auto &[list, index] = element;
+  const nlohmann::json *value =
+    list.empty() ? nullptr : json_utils::top_level_value(module, list);
+  if (
+    !value || value->value("_type", "") != "List" ||
+    has_starred((*value)["elts"]) || index < 0 ||
+    index >= static_cast<long long>((*value)["elts"].size()) ||
+    json_utils::count_name_bindings(module, list) != 1 ||
+    !only_read_by_constant_index(module, list))
+    return "";
+  return list + "[" + std::to_string(index) + "]";
+}
+
 /// The module-level name that owns the object `node` denotes, or "" when that
 /// is not provable from the AST. Each name on the way must be bound exactly
 /// once in the whole module, by a top-level statement, and every name but the
@@ -860,6 +940,8 @@ static std::string
 sole_object_owner(const nlohmann::json &module, const nlohmann::json &node)
 {
   if (std::string element = folded_list_element(module, node); !element.empty())
+    return element;
+  if (std::string element = list_element_read(module, node); !element.empty())
     return element;
   std::set<std::string> seen;
   for (const nlohmann::json *name = &node; name->value("_type", "") == "Name";)
@@ -980,7 +1062,40 @@ expr2tc python_converter::build_is_equality(
     return or2tc(
       equality2tc(lhs2, rhs2), and2tc(isnan2tc(lhs2), isnan2tc(rhs2)));
 
+  refuse_uncached_int_identity(lhs2, rhs2, left, right);
   return equality2tc(lhs2, rhs2);
+}
+
+/// CPython caches the ints -5..256, so two equal ints there are one object
+/// and two unequal ints never are. Two equal ints outside it may be one object
+/// or two, which the model does not track, so that case is refused (#9298).
+void python_converter::refuse_uncached_int_identity(
+  const expr2tc &lhs,
+  const expr2tc &rhs,
+  const nlohmann::json &left,
+  const nlohmann::json &right)
+{
+  const bool python_int =
+    lhs->type == migrate_type(long_long_int_type()) ||
+    lhs->type == migrate_type(type_handler::python_int_typet());
+  const bool same_name = left.value("_type", "") == "Name" &&
+                         right.value("_type", "") == "Name" &&
+                         left["id"] == right["id"];
+  if (!python_int || rhs->type != lhs->type || same_name)
+    return;
+  const std::string refusal =
+    "Unsupported: 'is' between two equal ints outside -5..256 that are not "
+    "known to be one object";
+  if (!can_emit_operand_statement())
+    throw std::runtime_error(refusal);
+  const expr2tc cached = and2tc(
+    greaterthanequal2tc(lhs, constant_int2tc(lhs->type, BigInt(-5))),
+    lessthanequal2tc(lhs, constant_int2tc(lhs->type, BigInt(256))));
+  code_assertt check(migrate_expr_back(or2tc(notequal2tc(lhs, rhs), cached)));
+  check.location() = get_location_from_decl(left);
+  check.location().user_provided(true);
+  check.location().comment(refusal);
+  current_block->copy_to_operands(check);
 }
 
 std::optional<std::pair<exprt, std::string>>
@@ -1176,6 +1291,65 @@ exprt python_converter::handle_erased_type_comparison(
   return op == "Is" || op == "Eq" ? result : not_exprt(result);
 }
 
+// The classes `elts` names, or none unless each element names a class.
+static std::vector<std::string>
+named_classes(const nlohmann::json &elts, const nlohmann::json &ast)
+{
+  std::vector<std::string> classes;
+  for (const auto &elt : elts)
+  {
+    if (elt.value("_type", "") != "Name")
+      return {};
+    const std::string id = elt["id"];
+    if (!type_utils::is_type_identifier(id) && !json_utils::is_class(id, ast))
+      return {};
+    classes.push_back(id);
+  }
+  return classes;
+}
+
+exprt python_converter::listed_class_value(const nlohmann::json &node)
+{
+  if (
+    node.value("_type", "") != "Subscript" ||
+    node["value"].value("_type", "") != "List")
+    return nil_exprt();
+  const nlohmann::json &slice = node["slice"];
+  const std::string kind = slice.value("_type", "");
+  // The index is converted again, so it must have no side effects.
+  if (kind != "Name" && kind != "Constant" && kind != "UnaryOp")
+    return nil_exprt();
+  if (kind == "UnaryOp" && slice["operand"].value("_type", "") != "Constant")
+    return nil_exprt();
+
+  const std::vector<std::string> classes =
+    named_classes(node["value"]["elts"], *ast_json);
+  if (classes.empty())
+    return nil_exprt();
+  const exprt index = get_expr(slice);
+  if (!type_utils::is_integer_type(index.type()))
+    return nil_exprt();
+
+  // An index out of range already raised IndexError where the subscript
+  // itself was converted, so the last class needs no test of its own.
+  const std::size_t n = classes.size();
+  const auto at = [&](long long i) {
+    exprt eq("=", bool_type());
+    eq.copy_to_operands(index, from_integer(i, index.type()));
+    return eq;
+  };
+  exprt cls = class_value(classes.back());
+  for (std::size_t k = n - 1; k-- > 0;)
+  {
+    const long long pos = static_cast<long long>(k);
+    cls = if_exprt(
+      or_exprt(at(pos), at(pos - static_cast<long long>(n))),
+      class_value(classes[k]),
+      cls);
+  }
+  return cls;
+}
+
 exprt python_converter::handle_type_comparison(
   const std::string &op,
   const exprt &lhs,
@@ -1198,6 +1372,17 @@ exprt python_converter::handle_type_comparison(
       "type() of a value whose class is not known statically is compared "
       "as nondet");
     return side_effect_expr_nondett(bool_type());
+  }
+  const exprt left_listed = listed_class_value(left);
+  const exprt right_listed = listed_class_value(right);
+  if (left_listed.is_not_nil() || right_listed.is_not_nil())
+  {
+    const exprt listed = compare_class_values(
+      op,
+      left_listed.is_nil() ? lhs : left_listed,
+      right_listed.is_nil() ? rhs : right_listed);
+    if (listed.is_not_nil())
+      return listed;
   }
   return handle_type_identity_check(op, lhs, rhs, left, right);
 }
@@ -1299,7 +1484,8 @@ static bool may_hold_class(const exprt &expr)
 {
   const typet &t = expr.type();
   return (t.is_array() || t.is_pointer()) &&
-         (t.subtype() == char_type() || t.subtype().id() == "empty");
+         (type_utils::is_char_storage(t.subtype()) ||
+          t.subtype().id() == "empty");
 }
 
 /// Whether an operand the fold could not resolve to a class may still be
@@ -1329,7 +1515,7 @@ static void refuse_possible_class(
   const std::string kind = node.value("_type", "");
   if (
     !resolved && (type.is_array() || type.is_pointer()) &&
-    type.subtype() == char_type() && kind != "Constant" &&
+    type_utils::is_char_storage(type.subtype()) && kind != "Constant" &&
     kind != "JoinedStr" && !is_type_call(node))
     throw std::runtime_error(
       "Unsupported: 'is' between a class and a value that may hold one");

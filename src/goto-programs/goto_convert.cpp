@@ -74,6 +74,9 @@ void goto_convertt::declare_skipped_locals(
     {
       code_declt decl(stack[k].op0());
       decl.location() = location;
+      // mark_decl_as_non_det must give it a nondet value even when the
+      // symbol has an initializer: the jump bypasses that initializer.
+      decl.location().set("#skipped_init", true);
       copy(decl, DECL, dest);
     }
 }
@@ -817,6 +820,35 @@ bool goto_convertt::rewrite_vla_decl(typet &var_type, goto_programt &dest)
   return res;
 }
 
+void goto_convertt::check_vla_pointee_bounds(
+  const typet &ptr_type,
+  const locationt &loc,
+  goto_programt &dest)
+{
+  if (!ptr_type.is_pointer() || options.get_bool_option("no-vla-size-check"))
+    return;
+
+  const typet *t = &ptr_type;
+  while (t->is_pointer())
+    t = &t->subtype();
+
+  // C11 6.7.6.2p5: a VLA bound must evaluate to a value greater than zero
+  while (t->is_array())
+  {
+    const exprt &size = to_array_type(*t).size();
+    if (size.is_symbol())
+    {
+      expr2tc dim;
+      migrate_expr(size, dim);
+      goto_programt::targett tgt = dest.add_instruction(ASSERT);
+      tgt->guard = greaterthan2tc(dim, gen_zero(dim->type));
+      tgt->location = loc;
+      tgt->location.comment("VLA array dimension must be greater than zero");
+    }
+    t = &t->subtype();
+  }
+}
+
 void goto_convertt::generate_dynamic_size_vla(
   exprt &var,
   const locationt &loc,
@@ -1337,6 +1369,8 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
     generate_dynamic_size_vla(
       var, new_code.location(), dest, s->mode == "Python");
 
+  check_vla_pointee_bounds(var.type(), new_code.location(), dest);
+
   if (!initializer.is_nil())
     convert_decl_initializer(var, initializer, new_code, *s, dest);
 
@@ -1444,6 +1478,26 @@ bool goto_convertt::has_atomic_read(const exprt &expr, const namespacet &ns)
     if (has_atomic_read(*it, ns))
       return true;
   return false;
+}
+
+bool goto_convertt::is_atomic_symbol(const expr2tc &expr, const namespacet &ns)
+{
+  if (!is_symbol2t(expr))
+    return false;
+  const symbolt *sym = ns.lookup(to_symbol2t(expr).thename);
+  return sym && sym->get_type().get_bool("#atomic");
+}
+
+bool goto_convertt::has_atomic_read(const expr2tc &expr, const namespacet &ns)
+{
+  if (is_nil_expr(expr) || is_address_of2t(expr))
+    return false;
+  if (is_atomic_symbol(expr, ns))
+    return true;
+  bool found = false;
+  expr->foreach_operand(
+    [&](const expr2tc &op) { found = found || has_atomic_read(op, ns); });
+  return found;
 }
 
 /// Walks @p expr depth-first and inserts into @p out one entry per distinct
@@ -2018,13 +2072,15 @@ void goto_convertt::convert_while(const codet &code, goto_programt &dest)
 
   goto_programt tmp_branch;
   const std::size_t stack_size = targets.destructor_stack.size();
-  generate_conditional_branch(gen_not(*cond), z, location, tmp_branch);
+  generate_conditional_branch(boolean_negate(*cond), z, location, tmp_branch);
 
   kill_condition_temporaries(stack_size, location, tmp_branch, tmp_z);
 
   // do the v label
   goto_programt::targett v = tmp_branch.instructions.begin();
+  const bool operand = v->location.is_short_circuit_operand();
   v->location = code.location();
+  v->location.set_short_circuit_operand(operand);
 
   // do the y label
   goto_programt tmp_y;
@@ -2242,11 +2298,14 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
       options.get_option("witness-output-yaml") != "")
       for (const auto &op : case_ops)
       {
+        // A GNU case range is named by its low bound.
         BigInt val;
-        if (!to_integer(op, val))
+        if (!to_integer(op.id() == "case_range" ? op.op0() : op, val))
           x->switch_case_ids.push_back(integer2string(val));
       }
   }
+
+  evaluate_unguarded_switch_value(argument, code.location(), tmp_cases);
 
   {
     goto_programt::targett d_jump = tmp_cases.add_instruction();
@@ -2263,6 +2322,21 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
 
   // restore old targets
   old_targets.restore(targets);
+}
+
+// C11 6.8.4.2: the controlling expression is evaluated even when no case guard
+// reads it, so its checks (e.g. a NULL dereference) must still fire.
+void goto_convertt::evaluate_unguarded_switch_value(
+  const exprt &value,
+  const locationt &location,
+  goto_programt &dest)
+{
+  if (!targets.cases.empty())
+    return;
+
+  code_expressiont eval(value);
+  eval.location() = location;
+  copy(eval, OTHER, dest);
 }
 
 void goto_convertt::convert_break(const code_breakt &code, goto_programt &dest)
@@ -2616,7 +2690,7 @@ void goto_convertt::generate_ifthenelse(
   // v: if(!c) goto z/y;
   goto_programt tmp_v;
   generate_conditional_branch(
-    gen_not(guard), has_else ? y : z, location, tmp_v);
+    boolean_negate(guard), has_else ? y : z, location, tmp_v);
 
   // w: P;
   goto_programt tmp_w;
@@ -2668,8 +2742,7 @@ void goto_convertt::convert_ifthenelse(const codet &c, goto_programt &dest)
     code_ifthenelset new_if0, new_if1;
     new_if0.op0() = code.cond().op0();
     new_if1.op0() = code.cond().op1();
-    new_if0.location() = location;
-    new_if1.location() = location;
+    new_if0.location() = new_if1.location() = short_circuit_operand(location);
     new_if0.set("#short_circuit", true);
     new_if1.set("#short_circuit", true);
     new_if1.op1() = code.then_case();
@@ -2763,10 +2836,11 @@ void goto_convertt::generate_conditional_branch(
   const locationt &location,
   goto_programt &dest)
 {
-  if (guard.id() == "not")
+  // Swap targets only for && or ||, which split below. Around any other
+  // condition, optimize_guarded_gotos refolds the swap into a goto marked
+  // flipped_guard, and witnesses then read its branch inverted (#9965).
+  if (guard.id() == "not" && (guard.op0().is_and() || guard.op0().is_or()))
   {
-    assert(guard.operands().size() == 1);
-    // swap targets
     generate_conditional_branch(
       guard.op0(), target_false, target_true, location, dest);
     return;
@@ -2790,6 +2864,7 @@ void goto_convertt::generate_conditional_branch(
   // Splitting would leave the temporaries of a short-circuit operand alive
   // past the condition, which is one full-expression ([class.temporary]/4).
   const bool split = !has_destructible_sideeffect(guard);
+  const locationt operand = short_circuit_operand(location);
 
   if (split && guard.is_and())
   {
@@ -2806,7 +2881,8 @@ void goto_convertt::generate_conditional_branch(
     const bool outer_short_circuit = in_short_circuit;
     in_short_circuit = true;
     forall_expr_list (it, op)
-      generate_conditional_branch(gen_not(*it), target_false, location, dest);
+      generate_conditional_branch(
+        boolean_negate(*it), target_false, operand, dest);
     in_short_circuit = outer_short_circuit;
 
     goto_programt::targett t_true = dest.add_instruction();
@@ -2831,7 +2907,7 @@ void goto_convertt::generate_conditional_branch(
     const bool outer_short_circuit = in_short_circuit;
     in_short_circuit = true;
     forall_expr_list (it, op)
-      generate_conditional_branch(*it, target_true, location, dest);
+      generate_conditional_branch(*it, target_true, operand, dest);
     in_short_circuit = outer_short_circuit;
 
     goto_programt::targett t_false = dest.add_instruction();

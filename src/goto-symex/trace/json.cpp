@@ -7,6 +7,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <regex>
 
 using json = nlohmann::json;
@@ -197,7 +198,7 @@ json serialize_value(const namespacet &ns, const expr2tc &expr)
         }
         else
         {
-          return from_expr(ns, "", expr);
+          return trace_value_string(ns, expr);
         }
       }
       catch (const std::runtime_error &e)
@@ -245,9 +246,13 @@ json get_assignment_json(
   return assignment;
 }
 
-void add_coverage_to_json(const goto_tracet &goto_trace, const namespacet &ns)
+void add_coverage_to_json(
+  const std::string_view uuid,
+  const goto_tracet &goto_trace,
+  const namespacet &ns)
 {
   json test_entry;
+  test_entry["id"] = uuid;
   test_entry["steps"] = json::array();
   test_entry["status"] = "unknown";
   test_entry["coverage"] = {{"files", json::object()}};
@@ -438,6 +443,11 @@ void add_coverage_to_json(const goto_tracet &goto_trace, const namespacet &ns)
     test_entry["coverage"]["files"][file] = file_coverage;
   }
 
+  // Parallel solving reports from several threads; serialise the
+  // read-append-write cycle on report.json.
+  static std::mutex report_mutex;
+  const std::lock_guard<std::mutex> lock(report_mutex);
+
   // Read existing JSON and append new test
   json all_tests = []() {
     // TODO: Allow diff filename for report
@@ -499,5 +509,5 @@ void generate_json_report(
   const goto_tracet &goto_trace)
 {
   log_status("Generating JSON report for trace: {}", uuid);
-  add_coverage_to_json(goto_trace, ns);
+  add_coverage_to_json(uuid, goto_trace, ns);
 }

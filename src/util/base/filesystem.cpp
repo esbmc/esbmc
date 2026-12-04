@@ -232,6 +232,12 @@ bool file_operations::is_bundled_source(std::string_view file)
          is_sep(file[root.size() + 1]);
 }
 
+bool file_operations::is_model_source(std::string_view file)
+{
+  return is_bundled_source(file) ||
+         file.find("c2goto/library") != std::string_view::npos;
+}
+
 filesystemt &filesystemt::get()
 {
   static filesystemt instance;
@@ -516,5 +522,6 @@ void file_operations::create_path_and_write(
   if (!boost::filesystem::exists(p.parent_path()))
     boost::filesystem::create_directories(p.parent_path());
 
-  std::ofstream(path).write(s, n);
+  // Text mode would rewrite line ends on Windows, and not every file is text.
+  std::ofstream(path, std::ios::binary).write(s, n);
 }

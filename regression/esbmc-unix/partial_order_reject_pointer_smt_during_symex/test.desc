@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --smt-during-symex
+^ERROR: --partial-order --smt-during-symex does not support a global pointer that a thread reads before another thread assigns it a new target$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

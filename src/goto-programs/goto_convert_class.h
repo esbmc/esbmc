@@ -27,6 +27,9 @@ public:
   /// body dispatcher so it gates an assignment exactly as convert_assign does.
   static bool has_atomic_read(const exprt &expr, const namespacet &ns);
 
+  static bool is_atomic_symbol(const expr2tc &expr, const namespacet &ns);
+  static bool has_atomic_read(const expr2tc &expr, const namespacet &ns);
+
   goto_convertt(contextt &_context, optionst &_options)
     : context(_context),
       options(_options),
@@ -86,6 +89,10 @@ protected:
 
   bool rewrite_vla_decl(typet &var_type, goto_programt &dest);
   bool rewrite_vla_decl_size(exprt &size, goto_programt &dest);
+  void check_vla_pointee_bounds(
+    const typet &ptr_type,
+    const locationt &loc,
+    goto_programt &dest);
   void generate_dynamic_size_vla(
     exprt &var,
     const locationt &loc,
@@ -99,6 +106,12 @@ protected:
   /// True if lowering expr may create a temporary with a destructor.
   bool has_destructible_sideeffect(const exprt &expr);
   bool splits_and_condition(const exprt &cond);
+
+  static locationt short_circuit_operand(locationt location)
+  {
+    location.set_short_circuit_operand();
+    return location;
+  }
 
   // Used by remove_sideeffects() to process a quantifier body expression.
   // Recursively walks || and && sub-expressions without converting them to
@@ -292,6 +305,10 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void convert_switch(const codet &code, goto_programt &dest);
+  void evaluate_unguarded_switch_value(
+    const exprt &value,
+    const locationt &location,
+    goto_programt &dest);
   void convert_break(const code_breakt &code, goto_programt &dest);
   void convert_return(const code_returnt &code, goto_programt &dest);
   void remove_return_value_sideeffects(exprt &value, goto_programt &dest);
@@ -620,6 +637,13 @@ protected:
     bool result_is_used);
 
   void rewrite_short_circuit_as_ternary(exprt &expr);
+
+  void do_esbmc_assert(
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest,
+    const std::string &base_name);
 
   // The same four hooks differ only in arity and in which argument carries the
   // failing expression; `expr_arg` names the latter.

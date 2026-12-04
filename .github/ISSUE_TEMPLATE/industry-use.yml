@@ -1,0 +1,157 @@
+name: Report industrial use of ESBMC
+description: Tell us how your organization uses ESBMC, so we can record its impact outside academia
+title: "[Industry use] <organization or sector>"
+labels: [industry-use]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The ESBMC team at the University of Manchester collects these reports as evidence of ESBMC's impact for the UK Research Excellence Framework (REF 2029). A short report helps us keep the project funded.
+
+        **This issue is public.** Leave out anything confidential, and do not post email addresses or phone numbers. To report confidentially, or to name your organization only to the REF panel, use the [confidential form](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=B8tSwU5hu0qBivA1z6kad9dJpqFZnu1HkgPVaEw3iXBUQ1JZSVNLUUROOEMwTjZUVlc0VkxKRlJNTi4u) instead.
+
+        Only the fields marked required are needed. You can describe your organization by sector, for example "Tier 1 automotive supplier, Germany".
+  - type: input
+    id: organization
+    attributes:
+      label: Organization
+      description: Its name, or a description if you prefer not to name it.
+    validations:
+      required: true
+  - type: dropdown
+    id: sector
+    attributes:
+      label: Sector
+      options:
+        - Aerospace and defense
+        - Automotive
+        - Rail and transport
+        - Energy and utilities
+        - Industrial automation and PLCs
+        - Medical devices and healthcare
+        - Telecommunications and networking
+        - Semiconductors and hardware
+        - Consumer electronics and IoT
+        - Cloud, enterprise, and developer tools
+        - Finance, blockchain, and smart contracts
+        - Security consultancy and auditing
+        - Government and public sector
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Organization size
+      options:
+        - 1 to 49 employees
+        - 50 to 249 employees
+        - 250 to 999 employees
+        - 1000 or more employees
+        - Prefer not to say
+  - type: input
+    id: countries
+    attributes:
+      label: Countries
+      description: Where the teams that use ESBMC work, and where the products it checked are sold or deployed.
+      placeholder: e.g. UK (team); EU and US (product)
+  - type: input
+    id: role
+    attributes:
+      label: Your role
+      placeholder: e.g. Firmware lead, security engineer, verification consultant
+  - type: dropdown
+    id: status
+    attributes:
+      label: How do you use ESBMC now?
+      options:
+        - In regular production use
+        - In a pilot or evaluation
+        - Used in the past, no longer in use
+    validations:
+      required: true
+  - type: input
+    id: since
+    attributes:
+      label: Using ESBMC since
+      description: Month and year of first use, and of last use if you have stopped.
+      placeholder: e.g. 2023-03 to present
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you verify with ESBMC
+      description: The product or system, the language, the rough code size, and the ESBMC version.
+      placeholder: e.g. Brake controller firmware, about 40k lines of C, ESBMC 7.8
+    validations:
+      required: true
+  - type: checkboxes
+    id: workflow
+    attributes:
+      label: Where ESBMC fits in your workflow
+      options:
+        - label: Continuous integration or pre-merge checks
+        - label: Pre-release audit or code review
+        - label: Security assessment or penetration testing
+        - label: Evidence for certification or a safety standard (e.g. DO-178C, ISO 26262, IEC 61508)
+        - label: Smart contract auditing
+        - label: Built into our own product or service
+        - label: Internal research and development
+        - label: Staff training
+  - type: textarea
+    id: impact
+    attributes:
+      label: What changed because of ESBMC
+      description: |
+        The difference ESBMC made to your product, process, or customers. For example:
+        - defects found before release, and how serious they were (CVE IDs if public)
+        - engineering time or cost saved, or testing effort replaced
+        - a certification, contract, or customer requirement it helped you meet
+        - a change in how your team develops or reviews code
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Figures you can share
+      description: Approximate numbers are fine; say if they are estimates.
+      placeholder: |
+        e.g. 14 memory-safety bugs found across 3 releases; about 2 engineer-weeks of testing saved per release; 2 million devices run the verified firmware
+  - type: textarea
+    id: alternative
+    attributes:
+      label: What you would do without ESBMC
+      description: Another tool, manual review, extra testing, or nothing. Tell us what ESBMC does for you that the alternative does not.
+  - type: textarea
+    id: links
+    attributes:
+      label: Public evidence
+      description: Links to blog posts, talks, papers, product pages, or advisories that mention your use of ESBMC.
+  - type: checkboxes
+    id: followup
+    attributes:
+      label: Follow-up
+      description: REF panels need independent corroboration. Tick any you would agree to; we will contact you through GitHub first.
+      options:
+        - label: The team may contact me through GitHub about this report
+        - label: I could provide a signed letter or statement confirming this use
+        - label: I could join a 30-minute call
+        - label: We have internal reports or data we could share in confidence
+  - type: dropdown
+    id: attribution
+    attributes:
+      label: Naming your organization
+      options:
+        - You may name the organization publicly
+        - Name it only in the confidential REF submission
+        - Do not name the organization
+    validations:
+      required: true
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Consent
+      options:
+        - label: I am permitted to share this information, and I agree that the University of Manchester may use it as evidence of ESBMC's impact, including in its REF 2029 submission.
+          required: true

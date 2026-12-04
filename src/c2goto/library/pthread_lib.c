@@ -106,18 +106,18 @@ typedef struct
 
 cleanup_entry_t __esbmc_cleanup_stack[1]
   __attribute__((annotate("__ESBMC_inf_size")));
-size_t __esbmc_cleanup_level[1] __attribute__((annotate("__ESBMC_inf_size")));
+/* Thread-local rather than an infinite array indexed by thread id, so that
+ * symex folds it and the handler loop in pthread_exit unrolls exactly. */
+static _Thread_local size_t __esbmc_cleanup_level;
 
 size_t __esbmc_get_cleanup_level(void)
 {
-  pthread_t tid = __ESBMC_get_thread_id();
-  return __esbmc_cleanup_level[tid];
+  return __esbmc_cleanup_level;
 }
 
 void __esbmc_set_cleanup_level(int level)
 {
-  pthread_t tid = __ESBMC_get_thread_id();
-  __esbmc_cleanup_level[tid] = level;
+  __esbmc_cleanup_level = level;
 }
 
 /************************** Infinite Array Implementation
@@ -159,17 +159,23 @@ __ESBMC_HIDE:;
   __ESBMC_num_threads_running--;
 }
 
+/* Called inside the thread-exit atomic section, which is released only
+ * around a destructor call: destructors are application code, so other
+ * threads interleave with them (#9434). */
 static _Bool tsd_destructor_pass(void)
 {
 __ESBMC_HIDE:;
   _Bool called = 0;
   for (unsigned long i = 0; i < __ESBMC_next_thread_key; ++i)
   {
+    void (*destructor)(void *) = __ESBMC_thread_key_destructors[i];
     void *value = __ESBMC_pthread_tsd[tsd_index(i)];
-    if (__ESBMC_thread_key_destructors[i] && value)
+    if (destructor && value)
     {
       __ESBMC_pthread_tsd[tsd_index(i)] = NULL;
-      __ESBMC_thread_key_destructors[i](value);
+      __ESBMC_atomic_end();
+      destructor(value);
+      __ESBMC_atomic_begin();
       called = 1;
     }
   }
@@ -179,14 +185,12 @@ __ESBMC_HIDE:;
 void pthread_exec_key_destructors(void)
 {
 __ESBMC_HIDE:;
-  __ESBMC_atomic_begin();
   // POSIX.1-2017 pthread_key_create: clear each non-NULL value, then call its
   // destructor; repeat while destructors ran, for at most
   // PTHREAD_DESTRUCTOR_ITERATIONS (4) passes. Unrolled rather than looped so
   // that an unwind bound never truncates thread exit.
   if (tsd_destructor_pass() && tsd_destructor_pass() && tsd_destructor_pass())
     tsd_destructor_pass();
-  __ESBMC_atomic_end();
 }
 
 void pthread_trampoline(void)
@@ -205,6 +209,7 @@ __ESBMC_HIDE:;
   void *exit_val = startdata.func(startdata.start_arg);
 
   __ESBMC_atomic_begin();
+  pthread_exec_key_destructors();
   threadid = __ESBMC_get_thread_id();
   __ESBMC_pthread_end_values[threadid] = exit_val;
   __ESBMC_pthread_thread_ended[threadid] = 1;
@@ -215,7 +220,6 @@ __ESBMC_HIDE:;
   // deadlock or it can be found down a different path. Proof left as exercise
   // to the reader.
   __ESBMC_assume(__ESBMC_blocked_threads_count == 0);
-  pthread_exec_key_destructors();
   __ESBMC_terminate_thread();
   __ESBMC_atomic_end(); // Never reached; doesn't matter.
 
@@ -258,8 +262,14 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_begin();
 
   // POSIX.1-2017 pthread_exit: cleanup handlers run before TSD destructors.
+  // They are application code, so the atomic section is released around them
+  // and other threads interleave with them (#9434).
   while (pthread_cleanup_enabled && __esbmc_get_cleanup_level() > 0)
+  {
+    __ESBMC_atomic_end();
     pthread_cleanup_pop(1); // 1 means execute the handler
+    __ESBMC_atomic_begin();
+  }
 
   pthread_exec_key_destructors();
 
@@ -576,6 +586,8 @@ __ESBMC_HIDE:;
   _Bool denied = __ESBMC_mutex_unlock_denied(mutex);
   if (!denied)
     __ESBMC_mutex_release(mutex);
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return denied ? EPERM : 0;
 }
@@ -589,6 +601,8 @@ __ESBMC_HIDE:;
     denied || __ESBMC_mutex_lock_field(*mutex), "must hold lock upon unlock");
   if (!denied)
     __ESBMC_mutex_release(mutex);
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return denied ? EPERM : 0;
 }
@@ -648,6 +662,8 @@ __ESBMC_HIDE:;
     __ESBMC_release_blocked_threads(__ESBMC_mutex_waiters(*mutex));
     __ESBMC_mutex_waiters(*mutex) = 0;
   }
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return denied ? EPERM : 0;
 }
@@ -820,6 +836,8 @@ __ESBMC_HIDE:;
     __ESBMC_release_blocked_threads(__ESBMC_rwlock_waiters(lock));
     __ESBMC_rwlock_waiters(lock) = 0;
   }
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return 0;
 }
@@ -1060,6 +1078,8 @@ __ESBMC_HIDE:;
   __ESBMC_spin_lock_field(lock) = 0;
   __ESBMC_release_blocked_threads(__ESBMC_spin_waiters(lock));
   __ESBMC_spin_waiters(lock) = 0;
+  /* Release must be a switch point: sync-typed fields are not (#9653). */
+  __ESBMC_yield();
   __ESBMC_atomic_end();
   return 0;
 }
@@ -1299,7 +1319,13 @@ __ESBMC_HIDE:;
     __ESBMC_atomic_end();
   }
   else
+  {
+    // Atomic so that --data-races-check --partial-order, which takes an
+    // atomic section's accesses not to race, sees no race on once_control.
+    __ESBMC_atomic_begin();
     __ESBMC_assume(*once_control == __ESBMC_ONCE_DONE);
+    __ESBMC_atomic_end();
+  }
 
   return 0;
 }

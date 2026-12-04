@@ -1555,7 +1555,7 @@ void goto_convertt::rewrite_short_circuit_as_ternary(exprt &expr)
 
     // This is a hack for now. We need to solve this properly by
     // correctly tracking all locations through all GOTO transformations
-    op.location() = expr.location();
+    op.location() = short_circuit_operand(expr.location());
 
     if (!op.is_boolean())
     {
@@ -1584,7 +1584,6 @@ void goto_convertt::rewrite_short_circuit_as_ternary(exprt &expr)
   }
 
   expr.swap(tmp);
-  expr.location() = tmp.location();
 }
 
 void goto_convertt::remove_sideeffects(
@@ -1827,36 +1826,24 @@ void goto_convertt::remove_sideeffects(
       if (fsym && fsym->name == "__ESBMC_loop_invariant")
       {
         exprt::operandst &args = expr.op1().operands();
-        exprt *and_expr = nullptr;
         if (args.size() == 1 && has_sideeffect(args.front()))
         {
-          // Locate the && expression, looking through any implicit typecast
-          // that Clang inserts when converting the && result to _Bool.
-          if (args.front().is_and())
-            and_expr = &args.front();
-          else if (
-            args.front().id() == "typecast" &&
-            args.front().operands().size() == 1 && args.front().op0().is_and())
-            and_expr = &args.front().op0();
+          // Look through the typecast Clang inserts when converting the
+          // && / || result to _Bool.
+          const exprt &inner = args.front().id() == "typecast" &&
+                                   args.front().operands().size() == 1
+                                 ? args.front().op0()
+                                 : args.front();
 
-          if (and_expr)
+          // Keep the chain a plain and/or over temporaries; the default path
+          // lowers it to branches and the invariant would read a stale
+          // pre-loop temporary.
+          if (inner.is_and() || inner.id() == "or")
           {
-            exprt::operandst conjuncts;
-            collect_and_conjuncts(*and_expr, conjuncts);
-            for (auto &c : conjuncts)
-              remove_sideeffects(c, dest);
-            // Replace the argument with the rebuilt and-chain; drop any
-            // surrounding typecast since and(...) is already boolean.
-            args.front() = rebuild_and_chain(conjuncts, 0);
+            flatten_contract_clause(args.front(), dest);
+            remove_function_call(expr, dest, result_is_used);
+            return;
           }
-        }
-        // Only bypass Forall_operands when we actually rewrote the && chain;
-        // otherwise (e.g. single foo(x) or foo(x)==0) fall through to normal
-        // path.
-        if (and_expr)
-        {
-          remove_function_call(expr, dest, result_is_used);
-          return;
         }
       }
 
@@ -2463,8 +2450,11 @@ void goto_convertt::remove_function_call(
   // If the result of the function call is never used
   // or the return type of the invoked function is "void",
   // we can just call the above function without any
-  // further modifications.
-  if (!result_is_used || expr.type().id() == "empty")
+  // further modifications. A discarded va_arg still moves the cursor
+  // (C11 7.16.1.1p2), which only its assignment form does.
+  const bool is_va_arg = !expr.operands().empty() && expr.op0().is_symbol() &&
+                         expr.op0().identifier() == "__ESBMC_va_arg";
+  if ((!result_is_used && !is_va_arg) || expr.type().id() == "empty")
   {
     assert(expr.operands().size() == 2);
     code_function_callt call;

@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/engine/goto_symex.h>
+#include <goto-symex/scheduler/reachability_tree.h>
 #include <langapi/language_util.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
@@ -140,6 +141,51 @@ bool recursion_has_no_base_case(
   return true; // every exit path passes through the recursive self-call
 }
 } // namespace
+
+void goto_symext::recursion_bound(
+  const goto_functiont &goto_function,
+  const irep_idt &identifier)
+{
+  if (!no_unwinding_assertions)
+  {
+    // Distinguish a genuine weakness (a recursive function with no
+    // reachable base case — CWE-674) from a merely-exhausted k-bound. Only
+    // the former gets the "uncontrolled recursion" comment that the CWE
+    // mapping recognises; the latter stays intentionally unmapped.
+    if (recursion_has_no_base_case(goto_function, identifier))
+      claim(
+        gen_false_expr(),
+        "uncontrolled recursion in " + get_pretty_name(identifier.as_string()));
+    else
+      claim(gen_false_expr(), "recursion unwinding assertion");
+
+    // The cut path must stay dead after the caller returns (issue #11263).
+    // --partial-order without --deadlock-check keeps the old behaviour: its
+    // memory model reads a path that ends early as a finished thread.
+    if (!options.get_bool_option("partial-order"))
+    {
+      expr2tc now_guard = cur_state->guard.as_expr();
+      expr2tc not_now = not2tc(now_guard);
+      guard_by_interleaving(not_now);
+      target->assumption(now_guard, not_now, cur_state->source, first_loop);
+      cur_state->guard.make_false();
+    }
+    else if (
+      options.get_bool_option("deadlock-check") &&
+      halt_thread_at_bound(gen_true_expr()))
+      cur_state->guard.make_false();
+  }
+  else if (halt_thread_at_bound(gen_true_expr()))
+    cur_state->guard.make_false();
+  else
+  {
+    // Add an unwinding assumption.
+    expr2tc now_guard = cur_state->guard.as_expr();
+    expr2tc not_now = not2tc(now_guard);
+    guard_by_interleaving(not_now);
+    target->assumption(now_guard, not_now, cur_state->source, first_loop);
+  }
+}
 
 bool goto_symext::get_unwind_recursion(
   const irep_idt &identifier,
@@ -516,10 +562,9 @@ bool goto_symext::symex_uninterpreted_function(
 // A local lives from entry to its block (C11 6.2.4p6), and a jump past its
 // declaration must not leave it naming the caller's instance or a global.
 // Its DECL may be gone as unreachable, as in `switch (k) { int y; ... }`.
-static void give_locals_fresh_instances(
+void goto_symext::give_locals_fresh_instances(
   const goto_functiont &goto_function,
-  goto_symex_statet &state,
-  goto_symex_statet::framet &frame)
+  goto_symex_statet::framet &frame) const
 {
   std::set<irep_idt> locals;
   get_local_identifiers(goto_function, locals);
@@ -527,8 +572,13 @@ static void give_locals_fresh_instances(
     if (instruction.type == DEAD)
       locals.insert(to_code_dead2t(instruction.code).value);
   for (const irep_idt &id : locals)
-    frame.level1.rename(
-      symbol2tc(get_empty_type(), id), ++state.variable_instance_nums[id]);
+  {
+    const unsigned n = ++cur_state->variable_instance_nums[id];
+    frame.level1.rename(symbol2tc(get_empty_type(), id), n);
+    if (const std::vector<expr2tc> *fields = split_fields(id))
+      for (const expr2tc &field : *fields)
+        frame.level1.rename(field, n);
+  }
 }
 
 void goto_symext::symex_function_call_code(const expr2tc &expr)
@@ -573,28 +623,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   // D is the maximum recursion depth reachable under the input constraints.
   if (get_unwind_recursion(identifier, unwinding_counter))
   {
-    if (!no_unwinding_assertions)
-    {
-      // Distinguish a genuine weakness (a recursive function with no
-      // reachable base case — CWE-674) from a merely-exhausted k-bound. Only
-      // the former gets the "uncontrolled recursion" comment that the CWE
-      // mapping recognises; the latter stays intentionally unmapped.
-      if (recursion_has_no_base_case(goto_function, identifier))
-        claim(
-          gen_false_expr(),
-          "uncontrolled recursion in " +
-            get_pretty_name(identifier.as_string()));
-      else
-        claim(gen_false_expr(), "recursion unwinding assertion");
-    }
-    else
-    {
-      // Add an unwinding assumption.
-      expr2tc now_guard = cur_state->guard.as_expr();
-      expr2tc not_now = not2tc(now_guard);
-      target->assumption(now_guard, not_now, cur_state->source, first_loop);
-    }
-
+    recursion_bound(goto_function, identifier);
     cur_state->source.pc++;
     return;
   }
@@ -634,15 +663,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
      *       calls to this function have the same number of parameters and that
      *       they - after type promotion - are compatible. */
 
-    if (!is_nil_expr(call.ret))
-    {
-      unsigned int &nondet_count = get_nondet_counter();
-      expr2tc rhs =
-        symbol2tc(call.ret->type, "nondet$symex::" + i2string(nondet_count++));
-
-      symex_assign(code_assign2tc(call.ret, rhs));
-    }
-
+    assign_nondet_call_result(call.ret);
     cur_state->source.pc++;
     return;
   }
@@ -675,7 +696,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   frame.level1 = cur_state->previous_frame().level1;
   frame.level1.thread_id = cur_state->source.thread_nr;
 
-  give_locals_fresh_instances(goto_function, *cur_state, frame);
+  give_locals_fresh_instances(goto_function, frame);
 
   frame.calling_location = cur_state->source;
   frame.entry_guard = cur_state->guard;
@@ -695,6 +716,10 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   const code_type2t &function_type = to_code_type(goto_function.type);
   frame.va_index = argument_assignments(identifier, function_type, arguments);
   frame.va_cursor = frame.va_index;
+  const size_t params = function_type.arguments.size();
+  if (frame.va_index != UINT_MAX)
+    frame.va_limit =
+      frame.va_index + std::max(arguments.size(), params) - params;
 
   havoc_parameters(interval_domain_state, function_type);
 }
@@ -798,6 +823,15 @@ get_function_list(const expr2tc &expr)
   return l;
 }
 
+void goto_symext::assign_nondet_call_result(const expr2tc &ret)
+{
+  if (is_nil_expr(ret))
+    return;
+  symex_assign(code_assign2tc(
+    ret,
+    symbol2tc(ret->type, "nondet$symex::" + i2string(get_nondet_counter()++))));
+}
+
 void goto_symext::symex_function_call_deref(const expr2tc &expr)
 {
   const code_function_call2t &call = to_code_function_call2t(expr);
@@ -807,20 +841,6 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   // address_of a symbol, or a set of if ireps. For symbols we'll invoke
   // symex_function_call_symbol, when dealing with if's we need to fork and
   // merge.
-  if (
-    (k_induction || inductive_step) &&
-    !options.get_bool_option("disable-inductive-step"))
-  {
-    log_warning(
-      "k-induction does not support function pointer calls yet. "
-      "Disabling inductive step");
-    options.set_option("disable-inductive-step", true);
-
-    // See the recursion site for the rationale.
-    if (inductive_step)
-      throw inductive_step_disabled_exceptiont("function pointer call");
-  }
-
   if (is_nil_expr(call.function))
   {
     log_error(
@@ -875,8 +895,26 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     // such call can happen and the path is dead (esbmc/esbmc#604).
     if (options.get_bool_option("closed-world-fnptr"))
       assume(gen_false_expr());
+    else
+      assign_nondet_call_result(call.ret);
     cur_state->source.pc++;
     return;
+  }
+
+  // A call with a target is not modelled by the inductive step; a call with
+  // none is skipped the same way in both steps and costs the proof nothing.
+  if (
+    (k_induction || inductive_step) &&
+    !options.get_bool_option("disable-inductive-step"))
+  {
+    log_warning(
+      "k-induction does not support function pointer calls yet. "
+      "Disabling inductive step");
+    options.set_option("disable-inductive-step", true);
+
+    // See the recursion site for the rationale.
+    if (inductive_step)
+      throw inductive_step_disabled_exceptiont("function pointer call");
   }
 
   std::list<std::pair<guard2tc, expr2tc>> l = get_function_list(func_ptr);
@@ -971,6 +1009,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     snapshot_interval_domain(new_state);
     expr2tc guardexpr = it.first.as_expr();
     cur_state->rename(guardexpr);
+    do_simplify(guardexpr);
     new_state.guard.add(guardexpr);
   }
 
@@ -1093,7 +1132,8 @@ void goto_symext::pop_frame()
   cur_state->source.pc = frame.calling_location.pc;
   cur_state->source.prog = frame.calling_location.prog;
 
-  if (!cur_state->guard.is_false())
+  const bool halted = frame.halted;
+  if (!cur_state->guard.is_false() && !halted)
     cur_state->guard = frame.entry_guard;
 
   // retire locals from L2 renaming
@@ -1111,6 +1151,12 @@ void goto_symext::pop_frame()
     // value-set bindings; is_live_variable() reports them live to match.
     if (is_python_gc_object(ns.lookup(it.base_name)))
       continue;
+
+    if (art1 && art1->split_structs.is_untracked_field(it.base_name))
+    {
+      cur_state->level2.retire(it);
+      continue;
+    }
 
     type2tc ptr = pointer_type2tc(pointer_type2());
     expr2tc l1_sym = symbol2tc(ptr, it.base_name);
@@ -1136,6 +1182,8 @@ void goto_symext::pop_frame()
     --cur_state->function_unwind[frame.function_identifier];
 
   cur_state->pop_frame();
+  if (halted && !cur_state->call_stack.empty())
+    cur_state->top().halted = true;
 }
 
 void goto_symext::symex_end_of_function()
@@ -1150,7 +1198,7 @@ bool goto_symext::make_return_assignment(expr2tc &assign, const expr2tc &code)
 
   if (!is_nil_expr(ret.operand))
   {
-    expr2tc value = ret.operand;
+    expr2tc value = split_read(ret.operand);
 
     dereference(value, dereferencet::READ);
 
@@ -1178,6 +1226,9 @@ bool goto_symext::make_return_assignment(expr2tc &assign, const expr2tc &code)
 
 void goto_symext::symex_return(const expr2tc &code)
 {
+  if (validate_witness && memory_leak_check && !no_reachable_memleak)
+    symex_witness_main_return();
+
   // we treat this like an unconditional
   // goto to the end of the function
 

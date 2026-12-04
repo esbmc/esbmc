@@ -37,7 +37,8 @@ boolector_convt::boolector_convt(const namespacet &ns, const optionst &options)
   boolector_set_opt(btor, BTOR_OPT_AUTO_CLEANUP, 1);
   if (
     options.get_bool_option("smt-during-symex") ||
-    options.get_bool_option("smt-assumptions"))
+    options.get_bool_option("smt-assumptions") ||
+    options.get_bool_option("all-witnesses"))
     boolector_set_opt(btor, BTOR_OPT_INCREMENTAL, 1);
   boolector_set_abort(error_handler);
 }
@@ -93,6 +94,11 @@ smt_resultt boolector_convt::dec_solve_assuming(const ast_vec &assumptions)
   return P_ERROR;
 }
 
+bool boolector_convt::is_unsat_assumption(smt_astt a)
+{
+  return boolector_failed(btor, to_solver_smt_ast<btor_smt_ast>(a)->a);
+}
+
 const std::string boolector_convt::solver_text()
 {
   std::string ss = "Boolector ";
@@ -100,7 +106,7 @@ const std::string boolector_convt::solver_text()
   return ss;
 }
 
-void boolector_convt::assert_ast(smt_astt a)
+void boolector_convt::assert_ast_in_solver(smt_astt a)
 {
   boolector_assert(btor, to_solver_smt_ast<btor_smt_ast>(a)->a);
 }

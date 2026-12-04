@@ -22,7 +22,7 @@ reachability_treet::reachability_treet(
 {
   // Put a few useful symbols in the symbol table.
   symbolt sym;
-  sym.set_type(bool_typet());
+  sym.set_type(get_bool_type());
   sym.id = execution_statet::guard_execution_name;
   sym.name = execution_statet::guard_execution_name;
   context.move(sym);
@@ -53,6 +53,8 @@ reachability_treet::reachability_treet(
     options.get_bool_option("cswitch-skip-readonly-globals");
   scan_program_writes();
   scan_address_taken();
+  split_structs.analyse(
+    goto_functions, ns, context, options, address_taken_locals);
 }
 
 /* Insert `name` into `out` if it names a storage-bearing user global. */
@@ -322,10 +324,20 @@ void reachability_treet::scan_address_taken()
     for (const auto &ins : f_it->second.body.instructions)
     {
       collect_address_taken(
-        ins.code, ns, address_taken_globals, address_taken_locals);
+        ins.code, ns, pointer_writable_globals, address_taken_locals);
       collect_address_taken(
-        ins.guard, ns, address_taken_globals, address_taken_locals);
+        ins.guard, ns, pointer_writable_globals, address_taken_locals);
     }
+
+  if (!readonly_global_opt)
+    return;
+  // Writing a const object is UB (C11 6.7.3p6), so no thread changes one. The
+  // pointer check reports such a write as "write access to const object".
+  for (auto it = pointer_writable_globals.begin();
+       it != pointer_writable_globals.end();)
+    it = dereferencet::is_const_static(*ns.lookup(*it))
+           ? pointer_writable_globals.erase(it)
+           : std::next(it);
 }
 
 void reachability_treet::setup_for_new_explore()
@@ -547,7 +559,9 @@ void reachability_treet::create_next_state()
       {new_state, scheduler_framet{}, next_thread_id});
 
     /* Make it active, make it follow on from previous state... */
-    if (new_state->get_active_state_number() != next_thread_id)
+    // Leaving a thread that has ended is not a preemption.
+    const unsigned int from = new_state->get_active_state_number();
+    if (from != next_thread_id && !new_state->threads_state[from].thread_ended)
       new_state->increment_context_switch();
 
     new_state->switch_to_thread(next_thread_id);
@@ -653,17 +667,18 @@ void reachability_treet::switch_to_next_execution_state()
 
 void reachability_treet::drain_to_unexplored(bool add_leak_checks)
 {
+  // Only the first frame drained ends a schedule; the rest are its ancestors.
+  bool at_leaf = add_leak_checks;
   while (exploration_frames.size() > 0 && !step_next_state())
   {
-    // Only fire the leak walker on the final frame when every thread has
-    // reached a terminal state — otherwise a still-running spawned thread
-    // may hold the only live reference to a dynamic object via its stack
-    // frame, which the globals-rooted reachability constraint misses and
-    // spuriously reports as forgotten. See #4634.
-    if (
-      add_leak_checks && exploration_frames.size() == 1 &&
-      cur_frame_it->state->all_threads_terminal())
+    // Only fire the leak walker when every thread has reached a terminal
+    // state — otherwise a still-running spawned thread may hold the only live
+    // reference to a dynamic object via its stack frame, which the
+    // globals-rooted reachability constraint misses and spuriously reports as
+    // forgotten. See #4634.
+    if (at_leaf && cur_frame_it->state->all_threads_terminal())
       cur_frame_it->state->add_memory_leak_checks();
+    at_leaf = false;
 
     erase_current_frame();
   }
@@ -973,4 +988,39 @@ goto_symext::symex_resultt reachability_treet::generate_schedule_formula()
     schedule_remaining_claims,
     schedule_simplified_claims,
     schedule_bounded_loop_truncations);
+}
+
+goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
+{
+  // Targets only grow, so the passes end.
+  for (;;)
+  {
+    partial_order_pointers.read.clear();
+    partial_order_pointers.stale = false;
+    execution_statet &ex_state = get_cur_state();
+    // A thread spawned along the way is appended, so the bound is re-read.
+    for (unsigned int tid = 0; tid < ex_state.threads_state.size(); ++tid)
+    {
+      ex_state.switch_to_thread(tid);
+      while (ex_state.can_execution_continue())
+        ex_state.symex_step(*this);
+    }
+    if (!partial_order_pointers.stale)
+      break;
+    if (smt_during_symex)
+    {
+      log_error(
+        "--partial-order --smt-during-symex does not support a global pointer "
+        "that a thread reads before another thread assigns it a new target");
+      abort();
+    }
+    // Each pass must give a heap object the name its targets record.
+    execution_statet::reset_dynamic_counter();
+    setup_for_new_explore();
+  }
+
+  execution_statet &ex_state = get_cur_state();
+  ++reduction_stats.schedules_explored;
+  ex_state.release_symex_caches();
+  return ex_state.get_symex_result();
 }

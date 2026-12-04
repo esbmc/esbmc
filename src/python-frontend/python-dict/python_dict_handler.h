@@ -241,6 +241,19 @@ public:
     const typet &type,
     const locationt &location);
 
+  /// Stop a lookup with a key of unknown type, which would never match.
+  void refuse_untyped_key(const typet &key_type, const locationt &location);
+
+  /// Stop a read of unknown type that can see a value other than a scalar.
+  void refuse_untyped_aggregate_read(
+    const exprt &dict_expr,
+    const nlohmann::json &slice_node,
+    const typet &read_type,
+    const locationt &location);
+
+  /// Report @p message as unsupported where the read runs and end the path.
+  void refuse(const std::string &message, const locationt &location);
+
   /**
    * @brief Handles dictionary subscript assignment (e.g., `dict['key'] =
    * value`).
@@ -264,6 +277,14 @@ public:
     const locationt &location,
     const nlohmann::json &node,
     codet &target_block);
+
+  void store_comprehension_pair(
+    const exprt &dict,
+    const exprt &key,
+    const exprt &value,
+    const locationt &location,
+    const nlohmann::json &element,
+    code_blockt &pair_block);
 
   /**
    * @brief Handles dictionary membership testing (`in` / `not in` operators).
@@ -374,6 +395,11 @@ public:
    */
   typet get_popitem_tuple_type(const exprt &dict_expr);
 
+  /// @p key_type if known, else the type shared by the literal keys stored
+  /// into the empty dict, else str.
+  typet key_type_or_default(const typet &key_type, const exprt &dict_expr);
+  typet resolve_stored_key_type(const exprt &dict_expr);
+
   /**
    * @brief Handles dict.popitem() method calls.
    * Implements Python's dict.popitem() semantics:
@@ -397,6 +423,8 @@ public:
    */
   typet resolve_expected_type_for_dict_subscript(const exprt &dict_expr);
 
+  typet nested_literal_value_type(const nlohmann::json &subscript);
+
   /**
    * @brief Read a struct value of type @p type from a dict item's value
    * pointer @p obj_value. A class instance is stored by reference, as a list
@@ -416,12 +444,14 @@ public:
    * @param dict_expr The dictionary expression (must be a symbol)
    */
   typet recorded_tuple_value_type(const exprt &dict_expr) const;
+  typet recorded_value_type(const exprt &dict_expr) const;
 
   /// Whether a read of @p dict_expr yields the stored item as a tagged scalar.
   bool reads_value_as_tagged(
     const exprt &dict_expr,
     const nlohmann::json &slice_node,
-    const element_type_registry::entries &entries);
+    const element_type_registry::entries &entries,
+    const typet &read_type);
 
   char annotated_value_kind(const exprt &dict_expr);
 

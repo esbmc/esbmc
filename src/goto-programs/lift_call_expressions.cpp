@@ -1,11 +1,10 @@
 #include <goto-programs/lift_call_expressions.h>
 #include <irep2/irep2_utils.h>
-#include <util/irep/migrate.h>
 #include <util/symtab/symbol_generator.h>
 
 namespace
 {
-/// The first expression-context call below `expr`. Migration spells these
+/// An expression-context call below `expr`. Migration spells these
 /// `sideeffect2t`/function_call, so a statement-level `code_function_call2t`
 /// is never one of them and needs no special case.
 expr2tc find_nested_call(const expr2tc &expr)
@@ -13,16 +12,17 @@ expr2tc find_nested_call(const expr2tc &expr)
   if (is_nil_expr(expr))
     return expr2tc();
 
-  if (
-    is_sideeffect2t(expr) &&
-    to_sideeffect2t(expr).kind == sideeffect2t::allockind::function_call)
-    return expr;
-
+  // Innermost first: a call lifted with a call in its arguments would be
+  // stepped over with that call still inside.
   expr2tc found;
   expr->foreach_operand([&found](const expr2tc &op) {
     if (is_nil_expr(found))
       found = find_nested_call(op);
   });
+  if (
+    is_nil_expr(found) && is_sideeffect2t(expr) &&
+    to_sideeffect2t(expr).kind == sideeffect2t::allockind::function_call)
+    return expr;
   return found;
 }
 
@@ -40,6 +40,17 @@ void substitute(expr2tc &expr, const expr2tc &from, const expr2tc &to)
 
   expr->Foreach_operand(
     [&from, &to](expr2tc &op) { substitute(op, from, to); });
+}
+
+/// Where `ins` can hold a call: its code, its guard and, on a LOOP_INVARIANT,
+/// each invariant (#11051).
+std::vector<expr2tc *> call_holders(goto_programt::instructiont &ins)
+{
+  std::vector<expr2tc *> holders{&ins.code, &ins.guard};
+  if (ins.loop_contract_data)
+    for (expr2tc &inv : ins.loop_contract_data->invariants)
+      holders.push_back(&inv);
+  return holders;
 }
 } // namespace
 
@@ -60,21 +71,22 @@ void lift_call_expressions(contextt &context, goto_functionst &goto_functions)
       // can expose the next, so drain each instruction before moving on.
       for (;;)
       {
-        expr2tc nested = find_nested_call(it->code);
-        if (is_nil_expr(nested))
-          nested = find_nested_call(it->guard);
+        const std::vector<expr2tc *> holders = call_holders(*it);
+        expr2tc nested;
+        for (const expr2tc *holder : holders)
+          if (is_nil_expr(nested))
+            nested = find_nested_call(*holder);
         if (is_nil_expr(nested))
           break;
 
         const sideeffect2t &call = to_sideeffect2t(nested);
         const type2tc &ret_type = call.type;
 
-        symbolt &tmp =
-          gen.new_symbol(context, migrate_type_back(ret_type), "lifted");
+        symbolt &tmp = gen.new_symbol(context, ret_type, "lifted");
         expr2tc tmp_expr = symbol2tc(ret_type, tmp.id);
 
-        substitute(it->code, nested, tmp_expr);
-        substitute(it->guard, nested, tmp_expr);
+        for (expr2tc *holder : holders)
+          substitute(*holder, nested, tmp_expr);
 
         goto_programt::instructiont call_inst;
         call_inst.type = FUNCTION_CALL;
@@ -105,7 +117,7 @@ void lift_call_expressions(contextt &context, goto_functionst &goto_functions)
           fsym.mode = "C";
           fsym.name = callee;
           fsym.id = callee;
-          fsym.set_type(migrate_type_back(call.operand->type));
+          fsym.set_type(call.operand->type);
           fsym.is_extern = true;
           context.add(fsym);
         }

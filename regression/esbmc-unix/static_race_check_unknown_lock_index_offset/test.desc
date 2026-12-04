@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-race-check
+^Static race check: unknown, an unlock of a mutex not known to be held

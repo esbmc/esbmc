@@ -9,16 +9,11 @@
 
 #include <assert.h>
 
-/* Writes the errno the program reads. After the #undef below, errno in this
- * file names a different object. */
 static void __ESBMC_set_errno(int value)
 {
 __ESBMC_HIDE:;
   errno = value;
 }
-
-#undef errno
-extern _Thread_local int errno;
 
 #undef exit
 #undef abort
@@ -95,16 +90,11 @@ __ESBMC_HIDE:;
 }
 #pragma clang diagnostic pop
 
-_Bool __ESBMC_sv_comp(void);
+void *__memset_impl(void *s, int c, size_t n);
 
 void *calloc(size_t nmemb, size_t size)
 {
 __ESBMC_HIDE:;
-  // SV-COMP rules exempt only malloc and alloca from failing, so calloc may
-  // return NULL there even under --force-malloc-success (C11 7.22.3.2p3).
-  if (__ESBMC_sv_comp() && nondet_bool())
-    return NULL;
-
   // A zero element count or zero element size is a zero-byte request.
   // Defer to malloc(0) so the result honours --force-malloc-success and
   // --malloc-zero-is-null, exactly like a direct malloc(0).  Returning
@@ -121,8 +111,13 @@ __ESBMC_HIDE:;
 
   size_t total_size = nmemb * size;
   void *res = malloc(total_size);
+  // memset's parameter copy would hide from __ESBMC_memset that the length is
+  // the object's size, which lets it fill a symbolic-size object without a
+  // loop (#10991). __memset_impl is its fallback.
+  void *hax = &__memset_impl;
+  (void)hax;
   if (res)
-    memset(res, 0, total_size);
+    __ESBMC_memset(res, 0, total_size);
   return res;
 }
 
@@ -511,9 +506,7 @@ __ESBMC_HIDE:;
 static int __ESBMC_aligned_malloc(void **memptr, size_t align, size_t size)
 {
 __ESBMC_HIDE:;
-  int save = errno;
   void *r = malloc(size);
-  errno = save;
   __ESBMC_assume(!((uintptr_t)r & (align - 1)));
   if (size && !r)
     return ENOMEM;
@@ -537,10 +530,12 @@ void *aligned_alloc(size_t align, size_t size)
 {
 __ESBMC_HIDE:;
   void *r = NULL;
-  if (!align || (align & (align - 1)))
-    errno = EINVAL;
-  else
-    errno = __ESBMC_aligned_malloc(&r, align, size);
+  int err = EINVAL;
+  if (align && !(align & (align - 1)))
+    err = __ESBMC_aligned_malloc(&r, align, size);
+  /* C17 7.5p3: no library function sets errno to zero. */
+  if (err)
+    __ESBMC_set_errno(err);
   return r;
 }
 

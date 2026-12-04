@@ -99,11 +99,12 @@ exprt python_converter::build_emptiness_check(
 
   // A string is empty when strlen(a) == 0.
   // In Python, a non-empty string is truthy; only "" is falsy.
-  if (type_utils::is_string_type(value.type()))
+  const locationt str_location = get_location_from_decl(element);
+  const exprt str_truth = apply_string_truthiness(value, str_location);
+  if (!value.type().is_bool() && str_truth.type().is_bool())
   {
-    locationt location = get_location_from_decl(element);
-    exprt is_empty = not_exprt(apply_string_truthiness(value, location));
-    is_empty.location() = location;
+    exprt is_empty = not_exprt(str_truth);
+    is_empty.location() = str_location;
     return is_empty;
   }
 
@@ -173,6 +174,13 @@ exprt python_converter::handle_tagged_unary_operator(
     "' on a dynamically-typed variable is not yet supported");
 }
 
+static void reject_complex_truth_value(const typet &type)
+{
+  if (is_complex_type(type))
+    throw std::runtime_error(
+      "TypeError: the truth value of a complex number is not supported");
+}
+
 exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
 {
   typet type = current_element_type;
@@ -226,6 +234,7 @@ exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
   type = unary_numeric_type(op, unary_sub.type(), type);
   if (op == "Not")
   {
+    reject_complex_truth_value(ns.follow(unary_sub.type()));
     // An optional's value is zero when it is None, and `not None` is True.
     unary_sub = unwrap_optional_if_needed(unary_sub, element);
     exprt is_empty = build_emptiness_check(unary_sub, element);

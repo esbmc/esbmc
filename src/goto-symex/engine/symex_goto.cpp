@@ -1,5 +1,6 @@
 #include <cassert>
 #include <goto-symex/engine/goto_symex.h>
+#include <goto-symex/scheduler/reachability_tree.h>
 #include <goto-symex/equation/slice.h>
 #include <goto-symex/equation/symex_target_equation.h>
 
@@ -363,6 +364,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     if (instruction.is_backwards_goto())
     {
       cur_state->loop_iterations[instruction.loop_number] = 0;
+      cur_state->top().unwinds.erase(instruction.loop_number);
 
       // Reset loop counter
       if (instruction.loop_number == first_loop)
@@ -415,6 +417,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
     BigInt &unwind = cur_state->loop_iterations[instruction.loop_number];
     ++unwind;
+    ++cur_state->top().unwinds[instruction.loop_number];
 
     if (get_unwind(cur_state->source, unwind))
     {
@@ -422,6 +425,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
       // reset unwinding
       unwind = 0;
+      cur_state->top().unwinds.erase(instruction.loop_number);
 
       // next instruction
       cur_state->source.pc++;
@@ -508,7 +512,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
         cur_state->source,
         cur_state->gen_stack_trace(),
         true,
-        first_loop);
+        first_loop,
+        expr2tc());
 
       if (is_constant_expr(new_rhs))
         guard_expr = new_rhs;
@@ -741,6 +746,22 @@ static void collect_l1_phis(
     });
 }
 
+/// Whether @p value is a `with` chain over an L2 name of @p lhs's object, the
+/// shape a copy of a split object is carried in (#7521). Its base is a version
+/// of the object on the path @p value came from; read in another path's value
+/// set, where the object may be dead, its pointer members become unknown.
+static bool chain_over_own_name(const expr2tc &value, const expr2tc &lhs)
+{
+  if (!is_with2t(value))
+    return false;
+  const expr2tc *base = &value;
+  while (is_with2t(*base))
+    base = &to_with2t(*base).source_value;
+  return is_symbol2t(*base) &&
+         to_symbol2t(*base).thename == to_symbol2t(lhs).thename &&
+         to_symbol2t(*base).level1_num == to_symbol2t(lhs).level1_num;
+}
+
 void goto_symext::phi_function(const statet::merge_statet &merge_state)
 {
   if (merge_state.guard.is_false() && cur_state->guard.is_false())
@@ -750,12 +771,15 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
   const auto &merge_variables = merge_state.level2.current_names;
 
   guard2tc tmp_guard;
+  expr2tc merged_guard;
   if (!cur_state->guard.is_false() && !merge_state.guard.is_false())
   {
     tmp_guard = merge_state.guard;
 
     // this gets the diff between the guards
     tmp_guard -= cur_state->guard;
+
+    merged_guard = tmp_guard.as_expr();
   }
 
   // Only the names whose SSA record differs between the two paths need a
@@ -800,18 +824,22 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     cur_state->level2.rename(cur_state_rhs);
 
     expr2tc rhs;
+    cur_state->rename_type(merge_state_rhs);
+    cur_state->rename_type(cur_state_rhs);
     if (cur_state->guard.is_false())
       rhs = merge_state_rhs;
     else if (merge_state.guard.is_false())
       rhs = cur_state_rhs;
     else
     {
-      rhs = if2tc(type, tmp_guard.as_expr(), merge_state_rhs, cur_state_rhs);
-      simplify(rhs);
+      // The guard and the arms are done, so only the new node is left.
+      rhs = if2tc(type, merged_guard, merge_state_rhs, cur_state_rhs);
+      if (expr2tc folded = rhs->do_simplify(); !is_nil_expr(folded))
+        rhs = folded;
+      cur_state->rename_own_type(rhs);
     }
 
-    expr2tc lhs;
-    migrate_expr(symbol_expr(symbol), lhs);
+    expr2tc lhs = symbol2tc(type, symbol.id);
     expr2tc new_lhs = lhs;
 
     // Again, specify which l1 data object we're going to make the assignment
@@ -819,8 +847,10 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     renaming::level2t::rename_to_record(new_lhs, variable);
 
     cur_state->rename_type(new_lhs);
-    cur_state->rename_type(rhs);
-    cur_state->assignment(new_lhs, rhs);
+    // merge_value_sets adds the merged path's entries for the object.
+    const bool own_chain = art1 && !art1->split_structs.empty() &&
+                           chain_over_own_name(merge_state_rhs, new_lhs);
+    cur_state->assignment(new_lhs, rhs, !own_chain);
 
     target->assignment(
       gen_true_expr(),
@@ -831,13 +861,18 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
       cur_state->source,
       cur_state->gen_stack_trace(),
       true,
-      first_loop);
+      first_loop,
+      expr2tc());
   }
 }
 
 void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 {
-  if (partial_loops && !config.options.get_bool_option("termination"))
+  record_base_case_cut(cur_state->source.pc->loop_number);
+
+  if (
+    partial_loops && !config.options.get_bool_option("termination") &&
+    !cur_state->source.pc->exits_at_bound)
     return;
 
   unsigned loop_number = cur_state->source.pc->loop_number;
@@ -845,10 +880,32 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   expr2tc negated_cond = guard;
   make_not(negated_cond);
 
+  auto assume_loop_exit = [&]() {
+    expr2tc guarded_expr = negated_cond;
+    cur_state->guard.guard_expr(guarded_expr);
+    guard_by_interleaving(guarded_expr);
+    target->assumption(
+      cur_state->guard.as_expr(), guarded_expr, cur_state->source, first_loop);
+  };
+
   if (!no_unwinding_assertions)
   {
     // generate unwinding assertion
     claim(negated_cond, "unwinding assertion loop " + i2string(loop_number));
+
+    // The cut path must stay dead after the callee returns (issue #11263).
+    // An assumption after the claim does that without keeping the narrowed
+    // guard in every caller. Under --partial-order an assumption would also
+    // prune threads that run earlier, so the frame keeps the guard instead.
+    if (options.get_bool_option("partial-order"))
+    {
+      if (options.get_bool_option("deadlock-check"))
+        halt_thread_at_bound(guard);
+      else if (!cur_state->call_stack.empty())
+        cur_state->top().halted = true;
+    }
+    else if (!cur_state->guard.is_false())
+      assume_loop_exit();
   }
   else
   {
@@ -858,10 +915,8 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
     note_bounded_loop_truncation();
 
     // generate unwinding assumption, unless we permit partial loops
-    expr2tc guarded_expr = negated_cond;
-    cur_state->guard.guard_expr(guarded_expr);
-    target->assumption(
-      cur_state->guard.as_expr(), guarded_expr, cur_state->source, first_loop);
+    if (!halt_thread_at_bound(guard))
+      assume_loop_exit();
 
     // This assumption SILENTLY discards every path that needed one more
     // iteration -- there is no unwinding assertion to flag it, so a run
@@ -881,12 +936,9 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   cur_state->guard.add(negated_cond);
 }
 
-bool goto_symext::get_unwind(
-  const symex_targett::sourcet &source,
-  const BigInt &unwind)
+BigInt goto_symext::loop_unwind_bound(unsigned id)
 {
-  unsigned id = source.pc->loop_number;
-  BigInt this_loop_max_unwind = max_unwind;
+  BigInt bound = max_unwind;
 
   // Check for function-specific unwind bound
   if (loop_id_to_func_index.count(id) != 0)
@@ -894,12 +946,21 @@ bool goto_symext::get_unwind(
     const auto &[func_name, loop_index] = loop_id_to_func_index[id];
     auto unwind_key = std::make_pair(func_name, loop_index);
     if (unwind_func_set.count(unwind_key) != 0)
-      this_loop_max_unwind = unwind_func_set[unwind_key];
+      bound = unwind_func_set[unwind_key];
   }
 
   // Loop-specific bound overrides function-specific bound
   if (unwind_set.count(id) != 0)
-    this_loop_max_unwind = unwind_set[id];
+    bound = unwind_set[id];
+
+  return bound;
+}
+
+bool goto_symext::get_unwind(
+  const symex_targett::sourcet &source,
+  const BigInt &unwind)
+{
+  const BigInt this_loop_max_unwind = loop_unwind_bound(source.pc->loop_number);
 
   bool stop_unwind =
     this_loop_max_unwind != 0 && unwind >= this_loop_max_unwind;

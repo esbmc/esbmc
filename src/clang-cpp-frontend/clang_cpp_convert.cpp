@@ -545,6 +545,16 @@ bool clang_cpp_convertert::get_struct_union_class(const clang::RecordDecl &rd)
   return clang_c_convertert::get_struct_union_class(rd);
 }
 
+/* A data member of empty class type takes one byte ([intro.object]/8) unless
+ * it is [[no_unique_address]]. */
+static bool is_empty_class_member(
+  const clang::FieldDecl &field,
+  const clang::ASTContext &ctx)
+{
+  const clang::CXXRecordDecl *rd = field.getType()->getAsCXXRecordDecl();
+  return rd && rd->isEmpty() && !field.isZeroSize(ctx);
+}
+
 bool clang_cpp_convertert::get_struct_union_class_fields(
   const clang::RecordDecl &rd,
   struct_union_typet &type)
@@ -581,6 +591,10 @@ bool clang_cpp_convertert::get_struct_union_class_fields(
 
     if (annotate_class_field(*field, type, comp))
       return true;
+
+    // add_padding reserves the byte such a member occupies (#2180).
+    if (is_empty_class_member(*field, *ASTContext))
+      comp.set("#empty_class_member", true);
 
     type.components().push_back(comp);
   }
@@ -783,12 +797,29 @@ static bool zero_initialises(const clang::Expr &init)
   return false;
 }
 
+/// A trivial destructor does nothing; a delete of such a type runs none.
+static bool runs_destructor(const clang::QualType &type)
+{
+  const clang::CXXRecordDecl *rec = type->getAsCXXRecordDecl();
+  return rec && !rec->hasTrivialDestructor();
+}
+
 /// Attach a new-expression's initializer, and for an array its braced list's
 /// filler: a run-time element count can reach past the list.
 bool clang_cpp_convertert::get_new_initializer(
   const clang::CXXNewExpr &ne,
   exprt &new_expr)
 {
+  // A trivial default constructor does nothing, and for `new T[n]` running it
+  // per element is a loop symbolic n leaves unbounded.
+  const auto *trivial_ctor =
+    llvm::dyn_cast<clang::CXXConstructExpr>(ne.getInitializer());
+  if (
+    ne.isArray() && trivial_ctor &&
+    trivial_ctor->getConstructor()->isTrivial() &&
+    !new_expr.get_bool("zero_initialized"))
+    return false;
+
   exprt init;
   if (get_expr(*ne.getInitializer(), init))
     return true;
@@ -867,7 +898,7 @@ exprt clang_cpp_convertert::typeid_object(
 /// so the node never reaches the goto program: IREP2 has no kind for it, and an
 /// adjust pass that migrates first therefore cannot see it at all
 /// (docs/roadmap/scope-clang-cpp-irep2.md §3.15). Applied at get_expr's exit so
-/// it covers every call spelling, as clang_cpp_adjust's arm did.
+/// it covers every call spelling. No adjust pass handles the node.
 static void reduce_pseudo_destructor_call(exprt &expr)
 {
   // The legacy arm only ever saw a side_effect_expr_function_callt. Say so,
@@ -1268,7 +1299,7 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     // `delete[]` of a `T (*)[m]` destroys T elements ([expr.delete]/6).
     const clang::QualType destroyed =
       ASTContext->getBaseElementType(de.getDestroyedType());
-    if (destroyed->getAsCXXRecordDecl())
+    if (runs_destructor(destroyed))
     {
       typet destt;
       if (get_type(destroyed, destt))
@@ -1989,6 +2020,20 @@ bool clang_cpp_convertert::get_constructor_call(
   typet type;
   if (get_type(constructor_call.getType(), type))
     return true;
+
+  // `T()` and `new T()` of a class whose default constructor is trivial
+  // zero-initialise the object ([dcl.init]/8). Such a constructor has no body
+  // to call, so the object would be left nondeterministic (#11171).
+  if (
+    constructor_call.requiresZeroInitialization() &&
+    constructor_call.getConstructor()->isTrivial() &&
+    constructor_call.getConstructor()->isDefaultConstructor() &&
+    !new_expr.base_ctor_derived() && !new_expr.get_bool("#member_init") &&
+    !new_expr.get_bool("#delegating_ctor"))
+  {
+    new_expr = gen_zero(get_complete_type(type, ns));
+    return false;
+  }
 
   side_effect_expr_function_callt call;
   call.function() = callee_decl;
@@ -2971,7 +3016,7 @@ bool clang_cpp_convertert::get_function_body(
             symbolt new_symbol;
             new_symbol.name = "array_init$";
             new_symbol.id = id2string(this_ptr.identifier()) + "_array_init$";
-            new_symbol.set_type(migrate_type(this_type));
+            new_symbol.set_type(migrate_type(this_ptr.type().subtype()));
             if (context.move(new_symbol, array_init_sym))
             {
               log_error(
@@ -3924,6 +3969,11 @@ void clang_cpp_convertert::get_base_components_methods(
       // inheritance behaves exactly as before (P5). See #1866, #3894.
       for (auto component : base_type.components())
       {
+        // The base's own ancestors are already flattened through base_map; a
+        // nested copy would shift every later member away from the offsets
+        // the base's constructor writes to.
+        if (component.get_bool("is_base_subobject"))
+          continue;
         component.set("from_base", true);
         // Which class actually declared this member. is_duplicate_component
         // merges by name alone, so two bases with a same-named member share

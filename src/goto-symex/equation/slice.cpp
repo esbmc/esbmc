@@ -167,7 +167,89 @@ bool symex_slicet::depends_on_tracked(const expr2tc &expr)
          depends.find(s.get_symbol_name()) != depends.end();
 }
 
-void symex_slicet::run_on_assert(symex_target_equationt::SSA_stept &SSA_step)
+bool symex_slicet::reads_sliced(const expr2tc &expr)
+{
+  // slice_assignment keeps an array version in #depends but drops its stores
+  // to indices that no kept step reads, so a read of such an index, or of the
+  // whole array, is sliced too.
+  auto sliced_symbol = [this](const symbol2t &sym, const size_t *elem) {
+    const std::string name = sym.get_symbol_name();
+    if (!no_slice(sym) && !depends.count(name))
+      return true;
+    if (!is_array_type(sym.type) || array_disqualified.count(name))
+      return false;
+    auto reads = index_reads.find(name);
+    return !elem || reads == index_reads.end() || !reads->second.count(*elem);
+  };
+
+  // Post-order: a node is decided once its operands are.
+  std::vector<std::pair<const expr2tc *, bool>> worklist{{&expr, false}};
+  while (!worklist.empty())
+  {
+    auto [cur, children_done] = worklist.back();
+    worklist.pop_back();
+    const expr2t *node = cur->get();
+    if (sliced_reads.count(node))
+      continue;
+
+    // A constant-index element read, as #scan_array_uses records it.
+    if (is_index2t(*cur))
+    {
+      const index2t &index = to_index2t(*cur);
+      if (
+        is_symbol2t(index.source_value) && is_constant_int2t(index.index) &&
+        !to_constant_int2t(index.index).value.is_negative())
+      {
+        const size_t elem = to_constant_int2t(index.index).value.to_uint64();
+        sliced_reads[node] =
+          sliced_symbol(to_symbol2t(index.source_value), &elem);
+        continue;
+      }
+    }
+
+    if (!children_done)
+    {
+      worklist.emplace_back(cur, true);
+      (*cur)->foreach_operand([&worklist](const expr2tc &e) {
+        if (!is_nil_expr(e))
+          worklist.emplace_back(&e, false);
+      });
+      continue;
+    }
+
+    bool sliced =
+      is_symbol2t(*cur) && sliced_symbol(to_symbol2t(*cur), nullptr);
+    (*cur)->foreach_operand([this, &sliced](const expr2tc &e) {
+      sliced = sliced || (!is_nil_expr(e) && sliced_reads[e.get()]);
+    });
+    sliced_reads[node] = sliced;
+  }
+  return sliced_reads[expr.get()];
+}
+
+bool symex_slicet::reads_sliced_definition(const expr2tc &expr) const
+{
+  // Worklist with a visited set: a renamed rhs can share subterms deeply.
+  std::unordered_set<const expr2t *> seen;
+  std::vector<const expr2tc *> worklist{&expr};
+  while (!worklist.empty())
+  {
+    const expr2tc &cur = *worklist.back();
+    worklist.pop_back();
+    if (is_nil_expr(cur) || !seen.insert(cur.get()).second)
+      continue;
+    if (
+      is_symbol2t(cur) &&
+      sliced_definitions.count(to_symbol2t(cur).get_symbol_name()))
+      return true;
+    cur->foreach_operand(
+      [&worklist](const expr2tc &op) { worklist.push_back(&op); });
+  }
+  return false;
+}
+
+template <class Step>
+void symex_slicet::slice_assert(Step &SSA_step)
 {
   scan_array_uses(SSA_step.guard);
   scan_array_uses(SSA_step.cond);
@@ -175,7 +257,8 @@ void symex_slicet::run_on_assert(symex_target_equationt::SSA_stept &SSA_step)
   collect_dependencies(SSA_step.cond);
 }
 
-void symex_slicet::run_on_assume(symex_target_equationt::SSA_stept &SSA_step)
+template <class Step>
+void symex_slicet::slice_assume(Step &SSA_step)
 {
   if (!slice_assumes)
   {
@@ -209,8 +292,37 @@ void symex_slicet::run_on_assume(symex_target_equationt::SSA_stept &SSA_step)
   }
 }
 
-void symex_slicet::run_on_assignment(
-  symex_target_equationt::SSA_stept &SSA_step)
+template <class Step>
+static bool is_split_field_step(const Step &step)
+{
+  return step.is_assignment() && is_symbol2t(step.original_lhs) &&
+         has_prefix(
+           id2string(to_symbol2t(step.lhs).thename),
+           id2string(to_symbol2t(step.original_lhs).thename) + "::");
+}
+
+template <class Step>
+Step *symex_slicet::carry_split_print(Step &step, Step *pending)
+{
+  if (!is_split_field_step(step))
+    return nullptr;
+  if (!step.hidden)
+    return step.ignore && !is_nil_expr(step.original_rhs) ? &step : nullptr;
+  if (
+    !pending || step.source.pc != pending->source.pc ||
+    step.original_lhs != pending->original_lhs)
+    return nullptr;
+  if (step.ignore)
+    return pending;
+  step.hidden = false;
+  step.original_rhs = pending->original_rhs;
+  scan_array_uses(step.original_rhs);
+  collect_dependencies(step.original_rhs);
+  return nullptr;
+}
+
+template <class Step>
+void symex_slicet::slice_assignment(Step &SSA_step)
 {
   assert(is_symbol2t(SSA_step.lhs));
 
@@ -222,21 +334,27 @@ void symex_slicet::run_on_assignment(
   // an unread index is sound (a dead store) and keeps #depends monotone.
   if (!depends_on_tracked(SSA_step.lhs))
   {
-    // Should we add nondet to the dependency list (mostly for test cases)?
+    // Keep a nondet call's result for test cases and YAML witnesses.
     if (!slice_nondet)
     {
-      auto expr = get_nondet_symbol(SSA_step.rhs);
-      if (expr && is_symbol2t(expr))
+      if (!get_nondet_symbols(SSA_step.rhs).empty())
       {
-        auto &sym = to_symbol2t(expr);
-        if (has_prefix(sym.thename.as_string(), "nondet$"))
-          return;
+        // Without its guard's definition the guard is free, and the trace
+        // could show a call on a path that never reaches it. The step is
+        // hidden: its index or target can be just as free, so the trace
+        // would show a store that never happened.
+        scan_array_uses(SSA_step.guard);
+        collect_dependencies(SSA_step.guard);
+        SSA_step.hidden = true;
+        return;
       }
     }
 
     // we don't really need it
     SSA_step.ignore = true;
     ++sliced;
+    if (hide_unconstrained_prints)
+      sliced_definitions.insert(to_symbol2t(SSA_step.lhs).get_symbol_name());
     log_debug(
       "slice",
       "slice ignoring assignment to symbol {}",
@@ -245,6 +363,10 @@ void symex_slicet::run_on_assignment(
   else
   {
     scan_array_uses(SSA_step.guard);
+
+    // bmct::solve_from_loop_entry encodes a kept havoc as this value.
+    scan_array_uses(SSA_step.havoc_entry);
+    collect_dependencies(SSA_step.havoc_entry);
 
     const symbol2t &lhs = to_symbol2t(SSA_step.lhs);
 
@@ -321,7 +443,8 @@ void symex_slicet::run_on_assignment(
   }
 }
 
-void symex_slicet::run_on_renumber(symex_target_equationt::SSA_stept &SSA_step)
+template <class Step>
+void symex_slicet::slice_renumber(Step &SSA_step)
 {
   assert(is_symbol2t(SSA_step.lhs));
 
@@ -337,6 +460,121 @@ void symex_slicet::run_on_renumber(symex_target_equationt::SSA_stept &SSA_step)
   }
 
   // Don't collect the symbol; this insn has no effect on dependencies.
+}
+
+template <class Step>
+void symex_slicet::slice_event(Step &SSA_step)
+{
+  scan_array_uses(SSA_step.guard);
+  collect_dependencies(SSA_step.guard);
+  // A read of an array observes all of it, so no element store is dead; a
+  // join on a symbolic thread id may read an element of the ids' array.
+  if (
+    SSA_step.type == symex_targett::SHARED_WRITE ||
+    SSA_step.type == symex_targett::JOIN)
+  {
+    scan_array_uses(SSA_step.lhs);
+    collect_dependencies(SSA_step.lhs);
+  }
+}
+
+template <class Step>
+void symex_slicet::slice_step(Step &step)
+{
+  switch (step.type)
+  {
+  case symex_targett::ASSIGNMENT:
+    slice_assignment(step);
+    break;
+  case symex_targett::ASSUME:
+    slice_assume(step);
+    break;
+  case symex_targett::ASSERT:
+    slice_assert(step);
+    break;
+  case symex_targett::RENUMBER:
+    slice_renumber(step);
+    break;
+  case symex_targett::HALT:
+  case symex_targett::SHARED_READ:
+  case symex_targett::SHARED_WRITE:
+  case symex_targett::SPAWN:
+  case symex_targett::JOIN:
+  case symex_targett::ATOMIC_BEGIN:
+  case symex_targett::ATOMIC_END:
+  case symex_targett::LOCK:
+  case symex_targett::UNLOCK:
+  case symex_targett::BUSY:
+  case symex_targett::RDLOCK:
+    slice_event(step);
+    break;
+  case symex_targett::OUTPUT:
+  case symex_targett::SKIP:
+  case symex_targett::BREANCHING:
+    break;
+  }
+}
+
+template <class Steps>
+bool symex_slicet::run_on(Steps &eq)
+{
+  // The slicer object is reused across equations (e.g. incremental-bmc /
+  // k-induction run it once per produced formula). Each formula must be
+  // sliced independently, so clear all per-equation state up front.
+  // (Previously only `sliced` was reset, leaking `depends` across equations.)
+  sliced = 0;
+  depends.clear();
+  collected_cache.clear();
+  index_reads.clear();
+  array_disqualified.clear();
+  scanned_cache.clear();
+  sliced_reads.clear();
+  sliced_definitions.clear();
+
+  fine_timet algorithm_start = current_time();
+  typename Steps::value_type *sliced_print = nullptr;
+  for (auto &step : boost::adaptors::reverse(eq))
+  {
+    if (step.ignore)
+      continue;
+    slice_step(step);
+    if (hide_unconstrained_prints)
+      sliced_print = carry_split_print(step, sliced_print);
+  }
+  // A branching step only steers the witness, so its guard and cond are not
+  // dependencies. Where they read a value the slicer removed, the model's
+  // value for it is arbitrary and the waypoint may be infeasible (#9884):
+  // drop the step rather than keep that definition.
+  for (auto &step : eq)
+    if (
+      step.is_branching() && !step.ignore &&
+      (reads_sliced(step.guard) || reads_sliced(step.cond)))
+      step.ignore = true;
+  // A split struct's whole write prints a right-hand side its kept field
+  // steps may not read. Where that reads a definition the slicer removed,
+  // the model's value for it is arbitrary (#10801): hide the step.
+  if (hide_unconstrained_prints)
+    for (auto &step : eq)
+      if (
+        step.is_assignment() && !step.ignore && !step.hidden &&
+        reads_sliced_definition(step.original_rhs))
+        step.hidden = true;
+  fine_timet algorithm_stop = current_time();
+  log_status(
+    "Slicing time: {}s (removed {} assignments)",
+    time2string(algorithm_stop - algorithm_start),
+    sliced);
+  return true;
+}
+
+bool symex_slicet::run(symex_target_equationt::SSA_stepst &eq)
+{
+  return run_on(eq);
+}
+
+bool symex_slicet::run(std::vector<symex_target_equationt::sliced_stept> &eq)
+{
+  return run_on(eq);
 }
 
 /**
@@ -376,16 +614,15 @@ bool simple_slice::run(symex_target_equationt::SSA_stepst &steps)
   return true;
 }
 
-bool claim_slicer::run(symex_target_equationt::SSA_stepst &steps)
+template <class Steps>
+bool claim_slicer::run_on(Steps &steps)
 {
   sliced = 0;
   claim_after_invariant_havoc = false;
   fine_timet algorithm_start = current_time();
   size_t counter = 1;
   bool seen_invariant_havoc = false;
-  for (symex_target_equationt::SSA_stepst::iterator it = steps.begin();
-       it != steps.end();
-       ++it)
+  for (auto it = steps.begin(); it != steps.end(); ++it)
   {
     // Symex emits a linear trace, so once the loop-invariant schema's havoc
     // has run every later claim on it is in the abstract state.
@@ -415,6 +652,7 @@ bool claim_slicer::run(symex_target_equationt::SSA_stepst &steps)
                                 : property_key(*it->source.pc, claim_comment);
         claim_ploc = property_location(*it->source.pc, claim_comment);
         claim_instruction = &*it->source.pc;
+        claim_instance = it->instance;
         claim_after_invariant_havoc = seen_invariant_havoc;
         continue;
       }
@@ -439,6 +677,57 @@ bool claim_slicer::run(symex_target_equationt::SSA_stepst &steps)
 
   return true;
 }
+
+bool claim_slicer::run(symex_target_equationt::SSA_stepst &steps)
+{
+  return run_on(steps);
+}
+
+bool claim_slicer::run(std::vector<symex_target_equationt::sliced_stept> &steps)
+{
+  return run_on(steps);
+}
+
+std::vector<expr2tc> symex_slicet::get_nondet_symbols(const expr2tc &expr)
+{
+  switch (expr->expr_id)
+  {
+  case expr2t::constant_struct_id:
+  case expr2t::constant_union_id:
+  case expr2t::constant_array_id:
+  {
+    std::vector<expr2tc> symbols;
+    expr->foreach_operand([&symbols](const expr2tc &member) {
+      std::vector<expr2tc> nested = get_nondet_symbols(member);
+      symbols.insert(symbols.end(), nested.begin(), nested.end());
+    });
+    return symbols;
+  }
+
+  // e.g. an element of an array of structs: `arr WITH [1:={ .a=nondet0 }]`
+  case expr2t::with_id:
+    return get_nondet_symbols(to_with2t(expr).update_value);
+
+  // e.g. a store through a pointer whose targets hold struct literals:
+  // `SAME-OBJECT(p, &g1) ? { .a=0, .b=nondet1 } : { .a=0, .b=0 }` (#10332)
+  case expr2t::if_id:
+  {
+    std::vector<expr2tc> symbols = get_nondet_symbols(to_if2t(expr).true_value);
+    return symbols.empty() ? get_nondet_symbols(to_if2t(expr).false_value)
+                           : symbols;
+  }
+
+  default:
+  {
+    expr2tc symbol = get_nondet_symbol(expr);
+    if (
+      symbol && has_prefix(to_symbol2t(symbol).thename.as_string(), "nondet$"))
+      return {symbol};
+    return {};
+  }
+  }
+}
+
 // Recursively try to extract the nondet symbol of an expression
 expr2tc symex_slicet::get_nondet_symbol(const expr2tc &expr)
 {
@@ -452,6 +741,10 @@ expr2tc symex_slicet::get_nondet_symbol(const expr2tc &expr)
 
   case expr2t::byte_extract_id:
     return get_nondet_symbol(to_byte_extract2t(expr).source_value);
+
+  // e.g. `x[i] = __VERIFIER_nondet_int()` on a VLA is encoded byte-wise
+  case expr2t::byte_update_id:
+    return get_nondet_symbol(to_byte_update2t(expr).update_value);
 
   case expr2t::typecast_id:
     return get_nondet_symbol(to_typecast2t(expr).from);

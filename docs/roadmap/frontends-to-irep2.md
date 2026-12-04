@@ -20,9 +20,9 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 | phase | state | where |
 |---|---|---|
 | 0 — Option F spike | no-go for C/C++ (§36); Solidity's `sol_class` dropped (§37). What landed instead is an unreflected `irep_idt` field: `cpp_type` on the bitvector and float type kinds (§80), `cformat` on the constant kinds (#7864) | §36, §37, §80 |
-| 1 — dispatcher to 100 % | 0 declines over 8 660 corpus tests (§29–§30), but the round-trip fallback (`goto_convert_functions.cpp`) and `--no-irep2-native-body` are still there. Deleting them needs the five §31 origin sites settled and a Solidity decline census | §29–§31 |
+| 1 — dispatcher to 100 % | done. 0 declines over 8 660 corpus tests (§29–§30); the five origin sites (§84–§86), the remaining guards (§87–§93) and the whole-body fallback (§94) are settled. `--no-irep2-native-body` is an accepted no-op. Not run: SV-COMP, other solvers | §29–§31, §84–§94 |
 | 2 — W3 removal | struck (§37.3). B-4 is still not met: `cpp_expr2string.cpp`, `goto2c/expr2c.cpp`, `c_expr2string.cpp` and `clang_cpp_exception_id.cpp` read the spelling off legacy nodes | §33.4, §37 |
-| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `__ESBMC_list_eq` still unwinds without bound. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
+| 3 / 9 — Python | the census recorded 5 077 of 5 078 agreeing, but on an asserting build five CORE tests abort under the flag (`precedence2`, `github_3866{,_fail}`, `return13-fail`, `missing-return14_fail`). Re-run on 2026-11-30 with Z3: `precedence2` and `return13-fail` agree with legacy, `missing-return14_fail` agrees since `coerce_ternary_branch` takes the address of a struct arm (pinned by `irep2_ternary_struct_arm_fail`), and `github_3866{,_fail}` agree with legacy since the general assignment arm casts between a pointer and an integer (pinned by `irep2_list_gen_ptr_int{,_fail}`). `github_10124_same_type_fail` aborted ("got code, expected pointer") until `decay_array_arguments` took the address of a code-typed argument bound to a pointer parameter (pinned by `irep2_github_10124_same_type{,_fail}_codearg`). Those, an SV-COMP run and the two-solver gate stand before the default can flip. `github_7359_mixed_arity` (an untyped parameter indexed) crashed under the flag with `irep2_cast_error` in `goto_check`; the index arm now rewrites an empty-typed source to `*((T *)&base + i)` as `clang_c_adjust::adjust_index` does (pinned by `irep2_empty_source_index`). Under the flag `typecheck` returned before `prune_unreferenced_library_functions`, so all 440 library functions stayed in the GOTO program and `--show-claims` listed their claims (`github_10259_enumerate` pins their absence); the prune now runs before the branch (pinned by `irep2_prune_library_claims{,_used}`). `__ESBMC_list_eq` still unwinds without bound. `github_10501_fail` (CORE, `--unwind 4`) gave no verdict in 120 s under the flag against 1.5 s on legacy. The adjuster rewrites `&"x"` to `&"x"[0]`, and `same_object2t::do_simplify` left `SAME-OBJECT(&"x"[0], &"x")` undecided, so the key copied by `list_push` stayed symbolic and every `Counter` lookup branched (5 735 symex assignments against 1 543). `handle_symmetric_cases` now roots an element of a string literal at the literal (pinned by `irep2_counter_str_key{,_fail}` and the `same_object_fold` unit test). The earlier `list_find_index` / `values_equal` reading was a symptom of that, not a model hang. The converter is largely untouched | `scope-python-irep2.md`, `scope-relational-float-reconciliation.md`, `scope-list-eq-unbounded-unwinding.md` |
 | 4 — shared kit | done | §38 |
 | 5 — jimple | done | `scope-jimple-irep2.md` |
 | 6 — clang-c | open. The two value writes are blocked on IREP2 having no bitfield type, a struct's `methods()` not crossing the seam, and the tag symbol not existing when the value is migrated | `scope-clang-c-irep2.md` §153, §160–§162 |
@@ -31,9 +31,9 @@ Bars, from `python3 scripts/irep2/bars.py` (B-1 as matching lines, B-2 refined):
 
 Not owned by any phase:
 
-- §48.3's override-thunk false alarm still reproduces on the default path
-  (`VERIFICATION FAILED` on a program that holds, when the override's
-  declaration leaves its parameters unnamed). It has no issue and no test.
+- §48.3's override-thunk false alarm is fixed (#8090: unnamed parameters get
+  `__anon_arg<i>` base names in `add_thunk_method_arguments`) and pinned by
+  `regression/esbmc-cpp/cpp/github_8090_unnamed_override{,_fail}`.
 - #6759 is still open although #7633 says it fixes all eight tests.
 - Umbrella #5055 still links `docs/irep2-migration.md`, the pre-move path.
 
@@ -3119,6 +3119,10 @@ declaration gives SUCCESSFUL. It reproduces identically on the previous commit -
 `pmr_memory_resource`'s thunk prints `do_allocate((…)this, , )` on both -- so it is
 not this slice's doing. It wants its own issue and a KNOWNBUG pair.
 
+*Resolved (2026-11-30):* fixed by #8090 and pinned by
+`github_8090_unnamed_override{,_fail}`. The example above verifies
+SUCCESSFUL, and with `== 4` it fails, on `master` at `37ea052b5`.
+
 ## 49. Which converter-time writes can move, and which cannot (2026-09-15)
 
 Phase 7's remaining B-2 sites split on a line that was not visible until a value
@@ -4690,3 +4694,548 @@ argument's `#location` and `#default_value`, and the second of those was missed 
 entirely: the probe ran on a function with no default argument. **The blind spot was the probe's input,
 not its comparator** (`scope-python-irep2.md` §11.3.3). Choosing the comparator carefully is cheap;
 choosing an input that can exhibit every key the node can carry is the part that needs thought.
+
+## 84. §31.1's three sites abort instead of falling back (2026-11-23)
+
+Phase 1 is the earliest open phase, and §31.4 put three of its five origin sites first: a native
+`break` or `continue` with no target, and a `code_decl2t` whose symbol is absent from the context.
+The arms now `log_error` and `abort()` where they returned false. The legacy converter the fallback
+reaches aborts at the same points (`convert_break`, `convert_continue`; `convert_decl` asserts, and
+under `NDEBUG` dereferences the null symbol), so a run that reaches one of them still ends without a
+verdict. `return false` lines in `convert_native_rec`: 12 -> 9 (§30.4 counted 11, and one more has been added since); origin sites 5 -> 2.
+
+Two things make "the fallback would also abort" hold. The native while, do-while, for and switch arms
+call `set_break`/`set_continue` at the same four constructs as `convert_while`, `convert_dowhile`,
+`convert_for` and `convert_switch`. `convert_native_rec` is only called from itself and
+`try_convert_body_native`, so a body the legacy converter handles never re-enters it with
+different targets.
+
+Measured: `--goto-functions-only` with each test's flags over 17 881 tests (`esbmc`, `esbmc-cpp`,
+`cbmc`, `esbmc-solidity`, `jimple`, `python`). No run prints either new diagnostic. The 921 runs that
+exit non-zero print the same output under the unpatched binary, apart from timings, clang AST pointer
+addresses and temp paths. Because nothing reaches the three sites, the other 16 960 take the same path
+as before. This is the first decline census to include Solidity, which §29.4 and §30.4 left
+unmeasured: 545 tests, none reaching these sites. That covers these three sites only, not
+the full per-site census the status block asks for.
+
+No regression test can tell the two binaries apart. An input that reaches one of the sites aborts
+under both. Clang rejects a stray `break` before conversion. Python does not, because `ast.parse`
+accepts one at module level, so `x = 1` followed by `break` reaches the native arm, and both binaries
+print `break without target` and abort. There are no new tests, and the census is the measurement.
+
+Next in Phase 1 is §31.2, the nil `for` condition. Jimple's and Solidity's loop lowering still has to be
+read for a `code_for2t` producer. If neither produces one, the guard becomes an abort the same way.
+§31.3's expression-statement code operand, and a Solidity decline census over all five sites, come after it.
+
+## 85. §31.2's nil `for` condition had a producer, and now aborts (2026-11-28)
+
+§31.2 left Jimple and Solidity unread. Jimple builds no `for` at all. Solidity does produce a nil
+condition. `get_statement` defaults the condition to `true` only when the `condition` key is
+absent. When the key holds JSON `null`, it calls `get_expr`, which maps `null` to `NullExpr` and
+then to `nil_exprt`. solc 0.8.28 leaves the key out for an omitted condition. A hand-edited AST
+with `"condition": null` shows the cost. The native arm declines, `convert_for` migrates the nil
+operand into `IF !nil THEN GOTO`, and every verifying run then segfaults, first in
+`goto_array_loop_summary`. With `--no-summarize-array-loops` it segfaults later. So the fallback
+never produced a verdict here.
+
+Two changes. The Solidity `for` lowering treats a null `condition` the same as an absent one, so
+the condition becomes `true` (`regression/esbmc-solidity/for_null_cond_{1,2}`). With no producer
+left, the native arm now aborts with `for without condition`, the same way §84 handled its three
+sites. Origin sites: 2 -> 1. Reverting the frontend fix makes both tests stop at that diagnostic
+instead of a SIGSEGV, so the abort is live under a mutant. Mapping null to `false` instead flips
+`for_null_cond_1`.
+
+This is not covered: a null `initializationExpression` or `loopExpression` is still refused at
+`operator[]` with a JSON type error (exit 6). That is a refusal, not a verdict, and is left as it
+was.
+
+Next in Phase 1 is §31.3's expression-statement code operand, the last origin site. After that
+comes the Solidity decline census over the round-trip fallback.
+
+## 86. §31.3's expression-statement code operand is delegated, not declined (2026-11-28)
+
+`convert_expression` sends a code-typed operand of any statement kind to `convert()`. The native
+`code_expression2t` arm did that only for `cpp-throw` and returned false for every other code
+statement. That `return false` sent the whole function to `goto_convert_rec` on the round-tripped
+body, where the same `convert_expression` reached the same `convert()`. The arm now delegates every
+code operand. This is the legacy behaviour, so no verdict can depend on it, and it needs neither an
+abort nor a producer survey. Origin sites: 1 -> 0. `return false` lines in `convert_native_rec`:
+8 -> 7.
+
+The two paths agree on the operand's locations. On the fallback, `restore_value_locations(body,
+locationt())` recurses into the code operand with the statement's own location, or the inherited one
+when the statement has none. The arm passes `effective_location(stmt.location, inherited)`, which is
+the same test. Both calls go through `convert_native_full_expression` and `convert_full_expression`,
+so the full-expression temporaries are destroyed the same way. The native loop and switch arms set
+the break and continue targets where the legacy ones do (§84).
+
+Measured: a temporary marker on the arm, `--goto-functions-only` with each test's flags, on 6 993
+tests: all of `esbmc-cpp` (3 386), `esbmc-solidity` (547) and `jimple` (37), and the first 3 023 of
+`python`'s 9 929 in directory order. None timed out. Every hit was `cpp-throw` (3 071 tests: 1 611 C++,
+1 460 Python), so none of these runs reaches the guard that was
+deleted, and none changes path. No censused test produces another code operand, so a regression test
+cannot tell the two binaries apart. `unit/goto-programs/native_expression_code_operand`
+hand-builds two bodies: an assignment as the operand, and a block as the operand. It requires
+`try_convert_body_native` to accept each one and to emit the same instructions as `goto_convert_rec`.
+Restoring the guard fails both cases, and dropping the `convert()` call fails the test.
+
+Not covered: the unit test's legacy side skips `restore_value_locations`, which is file-static. For an
+operand whose instructions carry value locations (a ternary), it cannot detect a location mismatch.
+The census did not cover `esbmc`, `cbmc`, the `esbmc-cpp11`..`esbmc-cpp23` suites or the rest of
+`python`.
+
+Phase 1's origin sites from §31 are all settled. The fallback itself is still there: the
+`do`/`while` and `switch` body guards (an empty body, an unbalanced destructor stack), the
+unsupported-kind default, and `--no-irep2-native-body`. Next comes the Solidity decline census over
+those, then the C-Dead case for deleting `goto_convert_rec`'s whole-body call.
+
+## 87. The remaining fallback guards, censused over Solidity and the C/C++ suites (2026-11-28)
+
+§86 left the `do`/`while` and `switch` body guards, the unsupported-kind default and
+`--no-irep2-native-body` as the fallback's remaining decline sites. A temporary `fprintf` marker
+on each of them, plus the three per-statement delegations (`if`, `while`, `for`) and the whole-body
+fallback in `convert_function`, counted how many tests reach each under `--goto-functions-only`
+with the test's own flags. The markers were not committed.
+
+| suite | tests | do-while guard | switch guard | unsupported-kind default | whole-body fallback |
+|---|---:|---:|---:|---:|---:|
+| `esbmc-solidity` (`.solast` input, no `solc` needed) | 547 | 0 | 0 | 0 | 0 |
+| `esbmc` | 3 868 | 0 | 0 | 0 | 3 |
+| `cbmc` | 268 | 0 | 0 | 0 | 0 |
+| `esbmc-cpp11`, `-cpp14`, `-cpp17`, `-cpp20`, `-cpp23`, `cstd` | 173 | 0 | 0 | 0 | 0 |
+
+The three whole-body fallbacks are `github_10168_legacy`, `github_10769_while_pure_first_legacy_fail`
+and `github_4715_irep2_native_body_optout_01`. All three pass `--no-irep2-native-body`, so they
+take the fallback by request, not by decline. The Solidity suite never reaches any guard, which is
+the census §84 and §86 asked for. Solidity does reach the delegation arms: 532 of 547 tests run
+the `if` and `while` delegations in every run (the same 4 and 3 in each, so a shared builtin
+function), and 34 `esbmc` runs reach the `for` delegation. A delegation hands one statement to the
+legacy `convert` and then continues natively, so it is not a decline and does not reach the
+whole-body fallback.
+
+Not covered: `jimple` (the build here has no JDK), the 9 929 `python` tests (a run capped at 560 s
+did not finish and its count is not usable, so §86's first 3 023 stand as the only Python
+measurement), and the other `esbmc-*` and `cuda`/`cheri` suites. A zero here says no corpus test reaches a
+guard. It does not show that no input can, so converting a guard to an abort would still need the
+legacy-equivalence argument §84 made for break and continue.
+
+No source change accompanies this section and no test can pin a zero, so there is no mutation
+check. Next in Phase 1 is the C-Dead case: either argue each of the three guards unreachable or
+make each abort as in §84, then delete `goto_convert_rec`'s whole-body call.
+
+## 88. The whole-body fallback over jimple, Python and the C++ tree (2026-11-28)
+
+§87 left `jimple`, the 9 929 `python` tests and the `esbmc-cpp` tree uncovered. A separate run
+covers them, for the whole-body fallback only: a temporary `fprintf` in `convert_function`, on the
+branch that discards `try_convert_body_native` and calls `goto_convert_rec`, printing the function
+id. Each test ran as `esbmc <file> <test.desc flags> --goto-functions-only` on a RelWithDebInfo
+build with Z3 and the Solidity frontend. The print was not committed.
+
+| suite | tests | whole-body fallback |
+|---|---:|---:|
+| `jimple` | 37 | 0 |
+| `python` | 9 929 | 0 |
+| `esbmc-cpp` (recursive) | 3 389 | 3 |
+
+The three hits pass `--no-irep2-native-body` (`*_legacy`, `*_optout_*`) and report
+`__ESBMC_ltl_sample`, so they take the fallback by request, like §87's three in `esbmc`. No test
+that attempts the native path declined.
+
+The run measured `d9a6c87f6`, before #11162, when §31.3's expression-statement code operand was
+still a decline site. #11162 removed that site without adding one, so it cannot turn these zeros
+into hits. Other changes since `d9a6c87f6` were not re-measured.
+
+Producers of the kinds the final `return false` of `convert_native_rec` declines: `code_asm2t` has
+no producer in a frontend body (the clang C frontend turns `GCCAsmStmt` and `MSAsmStmt` into
+`code_skipt`, `clang_c_convert.cpp`, and no other file builds a statement `"asm"`). A `printf` code
+statement is built only inside `goto_convert`'s `builtin_functions.cpp`, after the body is
+converted. This was read from the code, not probed, and it covers these two kinds only.
+
+Not covered: the marker sat on the whole-body fallback, not on each guard, so these suites have no
+per-guard counts. Statement kinds that `convert()` sends to `OTHER` or other handlers and that
+`convert_native_rec` has no arm for are not settled, and `--goto-functions-only` exercises only
+conversion. A zero here is evidence, per §30.2, not a proof.
+
+## 89. The unsupported-kind default delegates dead, printf, free and asm (2026-11-28)
+
+§88 left the final `return false` of `convert_native_rec`, the unsupported-kind default, as the
+last guard besides the `do`/`while` and `switch` body guards. The code kinds with no native arm
+are `code_dead2t`, `code_printf2t`, `code_free2t`, `code_asm2t`, `code_cpp_delete2t`,
+`code_cpp_del_array2t`. For four of them `convert()` does nothing structural: it
+copies the statement as `DEAD` (dead) or `OTHER` (the rest). Those four now take the same
+delegation as the `cpp-throw` arm: `migrate_expr_back`, `restore_value_locations` with the
+statement's effective location, `convert(to_code(op), dest)`. That is what the whole-body
+fallback does to them, so a body that held one used to be converted by `goto_convert_rec` on the
+round-tripped body and is now converted natively with the same calls. `statement_location` gained
+the four kinds, so a `case` label on one reports its location.
+
+`code_cpp_delete2t` and `code_cpp_del_array2t` stay declined. They back-migrate to an `exprt`
+whose id is `cpp_delete` rather than `code` (`migrate.cpp`, `migrate_expr_back_rest4`), so
+`convert()` cannot take them and migrating the result forward throws `migrate expr failed`. The
+fallback has the same problem. A unit test that delegated them failed on that exception, which is
+how this was found. C++ `delete` reaches goto-convert as a `sideeffect2t`, not as a statement.
+
+No frontend builds the four delegated kinds in a function body: the clang C frontend turns
+`GCCAsmStmt`/`MSAsmStmt` into `code_skipt`, and `printf`, `free` and `dead` statements are built
+inside `goto_convert` after the body is converted (§88). Read from the code, not probed. So no
+regression test reaches the arm and §87/§88's zero counts stand. `unit/goto-programs/
+native_delegated_code` hand-builds one body per kind, between two assignments, and requires
+`try_convert_body_native` to accept it and to emit the same instructions, guards, codes and
+locations as `goto_convert_rec` on the round-tripped body. Disabling the arm fails all four cases.
+
+Not covered: the unit test's legacy side skips `restore_value_locations` (file-static), so an
+operand carrying a value location (a ternary in a `free` or `printf` argument) is not compared.
+The `do`/`while` and `switch` body guards and `--no-irep2-native-body` are unchanged, and the
+fallback is still there. Next in Phase 1: argue those two guards unreachable or make them abort,
+then delete the whole-body call.
+
+## 90. The switch body guard delegates (2026-11-28)
+
+§87 left the `switch` body guard as a decline site. It now takes the do-while arm's route (#11193):
+when the body fails natively or leaves a scope-exit entry on the destructor stack, the arm rolls
+back the temp counter, context mark and targets, and converts that one statement with
+`convert_switch`. The location instruction the arm used to add before converting the body is now
+added just before the pieces are appended, so a delegated switch does not get it twice.
+
+The reachable case is a non-static local declared directly as the switch body, outside a block
+(the decl arm pushes a `code_dead` nothing unwinds). `unit/goto-programs/
+native_expression_code_operand` pins it and fails on the previous source. A body that fails
+natively is not reachable today: the only kind with no arm is `code_cpp_delete2t`, which the
+fallback cannot convert either (§89). `--goto-functions-only` output for an ordinary switch is
+identical with and without `--no-irep2-native-body`.
+
+Not run: SV-COMP, the full `-L esbmc` suite (the 38 switch-named tests and 148 native-body tests
+pass), other solvers. Remaining in Phase 1: the `code_cpp_delete` default and
+`--no-irep2-native-body`; then delete the whole-body call.
+
+## 91. A cpp delete statement is delegated, and its back-migration is a `code` node (2026-11-29)
+
+§89 left `code_cpp_delete2t` and `code_cpp_del_array2t` declined because they back-migrated to an
+`exprt` whose id was `cpp_delete`, not `code`. The forward arm in `migrate_expr` expects `code`
+with `statement` `cpp_delete` or `cpp_delete[]`, so the round trip was not closed. The back
+arms now build `code` nodes with that statement (`cpp_expr2string` reads both spellings).
+
+With that, `convert()` takes the statement and `convert_cpp_delete` re-emits the same `OTHER`
+instruction: the operand is already converted and carries no `destructor`. The two kinds join
+`is_delegated_code` and `statement_location`, so no code kind is left to reach the final
+`return false` of `convert_native_rec`; only a non-code expression there still declines. A
+frontend never builds either kind in a function body (C++ `delete` is a `sideeffect2t`, §89), so
+no regression test reaches the arm and §87/§88's zero counts stand.
+
+`unit/goto-programs/native_delegated_code` gained one case per kind, comparing the native and
+legacy output, and a migrate round-trip case. Reverting the back-migration fails all three;
+reverting the dispatcher change fails the two conversion cases. Remaining in Phase 1: argue the
+`for`-init and `switch` guards unreachable (the `switch` body now delegates, #11209), then
+delete the whole-body call.
+
+## 92. What still declines, and what the legacy converter does with it (2026-11-29)
+
+§91 left the `for`-init and `switch` guards to be argued unreachable. Reading `convert_native_rec`
+and probing it with a hand-built body shows they are not independent decline sites. A child
+returning false is the only way those guards fire, and since §91 the only origin of a false is the
+final `return false`: a statement slot that holds a non-code expression.
+
+Positions probed with a non-code `symbol2t` in the slot (`unit/goto-programs/
+native_decline_guards`):
+
+| position | native result | what follows |
+|---|---|---|
+| block operand | declines, dest untouched, destructor stack restored | the fallback's `convert_block` logs `non-code operand in this block` and aborts |
+| `for` init | declines, same | fallback re-converts the whole body |
+| label body | declines, same | fallback re-converts the whole body |
+| `for`/`while`/`do-while`/`switch` body | delegates to `convert_for` etc. | `convert_controlled` wraps it in a block and aborts as above |
+| `switch` case body, `if` branch | not a decline: the enclosing arm delegates, or `convert_ifthenelse` aborts | a switch-case slot is accepted by the legacy converter without a diagnostic |
+
+The last row is a finding, not a fix. A non-code expression as a `switch` case body is converted by
+the legacy path without complaint, so it is a candidate for an abort rather than a silent copy. It
+is not changed here: no frontend produces it, and a verdict change is out of scope for a test and
+documentation step.
+
+The new unit cases pin the first three rows. Each also converts the same shape with a code operand
+and requires the native path to take it. Replacing the final `return false` with `return true`
+fails all three; dropping the `for`-init guard fails the `for` case; dropping the label guard fails
+the label case.
+
+No source changed. Deleting the whole-body call still needs the three decline origins above made
+aborts (the block case already aborts in the fallback, so it is the closest), and
+`--no-irep2-native-body` removed with it. Not run: SV-COMP, other solvers, the full `-L esbmc`
+suite (113 switch/label/goto/for/native regressions and the 901 non-regression ctest cases pass).
+
+## 93. A non-code statement slot aborts in the native body (2026-11-29)
+
+§92 found that the final `return false` of `convert_native_rec` is reached only for a non-code
+expression in a statement slot, and that the legacy converter gives such a slot no meaning: the
+block case aborts, and the label and `for`-init cases pass the expression to `to_code`. The arm now
+logs the expression and aborts, as `convert_block` does, so the three decline origins of §92 no
+longer reach the whole-body fallback. Behaviour for a code operand is unchanged. A frontend
+never builds a non-code statement, so no regression test reaches the arm.
+
+`unit/goto-programs/native_decline_guards` now checks that the native path takes each of the three
+shapes with a code operand and that a forked child aborts with SIGABRT for a non-code one.
+Restoring `return false` fails all three abort cases.
+
+Remaining in Phase 1: `--no-irep2-native-body` and the whole-body call it keeps alive. Not run:
+SV-COMP, other solvers.
+
+## 94. The whole-body fallback is removed (2026-11-29)
+
+§93 left `--no-irep2-native-body` and the whole-body `goto_convert_rec` call as Phase 1's last
+residue. `convert_function` now requires `try_convert_body_native` to succeed and aborts with the
+function id otherwise; the temp-counter, context and target rollback that only served the
+fallback is gone. `--no-irep2-native-body` is accepted and does nothing, like `--no-irep2-bodies`
+before it.
+
+The 17 regression tests that passed the flag (`*_legacy`, `*_optout_*`, `*_floordiv_loc_02/04/06`,
+`*_ternary_loc_02`, `github_6759_02`, the jimple `legacy_body_throw` pair) all still pass with the
+flag inert, so on those inputs the native and legacy outputs agree. They are now native-path
+tests under legacy names; they are not renamed here. The change adds no test: no input a
+frontend builds reaches the decline (§87, §88, §93), so the abort is unreachable and there is
+nothing to mutate.
+
+Run: the 17 flag tests, 444 switch/label/goto/loop/temporary/4715 regressions across `esbmc`,
+`esbmc-cpp/cpp`, `esbmc-solidity` and `jimple`, and 928 unit tests, all passing. Not run: the full
+`-L esbmc` suite (over the 10 minute cap), SV-COMP, other solvers.
+
+
+## 95. A function compared with a string aborts in Z3 under the Python flag (2026-12-01)
+
+A stride sample of 830 CORE Python tests, run with and without `--python-irep2-adjust-only`,
+disagreed on one test: `github_8473` (`f is not s`, a function against a string). Under the flag
+Z3 stopped with "Sorts struct_type_pointer_struct and (Array (_ BitVec 2) (_ BitVec 8)) are
+incompatible". Legacy emits `&f == &s[0]`; the flag left `f == s`, because the equality arm of
+`python_adjust` only reconciled a Boolean with a number and nothing decayed the operands.
+
+The arm now takes the address of a code-typed operand and decays an array operand to `&a[0]` when
+either side has code type, which reproduces legacy's GOTO for this program. Other equalities are
+untouched. `irep2_func_str_compare{,_fail}` pin both verdicts; without the arm both fail.
+
+Run: the two new tests, `github_8473`, 82 of 84 `irep2*`/`python_irep2*` tests, and 1008 unit tests.
+The two failures (`irep2_only_class_attr_append{,_fail}`) need Bitwuzla, which this build lacks.
+Not run: SV-COMP, other solvers, the full Python suite.
+
+## 96. A second Python A/B stride sample: no verdict divergence (2026-12-02)
+
+§95's sample took 830 CORE Python tests. This one takes a disjoint 784 (every twelfth CORE test
+from the seventh, in directory order), runs each with and without `--python-irep2-adjust-only`
+under Z3 with the options of its `test.desc` and a 40 s limit, and compares the verdict line.
+
+No test changed verdict. Three tests differ otherwise:
+
+- `github_10365` (93 vs 96 properties) and `github_8373_dict_str_function_call_fail` (72 vs 71).
+  `--show-claims` lists the same 36 and 32 claims under both settings, except that legacy wraps a
+  `char` operand of an equality with a constant in `(signed int)` and the flag does not. The
+  property counts differ after symex, not in the claims the frontend emits.
+- `github_8966` gives `VERIFICATION SUCCESSFUL` under both, in 10 s on legacy and 37 s under the
+  flag. It hit the 40 s limit once under four parallel jobs, which is how it was noticed. It is a
+  slowdown to add to the `github_10501_fail` entry in Phase 3, not a verdict difference.
+
+The six `irep2*` tests in the sample pass the flag in their own `test.desc`, so the harness passed
+it twice and ESBMC rejected the command line; they are not divergences and are excluded.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP.
+
+## 97. A third Python A/B stride sample: no divergence (2026-12-02)
+
+§95 and §96 each found a difference. This sample takes every twenty-fourth CORE test under
+`regression/python` from the eleventh, in directory order: 392 tests. Each runs with the options of
+its `test.desc` and a 40 s limit, with and without `--python-irep2-adjust-only`, under Z3; the
+first `VERIFICATION` or `ERROR` line is compared. Tests whose own flags name `irep2` are skipped.
+
+No test differs in verdict, error or abort. The sample overlaps §96's by construction only where
+the two strides coincide. It does not measure property counts, claim lists or run time, so §96's
+two non-verdict findings are not extended or closed by it.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP,
+the rest of the Python suite.
+
+## 98. The coverage side-effect pass takes the guard as an expr2tc (2026-12-03)
+
+`goto_coverage_rm::remove_sideeffect` migrated each instrumented assertion's guard to a legacy
+`exprt`, called `remove_sideeffects`, and migrated it back. It now passes the guard to the
+`expr2tc` overload, which makes the same round trip only for a guard that has a side effect or is
+a ternary.
+
+`--goto-functions-only` output is identical before and after over the 197 regression inputs whose
+`test.desc` names a coverage or dead-code option. Only C++ inputs reach a side-effecting guard,
+for example `assert(c.next() == 3)`. `goto-coverage/cov_rm_sideeffect_guard` pins it: without the
+call, ESBMC dies with SIGSEGV on that input.
+
+Run: `-L goto-coverage` (148 of 150 pass; the two `negating_property_line_*` failures are an
+option this build does not register) and 1009 unit tests. Not run: SV-COMP, other solvers.
+
+## 99. Three goto-programs symbol writes take IREP2 directly (2026-12-03)
+
+`add_race_assertions` (the `__ESBMC_races_flag` value), `lower_longjmp` (the `$setjmp_token$` slot
+type) and `lift_call_expressions` (the declared callee type) each migrated an IREP2 value back to
+a legacy node only to hand it to `symbolt::set_value` / `set_type`. They now call the `expr2tc` /
+`type2tc` overloads, so the symbol stores the IREP2 form natively.
+
+`--goto-functions-only` output, timing lines aside, is identical before and after on
+`github_9906_dead_frame`, `github_9906_thread` and `github_10991_race_fail`, with and without
+`--data-races-check`. The change is behaviour-preserving, so no new test fails when it is reverted;
+the existing tests that reach these passes pin it. Not run: SV-COMP, other solvers.
+
+## 100. Transition-system symbol types take IREP2 directly (2026-12-03)
+
+`ts_extraction` (thread-local marker symbols) and `ts_flatten` (the `ts_location` local) migrated a
+`type2tc` back to a legacy type only to hand it to `symbolt::set_type`. They now call the `type2tc`
+overload and drop the unused `migrate.h` include.
+
+`--goto-functions-only` and `--symbol-table-only` output on `ts_pdr_branches` and
+`ts_pdr_branches_fail` is identical to master, though neither dump reaches these symbols (the
+flatten pass runs later). The change is behaviour-preserving, so no new test fails when it is
+reverted; the `ts_pdr` and `ts_bmc` regression tests reach both sites. Not run: SV-COMP, other
+solvers.
+
+## 101. The lifted-call temporary takes an IREP2 type directly (2026-12-03)
+
+`lift_call_expressions` migrated the call's `type2tc` result type back to a legacy type only to
+pass it to `symbol_generator::new_symbol`. It now calls the `type2tc` overload, which stores the
+type through `symbolt::set_type(type2tc)`, and drops the unused `migrate.h` include. This was the
+last `new_symbol` caller outside the frontends that converted an IREP2 type back first.
+
+The change is behaviour-preserving, so no new test fails when it is reverted; the
+`goto-transcoder` suite (464 tests, many of which print a `lifted` temporary under
+`--goto-functions-only`), `goto-binary` and `cbmc` (270 tests) reach the site and pass. Not run:
+SV-COMP, other solvers.
+
+## 102. Three clang-c entry-point symbol types are built as IREP2 (2026-12-03)
+
+`clang_c_maint` built the `__ESBMC_main` and `__ESBMC_static_destructors` function types and the
+`argv` string-length slot type as legacy `code_typet` / `uint_type()` only to migrate them forward
+into `symbolt::set_type`. It now builds the IREP2 form directly (`code_type2tc` with no arguments
+and an empty return, and `uint_type2()`), which is what `migrate_type` produced from those inputs.
+The `argv` string slot type and both symbol values are still legacy.
+
+`--symbol-table-only` and `--goto-functions-only` output, timing lines aside, is identical before
+and after on the `argc_argv*`, `atexit-1`, `github_1583_argv_smt_symex_guard`, `github_10239`,
+`github_10382` and `00_big_endian_01` inputs (also with `--argv-max-args 2`), and on `argc_argv`
+with `--no-library`, which reaches the static-destructors write (the C library otherwise defines the
+symbol first). The change is behaviour-preserving, so no new test fails when it is reverted. Not
+run: SV-COMP, other solvers.
+
+## 103. The symex snapshot symbol takes an IREP2 type directly (2026-12-03)
+
+`goto_symext::materialise_old_snapshot` migrated the snapshotted value's type back to a legacy
+type, followed it with `namespacet::follow(typet)`, stored that, and read the IREP2 form back
+through `migrate_symbol_type`. It now follows the IREP2 type with `namespacet::follow(type2tc)`,
+stores it through `symbolt::set_type(type2tc)` and uses it for the `symbol2tc`.
+
+For a non-symbol type both paths store `migrate_type(migrate_type_back(t))` against `t`; for a
+symbol type, `migrate_type(migrate_type_back(tag.get_type2()))` against `tag.get_type2()`. These
+are equal wherever `migrate_symbol_type`'s round-trip assertion holds. A temporary check comparing
+the two forms ran over the 529 regression tests that use `__ESBMC_old`, `--partial-order` or
+witness validation: 387 calls (signedbv, unsignedbv, pointer, struct, array), no divergence. None
+of them reached the function with a symbol type.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Storing `uint64`
+instead fails 42 of those tests (38 `partial_order_*` tests in `esbmc-unix`, `github_11230{,_fail}` and
+two `github_4219_old_in_forall*` contract tests), so the stored type is pinned.
+`witnesses_validate/reachsafety-correctnesswitness/github_10853_fail` fails identically on
+unmodified master with Z3. Not run: SV-COMP, other solvers.
+
+## 104. The contract checking wrapper reads the function type from IREP2 (2026-12-04)
+
+`code_contractst::generate_checking_wrapper` read the original function's legacy `code_typet`,
+followed a symbol return type with `namespacet::follow(typet)`, migrated it, followed the IREP2
+form again, and stored the legacy type on `__ESBMC_return_value`. The call to the original
+function migrated each legacy parameter type. Both steps now read `migrate_symbol_type` of the
+function: the return type is followed once with `namespacet::follow(type2tc)` and stored through
+`symbolt::set_type(type2tc)`, and the call arguments come from `code_type2t::arguments` and
+`argument_names`, which the code-type arm of `migrate_type` fills from the same parameter types and
+identifiers.
+
+`--goto-functions-only` output, which is printed after the contract pass and shows each wrapper,
+is identical before and after on the 562 inputs of `function_contract` and `python-contracts`, and
+so is the full output, counterexamples included, of the 243 `_fail` tests among them (process ids
+in abort messages aside).
+
+The legacy form of `__ESBMC_return_value`'s type is now `migrate_type_back` of the IREP2 type. A
+temporary probe compared it with the old stored type on the same 562 inputs: equal under `==` in
+all 426 calls, and under `full_eq` in 193. The other 233 differ only in comment attributes IREP2
+does not carry: `#cpp_type` on a `void` (225) or `bool` (3) return type, and `#location` on a
+struct and its components (5). So `--output-goto` binaries differ for those inputs; the verification
+output above does not.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Dropping the
+`follow` fails 5 struct-return tests (`enforce_return_struct_*`, `struct_return_*`); reversing
+the argument order fails 68 `function_contract` tests. Run: `function_contract` (480),
+`python-contracts` (91), the contract tests in `loop-invariants` (5), `esbmc` and `z3` (2), and
+1017 unit tests, all passing. Not run: SV-COMP, other solvers, the rest of `loop-invariants`.
+
+## 105. The exception-state globals take IREP2 directly (2026-12-04)
+
+`create_exception_state_symbols` built the six `__ESBMC_exc_*` globals' types, their zero values
+and the three extern handler-function types as legacy nodes and stored them through
+`symbolt::set_type(typet)` / `set_value(exprt)`. It now builds the IREP2 types (`get_bool_type()`,
+`size_type2()`, `pointer_type2tc(get_empty_type())`, a no-argument `code_type2tc`) and stores
+`gen_zero(type2tc)`. `remove_exceptions`' `init_globals` migrated each global's type back only to
+call the legacy `gen_zero` and migrate the result forward; it now calls `gen_zero(type2tc)`.
+
+`--goto-functions-only` output is identical before and after on 387 inputs (the 190
+`try_catch` tests, 47 other C++ tests that throw, and 150 Python tests that raise or catch), and
+`--symbol-table-only` on the 150 Python inputs, 7 of which list the globals (temporary directory
+names and pointer-valued temporary names aside).
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Seeding the globals
+with `gen_one` fails 181 of the 190 `try_catch` tests; storing `gen_one` as the symbol value, which
+`intrinsic_init_thread_local` reads for each spawned thread, fails 10 of the 17 threaded exception
+tests. Run: `esbmc-cpp/try_catch` (190), the 197 other inputs above (all pass except four Python
+tests that exceed a 60 s cap with identical GOTO), and 1017 unit tests. Not run: SV-COMP, other
+solvers, the full suite.
+
+`make_exception_storage` still stores a legacy type and value: the legacy `gen_zero` returns nil
+for a symbol type (and a struct with a nil member for a symbol-typed member), where
+`gen_zero(type2tc)` aborts, so switching it needs the thrown types followed first.
+
+## 106. The `--assign-param-nondet` temporaries take IREP2 types directly (2026-12-04)
+
+`assign_params_as_non_det` built the types of its two temporaries as legacy nodes: `p#temp` from the
+legacy pointer parameter's subtype, followed one level through the tag symbol's `get_type()`, and
+`p#temp_bool` as `bool_typet()`. `get_default_symbol` now takes a `type2tc`: the pointee comes from
+the IREP2 pointer subtype the pass already reads, followed one level through the tag symbol's
+`get_type2()`, and the flag is `get_bool_type()`. The IREP2 form of both symbols is unchanged,
+since the tag symbol's `get_type2()` is `migrate_type` of the same legacy type the old path stored.
+
+`--goto-functions-only`, `--symbol-table-only` and the full verification output are identical
+before and after, timing lines aside, on `github_2083_1` and on probes with `int *`, `struct *`,
+`union *`, a self-referential struct, `int **`, `const char *`, an array parameter, `enum *`,
+`double *`, `_Bool *`, `void *`, a function pointer and, in C++, class, derived-class, template
+and reference parameters. The legacy form of `p#temp`'s type is now `migrate_type_back` of the
+IREP2 type, so it lacks attributes IREP2 does not carry: `#location`, a union's natural
+`alignment`, and a C++ class's `methods`, `access` and `is_vtptr`. `--output-goto` binaries differ
+for those inputs; reloading them gives the same verification output. No test pins that difference.
+
+`assign_param_nondet_ptr_{struct,int}` pin the temporaries' types in the GOTO dump: dropping the
+follow fails the struct test, typing the flag as `int` fails both, and typing `p#temp` as the
+pointer fails the int test. Before this, no test reached the pointer branch of the pass.
+
+Not changed: on master the guard `IF !p#temp_bool` is inserted before the flag's `DECL` and
+assignment, so it reads the flag before it is declared. That is the pass's instruction order, not
+its types, and is left for a separate fix.
+
+Not run: SV-COMP, other solvers, the full `-L esbmc` suite.
+
+## 107. The CBMC reader's rounding mode and the symex guard symbol take IREP2 (2026-12-04)
+
+`read_cbmc_goto_object` defined `c:@__ESBMC_rounding_mode`, when no earlier step had, with the
+legacy `int_type()` and `gen_zero(int_type())`. It now stores `int_type2()` and
+`gen_zero(int_type2())`, which is what `migrate_type` / `migrate_expr` produced from those inputs,
+and drops the `expr_util.h` include it no longer uses. The `reachability_treet` constructor stored
+the `execution_statet::guard_execution_name` symbol's type as `bool_typet()`; it now stores
+`get_bool_type()`.
+
+Under the driver the rounding-mode branch is not reached: `synthesize_cprover_additions` defines
+the symbol first, and `--no-cprover-additions` stops at "main symbol not found". The
+`read_cbmc_goto_object` unit test calls the reader with no C frontend, and now checks the type
+(IREP2 and legacy views) and the zero value. Storing `gen_one` or `uint_type2()` fails it; on
+master the `gen_one` mutant passed, since the test checked only the type id.
+
+Nothing reads the guard symbol's stored type: `execution_statet::get_guard_identifier` builds its
+`symbol2tc` with `get_bool_type()`, and storing `get_uint_type(32)` instead changes no verdict on
+the 856 `esbmc` and `esbmc-unix` tests that create a thread. No test pins it, as in §100.
+
+Run with Z3: unit (1019), `goto-transcoder` (470), `cbmc` (268), and the 856 threaded tests, all
+passing except `github_6831_smt_during_symex_{crash,safe}`, which request Bitwuzla (not built
+here) and give the expected verdicts with Z3 before and after. Not run: SV-COMP, other solvers,
+the full suite.

@@ -17,6 +17,7 @@
 #include <util/base/prefix.h>
 #include <util/irep/std_code.h>
 #include <util/expr/type_byte_size.h>
+#include <irep2/irep2_expr.h>
 #include <unordered_set>
 
 clang_c_adjust::clang_c_adjust(contextt &_context)
@@ -302,10 +303,17 @@ void clang_c_adjust::adjust_derived_to_base(
   if (!base_displacement(ns, derived, base_id, offset) || offset == 0)
     return;
 
-  // The null guard below names the operand twice, and side effects are not
-  // lifted out until remove_sideeffects; displacing `f()` would call f twice.
-  // Decline rather than duplicate.
-  if (has_side_effect(expr))
+  // [conv.ptr]/3: a null pointer operand converts to a null pointer, so the
+  // displacement must not be applied to it. An address (of a materialized
+  // temporary, say) and a value-form operand, an lvalue, are never null.
+  const bool guard = ptr_mode && !expr.is_address_of();
+
+  // The guard names the operand twice, and side effects are not lifted out
+  // until remove_sideeffects, so a side-effecting operand (`f()`, `new C`,
+  // `p++`) is evaluated once into a temporary (#9373). A value-form operand
+  // is named once, but binding it would copy the object; decline.
+  const bool side_effect = has_side_effect(expr);
+  if (side_effect && !ptr_mode)
   {
     log_debug(
       "c++",
@@ -315,8 +323,17 @@ void clang_c_adjust::adjust_derived_to_base(
   }
 
   const typet base_ptr = pointer_typet(symbol_typet(base_id));
+  code_blockt block;
   exprt src = expr;
-  if (!ptr_mode)
+  if (side_effect && guard)
+  {
+    // A reference-typed temporary would be read as its referent, not as the
+    // address it holds.
+    if (is_lvalue_or_rvalue_reference(src.type()))
+      src = typecast_exprt(src, pointer_typet(src.type().subtype()));
+    bind_to_temporary(src, block, "$derived_to_base$");
+  }
+  else if (!ptr_mode)
     src = address_of_exprt(expr);
 
   typet char_ptr = pointer_typet(char_type());
@@ -327,15 +344,19 @@ void clang_c_adjust::adjust_derived_to_base(
   adjusted.type() = char_ptr;
   gen_typecast(ns, adjusted, base_ptr);
 
-  // [conv.ptr]/3: a null pointer operand converts to a null pointer, so the
-  // displacement must not be applied to it. A value-form operand is an lvalue
-  // and can never be null, so only the pointer form needs the guard.
-  if (ptr_mode)
+  if (guard)
   {
     exprt guarded = if_exprt(
       equality_exprt(src, gen_zero(src.type())), gen_zero(base_ptr), adjusted);
     guarded.location() = expr.location();
-    expr = guarded;
+    finish_complex_lowering(expr, guarded, block);
+    return;
+  }
+
+  if (ptr_mode)
+  {
+    adjusted.location() = expr.location();
+    expr = adjusted;
     return;
   }
 
@@ -564,34 +585,48 @@ static bool contains_sideeffect(const exprt &expr)
 // temporary; finish_complex_lowering then wraps the lowered result and the
 // bindings in a statement expression, whose goto conversion
 // (remove_statement_expression) evaluates the block exactly once and declares
-// the temporaries per frame (so recursion is safe too).
-void clang_c_adjust::bind_sideeffect_operands(exprt &expr, code_blockt &block)
+// the temporaries per frame (so recursion is safe too). With `bind_compound`,
+// every operand but a symbol or a constant is bound too: the Annex G recovery
+// of * and / copies each operand some thirty times, so a chain of them would
+// otherwise grow exponentially.
+void clang_c_adjust::bind_sideeffect_operands(
+  exprt &expr,
+  code_blockt &block,
+  bool bind_compound)
 {
   Forall_operands (it, expr)
   {
     exprt &op = *it;
-    if (!contains_sideeffect(op))
-      continue;
-    // Embed file:line in the name and mark the symbol file_local with a
-    // module, like the compound-literal symbols (clang_c_convert.cpp): each
-    // TU is adjusted in an isolated context and merged by c_link, which only
-    // renames clashing symbols that are file_local with a module -- a bare
-    // "complex$1" would collide across TUs.
-    const std::string path = op.location().file().as_string();
-    const std::string file = path.substr(path.find_last_of("/\\") + 1);
-    symbolt &tmp = tmp_symbol.new_symbol(
-      context,
-      op.type(),
-      path + ":" + op.location().get_line().as_string() + "$complex$");
-    tmp.mode = "C";
-    tmp.module = file.substr(0, file.find_last_of('.'));
-    tmp.file_local = true;
-    tmp.location = op.location();
-    code_declt decl(symbol_expr(tmp), op);
-    decl.location() = op.location();
-    block.operands().push_back(decl);
-    op = symbol_expr(tmp);
+    const bool compound = bind_compound && !op.is_symbol() && !op.is_constant();
+    if (compound || contains_sideeffect(op))
+      bind_to_temporary(op, block, "$complex$");
   }
+}
+
+void clang_c_adjust::bind_to_temporary(
+  exprt &op,
+  code_blockt &block,
+  const char *suffix)
+{
+  // Embed file:line in the name and mark the symbol file_local with a
+  // module, like the compound-literal symbols (clang_c_convert.cpp): each
+  // TU is adjusted in an isolated context and merged by c_link, which only
+  // renames clashing symbols that are file_local with a module -- a bare
+  // "complex$1" would collide across TUs.
+  const std::string path = op.location().file().as_string();
+  const std::string file = path.substr(path.find_last_of("/\\") + 1);
+  symbolt &tmp = tmp_symbol.new_symbol(
+    context,
+    op.type(),
+    path + ":" + op.location().get_line().as_string() + suffix);
+  tmp.mode = "C";
+  tmp.module = file.substr(0, file.find_last_of('.'));
+  tmp.file_local = true;
+  tmp.location = op.location();
+  code_declt decl(symbol_expr(tmp), op);
+  decl.location() = op.location();
+  block.operands().push_back(decl);
+  op = symbol_expr(tmp);
 }
 
 void clang_c_adjust::finish_complex_lowering(
@@ -651,7 +686,116 @@ static std::pair<exprt, exprt> lower_real_complex(
   return {apply(zr), zi};
 }
 
-// (ar + ai i) op (br + bi i) by the usual formulas.
+// C17 G.5.1p4: where the usual formulas give NaN + NaN i, recover the
+// infinity or zero that * and / must yield, as the informative _Cmultd and
+// _Cdivd of G.5.1 do. The zero-divisor test is on the parts rather than on
+// br^2 + bi^2, which underflows to zero for tiny parts that _Cdivd's scaling
+// keeps nonzero.
+static void recover_complex_infinities(
+  const irep_idt &op,
+  const exprt &a,
+  const exprt &b,
+  const exprt &c,
+  const exprt &d,
+  std::pair<exprt, exprt> &parts,
+  const typet &elem_t)
+{
+  auto make_op = [&elem_t](const irep_idt &id, const exprt &l, const exprt &r) {
+    return complex_part_op(id, l, r, elem_t);
+  };
+  auto pred = [](const irep_idt &id, const exprt &v) {
+    exprt e(id, bool_type());
+    e.copy_to_operands(v);
+    return e;
+  };
+  const ieee_float_spect spec(to_floatbv_type(elem_t));
+  auto constant = [&spec](int v) {
+    ieee_floatt f(spec);
+    f.from_integer(v);
+    return f.to_expr();
+  };
+  const exprt inf = ieee_floatt::plus_infinity(spec).to_expr();
+  auto is_negative = [](const exprt &v) {
+    exprt signbit("signbit", int_type());
+    signbit.copy_to_operands(v);
+    exprt e("notequal", bool_type());
+    e.copy_to_operands(signbit, gen_zero(int_type()));
+    return e;
+  };
+  auto copysign = [&](const exprt &magnitude, const exprt &sign) {
+    exprt negated("unary-", elem_t);
+    negated.copy_to_operands(magnitude);
+    return if_exprt(is_negative(sign), negated, magnitude);
+  };
+  auto box = [&](const exprt &v) {
+    return copysign(if_exprt(pred("isinf", v), constant(1), constant(0)), v);
+  };
+  auto nan_to_zero = [&](const exprt &v) {
+    return if_exprt(pred("isnan", v), copysign(constant(0), v), v);
+  };
+  const exprt z_inf = or_exprt(pred("isinf", a), pred("isinf", b));
+  const exprt w_inf = or_exprt(pred("isinf", c), pred("isinf", d));
+  const exprt both_nan =
+    and_exprt(pred("isnan", parts.first), pred("isnan", parts.second));
+  auto recover = [&](const exprt &cond, const exprt &re, const exprt &im) {
+    parts.first = if_exprt(and_exprt(both_nan, cond), re, parts.first);
+    parts.second = if_exprt(and_exprt(both_nan, cond), im, parts.second);
+  };
+
+  if (op == "*")
+  {
+    const exprt overflow = or_exprt(
+      or_exprt(
+        pred("isinf", make_op("*", a, c)), pred("isinf", make_op("*", b, d))),
+      or_exprt(
+        pred("isinf", make_op("*", a, d)), pred("isinf", make_op("*", b, c))));
+    const exprt a1 = if_exprt(z_inf, box(a), nan_to_zero(a));
+    const exprt b1 = if_exprt(z_inf, box(b), nan_to_zero(b));
+    const exprt c1 = if_exprt(w_inf, box(c), nan_to_zero(c));
+    const exprt d1 = if_exprt(w_inf, box(d), nan_to_zero(d));
+    recover(
+      or_exprt(or_exprt(z_inf, w_inf), overflow),
+      make_op(
+        "*", inf, make_op("-", make_op("*", a1, c1), make_op("*", b1, d1))),
+      make_op(
+        "*", inf, make_op("+", make_op("*", a1, d1), make_op("*", b1, c1))));
+    return;
+  }
+
+  auto is_zero = [&](const exprt &v) {
+    exprt e("=", bool_type());
+    e.copy_to_operands(v, constant(0));
+    return e;
+  };
+  auto finite = [&](const exprt &x, const exprt &y) {
+    return and_exprt(pred("isfinite", x), pred("isfinite", y));
+  };
+  // Applied in reverse of _Cdivd's if / else if order, so the first case wins.
+  const exprt c1 = box(c), d1 = box(d);
+  recover(
+    and_exprt(w_inf, finite(a, b)),
+    make_op(
+      "*", constant(0), make_op("+", make_op("*", a, c1), make_op("*", b, d1))),
+    make_op(
+      "*",
+      constant(0),
+      make_op("-", make_op("*", b, c1), make_op("*", a, d1))));
+  const exprt a1 = box(a), b1 = box(b);
+  recover(
+    and_exprt(z_inf, finite(c, d)),
+    make_op("*", inf, make_op("+", make_op("*", a1, c), make_op("*", b1, d))),
+    make_op("*", inf, make_op("-", make_op("*", b1, c), make_op("*", a1, d))));
+  const exprt signed_inf = copysign(inf, c);
+  recover(
+    and_exprt(
+      and_exprt(is_zero(c), is_zero(d)),
+      or_exprt(not_exprt(pred("isnan", a)), not_exprt(pred("isnan", b)))),
+    make_op("*", signed_inf, a),
+    make_op("*", signed_inf, b));
+}
+
+// (ar + ai i) op (br + bi i) by the usual formulas, with the Annex G
+// recovery for floating parts.
 static std::pair<exprt, exprt> lower_complex_complex(
   const irep_idt &op,
   const exprt &a,
@@ -668,19 +812,26 @@ static std::pair<exprt, exprt> lower_complex_complex(
 
   if (op == "+" || op == "-")
     return {make_op(op, ar, br), make_op(op, ai, bi)};
+  std::pair<exprt, exprt> parts;
   if (op == "*")
     // (ar*br - ai*bi) + (ar*bi + ai*br)i
-    return {
+    parts = {
       make_op("-", make_op("*", ar, br), make_op("*", ai, bi)),
       make_op("+", make_op("*", ar, bi), make_op("*", ai, br))};
-  // denom = br^2 + bi^2
-  exprt denom = make_op("+", make_op("*", br, br), make_op("*", bi, bi));
-  // real = (ar*br + ai*bi) / denom, imag = (ai*br - ar*bi) / denom
-  return {
-    make_op(
-      "/", make_op("+", make_op("*", ar, br), make_op("*", ai, bi)), denom),
-    make_op(
-      "/", make_op("-", make_op("*", ai, br), make_op("*", ar, bi)), denom)};
+  else
+  {
+    // denom = br^2 + bi^2
+    exprt denom = make_op("+", make_op("*", br, br), make_op("*", bi, bi));
+    // real = (ar*br + ai*bi) / denom, imag = (ai*br - ar*bi) / denom
+    parts = {
+      make_op(
+        "/", make_op("+", make_op("*", ar, br), make_op("*", ai, bi)), denom),
+      make_op(
+        "/", make_op("-", make_op("*", ai, br), make_op("*", ar, bi)), denom)};
+  }
+  if (elem_t.is_floatbv())
+    recover_complex_infinities(op, ar, ai, br, bi, parts, elem_t);
+  return parts;
 }
 
 bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
@@ -700,7 +851,7 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
   }
 
   code_blockt bind_block;
-  bind_sideeffect_operands(expr, bind_block);
+  bind_sideeffect_operands(expr, bind_block, op == "*" || op == "/");
 
   const typet &complex_t = real0 ? op1.type() : op0.type();
   const typet &elem_t = to_complex_type(complex_t).base_type();
@@ -730,6 +881,21 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
   return true;
 }
 
+/// C23 6.3.1.1p2: the integer promotions do not apply to a bit-precise
+/// integer, so an operation clang typed as _BitInt(N) on _BitInt(N) operands
+/// runs at N bits. Promoting it to int moves the boundary --overflow-check
+/// tests (#7363).
+static bool is_bit_precise_operation(
+  const typet &type,
+  const exprt &op0,
+  const exprt &op1,
+  const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  return (t.is_signedbv() || t.is_unsignedbv()) && t.get_bool("#extint") &&
+         ns.follow(op0.type()) == t && ns.follow(op1.type()) == t;
+}
+
 void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 {
   adjust_operands(expr);
@@ -743,7 +909,8 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
 
-  gen_typecast_arithmetic(ns, op0, op1);
+  if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
+    gen_typecast_arithmetic(ns, op0, op1);
 
   const typet &type0 = op0.type();
   const typet &type1 = op1.type();
@@ -971,21 +1138,43 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
     op.id() == "if" && op.operands().size() == 3 &&
     op.op1().type() == op.op2().type())
   {
-    exprt addr_true("address_of");
-    addr_true.copy_to_operands(op.op1());
-    addr_true.location() = expr.location();
-    adjust_address_of(addr_true);
-
-    exprt addr_false("address_of");
-    addr_false.copy_to_operands(op.op2());
-    addr_false.location() = expr.location();
-    adjust_address_of(addr_false);
+    // An arm that binds a plain lvalue to the reference type is already
+    // address_of(lvalue); adjusting address_of(address_of(lvalue)) again
+    // would take the address of a pointer value (#11183).
+    auto arm_address = [&](const exprt &arm) {
+      exprt addr;
+      if (arm.is_address_of() && is_lvalue_or_rvalue_reference(arm.type()))
+      {
+        addr = arm;
+        addr.type().remove("#reference");
+        addr.type().remove("#rvalue_reference");
+        return addr;
+      }
+      addr = exprt("address_of");
+      addr.copy_to_operands(arm);
+      addr.location() = expr.location();
+      adjust_address_of(addr);
+      return addr;
+    };
+    exprt addr_true = arm_address(op.op1());
+    exprt addr_false = arm_address(op.op2());
 
     exprt new_if("if", addr_true.type());
     new_if.copy_to_operands(op.op0(), addr_true, addr_false);
     new_if.location() = expr.location();
     expr.swap(new_if);
     return;
+  }
+
+  // A call returning T& or T&&, or a reference member, converts to a pointer
+  // flagged as a reference. Its address is that of the referenced object,
+  // not of the call's temporary or the member (#11179). A named reference
+  // already arrives dereferenced.
+  if (is_lvalue_or_rvalue_reference(op.type()) && !op.is_dereference())
+  {
+    exprt referent = dereference_exprt(op, op.type());
+    referent.location() = op.location();
+    op.swap(referent);
   }
 
   // special case: address of function designator
@@ -1054,6 +1243,24 @@ void clang_c_adjust::adjust_dereference(exprt &deref)
   }
 }
 
+// Byte size of a VLA type, built from its size expressions as written:
+// c_sizeof goes through migrate_type, which simplifies them, so `0 & n / 0`
+// folds to 0 and `0 * n++` loses its side effect before goto_check and
+// goto_convert ever see them (C17 6.5.3.4p2 evaluates them; #10786).
+static exprt vla_sizeof(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  if (!t.is_array())
+    return c_sizeof(t, ns);
+
+  exprt n = to_array_type(t).size();
+  if (n.type() != size_type())
+    n = typecast_exprt(n, size_type());
+  exprt size = mult_exprt(n, vla_sizeof(t.subtype(), ns));
+  size.type() = size_type();
+  return size;
+}
+
 void clang_c_adjust::adjust_sizeof(exprt &expr)
 {
   // op0 is a type_exprt carrying the measured type T; op1, when present, is
@@ -1072,7 +1279,7 @@ void clang_c_adjust::adjust_sizeof(exprt &expr)
 
   if (expr.operands().size() == 1)
   {
-    exprt value = c_sizeof(measured, ns);
+    exprt value = vla_sizeof(measured, ns);
     if (value.is_nil())
     {
       log_error("type has no size, {}", measured.name());
@@ -1181,6 +1388,21 @@ bool clang_c_adjust::lower_complex_compound_assignment(exprt &expr)
   return true;
 }
 
+/// An E1 wider than int with no rank (rank_integer) misses the usual
+/// conversions, and the IREP2 round trip drops computation_type before
+/// remove_assignment.
+static void promote_to_computation_type(exprt &expr, const namespacet &ns)
+{
+  const typet &computation_type =
+    static_cast<const typet &>(expr.find("computation_type"));
+  exprt &op0 = expr.op0();
+  if (
+    computation_type.is_not_nil() &&
+    (op0.type().is_unsignedbv() || op0.type().is_signedbv()) &&
+    op0.type() != computation_type)
+    gen_typecast(ns, op0, computation_type);
+}
+
 void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
 {
   const irep_idt &statement = expr.statement();
@@ -1231,7 +1453,11 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
     }
   }
 
-  gen_typecast_arithmetic(ns, op0, op1);
+  const typet &computation_type =
+    static_cast<const typet &>(expr.find("computation_type"));
+  if (!is_bit_precise_operation(computation_type, op0, op1, ns))
+    gen_typecast_arithmetic(ns, op0, op1);
+  promote_to_computation_type(expr, ns);
 }
 
 void clang_c_adjust::adjust_side_effect_function_call(
@@ -1407,6 +1633,11 @@ static const char *float_lowering_id(
   const irep_idt &identifier,
   const side_effect_expr_function_callt &expr)
 {
+  // The fixedbv model build has no floatbv operands to give these nodes; its
+  // calls keep the C bodies, as a program's fixedbv calls do (#10774).
+  if (config.ansi_c.use_fixed_for_float)
+    return nullptr;
+
   /* c2goto compiles the models with this same binary, and libm/remainder.c's
    * own call is what puts ieee_rem into the model. The shape test would strip
    * it there, so only a program's call is checked -- which is where a
@@ -1423,14 +1654,16 @@ static const char *float_lowering_id(
 
   // C17 7.12.10.2: remainder() is IEEE 754 remainder, exactly SMT-LIB's
   // fp.rem. The fmod/remquo models are built on top of it (libm/fmod.c).
+  // The nodes are fixed-arity; a declaration with another arity stays a call.
+  const std::size_t arity = expr.arguments().size();
   switch (ieee_float_builtin_of(identifier))
   {
   case ieee_float_builtin::nearbyint:
-    return "nearbyint";
+    return arity == 1 ? "nearbyint" : nullptr;
   case ieee_float_builtin::remainder:
-    return "ieee_rem";
+    return arity == 2 ? "ieee_rem" : nullptr;
   case ieee_float_builtin::fma:
-    return "ieee_fma";
+    return arity == 3 ? "ieee_fma" : nullptr;
   case ieee_float_builtin::none:
     return nullptr;
   }

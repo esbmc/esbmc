@@ -126,6 +126,7 @@ std::vector<property_rowt> build_property_rows(
     row.verdict = result.verdict;
     row.instruction = result.loc.instruction;
     row.condition = result.loc.condition;
+    row.property_class = result.loc.property_class;
     // A property recorded before this ran carries no structured location; the
     // key still describes it, so fall back to that rather than dropping a row.
     row.description =
@@ -138,6 +139,23 @@ std::vector<property_rowt> build_property_rows(
     else
       row.description = row.description.substr(
         first, row.description.find_last_not_of(" \t\n") - first + 1);
+    rows.push_back(std::move(row));
+  }
+
+  for (const auto &[key, result] : goto_functionst::unselected_claims)
+  {
+    if (verdicts.count(key))
+      continue;
+    property_rowt row;
+    row.unselected = true;
+    row.library = library_files.count(result.loc.file) != 0;
+    row.file = result.loc.file;
+    row.function = result.loc.function;
+    row.line = result.loc.line;
+    row.column = result.loc.column;
+    row.instruction = result.loc.instruction;
+    row.condition = result.loc.condition;
+    row.description = result.loc.description;
     rows.push_back(std::move(row));
   }
 
@@ -170,9 +188,17 @@ std::vector<property_rowt> build_property_rows(
     // would point the reader at code they are not in.
     const std::string stem =
       (row.function.empty() ? std::string("global") : row.function) + "." +
-      property_class(row.description);
+      (row.property_class.empty() ? property_class(row.description)
+                                  : row.property_class);
     row.id = stem + "." + std::to_string(++counters[stem]);
   }
+
+  rows.erase(
+    std::remove_if(
+      rows.begin(),
+      rows.end(),
+      [](const property_rowt &r) { return r.unselected; }),
+    rows.end());
 
   for (size_t i = 0; i < rows.size();)
   {
