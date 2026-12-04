@@ -5087,6 +5087,18 @@ flatten pass runs later). The change is behaviour-preserving, so no new test fai
 reverted; the `ts_pdr` and `ts_bmc` regression tests reach both sites. Not run: SV-COMP, other
 solvers.
 
+## 101. The lifted-call temporary takes an IREP2 type directly (2026-12-03)
+
+`lift_call_expressions` migrated the call's `type2tc` result type back to a legacy type only to
+pass it to `symbol_generator::new_symbol`. It now calls the `type2tc` overload, which stores the
+type through `symbolt::set_type(type2tc)`, and drops the unused `migrate.h` include. This was the
+last `new_symbol` caller outside the frontends that converted an IREP2 type back first.
+
+The change is behaviour-preserving, so no new test fails when it is reverted; the
+`goto-transcoder` suite (464 tests, many of which print a `lifted` temporary under
+`--goto-functions-only`), `goto-binary` and `cbmc` (270 tests) reach the site and pass. Not run:
+SV-COMP, other solvers.
+
 ## 102. Three clang-c entry-point symbol types are built as IREP2 (2026-12-03)
 
 `clang_c_maint` built the `__ESBMC_main` and `__ESBMC_static_destructors` function types and the
