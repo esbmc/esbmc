@@ -30,6 +30,17 @@ static expr2tc va_list_base(expr2tc e)
   return is_symbol2t(e) ? e : expr2tc();
 }
 
+/* The va_list a va_start/va_copy marker's &ap operand names when va_list is a
+ * pointer type, nil when it is not. */
+static expr2tc pointer_va_list(const expr2tc &marker_operand)
+{
+  if (
+    is_address_of2t(marker_operand) &&
+    is_pointer_type(to_address_of2t(marker_operand).ptr_obj))
+    return to_address_of2t(marker_operand).ptr_obj;
+  return expr2tc();
+}
+
 /* Resolve a va_list expression to the l1 identity record of the local
  * variable backing it, or nullopt when it cannot be pinned down to one
  * (base is no plain symbol, a parameter, or a static). va_list arguments
@@ -112,6 +123,12 @@ void goto_symext::va_list_mark_started(
   bool started,
   const expr2tc &cursor)
 {
+  /* A pointer va_list (Darwin's char *) reaches a callee by value and carries
+   * nothing that names its owner. Pointing it at itself lets the callee's copy
+   * resolve through the value set, as &ap[0] does for an array va_list. */
+  if (const expr2tc ap = pointer_va_list(va_list_expr); !is_nil_expr(ap))
+    symex_assign(code_assign2tc(ap, typecast2tc(ap->type, va_list_expr)), true);
+
   auto start = [&](const renaming::level2t::name_record &rec) {
     va_started[rec] = !is_nil_expr(cursor);
     if (!is_nil_expr(cursor))
@@ -174,8 +191,12 @@ goto_symext::va_list_frame(const expr2tc &va_list_expr)
   return cur_state->top();
 }
 
-void goto_symext::va_list_copy(const expr2tc &dst, const expr2tc &src)
+void goto_symext::va_list_copy(const expr2tc &dst, const expr2tc &marker_src)
 {
+  /* A pointer va_list parameter's value, not the parameter, names the va_list
+   * it was passed. */
+  const expr2tc pointer_src = pointer_va_list(marker_src);
+  const expr2tc &src = is_nil_expr(pointer_src) ? marker_src : pointer_src;
   /* A source with no cursor of its own reads at its frame's cursor; the copy
    * keeps that position for itself. */
   const goto_symex_statet::framet &frame = va_list_frame(src);
