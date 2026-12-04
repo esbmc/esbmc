@@ -3,9 +3,9 @@
 #include <goto-programs/goto_functions.h>
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/goto_program_irep.h>
+#include <irep2/irep2_utils.h>
 #include <util/lang/c_types.h>
 #include <util/config/config.h>
-#include <util/expr/expr_util.h>
 #include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/irep/std_expr.h>
@@ -496,8 +496,8 @@ bool read_cbmc_goto_object(
     rounding_mode.static_lifetime = true;
     rounding_mode.file_local = false;
     rounding_mode.is_extern = false;
-    rounding_mode.set_type(int_type());
-    rounding_mode.set_value(gen_zero(int_type()));
+    rounding_mode.set_type(int_type2());
+    rounding_mode.set_value(gen_zero(int_type2()));
     context.add(rounding_mode);
   }
 
