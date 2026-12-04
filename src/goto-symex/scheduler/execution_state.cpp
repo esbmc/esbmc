@@ -1134,15 +1134,7 @@ void partial_order_reads(
     if (is_part_of(e) && is_partial_order_event_symbol(whole_object(e), ns))
     {
       reads[whole_object(e)].insert(e);
-      for (expr2tc part = e; is_part_of(part);)
-        if (is_index2t(part))
-        {
-          walk(to_index2t(part).index);
-          part = to_index2t(part).source_value;
-        }
-        else
-          part = to_member2t(part).source_value;
-      return;
+      return walk_lvalue(e);
     }
     if (is_partial_order_event_symbol(e, ns))
       reads[e].insert(e);
@@ -1318,21 +1310,27 @@ static expr2tc sole_element(const std::set<expr2tc> &s)
   return s.size() == 1 ? *s.begin() : expr2tc();
 }
 
+std::set<expr2tc> execution_statet::updated_objects(const expr2tc &target)
+{
+  const expr2tc pointer = assigned_pointer(target);
+  if (!is_nil_expr(pointer))
+    return shared_pointees(pointer);
+  std::set<expr2tc> written;
+  const expr2tc aggregate = assigned_aggregate(target);
+  if (!is_nil_expr(aggregate) && is_partial_order_event_symbol(aggregate, ns))
+    written.insert(aggregate);
+  else if (!is_symbol2t(whole_object(strip_lvalue_casts(target))))
+    chosen_objects(target, ns, written);
+  return written;
+}
+
 bool execution_statet::partial_order_update(
   const expr2tc &code,
   const bool hidden,
   const guard2tc &guard)
 {
   const code_assign2t &assign = to_code_assign2t(code);
-  std::set<expr2tc> written;
-  const expr2tc aggregate = assigned_aggregate(assign.target);
-  if (!is_nil_expr(aggregate) && is_partial_order_event_symbol(aggregate, ns))
-    written.insert(aggregate);
-  const expr2tc pointer = assigned_pointer(assign.target);
-  if (!is_nil_expr(pointer))
-    written = shared_pointees(pointer);
-  else if (!is_symbol2t(whole_object(strip_lvalue_casts(assign.target))))
-    chosen_objects(assign.target, ns, written);
+  const std::set<expr2tc> written = updated_objects(assign.target);
   if (written.empty())
     return false;
 
