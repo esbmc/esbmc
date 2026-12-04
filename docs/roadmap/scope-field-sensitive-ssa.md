@@ -40,6 +40,18 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, C++ and Python trace text under Bitwuzla 0.9.0 on master
+> `b4c370936`: no verdict or violated property changes in 430 C++ and 1358
+> Python failing tests; the C++ differences fall under §8.6 or drop claims
+> master proves, and the Python ones are run-to-run or a reordered formula
+> (§8.60). The remaining 1714 Python failing tests keep every verdict and
+> violated property, and their 3 text differences are run-to-run (§8.61). The
+> assert-enabled full suites and SV-COMP stay open.
+> Phase 3, unreachability harnesses and C trace text under Z3 and Bitwuzla
+> 0.9.0 on master `b4c370936`: every new branch of #11025, #11120 and #11208
+> is reached, and the C trace text keeps every verdict and violated property
+> (§8.59); the full suites under an assert-enabled build and SV-COMP stay
+> open.
 > Phase 3, `regression/k-induction-parallel` under Bitwuzla 0.9.0 on master
 > `e1279c9c3`: 0 verdict changes in 48 tests (§8.57); other gate parts open.
 > Phase 3, corpus 2x bar and `regression/k-induction` under Bitwuzla 0.9.0 on
@@ -3093,3 +3105,179 @@ parallel, first `VERIFICATION` line compared: 219 tests.
 Not measured: trace text under Bitwuzla, the full suites under an
 assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
 stays unmet on those.
+
+### 8.59 Phase 3: unreachability harnesses and C trace text under Bitwuzla on master `b4c370936`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, the Bitwuzla CaDiCaL
+subproject cloned by hand as in §8.56.
+
+Unreachability harnesses. 15 programs, each with `__ESBMC_unreachable()`
+after the access it exercises, run with `--enable-unreachability-intrinsic
+--unwind 10` (`a3` adds `--no-bounds-check`), under `--z3` and `--bitwuzla`,
+with and without `--field-sensitive-ssa`. All 60 runs report `VERIFICATION
+FAILED` at the `__ESBMC_unreachable()` line. Objects split with the flag:
+
+| Program | Shape | Split |
+|---|---|---|
+| `n1` | nested struct, member-of-member writes and reads | 2 |
+| `n2` | nested struct copied whole into a split nested struct | 4 |
+| `n3` | `p->in.b` through a pointer to a nested struct | 2 |
+| `n4` | `p->in.a[1]` through a pointer: index above the member chain | 0 |
+| `n5` | 4099 leaves, over the 4096 cap: top level only | 1 |
+| `n6` | nondet whole write to a nested struct with a pointer leaf | 2 |
+| `n7` | `__ESBMC_assume(p->in.ok)`: a guard that is a member chain over a dereference | 2 |
+| `a1` | array of structs, constant in-bounds indices | 4 |
+| `a2` | array of structs, symbolic index | 0 |
+| `a3` | array of structs, constant index out of bounds | 0 |
+| `a4` | struct holding an array of structs, copied from an unsplit one | 8 |
+| `a5` | 4096-element array (split) beside a 4097-element one (not) | 4097 |
+| `a6` | address of an array element taken | 0 |
+| `w1` | structs only copied whole (`b ? s1 : s2`); only the result `r` is split | 1 |
+| `w2` | address-taken struct reached by `p->x` | 1 |
+
+To show that the src branches themselves run, not only the program paths, a
+temporary build put an `fprintf(stderr, ...)` probe on each branch the three
+PRs added in `split_structs.cpp` and `symex_assign.cpp` (constant index in
+and out of bounds and not constant, dynamic-index exclusion, member and index
+`fielded`, the member-chain climb and its three exits in `keeps_field_path`,
+`leaf_count` of an array, the element cap, nesting on and off for members and
+array elements, the four `used_by_field` outcomes, `whole` of an array,
+`field_of` by index and by recursion, the four right-hand-side cases of
+`split_leaves` and its recursion, and the nondet leaf skip in
+`symex_assign_split`). Over the 15 programs every probe fired, under both
+solvers; `keeps_field_path`'s all-members exit fires only in `n7`. The probes
+were reverted and the binary rebuilt before the trace run below.
+
+C trace text. Every `CORE` test of `regression/esbmc` that expects
+`VERIFICATION FAILED` and whose options name no solver, `--smtlib`,
+k-induction, incremental, parallel, witness, termination, falsification,
+multi-property, test generation, CHERI, LTL, timeout or the flag itself,
+run with `--bitwuzla` with and without the flag, 20 s per run, 4 in
+parallel, inside the 10-minute cap; output compared after dropping the lines
+§8.50 drops.
+
+| | Tests |
+|---|---|
+| Run | 1318 |
+| Timeout on either side | 0 |
+| Exit code or verdict differs | 0 |
+| Violated property differs | 0 |
+| Output differs only in the dropped lines | 1266 |
+| Output differs otherwise | 25 |
+
+24 of the 25 are in §8.50's Z3 list. The 25th, `github_10981` (added by
+#11396 after §8.50), drops the steps for `t` (`t` is split; §8.6, second
+row) and prints `tmp = { .v=(unsigned long int)(&y) }` where master prints
+`tmp = { .v=0xFFFFFFFFE75FFFF8 }`; the flag run's next step, `r = tmp`,
+prints `r = { .v=0xFFFFFFFFE75FFFF8 }`, so the value is the same (§8.6, third
+row). The other 24 were not re-read under Bitwuzla line by line. §8.50's
+`github_10789_gmtime_fail` gives the same filtered text under Bitwuzla with and without
+the flag; its `github_1533`, `github_10888_fail` and three `github_7597-*`
+tests name `--z3` or `--multi-property` and were not run here.
+
+Not measured: the full suites under an assert-enabled build, the C++ and
+Python trace text under Bitwuzla, SV-COMP. The Phase 3 gate stays unmet on
+those.
+
+### 8.60 Phase 3: C++ and Python trace text under Bitwuzla on master `b4c370936`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build with clang 18, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, the
+Bitwuzla CaDiCaL subproject cloned by hand as in §8.56. Same selection and
+filter as §8.59: every `CORE` test that expects `VERIFICATION FAILED` and
+whose options name no solver, `--smtlib`, k-induction, incremental, parallel,
+witness, termination, falsification, multi-property, test generation, CHERI,
+LTL, timeout, output or the flag itself, run with `--bitwuzla` with and
+without the flag, 20 s per run, 4 in parallel, inside the 10-minute cap;
+output compared after dropping §8.50's lines and replacing the Python
+frontend's random `/tmp/esbmc-*` directory names.
+
+| | `esbmc-cpp/cpp` | `python` |
+|---|---|---|
+| Selected | 430 | 3074 |
+| Run (Python cut at the cap, directories up to `github_8354_missing_method_fail`) | 430 | 1358 |
+| Splits an object with the flag | 242 | 48 |
+| Timeout on either side | 1 | 0 |
+| Exit code or verdict differs | 0 | 0 |
+| Violated property differs | 0 | 0 |
+| Output differs only in the dropped lines, or not at all | 413 | 1347 |
+| Output differs otherwise | 16 | 11 |
+
+The C++ timeout is `vector_reserve_realloc_fail` without the flag, as in
+§8.47 and §8.52.
+
+C++, the 16:
+
+- A member write prints the member's value where master prints the whole
+  struct (§8.6, first row), same value: `container_size_type_unsigned_fail`,
+  `github_5868_list_iterator_adl_fail`, `github_8008_if_deref_member_fail`
+  (`*r = 5` against `*r = { .v=5 }`), `github_9372_fail`, `github_9375_fail`,
+  `github_9409_fail`, `github_9418_fail`, `map_bound_miss_fail`,
+  `native_assign_sideeffect_rhs_fail`, `native_ite_scope_leak_fail`,
+  `native_loop_body_delegate_fail`, `vector_count_value_ctor_fail`.
+- A step is added (§8.6, second row): `github_3854_fail` (`this->val = 0`,
+  `n1 = { .val=1 }`), `irep2_constructor_assign_struct_arg_fail`
+  (`a.x = 0`).
+- The property summary lists fewer claims, because the flag lets symex fold
+  them: `github_5868_is_scalar_const_lookup_fail` drops
+  `operator++.invalid-pointer-dereference.1` and `.2` (182 claims against
+  180), and `github_9416_fail` drops the unwinding assertion
+  `insert.assertion.4` (103 against 102) besides a §8.6 first-row
+  difference. Both runs leave these claims `NOT CHECKED`. With
+  `--multi-property` and `--bitwuzla`, master reports each dropped claim
+  `PASSED`, and both runs report one failed claim, so no violation is hidden.
+  §8.27 recorded the opposite direction (two more claims) before the phi fix.
+
+Python, the 11. In all 11 the flag splits no object.
+
+- Nine differ between two runs without the flag as well, so the difference
+  is run-to-run, not the flag's: the six `dynamic_type_scalar_tag_list_*_fail`
+  tests (an `ESBMC_unpack_temp_<address>` name), `github_7693_fail`,
+  `github_5444_dictcomp_list_param_fail` and `github_5444_dictcomp_return_fail`
+  (the last two stable in one rerun pair and not the other).
+- `concat_mixed_nondet_float_fail` and `github_10323_list_reversed_fail` give
+  the same text in three runs each way but differ between the two: other
+  values for the free list contents and the sizes the assertion does not
+  pin down. Their `--program-only` equations hold the same assignments in a
+  different order, and in the second the same dereference cases appear in a
+  different order in the `SAME-OBJECT` chain, so the solver gets an
+  equivalent formula in another order and returns another model. The flag
+  changes object order even when it splits nothing. Verdict and violated
+  property are the same.
+
+Not measured: the rest of the Python suite, the full suites under an
+assert-enabled build, SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.61 Phase 3: the rest of the Python trace text under Bitwuzla on master `b4c370936`
+
+Same build, selection and filter as §8.60, over the Python directories after
+`github_8354_missing_method_fail` (the cut of §8.60), run with `--bitwuzla`
+with and without the flag, 20 s per run, 4 in parallel, in two runs inside the
+10-minute cap. With §8.60 this covers all 3072 selected Python tests (§8.60
+counted 3074; the selection now gives 3072 and the same 1358 up to the cut).
+
+| | Tests |
+|---|---|
+| Run | 1714 |
+| Splits an object with the flag | 67 |
+| Timeout on either side | 2 |
+| Exit code or verdict differs | 0 |
+| Violated property differs | 0 |
+| Output differs only in the dropped lines, or not at all | 1709 |
+| Output differs otherwise | 3 |
+
+- The two timeouts, `github_8947_nondet_dict_fn_fail` and
+  `typed_dict_defaultdict_fail`, timed out on both sides. Run alone with a
+  150 s limit they take about 40 s and 70 s, report `VERIFICATION FAILED`
+  both ways with the same violated property and the same filtered text, and
+  split no object.
+- The 3 differences, `github_8971_pass_static_fail`,
+  `github_9799_tagged_attr_fail` and `tagged_attr_store_fail`, are each one
+  `ESBMC_unpack_temp_<address>` name, the run-to-run row of §8.60. The other
+  lines are the same.
+- The dropped lines that differ are only timings, assignment and VCC counts,
+  the splits notice, one clib summary and one thread warning.
+
+Not measured: the full suites under an assert-enabled build, SV-COMP. The
+Phase 3 gate stays unmet on those.

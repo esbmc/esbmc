@@ -11,6 +11,7 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -66,11 +67,12 @@ void add_event(
   unsigned thread,
   symex_targett::step_typet type,
   const expr2tc &sym,
-  const expr2tc &old = expr2tc())
+  const expr2tc &old = expr2tc(),
+  const expr2tc &footprint = expr2tc())
 {
   symex_targett::sourcet source;
   source.thread_nr = thread;
-  eq.event(gen_true_expr(), type, sym, source, old);
+  eq.event(gen_true_expr(), type, sym, source, old, footprint);
 }
 
 bool mentions(const expr2tc &e, const expr2tc &sym)
@@ -1361,4 +1363,75 @@ TEST_CASE("accesses to elements race only at the same index", "[po]")
   apart.emplace(j, constant_int2tc(get_int64_type(), BigInt(2)));
   CHECK(races_under(*claims[0], same));
   CHECK_FALSE(races_under(*claims[0], apart));
+}
+
+/// Events 0: W a#1 whole (thread 0), 1: W a#2 updating a#3 at \p written
+/// (thread 1), 2: R a#4 of a[1] (thread 0).
+std::vector<expr2tc> part_read_conditions(const expr2tc &written)
+{
+  const type2tc arr = array_type2tc(get_int32_type(), gen_ulong(4), false);
+  auto a = [&arr](unsigned version) {
+    return symbol2tc(
+      arr, "c:@a", symbol2t::renaming_level::level2_global, 0, version);
+  };
+  const expr2tc a0 = symbol2tc(arr, "c:@a");
+  auto at = [&a0](const expr2tc &i) {
+    return index2tc(get_int32_type(), a0, i);
+  };
+
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::SHARED_WRITE, a(1));
+  add_event(eq, 1, symex_targett::SHARED_WRITE, a(2), a(3), at(written));
+  add_event(
+    eq, 0, symex_targett::SHARED_READ, a(4), expr2tc(), at(gen_ulong(1)));
+  memory_model_sct().run(eq.SSA_steps);
+
+  std::vector<expr2tc> conds;
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assume())
+      conds.push_back(step.cond);
+  return conds;
+}
+
+TEST_CASE("a read of an element skips writes to other elements", "[po]")
+{
+  auto mentioned = [](const std::vector<expr2tc> &conds, const expr2tc &sym) {
+    return std::any_of(conds.begin(), conds.end(), [&](const expr2tc &c) {
+      return mentions(c, sym);
+    });
+  };
+  const std::vector<expr2tc> other = part_read_conditions(gen_ulong(0));
+  CHECK(mentioned(other, rf(0, 2)));
+  CHECK_FALSE(mentioned(other, rf(1, 2)));
+
+  const std::vector<expr2tc> same = part_read_conditions(gen_ulong(1));
+  CHECK(mentioned(same, rf(0, 2)));
+  CHECK(mentioned(same, rf(1, 2)));
+
+  const expr2tc i = symbol2tc(get_uint64_type(), "i");
+  CHECK(mentioned(part_read_conditions(i), rf(1, 2)));
+}
+
+TEST_CASE("a read of an element compares only that element", "[po]")
+{
+  const type2tc arr = array_type2tc(get_int32_type(), gen_ulong(4), false);
+  const expr2tc a1 =
+    symbol2tc(arr, "c:@a", symbol2t::renaming_level::level2_global, 0, 1);
+  const expr2tc a4 =
+    symbol2tc(arr, "c:@a", symbol2t::renaming_level::level2_global, 0, 4);
+  const expr2tc one = gen_ulong(1), two = gen_ulong(2);
+  bool compares_one = false, compares_two = false;
+  for (const expr2tc &c : part_read_conditions(gen_ulong(0)))
+  {
+    compares_one |= mentions(
+      c,
+      equality2tc(
+        index2tc(get_int32_type(), a4, one),
+        index2tc(get_int32_type(), a1, one)));
+    compares_two |= mentions(c, index2tc(get_int32_type(), a4, two));
+  }
+  CHECK(compares_one);
+  CHECK_FALSE(compares_two);
 }
