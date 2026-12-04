@@ -1,8 +1,8 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
 **Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 4, the first part of item 5 and `--spin-loop-reduction` merged;
-`--infer-rounds` and the item 5 go/no-go measurements in review. Phase 0 is
+items 1 to 4, the first two parts of item 5 and `--spin-loop-reduction`
+merged; the item 5 go/no-go measurements in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -638,7 +638,7 @@ rounds count; `--data-races-check` and `--deadlock-check` are rejected
 for 3, 4 and 5 threads, `--rounds 3` takes 0.4 s each against 0.5, 3.1 and
 15.5 s without it; the variants without the last join stay FAILED.
 
-In review, item 5, second part: `--infer-rounds` runs the round model with
+Done, item 5, second part: `--infer-rounds` runs the round model with
 one round plus one per event that may follow an event of a later thread:
 an access that conflicts with a later thread's, a lock or unlock of a mutex
 a later thread uses, or a join on a later thread. An execution passes each

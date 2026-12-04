@@ -1967,18 +1967,26 @@ class CoreVisitorsMixin:
         ast.fix_missing_locations(rewritten)
         return self.visit(rewritten)
 
+    def _is_bytes_operand(self, node):
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, bytes)
+        return isinstance(node, ast.Name) and self.known_variable_types.get(node.id) == "bytes"
+
     def _maybe_rewrite_list_over_instance(self, node):
-        """list(x) of a user-class instance -> [v for v in x].
+        """list(x) of a user-class instance or of bytes -> [v for v in x].
 
         The generic call builder reinterprets the instance struct as a list,
         so list() of a non-iterable instance verified where CPython raises
         TypeError. The comprehension iterates through the class's own protocol.
+        It also reads a bytes object as the list of its integer elements, where
+        the generic builder got the length and element layout wrong (#11172).
         """
         if not (isinstance(node.func, ast.Name) and node.func.id == "list" and len(node.args) == 1
                 and not node.keywords):
             return None
         plain_classes = getattr(self, "plain_user_classes", ())
-        if self._element_instance_class(node.args[0]) not in plain_classes:
+        if not (self._is_bytes_operand(node.args[0])
+                or self._element_instance_class(node.args[0]) in plain_classes):
             return None
         elem = f"__esbmc_list_elem_{node.lineno}_{node.col_offset}"
         listcomp = ast.ListComp(elt=self._load_name(elem),

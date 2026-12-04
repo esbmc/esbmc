@@ -948,9 +948,25 @@ static expr2tc tuple_addrspace_array(const type2tc &type, unsigned int version)
  * would add an array under it. There the address space stays one array of
  * ranges, stored when an object is registered, in the tuple flattener's own
  * array_convt. */
-bool smt_solver_baset::native_addrspace() const
+bool smt_solver_baset::eager_addrspace() const
 {
-  return dynamic_cast<array_convt *>(array_api) == nullptr;
+  return dynamic_cast<array_convt *>(array_api) != nullptr;
+}
+
+static expr2tc tuple_addrspace_store(
+  const type2tc &arr_type,
+  unsigned int version,
+  unsigned int idx,
+  const expr2tc &range,
+  const type2tc &machine_ptr)
+{
+  return equality2tc(
+    tuple_addrspace_array(arr_type, version),
+    with2tc(
+      arr_type,
+      tuple_addrspace_array(arr_type, version - 1),
+      constant_int2tc(machine_ptr, BigInt(idx)),
+      range));
 }
 
 void smt_solver_baset::bump_addrspace_array(
@@ -958,35 +974,41 @@ void smt_solver_baset::bump_addrspace_array(
   const expr2tc &val)
 {
   const unsigned int version = ++addr_space_sym_num.back();
-  if (native_addrspace())
-    addrspace_stores.push_back({version, idx, val, ctx_level, std::nullopt});
+  if (eager_addrspace())
+    convert_assign(tuple_addrspace_store(
+      addr_space_arr_type, version, idx, val, machine_ptr));
   else
-    convert_assign(equality2tc(
-      tuple_addrspace_array(addr_space_arr_type, version),
-      with2tc(
-        addr_space_arr_type,
-        tuple_addrspace_array(addr_space_arr_type, version - 1),
-        constant_int2tc(machine_ptr, BigInt(idx)),
-        val)));
+    addrspace_stores.push_back({version, idx, val, ctx_level, std::nullopt});
   if (base_addrspace_tied)
     tie_base_addrspace(idx, val);
 }
 
 void smt_solver_baset::assert_addrspace_stores(unsigned int version)
 {
+  /* Bitwuzla reads a start/end array pair by a symbolic object about 5x slower
+   * than one array of ranges once a formula registers some 45 objects, and
+   * faster below that (#10797). The choice holds from the first read on. */
+  if (!tuple_addrspace)
+    tuple_addrspace = addr_space_data.back().size() >= 45;
   // Indexed: converting a store must not invalidate the walk.
   for (size_t i = 0; i < addrspace_stores.size(); i++)
   {
     addrspace_storet &s = addrspace_stores[i];
     if (s.version > version || s.asserted_at)
       continue;
-    expr2tc obj = constant_int2tc(machine_ptr, BigInt(s.idx));
-    for (unsigned int m = 0; m < 2; m++)
+    if (*tuple_addrspace)
+      convert_assign(tuple_addrspace_store(
+        addr_space_arr_type, s.version, s.idx, s.range, machine_ptr));
+    else
     {
-      expr2tc old_arr = addrspace_array(s.version - 1, m);
-      expr2tc store =
-        with2tc(old_arr->type, old_arr, obj, range_member(s.range, m));
-      convert_assign(equality2tc(addrspace_array(s.version, m), store));
+      expr2tc obj = constant_int2tc(machine_ptr, BigInt(s.idx));
+      for (unsigned int m = 0; m < 2; m++)
+      {
+        expr2tc old_arr = addrspace_array(s.version - 1, m);
+        expr2tc store =
+          with2tc(old_arr->type, old_arr, obj, range_member(s.range, m));
+        convert_assign(equality2tc(addrspace_array(s.version, m), store));
+      }
     }
     s.asserted_at = ctx_level;
   }
@@ -998,7 +1020,9 @@ expr2tc smt_solver_baset::addrspace_read(
   const expr2tc &obj)
 {
   lay_out_objects();
-  if (!native_addrspace())
+  if (!eager_addrspace())
+    assert_addrspace_stores(version);
+  if (eager_addrspace() || *tuple_addrspace)
   {
     const struct_type2t &as = to_struct_type(addr_space_type);
     return member2tc(
@@ -1009,7 +1033,6 @@ expr2tc smt_solver_baset::addrspace_read(
         obj),
       as.member_names[member]);
   }
-  assert_addrspace_stores(version);
   return index2tc(ptraddr_type2(), addrspace_array(version, member), obj);
 }
 
