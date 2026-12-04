@@ -5118,3 +5118,32 @@ instead fails 42 of those tests (38 `partial_order_*` tests in `esbmc-unix`, `gi
 two `github_4219_old_in_forall*` contract tests), so the stored type is pinned.
 `witnesses_validate/reachsafety-correctnesswitness/github_10853_fail` fails identically on
 unmodified master with Z3. Not run: SV-COMP, other solvers.
+
+## 104. The contract checking wrapper reads the function type from IREP2 (2026-12-04)
+
+`code_contractst::generate_checking_wrapper` read the original function's legacy `code_typet`,
+followed a symbol return type with `namespacet::follow(typet)`, migrated it, followed the IREP2
+form again, and stored the legacy type on `__ESBMC_return_value`. The call to the original
+function migrated each legacy parameter type. Both steps now read `migrate_symbol_type` of the
+function: the return type is followed once with `namespacet::follow(type2tc)` and stored through
+`symbolt::set_type(type2tc)`, and the call arguments come from `code_type2t::arguments` and
+`argument_names`, which the code-type arm of `migrate_type` fills from the same parameter types and
+identifiers.
+
+`--goto-functions-only` output, which is printed after the contract pass and shows each wrapper,
+is identical before and after on the 562 inputs of `function_contract` and `python-contracts`, and
+so is the full output, counterexamples included, of the 243 `_fail` tests among them (process ids
+in abort messages aside).
+
+The legacy form of `__ESBMC_return_value`'s type is now `migrate_type_back` of the IREP2 type. A
+temporary probe compared it with the old stored type on the same 562 inputs: equal under `==` in
+all 426 calls, and under `full_eq` in 193. The other 233 differ only in comment attributes IREP2
+does not carry: `#cpp_type` on a `void` (225) or `bool` (3) return type, and `#location` on a
+struct and its components (5). So `--output-goto` binaries differ for those inputs; the verification
+output above does not.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Dropping the
+`follow` fails 5 struct-return tests (`enforce_return_struct_*`, `struct_return_*`); reversing
+the argument order fails 68 `function_contract` tests. Run: `function_contract` (480),
+`python-contracts` (91), the contract tests in `loop-invariants` (5), `esbmc` and `z3` (2), and
+1017 unit tests, all passing. Not run: SV-COMP, other solvers, the rest of `loop-invariants`.
