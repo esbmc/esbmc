@@ -409,7 +409,8 @@ public:
         marker.type = LOOP_INVARIANT;
         marker.location = head->location;
         marker.function = head->function;
-        marker.location.property(kSynthesisedInvariantProperty);
+        marker.invariant_owner =
+          goto_programt::instructiont::invariant_ownert::synthesis;
         marker.add_loop_invariant(e);
         body.instructions.insert(head, marker);
       };

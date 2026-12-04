@@ -430,7 +430,8 @@ static void add_loop_invariants(const irept &function_irep, goto_programt &body)
     {
       const goto_programt::targett head = ins->targets.front();
       marker.location = head->location;
-      marker.location.property(kCbmcLoopContractProperty);
+      marker.invariant_owner =
+        goto_programt::instructiont::invariant_ownert::cbmc_contract;
       marker.function = head->function;
       const goto_programt::targett placed =
         body.instructions.insert(head, std::move(marker));
