@@ -347,7 +347,7 @@ static exprt cbmc_static_init_value(const symbolt &sym, const namespacet &ns)
   if (sym.is_extern)
     return nil_exprt();
 
-  type2tc type = migrate_type(sym.get_type());
+  type2tc type = migrate_symbol_type(sym);
   base_type(type, ns);
   return migrate_expr_back(gen_zero(type, true));
 }
