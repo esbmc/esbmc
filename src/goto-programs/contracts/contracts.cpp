@@ -2095,54 +2095,16 @@ goto_programt code_contractst::generate_checking_wrapper(
   // 2. Declare return value variable (if function has return type)
   expr2tc ret_val;
   type2tc ret_type;
-  if (original_func.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(original_func);
+  if (is_code_type(func_type))
   {
-    const code_typet &code_type = to_code_type(original_func.get_type());
-    typet return_type_irep1 = code_type.return_type();
+    // Resolve symbol_type to the concrete type: value set analysis cannot
+    // handle symbol_type.
+    ret_type = ns.follow(to_code_type(func_type).ret_type);
     log_debug(
       "contracts",
-      "generate_checking_wrapper: original return_type (irep1) id={}, "
-      "identifier={}",
-      return_type_irep1.id().as_string(),
-      return_type_irep1.id() == "symbol"
-        ? return_type_irep1.identifier().as_string()
-        : "N/A");
-
-    // Resolve symbol_type to concrete type using ns.follow()
-    // This is critical: value set analysis cannot handle symbol_type
-    if (return_type_irep1.id() == "symbol")
-    {
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: resolving symbol_type {}",
-        return_type_irep1.identifier().as_string());
-      return_type_irep1 = ns.follow(return_type_irep1);
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: resolved to type id={}",
-        return_type_irep1.id().as_string());
-    }
-
-    ret_type = migrate_type(return_type_irep1);
-    log_debug(
-      "contracts",
-      "generate_checking_wrapper: ret_type (irep2) type_id={}, "
-      "is_symbol_type={}",
-      ret_type ? get_type_id(*ret_type) : "nil",
-      ret_type && is_symbol_type(ret_type));
-
-    // Also resolve symbol_type2t in irep2 if needed
-    if (is_symbol_type(ret_type))
-    {
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: ret_type is symbol_type2t, resolving...");
-      ret_type = ns.follow(ret_type);
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: resolved ret_type type_id={}",
-        ret_type ? get_type_id(*ret_type) : "nil");
-    }
+      "generate_checking_wrapper: ret_type type_id={}",
+      ret_type ? get_type_id(*ret_type) : "nil");
 
     if (!is_nil_type(ret_type))
     {
@@ -2151,18 +2113,11 @@ goto_programt code_contractst::generate_checking_wrapper(
       symbolt ret_val_symbol;
       ret_val_symbol.name = ret_val_id;
       ret_val_symbol.id = ret_val_id;
-      ret_val_symbol.set_type(return_type_irep1);
+      ret_val_symbol.set_type(ret_type);
       ret_val_symbol.lvalue = true;
       ret_val_symbol.static_lifetime = false;
       ret_val_symbol.location = location;
       ret_val_symbol.mode = original_func.mode;
-
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: creating return_value symbol with type "
-        "id={}, is_symbol={}",
-        ret_val_symbol.get_type().id().as_string(),
-        ret_val_symbol.get_type().id() == "symbol");
 
       // Add symbol to context
       symbolt *added_symbol = context.move_symbol_to_context(ret_val_symbol);
@@ -2204,22 +2159,13 @@ goto_programt code_contractst::generate_checking_wrapper(
   }
 
   // 3. Call original function
-  if (original_func.get_type().is_code())
+  if (is_code_type(func_type))
   {
-    const code_typet &code_type = to_code_type(original_func.get_type());
-    // Convert function type to irep2
-    type2tc func_type = migrate_symbol_type(original_func);
-
-    // Build parameter list
+    const code_type2t &code_type = to_code_type(func_type);
     std::vector<expr2tc> arguments;
-    const code_typet::argumentst &params = code_type.arguments();
-    for (const auto &param : params)
-    {
-      // Create symbol reference for each parameter
-      type2tc param_type = migrate_type(param.type());
-      expr2tc param_symbol = symbol2tc(param_type, param.get_identifier());
-      arguments.push_back(param_symbol);
-    }
+    for (std::size_t i = 0; i < code_type.arguments.size(); ++i)
+      arguments.push_back(
+        symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
 
     // Create function call
     expr2tc func_symbol = symbol2tc(func_type, original_func_id);
