@@ -1504,11 +1504,11 @@ void execution_statet::claim_local_live(
   const expr2tc &ptr,
   const expr2tc &local)
 {
-  const symbol2t &sym = to_symbol2t(local);
   if (
-    sym.rlevel == symbol_renaming_level::level0 ||
-    sym.thread_num == active_thread || cur_state->guard.is_false())
+    is_nil_expr(ptr) || cur_state->guard.is_false() ||
+    !is_foreign_shared_local(local))
     return;
+  const symbol2t &sym = to_symbol2t(local);
   const expr2tc live = fresh_shared_value(live_object(sym.thename));
   target->event(
     cur_state->guard.as_expr(),
