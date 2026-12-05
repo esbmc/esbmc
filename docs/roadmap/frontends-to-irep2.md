@@ -5394,3 +5394,20 @@ the build at the Python library conversion; inverting the three `contracts.cpp` 
 
 Not changed: `goto_convert.cpp`'s `return_type().id() != "constructor"` test and the `#`-flag
 reads, which exist only on the legacy type. Not run: SV-COMP, other solvers, the full suite.
+
+## 116. Four more function-symbol tests read the IREP2 type (2026-12-05)
+
+Four `get_type().is_code()` tests now read `is_code_type(migrate_symbol_type(sym))`:
+`add_restrict_assertions` (function-symbol filter), `goto_convert` (the constructor-call callee
+check), and two in `contracts.cpp` (the `original_func` guard and the static-global scan).
+
+Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after
+on 121 programs (`esbmc/restrict*`, `function_contract/*`); `function_contract` and `restrict`
+tests 489/489 and unit tests 1036/1036 pass.
+
+Mutation check: inverting the four predicates fails 9 of 489 `restrict`/`function_contract` tests
+and 1 of 39 `esbmc` C++ tests. No new test.
+
+Not changed: the `read_bin_goto_object` and `read_cbmc_goto_object` sites, which test symbols read
+from foreign goto binaries before an IREP2 form is guaranteed. Not run: SV-COMP, other solvers, the
+full suite.
