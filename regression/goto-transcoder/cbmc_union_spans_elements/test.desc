@@ -1,0 +1,4 @@
+CORE
+cbmc_union_spans_elements.goto
+--binary
+^VERIFICATION SUCCESSFUL$

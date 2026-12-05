@@ -439,6 +439,17 @@ private:
            is_shared(to_symbol2t(e));
   }
 
+  bool is_local_aggregate_arg(const expr2tc &arg) const
+  {
+    const expr2tc a = strip_casts(arg);
+    if (!is_address_of2t(a))
+      return false;
+    const expr2tc root = root_of_part(to_address_of2t(a).ptr_obj);
+    return is_symbol2t(root) &&
+           (is_array_type(root->type) || is_struct_type(root->type)) &&
+           shared_locals.count(to_symbol2t(root).thename);
+  }
+
   static bool has_dereference(const expr2tc &e)
   {
     if (is_dereference2t(e))
@@ -553,10 +564,11 @@ private:
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
-    // Symex names the local by its owner's frame, and the race check walks
-    // globals by name.
-    if (create && races && !shared_locals.empty())
-      return reject("a thread argument that points to a local of main");
+    // An access through the argument would have no footprint.
+    if (create && races && is_local_aggregate_arg(call.operands.back()))
+      return reject(
+        "checking data races on an array or struct local to main that a "
+        "thread argument points to");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
     if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
@@ -612,6 +624,7 @@ private:
 
   /// The thread receives the argument's value at the spawn. A pointer to a
   /// local would let it read the local's value at the end of its owner's run.
+  /// Symex checks a pointer's targets at the spawn.
   bool is_value_arg(expr2tc arg) const
   {
     while (is_typecast2t(arg))
@@ -621,8 +634,9 @@ private:
       const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
       if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
         return true;
+      return is_shared_address(arg);
     }
-    return is_null(arg) || is_shared_address(arg) || !has_pointer(arg);
+    return is_pointer_type(arg->type) || !has_pointer(arg);
   }
 
   static bool has_pointer(const expr2tc &e)

@@ -629,7 +629,7 @@ private:
   {
     const symbolt *s = ns.lookup(irep_idt(id));
     assert(s && "exception-state globals must be created before lowering");
-    return symbol2tc(migrate_type(s->get_type()), s->id);
+    return symbol2tc(migrate_symbol_type(*s), s->id);
   }
 
   /// Assignment code stepping the per-thread uncaught-exception count: +1 at a
@@ -1361,7 +1361,7 @@ private:
       if (!dsym)
         continue;
       std::optional<BigInt> off =
-        direct_base_offset(migrate_type(dsym->get_type()), target_tag);
+        direct_base_offset(migrate_symbol_type(*dsym), target_tag);
       if (!off || *off == 0)
         continue;
       expr2tc rebased = typecast2tc(
@@ -1416,8 +1416,7 @@ private:
         irep_idt("virtual_table::" + vptr_class + "@" + id2string(object_tag)));
       if (!vtable)
         continue;
-      const expr2tc table =
-        symbol2tc(migrate_type(vtable->get_type()), vtable->id);
+      const expr2tc table = symbol2tc(migrate_symbol_type(*vtable), vtable->id);
       auto assign = body.insert(std::next(after));
       assign->make_assignment();
       assign->code = code_assign2tc(
@@ -1451,7 +1450,7 @@ private:
       if (!dsym)
         continue;
       std::optional<BigInt> off =
-        direct_base_offset(migrate_type(dsym->get_type()), target_tag);
+        direct_base_offset(migrate_symbol_type(*dsym), target_tag);
       if (!off || *off == 0)
         continue;
       expr2tc rebased = if2tc(

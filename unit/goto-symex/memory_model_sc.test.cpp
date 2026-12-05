@@ -843,6 +843,19 @@ TEST_CASE("only conflicting pairs of different threads are claimed", "[po]")
                   "W/W data race on c:@x"});
 }
 
+TEST_CASE("the encoding's own objects never race", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc live =
+    symbol2tc(get_bool_type(), "__ESBMC_po_live$c:main.c@1@F@main@v");
+  add_event(eq, 0, symex_targett::SHARED_WRITE, live);
+  add_event(eq, 1, symex_targett::SHARED_READ, live);
+  memory_model_sct(true).run(eq.SSA_steps);
+  CHECK(race_claims(eq).empty());
+}
+
 TEST_CASE("the race claims appended are counted", "[po]")
 {
   contextt ctx;

@@ -200,3 +200,99 @@ TEST_CASE("an atomic section stays within one turn", "[rounds]")
   CHECK(all_hold(eq, v, at({{0, 0}, {0, 0}, {0, 0}, {0, 1}})));
   CHECK_FALSE(all_hold(eq, v, at({{0, 0}, {1, 0}, {1, 0}, {0, 1}})));
 }
+
+namespace
+{
+struct inferencet
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+
+  void add(unsigned thread, symex_targett::step_typet type, const expr2tc &sym)
+  {
+    add_event(eq, thread, type, sym);
+  }
+
+  unsigned rounds() const
+  {
+    return memory_model_roundst::needed_rounds(eq.SSA_steps);
+  }
+};
+
+const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+} // namespace
+
+TEST_CASE(
+  "each access a later thread's write may precede adds a round",
+  "[rounds]")
+{
+  inferencet f;
+  f.add(0, symex_targett::SHARED_WRITE, x(1));
+  f.add(0, symex_targett::SHARED_READ, x(3));
+  f.add(1, symex_targett::SHARED_WRITE, x(2));
+  CHECK(f.rounds() == 3);
+}
+
+TEST_CASE("a write a later thread reads adds a round", "[rounds]")
+{
+  inferencet f;
+  f.add(0, symex_targett::SHARED_WRITE, x(1));
+  f.add(1, symex_targett::SHARED_READ, x(2));
+  CHECK(f.rounds() == 2);
+}
+
+TEST_CASE("reads and the last thread's accesses add no round", "[rounds]")
+{
+  inferencet f;
+  f.add(0, symex_targett::SHARED_READ, x(1));
+  f.add(1, symex_targett::SHARED_READ, x(2));
+  f.add(1, symex_targett::SHARED_WRITE, x(3));
+  f.add(1, symex_targett::JOIN, constant_int2tc(get_uint32_type(), BigInt(0)));
+  CHECK(f.rounds() == 2);
+}
+
+TEST_CASE("a join on a later thread adds a round", "[rounds]")
+{
+  inferencet f;
+  f.add(0, symex_targett::SPAWN, constant_int2tc(get_uint32_type(), BigInt(1)));
+  f.add(0, symex_targett::JOIN, constant_int2tc(get_uint32_type(), BigInt(1)));
+  f.add(1, symex_targett::ATOMIC_BEGIN, expr2tc());
+  CHECK(f.rounds() == 2);
+}
+
+TEST_CASE(
+  "a join on an unknown thread adds a round unless it is last",
+  "[rounds]")
+{
+  const expr2tc tid = symbol2tc(get_uint32_type(), "c:@tid");
+  inferencet f;
+  f.add(0, symex_targett::JOIN, tid);
+  f.add(1, symex_targett::JOIN, tid);
+  CHECK(f.rounds() == 2);
+}
+
+TEST_CASE("a lock a later thread also takes adds a round", "[rounds]")
+{
+  inferencet f;
+  f.add(0, symex_targett::LOCK, m);
+  f.add(0, symex_targett::UNLOCK, m);
+  f.add(1, symex_targett::LOCK, m);
+  CHECK(f.rounds() == 3);
+}
+
+TEST_CASE(
+  "inferred rounds admit an interleaving a fixed bound cuts",
+  "[rounds]")
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+  add_event(eq, 0, symex_targett::SHARED_WRITE, x(1));
+  add_event(eq, 0, symex_targett::SHARED_READ, x(3));
+  add_event(eq, 1, symex_targett::SHARED_WRITE, x(2));
+  memory_model_roundst().run(eq.SSA_steps);
+
+  const valuation v{{x(1), num(1)}, {x(2), num(2)}, {x(3), num(2)}};
+  CHECK(all_hold(eq, v, at({{0, 0}, {1, 0}, {0, 1}})));
+}

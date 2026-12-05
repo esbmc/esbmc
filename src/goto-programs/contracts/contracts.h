@@ -726,7 +726,7 @@ private:
     const goto_programt &function_body,
     const expr2tc &target_param,
     const expr2tc &requires_clause,
-    const code_typet::argumentst &params,
+    const code_type2t &params,
     const std::vector<expr2tc> &actual_args,
     expr2tc &out_size) const;
 

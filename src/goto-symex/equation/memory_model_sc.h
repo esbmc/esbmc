@@ -98,6 +98,9 @@ protected:
   size_t n_claims = 0;
   expr2tc uncut = gen_true_expr();
 
+  static irep_idt object_of(const symex_target_equationt::SSA_stept &step);
+  /// The thread a SPAWN starts, or a JOIN with a constant id waits for.
+  static unsigned thread_of(const symex_target_equationt::SSA_stept &step);
   /// The value a read, or an update of part of an object, observes.
   static const expr2tc &
   value_read(const symex_target_equationt::SSA_stept &step);

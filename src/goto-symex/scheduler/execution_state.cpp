@@ -1368,22 +1368,81 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     if (targets.insert(value).second && pointers.read.count(name))
       pointers.stale = true;
     const expr2tc &pointee = to_object_descriptor2t(object).object;
-    if (!is_heap_object(pointee))
+    if (is_heap_object(pointee))
+      share_heap_object(to_symbol2t(pointee).thename, "a global pointer");
+  }
+}
+
+void execution_statet::share_heap_object(
+  const irep_idt &heap,
+  const std::string &holder)
+{
+  auto &pointers = art1->partial_order_pointers;
+  // Symex runs main first, so main would miss a later thread's allocation
+  // in the operational model's state.
+  if (pointers.heap_owners.at(heap) != 0)
+  {
+    log_error(
+      "--partial-order does not support {} to a heap object that a thread "
+      "other than main allocates yet, at {}",
+      holder,
+      cur_state->source.pc->location.as_string());
+    abort();
+  }
+  // Accesses made before it was known to be shared were not events.
+  if (pointers.heap.insert(heap).second)
+    pointers.stale = true;
+}
+
+/// The pointer a user call to pthread_create or thrd_create passes its
+/// thread, or nil. The scope check accepts a value, a shared local's address
+/// and a pointer; only the pointer's targets are unknown until symex.
+static expr2tc
+thread_arg_pointer(const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  const irep_idt name = is_symbol2t(call.function)
+                          ? to_symbol2t(call.function).thename
+                          : irep_idt();
+  if (
+    (name != "c:@F@pthread_create" && name != "c:@F@thrd_create") ||
+    file_operations::is_bundled_source(
+      instruction.location.get_file().as_string()))
+    return expr2tc();
+  expr2tc arg = call.operands.back();
+  while (is_typecast2t(arg))
+    arg = to_typecast2t(arg).from;
+  return is_pointer_type(arg->type) && !is_address_of2t(arg) ? arg : expr2tc();
+}
+
+void execution_statet::share_thread_arg_targets(
+  const goto_programt::instructiont &instruction)
+{
+  expr2tc arg = thread_arg_pointer(instruction);
+  if (is_nil_expr(arg) || cur_state->guard.is_false())
+    return;
+  cur_state->top().level1.rename(arg);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(arg, objects);
+  for (const expr2tc &object : objects)
+  {
+    const expr2tc pointee = is_object_descriptor2t(object)
+                              ? to_object_descriptor2t(object).object
+                              : expr2tc();
+    if (is_nil_expr(pointee) || is_null_object2t(pointee))
       continue;
-    const irep_idt &heap = to_symbol2t(pointee).thename;
-    // Symex runs main first, so main would miss a later thread's allocation
-    // in the operational model's state.
-    if (pointers.heap_owners.at(heap) != 0)
+    if (is_heap_object(pointee))
+      share_heap_object(to_symbol2t(pointee).thename, "a thread argument");
+    else if (
+      !is_symbol2t(pointee) ||
+      !is_event_object(symbol2tc(pointee->type, to_symbol2t(pointee).thename)))
     {
       log_error(
-        "--partial-order does not support a global pointer to a heap object "
-        "that a thread other than main allocates yet, at {}",
+        "--partial-order does not support a thread argument that may point "
+        "to a local yet, at {}",
         cur_state->source.pc->location.as_string());
       abort();
     }
-    // Accesses made before it was known to be shared were not events.
-    if (pointers.heap.insert(heap).second)
-      pointers.stale = true;
   }
 }
 
@@ -1440,8 +1499,8 @@ void execution_statet::reject_shared_free(
     if (art1->partial_order_pointers.heap.count(to_symbol2t(sym).thename))
     {
       log_error(
-        "--partial-order does not support freeing a heap object that a "
-        "global pointer points to yet, at {}",
+        "--partial-order does not support freeing a heap object that threads "
+        "share yet, at {}",
         cur_state->source.pc->location.as_string());
       abort();
     }
@@ -1707,6 +1766,8 @@ void execution_statet::symex_call(
     partial_order_join(instruction) || partial_order_mutex(instruction) ||
     partial_order_exit(instruction))
     return;
+  if (partial_order)
+    share_thread_arg_targets(instruction);
 
   const expr2tc &function = to_code_function_call2t(instruction.code).function;
   const irep_idt name =
@@ -1733,7 +1794,7 @@ bool execution_statet::partial_order_exit(
   {
     // The trampoline stored what the start function returned.
     const symbolt *values = ns.lookup("c:@__ESBMC_pthread_end_values");
-    const type2tc type = migrate_type(values->get_type());
+    const type2tc type = migrate_symbol_type(*values);
     record_end_value(index2tc(
       to_array_type(type).subtype,
       symbol2tc(type, values->id),
@@ -2609,8 +2670,7 @@ void execution_statet::print_stack_traces(unsigned int indent) const
   for (it = threads_state.begin(); it != threads_state.end(); ++it)
   {
     std::ostringstream oss;
-    oss << spaces << "Thread " << i++ << ":"
-        << "\n";
+    oss << spaces << "Thread " << i++ << ":" << "\n";
     it->print_stack_trace(indent + 2, oss);
     oss << "\n";
     log_status("{}", oss.str());
