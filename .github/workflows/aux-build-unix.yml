@@ -206,6 +206,8 @@ jobs:
 
     - name: Plan the Linux tests
       if: ${{ inputs.linux-test-layout == 'pr-bundle' }}
+      env:
+        NATIVE_TIMING_PROFILE: scripts/ci/native-timing-profile.json
       run: |
         cmake --version | head -1
         ctest --version | head -1
