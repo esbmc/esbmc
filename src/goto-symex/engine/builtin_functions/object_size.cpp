@@ -107,10 +107,11 @@ void goto_symext::intrinsic_builtin_object_size(
 
   cur_state->rename(type_param);
 
-  // Work out what the ptr points at.
+  // Work out what the ptr points at. The size reads no memory, so it makes no
+  // validity claims about the object (#11421).
   internal_deref_items.clear();
   expr2tc deref = dereference2tc(get_empty_type(), ptr);
-  dereference(deref, dereferencet::INTERNAL);
+  dereference(deref, dereferencet::INTERNAL, true);
 
   expr2tc obj_size;
   if (is_constant_int2t(type_param))

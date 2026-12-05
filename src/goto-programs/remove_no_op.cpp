@@ -87,7 +87,8 @@ heads_cbmc_contract(const goto_programt &body, goto_programt::const_targett it)
 {
   return it != body.instructions.begin() &&
          std::prev(it)->is_loop_invariant() &&
-         std::prev(it)->location.property() == kCbmcLoopContractProperty;
+         std::prev(it)->invariant_owner ==
+           goto_programt::instructiont::invariant_ownert::cbmc_contract;
 }
 
 // Remove unnecessary no-op statements in a subset of the given GOTO program

@@ -163,18 +163,32 @@ bool renaming::level2t::has_usable_constant(const valuet &entry) const
     value->type->get_width() != config.ansi_c.pointer_width())
     return true;
   const expr2tc &from = to_typecast2t(value).from;
-  if (!is_symbol2t(from) || !is_pointer_type(from))
-    return true;
-  if (to_symbol2t(from).thename == "NULL")
-    return true;
-  expr2tc l1 = from;
-  symbol2t &key = to_symbol2t(l1);
-  key.rlevel = key.rlevel == symbol_renaming_level::level2_global
-                 ? symbol_renaming_level::level1_global
-                 : symbol_renaming_level::level1;
-  const valuet *cur = current_names.find(name_record(key));
-  return cur != nullptr && cur->count == key.level2_num &&
-         cur->node_id == key.node_num;
+  return !is_pointer_type(from) || all_l2_symbols_current(from);
+}
+
+bool renaming::level2t::all_l2_symbols_current(const expr2tc &expr) const
+{
+  if (is_symbol2t(expr))
+  {
+    const symbol2t &sym = to_symbol2t(expr);
+    if (
+      sym.rlevel != symbol_renaming_level::level2 &&
+      sym.rlevel != symbol_renaming_level::level2_global)
+      return true;
+    expr2tc l1 = expr;
+    symbol2t &key = to_symbol2t(l1);
+    key.rlevel = key.rlevel == symbol_renaming_level::level2_global
+                   ? symbol_renaming_level::level1_global
+                   : symbol_renaming_level::level1;
+    const valuet *cur = current_names.find(name_record(key));
+    return cur != nullptr && cur->count == key.level2_num &&
+           cur->node_id == key.node_num;
+  }
+  bool current = true;
+  expr->foreach_operand([this, &current](const expr2tc &e) {
+    current = current && all_l2_symbols_current(e);
+  });
+  return current;
 }
 
 void renaming::level2t::rename(expr2tc &expr)

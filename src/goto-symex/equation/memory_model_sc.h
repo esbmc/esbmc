@@ -14,8 +14,13 @@
 /// clocks an SC execution: program order within a thread, a total order on
 /// the writes to each object, and for each read a choice of the write it
 /// reads from, which must be the latest write to that object before the read.
+/// An object that one thread alone accesses, apart from writes its spawner
+/// makes before spawning it, needs no such choice: each read takes the latest
+/// write program order puts before it.
 /// A write that updates part of an object, such as an array element, also
-/// reads the object, atomically with its write.
+/// reads the object, atomically with its write. A read of one element or
+/// field chooses only among the writes that may touch it, and compares only
+/// that part.
 /// A spawned thread's events follow its spawn and precede every join on it,
 /// and no other thread's event falls inside an atomic section. A join on a
 /// symbolic thread id waits for the thread whose id it takes.
@@ -68,7 +73,7 @@ public:
     return n_claims;
   }
 
-private:
+protected:
   struct eventt
   {
     const symex_target_equationt::SSA_stept *step;
@@ -93,15 +98,46 @@ private:
   size_t n_claims = 0;
   expr2tc uncut = gen_true_expr();
 
+  static irep_idt object_of(const symex_target_equationt::SSA_stept &step);
+  /// The thread a SPAWN starts, or a JOIN with a constant id waits for.
+  static unsigned thread_of(const symex_target_equationt::SSA_stept &step);
+  /// The value a read, or an update of part of an object, observes.
+  static const expr2tc &
+  value_read(const symex_target_equationt::SSA_stept &step);
+  /// \p a == \p b, element by element for an array of constant size and
+  /// field by field for a struct: some solvers, Bitwuzla among them, do not
+  /// decide an equality with a constant array that is not a top-level
+  /// assertion.
+  static expr2tc same_value(const expr2tc &a, const expr2tc &b);
+
+  /// How many clock values the events need.
+  virtual size_t clock_values(size_t n_events) const
+  {
+    return n_events;
+  }
+  virtual void isolate(size_t begin, size_t end);
+
   joinedt joined(const symex_target_equationt::SSA_stept &join) const;
+  /// Clears the last run's state, numbers the events and gives each a clock.
+  void start(symex_target_equationt::SSA_stepst &steps);
+  void thread_order();
+  void atomic_sections();
+  void mutexes();
+  void constrain(const expr2tc &cond, const eventt &about);
+
+private:
   void block_on_halted_joins(symex_target_equationt::SSA_stepst &steps) const;
   void collect(symex_target_equationt::SSA_stepst &steps);
   void program_order();
   void write_order();
   void read_from();
-  void thread_order();
-  void atomic_sections();
-  void mutexes();
+  void read_from(size_t r, const std::vector<size_t> &write_ids, bool by_part);
+  expr2tc touches(size_t w, const expr2tc &part) const;
+  expr2tc part_read(const symex_target_equationt::SSA_stept &step) const;
+  bool written_whole_first(const std::vector<size_t> &write_ids) const;
+  void private_read_from(
+    const std::vector<size_t> &read_ids,
+    const std::vector<size_t> &write_ids);
   void data_races();
   void claim_no_race(size_t a, size_t b);
   void claim_no_deadlock();
@@ -113,12 +149,13 @@ private:
     const irep_idt &mutex,
     const std::function<expr2tc(size_t)> &happened) const;
   expr2tc done(size_t id) const;
-  void isolate(size_t begin, size_t end);
   void halt_inside(size_t begin, size_t halt);
-  void constrain(const expr2tc &cond, const eventt &about);
   expr2tc before(size_t a, size_t b) const;
   bool is_atomic_bound(size_t id) const;
   bool is_atomic_object(const irep_idt &object) const;
   bool is_atomic_access(const irep_idt &object, const expr2tc &footprint) const;
+  bool is_private(
+    const std::vector<size_t> &read_ids,
+    const std::vector<size_t> &write_ids) const;
   bool same_thread(size_t a, size_t b) const;
 };

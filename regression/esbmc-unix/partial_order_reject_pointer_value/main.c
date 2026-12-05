@@ -1,9 +1,9 @@
 #include <pthread.h>
-int x;
 int *p;
 void *t(void *arg)
 {
-  int *q = &x;
+  int l;
+  int *q = &l;
   p = q;
   return 0;
 }

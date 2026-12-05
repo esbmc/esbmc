@@ -1480,6 +1480,26 @@ bool goto_convertt::has_atomic_read(const exprt &expr, const namespacet &ns)
   return false;
 }
 
+bool goto_convertt::is_atomic_symbol(const expr2tc &expr, const namespacet &ns)
+{
+  if (!is_symbol2t(expr))
+    return false;
+  const symbolt *sym = ns.lookup(to_symbol2t(expr).thename);
+  return sym && sym->get_type().get_bool("#atomic");
+}
+
+bool goto_convertt::has_atomic_read(const expr2tc &expr, const namespacet &ns)
+{
+  if (is_nil_expr(expr) || is_address_of2t(expr))
+    return false;
+  if (is_atomic_symbol(expr, ns))
+    return true;
+  bool found = false;
+  expr->foreach_operand(
+    [&](const expr2tc &op) { found = found || has_atomic_read(op, ns); });
+  return found;
+}
+
 /// Walks @p expr depth-first and inserts into @p out one entry per distinct
 /// _Atomic symbol that is actually *read* (i.e. not under address_of).
 /// The map key is the symbol identifier; the value is its type.

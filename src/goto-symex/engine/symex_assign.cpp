@@ -519,10 +519,11 @@ expr2tc goto_symext::materialise_old_snapshot(
   symbol.id = "symex::" + id2string(symbol.name);
   symbol.lvalue = true;
   symbol.mode = "C";
-  symbol.set_type(ns.follow(migrate_type_back(value->type)));
+  const type2tc type = ns.follow(value->type);
+  symbol.set_type(type);
   new_context.add(symbol);
 
-  expr2tc place = symbol2tc(migrate_symbol_type(symbol), symbol.id);
+  expr2tc place = symbol2tc(type, symbol.id);
   symex_assign(code_assign2tc(place, value), true, guard);
   return place;
 }
@@ -705,9 +706,15 @@ void goto_symext::symex_assign_symbol(
   if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
     return;
 
-  // put assignment guard in rhs
+  // The step records the guard read in the state before the write, as the rhs
+  // reads it; unrenamed, its L1 names would be free in the formula.
+  expr2tc step_guard = guard.as_expr();
   if (!guard.is_true())
-    rhs = if2tc(rhs->type, guard.as_expr(), rhs, lhs);
+  {
+    rhs = if2tc(rhs->type, step_guard, rhs, lhs);
+    cur_state->rename(step_guard);
+    do_simplify(step_guard);
+  }
 
   cur_state->rename(rhs);
   do_simplify(rhs);
@@ -755,7 +762,7 @@ void goto_symext::symex_assign_symbol(
     return;
 
   guard2tc tmp_guard(cur_state->guard);
-  tmp_guard.append(guard);
+  tmp_guard.add(step_guard);
 
   // do the assignment
   target->assignment(
