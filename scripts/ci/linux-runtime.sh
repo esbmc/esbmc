@@ -13,7 +13,7 @@ RUNTIME_PACKAGES=(
   g++-multilib  # --32 and host C++ headers
 )
 
-PYTHON_PACKAGES=(meson mypy pyparsing toml tomli pytest hypothesis)
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 sudo_if_needed() {
   if [[ "$(id -u)" -ne 0 ]]; then sudo "$@"; else "$@"; fi
@@ -27,7 +27,7 @@ install_packages() {
 }
 
 install_python() {
-  python3 -m pip install --user --break-system-packages "${PYTHON_PACKAGES[@]}"
+  python3 -m pip install --user --break-system-packages -r "$ROOT/scripts/python-requirements.txt"
 }
 
 case "${1:-all}" in

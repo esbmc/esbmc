@@ -49,6 +49,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertLess(upload, run)
         self.assertNotIn("linux_tests.py run", steps[plan]["run"])
         self.assertTrue(steps[run]["continue-on-error"])
+        self.assertLess(
+            steps[run]["timeout-minutes"],
+            build["timeout-minutes"] if isinstance(build["timeout-minutes"], int) else 180)
         self.assertIn("--executor producer", steps[run]["run"])
         self.assertIn('--bundle-sha256 "$SHA256"', steps[run]["run"])
         self.assertEqual(steps[run]["env"]["SHA256"], "${{ steps.bundle.outputs.bundle-sha256 }}")
@@ -63,6 +66,20 @@ class WorkflowTest(unittest.TestCase):
         plan = next(step for step in steps if step.get("name") == "Plan the Linux tests")
         self.assertEqual(plan["env"]["NATIVE_TIMING_PROFILE"],
                          "scripts/ci/native-timing-profile.json")
+
+    def test_cpython_check_requires_packages_and_a_nonempty_run(self):
+        steps = workflow("aux-cpython-check.yml")["jobs"]["check"]["steps"]
+        install = next(step["run"] for step in steps
+                       if step.get("name") == "Install the Python runtime")
+        self.assertIn('PATH="/bin:$PATH"', install)
+        run = next(step["run"] for step in steps
+                   if step.get("name") == "Check Python regression tests")
+        self.assertIn('export PATH="/bin:$PATH"', run)
+        self.assertIn("scripts/python-requirements.txt", run)
+        self.assertIn("importlib.metadata", run)
+        self.assertIn("set -o pipefail", run)
+        self.assertIn("| tee cpython-check.log", run)
+        self.assertIn("grep -q '^>>> Testing' cpython-check.log", run)
 
 
 if __name__ == "__main__":
