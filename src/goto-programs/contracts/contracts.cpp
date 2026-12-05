@@ -5604,8 +5604,9 @@ expr2tc code_contractst::declare_call_result(
   type2tc result_type;
   if (!is_nil_expr(ret_val))
     result_type = ret_val->type;
-  else if (const type2tc func_type = migrate_symbol_type(function_symbol);
-           is_code_type(func_type))
+  else if (
+    const type2tc func_type = migrate_symbol_type(function_symbol);
+    is_code_type(func_type))
     result_type = to_code_type(func_type).ret_type;
 
   // A void function returns nothing for a clause to name.
