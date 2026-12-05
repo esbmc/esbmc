@@ -5394,3 +5394,25 @@ the build at the Python library conversion; inverting the three `contracts.cpp` 
 
 Not changed: `goto_convert.cpp`'s `return_type().id() != "constructor"` test and the `#`-flag
 reads, which exist only on the legacy type. Not run: SV-COMP, other solvers, the full suite.
+
+## 117. The Python `hasattr` method lookup reads the IREP2 type; three sites that must not (2026-12-05)
+
+`class_has_method` in `python_builtins.cpp` tests `method->get_type().is_code()` on a looked-up
+method symbol; it now reads `is_code_type(migrate_symbol_type(*method))`. Both test for the code
+type, so behaviour is unchanged.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 4788
+programs (`esbmc/*`, `function_contract/*`, `cbmc*/*`, `python/*` main files), apart from clang AST
+pointer addresses in error text; unit tests 1036/1036; the 47 `hasattr`-related Python tests pass.
+Negating the predicate fails `github_8457_hasattr_method` and `github_8457_hasattr_method_fail`.
+No new test: those two already pin both verdicts.
+
+Sites tried and dropped: `read_bin_goto_object.cpp` (`declare_empty_function`) and two in
+`esbmc/parseoptions/goto_program.cpp` (`cbmc_static_init_value`,
+`warn_undefined_external_symbols`) run on every symbol of a CBMC-produced binary before
+conversion. `migrate_symbol_type` aborts there with `Unexpected type: integer` on a CBMC-only type,
+which turned 87 more `goto-transcoder` tests into failures. These tests must keep the legacy
+`is_code()` until the binary reader has converted the types. The same applies to any
+`is_code()` test that runs on a symbol table read from a CBMC binary.
+
+Not run: SV-COMP, other solvers, the full suite.
