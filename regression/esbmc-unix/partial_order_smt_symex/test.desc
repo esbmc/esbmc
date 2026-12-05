@@ -1,4 +1,4 @@
 CORE
 main.c
---partial-order --smt-symex-guard --smt-symex-assert --smt-symex-assume --smt-thread-guard
+--partial-order --smt-during-symex
 ^VERIFICATION SUCCESSFUL$

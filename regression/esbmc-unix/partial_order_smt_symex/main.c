@@ -1,5 +1,5 @@
-/* The --smt-symex-* questions must see the memory-model constraints that
- * --partial-order splices into the equation (#11196). */
+/* The solver --smt-during-symex fills must see the memory-model constraints
+ * that --partial-order splices into the equation (#11196). */
 #include <pthread.h>
 #include <assert.h>
 int ready, data;

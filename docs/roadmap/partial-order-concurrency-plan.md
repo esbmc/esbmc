@@ -365,13 +365,15 @@ definition here passes it; a benchmark branch adds them to
 That run's first attempt gave 689 wrong `false` verdicts, all from
 `--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during
 symex never received the clock and read-from constraints `--partial-order`
-splices in. #11284 encodes them (#11196; `partial_order_smt_symex*`,
-`partial_order_sv_comp_guard*`). The 900 s run still gave 20 wrong `false`
-verdicts in `weaver`: that equation also kept the guards and claims the
-memory model rewrites after symex, so a join on a thread that aborted
-returned. `--sv-comp` no longer turns `--smt-symex-guard` on under
-`--partial-order` (`partial_order_sv_comp_abort*`); the flag given by hand
-still has this fault.
+splices in. #11284 encodes them (#11196; `partial_order_smt_symex*`). The
+900 s run still gave wrong `false` verdicts in `weaver`: the questions
+`--smt-symex-guard`, `--smt-symex-assume` and `--smt-thread-guard` ask during
+symex see the guards before the memory model rewrites them, so a join on a
+thread that aborted returned. `--sv-comp` no longer turns `--smt-symex-guard`
+on under `--partial-order` (`partial_order_sv_comp_abort*`), and
+`--partial-order` rejects those three flags and `--smt-symex-assert`
+(`partial_order_reject_smt_symex_guard`); `--smt-during-symex` alone gives
+the right verdicts.
 
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,

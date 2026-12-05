@@ -1,8 +1,7 @@
 regression/esbmc-unix/partial_order_smt_symex
 regression/esbmc-unix/partial_order_smt_symex_fail
+regression/esbmc-unix/partial_order_reject_smt_symex_guard
 regression/esbmc-unix/partial_order_sv_comp
 regression/esbmc-unix/partial_order_sv_comp_fail
-regression/esbmc-unix/partial_order_sv_comp_guard
-regression/esbmc-unix/partial_order_sv_comp_guard_fail
 regression/esbmc-unix/partial_order_sv_comp_abort
 regression/esbmc-unix/partial_order_sv_comp_abort_fail

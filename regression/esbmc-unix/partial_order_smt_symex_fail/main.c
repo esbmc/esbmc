@@ -1,5 +1,5 @@
-/* Publishing the flag before the data is a real bug, still found with the
- * --smt-symex-* flags under --partial-order. */
+/* Publishing the flag before the data is a real bug, still found
+ * under --partial-order --smt-during-symex. */
 #include <pthread.h>
 #include <assert.h>
 int ready, data;
