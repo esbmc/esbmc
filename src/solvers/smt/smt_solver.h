@@ -1050,11 +1050,33 @@ public:
     smt_astt by_address;
     expr2tc side1;
     expr2tc side2;
+    /** Whether each side may be offset from a pointer made from an integer. */
+    bool offset1;
+    bool offset2;
     unsigned int level;
     std::optional<unsigned int> closed_at;
   };
   std::vector<ptr_eq_sitet> ptr_eq_sites;
   void close_ptr_eq_sites();
+
+  /** Where a pointer may come from: an integer or another object's bytes
+   *  (base), or pointer arithmetic over such a pointer (offset). Only an
+   *  offset one can reach a real object's address while its object is
+   *  INVALID, so only it compares by address (#10905, #11477). */
+  enum class int_provenancet
+  {
+    none,
+    base,
+    offset
+  };
+  /** The provenance of the SSA symbols assigned so far, once the formula's
+   *  builder reports its assignments; until then any pointer may be offset. */
+  std::optional<std::unordered_map<irep_idt, int_provenancet, irep_id_hash>>
+    symbol_provenance;
+  int_provenancet int_provenance(const expr2tc &e) const;
+  bool may_be_int_offset(const expr2tc &e) const;
+  void track_pointer_provenance();
+  void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
   /** Operand pairs of every division seen by note_division_operands. */
   std::set<std::pair<expr2tc, expr2tc>> divided_operand_pairs;

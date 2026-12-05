@@ -112,10 +112,129 @@ smt_solver_baset::convert_ptr_eq(const expr2tc &side1, const expr2tc &side2)
     if (is_symbol2t(*side) && to_symbol2t(*side).thename == "NULL")
       return same;
 
+  const bool offset1 = may_be_int_offset(side1);
+  const bool offset2 = may_be_int_offset(side2);
+  if (!offset1 && !offset2)
+    return same;
+
   smt_astt by_address =
     mk_smt_symbol(mk_fresh_name("smt_solver_baset::ptr_eq"), boolean_sort);
-  ptr_eq_sites.push_back({by_address, side1, side2, ctx_level, {}});
+  ptr_eq_sites.push_back(
+    {by_address, side1, side2, offset1, offset2, ctx_level, {}});
   return mk_or(same, by_address);
+}
+
+void smt_solver_baset::track_pointer_provenance()
+{
+  if (!symbol_provenance)
+    symbol_provenance.emplace();
+}
+
+void smt_solver_baset::note_pointer_provenance(
+  const expr2tc &lhs,
+  const expr2tc &rhs)
+{
+  if (!symbol_provenance || !is_symbol2t(lhs))
+    return;
+  const int_provenancet p = int_provenance(rhs);
+  if (p == int_provenancet::none)
+    return;
+  int_provenancet &recorded =
+    (*symbol_provenance)[to_symbol2t(lhs).get_symbol_name()];
+  recorded = std::max(recorded, p);
+}
+
+static bool may_hold_pointer(const type2tc &type)
+{
+  if (is_pointer_type(type) || is_symbol_type(type))
+    return true;
+  if (is_array_type(type) || is_vector_type(type))
+    return may_hold_pointer(array_or_vector_subtype(type));
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const std::vector<type2tc> members = struct_union_members(type);
+  return std::any_of(members.begin(), members.end(), may_hold_pointer);
+}
+
+/* A pointer made from an integer, from another object's bytes, or from a
+ * union member of another type. */
+static bool makes_pointer_from_integer(const expr2tc &x)
+{
+  if (is_typecast2t(x) || is_bitcast2t(x))
+  {
+    const expr2tc &from =
+      is_typecast2t(x) ? to_typecast2t(x).from : to_bitcast2t(x).from;
+    return may_hold_pointer(x->type) && !may_hold_pointer(from->type) &&
+           !(is_constant_int2t(from) && to_constant_int2t(from).value == 0);
+  }
+  if (is_byte_extract2t(x) || is_byte_update2t(x))
+    return may_hold_pointer(x->type);
+  return is_member2t(x) && is_union_type(to_member2t(x).source_value->type) &&
+         may_hold_pointer(x->type);
+}
+
+/* The operands that carry @p x's value: not an if's condition or an index,
+ * which only select it. */
+static std::vector<expr2tc> value_operands(const expr2tc &x)
+{
+  if (is_if2t(x))
+    return {to_if2t(x).true_value, to_if2t(x).false_value};
+  if (is_with2t(x))
+    return {to_with2t(x).source_value, to_with2t(x).update_value};
+  if (is_index2t(x))
+    return {to_index2t(x).source_value};
+  if (is_typecast2t(x))
+    return {to_typecast2t(x).from};
+  if (is_bitcast2t(x))
+    return {to_bitcast2t(x).from};
+  std::vector<expr2tc> ops;
+  if (
+    is_member2t(x) || is_add2t(x) || is_sub2t(x) || is_constant_struct2t(x) ||
+    is_constant_array2t(x) || is_constant_union2t(x) ||
+    is_constant_array_of2t(x))
+    x->foreach_operand([&ops](const expr2tc &op) { ops.push_back(op); });
+  return ops;
+}
+
+smt_solver_baset::int_provenancet
+smt_solver_baset::int_provenance(const expr2tc &e) const
+{
+  using p = int_provenancet;
+  std::unordered_map<const expr2t *, p> memo;
+  std::function<p(const expr2tc &)> of = [&](const expr2tc &x) -> p {
+    if (!x)
+      return p::none;
+    if (auto it = memo.find(x.get()); it != memo.end())
+      return it->second;
+    p r = p::none;
+    if (is_symbol2t(x))
+    {
+      auto s = symbol_provenance->find(to_symbol2t(x).get_symbol_name());
+      if (s != symbol_provenance->end())
+        r = s->second;
+    }
+    else if (makes_pointer_from_integer(x))
+      r = p::base;
+    else
+    {
+      for (const expr2tc &op : value_operands(x))
+        r = std::max(r, of(op));
+      // Arithmetic over such a pointer can carry it, still INVALID, to a real
+      // object's address.
+      if (
+        (is_add2t(x) || is_sub2t(x)) && is_pointer_type(x->type) &&
+        r != p::none)
+        r = p::offset;
+    }
+    memo[x.get()] = r;
+    return r;
+  };
+  return of(e);
+}
+
+bool smt_solver_baset::may_be_int_offset(const expr2tc &e) const
+{
+  return !symbol_provenance || int_provenance(e) == int_provenancet::offset;
 }
 
 /* Offsetting a pointer made from an integer outside every object keeps it in
@@ -140,8 +259,12 @@ void smt_solver_baset::close_ptr_eq_sites()
     }
 
     ast_vec from_integer;
-    for (const expr2tc *side : {&site.side1, &site.side2})
+    for (const auto &[side, offset] :
+         {std::pair{&site.side1, site.offset1},
+          std::pair{&site.side2, site.offset2}})
     {
+      if (!offset)
+        continue;
       smt_astt obj = convert_ast(pointer_object2tc(addr_type, *side));
       ast_vec names;
       for (const int_to_ptr_objectt &c : int_to_ptr_objects)
