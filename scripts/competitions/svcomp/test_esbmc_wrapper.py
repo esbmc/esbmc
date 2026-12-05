@@ -1553,11 +1553,10 @@ class PartialOrderCommandLineTest(unittest.TestCase):
             for rejected in ("--k-induction", "--falsification", "--state-hashing"):
                 self.assertNotIn(rejected, words)
 
-    def test_data_race_checks_races_alongside_no_assertions(self):
+    def test_data_race_keeps_the_race_only_check(self):
         words = self.command("kinduction", wrapper.Property.datarace)
-        self.assertIn("--data-races-check", words)
+        self.assertIn("--data-races-check-only", words)
         self.assertIn("--no-assertions", words)
-        self.assertNotIn("--data-races-check-only", words)
 
 
 class PartialOrderVerdictTest(unittest.TestCase):

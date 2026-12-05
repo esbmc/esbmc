@@ -500,12 +500,10 @@ PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
 
 
 def partial_order_command_line(command_line, strat):
-  """--partial-order needs no context bound but rejects k-induction, state
-  hashing and --data-races-check-only, so it runs as incremental BMC with the
-  race claims beside the property's (none, under --no-assertions)."""
+  """--partial-order needs no context bound but rejects k-induction and state
+  hashing, so it runs as incremental BMC."""
   return (command_line.replace(strategy_flags(strat), "--incremental-bmc ")
           .replace("--state-hashing ", "")
-          .replace("--data-races-check-only ", "--data-races-check ")
           + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
 
 
