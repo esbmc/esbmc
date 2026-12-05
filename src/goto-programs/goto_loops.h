@@ -22,6 +22,13 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
   goto_programt::const_targett head,
   goto_programt::const_targett latch);
 
+/// The instructions of \p program from which a path reaches \p head. The rest
+/// of a loop's span lies on its exit paths, which never reach another
+/// iteration. A throw counts as reaching it: its handler is no edge here.
+std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
+  const goto_programt &program,
+  goto_programt::const_targett head);
+
 class goto_loopst
 {
 protected:

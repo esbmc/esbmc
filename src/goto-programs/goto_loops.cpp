@@ -147,11 +147,9 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
   return members;
 }
 
-/// The instructions of \p program from which a path reaches \p head. The rest
-/// of a loop's span lies on its exit paths, whose writes never reach another
-/// iteration. A throw counts as reaching it: its handler is no edge here.
-static std::unordered_set<const goto_programt::instructiont *>
-reaching(const goto_programt &program, goto_programt::const_targett head)
+std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
+  const goto_programt &program,
+  goto_programt::const_targett head)
 {
   using instructiont = goto_programt::instructiont;
   std::unordered_map<const instructiont *, std::vector<const instructiont *>>
@@ -252,7 +250,8 @@ void goto_loopst::create_function_loop(
   }
   else
   {
-    const auto reaches_head = reaching(goto_function.body, loop_head);
+    const auto reaches_head =
+      instructions_reaching(goto_function.body, loop_head);
     for (auto i = loop_head; i != loop_exit; ++i)
       if (reaches_head.count(&*i))
         get_modified_variables(i, it1, function_names);
