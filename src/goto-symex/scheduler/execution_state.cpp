@@ -1368,29 +1368,15 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
       pointers.stale = true;
     const expr2tc &pointee = to_object_descriptor2t(object).object;
     if (is_heap_object(pointee))
-      share_heap_object(to_symbol2t(pointee).thename, "a global pointer");
+      share_heap_object(to_symbol2t(pointee).thename);
   }
 }
 
-void execution_statet::share_heap_object(
-  const irep_idt &heap,
-  const std::string &holder)
+void execution_statet::share_heap_object(const irep_idt &heap)
 {
-  auto &pointers = art1->partial_order_pointers;
-  // Symex runs main first, so main would miss a later thread's allocation
-  // in the operational model's state.
-  if (pointers.heap_owners.at(heap) != 0)
-  {
-    log_error(
-      "--partial-order does not support {} to a heap object that a thread "
-      "other than main allocates yet, at {}",
-      holder,
-      cur_state->source.pc->location.as_string());
-    abort();
-  }
   // Accesses made before it was known to be shared were not events.
-  if (pointers.heap.insert(heap).second)
-    pointers.stale = true;
+  if (art1->partial_order_pointers.heap.insert(heap).second)
+    art1->partial_order_pointers.stale = true;
 }
 
 /// The pointer a user call to pthread_create or thrd_create passes its
@@ -1431,7 +1417,7 @@ void execution_statet::share_thread_arg_targets(
     if (is_nil_expr(pointee) || is_null_object2t(pointee))
       continue;
     if (is_heap_object(pointee))
-      share_heap_object(to_symbol2t(pointee).thename, "a thread argument");
+      share_heap_object(to_symbol2t(pointee).thename);
     else if (
       !is_symbol2t(pointee) ||
       !is_event_object(symbol2tc(pointee->type, to_symbol2t(pointee).thename)))
@@ -1452,19 +1438,31 @@ bool execution_statet::is_event_object(const expr2tc &e) const
           art1->partial_order_pointers.heap.count(to_symbol2t(e).thename));
 }
 
-expr2tc execution_statet::live_object(const irep_idt &object) const
+expr2tc execution_statet::hidden_object(
+  const std::string &name,
+  const type2tc &type) const
 {
-  const irep_idt id = "__ESBMC_po_live$" + id2string(object);
+  const irep_idt id = name;
   // Merging paths looks up the type of every name a branch assigned.
   if (!ns.lookup(id))
   {
     symbolt sym;
-    sym.set_type(get_bool_type());
+    sym.set_type(type);
     sym.id = id;
     sym.name = id;
     art1->permanent_context.move(sym);
   }
-  return symbol2tc(get_bool_type(), id);
+  return symbol2tc(type, id);
+}
+
+expr2tc execution_statet::live_object(const irep_idt &object) const
+{
+  return hidden_object("__ESBMC_po_live$" + id2string(object), get_bool_type());
+}
+
+expr2tc execution_statet::size_object(const irep_idt &object) const
+{
+  return hidden_object("__ESBMC_po_size$" + id2string(object), size_type2());
 }
 
 void execution_statet::record_allocations(size_t before)
@@ -1476,8 +1474,17 @@ void execution_statet::record_allocations(size_t before)
   {
     if (it->auto_deallocd)
       continue;
+    // The leak check reads the valid bits at the end of main, which symex
+    // runs before the threads.
+    if (active_thread != 0 && options.get_bool_option("memory-leak-check"))
+    {
+      log_error(
+        "--partial-order does not support a heap object that a thread other "
+        "than main allocates under --memory-leak-check yet, at {}",
+        cur_state->source.pc->location.as_string());
+      abort();
+    }
     const irep_idt id = "symex_dynamic::" + it->name;
-    pointers.heap_owners[id] = active_thread;
     expr2tc object;
     std::function<void(const expr2tc &)> find = [&](const expr2tc &e) {
       if (is_symbol2t(e) && to_symbol2t(e).thename == id)
@@ -1490,22 +1497,38 @@ void execution_statet::record_allocations(size_t before)
     pointers.heap_objects[id] = object;
     if (!pointers.heap.count(id))
       continue;
+    pointers.allocated.insert(id);
+    // A thread that symex ran earlier reads the size from this write; the
+    // operational model's size is in this thread's state alone.
+    const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
+    record_flag_write(
+      size_object(id),
+      index2tc(
+        size_type2(),
+        symbol2tc(sizes, alloc_size_arr_name),
+        pointer_object2tc(
+          pointer_type2(), address_of2tc(object->type, object))));
     // A thread may read the object before main's first store to it.
     write_nondet(object);
     record_flag_write(live_object(id), gen_true_expr());
   }
 }
 
-void execution_statet::write_nondet(const expr2tc &object)
+static expr2tc nondet_value(const type2tc &type)
 {
-  const expr2tc nondet = sideeffect2tc(
-    object->type,
+  return sideeffect2tc(
+    type,
     expr2tc(),
     expr2tc(),
     std::vector<expr2tc>(),
     type2tc(),
     sideeffect2t::allockind::nondet);
-  symex_assign(code_assign2tc(object, nondet), true, guard2tc());
+}
+
+void execution_statet::write_nondet(const expr2tc &object)
+{
+  symex_assign(
+    code_assign2tc(object, nondet_value(object->type)), true, guard2tc());
 }
 
 void execution_statet::record_heap_initial_writes()
@@ -1515,7 +1538,27 @@ void execution_statet::record_heap_initial_writes()
   {
     write_nondet(pointers.heap_objects.at(id));
     record_flag_write(live_object(id), gen_false_expr());
+    record_flag_write(size_object(id), nondet_value(size_type2()));
   }
+}
+
+expr2tc execution_statet::shared_heap_size(const expr2tc &object)
+{
+  const auto &pointers = art1->partial_order_pointers;
+  // Once symex has run the allocation, the operational model holds the size.
+  if (
+    !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
+    !pointers.heap.count(to_symbol2t(object).thename) ||
+    pointers.allocated.count(to_symbol2t(object).thename))
+    return expr2tc();
+  const expr2tc size =
+    fresh_shared_value(size_object(to_symbol2t(object).thename));
+  target->event(
+    cur_state->guard.as_expr(),
+    symex_targett::SHARED_READ,
+    size,
+    cur_state->source);
+  return size;
 }
 
 expr2tc execution_statet::shared_heap_live(const expr2tc &object)

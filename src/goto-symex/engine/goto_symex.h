@@ -1953,6 +1953,13 @@ protected:
     return expr2tc();
   }
 
+  /** The size of the heap object \p object, or nil to read the operational
+   *  model's size. */
+  virtual expr2tc shared_heap_size(const expr2tc &)
+  {
+    return expr2tc();
+  }
+
   // Members
 
   /** Options we're working with */

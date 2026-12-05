@@ -281,8 +281,8 @@ public:
     /// The heap objects some pointer's targets name. Their accesses are
     /// events.
     std::set<irep_idt> heap;
-    /// The thread that allocates each heap object.
-    std::map<irep_idt, unsigned int> heap_owners;
+    /// The heap objects this pass has allocated so far.
+    std::set<irep_idt> allocated;
     /// Each heap object, by name, as its allocation typed it.
     std::map<irep_idt, expr2tc> heap_objects;
   } partial_order_pointers;

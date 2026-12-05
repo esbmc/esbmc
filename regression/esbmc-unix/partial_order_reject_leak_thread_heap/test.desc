@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --memory-leak-check
+^ERROR: --partial-order does not support a heap object that a thread other than main allocates under --memory-leak-check yet, at file .*main\.c line 6 column 12 function t$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z
