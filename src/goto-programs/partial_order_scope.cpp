@@ -1,5 +1,6 @@
 #include <goto-programs/partial_order_scope.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <util/base/filesystem.h>
 #include <util/message/message.h>
 
@@ -829,7 +830,7 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
     return false;
   const symbolt *symbol = ns.lookup(name);
   return symbol && symbol->static_lifetime && !symbol->is_thread_local &&
-         !symbol->get_type().is_code() &&
+         !is_code_type(migrate_symbol_type(*symbol)) &&
          !file_operations::is_bundled_source(
            symbol->location.get_file().as_string());
 }
