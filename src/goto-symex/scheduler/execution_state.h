@@ -535,6 +535,14 @@ public:
    *  nondet contents as a write. */
   void record_allocations(size_t before);
 
+  /** --partial-order: write each shared heap object, as nondet contents and
+   *  not live, at the start of main, so that a read before its allocation,
+   *  through a pointer that does not point to it then, has a write to read
+   *  from. */
+  void record_heap_initial_writes();
+
+  void write_nondet(const expr2tc &object);
+
   /** --partial-order: make \p heap, which \p holder points to, an event
    *  object, and run symex again if it was not one. Aborts if main did not
    *  allocate it. */

@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --force-malloc-success
+^VERIFICATION FAILED$
+assertion flag == 1
