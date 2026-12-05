@@ -42,7 +42,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-04.
+**Last updated:** 2026-12-05.
 
 ## 1. Goal
 
@@ -366,7 +366,12 @@ That run's first attempt gave 689 wrong `false` verdicts, all from
 `--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during
 symex never received the clock and read-from constraints `--partial-order`
 splices in. #11284 encodes them (#11196; `partial_order_smt_symex*`,
-`partial_order_sv_comp_guard*`).
+`partial_order_sv_comp_guard*`). The 900 s run still gave 20 wrong `false`
+verdicts in `weaver`: that equation also kept the guards and claims the
+memory model rewrites after symex, so a join on a thread that aborted
+returned. `--sv-comp` no longer turns `--smt-symex-guard` on under
+`--partial-order` (`partial_order_sv_comp_abort*`); the flag given by hand
+still has this fault.
 
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
