@@ -1,18 +1,15 @@
-/* #10990: the race check names events by global. */
-/* #10990: main reads its local before the thread's write may happen. */
+/* #10990: a race claim on an array local to main would have no footprint. */
 #include <pthread.h>
-#include <assert.h>
 void *t(void *arg)
 {
-  *(int *)arg += 1;
+  ((int *)arg)[1] = 2;
   return 0;
 }
 int main()
 {
-  int v = 1;
+  int a[2] = {0, 0};
   pthread_t id;
-  pthread_create(&id, 0, t, &v);
-  assert(v == 1);
+  pthread_create(&id, 0, t, a);
   pthread_join(id, 0);
   return 0;
 }
