@@ -930,6 +930,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R141** | **High (false SUCCESSFUL and false FAILED, default configuration)** — found reading `nextafter.c` while checking the open notes of PR #8296, §15 M9 (R141); **FIXED**, same entry | **`nextafter` from an infinity returned the infinity.** The model's `FP_INFINITE` case left the value unchanged, so `nextafter(INFINITY, 0.0)` was `INFINITY` rather than `DBL_MAX`, and `nextafterf` was the same: `assert(isinf(nextafter(INFINITY, 0.0)))` was SUCCESSFUL. The `nextafter-spec` and `nextafterf-spec` tests asserted the wrong result. | `src/c2goto/library/libm/nextafter.c`; `regression/esbmc/nextafter_from_infinity{,_fail}`; `regression/floats-regression/nextafter{,f}-spec` | — | **Fixed** by stepping an infinity's bits like a finite value's. `nextafterl` and `nexttoward` still have no model. |
 | **R137** | **High (false SUCCESSFUL and false FAILED, default configuration)** — R121's open note on `vsprintf` and `vsnprintf`, §15 M9 (R137); **FIXED** for a format that takes no argument, same entry | **`vsprintf` and `vsnprintf` never wrote their destination.** `symex_sprintf_store` stored only `sprintf` and `snprintf` output, so after `vsprintf(b, "xy", ap)` the buffer kept its old text and `char b[4]; vsprintf(b, "hello", ap);` raised no bounds violation. | `symex_sprintf_store` and `format_printf_output`, `src/goto-symex/engine/builtin_functions/io.cpp`; `regression/esbmc/vsprintf_stores_output{,_fail}` | — | **Fixed** when the format is constant and needs no argument: the output is stored as for `sprintf`. A conversion that reads the `va_list` still leaves the destination unchanged. |
 | **R152** | **Low (counterexample omits a step, default configuration)** — found tracing §16 Q5's doubled casts, §15 M9 (R152); **FIXED**, same entry | **An assignment's SSA step recorded its guard unrenamed.** `symex_assign_symbol` renamed the rhs, which carries the guard, but appended the guard to the step as it was, with L1 names (`SAME-OBJECT(p?1!0, &a)`). Those names are free in the formula, so the trace builder read the step's guard from unconstrained symbols: after `int *p = nondet_int() ? &a : &b; *p = 5;` the counterexample of `assert(a != 5)` showed `p = &a` and no `*p = 5`. `begin_step` also encoded the guard as a second term, so each guarded store through an integer-derived pointer converted its casts twice. | `symex_assign_symbol`, `src/goto-symex/engine/symex_assign.cpp`; `regression/esbmc/guarded_store_trace{,_fail}` | — | **Fixed**: the guard is renamed and simplified in the state before the write, as the rhs reads it. The guard also feeds the pointer-flatten ties of `record_flattened_pointer`; no verdict changed by that is known. |
+| **R153** | **High (false FAILED and false SUCCESSFUL, default configuration, C++)** — R87's open note on an exception a try does not catch, §15 M9 (R153); **FIXED**, same entry | **A try that took no handler skipped the locals around it.** A throw, or a call that throws, destroys the objects constructed since the nearest enclosing try. When that try has no handler for the exception, it leaves the try, and the objects between it and the next enclosing try, or the function's start, were never destroyed: `D outer; try { D inner; thrower(); } catch (Caught &) {}` ran `~D` once, so a program that counts destructors was a false FAILED and one whose destructor frees was a missed double free. | `goto_convertt::convert_catch`, `src/goto-programs/goto_convert.cpp`; `regression/esbmc-cpp/try_catch/try_uncaught_inner_dtor{,_fail}` | — | **Fixed**: a try with destructors in that range and no `catch (...)` gets a final catch-all that destroys them and rethrows. |
 
 ---
 
@@ -10407,7 +10408,7 @@ Not fixed, unchanged from R64: members and bases constructed before a
 constructor throws are not destroyed ([except.ctor]/3); they are not on the
 constructor's destructor stack. Also unchanged, for a throw and a call alike:
 an exception a try does not catch skips the locals between that try and the
-next enclosing one, or the function's start.
+next enclosing one, or the function's start (fixed by R153).
 
 ### M9 (R95) — 2026-10-03, the elided copy of a by-value argument
 
@@ -12737,6 +12738,30 @@ found where that changes a verdict. Of the 797 `esbmc/` tests run before the
 this build, which has no 32-bit libc. The 56 tests matching `_trace`,
 `intptr_struct`, `q5_`, `struct_arm_guards`, `github_9221` and `byte_update`
 pass. Not run: Bitwuzla, the rest of `esbmc/`, SV-COMP.
+
+### M9 (R153) — 2026-12-05, a try that takes no handler
+
+R87 left open that an exception a try does not catch skips the locals between
+that try and the next enclosing one. `convert_throw` and `record_exception_unwind`
+unwind down to `throw_stack_size`, the destructor-stack level at the nearest
+try's entry, so the objects outside it are the business of whichever handler
+catches the exception. When the try has no handler for it, nobody destroys
+them. `D outer(2); try { D inner(1); thrower(); } catch (Caught &) {}` inside
+a try that catches `Other` ran one destructor where the program runs two.
+
+**Fixed** in `convert_catch`: when the objects between the enclosing try's
+level and this try's hold a destructor, and no handler is `catch (...)`, the
+try gets a last `ellipsis` handler that is `convert_throw` of a bare rethrow,
+which unwinds to the enclosing level and throws again. A try whose enclosing
+range has no destructor, and a try whose entries are all `dead` (as in Python), is
+unchanged by construction; no Python test was run. `try_uncaught_inner_dtor` checks the count and the order (1, 2, 3,
+4) across a caught frame, a callee and a caller; it fails on master with a false
+FAILED. Its `_fail` twin asserts a wrong count and fails on both, so the
+passing test is the one that pins the fix. Of the 200 tests matching
+`try_catch` and `esbmc-cpp/cpp/(throw|catch|except|dtor|destruct)`, all pass;
+`esbmc-cpp/` was cut at the 10-minute cap after 689 of 3,410 tests and its only
+failure, `cpp/ch9_7` (no `catch` in it), is killed for memory in this sandbox.
+Not run: Bitwuzla, the rest of `esbmc-cpp/`, SV-COMP.
 
 ### M9 (WI-4 re-measured) — 2026-11-29, the probe stops at a Boost header on Ubuntu 24.04
 
