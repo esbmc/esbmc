@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --memory-leak-check
+^ERROR: --partial-order does not support freeing a heap object that threads share under --memory-leak-check yet, at file .*main\.c line 16 column 3 function main$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

@@ -1728,7 +1728,7 @@ protected:
   /** Symbolic implementation of free */
   void symex_free(const expr2tc &expr);
   /** Clear the valid bit of the object \p ptr points to, with no free checks */
-  void invalidate_object(const expr2tc &ptr);
+  virtual void invalidate_object(const expr2tc &ptr);
   /** Symbolic implementation of c++'s delete. */
   void symex_cpp_delete(const expr2tc &code);
   /** Symbolic implementation of c++'s new. */
@@ -1944,6 +1944,13 @@ protected:
   virtual bool halt_thread_at_bound(const expr2tc &)
   {
     return false;
+  }
+
+  /** Whether the heap object \p object is allocated, or nil to read the
+   *  operational model's valid bit. */
+  virtual expr2tc shared_heap_live(const expr2tc &)
+  {
+    return expr2tc();
   }
 
   // Members

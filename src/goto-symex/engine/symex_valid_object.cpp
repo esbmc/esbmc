@@ -175,6 +175,16 @@ void goto_symext::replace_valid_object(expr2tc &expr)
                        ? to_valid_object2t(expr).value
                        : to_deallocated_obj2t(expr).value;
 
+  if (is_valid_object2t(expr) && is_address_of2t(obj_ref))
+  {
+    const expr2tc live = shared_heap_live(to_address_of2t(obj_ref).ptr_obj);
+    if (!is_nil_expr(live))
+    {
+      expr = live;
+      return;
+    }
+  }
+
   if (resolve_valid_object_by_value_set(expr, obj_ref))
     return;
 
