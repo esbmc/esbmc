@@ -4,5 +4,4 @@ regression/esbmc-unix/partial_order_pointer_heap_array
 regression/esbmc-unix/partial_order_pointer_heap_array_fail
 regression/esbmc-unix/partial_order_pointer_heap_uninit
 regression/esbmc-unix/partial_order_pointer_heap_uninit_fail
-regression/esbmc-unix/partial_order_reject_pointer_heap_free
 regression/esbmc-unix/partial_order_reject_pointer_heap_thread

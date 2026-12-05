@@ -390,7 +390,6 @@ void execution_statet::symex_step(reachability_treet &art)
     breakpoint();
 
   record_shared_reads(instruction);
-  reject_shared_free(instruction);
 
   switch (instruction.type)
   {
@@ -1453,6 +1452,21 @@ bool execution_statet::is_event_object(const expr2tc &e) const
           art1->partial_order_pointers.heap.count(to_symbol2t(e).thename));
 }
 
+expr2tc execution_statet::live_object(const irep_idt &object) const
+{
+  const irep_idt id = "__ESBMC_po_live$" + id2string(object);
+  // Merging paths looks up the type of every name a branch assigned.
+  if (!ns.lookup(id))
+  {
+    symbolt sym;
+    sym.set_type(get_bool_type());
+    sym.id = id;
+    sym.name = id;
+    art1->permanent_context.move(sym);
+  }
+  return symbol2tc(get_bool_type(), id);
+}
+
 void execution_statet::record_allocations(size_t before)
 {
   auto &pointers = art1->partial_order_pointers;
@@ -1484,26 +1498,52 @@ void execution_statet::record_allocations(size_t before)
       type2tc(),
       sideeffect2t::allockind::nondet);
     symex_assign(code_assign2tc(object, nondet), true, guard2tc());
+    record_flag_write(live_object(id), gen_true_expr());
   }
 }
 
-void execution_statet::reject_shared_free(
-  const goto_programt::instructiont &instruction)
+expr2tc execution_statet::shared_heap_live(const expr2tc &object)
 {
   if (
-    !partial_order || !instruction.is_other() ||
-    !is_code_free2t(instruction.code) || cur_state->guard.is_false())
+    !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
+    !art1->partial_order_pointers.heap.count(to_symbol2t(object).thename))
+    return expr2tc();
+  const expr2tc live =
+    fresh_shared_value(live_object(to_symbol2t(object).thename));
+  target->event(
+    cur_state->guard.as_expr(),
+    symex_targett::SHARED_READ,
+    live,
+    cur_state->source);
+  return live;
+}
+
+void execution_statet::invalidate_object(const expr2tc &ptr)
+{
+  goto_symext::invalidate_object(ptr);
+  if (!partial_order || cur_state->guard.is_false())
     return;
-  for (const expr2tc &sym :
-       shared_pointees(to_code_free2t(instruction.code).operand))
-    if (art1->partial_order_pointers.heap.count(to_symbol2t(sym).thename))
+  for (const expr2tc &sym : shared_pointees(ptr))
+  {
+    if (!art1->partial_order_pointers.heap.count(to_symbol2t(sym).thename))
+      continue;
+    // The leak check reads the valid bits at the end of main, which symex
+    // runs before the threads.
+    if (options.get_bool_option("memory-leak-check"))
     {
       log_error(
         "--partial-order does not support freeing a heap object that threads "
-        "share yet, at {}",
+        "share under --memory-leak-check yet, at {}",
         cur_state->source.pc->location.as_string());
       abort();
     }
+    expr2tc points_to = same_object2tc(ptr, address_of2tc(sym->type, sym));
+    cur_state->rename(points_to);
+    const expr2tc flag = live_object(to_symbol2t(sym).thename);
+    const expr2tc old = fresh_shared_value(flag);
+    record_flag_write(
+      flag, if2tc(get_bool_type(), points_to, gen_false_expr(), old), old);
+  }
 }
 
 std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)
@@ -1649,11 +1689,6 @@ void execution_statet::record_shared_write(const expr2tc &code)
     cur_state->source);
 }
 
-static expr2tc live_object(const irep_idt &local)
-{
-  return symbol2tc(get_bool_type(), "__ESBMC_po_live$" + id2string(local));
-}
-
 void execution_statet::record_local_lifetime(const expr2tc &code, bool live)
 {
   if (!partial_order || cur_state->guard.is_false())
@@ -1671,16 +1706,24 @@ void execution_statet::record_local_lifetime(const expr2tc &code, bool live)
     abort();
   }
 
-  expr2tc flag = live_object(name);
-  goto_symext::symex_assign(
-    code_assign2tc(flag, live ? gen_true_expr() : gen_false_expr()), true);
+  record_flag_write(
+    live_object(name), live ? gen_true_expr() : gen_false_expr());
+}
+
+void execution_statet::record_flag_write(
+  expr2tc flag,
+  const expr2tc &value,
+  const expr2tc &old)
+{
+  goto_symext::symex_assign(code_assign2tc(flag, value), true);
   cur_state->top().level1.rename(flag);
   cur_state->level2.get_ident_name(flag);
   target->event(
     cur_state->guard.as_expr(),
     symex_targett::SHARED_WRITE,
     flag,
-    cur_state->source);
+    cur_state->source,
+    old);
 }
 
 void execution_statet::claim_local_live(

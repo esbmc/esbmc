@@ -3,8 +3,7 @@
 **Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a Bitwuzla failure in `--rounds` fixed in review; race checks on
-scalar locals of main that thread arguments point to in review. Phase 0 is
+decision; freeing a heap object that threads share in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -633,8 +632,19 @@ event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
 Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
 symex reads its value set: a heap object main allocates becomes an event
 object, as a global pointer's does, and any target but null, a global or a
-shared local stops the run. Freeing such an object is still rejected
-(`partial_order_thread_arg_heap*`, `partial_order_reject_thread_arg_heap_*`).
+shared local stops the run (`partial_order_thread_arg_heap*`,
+`partial_order_reject_thread_arg_heap_*`).
+
+Done, item 4, fifth part: a heap object that threads share may be freed.
+Symex runs main, and so its free, before the threads, so the operational
+model's valid bit cannot say when the object is live. Its allocation and
+each free write a hidden liveness object as events instead, and the
+validity check of an access or a free reads it, so a use or a free after
+another thread's free fails. `--memory-leak-check`, which reads the valid
+bits at the end of main, still rejects it (`partial_order_free_heap*`).
+A thread that accessed a shared local of main only on one branch crashed
+symex, which found no type for the liveness object where the paths merge
+(`partial_order_thread_arg_local_branch*`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
