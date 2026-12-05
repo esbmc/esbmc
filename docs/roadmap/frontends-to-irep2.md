@@ -5324,4 +5324,21 @@ none: no test pins that type. No new test.
 Not changed: `havoc_function_parameters` has no caller, and a type mutation there fails nothing,
 so it keeps the legacy read.
 
+## 112. `--assign-param-nondet` reads the function's IREP2 code type (2026-12-05)
+
+`assign_params_as_non_det::runOnFunction` tested `get_type().is_code()` and walked the legacy
+`code_typet::arguments()` only to read each `#identifier`. It now takes
+`migrate_symbol_type(*fn_sym)` and iterates `argument_names` of the `code_type2t`, which
+`migrate_type` fills from the same identifiers.
+
+The `--goto-functions-only` output of the three tests that use `--assign-param-nondet`
+(`assign_param_nondet_ptr_int`, `assign_param_nondet_ptr_struct`, `github_2083_1`) is identical
+before and after. Run with Z3: those three pass, unit 1026/1026.
+
+Mutation check: skipping every parameter after the symbol lookup fails 2 of the 3 tests. No new
+test: the existing tests pin the behaviour.
+
+Not changed: `add_restrict_assertions.cpp` still reads the legacy type, because `#restricted` is
+kept only on the legacy pointer type.
+
 Not run: SV-COMP, other solvers, the full suite.
