@@ -557,6 +557,11 @@ void symex_target_equationt::convert(smt_convt &smt_conv, assertion_modet mode)
     }
   }
 
+  smt_conv.track_pointer_provenance();
+  for (const auto &step : SSA_steps)
+    if (!step.ignore && step.is_assignment())
+      smt_conv.note_pointer_provenance(step.lhs, step.rhs);
+
   equation_conversion_statet state;
   state.assumpt_expr = gen_true_expr();
   {

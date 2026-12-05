@@ -92,6 +92,11 @@ public:
    *  bitcast converted outside one is read by no rebuild. */
   void begin_step(const expr2tc &guard, const expr2tc &cond);
   void note_assignment(const expr2tc &lhs, const expr2tc &rhs);
+  /** Report the formula's assignments, in order, before converting them, so
+   *  that a pointer compares by address only where it may be offset from one
+   *  made from an integer (#11477). */
+  void track_pointer_provenance();
+  void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
   void end_step();
 
   /** Convert and dump an expression in SMT format (--ssa-smt-trace). */
