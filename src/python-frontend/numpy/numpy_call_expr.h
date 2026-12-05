@@ -51,6 +51,19 @@ struct plane_turn
   exprt a, b, flip;
 };
 
+// The numpy.linalg routes over a matrix known only at run time. Each models
+// matrices up to its own order: what one supports implies nothing about
+// another, though they share runtime_linalg.
+enum class runtime_route
+{
+  det,
+  inverse,
+  eigenvalues,
+  eigen_pairs,
+  singular_values,
+  svd_factors
+};
+
 struct eigen_relation
 {
   exprt residual;
@@ -445,7 +458,9 @@ private:
     const std::string &function,
     const std::vector<std::vector<exprt>> &m,
     const std::vector<exprt> &b = {});
+  runtime_route runtime_route_of(const std::string &function) const;
   exprt runtime_decomposition(
+    runtime_route route,
     const std::string &function,
     const std::vector<std::vector<exprt>> &m);
   exprt runtime_solve(
@@ -559,6 +574,8 @@ private:
   runtime_eigenvalues(const std::vector<std::vector<exprt>> &m);
   std::vector<std::pair<exprt, exprt>>
   runtime_eigenvalues_3x3(const std::vector<std::vector<exprt>> &m);
+  std::vector<std::pair<exprt, exprt>>
+  runtime_spectrum(const std::vector<std::vector<exprt>> &m);
   exprt runtime_eigen_pairs(const std::vector<std::vector<exprt>> &m);
   exprt runtime_singular_values(const std::vector<std::vector<exprt>> &m);
   exprt runtime_singular_values_of(const std::vector<std::vector<exprt>> &m);
