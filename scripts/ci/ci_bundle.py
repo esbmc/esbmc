@@ -128,8 +128,8 @@ def _check_members(tar_path, workspace):
                 for member in archive:
                     name = member.name
                     path = os.path.realpath(os.path.join(root, name))
-                    if (os.path.isabs(name) or ".." in name.split("/") or os.path.commonpath(
-                        (root, path)) != root):
+                    outside = os.path.commonpath((root, path)) != root
+                    if os.path.isabs(name) or ".." in name.split("/") or outside:
                         raise BundleError(f"bundle member paths escape the workspace: {name!r}")
                     if not (member.isfile() or member.isdir()):
                         raise BundleError(f"bundle member has unsupported type: {name!r}")
