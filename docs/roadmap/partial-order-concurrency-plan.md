@@ -3,7 +3,8 @@
 **Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; freeing a heap object that threads share in review. Phase 0 is
+decision; a fix for missed violations on shared heap objects in review.
+Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -645,6 +646,12 @@ bits at the end of main, still rejects it (`partial_order_free_heap*`).
 A thread that accessed a shared local of main only on one branch crashed
 symex, which found no type for the liveness object where the paths merge
 (`partial_order_thread_arg_local_branch*`).
+
+Fixed: a read of a shared heap object's contents or liveness happens under
+its thread's guard, not only where the pointer names the object, so with no
+write before the allocation it forced the reading thread's access after the
+allocation and hid violations. Main now writes nondet contents and "not
+live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

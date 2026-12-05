@@ -283,6 +283,8 @@ public:
     std::set<irep_idt> heap;
     /// The thread that allocates each heap object.
     std::map<irep_idt, unsigned int> heap_owners;
+    /// Each heap object, by name, as its allocation typed it.
+    std::map<irep_idt, expr2tc> heap_objects;
   } partial_order_pointers;
 
   /**
