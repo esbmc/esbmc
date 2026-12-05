@@ -450,47 +450,80 @@ std::vector<eigenvector_candidate> eigenvector_candidates(
 }
 } // namespace
 
-std::vector<double> symmetric_eigenvalues(const matrix &m)
+namespace
+{
+real off_diagonal(const mat &a)
+{
+  real off = 0;
+  for (std::size_t p = 0; p < a.size(); ++p)
+    for (std::size_t r = p + 1; r < a.size(); ++r)
+      off += a[p][r] * a[p][r];
+  return off;
+}
+
+// The Jacobi rotation that zeroes a[p][r], applied to a's rows and columns
+// and to q's columns.
+void jacobi_rotation(mat &a, mat &q, std::size_t p, std::size_t r)
+{
+  const real theta = (a[r][r] - a[p][p]) / (2 * a[p][r]);
+  const real t =
+    (theta >= 0 ? 1 : -1) / (std::fabs(theta) + std::sqrt(1 + theta * theta));
+  const real c = 1 / std::sqrt(1 + t * t), s = c * t;
+  for (mat *columns : {&a, &q})
+    for (vec &row : *columns)
+    {
+      const real kp = row[p], kr = row[r];
+      row[p] = c * kp - s * kr;
+      row[r] = s * kp + c * kr;
+    }
+  for (std::size_t k = 0; k < a.size(); ++k)
+  {
+    const real pk = a[p][k], rk = a[r][k];
+    a[p][k] = c * pk - s * rk;
+    a[r][k] = s * pk + c * rk;
+  }
+}
+} // namespace
+
+symmetric_system symmetric_eigen_system(const matrix &m)
 {
   mat a = widen(m);
   const std::size_t n = a.size();
-  // Cyclic Jacobi: rotations that zero each off-diagonal entry in turn.
+  mat q(n, vec(n, 0));
+  for (std::size_t i = 0; i < n; ++i)
+    q[i][i] = 1;
+  // Cyclic Jacobi: rotations that zero each off-diagonal entry in turn,
+  // accumulated in q, whose columns become the eigenvectors.
   for (int sweep = 0; sweep < 60; ++sweep)
   {
-    real off = 0;
-    for (std::size_t p = 0; p < n; ++p)
-      for (std::size_t q = p + 1; q < n; ++q)
-        off += a[p][q] * a[p][q];
-    if (off <= 1e-40L * frobenius(a) * frobenius(a))
+    if (off_diagonal(a) <= 1e-40L * frobenius(a) * frobenius(a))
       break;
     for (std::size_t p = 0; p < n; ++p)
-      for (std::size_t q = p + 1; q < n; ++q)
-      {
-        if (a[p][q] == 0)
-          continue;
-        const real theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
-        const real t = (theta >= 0 ? 1 : -1) /
-                       (std::fabs(theta) + std::sqrt(1 + theta * theta));
-        const real c = 1 / std::sqrt(1 + t * t), s = c * t;
-        for (std::size_t k = 0; k < n; ++k)
-        {
-          const real kp = a[k][p], kq = a[k][q];
-          a[k][p] = c * kp - s * kq;
-          a[k][q] = s * kp + c * kq;
-        }
-        for (std::size_t k = 0; k < n; ++k)
-        {
-          const real pk = a[p][k], qk = a[q][k];
-          a[p][k] = c * pk - s * qk;
-          a[q][k] = s * pk + c * qk;
-        }
-      }
+      for (std::size_t r = p + 1; r < n; ++r)
+        if (a[p][r] != 0)
+          jacobi_rotation(a, q, p, r);
   }
-  std::vector<double> values;
+  std::vector<std::size_t> order(n);
   for (std::size_t i = 0; i < n; ++i)
-    values.push_back(static_cast<double>(a[i][i]));
-  std::sort(values.begin(), values.end());
-  return values;
+    order[i] = i;
+  std::sort(order.begin(), order.end(), [&](std::size_t i, std::size_t j) {
+    return a[i][i] < a[j][j];
+  });
+  symmetric_system system;
+  for (std::size_t i : order)
+  {
+    system.values.push_back(static_cast<double>(a[i][i]));
+    std::vector<double> v;
+    for (const vec &row : q)
+      v.push_back(static_cast<double>(row[i]));
+    system.vectors.push_back(v);
+  }
+  return system;
+}
+
+std::vector<double> symmetric_eigenvalues(const matrix &m)
+{
+  return symmetric_eigen_system(m).values;
 }
 
 bool has_real_spectrum(const matrix &m)

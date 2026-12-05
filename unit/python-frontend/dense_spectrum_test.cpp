@@ -318,6 +318,50 @@ TEST_CASE(
   REQUIRE(std::fabs(values[2] - 4) < 1e-15);
 }
 
+TEST_CASE(
+  "symmetric_eigen_system gives an orthonormal basis of a cluster",
+  "[dense_spectrum]")
+{
+  const matrix a = {{2, 1, 1, 1}, {1, 2, 1, 1}, {1, 1, 2, 1}, {1, 1, 1, 2}};
+  const auto system = dense_spectrum::symmetric_eigen_system(a);
+  REQUIRE(system.values.size() == 4);
+  for (std::size_t k = 0; k < 3; ++k)
+    REQUIRE(std::fabs(system.values[k] - 1) < 1e-15);
+  REQUIRE(std::fabs(system.values[3] - 5) < 1e-15);
+  require_orthonormal(system.vectors);
+  for (std::size_t k = 0; k < 4; ++k)
+  {
+    const complex_vector v(system.vectors[k].begin(), system.vectors[k].end());
+    REQUIRE(residual(a, system.values[k], v) < 1e-14);
+  }
+}
+
+TEST_CASE(
+  "singular_system_of spans three-dimensional singular spaces",
+  "[dense_spectrum]")
+{
+  SECTION("a triple singular value")
+  {
+    const matrix a = {{0, 2, 0}, {0, 0, 2}, {2, 0, 0}};
+    const auto system = dense_spectrum::singular_system_of(a, true);
+    REQUIRE(system.rank == 3);
+    for (double sigma : system.sigma)
+      REQUIRE(std::fabs(sigma - 2) < 1e-15);
+    require_orthonormal(system.u);
+    require_orthonormal(system.v);
+    require_reconstructs(a, system);
+  }
+  SECTION("a null space of three dimensions")
+  {
+    const matrix a = {{0, 0, 3, 4}};
+    const auto system = dense_spectrum::singular_system_of(a, true);
+    REQUIRE(system.rank == 1);
+    REQUIRE(system.v_rest.size() == 3);
+    require_orthonormal(system.v_rest, {system.v[0]});
+    require_reconstructs(a, system);
+  }
+}
+
 TEST_CASE("close spectra keep their computed values", "[dense_spectrum]")
 {
   SECTION("symmetric eigenvalues a small gap apart stay apart")
