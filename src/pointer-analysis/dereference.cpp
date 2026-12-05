@@ -2783,15 +2783,16 @@ void dereferencet::construct_from_multidir_array(
   construct_from_array(value, mod, type, guard, mode, alignment);
 }
 
-// Whether a struct of type read at offset_bits into a constant-size array
-// extends past the element it starts in.
-static bool struct_spans_elements(
+// Whether a struct or union of type read at offset_bits into a constant-size
+// array extends past the element it starts in.
+static bool aggregate_spans_elements(
   const type2tc &array_type,
   const BigInt &offset_bits,
   const type2tc &type)
 {
   if (
-    !is_array_type(array_type) || !is_struct_type(type) ||
+    !is_array_type(array_type) ||
+    !(is_struct_type(type) || is_union_type(type)) ||
     is_nil_expr(to_array_type(array_type).array_size) ||
     !is_constant_int2t(to_array_type(array_type).array_size))
     return false;
@@ -2834,9 +2835,10 @@ void dereferencet::construct_struct_ref_from_const_offset_array(
     is_vector_type(value->type) ||
     !is_byte_type(get_base_array_subtype(value->type)))
   {
-    // A struct spanning several elements, e.g. struct { S a, b; } read from
-    // S arr[2], is rebuilt member by member (#10888).
-    if (struct_spans_elements(value->type, intref.value, type))
+    // A struct or union spanning several elements, e.g. struct { S a, b; }
+    // read from S arr[2] (#10888) or union { char c[2]; } from a union array
+    // (#11474), is rebuilt member by member.
+    if (aggregate_spans_elements(value->type, intref.value, type))
     {
       expr2tc rebuilt =
         construct_struct_from_members(value, intref.value, type, guard, mode);
@@ -3240,7 +3242,8 @@ void dereferencet::add_stitched_struct_candidate(
    * CBMC goto-binary need not carry `packed`, so there any other type can. */
   const bool aggregate = is_structure_type(subtype);
   if (
-    !is_struct_type(type) || !(is_bv_type(subtype) || aggregate) ||
+    !(is_struct_type(type) || is_union_type(type)) ||
+    !(is_bv_type(subtype) || aggregate) ||
     (aggregate && base_type_eq(type, subtype, ns)) ||
     (aggregate && !options.get_bool_option("producer-asserts-alignment") &&
      ::alignment(migrate_type_back(type), ns) >=
@@ -3819,6 +3822,27 @@ static bool is_heap_object(const expr2tc &obj, const namespacet &ns)
          !has_prefix(id, "symex_dynamic::alloca::");
 }
 
+static expr2tc array_access_out_of_bounds(
+  const expr2tc &offset,
+  const expr2tc &array_size,
+  const BigInt &width)
+{
+  if (is_constant_int2t(array_size))
+  {
+    const BigInt &size = to_constant_int2t(array_size).value;
+    // For offsets within the object, adding the access width cannot wrap.
+    if (
+      size >= width && size + width < BigInt::power2(size_type2()->get_width()))
+      return greaterthan2tc(
+        offset, constant_int2tc(size_type2(), size - width));
+  }
+
+  const expr2tc end =
+    add2tc(size_type2(), offset, constant_int2tc(size_type2(), width));
+  return or2tc(
+    greaterthan2tc(offset, array_size), greaterthan2tc(end, array_size));
+}
+
 void dereferencet::bounds_check(
   const expr2tc &expr,
   const expr2tc &offset,
@@ -3934,6 +3958,9 @@ void dereferencet::bounds_check(
     expr2tc subtype_size =
       constant_int2tc(size_type2(), type_byte_size(subtype));
     arrsize = mul2tc(size_type2(), total_elems, subtype_size);
+    // Keep --ir's unbounded byte-size product out of the bit-vector rewrite.
+    if (!options.get_bool_option("int-encoding"))
+      simplify(arrsize);
   }
 
   // Transforming offset to bytes
@@ -3941,19 +3968,9 @@ void dereferencet::bounds_check(
     size_type2(), div2tc(offset->type, offset, gen_long(offset->type, 8)));
   simplify(unsigned_offset);
 
-  // Then, expressions as to whether the access is over or under the array
-  // size.
-  expr2tc access_size_e = constant_int2tc(size_type2(), BigInt(access_size));
-  expr2tc upper_byte = add2tc(size_type2(), unsigned_offset, access_size_e);
-
-  expr2tc gt = greaterthan2tc(unsigned_offset, arrsize);
-  expr2tc gt2 = greaterthan2tc(upper_byte, arrsize);
-  expr2tc is_in_bounds = or2tc(gt, gt2);
-
-  // Report these as assertions; they'll be simplified away if they're constant
-
   guard2tc tmp_guard1(guard);
-  tmp_guard1.add(is_in_bounds);
+  tmp_guard1.add(
+    array_access_out_of_bounds(unsigned_offset, arrsize, access_size));
   dereference_failure(
     "array bounds",
     is_heap_object(expr, ns) ? "array bounds violated: heap object"

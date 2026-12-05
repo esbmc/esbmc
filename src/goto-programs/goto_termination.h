@@ -36,7 +36,6 @@
 void goto_termination(
   goto_functionst &goto_functions,
   contextt &context,
-  optionst &options,
-  const namespacet &ns);
+  optionst &options);
 
 #endif /* GOTO_PROGRAMS_GOTO_TERMINATION_H_ */

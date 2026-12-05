@@ -61,9 +61,11 @@ selected through `pthread_mutexattr_settype` — see
 Clang's `__builtin_` spellings of the memory and string routines — including
 `__builtin_memset`, `__builtin_memcmp`, `__builtin_strncpy` and
 `__builtin_calloc` — are rewritten to the names ESBMC models, so they behave as
-the plain calls do instead of going nondeterministic. A rewritten call runs the
-modelled loop, so a builtin applied to a large object needs an adequate
-`--unwind`. The same holds for the `__builtin_` spellings of `<math.h>`
+the plain calls do instead of going nondeterministic. A rewritten call costs
+what the plain call does: where its model is a loop (for example `strncpy`, or a
+`memcpy` beyond the [directly encoded](/docs/constructs#bulk-memory-operations)
+sizes), a large object needs an adequate `--unwind`. The same holds for the
+`__builtin_` spellings of `<math.h>`
 functions (`__builtin_frexp` writes its exponent), and `__builtin_abs`,
 `__builtin_labs`, `__builtin_llabs`, `__builtin_popcountg`, `__builtin_clrsb`,
 the `__builtin_rotateleft*`/`rotateright*` and `__builtin_bitreverse*` families
@@ -72,6 +74,19 @@ are computed exactly. The `__atomic_<op>_fetch`, `__sync_<op>_and_fetch`,
 `__sync_lock_test_and_set`, `__sync_lock_release` and `__atomic_exchange`
 builtins update the object atomically and return the value C11 and GCC specify,
 where they previously left it unchanged.
+
+Of the `<arm_neon.h>` intrinsics, the contiguous and interleaved loads and
+stores (`vld1`–`vld4` and `vst1`–`vst4`, with their `q` and `_x2`–`_x4` forms),
+the lane gets and sets of 8- to 64-bit integer and `float`/`double` lanes,
+`vbsl`, `vext`, `vmovl`, `vshll_n` and the 8- to 32-bit integer forms of
+`vmull`, and `vmax`/`vmin` on 8- to 32-bit integer and `float`/`double`
+elements are modelled, so a load reads memory, a store writes it, and each lane
+a load or store moves is bounds-checked
+([#11140](https://github.com/esbmc/esbmc/pull/11140),
+[#11178](https://github.com/esbmc/esbmc/pull/11178)). Other NEON builtins, such
+as the single-lane and duplicating loads and stores, are not modelled, and
+`vmax`/`vmin` on another element type fail with `unsupported NEON element
+type`.
 
 These C library functions gained operational models, so a call reads and
 writes memory and returns the value the standard specifies rather than a
@@ -82,6 +97,8 @@ nondeterministic one:
   undefined behaviour (C11 6.3.2.3p8)
 - `strnlen`, `strndup` (copies at most `n` bytes into a `malloc`ed buffer, so
   an over-read or a leaked copy is caught), `strcasecmp`, `strncasecmp`
+- `stpcpy`, `strlcpy` and `memccpy`
+  ([#11031](https://github.com/esbmc/esbmc/pull/11031))
 - `log10` and `cbrt`/`cbrtf` from musl, `cbrtl`, and `ilogb`/`logb` with their
   `f` and `l` forms; `atof` as `strtod(nptr, NULL)`
 - `pthread_once`, which C11 `call_once` delegates to: one caller runs the
@@ -93,6 +110,8 @@ nondeterministic one:
 - `sem_trywait`, which takes an available semaphore or fails with `EAGAIN`
   without blocking, and `sem_timedwait`, which takes the semaphore, waits as
   `sem_wait` does, or fails with `ETIMEDOUT`. The timeout value is not modelled
+- `sem_getvalue`, which stores the semaphore's count, or 0 while threads wait
+  ([#11306](https://github.com/esbmc/esbmc/pull/11306))
 - glibc's `__ctype_b_loc`, which the `<ctype.h>` macros call in preprocessed
   glibc programs. It returns glibc's C-locale class table, so `isspace(c)` in
   such a program is not reported as a `NULL` dereference
@@ -135,8 +154,13 @@ argument, `%e` and `%g` of a constant `double` use a two-digit exponent and the
 `%g` style rule, `%ls` of an ASCII wide string literal prints one byte per
 character, and integer and `%s` conversions store their exact characters even
 for a nondeterministic argument (up to 64 output characters). `vsprintf` and
-`vsnprintf` format their `va_list` arguments only on targets whose `va_list` is
-a `char *`, such as macOS on Apple silicon.
+`vsnprintf` format their `va_list` arguments, on targets whose `va_list` is a
+`char *` (such as macOS on Apple silicon) and with x86_64's array-of-struct
+`va_list`, when the call sits in the variadic function that started the
+`va_list` and no `va_arg` has read from it yet. A `va_list` received as a
+parameter, filled by `va_copy` or assignment, or whose address is taken leaves
+the output nondeterministic
+([#10983](https://github.com/esbmc/esbmc/pull/10983)).
 
 By default ESBMC checks that a non-literal format string and each `%s`
 argument without a precision or length modifier can be read, so `printf(p)`
@@ -163,8 +187,12 @@ esbmc tag.c --printf-check   # VERIFICATION FAILED
 ```
 
 The NUL check applies when the argument points at a constant offset into one
-byte array with at most 1024 bytes from there to its end. The `--printf-check`
-checks skip the `va_list` of `vprintf` and the other `v*` calls.
+byte array with at most 1024 bytes from there to its end. The default `%s`
+check and the `--printf-check` checks also cover the arguments that `vprintf`,
+`vfprintf`, `vsprintf`, `vsnprintf` and `vasprintf` receive through a
+`va_list`, under the same conditions as for `vsprintf` above; any other
+`va_list` is skipped
+([#10983](https://github.com/esbmc/esbmc/pull/10983)).
 
 `setjmp` and `longjmp` transfer control: `setjmp` returns 0 when called
 directly, and a later `longjmp(env, v)` resumes after the matching `setjmp`,

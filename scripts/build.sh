@@ -246,6 +246,7 @@ collect_ubuntu_packages() {
 
   UBUNTU_PACKAGES=(
     python-is-python3
+    pkg-config
     csmith
     python3
     libbz2-dev
@@ -448,7 +449,11 @@ install_gmp_linux() {
 
 install_python_deps_linux() {
   log "Installing Python dependencies"
-  python3 -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+  python3 -m pip install --user --break-system-packages -r "$SCRIPT_DIR/python-requirements.txt"
+  # pip --user puts meson here, which root's PATH does not include.
+  local user_base
+  user_base="$(python3 -m site --user-base)"
+  export PATH="$user_base/bin:$PATH"
   meson --version
 }
 
@@ -470,9 +475,9 @@ install_python_deps_macos() {
   export PATH="$py312_bin:$HOME/Library/Python/3.12/bin:$PATH"
 
   if [[ -n "${VIRTUAL_ENV:-}" ]]; then
-    pip install meson mypy pyparsing toml tomli pytest hypothesis
+    pip install -r "$SCRIPT_DIR/python-requirements.txt"
   else
-    "$py312" -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+    "$py312" -m pip install --user --break-system-packages -r "$SCRIPT_DIR/python-requirements.txt"
   fi
 
   meson --version

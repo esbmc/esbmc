@@ -218,6 +218,8 @@ protected:
 
   /// IREP2 form of clang_c_adjust::adjust_address_of's array decay (§105).
   void adjust_address_of(expr2tc &expr);
+  expr2tc conditional_arm_address(const expr2tc &arm, bool implicit);
+  bool distribute_address_of_conditional(expr2tc &expr);
 
   /// IREP2 form of clang_c_adjust::adjust_ptr_mem. `obj->*pmf` dereferences its
   /// base, and a *bound member* selection -- which carries clang's BoundMember

@@ -4,55 +4,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
 {
-irep_idt object_of(const symex_target_equationt::SSA_stept &step)
-{
-  return to_symbol2t(step.lhs).thename;
-}
-
-/// The value a read, or an update of part of an object, observes.
-const expr2tc &value_read(const symex_target_equationt::SSA_stept &step)
-{
-  return step.type == symex_targett::SHARED_WRITE ? step.rhs : step.lhs;
-}
-
-/// \p a == \p b, element by element for an array of constant size and field
-/// by field for a struct: some solvers, Bitwuzla among them, do not decide an
-/// equality with a constant array that is not a top-level assertion.
-expr2tc same_value(const expr2tc &a, const expr2tc &b)
-{
-  if (is_struct_type(a->type))
-  {
-    const struct_type2t &type = to_struct_type(a->type);
-    std::vector<expr2tc> fields;
-    for (size_t i = 0; i < type.members.size(); ++i)
-      fields.push_back(same_value(
-        member2tc(type.members[i], a, type.member_names[i]),
-        member2tc(type.members[i], b, type.member_names[i])));
-    return conjunction(fields);
-  }
-  if (!is_array_type(a->type))
-    return equality2tc(a, b);
-  const array_type2t &type = to_array_type(a->type);
-  if (type.size_is_infinite || !is_constant_int2t(type.array_size))
-    return equality2tc(a, b);
-
-  const uint64_t size = to_constant_int2t(type.array_size).value.to_uint64();
-  std::vector<expr2tc> elems;
-  for (uint64_t i = 0; i < size; ++i)
-  {
-    const expr2tc idx = constant_int2tc(index_type2(), BigInt(i));
-    elems.push_back(same_value(
-      index2tc(type.subtype, a, idx), index2tc(type.subtype, b, idx)));
-  }
-  return conjunction(elems);
-}
-
 /// The elements and fields \p footprint names, from the object outwards.
 std::vector<expr2tc> access_path(expr2tc footprint)
 {
@@ -97,11 +56,67 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
   return conjunction(same);
 }
 
-unsigned thread_of(const symex_target_equationt::SSA_stept &step)
+/// \p footprint with its object replaced by \p value; a nil footprint is the
+/// whole object.
+expr2tc rebase(expr2tc footprint, const expr2tc &value)
+{
+  if (is_nil_expr(footprint))
+    return value;
+  expr2tc *e = &footprint;
+  while (is_index2t(*e) || is_member2t(*e))
+    e = is_index2t(*e) ? &to_index2t(*e).source_value
+                       : &to_member2t(*e).source_value;
+  *e = value;
+  return footprint;
+}
+} // namespace
+
+irep_idt
+memory_model_sct::object_of(const symex_target_equationt::SSA_stept &step)
+{
+  return to_symbol2t(step.lhs).thename;
+}
+
+unsigned
+memory_model_sct::thread_of(const symex_target_equationt::SSA_stept &step)
 {
   return to_constant_int2t(step.lhs).value.to_uint64();
 }
-} // namespace
+
+const expr2tc &
+memory_model_sct::value_read(const symex_target_equationt::SSA_stept &step)
+{
+  return step.type == symex_targett::SHARED_WRITE ? step.rhs : step.lhs;
+}
+
+expr2tc memory_model_sct::same_value(const expr2tc &a, const expr2tc &b)
+{
+  if (is_struct_type(a->type))
+  {
+    const struct_type2t &type = to_struct_type(a->type);
+    std::vector<expr2tc> fields;
+    for (size_t i = 0; i < type.members.size(); ++i)
+      fields.push_back(same_value(
+        member2tc(type.members[i], a, type.member_names[i]),
+        member2tc(type.members[i], b, type.member_names[i])));
+    return conjunction(fields);
+  }
+  if (!is_array_type(a->type))
+    return equality2tc(a, b);
+  const array_type2t &type = to_array_type(a->type);
+  if (type.size_is_infinite || !is_constant_int2t(type.array_size))
+    return equality2tc(a, b);
+
+  const uint64_t size = to_constant_int2t(type.array_size).value.to_uint64();
+  std::vector<expr2tc> elems;
+  for (uint64_t i = 0; i < size; ++i)
+  {
+    const expr2tc idx = constant_int2tc(index_type2(), BigInt(i));
+    elems.push_back(same_value(
+      index2tc(type.subtype, a, idx), index2tc(type.subtype, b, idx)));
+  }
+  return conjunction(elems);
+}
 
 /// The threads \p join may wait for, each with the condition that its id
 /// names that thread.
@@ -120,27 +135,7 @@ memory_model_sct::joined(const symex_target_equationt::SSA_stept &join) const
 
 bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
 {
-  events.clear();
-  threads.clear();
-  per_thread.clear();
-  reads.clear();
-  writes.clear();
-  spawns.clear();
-  joins.clear();
-  locks.clear();
-  unlocks.clear();
-  busy.clear();
-  rwlocks.clear();
-  in_atomic.clear();
-  constraints.clear();
-  claims.clear();
-
-  for (const auto &step : steps)
-    if (step.is_event() && !step.ignore)
-      threads.insert(step.source.thread_nr);
-  if (!deadlocks)
-    block_on_halted_joins(steps);
-  collect(steps);
+  start(steps);
   if (deadlocks)
     uncut = cuts_not_reached();
   program_order();
@@ -163,6 +158,31 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   return true;
 }
 
+void memory_model_sct::start(symex_target_equationt::SSA_stepst &steps)
+{
+  events.clear();
+  threads.clear();
+  per_thread.clear();
+  reads.clear();
+  writes.clear();
+  spawns.clear();
+  joins.clear();
+  locks.clear();
+  unlocks.clear();
+  busy.clear();
+  rwlocks.clear();
+  in_atomic.clear();
+  constraints.clear();
+  claims.clear();
+
+  for (const auto &step : steps)
+    if (step.is_event() && !step.ignore)
+      threads.insert(step.source.thread_nr);
+  if (!deadlocks)
+    block_on_halted_joins(steps);
+  collect(steps);
+}
+
 void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
 {
   size_t n_events = 0;
@@ -170,7 +190,8 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
     n_events += step.is_event() && !step.ignore;
   // Wide enough for one clock value per event plus the deadlock check's stop
   // time above all of them.
-  clock_type = get_uint_type(std::max<size_t>(1, std::bit_width(n_events)));
+  clock_type =
+    get_uint_type(std::max<size_t>(1, std::bit_width(clock_values(n_events))));
 
   for (auto &step : steps)
   {
@@ -215,19 +236,32 @@ struct haltst
   std::map<unsigned, std::vector<expr2tc>> halts;
   std::map<unsigned, std::vector<std::pair<expr2tc, unsigned>>> joins;
   std::map<unsigned, expr2tc> stuck;
+  std::set<unsigned> visiting;
+  bool assumed = false;
 
   /// When \p thread never ends: it halts at an unwinding bound, or it joins
-  /// a thread that never ends.
+  /// a thread that never ends. Threads that join one another in a cycle wait
+  /// forever, so a revisit counts as never ending. A value computed under
+  /// that assumption holds only for this start and is not kept.
   expr2tc never_ends(unsigned thread)
   {
     if (auto it = stuck.find(thread); it != stuck.end())
       return it->second;
-    // A thread that joins itself, directly or not, waits at the join.
-    stuck[thread] = gen_false_expr();
+    if (!visiting.insert(thread).second)
+    {
+      assumed = true;
+      return gen_true_expr();
+    }
+    const bool outer = std::exchange(assumed, false);
     std::vector<expr2tc> all = halts[thread];
     for (const auto &[guard, joined] : joins[thread])
       all.push_back(and2tc(guard, never_ends(joined)));
-    return stuck[thread] = all.empty() ? gen_false_expr() : disjunction(all);
+    expr2tc result = all.empty() ? gen_false_expr() : disjunction(all);
+    visiting.erase(thread);
+    if (!assumed)
+      stuck[thread] = result;
+    assumed |= outer;
+    return result;
   }
 };
 } // namespace
@@ -249,7 +283,12 @@ void memory_model_sct::block_on_halted_joins(
         h.joins[step.source.thread_nr].emplace_back(
           and2tc(step.guard, names), k);
   }
-  if (h.halts.empty())
+  bool any_stuck = false;
+  for (const auto &[thread, unused] : h.joins)
+    any_stuck |= !is_false(h.never_ends(thread));
+  for (const auto &[thread, unused] : h.halts)
+    any_stuck |= !is_false(h.never_ends(thread));
+  if (!any_stuck)
     return;
 
   std::map<unsigned, expr2tc> blocked;
@@ -301,47 +340,154 @@ void memory_model_sct::read_from()
     if (it == writes.end())
       continue;
     const std::vector<size_t> &write_ids = it->second;
-
-    for (size_t r : read_ids)
+    if (is_private(read_ids, write_ids))
     {
-      const eventt &read = events[r];
-      std::vector<expr2tc> choices;
-      for (size_t w : write_ids)
-      {
-        // A thread never reads its own later write, nor an update its own.
-        if (same_thread(w, r) && w >= r)
-          continue;
-
-        const eventt &write = events[w];
-        expr2tc rf = symbol2tc(
-          get_bool_type(),
-          "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
-        choices.push_back(rf);
-
-        constrain(
-          implies2tc(
-            rf,
-            conjunction(
-              {write.step->guard,
-               same_value(value_read(*read.step), write.step->lhs),
-               before(w, r)})),
-          read);
-
-        // From-read: a write ordered after the one read from comes after the
-        // read too, so the read sees the latest write. For an update this
-        // also keeps every other write out from between the two.
-        for (size_t later : write_ids)
-          if (later != w && later != r)
-            constrain(
-              implies2tc(
-                conjunction({rf, events[later].step->guard, before(w, later)}),
-                before(r, later)),
-              read);
-      }
-
-      if (!choices.empty())
-        constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+      private_read_from(read_ids, write_ids);
+      continue;
     }
+
+    const bool by_part = written_whole_first(write_ids);
+    for (size_t r : read_ids)
+      read_from(r, write_ids, by_part);
+  }
+}
+
+/// A read of one element or field sees the latest write that touches it.
+/// Writes to other parts are updates that carry it over, and the whole write
+/// first in the object's writes touches every part.
+void memory_model_sct::read_from(
+  size_t r,
+  const std::vector<size_t> &write_ids,
+  bool by_part)
+{
+  const eventt &read = events[r];
+  const expr2tc part = by_part ? part_read(*read.step) : expr2tc();
+  const expr2tc value =
+    is_nil_expr(part) ? value_read(*read.step) : rebase(part, read.step->lhs);
+
+  std::vector<expr2tc> choices;
+  for (size_t w : write_ids)
+  {
+    // A thread never reads its own later write, nor an update its own.
+    if (same_thread(w, r) && w >= r)
+      continue;
+    const expr2tc touched = touches(w, part);
+    if (is_false(touched))
+      continue;
+
+    const eventt &write = events[w];
+    expr2tc rf = symbol2tc(
+      get_bool_type(),
+      "__ESBMC_po_rf$" + std::to_string(w) + "$" + std::to_string(r));
+    choices.push_back(rf);
+
+    constrain(
+      implies2tc(
+        rf,
+        conjunction(
+          {write.step->guard,
+           touched,
+           same_value(value, rebase(part, write.step->lhs)),
+           before(w, r)})),
+      read);
+
+    // From-read: a write ordered after the one read from comes after the
+    // read too, so the read sees the latest write. For an update this
+    // also keeps every other write out from between the two.
+    for (size_t later : write_ids)
+    {
+      const expr2tc later_touched = touches(later, part);
+      if (later == w || later == r || is_false(later_touched))
+        continue;
+      constrain(
+        implies2tc(
+          conjunction(
+            {rf, events[later].step->guard, later_touched, before(w, later)}),
+          before(r, later)),
+        read);
+    }
+  }
+
+  if (!choices.empty())
+    constrain(implies2tc(read.step->guard, disjunction(choices)), read);
+}
+
+/// When write \p w touches \p part: always, for the whole object.
+expr2tc memory_model_sct::touches(size_t w, const expr2tc &part) const
+{
+  if (is_nil_expr(part))
+    return gen_true_expr();
+  expr2tc common = overlap(events[w].step->original_lhs, part);
+  simplify(common);
+  return common;
+}
+
+/// The element or field a plain read names, or nil for a read of the whole
+/// object.
+expr2tc
+memory_model_sct::part_read(const symex_target_equationt::SSA_stept &step) const
+{
+  if (step.type != symex_targett::SHARED_READ)
+    return expr2tc();
+  const expr2tc &footprint = step.original_lhs;
+  return !is_nil_expr(footprint) &&
+             (is_index2t(footprint) || is_member2t(footprint))
+           ? footprint
+           : expr2tc();
+}
+
+/// Whether the first write to an object writes all of it, unconditionally:
+/// the initialiser does, so every part has a write to read from.
+bool memory_model_sct::written_whole_first(
+  const std::vector<size_t> &write_ids) const
+{
+  const symex_target_equationt::SSA_stept &first =
+    *events[write_ids.front()].step;
+  expr2tc guard = first.guard;
+  simplify(guard);
+  return is_nil_expr(first.original_lhs) && is_true(guard);
+}
+
+/// One thread alone accesses the object, apart from writes its spawner makes
+/// before spawning it, so program order fixes each read's write: the latest
+/// earlier write that happens, the spawner's first. No reads-from choice and
+/// no from-read constraint is needed.
+void memory_model_sct::private_read_from(
+  const std::vector<size_t> &read_ids,
+  const std::vector<size_t> &write_ids)
+{
+  for (size_t r : read_ids)
+  {
+    expr2tc latest;
+    std::vector<expr2tc> happened;
+    std::vector<size_t> earlier;
+    std::copy_if(
+      write_ids.begin(),
+      write_ids.end(),
+      std::back_inserter(earlier),
+      [&](size_t w) { return !same_thread(w, r); });
+    std::copy_if(
+      write_ids.begin(),
+      write_ids.end(),
+      std::back_inserter(earlier),
+      [&](size_t w) { return same_thread(w, r) && w < r; });
+    for (size_t w : earlier)
+    {
+      const symex_target_equationt::SSA_stept &write = *events[w].step;
+      happened.push_back(write.guard);
+      latest = is_nil_expr(latest)
+                 ? write.lhs
+                 : if2tc(write.lhs->type, write.guard, write.lhs, latest);
+    }
+    if (happened.empty())
+      continue;
+    const eventt &read = events[r];
+    constrain(
+      implies2tc(
+        read.step->guard,
+        and2tc(
+          disjunction(happened), same_value(value_read(*read.step), latest))),
+      read);
   }
 }
 
@@ -359,10 +505,15 @@ void memory_model_sct::thread_order()
   for (size_t j : joins)
     for (const auto &[names, k] : joined(*events[j].step))
       if (auto it = per_thread.find(k); it != per_thread.end())
+      {
+        std::vector<expr2tc> returns{events[j].step->guard, names};
+        // A join the prefix stops before has not returned.
+        if (deadlocks)
+          returns.push_back(done(j));
         constrain(
-          implies2tc(
-            and2tc(events[j].step->guard, names), before(it->second.back(), j)),
+          implies2tc(conjunction(returns), before(it->second.back(), j)),
           events[j]);
+      }
 }
 
 void memory_model_sct::atomic_sections()
@@ -470,6 +621,8 @@ void memory_model_sct::data_races()
     for (size_t w : write_ids)
       for (size_t other : accesses)
         if (
+          !(is_atomic_access(object, events[w].step->original_lhs) &&
+            is_atomic_access(object, events[other].step->original_lhs)) &&
           !same_thread(w, other) &&
           !(in_atomic.count(w) && in_atomic.count(other)) &&
           (w < other ||
@@ -526,10 +679,18 @@ void memory_model_sct::claim_no_deadlock()
   if (main_it == per_thread.end())
     return;
 
+  // A thread whose spawn is still pending at the stop time cannot run.
+  std::map<unsigned, std::vector<expr2tc>> unspawned;
+  for (size_t s : spawns)
+    unspawned[thread_of(*events[s].step)].push_back(
+      and2tc(events[s].step->guard, not2tc(done(s))));
+
   std::vector<expr2tc> all_wait;
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};
+    for (const expr2tc &pending : unspawned[thread])
+      waiting.push_back(pending);
     // Shared across the iterations, so the formula grows linearly.
     expr2tc earlier_done = gen_true_expr();
     for (size_t id : ids)
@@ -687,6 +848,78 @@ bool memory_model_sct::is_atomic_object(const irep_idt &object) const
 {
   const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
   return symbol && symbol->get_type().get_bool("#atomic");
+}
+
+/// Whether \p footprint names an _Atomic field or element of \p object.
+bool memory_model_sct::is_atomic_access(
+  const irep_idt &object,
+  const expr2tc &footprint) const
+{
+  const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
+  if (!symbol)
+    return false;
+  typet type = symbol->get_type();
+  for (const expr2tc &step : access_path(footprint))
+  {
+    type = ns->follow(type);
+    if (is_member2t(step) && type.id() == typet::t_struct)
+    {
+      const struct_typet &s = to_struct_type(type);
+      const irep_idt &name = to_member2t(step).member;
+      const struct_typet::componentt *c = nullptr;
+      for (const auto &comp : s.components())
+        if (comp.get_name() == name)
+          c = &comp;
+      if (!c)
+        return false;
+      type = c->type();
+    }
+    else if (is_index2t(step) && type.is_array())
+      type = type.subtype();
+    else
+      return false;
+    if (type.get_bool("#atomic"))
+      return true;
+  }
+  return false;
+}
+
+bool memory_model_sct::is_private(
+  const std::vector<size_t> &read_ids,
+  const std::vector<size_t> &write_ids) const
+{
+  const size_t first = read_ids.front();
+  auto other = [&](size_t id) { return !same_thread(id, first); };
+  if (std::any_of(read_ids.begin(), read_ids.end(), other))
+    return false;
+  if (std::none_of(write_ids.begin(), write_ids.end(), other))
+    return true;
+
+  // The other writes must all come before the one spawn of the reader's
+  // thread, in the spawner's program order, so they precede all its events.
+  const unsigned owner = events[first].step->source.thread_nr;
+  std::optional<size_t> spawn;
+  for (size_t s : spawns)
+    if (thread_of(*events[s].step) == owner)
+    {
+      if (spawn)
+        return false;
+      spawn = s;
+    }
+  if (!spawn)
+    return false;
+  expr2tc spawned = events[*spawn].step->guard;
+  simplify(spawned);
+  const std::vector<size_t> &spawner =
+    per_thread.at(events[*spawn].step->source.thread_nr);
+  const bool halts_first =
+    std::any_of(spawner.begin(), spawner.end(), [&](size_t id) {
+      return id < *spawn && events[id].step->type == symex_targett::HALT;
+    });
+  return is_true(spawned) && !halts_first &&
+         std::all_of(write_ids.begin(), write_ids.end(), [&](size_t w) {
+           return !other(w) || (same_thread(w, *spawn) && w < *spawn);
+         });
 }
 
 bool memory_model_sct::same_thread(size_t a, size_t b) const

@@ -1055,19 +1055,20 @@ expr2tc code_contractst::instantiate_assigns_target(
   is_pointer_param = false;
   expr2tc instantiated = target_expr;
 
-  if (!function_symbol.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(function_symbol);
+  if (!is_code_type(func_type))
     return instantiated;
 
-  const code_typet::argumentst &params =
-    to_code_type(function_symbol.get_type()).arguments();
+  const code_type2t &code_type = to_code_type(func_type);
 
-  for (size_t i = 0; i < params.size() && i < actual_args.size(); ++i)
+  for (size_t i = 0; i < code_type.arguments.size() && i < actual_args.size();
+       ++i)
   {
-    irep_idt param_id = params[i].get_identifier();
+    irep_idt param_id = code_type.argument_names[i];
     if (param_id.empty() || is_nil_expr(actual_args[i]))
       continue;
 
-    type2tc param_type = migrate_type(params[i].type());
+    type2tc param_type = code_type.arguments[i];
     expr2tc param_symbol = symbol2tc(param_type, param_id);
     // The whole target is the formal, so the havoc has an argument to follow
     // rather than a subexpression that already names its own place.
@@ -2095,54 +2096,16 @@ goto_programt code_contractst::generate_checking_wrapper(
   // 2. Declare return value variable (if function has return type)
   expr2tc ret_val;
   type2tc ret_type;
-  if (original_func.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(original_func);
+  if (is_code_type(func_type))
   {
-    const code_typet &code_type = to_code_type(original_func.get_type());
-    typet return_type_irep1 = code_type.return_type();
+    // Resolve symbol_type to the concrete type: value set analysis cannot
+    // handle symbol_type.
+    ret_type = ns.follow(to_code_type(func_type).ret_type);
     log_debug(
       "contracts",
-      "generate_checking_wrapper: original return_type (irep1) id={}, "
-      "identifier={}",
-      return_type_irep1.id().as_string(),
-      return_type_irep1.id() == "symbol"
-        ? return_type_irep1.identifier().as_string()
-        : "N/A");
-
-    // Resolve symbol_type to concrete type using ns.follow()
-    // This is critical: value set analysis cannot handle symbol_type
-    if (return_type_irep1.id() == "symbol")
-    {
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: resolving symbol_type {}",
-        return_type_irep1.identifier().as_string());
-      return_type_irep1 = ns.follow(return_type_irep1);
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: resolved to type id={}",
-        return_type_irep1.id().as_string());
-    }
-
-    ret_type = migrate_type(return_type_irep1);
-    log_debug(
-      "contracts",
-      "generate_checking_wrapper: ret_type (irep2) type_id={}, "
-      "is_symbol_type={}",
-      ret_type ? get_type_id(*ret_type) : "nil",
-      ret_type && is_symbol_type(ret_type));
-
-    // Also resolve symbol_type2t in irep2 if needed
-    if (is_symbol_type(ret_type))
-    {
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: ret_type is symbol_type2t, resolving...");
-      ret_type = ns.follow(ret_type);
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: resolved ret_type type_id={}",
-        ret_type ? get_type_id(*ret_type) : "nil");
-    }
+      "generate_checking_wrapper: ret_type type_id={}",
+      ret_type ? get_type_id(*ret_type) : "nil");
 
     if (!is_nil_type(ret_type))
     {
@@ -2151,18 +2114,11 @@ goto_programt code_contractst::generate_checking_wrapper(
       symbolt ret_val_symbol;
       ret_val_symbol.name = ret_val_id;
       ret_val_symbol.id = ret_val_id;
-      ret_val_symbol.set_type(return_type_irep1);
+      ret_val_symbol.set_type(ret_type);
       ret_val_symbol.lvalue = true;
       ret_val_symbol.static_lifetime = false;
       ret_val_symbol.location = location;
       ret_val_symbol.mode = original_func.mode;
-
-      log_debug(
-        "contracts",
-        "generate_checking_wrapper: creating return_value symbol with type "
-        "id={}, is_symbol={}",
-        ret_val_symbol.get_type().id().as_string(),
-        ret_val_symbol.get_type().id() == "symbol");
 
       // Add symbol to context
       symbolt *added_symbol = context.move_symbol_to_context(ret_val_symbol);
@@ -2204,22 +2160,13 @@ goto_programt code_contractst::generate_checking_wrapper(
   }
 
   // 3. Call original function
-  if (original_func.get_type().is_code())
+  if (is_code_type(func_type))
   {
-    const code_typet &code_type = to_code_type(original_func.get_type());
-    // Convert function type to irep2
-    type2tc func_type = migrate_symbol_type(original_func);
-
-    // Build parameter list
+    const code_type2t &code_type = to_code_type(func_type);
     std::vector<expr2tc> arguments;
-    const code_typet::argumentst &params = code_type.arguments();
-    for (const auto &param : params)
-    {
-      // Create symbol reference for each parameter
-      type2tc param_type = migrate_type(param.type());
-      expr2tc param_symbol = symbol2tc(param_type, param.get_identifier());
-      arguments.push_back(param_symbol);
-    }
+    for (std::size_t i = 0; i < code_type.arguments.size(); ++i)
+      arguments.push_back(
+        symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
 
     // Create function call
     expr2tc func_symbol = symbol2tc(func_type, original_func_id);
@@ -3278,21 +3225,21 @@ code_contractst::materialize_ptr_field_snapshots(
 
   if (classified.ptr_field_targets.empty())
     return result;
-  if (!original_func.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(original_func);
+  if (!is_code_type(func_type))
     return result;
 
-  const code_typet &code_type = to_code_type(original_func.get_type());
-  const code_typet::argumentst &params = code_type.arguments();
+  const code_type2t &code_type = to_code_type(func_type);
 
   for (const auto &[ptr_name, assigned_fields] : classified.ptr_field_targets)
   {
     // Find the parameter whose identifier matches ptr_name
-    for (const auto &param : params)
+    for (size_t i = 0; i < code_type.arguments.size(); ++i)
     {
-      if (param.get_identifier() != ptr_name)
+      if (code_type.argument_names[i] != ptr_name)
         continue;
 
-      type2tc param_type = migrate_type(param.type());
+      type2tc param_type = code_type.arguments[i];
       if (!is_pointer_type(param_type))
         break;
 
@@ -3554,18 +3501,19 @@ code_contractst::materialize_ptr_deref_snapshots(
   // anything.
   if (assigns_targets.empty())
     return result;
-  if (!original_func.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(original_func);
+  if (!is_code_type(func_type))
     return result;
 
-  const code_typet &code_type = to_code_type(original_func.get_type());
-  const code_typet::argumentst &params = code_type.arguments();
+  const code_type2t &code_type = to_code_type(func_type);
 
-  for (const auto &param : params)
+  for (size_t i = 0; i < code_type.arguments.size(); ++i)
   {
-    if (!param.type().is_pointer())
+    const type2tc &param_type = code_type.arguments[i];
+    if (!is_pointer_type(param_type))
       continue;
 
-    irep_idt param_id = param.get_identifier();
+    irep_idt param_id = code_type.argument_names[i];
 
     // The snapshot below reads *p. Against an unjustified backing that read is
     // out of bounds, so the wrapper would report a violation in a parameter
@@ -3575,7 +3523,6 @@ code_contractst::materialize_ptr_deref_snapshots(
     if (extent_it != param_extents.end() && !extent_it->second.justified)
       continue;
 
-    type2tc param_type = migrate_type(param.type());
     type2tc pointee = to_pointer_type(param_type).subtype;
     if (is_symbol_type(pointee))
       pointee = ns.follow(pointee);
@@ -5778,16 +5725,17 @@ void code_contractst::generate_replacement_at_call(
   }
 
   // Replace function parameters with actual arguments in contract clauses
-  if (function_symbol.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(function_symbol);
+  if (is_code_type(func_type))
   {
-    const code_typet &code_type = to_code_type(function_symbol.get_type());
-    const code_typet::argumentst &params = code_type.arguments();
+    const code_type2t &code_type = to_code_type(func_type);
 
     // Build parameter-to-argument mapping
-    for (size_t i = 0; i < params.size() && i < actual_args.size(); ++i)
+    for (size_t i = 0; i < code_type.arguments.size() && i < actual_args.size();
+         ++i)
     {
-      irep_idt param_id = params[i].get_identifier();
-      expr2tc param_expr = symbol2tc(migrate_type(params[i].type()), param_id);
+      irep_idt param_id = code_type.argument_names[i];
+      expr2tc param_expr = symbol2tc(code_type.arguments[i], param_id);
       // Replace parameter symbol with actual argument in requires/ensures
       requires_clause =
         replace_symbol_in_expr(requires_clause, param_expr, actual_args[i]);
@@ -5977,14 +5925,14 @@ void code_contractst::generate_replacement_at_call(
   //   call site:  int x = 41;  increment(&x);
   // Without this havoc the ASSUME would be  ASSUME(41 == 41+1 = 42), i.e.
   // FALSE, making all subsequent assertions vacuously VERIFICATION SUCCESSFUL.
-  if (!has_empty_assigns && function_symbol.get_type().is_code())
+  if (!has_empty_assigns && is_code_type(func_type))
   {
-    const code_typet &code_type = to_code_type(function_symbol.get_type());
-    const code_typet::argumentst &params = code_type.arguments();
+    const code_type2t &code_type = to_code_type(func_type);
 
-    for (size_t i = 0; i < params.size() && i < actual_args.size(); ++i)
+    for (size_t i = 0; i < code_type.arguments.size() && i < actual_args.size();
+         ++i)
     {
-      type2tc param_type = migrate_type(params[i].type());
+      const type2tc &param_type = code_type.arguments[i];
 
       // Only handle pointer-typed parameters
       if (!is_pointer_type(param_type))
@@ -6207,47 +6155,49 @@ void code_contractst::add_pointer_validity_assumptions(
   // absent: is_fresh does state separation, so it is theirs to keep.
   std::vector<std::pair<expr2tc, std::string>> aliasable_params;
 
-  for (const auto &param : to_code_type(func.get_type()).arguments())
+  const type2tc func_type = migrate_symbol_type(func);
+  const code_type2t &code_type = to_code_type(func_type);
+  for (size_t i = 0; i < code_type.arguments.size(); ++i)
   {
-    if (!param.type().is_pointer())
+    const type2tc &param_type = code_type.arguments[i];
+    if (!is_pointer_type(param_type))
       continue;
 
-    type2tc param_type = migrate_type(param.type());
-    expr2tc p = symbol2tc(param_type, param.get_identifier());
+    const irep_idt &param_id = code_type.argument_names[i];
+    expr2tc p = symbol2tc(param_type, param_id);
 
-    std::string name = get_pretty_name(id2string(param.get_identifier()));
+    std::string name = get_pretty_name(id2string(param_id));
 
     // Skip params already allocated by __ESBMC_is_fresh to avoid overwriting
     // the is_fresh allocation, which has the extent the contract asked for.
     // Only those whose is_fresh is asserted unconditionally are also withheld
     // from aliasing; a guarded one states no separation and must not be
     // granted any.
-    if (skip_params.count(param.get_identifier()))
+    if (skip_params.count(param_id))
     {
       log_debug(
         "contracts",
         "add_pointer_validity_assumptions: skipping {} (allocated by is_fresh)",
-        id2string(param.get_identifier()));
-      if (!separated_params.count(param.get_identifier()))
-        aliasable_params.emplace_back(
-          symbol2tc(migrate_type(param.type()), param.get_identifier()), name);
+        id2string(param_id));
+      if (!separated_params.count(param_id))
+        aliasable_params.emplace_back(p, name);
       continue;
     }
 
     // A member function's receiver addresses one object of its class
     // ([class.mfct.non.static]), so that extent is stated by the language
     // rather than assumed. Solidity also emits its `this` under mode "C++".
-    if (func.mode == "C++" && param.get_base_name() == "this")
+    if (func.mode == "C++" && code_type.argument_base_names[i] == "this")
     {
       type2tc pointee = ns.follow(to_pointer_type(param_type).subtype);
       emit_receiver_backing(wrapper, p, name, pointee, func, location);
-      param_extents[param.get_identifier()] = {
+      param_extents[param_id] = {
         type_byte_size_expr(pointee, &ns), true, false};
       aliasable_params.emplace_back(p, name);
       continue;
     }
 
-    param_extents[param.get_identifier()] = {
+    param_extents[param_id] = {
       emit_pointer_param_malloc(wrapper, p, name, func, location),
       false,
       false};
@@ -6256,7 +6206,7 @@ void code_contractst::add_pointer_validity_assumptions(
       retain_allocation_for_free(wrapper, p, name, func, location));
     // The storage is allocated either way; only the advice is withheld, and
     // only when nothing here can observe the extent (#6511).
-    if (param_extent_is_observable(func, param.get_identifier()))
+    if (param_extent_is_observable(func, param_id))
       nondet_extent.push_back(name);
     aliasable_params.emplace_back(p, name);
   }

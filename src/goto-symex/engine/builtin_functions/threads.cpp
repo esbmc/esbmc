@@ -208,7 +208,7 @@ void goto_symext::intrinsic_init_thread_local(reachability_treet &)
   new_context.foreach_operand([this](const symbolt &sym) {
     if (!sym.is_thread_local || !sym.static_lifetime)
       return;
-    expr2tc lhs = symbol2tc(migrate_type(sym.get_type()), sym.id);
+    expr2tc lhs = symbol2tc(migrate_symbol_type(sym), sym.id);
     const exprt &init = sym.get_value();
     expr2tc rhs;
     migrate_expr(init.is_nil() ? gen_zero(sym.get_type()) : init, rhs);

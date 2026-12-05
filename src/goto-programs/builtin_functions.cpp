@@ -1838,6 +1838,18 @@ void goto_convertt::do_function_call_symbol(
     a->location = function.location();
     a->location.user_provided(true);
   }
+  else if (base_name == "__builtin_trap")
+  {
+    if (config.options.get_bool_option("memory-leak-check"))
+      emit_assert_fail_noreturn(function.location(), dest);
+    else
+    {
+      goto_programt::targett a = dest.add_instruction(ASSUME);
+      a->guard = gen_false_expr();
+      a->location = function.location();
+      a->location.user_provided(true);
+    }
+  }
   else if (
     (base_name == "__ESBMC_atomic_begin") ||
     (base_name == "__VERIFIER_atomic_begin"))

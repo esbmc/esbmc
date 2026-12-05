@@ -40,6 +40,34 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
+> on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
+> code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
+> boundary case; `github_9412`'s Z3 slowdown does not occur under Bitwuzla
+> (§8.64). SV-COMP stays open.
+> Phase 3, assert-enabled full C and C++ suites under Z3 on master
+> `b89be80a4`: 5064 tests, no assert trips, no correct verdict lost at the
+> suite's time budget; `github_9412` slows from 3 s to 25 s of solver time
+> with the flag (§8.62). The full Python suite under the same build (9422
+> tests) trips no assert and loses no correct verdict at the suite's budget;
+> four tests slow past 20 s with the flag (§8.63). SV-COMP stays open.
+> Phase 3, C++ and Python trace text under Bitwuzla 0.9.0 on master
+> `b4c370936`: no verdict or violated property changes in 430 C++ and 1358
+> Python failing tests; the C++ differences fall under §8.6 or drop claims
+> master proves, and the Python ones are run-to-run or a reordered formula
+> (§8.60). The remaining 1714 Python failing tests keep every verdict and
+> violated property, and their 3 text differences are run-to-run (§8.61). The
+> assert-enabled full suites and SV-COMP stay open.
+> Phase 3, unreachability harnesses and C trace text under Z3 and Bitwuzla
+> 0.9.0 on master `b4c370936`: every new branch of #11025, #11120 and #11208
+> is reached, and the C trace text keeps every verdict and violated property
+> (§8.59); the full suites under an assert-enabled build and SV-COMP stay
+> open.
+> Phase 3, `regression/k-induction-parallel` under Bitwuzla 0.9.0 on master
+> `e1279c9c3`: 0 verdict changes in 48 tests (§8.57); other gate parts open.
+> Phase 3, corpus 2x bar and `regression/k-induction` under Bitwuzla 0.9.0 on
+> master `b85ce15c6`: 0 verdict changes in 283 tests, every corpus row within
+> 2x (§8.56); other gate parts open.
 > Phase 3, C++ and Python suites under Bitwuzla 0.9.0 on master `8a556e9d6`:
 > no verdict changes with the flag forced on (§8.52); partial runs, other gate
 > parts open.
@@ -3019,3 +3047,406 @@ line compared. This is a different slice from §8.49, not a replacement.
 Not measured: Bitwuzla, the full suites, the Python suite, trace-text
 classification, the unreachability harnesses, SV-COMP. The Phase 3 gate stays
 unmet on those.
+
+### 8.56 Phase 3: corpus 2x bar and k-induction under Bitwuzla on master `b85ce15c6`
+
+Bitwuzla 0.9.0 (built by ESBMC's CMake with Z3 4.13.3 beside it),
+RelWithDebInfo, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`. The
+Bitwuzla CaDiCaL subproject (`rel-2.1.2`) was cloned by hand into
+`subprojects/` because the sandbox proxy refuses the archive download.
+
+Corpus, `test.desc` options with `--bitwuzla`, one run each, 100 s limit,
+wall seconds, flag off / flag on. Every run verifies.
+
+| Row | w8 | w512 | w2048 |
+|---|---|---|---|
+| `global_callee` | 0.6 / 0.6 | 1.1 / 0.7 | 2.7 / 1.0 |
+| `local_addr_once` | 3.7 / 0.5 | 4.5 / 0.6 | 7.0 / 0.5 |
+| `local_writes` | 2.7 / 0.4 | 3.3 / 0.4 | 6.6 / 0.5 |
+| `plc_db` | 0.4 / 0.4 | 0.6 / 0.4 | 1.1 / 0.5 |
+| `repro7521` | 1.2 / 1.4 | 1.1 / 1.2 | 1.2 / 1.6 |
+
+With the flag, w2048 is within 2x of w8 on every row.
+
+`regression/k-induction`: `CORE` tests whose options name no solver,
+`--smtlib`, the flag, witness, parallel, output, termination or multi-property
+option, run with `--bitwuzla` with and without the flag, 30 s per run, 4 in
+parallel, first `VERIFICATION` line compared. 283 tests compared, 0 verdict
+changes, 8 with no verdict on both sides.
+
+Not measured: trace text under Bitwuzla, `k-induction-parallel`, an
+assert-enabled Bitwuzla build, SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.57 Phase 3: `k-induction-parallel` under Bitwuzla on master `e1279c9c3`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`. The Bitwuzla CaDiCaL
+subproject (`rel-2.1.2`) was cloned by hand into `subprojects/` and the
+`packagefiles/cadical` overlay copied into it, because the sandbox proxy
+refuses the archive download.
+
+`CORE` tests of `regression/k-induction-parallel` whose options name no
+solver, `--smtlib`, the flag, witness, multi-property, termination, output or
+CHERI option, run with `--bitwuzla` with and without the flag, 30 s per run,
+4 in parallel, first `VERIFICATION` line compared: 48 tests compared, 0 verdict
+changes, 0 with no verdict on both sides.
+
+Not measured: trace text under Bitwuzla, an assert-enabled Bitwuzla build,
+SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.58 Phase 3: assert-enabled Bitwuzla sample on master `3504bdc74`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one
+`CMAKE_BUILD_TYPE=Debug` build (asserts live), 4-core sandbox,
+`-DENABLE_BUNDLE_LIBC_32BIT=Off`. The Bitwuzla CaDiCaL subproject
+(`rel-2.1.2`) was cloned by hand, as in §8.56. Same slice as §8.55 (every
+twentieth directory of `regression/esbmc`, `regression/esbmc-cpp/cpp` and
+`regression/field-sensitivity` at offset 3, `CORE` tests only, tests naming a
+solver, k-induction, parallel, witness, multi-property, termination,
+incremental, CHERI, LTL or the flag skipped), each command run with
+`--bitwuzla` without and with `--field-sensitive-ssa`, 40 s per run, 4 in
+parallel, first `VERIFICATION` line compared: 219 tests.
+
+- Verdict changes: 1, `vector_reserve_realloc`: no verdict without the flag
+  (timeout), `VERIFICATION SUCCESSFUL` with it. No correct verdict was lost.
+- Neither side gave a verdict in 11 tests.
+- Output with the flag containing a failed assertion, invariant violation,
+  abort or segmentation fault that the run without it lacks: 0.
+
+Not measured: trace text under Bitwuzla, the full suites under an
+assert-enabled build, the unreachability harnesses, SV-COMP. The Phase 3 gate
+stays unmet on those.
+
+### 8.59 Phase 3: unreachability harnesses and C trace text under Bitwuzla on master `b4c370936`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, the Bitwuzla CaDiCaL
+subproject cloned by hand as in §8.56.
+
+Unreachability harnesses. 15 programs, each with `__ESBMC_unreachable()`
+after the access it exercises, run with `--enable-unreachability-intrinsic
+--unwind 10` (`a3` adds `--no-bounds-check`), under `--z3` and `--bitwuzla`,
+with and without `--field-sensitive-ssa`. All 60 runs report `VERIFICATION
+FAILED` at the `__ESBMC_unreachable()` line. Objects split with the flag:
+
+| Program | Shape | Split |
+|---|---|---|
+| `n1` | nested struct, member-of-member writes and reads | 2 |
+| `n2` | nested struct copied whole into a split nested struct | 4 |
+| `n3` | `p->in.b` through a pointer to a nested struct | 2 |
+| `n4` | `p->in.a[1]` through a pointer: index above the member chain | 0 |
+| `n5` | 4099 leaves, over the 4096 cap: top level only | 1 |
+| `n6` | nondet whole write to a nested struct with a pointer leaf | 2 |
+| `n7` | `__ESBMC_assume(p->in.ok)`: a guard that is a member chain over a dereference | 2 |
+| `a1` | array of structs, constant in-bounds indices | 4 |
+| `a2` | array of structs, symbolic index | 0 |
+| `a3` | array of structs, constant index out of bounds | 0 |
+| `a4` | struct holding an array of structs, copied from an unsplit one | 8 |
+| `a5` | 4096-element array (split) beside a 4097-element one (not) | 4097 |
+| `a6` | address of an array element taken | 0 |
+| `w1` | structs only copied whole (`b ? s1 : s2`); only the result `r` is split | 1 |
+| `w2` | address-taken struct reached by `p->x` | 1 |
+
+To show that the src branches themselves run, not only the program paths, a
+temporary build put an `fprintf(stderr, ...)` probe on each branch the three
+PRs added in `split_structs.cpp` and `symex_assign.cpp` (constant index in
+and out of bounds and not constant, dynamic-index exclusion, member and index
+`fielded`, the member-chain climb and its three exits in `keeps_field_path`,
+`leaf_count` of an array, the element cap, nesting on and off for members and
+array elements, the four `used_by_field` outcomes, `whole` of an array,
+`field_of` by index and by recursion, the four right-hand-side cases of
+`split_leaves` and its recursion, and the nondet leaf skip in
+`symex_assign_split`). Over the 15 programs every probe fired, under both
+solvers; `keeps_field_path`'s all-members exit fires only in `n7`. The probes
+were reverted and the binary rebuilt before the trace run below.
+
+C trace text. Every `CORE` test of `regression/esbmc` that expects
+`VERIFICATION FAILED` and whose options name no solver, `--smtlib`,
+k-induction, incremental, parallel, witness, termination, falsification,
+multi-property, test generation, CHERI, LTL, timeout or the flag itself,
+run with `--bitwuzla` with and without the flag, 20 s per run, 4 in
+parallel, inside the 10-minute cap; output compared after dropping the lines
+§8.50 drops.
+
+| | Tests |
+|---|---|
+| Run | 1318 |
+| Timeout on either side | 0 |
+| Exit code or verdict differs | 0 |
+| Violated property differs | 0 |
+| Output differs only in the dropped lines | 1266 |
+| Output differs otherwise | 25 |
+
+24 of the 25 are in §8.50's Z3 list. The 25th, `github_10981` (added by
+#11396 after §8.50), drops the steps for `t` (`t` is split; §8.6, second
+row) and prints `tmp = { .v=(unsigned long int)(&y) }` where master prints
+`tmp = { .v=0xFFFFFFFFE75FFFF8 }`; the flag run's next step, `r = tmp`,
+prints `r = { .v=0xFFFFFFFFE75FFFF8 }`, so the value is the same (§8.6, third
+row). The other 24 were not re-read under Bitwuzla line by line. §8.50's
+`github_10789_gmtime_fail` gives the same filtered text under Bitwuzla with and without
+the flag; its `github_1533`, `github_10888_fail` and three `github_7597-*`
+tests name `--z3` or `--multi-property` and were not run here.
+
+Not measured: the full suites under an assert-enabled build, the C++ and
+Python trace text under Bitwuzla, SV-COMP. The Phase 3 gate stays unmet on
+those.
+
+### 8.60 Phase 3: C++ and Python trace text under Bitwuzla on master `b4c370936`
+
+Bitwuzla 0.9.0 and Z3 (Ubuntu 24.04 `libz3` package) in one RelWithDebInfo
+build with clang 18, 4-core sandbox, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, the
+Bitwuzla CaDiCaL subproject cloned by hand as in §8.56. Same selection and
+filter as §8.59: every `CORE` test that expects `VERIFICATION FAILED` and
+whose options name no solver, `--smtlib`, k-induction, incremental, parallel,
+witness, termination, falsification, multi-property, test generation, CHERI,
+LTL, timeout, output or the flag itself, run with `--bitwuzla` with and
+without the flag, 20 s per run, 4 in parallel, inside the 10-minute cap;
+output compared after dropping §8.50's lines and replacing the Python
+frontend's random `/tmp/esbmc-*` directory names.
+
+| | `esbmc-cpp/cpp` | `python` |
+|---|---|---|
+| Selected | 430 | 3074 |
+| Run (Python cut at the cap, directories up to `github_8354_missing_method_fail`) | 430 | 1358 |
+| Splits an object with the flag | 242 | 48 |
+| Timeout on either side | 1 | 0 |
+| Exit code or verdict differs | 0 | 0 |
+| Violated property differs | 0 | 0 |
+| Output differs only in the dropped lines, or not at all | 413 | 1347 |
+| Output differs otherwise | 16 | 11 |
+
+The C++ timeout is `vector_reserve_realloc_fail` without the flag, as in
+§8.47 and §8.52.
+
+C++, the 16:
+
+- A member write prints the member's value where master prints the whole
+  struct (§8.6, first row), same value: `container_size_type_unsigned_fail`,
+  `github_5868_list_iterator_adl_fail`, `github_8008_if_deref_member_fail`
+  (`*r = 5` against `*r = { .v=5 }`), `github_9372_fail`, `github_9375_fail`,
+  `github_9409_fail`, `github_9418_fail`, `map_bound_miss_fail`,
+  `native_assign_sideeffect_rhs_fail`, `native_ite_scope_leak_fail`,
+  `native_loop_body_delegate_fail`, `vector_count_value_ctor_fail`.
+- A step is added (§8.6, second row): `github_3854_fail` (`this->val = 0`,
+  `n1 = { .val=1 }`), `irep2_constructor_assign_struct_arg_fail`
+  (`a.x = 0`).
+- The property summary lists fewer claims, because the flag lets symex fold
+  them: `github_5868_is_scalar_const_lookup_fail` drops
+  `operator++.invalid-pointer-dereference.1` and `.2` (182 claims against
+  180), and `github_9416_fail` drops the unwinding assertion
+  `insert.assertion.4` (103 against 102) besides a §8.6 first-row
+  difference. Both runs leave these claims `NOT CHECKED`. With
+  `--multi-property` and `--bitwuzla`, master reports each dropped claim
+  `PASSED`, and both runs report one failed claim, so no violation is hidden.
+  §8.27 recorded the opposite direction (two more claims) before the phi fix.
+
+Python, the 11. In all 11 the flag splits no object.
+
+- Nine differ between two runs without the flag as well, so the difference
+  is run-to-run, not the flag's: the six `dynamic_type_scalar_tag_list_*_fail`
+  tests (an `ESBMC_unpack_temp_<address>` name), `github_7693_fail`,
+  `github_5444_dictcomp_list_param_fail` and `github_5444_dictcomp_return_fail`
+  (the last two stable in one rerun pair and not the other).
+- `concat_mixed_nondet_float_fail` and `github_10323_list_reversed_fail` give
+  the same text in three runs each way but differ between the two: other
+  values for the free list contents and the sizes the assertion does not
+  pin down. Their `--program-only` equations hold the same assignments in a
+  different order, and in the second the same dereference cases appear in a
+  different order in the `SAME-OBJECT` chain, so the solver gets an
+  equivalent formula in another order and returns another model. The flag
+  changes object order even when it splits nothing. Verdict and violated
+  property are the same.
+
+Not measured: the rest of the Python suite, the full suites under an
+assert-enabled build, SV-COMP. The Phase 3 gate stays unmet on those.
+
+### 8.61 Phase 3: the rest of the Python trace text under Bitwuzla on master `b4c370936`
+
+Same build, selection and filter as §8.60, over the Python directories after
+`github_8354_missing_method_fail` (the cut of §8.60), run with `--bitwuzla`
+with and without the flag, 20 s per run, 4 in parallel, in two runs inside the
+10-minute cap. With §8.60 this covers all 3072 selected Python tests (§8.60
+counted 3074; the selection now gives 3072 and the same 1358 up to the cut).
+
+| | Tests |
+|---|---|
+| Run | 1714 |
+| Splits an object with the flag | 67 |
+| Timeout on either side | 2 |
+| Exit code or verdict differs | 0 |
+| Violated property differs | 0 |
+| Output differs only in the dropped lines, or not at all | 1709 |
+| Output differs otherwise | 3 |
+
+- The two timeouts, `github_8947_nondet_dict_fn_fail` and
+  `typed_dict_defaultdict_fail`, timed out on both sides. Run alone with a
+  150 s limit they take about 40 s and 70 s, report `VERIFICATION FAILED`
+  both ways with the same violated property and the same filtered text, and
+  split no object.
+- The 3 differences, `github_8971_pass_static_fail`,
+  `github_9799_tagged_attr_fail` and `tagged_attr_store_fail`, are each one
+  `ESBMC_unpack_temp_<address>` name, the run-to-run row of §8.60. The other
+  lines are the same.
+- The dropped lines that differ are only timings, assignment and VCC counts,
+  the splits notice, one clib summary and one thread warning.
+
+Not measured: the full suites under an assert-enabled build, SV-COMP. The
+Phase 3 gate stays unmet on those.
+
+### 8.62 Phase 3: assert-enabled full C and C++ suites under Z3 on master `b89be80a4`
+
+Z3 4.8.12 (Ubuntu 24.04 package), clang 18, 4-core sandbox,
+`CMAKE_BUILD_TYPE=RelWithDebInfo` with its flags set to `-O2 -g1`, so
+`NDEBUG` is not defined and every `assert` is live, Invariant 3's included,
+at release speed. `-DENABLE_BUNDLE_LIBC_32BIT=Off` as in §8.55.
+
+Selection: every `CORE` test of `regression/esbmc`, `regression/esbmc-cpp/cpp`,
+`regression/field-sensitivity` and `regression/python`, solver options
+(`--z3`, `--bitwuzla`, `--boolector`, `--cvc4`, `--cvc5`, `--yices`,
+`--mathsat`, `--smtlib`) removed so Z3 runs, tests whose options name the flag,
+witness, output, parallel, CHERI, test generation, HTML or termination
+skipped. Each command run without and with `--field-sensitive-ssa`, 20 s per
+run, 4 in parallel, in runs inside the 10-minute cap; first `VERIFICATION`
+line compared, and each output searched for a failed assertion, invariant
+violation, abort or segmentation fault.
+
+| | `esbmc` | `esbmc-cpp/cpp` and `field-sensitivity` | `python` (partial) |
+|---|---|---|---|
+| Run | 3638 | 1426 | 1845 of 9422 |
+| Splits an object with the flag | 780 | 925 | 75 |
+| No verdict on both sides | 164 | 44 | 110 |
+| Verdict gained with the flag (timeout without it) | 0 | 10 | 0 |
+| Verdict lost at 20 s with the flag | 0 | 1 | 1 |
+| Failed assertion, abort or signal only with the flag | 0 | 0 | 0 |
+
+- No verdict on both sides includes the tests that expect an error. The 14 C
+  timeouts are the same tests on both sides. Six tests abort on both sides
+  with the same message: four C tests that expect the abort, and C++
+  `github_6310_typeid_dynamic[_fail]` (Z3 4.8.12 reports a sort mismatch on
+  `std::type_info` with and without the flag).
+- The 10 gains are `github_7797_flat_eq`, `om_source_from_vfs`,
+  `vector_emplace_back[_fail]`, `vector_reserve_realloc`,
+  `vector_reserve_unwind_invariant` and the `local_addr_once_w2048[_fail]` and
+  `local_writes_w2048[_fail]` corpus rows.
+- C++ `github_9412` (`--unwind 12`) times out at 20 s with the flag. Run
+  alone it reports `VERIFICATION SUCCESSFUL` both ways, with 2.96-3.88 s of
+  solver time without the flag and 22.8-25.8 s with it over three runs each;
+  the flag splits 75 objects. The suite's 1200 s budget keeps the verdict, so
+  no correct verdict is lost, but the 7x solver slowdown is open. §8.47
+  recorded the opposite (a timeout without the flag at 20 s).
+- Python `dynamic_type_scalar_tag_list_concat` times out at 20 s with the
+  flag. Run alone it reports `VERIFICATION SUCCESSFUL` both ways, 16.1 s of
+  solver time without the flag and 40.6-41.9 s with it over two runs each. The flag
+  splits no object; the `--program-only` equations hold the same steps in a
+  different order, apart from run-to-run `ESBMC_unpack_temp_<address>` names
+  (§8.60's reordering row).
+- A separate run of the `regression/esbmc` and `regression/esbmc-cpp/cpp`
+  `CORE` subset (3923 tests, same build) also saw C `github_2312_9`
+  (`--unwind 20 --no-unwinding-assertions`) time out at 20 s with the flag
+  only. Run alone with a 150 s limit it reports `VERIFICATION SUCCESSFUL` both
+  ways, 19 s without the flag and 18 s with it: a 20 s boundary case.
+
+Not measured: the remaining 7577 Python tests under this build (§8.63),
+Bitwuzla under an assert-enabled build beyond §8.58's sample, SV-COMP. The
+Phase 3 gate stays unmet on those.
+
+### 8.63 Phase 3: assert-enabled full Python suite under Z3 on master `b89be80a4`
+
+The build, selection and procedure of §8.62 (Z3 4.8.12, `-O2 -g1`, no
+`NDEBUG`, 20 s per run, 4 in parallel, runs inside the 10-minute cap), on a
+separate host and build, applied to all 9422 selected `CORE` tests of
+`regression/python`, the 1845 of §8.62 included. A test splits an object when
+its output with the flag prints `Field-sensitive SSA splits`.
+
+| | `python` |
+|---|---|
+| Run | 9422 |
+| Splits an object with the flag | 358 |
+| No verdict on both sides | 689 |
+| Verdict differs | 0 |
+| Exit code differs, timeouts aside | 0 |
+| Verdict gained with the flag (timeout without it) | 3 |
+| Verdict lost at 20 s with the flag | 4 |
+| Failed assertion, abort or signal only with the flag | 0 |
+
+- No verdict on both sides covers the tests that expect a frontend error,
+  the tests that print no verdict, and the tests that time out at 20 s both
+  ways, `dynamic_type_scalar_tag_list_concat` among them.
+- The 3 gains (`dynamic_type_scalar_tag_list_unpack`,
+  `github_4780_set_update_of_objects`, `power16`) split no object; they are
+  20 s boundary cases.
+- The 4 losses, each run alone once more both ways at 150 s, verify both
+  ways:
+
+  | Test | Splits | Solver time without / with the flag |
+  |---|---|---|
+  | `github_8283_dict_zip_nondet` | 0 | 15.7 s / 16.2 s |
+  | `tagged_arg_function` | 1 | 12.7 s / 21.6 s |
+  | `tagged_arg_staticmethod` | 1 | 12.1 s / 21.7 s |
+  | `github_10324_duplicates` | 1 | 11.5 s / 22.4 s |
+
+  The first is a boundary case. The other three split one object, and the
+  flag slows Z3 1.7-1.9x on them, inside the suite's 1200 s budget, so no
+  correct verdict is lost.
+
+With §8.62, the C, C++ and Python suites have run under an assert-enabled
+build with the flag forced on, under Z3. Not measured: the full suites under
+an assert-enabled Bitwuzla build (§8.58 is a sample), SV-COMP. The Phase 3
+gate stays unmet on SV-COMP.
+
+### 8.64 Phase 3: assert-enabled full suites under Bitwuzla on master `81420c913`
+
+Bitwuzla 0.9.0, built from its `0.9.0` tag with the CaDiCaL subproject
+(`rel-2.1.2`) cloned by hand as in §8.56, and Z3 4.8.12 (Ubuntu 24.04
+package) in one build, clang 18, 4-core sandbox,
+`CMAKE_BUILD_TYPE=RelWithDebInfo` with its flags set to `-O2 -g1`, so
+`NDEBUG` is not defined and every `assert` is live, Invariant 3's included.
+`-DENABLE_BUNDLE_LIBC_32BIT=Off` as in §8.55.
+
+Selection and procedure as in §8.62, with `--bitwuzla` in place of Z3: every
+`CORE` test of `regression/esbmc`, `regression/esbmc-cpp/cpp`,
+`regression/field-sensitivity` and `regression/python`, solver options removed and `--bitwuzla`
+appended, tests whose options name the flag, witness, output, parallel,
+CHERI, test generation, HTML or termination skipped. Each command run
+without and with `--field-sensitive-ssa`, 20 s per run, 4 in parallel, in
+runs inside the 10-minute cap; first `VERIFICATION` line, exit code and any
+failed assertion, abort, invariant violation or signal compared.
+
+| | `esbmc` | `esbmc-cpp/cpp` and `field-sensitivity` | `python` |
+|---|---|---|---|
+| Run | 3647 | 1425 | 9422 |
+| Splits an object with the flag | 769 | 922 | 297 |
+| No verdict on both sides | 241 | 34 | 671 |
+| Verdict differs | 0 | 0 | 0 |
+| Exit code differs, timeouts aside | 0 | 0 | 0 |
+| Verdict gained with the flag (timeout without it) | 0 | 2 | 0 |
+| Verdict lost at 20 s with the flag | 1 | 0 | 0 |
+| Failed assertion, abort or signal only with the flag | 0 | 0 | 0 |
+
+- No verdict on both sides covers the tests that expect an error and the
+  tests that time out at 20 s both ways (10 C, 2 C++, 17 Python; none of
+  the Python ones splits an object). Three C and three Python tests abort on
+  both sides with the error their `test.desc` expects.
+- Python `sorted_key_reverse_runtime` and `typed_list_bucketsort` split no
+  object and print `VERIFICATION SUCCESSFUL` both ways; with the flag the
+  process was killed at 20 s after printing it.
+- The 8 tests that time out both ways and split an object, run once more
+  both ways at 150 s, verify both ways: `cbrtl_double_range` (49.6 s without
+  the flag, 47.7 s with it), `github_8702_strtod` (40.3 s / 43.9 s),
+  `github_9428` (52.0 s / 51.4 s), `github_9429` (46.4 s / 42.7 s),
+  `log10_model` (33.3 s / 31.1 s), `math_cos01` (18.8 s / 19.9 s),
+  `github_7797_flat_map` (46.4 s / 26.5 s) and `github_7797_flat_map_update`
+  (105.3 s / 126.5 s), wall time.
+- The gains are `vector_reserve_realloc[_fail]`.
+- The loss is `cbrt_model` (splits 1), a 20 s boundary case: without the
+  flag it printed its verdict at 20.02 s. Run alone three times each way it
+  reports `VERIFICATION SUCCESSFUL` with 18.2-19.9 s of solver time without
+  the flag and 18.1-19.2 s with it.
+- C++ `github_9412`, which §8.62 found 7x slower under Z3 with the flag,
+  takes 1.4 s without and 1.3 s with it under Bitwuzla; the slowdown is
+  Z3-specific. Among tests that split an object and take over 5 s, the
+  largest Bitwuzla slowdown is `log10_model_fail`, 4.8 s to 7.1 s.
+
+With §8.62 and §8.63, the C, C++ and Python suites have run under an
+assert-enabled build with the flag forced on under both Z3 and Bitwuzla. Not
+measured: SV-COMP. The Phase 3 gate stays unmet on it.

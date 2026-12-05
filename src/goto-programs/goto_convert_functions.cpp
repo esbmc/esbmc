@@ -652,8 +652,7 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     };
 
-    exprt lhs = migrate_expr_back(assign.target);
-    if (has_sideeffect(lhs) || lhs.id() == "if")
+    if (has_sideeffect(assign.target) || is_if2t(assign.target))
       return delegate_to_legacy();
 
     // convert_assign()'s function-call special case (goto_convert.cpp)
@@ -692,6 +691,7 @@ bool goto_convert_functionst::convert_native_rec(
       for (const expr2tc &arg : se.arguments)
         args_legacy.push_back(migrate_expr_back(arg));
 
+      exprt lhs = migrate_expr_back(assign.target);
       do_function_call(
         lhs, function_legacy, args_legacy, assign.location, dest);
       return true;
@@ -704,7 +704,7 @@ bool goto_convert_functionst::convert_native_rec(
     // migrate_expr anyway), the source is not a code-typed statement, and
     // neither side touches a C11 _Atomic object (which would take the
     // convert_assign_atomic path). Decide with the exact predicates
-    // convert_assign uses, on a throwaway legacy view of the two operands; any
+    // convert_assign uses, applied to the IREP2 operands; any
     // richer shape falls back so flag-on stays byte-identical to flag-off.
     //
     // A top-level ternary is the one non-side-effect shape remove_sideeffects
@@ -713,10 +713,10 @@ bool goto_convert_functionst::convert_native_rec(
     // --validate-violation-witness it lowers `c ? a : b` to a DECL/IF/GOTO
     // branch, which a single ASSIGN would not reproduce. Mirror that exact
     // entry condition so we fall back on it.
-    exprt rhs = migrate_expr_back(assign.source);
     if (
-      has_sideeffect(rhs) || rhs.id() == "if" || rhs.type().is_code() ||
-      is_atomic_symbol(lhs, ns) || has_atomic_read(rhs, ns))
+      has_sideeffect(assign.source) || is_if2t(assign.source) ||
+      is_code_type(assign.source->type) ||
+      is_atomic_symbol(assign.target, ns) || has_atomic_read(assign.source, ns))
       return delegate_to_legacy();
 
     // For side-effect-free operands the instruction convert_assign emits is
@@ -1957,29 +1957,15 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
     abort();
   }
 
-  // V.4.4 (esbmc/esbmc#4715): the function body is always lowered through the
-  // IREP2 round-trip. get_value2() returns the IREP2 body directly when a
-  // frontend stored it (e.g. the Python frontend post-adjust), or lazily
-  // forward-migrates the legacy body for other frontends; migrate_expr_back
-  // then yields the codet goto_convert_rec consumes. The pre-V.4.4 legacy
-  // bypass (to_code(symbol.get_value())) and the --no-irep2-bodies escape hatch
-  // are gone — this is the only body path.
-  exprt roundtrip_body_storage = migrate_expr_back(symbol.get_value2());
-  // Re-attach the per-statement source locations the round-trip dropped from
-  // value operands, so goto_convert-generated instructions stay located.
-  restore_value_locations(roundtrip_body_storage, locationt());
-  const codet &code = to_code(roundtrip_body_storage);
-
   // The closing-brace location is the END_FUNCTION instruction's location; for
   // an empty function body it is the *only* located instruction, so losing it
   // leaves the whole function unlocated and passes keyed on instruction
   // location skip it (e.g. --branch-function-coverage stops counting the
-  // function entry point). code_block2t now carries #end_location through the
-  // round-trip (W1, esbmc/esbmc#4715), so read it straight off the body block.
+  // function entry point). code_block2t carries it (W1, esbmc/esbmc#4715).
+  const expr2tc &body2 = symbol.get_value2();
   locationt end_location;
-  if (code.get_statement() == "block")
-    end_location =
-      static_cast<const locationt &>(to_code_block(code).end_location());
+  if (is_code_block2t(body2))
+    end_location = to_code_block2t(body2).end_location;
   else
     end_location.make_nil();
 
@@ -1998,11 +1984,10 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
 
   // W1-loc keystone (esbmc/esbmc#4715): the body goes through the IREP2-native
   // dispatcher, which consumes code_*2t directly and inherits statement
-  // locations onto value operands. `code`/`end_location` above are still
-  // computed from the round-trip. The dispatcher aborts on a construct it
+  // locations onto value operands. The dispatcher aborts on a construct it
   // cannot convert (docs/roadmap/frontends-to-irep2.md §93), so
   // there is no whole-body fallback to goto_convert_rec.
-  if (!try_convert_body_native(symbol.get_value2(), f.body))
+  if (!try_convert_body_native(body2, f.body))
   {
     log_error(
       "goto_convert: native body conversion declined `{}'",

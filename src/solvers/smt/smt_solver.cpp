@@ -244,6 +244,27 @@ static void replace_name_in_body(
   });
 }
 
+/** Build a struct whose leaf members are fresh scalar symbols, appending the
+ *  leaves to @p leaves. A solver that flattens tuples cannot bind a struct
+ *  directly, so a quantifier binds the leaves instead. */
+static expr2tc make_bound_struct(
+  const type2tc &type,
+  size_t &counter,
+  std::vector<expr2tc> &leaves)
+{
+  if (!is_struct_type(type))
+  {
+    expr2tc leaf =
+      symbol2tc(type, fmt::format("__ESBMC_quantifier_{}", counter++));
+    leaves.push_back(leaf);
+    return leaf;
+  }
+  std::vector<expr2tc> members;
+  for (const type2tc &member_type : to_struct_type(type).members)
+    members.push_back(make_bound_struct(member_type, counter, leaves));
+  return constant_struct2tc(type, members);
+}
+
 /** Recursively expand any symbol in @p e that is a key in @p defs, replacing
  *  it with (a clone of) its associated forall/exists expression.  This
  *  inlines nested quantifier bodies so that replace_name_in_body can
@@ -1486,9 +1507,15 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       // Raise 2^shift, then multiply first operand by that value. If it's
       // negative, what to do? FIXME.
-      smt_astt powval = int_shift_op_array->select(this, shl.side_2);
-      args[1] = powval;
-      a = mk_mul(args[0], args[1]);
+      // The table stops at 2^63; a constant count past it is a real power
+      // (#11173). A symbolic count keeps the table, as a power of one is a
+      // nonlinear term every shift would carry.
+      if (
+        is_constant_int2t(shl.side_2) &&
+        to_constant_int2t(shl.side_2).value >= 64)
+        a = mk_shl(args[0], args[1]);
+      else
+        a = mk_mul(args[0], int_shift_op_array->select(this, shl.side_2));
     }
     else
     {
@@ -1895,8 +1922,18 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     // original SSA symbol would be wrong whenever it already has a
     // concrete value in the smt_cache (e.g. a loop counter reused as a
     // quantifier variable); a fresh name is always unassigned.
-    const expr2tc bound_symbol = symbol2tc(
-      symbol->type, fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
+    std::vector<expr2tc> bound_leaves;
+    expr2tc bound_symbol;
+    if (is_struct_type(symbol->type) && owned_tuple_api)
+      bound_symbol =
+        make_bound_struct(symbol->type, quantifier_counter, bound_leaves);
+    else
+    {
+      bound_symbol = symbol2tc(
+        symbol->type,
+        fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
+      bound_leaves.push_back(bound_symbol);
+    }
 
     // Inline any nested forall/exists definition so that
     // replace_name_in_body can substitute `bound_symbol` for the outer
@@ -1907,9 +1944,14 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     expand_quantifier_defs_in(expanded, forall_defs_);
 
     replace_name_in_body(symbol, bound_symbol, expanded);
+    if (!is_symbol2t(bound_symbol))
+      if (expr2tc simplified = expanded->simplify(); !is_nil_expr(simplified))
+        expanded = simplified;
 
-    a = mk_quantifier(
-      is_forall2t(expr), {convert_ast(bound_symbol)}, convert_ast(expanded));
+    std::vector<smt_astt> bound_asts;
+    for (const expr2tc &leaf : bound_leaves)
+      bound_asts.push_back(convert_ast(leaf));
+    a = mk_quantifier(is_forall2t(expr), bound_asts, convert_ast(expanded));
     break;
   }
   case expr2t::array_lambda_id:

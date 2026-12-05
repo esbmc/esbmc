@@ -182,10 +182,15 @@ goto_symext::goto_symext(
     memory_leak_check(options.get_bool_option("memory-leak-check")),
     no_reachable_memleak(options.get_bool_option("no-reachable-memory-leak")),
     no_assertions(options.get_bool_option("no-assertions")),
+    check_vacuity(options.get_bool_option("check-vacuity")),
     no_simplify(options.get_bool_option("no-simplify")),
     no_unwinding_assertions(options.get_bool_option("no-unwinding-assertions")),
     partial_loops(options.get_bool_option("partial-loops")),
     k_induction(options.is_kind()),
+    k_step(
+      k_induction || options.get_bool_option("incremental-bmc") ||
+      options.get_bool_option("falsification") ||
+      options.get_bool_option("termination")),
     base_case(options.get_bool_option("base-case")),
     forward_condition(options.get_bool_option("forward-condition")),
     inductive_step(options.get_bool_option("inductive-step")),
@@ -342,10 +347,12 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   memory_leak_check = sym.memory_leak_check;
   no_reachable_memleak = sym.no_reachable_memleak;
   no_assertions = sym.no_assertions;
+  check_vacuity = sym.check_vacuity;
   no_simplify = sym.no_simplify;
   no_unwinding_assertions = sym.no_unwinding_assertions;
   partial_loops = sym.partial_loops;
   k_induction = sym.k_induction;
+  k_step = sym.k_step;
   base_case = sym.base_case;
   forward_condition = sym.forward_condition;
   inductive_step = sym.inductive_step;
@@ -512,10 +519,11 @@ expr2tc goto_symext::materialise_old_snapshot(
   symbol.id = "symex::" + id2string(symbol.name);
   symbol.lvalue = true;
   symbol.mode = "C";
-  symbol.set_type(ns.follow(migrate_type_back(value->type)));
+  const type2tc type = ns.follow(value->type);
+  symbol.set_type(type);
   new_context.add(symbol);
 
-  expr2tc place = symbol2tc(migrate_symbol_type(symbol), symbol.id);
+  expr2tc place = symbol2tc(type, symbol.id);
   symex_assign(code_assign2tc(place, value), true, guard);
   return place;
 }
@@ -698,9 +706,15 @@ void goto_symext::symex_assign_symbol(
   if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
     return;
 
-  // put assignment guard in rhs
+  // The step records the guard read in the state before the write, as the rhs
+  // reads it; unrenamed, its L1 names would be free in the formula.
+  expr2tc step_guard = guard.as_expr();
   if (!guard.is_true())
-    rhs = if2tc(rhs->type, guard.as_expr(), rhs, lhs);
+  {
+    rhs = if2tc(rhs->type, step_guard, rhs, lhs);
+    cur_state->rename(step_guard);
+    do_simplify(step_guard);
+  }
 
   cur_state->rename(rhs);
   do_simplify(rhs);
@@ -737,8 +751,8 @@ void goto_symext::symex_assign_symbol(
   // Special case when the lhs is an array access, we need to get the
   // right symbol for the index
   expr2tc new_lhs = full_lhs;
-  if (is_index2t(new_lhs))
-    cur_state->rename(to_index2t(new_lhs).index);
+  for (expr2tc *e = &new_lhs; is_index2t(*e); e = &to_index2t(*e).source_value)
+    cur_state->rename(to_index2t(*e).index);
 
   if (is_member_ref2t(rhs))
     // In pointer-to-member, the following assignment will occur:
@@ -748,7 +762,7 @@ void goto_symext::symex_assign_symbol(
     return;
 
   guard2tc tmp_guard(cur_state->guard);
-  tmp_guard.append(guard);
+  tmp_guard.add(step_guard);
 
   // do the assignment
   target->assignment(

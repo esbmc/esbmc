@@ -25,6 +25,7 @@
 #include <util/expr/base_type.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/migrate.h>
+#include <util/expr/type_byte_size.h>
 #include <set>
 #include <unordered_set>
 #include <iostream>
@@ -350,7 +351,7 @@ static exprt cbmc_static_init_value(const symbolt &sym, const namespacet &ns)
   if (sym.is_extern)
     return nil_exprt();
 
-  type2tc type = migrate_type(sym.get_type());
+  type2tc type = migrate_symbol_type(sym);
   base_type(type, ns);
   return migrate_expr_back(gen_zero(type, true));
 }
@@ -442,10 +443,12 @@ static bool bridge_binary_entry_point(
   if (cbmc_additions && goto_functions.function_map.count("__CPROVER__start"))
     retarget_esbmc_main(goto_functions, "__CPROVER__start");
   else if (cbmc_additions)
-    log_warning(
-      "CBMC goto-binary support is experimental: no entry point to bridge "
-      "(no __CPROVER__start and no --function), so __ESBMC_main wraps the "
-      "boilerplate main and the verdict may be unsound.");
+  {
+    log_error(
+      "CBMC goto-binary has no entry point: no __CPROVER__start and no "
+      "--function. Pass --function <harness>.");
+    return true;
+  }
 
   return false;
 }
@@ -459,6 +462,10 @@ static bool bridge_binary_entry_point(
 // \param options - options to be passed through,
 // \param goto_functions - this is where the created GOTO program is stored.
 static void link_cbmc_libc_bodies(goto_functionst &goto_functions);
+static void assign_vla_sizes(
+  const contextt &context,
+  const std::unordered_set<irep_idt, irep_id_hash> &preexisting,
+  goto_functionst &goto_functions);
 static void default_kani_allocation(
   bool cbmc_binary,
   const contextt &context,
@@ -527,10 +534,14 @@ bool esbmc_parseoptionst::create_goto_program(
       default_kani_allocation(cbmc_binary, context, options);
 
       // Resolve CBMC's bodyless libc externals (ceil/floor/..., strlen/strcmp/
-      // strncmp) to the operational-model bodies the additions linked, before
-      // symex sees a bodyless call returning nondet.
+      // strncmp) and its library posix_memalign to the operational-model bodies
+      // the additions linked, before symex sees a bodyless call returning
+      // nondet.
       if (cbmc_additions)
         link_cbmc_libc_bodies(goto_functions);
+
+      if (cbmc_binary)
+        assign_vla_sizes(context, preexisting, goto_functions);
 
       if (
         bridge_binary_entry_point(
@@ -726,30 +737,46 @@ skip_property_classes(const cmdlinet &cmdline, goto_functionst &goto_functions)
 // args using the copied type's parameter names, which match the copied body
 // (goto-symex/engine/symex_function.cpp). The string bodies, and calloc's zero
 // fill, are byte loops, so a call with a symbolic length needs an `--unwind`
-// bound like any other loop.
+// bound like any other loop. posix_memalign is bridged even when it has CBMC's
+// library body (see below).
 static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
 {
   static const char *const libc[] = {
-    "ceilf",         "ceil",          "ceill",     "floorf",   "floor",
-    "floorl",        "truncf",        "trunc",     "truncl",   "roundf",
-    "round",         "roundl",        "copysignf", "copysign", "copysignl",
-    "fminf",         "fmin",          "fminl",     "fmaxf",    "fmax",
-    "fmaxl",         "fdimf",         "fdim",      "fdiml",    "modff",
-    "modf",          "modfl",         "rintf",     "rint",     "rintl",
-    "strlen",        "strcmp",        "strncmp",   "strcpy",   "strncpy",
-    "strcat",        "strncat",       "strchr",    "strrchr",  "__fpclassifyf",
-    "__fpclassifyd", "__fpclassifyl", "isalnum",   "isalpha",  "isblank",
-    "iscntrl",       "isdigit",       "isgraph",   "islower",  "isprint",
-    "fesetround",    "fegetround",    "ispunct",   "isspace",  "isupper",
-    "isxdigit",      "tolower",       "toupper",   "atoi",     "atol",
-    "strtol",        "calloc"};
+    "ceilf",         "ceil",          "ceill",          "floorf",
+    "floor",         "floorl",        "truncf",         "trunc",
+    "truncl",        "roundf",        "round",          "roundl",
+    "copysignf",     "copysign",      "copysignl",      "fminf",
+    "fmin",          "fminl",         "fmaxf",          "fmax",
+    "fmaxl",         "fdimf",         "fdim",           "fdiml",
+    "modff",         "modf",          "modfl",          "rintf",
+    "rint",          "rintl",         "strlen",         "strcmp",
+    "strncmp",       "strcpy",        "strncpy",        "strcat",
+    "strncat",       "strchr",        "strrchr",        "__fpclassifyf",
+    "__fpclassifyd", "__fpclassifyl", "isalnum",        "isalpha",
+    "isblank",       "iscntrl",       "isdigit",        "isgraph",
+    "islower",       "isprint",       "fesetround",     "fegetround",
+    "ispunct",       "isspace",       "isupper",        "isxdigit",
+    "tolower",       "toupper",       "atoi",           "atol",
+    "strtol",        "calloc",        "posix_memalign", "aligned_alloc"};
+
+  // CBMC's library posix_memalign (goto-instrument --add-library, which Kani
+  // runs) calls malloc and constrains no alignment; ESBMC's model does
+  // (#11427). CBMC's library has no aligned_alloc.
+  const auto replaces_cbmc_body =
+    [](const std::string &name, const goto_functiont &fn) {
+      return name == "posix_memalign" && !fn.body.instructions.empty() &&
+             has_prefix(
+               fn.body.instructions.front().location.get_file().as_string(),
+               "<builtin-library-");
+    };
 
   for (const char *name : libc)
   {
     auto bodyless = goto_functions.function_map.find(name);
     if (
       bodyless == goto_functions.function_map.end() ||
-      bodyless->second.body_available)
+      (bodyless->second.body_available &&
+       !replaces_cbmc_body(name, bodyless->second)))
       continue;
 
     auto bodied = goto_functions.function_map.find(std::string("c:@F@") + name);
@@ -761,6 +788,64 @@ static void link_cbmc_libc_bodies(goto_functionst &goto_functions)
     bodyless->second.body = bodied->second.body; // operator= fixes up targets
     bodyless->second.type = bodied->second.type;
     bodyless->second.body_available = true;
+  }
+}
+
+// The byte size of a VLA of type `type`, as generate_dynamic_size_vla computes
+// it, or nil when no dimension is variable or one is infinite.
+static expr2tc vla_byte_size(const type2tc &type, const namespacet &ns)
+{
+  const type2tc size_t2 = size_type2();
+  expr2tc bytes = constant_int2tc(size_t2, BigInt(1));
+  bool variable = false;
+  type2tc elem = type;
+  while (is_array_type(elem))
+  {
+    const array_type2t &arr = to_array_type(elem);
+    if (arr.size_is_infinite)
+      return expr2tc();
+    variable |= !is_constant_int2t(arr.array_size);
+    bytes = mul2tc(size_t2, bytes, typecast2tc(size_t2, arr.array_size));
+    elem = arr.subtype;
+  }
+  if (!variable)
+    return expr2tc();
+  return mul2tc(
+    size_t2, bytes, constant_int2tc(size_t2, type_byte_size(elem, &ns)));
+}
+
+// A CBMC goto-binary declares a VLA by its type alone. The bounds check on a
+// pointer into it reads DYNAMIC_SIZE, which generate_dynamic_size_vla assigns
+// on the native path and nothing assigns here (#11426). The additions in
+// `preexisting` went through goto_convert and are sized already.
+static void assign_vla_sizes(
+  const contextt &context,
+  const std::unordered_set<irep_idt, irep_id_hash> &preexisting,
+  goto_functionst &goto_functions)
+{
+  const namespacet ns(context);
+  for (auto &[name, fn] : goto_functions.function_map)
+  {
+    if (preexisting.count(name))
+      continue;
+    Forall_goto_program_instructions (it, fn.body)
+    {
+      if (!it->is_decl())
+        continue;
+      const code_decl2t &decl = to_code_decl2t(it->code);
+      const expr2tc bytes = vla_byte_size(decl.type, ns);
+      if (is_nil_expr(bytes))
+        continue;
+
+      expr2tc var = symbol2tc(decl.type, decl.value);
+      goto_programt::targett assign = fn.body.insert(std::next(it));
+      assign->type = ASSIGN;
+      assign->code =
+        code_assign2tc(dynamic_size2tc(address_of2tc(decl.type, var)), bytes);
+      assign->location = it->location;
+      assign->function = it->function;
+      it = assign;
+    }
   }
 }
 
@@ -877,6 +962,11 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "    memcpy((unsigned char *)d + sn, tail, dn - sn);\n"
     "  }\n"
     "}\n"
+    // cbmc_adapter's byte fill for __CPROVER_array_set through a pointer.
+    "void __cbmc_array_set_impl(void *d, unsigned char v)\n"
+    "{\n"
+    "  memset(d, v, __ESBMC_builtin_object_size(d, 0));\n"
+    "}\n"
     "extern int __fpclassifyf(float);\n"
     "extern int __fpclassifyd(double);\n"
     "extern int __fpclassifyl(long double);\n"
@@ -904,8 +994,10 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     "  (void *)tolower,   (void *)toupper,\n"
     "  (void *)atoi,      (void *)atol,     (void *)strtol,\n"
     "  (void *)calloc,    (void *)__cbmc_allocate_impl,\n"
+    "  (void *)posix_memalign, (void *)aligned_alloc,\n"
     "  (void *)__cbmc_is_fresh_impl, (void *)__cbmc_is_fresh_check_impl,\n"
     "  (void *)__cbmc_array_copy_impl, (void *)__cbmc_array_replace_impl,\n"
+    "  (void *)__cbmc_array_set_impl,\n"
     // cbmc_adapter's havoc_object target, which symex runs as an intrinsic
     // but goto_inline needs listed as a function.
     "  (void *)__ESBMC_havoc_object_unchecked,\n"

@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --check-vacuity
+^VERIFICATION UNKNOWN$
+vacuous discharge

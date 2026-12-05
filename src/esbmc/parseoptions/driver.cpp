@@ -44,6 +44,7 @@ extern "C"
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
 #include <goto-programs/partial_order_scope.h>
+#include <goto-programs/spin_loop_reduction.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/goto_k_induction.h>
@@ -216,9 +217,68 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
   return false;
 }
 
+/// A spin loop that never exits halts its thread under --partial-order, which
+/// the race and deadlock checks would miss: the race claims of the iterations
+/// it drops, and the wait itself.
+static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("spin-loop-reduction"))
+    return false;
+  if (!cmdline.isset("partial-order"))
+  {
+    log_error("--spin-loop-reduction needs --partial-order");
+    return true;
+  }
+  for (const char *incompatible :
+       {"data-races-check", "data-races-check-only", "deadlock-check"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error(
+        "--spin-loop-reduction cannot be combined with --{}", incompatible);
+      return true;
+    }
+  return false;
+}
+
+/// --rounds bounds the turns --partial-order's threads take, and
+/// --infer-rounds takes a bound every execution fits in. Their memory model
+/// has no race or deadlock claims yet.
+static bool rounds_conflicts(const cmdlinet &cmdline)
+{
+  const bool given = cmdline.isset("rounds");
+  if (!given && !cmdline.isset("infer-rounds"))
+    return false;
+  const char *flag = given ? "rounds" : "infer-rounds";
+
+  if (!cmdline.isset("partial-order"))
+  {
+    log_error("--{} needs --partial-order", flag);
+    return true;
+  }
+  if (given && cmdline.isset("infer-rounds"))
+  {
+    log_error("--rounds cannot be combined with --infer-rounds");
+    return true;
+  }
+  if (given && atoi(cmdline.getval("rounds")) < 1)
+  {
+    log_error("--rounds needs at least one round");
+    return true;
+  }
+  for (const char *incompatible :
+       {"data-races-check", "data-races-check-only", "deadlock-check"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error("--{} cannot be combined with --{}", flag, incompatible);
+      return true;
+    }
+  return false;
+}
+
 static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 {
-  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline);
+  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline) ||
+         rounds_conflicts(cmdline) || spin_loop_reduction_conflicts(cmdline);
 }
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a
@@ -543,6 +603,10 @@ int esbmc_parseoptionst::do_partial_order(
         options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
     return 1;
+  if (options.get_bool_option("spin-loop-reduction"))
+    log_status(
+      "--spin-loop-reduction replaced {} loops",
+      reduce_spin_loops(goto_functions, context));
   // Symex runs threads one after another, so the online interval domain
   // would hand one thread's writes to the next thread's loop guards.
   options.set_option("no-interval-symex-guard", true);

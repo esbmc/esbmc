@@ -4996,3 +4996,311 @@ Run: the 17 flag tests, 444 switch/label/goto/loop/temporary/4715 regressions ac
 `esbmc-cpp/cpp`, `esbmc-solidity` and `jimple`, and 928 unit tests, all passing. Not run: the full
 `-L esbmc` suite (over the 10 minute cap), SV-COMP, other solvers.
 
+
+## 95. A function compared with a string aborts in Z3 under the Python flag (2026-12-01)
+
+A stride sample of 830 CORE Python tests, run with and without `--python-irep2-adjust-only`,
+disagreed on one test: `github_8473` (`f is not s`, a function against a string). Under the flag
+Z3 stopped with "Sorts struct_type_pointer_struct and (Array (_ BitVec 2) (_ BitVec 8)) are
+incompatible". Legacy emits `&f == &s[0]`; the flag left `f == s`, because the equality arm of
+`python_adjust` only reconciled a Boolean with a number and nothing decayed the operands.
+
+The arm now takes the address of a code-typed operand and decays an array operand to `&a[0]` when
+either side has code type, which reproduces legacy's GOTO for this program. Other equalities are
+untouched. `irep2_func_str_compare{,_fail}` pin both verdicts; without the arm both fail.
+
+Run: the two new tests, `github_8473`, 82 of 84 `irep2*`/`python_irep2*` tests, and 1008 unit tests.
+The two failures (`irep2_only_class_attr_append{,_fail}`) need Bitwuzla, which this build lacks.
+Not run: SV-COMP, other solvers, the full Python suite.
+
+## 96. A second Python A/B stride sample: no verdict divergence (2026-12-02)
+
+§95's sample took 830 CORE Python tests. This one takes a disjoint 784 (every twelfth CORE test
+from the seventh, in directory order), runs each with and without `--python-irep2-adjust-only`
+under Z3 with the options of its `test.desc` and a 40 s limit, and compares the verdict line.
+
+No test changed verdict. Three tests differ otherwise:
+
+- `github_10365` (93 vs 96 properties) and `github_8373_dict_str_function_call_fail` (72 vs 71).
+  `--show-claims` lists the same 36 and 32 claims under both settings, except that legacy wraps a
+  `char` operand of an equality with a constant in `(signed int)` and the flag does not. The
+  property counts differ after symex, not in the claims the frontend emits.
+- `github_8966` gives `VERIFICATION SUCCESSFUL` under both, in 10 s on legacy and 37 s under the
+  flag. It hit the 40 s limit once under four parallel jobs, which is how it was noticed. It is a
+  slowdown to add to the `github_10501_fail` entry in Phase 3, not a verdict difference.
+
+The six `irep2*` tests in the sample pass the flag in their own `test.desc`, so the harness passed
+it twice and ESBMC rejected the command line; they are not divergences and are excluded.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP.
+
+## 97. A third Python A/B stride sample: no divergence (2026-12-02)
+
+§95 and §96 each found a difference. This sample takes every twenty-fourth CORE test under
+`regression/python` from the eleventh, in directory order: 392 tests. Each runs with the options of
+its `test.desc` and a 40 s limit, with and without `--python-irep2-adjust-only`, under Z3; the
+first `VERIFICATION` or `ERROR` line is compared. Tests whose own flags name `irep2` are skipped.
+
+No test differs in verdict, error or abort. The sample overlaps §96's by construction only where
+the two strides coincide. It does not measure property counts, claim lists or run time, so §96's
+two non-verdict findings are not extended or closed by it.
+
+Phase 3 still stands on the SV-COMP run and the two-solver gate. Not run: other solvers, SV-COMP,
+the rest of the Python suite.
+
+## 98. The coverage side-effect pass takes the guard as an expr2tc (2026-12-03)
+
+`goto_coverage_rm::remove_sideeffect` migrated each instrumented assertion's guard to a legacy
+`exprt`, called `remove_sideeffects`, and migrated it back. It now passes the guard to the
+`expr2tc` overload, which makes the same round trip only for a guard that has a side effect or is
+a ternary.
+
+`--goto-functions-only` output is identical before and after over the 197 regression inputs whose
+`test.desc` names a coverage or dead-code option. Only C++ inputs reach a side-effecting guard,
+for example `assert(c.next() == 3)`. `goto-coverage/cov_rm_sideeffect_guard` pins it: without the
+call, ESBMC dies with SIGSEGV on that input.
+
+Run: `-L goto-coverage` (148 of 150 pass; the two `negating_property_line_*` failures are an
+option this build does not register) and 1009 unit tests. Not run: SV-COMP, other solvers.
+
+## 99. Three goto-programs symbol writes take IREP2 directly (2026-12-03)
+
+`add_race_assertions` (the `__ESBMC_races_flag` value), `lower_longjmp` (the `$setjmp_token$` slot
+type) and `lift_call_expressions` (the declared callee type) each migrated an IREP2 value back to
+a legacy node only to hand it to `symbolt::set_value` / `set_type`. They now call the `expr2tc` /
+`type2tc` overloads, so the symbol stores the IREP2 form natively.
+
+`--goto-functions-only` output, timing lines aside, is identical before and after on
+`github_9906_dead_frame`, `github_9906_thread` and `github_10991_race_fail`, with and without
+`--data-races-check`. The change is behaviour-preserving, so no new test fails when it is reverted;
+the existing tests that reach these passes pin it. Not run: SV-COMP, other solvers.
+
+## 100. Transition-system symbol types take IREP2 directly (2026-12-03)
+
+`ts_extraction` (thread-local marker symbols) and `ts_flatten` (the `ts_location` local) migrated a
+`type2tc` back to a legacy type only to hand it to `symbolt::set_type`. They now call the `type2tc`
+overload and drop the unused `migrate.h` include.
+
+`--goto-functions-only` and `--symbol-table-only` output on `ts_pdr_branches` and
+`ts_pdr_branches_fail` is identical to master, though neither dump reaches these symbols (the
+flatten pass runs later). The change is behaviour-preserving, so no new test fails when it is
+reverted; the `ts_pdr` and `ts_bmc` regression tests reach both sites. Not run: SV-COMP, other
+solvers.
+
+## 101. The lifted-call temporary takes an IREP2 type directly (2026-12-03)
+
+`lift_call_expressions` migrated the call's `type2tc` result type back to a legacy type only to
+pass it to `symbol_generator::new_symbol`. It now calls the `type2tc` overload, which stores the
+type through `symbolt::set_type(type2tc)`, and drops the unused `migrate.h` include. This was the
+last `new_symbol` caller outside the frontends that converted an IREP2 type back first.
+
+The change is behaviour-preserving, so no new test fails when it is reverted; the
+`goto-transcoder` suite (464 tests, many of which print a `lifted` temporary under
+`--goto-functions-only`), `goto-binary` and `cbmc` (270 tests) reach the site and pass. Not run:
+SV-COMP, other solvers.
+
+## 102. Three clang-c entry-point symbol types are built as IREP2 (2026-12-03)
+
+`clang_c_maint` built the `__ESBMC_main` and `__ESBMC_static_destructors` function types and the
+`argv` string-length slot type as legacy `code_typet` / `uint_type()` only to migrate them forward
+into `symbolt::set_type`. It now builds the IREP2 form directly (`code_type2tc` with no arguments
+and an empty return, and `uint_type2()`), which is what `migrate_type` produced from those inputs.
+The `argv` string slot type and both symbol values are still legacy.
+
+`--symbol-table-only` and `--goto-functions-only` output, timing lines aside, is identical before
+and after on the `argc_argv*`, `atexit-1`, `github_1583_argv_smt_symex_guard`, `github_10239`,
+`github_10382` and `00_big_endian_01` inputs (also with `--argv-max-args 2`), and on `argc_argv`
+with `--no-library`, which reaches the static-destructors write (the C library otherwise defines the
+symbol first). The change is behaviour-preserving, so no new test fails when it is reverted. Not
+run: SV-COMP, other solvers.
+
+## 103. The symex snapshot symbol takes an IREP2 type directly (2026-12-03)
+
+`goto_symext::materialise_old_snapshot` migrated the snapshotted value's type back to a legacy
+type, followed it with `namespacet::follow(typet)`, stored that, and read the IREP2 form back
+through `migrate_symbol_type`. It now follows the IREP2 type with `namespacet::follow(type2tc)`,
+stores it through `symbolt::set_type(type2tc)` and uses it for the `symbol2tc`.
+
+For a non-symbol type both paths store `migrate_type(migrate_type_back(t))` against `t`; for a
+symbol type, `migrate_type(migrate_type_back(tag.get_type2()))` against `tag.get_type2()`. These
+are equal wherever `migrate_symbol_type`'s round-trip assertion holds. A temporary check comparing
+the two forms ran over the 529 regression tests that use `__ESBMC_old`, `--partial-order` or
+witness validation: 387 calls (signedbv, unsignedbv, pointer, struct, array), no divergence. None
+of them reached the function with a symbol type.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Storing `uint64`
+instead fails 42 of those tests (38 `partial_order_*` tests in `esbmc-unix`, `github_11230{,_fail}` and
+two `github_4219_old_in_forall*` contract tests), so the stored type is pinned.
+`witnesses_validate/reachsafety-correctnesswitness/github_10853_fail` fails identically on
+unmodified master with Z3. Not run: SV-COMP, other solvers.
+
+## 104. The contract checking wrapper reads the function type from IREP2 (2026-12-04)
+
+`code_contractst::generate_checking_wrapper` read the original function's legacy `code_typet`,
+followed a symbol return type with `namespacet::follow(typet)`, migrated it, followed the IREP2
+form again, and stored the legacy type on `__ESBMC_return_value`. The call to the original
+function migrated each legacy parameter type. Both steps now read `migrate_symbol_type` of the
+function: the return type is followed once with `namespacet::follow(type2tc)` and stored through
+`symbolt::set_type(type2tc)`, and the call arguments come from `code_type2t::arguments` and
+`argument_names`, which the code-type arm of `migrate_type` fills from the same parameter types and
+identifiers.
+
+`--goto-functions-only` output, which is printed after the contract pass and shows each wrapper,
+is identical before and after on the 562 inputs of `function_contract` and `python-contracts`, and
+so is the full output, counterexamples included, of the 243 `_fail` tests among them (process ids
+in abort messages aside).
+
+The legacy form of `__ESBMC_return_value`'s type is now `migrate_type_back` of the IREP2 type. A
+temporary probe compared it with the old stored type on the same 562 inputs: equal under `==` in
+all 426 calls, and under `full_eq` in 193. The other 233 differ only in comment attributes IREP2
+does not carry: `#cpp_type` on a `void` (225) or `bool` (3) return type, and `#location` on a
+struct and its components (5). So `--output-goto` binaries differ for those inputs; the verification
+output above does not.
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Dropping the
+`follow` fails 5 struct-return tests (`enforce_return_struct_*`, `struct_return_*`); reversing
+the argument order fails 68 `function_contract` tests. Run: `function_contract` (480),
+`python-contracts` (91), the contract tests in `loop-invariants` (5), `esbmc` and `z3` (2), and
+1017 unit tests, all passing. Not run: SV-COMP, other solvers, the rest of `loop-invariants`.
+
+## 105. The exception-state globals take IREP2 directly (2026-12-04)
+
+`create_exception_state_symbols` built the six `__ESBMC_exc_*` globals' types, their zero values
+and the three extern handler-function types as legacy nodes and stored them through
+`symbolt::set_type(typet)` / `set_value(exprt)`. It now builds the IREP2 types (`get_bool_type()`,
+`size_type2()`, `pointer_type2tc(get_empty_type())`, a no-argument `code_type2tc`) and stores
+`gen_zero(type2tc)`. `remove_exceptions`' `init_globals` migrated each global's type back only to
+call the legacy `gen_zero` and migrate the result forward; it now calls `gen_zero(type2tc)`.
+
+`--goto-functions-only` output is identical before and after on 387 inputs (the 190
+`try_catch` tests, 47 other C++ tests that throw, and 150 Python tests that raise or catch), and
+`--symbol-table-only` on the 150 Python inputs, 7 of which list the globals (temporary directory
+names and pointer-valued temporary names aside).
+
+The change is behaviour-preserving, so no new test fails when it is reverted. Seeding the globals
+with `gen_one` fails 181 of the 190 `try_catch` tests; storing `gen_one` as the symbol value, which
+`intrinsic_init_thread_local` reads for each spawned thread, fails 10 of the 17 threaded exception
+tests. Run: `esbmc-cpp/try_catch` (190), the 197 other inputs above (all pass except four Python
+tests that exceed a 60 s cap with identical GOTO), and 1017 unit tests. Not run: SV-COMP, other
+solvers, the full suite.
+
+`make_exception_storage` still stores a legacy type and value: the legacy `gen_zero` returns nil
+for a symbol type (and a struct with a nil member for a symbol-typed member), where
+`gen_zero(type2tc)` aborts, so switching it needs the thrown types followed first.
+
+## 106. The `--assign-param-nondet` temporaries take IREP2 types directly (2026-12-04)
+
+`assign_params_as_non_det` built the types of its two temporaries as legacy nodes: `p#temp` from the
+legacy pointer parameter's subtype, followed one level through the tag symbol's `get_type()`, and
+`p#temp_bool` as `bool_typet()`. `get_default_symbol` now takes a `type2tc`: the pointee comes from
+the IREP2 pointer subtype the pass already reads, followed one level through the tag symbol's
+`get_type2()`, and the flag is `get_bool_type()`. The IREP2 form of both symbols is unchanged,
+since the tag symbol's `get_type2()` is `migrate_type` of the same legacy type the old path stored.
+
+`--goto-functions-only`, `--symbol-table-only` and the full verification output are identical
+before and after, timing lines aside, on `github_2083_1` and on probes with `int *`, `struct *`,
+`union *`, a self-referential struct, `int **`, `const char *`, an array parameter, `enum *`,
+`double *`, `_Bool *`, `void *`, a function pointer and, in C++, class, derived-class, template
+and reference parameters. The legacy form of `p#temp`'s type is now `migrate_type_back` of the
+IREP2 type, so it lacks attributes IREP2 does not carry: `#location`, a union's natural
+`alignment`, and a C++ class's `methods`, `access` and `is_vtptr`. `--output-goto` binaries differ
+for those inputs; reloading them gives the same verification output. No test pins that difference.
+
+`assign_param_nondet_ptr_{struct,int}` pin the temporaries' types in the GOTO dump: dropping the
+follow fails the struct test, typing the flag as `int` fails both, and typing `p#temp` as the
+pointer fails the int test. Before this, no test reached the pointer branch of the pass.
+
+Not changed: on master the guard `IF !p#temp_bool` is inserted before the flag's `DECL` and
+assignment, so it reads the flag before it is declared. That is the pass's instruction order, not
+its types, and is left for a separate fix.
+
+Not run: SV-COMP, other solvers, the full `-L esbmc` suite.
+
+## 107. The CBMC reader's rounding mode and the symex guard symbol take IREP2 (2026-12-04)
+
+`read_cbmc_goto_object` defined `c:@__ESBMC_rounding_mode`, when no earlier step had, with the
+legacy `int_type()` and `gen_zero(int_type())`. It now stores `int_type2()` and
+`gen_zero(int_type2())`, which is what `migrate_type` / `migrate_expr` produced from those inputs,
+and drops the `expr_util.h` include it no longer uses. The `reachability_treet` constructor stored
+the `execution_statet::guard_execution_name` symbol's type as `bool_typet()`; it now stores
+`get_bool_type()`.
+
+Under the driver the rounding-mode branch is not reached: `synthesize_cprover_additions` defines
+the symbol first, and `--no-cprover-additions` stops at "main symbol not found". The
+`read_cbmc_goto_object` unit test calls the reader with no C frontend, and now checks the type
+(IREP2 and legacy views) and the zero value. Storing `gen_one` or `uint_type2()` fails it; on
+master the `gen_one` mutant passed, since the test checked only the type id.
+
+Nothing reads the guard symbol's stored type: `execution_statet::get_guard_identifier` builds its
+`symbol2tc` with `get_bool_type()`, and storing `get_uint_type(32)` instead changes no verdict on
+the 856 `esbmc` and `esbmc-unix` tests that create a thread. No test pins it, as in §100.
+
+Run with Z3: unit (1019), `goto-transcoder` (470), `cbmc` (268), and the 856 threaded tests, all
+passing except `github_6831_smt_during_symex_{crash,safe}`, which request Bitwuzla (not built
+here) and give the expected verdicts with Z3 before and after. Not run: SV-COMP, other solvers,
+the full suite.
+
+## 108. Seven symbol-type reads in goto-programs and symex take the stored IREP2 form (2026-12-04)
+
+Seven sites read a symbol's legacy type only to migrate it forward: `lower_longjmp`'s `global`,
+`remove_exceptions`' `mk_global`, its two `direct_base_offset` lookups of a derived class's tag
+and its vtable symbol, `intrinsic_init_thread_local`'s left-hand side, and
+`execution_statet::partial_order_exit`'s read of `__ESBMC_pthread_end_values`. They now call
+`migrate_symbol_type`, which returns the stored `get_type2()` and, in an asserting build, checks
+that it survives the legacy round trip. When the legacy form was written last, `get_type2()` is
+`migrate_type(get_type())` by construction; when the IREP2 form was, the two agree wherever that
+round trip is stable.
+
+A temporary probe compared `migrate_type(get_type())` with `get_type2()` at each site over 614
+regression inputs (`longjmp` users, `__thread` users, `--partial-order` tests, `try_catch` and the
+other C++ tests that throw): 7 261 calls, every site reached (`longjmp` 64, `mk_global` 1 392,
+derived-tag lookups 239, vtable 20, thread-local seed 5 029, end values 517), no mismatch. The full
+verification output of the same inputs matches master, aside from timing lines, witness UUIDs, the
+order of `--parallel-solving` log lines, and four inputs that hit a 60 s cap on master's run but
+not on this one.
+
+`thread_local_struct_seed{,_fail}` pin the per-thread seed of a struct-typed `__thread` global with
+a non-zero initialiser, which the existing `int`-typed tests did not: skipping the seed fails the
+first, and seeding with zero fails the first and makes the second pass.
+
+Not changed: `intrinsic_init_thread_local` still reads the initial value from the legacy
+`get_value()` and falls back to the legacy `gen_zero`, which returns nil for a symbol type where
+`gen_zero(type2tc)` aborts (the same blocker as `make_exception_storage`, §105).
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 109. The CBMC static-init zero value reads the stored IREP2 symbol type (2026-12-04)
+
+`cbmc_static_init_value` in `esbmc/parseoptions/goto_program.cpp` built the zero value of a
+global without an initialiser from `migrate_type(sym.get_type())`. It now calls
+`migrate_symbol_type(sym)`, as the other symbol-type reads do. `base_type` resolves symbol types in
+the copy, so the stored type is not modified.
+
+The 392 `goto-transcoder/cbmc*` tests and the `github_2175*` and `goto_binary*` tests pass. Giving
+the zero value a fixed `uint8` type instead fails one `goto-transcoder/cbmc*` test, so no new test.
+The `is_code()` and `is_empty()` filters above still read the legacy type.
+
+## 110. Contract parameter types come from the function's IREP2 code type (2026-12-04)
+
+Six sites in `contracts.cpp` read a function's parameters from the legacy `code_typet` and migrated
+each argument type: `instantiate_target`, the pointer-field and pointer-deref assigns snapshots,
+`generate_replacement_at_call` (the clause substitution and the pointer-havoc loop) and
+`add_pointer_validity_assumptions`. They now read `argument_names`, `arguments` and
+`argument_base_names` of `migrate_symbol_type(func)`. `migrate_type` of a code type builds exactly
+those three vectors from the legacy argument identifiers, types and `#base_name`, and only a legacy
+`pointer` migrates to `pointer2t`, so `is_pointer_type` replaces `is_pointer()` with no change.
+
+The `--goto-functions-only` output of all 480 `function_contract` tests is identical before and
+after. Run with Z3: `function_contract` 480/480, unit 1033/1033.
+
+Mutation check: typing the `instantiate_target` symbol as `uint8` changes 5 dumps; matching `this`
+against another name in the receiver branch changes 4. Typing the `generate_replacement_at_call`
+clause-substitution symbol as `uint8` changes no verdict (`replace_symbol_in_expr` does not depend
+on it), but aborting there fails tests, so the site is reached and the read is not pinned by type.
+No new test: the existing suite pins the behaviour.
+
+Not changed: `havoc_function_parameters` has no caller and was left alone. Five sites that pass
+the legacy `argumentst` on to helpers (`fresh_param_index` and the `is_fresh` separation code,
+around the `__ESBMC_old` region snapshot) still read legacy types.
+
+Not run: SV-COMP, other solvers, the full suite.
