@@ -7759,17 +7759,18 @@ static exprt columns_as_matrix(const std::vector<std::vector<exprt>> &columns)
 
 // |m x - b| within lapack_tolerance (2n ||m|| max|x| + |b|), the backward
 // error of the solution x of m x = b, unless that bound or x is not finite.
+// `norms` holds ||m|| (infinity norm) and max|b|.
 void numpy_call_expr::bind_backward_residual(
   const std::vector<std::vector<exprt>> &m,
   const std::vector<exprt> &x,
   const std::vector<exprt> &b,
-  const exprt &rhs_norm)
+  const std::pair<exprt, exprt> &norms)
 {
   const exprt order = from_double(2.0 * m.size(), double_type());
   const exprt reach = ieee_op(
     "ieee_add",
-    product({order, infinity_norm(m), largest_magnitude(x)}),
-    rhs_norm);
+    product({order, norms.first, largest_magnitude(x)}),
+    norms.second);
   const exprt bound = ieee_op(
     "ieee_add",
     product({from_double(lapack_tolerance, double_type()), reach}),
@@ -7839,7 +7840,7 @@ exprt numpy_call_expr::runtime_inverse(
           det),
         bound,
         unbounded);
-    bind_backward_residual(m, column, target, rhs_norm);
+    bind_backward_residual(m, column, target, {norm, rhs_norm});
     columns.push_back(column);
   }
   return b.empty() ? columns_as_matrix(columns) : double_array(columns.front());

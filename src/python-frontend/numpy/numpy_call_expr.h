@@ -588,7 +588,7 @@ private:
     const std::vector<std::vector<exprt>> &m,
     const std::vector<exprt> &x,
     const std::vector<exprt> &b,
-    const exprt &rhs_norm);
+    const std::pair<exprt, exprt> &norms);
   exprt clustered_eigen_pairs(const std::vector<std::vector<double>> &m);
   std::vector<exprt> separated_column(
     const std::vector<std::vector<double>> &m,
