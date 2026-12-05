@@ -45,10 +45,12 @@ struct eigen_bounds
 };
 
 // The same bounds as expressions, which constrain nothing when `excused`.
-// A rotation or reflection of a plane, as numpy_call_expr::turn makes it.
-struct plane_turn
+// The coefficients q[j][c] of vector c over a basis of a space, as
+// numpy_call_expr::turn makes them, and whether the last vector is flipped.
+struct space_turn
 {
-  exprt a, b, flip;
+  std::vector<std::vector<exprt>> q;
+  exprt flip;
 };
 
 // The numpy.linalg routes over a matrix known only at run time. Each models
@@ -523,6 +525,10 @@ private:
     const dense_spectrum::matrix &vectors,
     const std::vector<bool> &boxed,
     double radius);
+  void relate_singular_vectors(
+    const std::vector<std::vector<double>> &m,
+    const std::array<exprt, 3> &factors,
+    const std::vector<std::size_t> &columns);
   void relate_free_vectors(
     const std::vector<std::vector<double>> &m,
     const exprt &factor,
@@ -534,19 +540,20 @@ private:
     const dense_spectrum::matrix &rest,
     std::size_t rank,
     double radius);
-  plane_turn turn();
-  std::vector<std::vector<exprt>> plane_vectors(
-    const dense_spectrum::matrix &plane,
+  space_turn turn(std::size_t dimension);
+  std::vector<std::vector<exprt>> space_vectors(
+    const dense_spectrum::matrix &basis,
     std::size_t count,
     double tilt,
-    const plane_turn &turn);
+    const space_turn &turn);
   void determined_vectors(
     const dense_spectrum::singular_system &system,
     const std::vector<bool> &pairs,
     double radius,
     std::vector<std::vector<exprt>> &us,
     std::vector<std::vector<exprt>> &vs,
-    std::array<std::vector<bool>, 2> &boxed);
+    std::array<std::vector<bool>, 2> &boxed,
+    std::vector<std::size_t> &free_columns);
   exprt linalg_decomposition(
     const std::string &function,
     const std::vector<std::vector<double>> &m);

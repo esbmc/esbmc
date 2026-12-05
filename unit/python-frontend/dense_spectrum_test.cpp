@@ -336,6 +336,32 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+  "singular_system_of spans three-dimensional singular spaces",
+  "[dense_spectrum]")
+{
+  SECTION("a triple singular value")
+  {
+    const matrix a = {{0, 2, 0}, {0, 0, 2}, {2, 0, 0}};
+    const auto system = dense_spectrum::singular_system_of(a, true);
+    REQUIRE(system.rank == 3);
+    for (double sigma : system.sigma)
+      REQUIRE(std::fabs(sigma - 2) < 1e-15);
+    require_orthonormal(system.u);
+    require_orthonormal(system.v);
+    require_reconstructs(a, system);
+  }
+  SECTION("a null space of three dimensions")
+  {
+    const matrix a = {{0, 0, 3, 4}};
+    const auto system = dense_spectrum::singular_system_of(a, true);
+    REQUIRE(system.rank == 1);
+    REQUIRE(system.v_rest.size() == 3);
+    require_orthonormal(system.v_rest, {system.v[0]});
+    require_reconstructs(a, system);
+  }
+}
+
 TEST_CASE("close spectra keep their computed values", "[dense_spectrum]")
 {
   SECTION("symmetric eigenvalues a small gap apart stay apart")
