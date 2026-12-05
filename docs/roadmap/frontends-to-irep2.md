@@ -5411,3 +5411,16 @@ and 1 of 39 `esbmc` C++ tests. No new test.
 Not changed: the `read_bin_goto_object` and `read_cbmc_goto_object` sites, which test symbols read
 from foreign goto binaries before an IREP2 form is guaranteed. Not run: SV-COMP, other solvers, the
 full suite.
+
+## 118. Two more symbol-type tests read the IREP2 type (2026-12-05)
+
+`warn_undefined_external_symbols` (esbmc driver) and `class_has_method` (Python builtins in
+goto-symex) now test `is_code_type(migrate_symbol_type(sym))` instead of `get_type().is_code()`.
+
+Evidence, Z3: unit tests 1036/1036, `regression/cbmc` 307/307, `github_1424*`, `hasattr` and
+`github_6739*` Python tests 17/17. Inverting the two predicates fails `github_1424` and
+`github_1424_fail` (2/2) and `github_8457_hasattr_method{,_fail}` (2/15 of the hasattr set).
+
+Not changed: `cbmc_static_init_value`'s `is_code()`/`is_empty()` test, which no regression test
+pins (inverting it left `regression/cbmc` green), so a migration there would be unverified.
+Not run: SV-COMP, other solvers, the full suite.
