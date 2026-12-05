@@ -7042,8 +7042,8 @@ dot_double(const std::vector<exprt> &a, const std::vector<exprt> &b);
 
 // eig of a symmetric matrix with a cluster of eigenvalues: those as
 // symmetric_eigenvalues bounds them, with their multiplicities, in any order,
-// each with a unit vector. LAPACK may return any vector of a cluster's
-// invariant subspace, not necessarily orthogonal to the others of the
+// each with a vector that is not normalised. LAPACK may return any vector of a
+// cluster's invariant subspace, not necessarily orthogonal to the others of the
 // cluster. Its pair (w, v) is exact for A + E, ||E|| <= r, so for an
 // eigenpair (lambda, u) of A, (lambda - w) u.v = -u.Ev: v is within
 // r / |lambda - w| of orthogonal to u, which bounds it where w is far from
@@ -7085,8 +7085,9 @@ exprt numpy_call_expr::clustered_eigen_pairs(
     constant_matrix_entries(m), values, columns, std::nullopt);
 }
 
-// A unit vector for the eigenvalue re + i im, as clustered_eigen_pairs
-// bounds it: real for a real eigenvalue, each part of a component within 1,
+// A vector for the eigenvalue re + i im, as clustered_eigen_pairs bounds it,
+// not normalised and possibly zero: real for a real eigenvalue, each part of
+// a component within 1,
 // and orthogonal to within r / (close_width / 2) to the eigenvectors of the
 // eigenvalues of m at least close_width / 2 from re.
 std::vector<exprt> numpy_call_expr::separated_column(
