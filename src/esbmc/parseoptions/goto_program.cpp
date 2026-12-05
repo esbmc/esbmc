@@ -913,6 +913,7 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     // lift_call_expressions().
     "__SIZE_TYPE__ __ESBMC_builtin_object_size(const void *, int);\n"
     "void __ESBMC_havoc_object_unchecked(void *);\n"
+    "void __ESBMC_havoc_target(void *);\n"
     "_Bool __cbmc_is_fresh_check_impl(void *q, __SIZE_TYPE__ n)\n"
     "{\n"
     "  if (q == 0)\n"
@@ -997,6 +998,7 @@ bool esbmc_parseoptionst::synthesize_cprover_additions(
     // cbmc_adapter's havoc_object target, which symex runs as an intrinsic
     // but goto_inline needs listed as a function.
     "  (void *)__ESBMC_havoc_object_unchecked,\n"
+    "  (void *)__ESBMC_havoc_target,\n"
     "  (void *)fesetround, (void *)fegetround,\n"
     "};\n"
     "int main(void) { return 0; }\n";
