@@ -1,9 +1,10 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a Bitwuzla failure in `--rounds` fixed in review. Phase 0 is
+decision; a Bitwuzla failure in `--rounds` fixed in review; race checks on
+scalar locals of main that thread arguments point to in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -41,7 +42,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-04.
+**Last updated:** 2026-12-05.
 
 ## 1. Goal
 
@@ -615,8 +616,10 @@ Done, item 4, second part: a thread argument may
 point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
-declared again in a loop, a local of another function and `--data-races-check`
-are still rejected (`partial_order_thread_arg_local*`).
+declared again in a loop and a local of another function are still rejected
+(`partial_order_thread_arg_local*`). `--data-races-check` claims races on a
+scalar local, but not on the hidden object that marks its lifetime; an array
+or struct local is still rejected under it (`partial_order_race_thread_arg_local*`).
 
 Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the

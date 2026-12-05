@@ -613,7 +613,9 @@ void memory_model_sct::data_races()
 {
   for (const auto &[object, write_ids] : writes)
   {
-    if (is_atomic_object(object))
+    // The __ESBMC_po_ objects are the encoding's, not the program's memory.
+    if (
+      is_atomic_object(object) || id2string(object).starts_with("__ESBMC_po_"))
       continue;
     std::set<size_t> accesses(write_ids.begin(), write_ids.end());
     if (auto it = reads.find(object); it != reads.end())
