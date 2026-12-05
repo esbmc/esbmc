@@ -14041,6 +14041,25 @@ named `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` and
 builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus, a 32-bit build
 (the sandbox's clang cannot build the 32-bit C model).
 
+**The fold, widened to an index read from another array (2026-12-05, Linux
+x86-64, Release, Z3 only, Ubuntu 24.04, master `ad345451c`).** The index of a
+carried read may now be a read of a symbol or constant array (`is_carried_index`
+accepts an index2t that `is_carried_pointer_read` accepts), so
+`(uintptr_t)ptrs[tab[(j + c) % N]]` folds. The currency check already walks
+every L2 symbol in the source, `tab` included. Probe: N = 16 nondet globals, a
+`tab` of constants, C blocks of `uintptr_t a = (uintptr_t)ptrs[tab[(j + c) %
+N]]; s += *(int *)a;`, `s != 123456789 || nondet_int()` asserted, flags of
+section 16.6 with `--no-slice`, "Runtime decision procedure", one run each,
+master / change, N, C = 16, 4 / 16, 8: 3.57 / 1.55 s, 39.4 / 3.56 s; verdicts
+unchanged (`FAILED`). `int_to_ptr` symbols: 161 / 0 and 321 / 0.
+`q6_uintptr_array_index_fold_formula` has 13 on master and 0 with the change;
+`q6_uintptr_array_index_stale{,_fail}` (the index array and both elements
+reassigned after the cast) pass on both. The 52 tests matching `q6_*`,
+`ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` and
+`github_9785_{push,formula}*` pass; `ctest -L 'esbmc/'`, cut at the 10-minute
+cap after 892 of 4,038 tests, fails only `02_eureka23` and `gcc_popcount_01`,
+which need Boolector. Not done: SV-COMP, Bitwuzla, the full corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
