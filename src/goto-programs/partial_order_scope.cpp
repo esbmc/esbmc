@@ -71,6 +71,7 @@ bool is_supported_thread_call(const std::string &name)
     "sem_destroy",
     "sem_post",
     "sem_trywait",
+    "sem_timedwait",
     "sem_wait_nocheck",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
@@ -105,6 +106,7 @@ std::string pthread_counterpart(const std::string &name)
     {"thrd_sleep", "__ESBMC_yield"},
     {"mtx_init", "pthread_mutex_init"},
     {"mtx_lock", "pthread_mutex_lock"},
+    {"mtx_timedlock", "pthread_mutex_lock"},
     {"mtx_unlock", "pthread_mutex_unlock"},
     {"mtx_trylock", "pthread_mutex_trylock"},
     {"mtx_destroy", "pthread_mutex_destroy"},
@@ -112,6 +114,7 @@ std::string pthread_counterpart(const std::string &name)
     {"cnd_signal", "pthread_cond_signal"},
     {"cnd_broadcast", "pthread_cond_broadcast"},
     {"cnd_wait", "pthread_cond_wait_nocheck"},
+    {"cnd_timedwait", "pthread_cond_wait_nocheck"},
     {"cnd_destroy", "pthread_cond_destroy"},
     {"call_once", "pthread_once"}};
   auto it = counterparts.find(name);
