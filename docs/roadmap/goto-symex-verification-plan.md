@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-04; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-05; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13557,6 +13557,23 @@ branch there when `is_flat_integer_struct(base->type, ns)` holds. It must keep
 unchanged, and needs a build to compare verdicts on `intptr_struct_store{,_fail}`
 and `github_9785_*` before and after. Next run: take this item on a machine
 that can build.
+
+**Item 2, build recovered and baseline re-measured (2026-12-05, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `ad345451c`).** The build
+works once `apt-get update` succeeds: `libboost-all-dev libz3-dev z3
+libclang-18-dev llvm-18-dev libclang-cpp18-dev libc6-dev-i386` are enough for
+`-DENABLE_Z3=On` (without the i386 headers `clib32.goto` fails on
+`bits/libc-header-start.h`). Probe: `int` members, eight stores at a nondet
+base, `--no-slice --unwind 1 --smt-formula-only`, 30 assignments, one run each,
+"Symex completed", M = 128 / 256 / 512 / 1024 / 2048: 0.15 / 0.34 / 0.83 / 2.17 /
+5.28 s (x2.2 to x2.6 per doubling). At M = 4 the store is already one `WITH`
+whose element has one guarded `if` per member (`.m0=SAME-OBJECT(...) && off %
+128 < 32 && off % 128 == 0 ? s : 0`), so a byte-update route replaces those
+arms, and its offset is the `off` in them. Recovering `off` from the arms'
+conditions is fragile; the construction site is
+`construct_from_dyn_struct_offset`, which knows the offset and the struct, and
+needs the access mode to emit a byte-update target for a flat-integer struct
+there. That is the design this item still needs. Nothing was changed.
 
 **Item 2 as byte stores, measured and not kept (2026-12-03, Linux x86-64,
 Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `cb52933f6`).** The
