@@ -1170,8 +1170,12 @@ static expr2tc migrate_pointer_ok(const exprt &expr)
   constant_exprt kind(size_t_type);
   kind.set_value(integer2binary(
     esbmc_object_size_whole, atoi(size_t_type.width().as_string().c_str())));
+  // Through void *, as CBMC's own __CPROVER_OBJECT_SIZE passes it: an
+  // `&s.m` operand is otherwise sized as the member, while the offset below
+  // counts from the start of s, so `__CPROVER_r_ok(&s.b, 1)` failed (#11477).
+  const exprt whole = typecast_exprt(expr.op0(), pointer_typet(empty_typet()));
   expr2tc extent = invoke_intrinsic(
-    "c:@F@__ESBMC_builtin_object_size", size_t_type, {expr.op0(), kind});
+    "c:@F@__ESBMC_builtin_object_size", size_t_type, {whole, kind});
 
   // pointer_offset2t requires a signed, address-width result type -- the same
   // rule the __CPROVER_POINTER_OFFSET case follows. Taking the type from the
