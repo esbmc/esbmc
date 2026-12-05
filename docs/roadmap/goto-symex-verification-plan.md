@@ -13887,6 +13887,27 @@ share no subterms; a count of nodes visited per walk against M settles it
 before any fix. Nothing was changed. Not done: that count, the handover,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, nodes per walk counted (2026-12-05, Linux x86-64, Release, Z3 4.8.12,
+Ubuntu 24.04, LLVM 18, master `55ed6ab5d`).** The previous entry's untested
+point. A temporary, uncommitted counter in `symex_assign_symbol` walked the rhs
+of each store to `ports` before `rename`, after it and after `do_simplify`, and
+counted nodes as a tree and as distinct `expr2t *` (the DAG). `arr` probe from
+`scripts/perf/s9785_probe.py`, eight stores, `--no-slice --unwind 1
+--smt-formula-only`, M = 32 / 64 / 128, "Symex completed" 0.23 / 1.00 / 2.07 s.
+Seven of the eight merged values have tree 68,771 / 137,603 / 275,267 nodes and
+DAG 17,431 / 34,839 / 69,655: both linear in M, about 2,150 tree and 545 DAG
+nodes per member, and a tree/DAG ratio of 4. The eighth, the last store, has
+tree 104,196 / 278,084 / 834,756 (x2.7, x3.0 per doubling) against DAG 17,496 /
+34,968 / 69,912 (linear), a ratio of 6 / 8 / 12. So each walk is Θ(M) in shared
+nodes, as the floor says, and the walks `assignment`, `rename` and `do_simplify`
+make are unmemoised, so they pay the tree size; for the last store that size is
+superlinear in M because the store reads the earlier ones, which are shared.
+That is a candidate for the super-linear `arr` time, and it makes a memoised
+walk (or keeping the merged value out of those walks) the design to try, not
+item 2. Not tested: whether memoising `rename` or `do_simplify` by node pointer
+removes the time. Nothing in the engine changed. Not done: that, the handover,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
