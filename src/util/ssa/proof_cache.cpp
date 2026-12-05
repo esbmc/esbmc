@@ -166,6 +166,7 @@ proof_cache_context(const optionst &options, const std::string &build_identity)
     "file-output",
     "log-message",
     "quiet",
+    "statistics",
     "verbosity"};
   for (const auto &[name, value] : options.option_map)
   {
