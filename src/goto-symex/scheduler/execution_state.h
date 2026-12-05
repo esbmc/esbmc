@@ -415,6 +415,10 @@ public:
    *  threads. */
   expr2tc shared_heap_live(const expr2tc &object) override;
 
+  /** --partial-order: the size of a heap object that threads share, read
+   *  from a hidden event object if symex has not run its allocation yet. */
+  expr2tc shared_heap_size(const expr2tc &object) override;
+
   /** --partial-order: freeing a heap object that threads share also writes
    *  its liveness. */
   void invalidate_object(const expr2tc &ptr) override;
@@ -523,39 +527,46 @@ public:
 
   /** --partial-order: if \p lhs is a shared global pointer, add what it now
    *  points to to its targets. Aborts if that is not null, a global or a
-   *  heap object main allocates. */
+   *  heap object. */
   void collect_pointer_targets(const expr2tc &lhs);
 
   /** --partial-order: whether \p e, at L0, is a global, a shared local or a
    *  shared heap object, whose accesses are events. */
   bool is_event_object(const expr2tc &e) const;
 
-  /** --partial-order: record who allocated each heap object past the first
-   *  \p before of dynamic_memory and, if a pointer's targets name it, its
-   *  nondet contents as a write. */
+  /** --partial-order: record each heap object past the first \p before of
+   *  dynamic_memory and, if a pointer's targets name it, its nondet contents,
+   *  size and liveness as writes. Aborts under --memory-leak-check if a
+   *  thread other than main allocates it. */
   void record_allocations(size_t before);
 
-  /** --partial-order: write each shared heap object, as nondet contents and
-   *  not live, at the start of main, so that a read before its allocation,
-   *  through a pointer that does not point to it then, has a write to read
-   *  from. */
+  /** --partial-order: write each shared heap object, as nondet contents, a
+   *  nondet size and not live, at the start of main, so that a read before
+   *  its allocation, through a pointer that does not point to it then, has a
+   *  write to read from. */
   void record_heap_initial_writes();
 
   void write_nondet(const expr2tc &object);
 
-  /** --partial-order: make \p heap, which \p holder points to, an event
-   *  object, and run symex again if it was not one. Aborts if main did not
-   *  allocate it. */
-  void share_heap_object(const irep_idt &heap, const std::string &holder);
+  /** --partial-order: make \p heap an event object, and run symex again if
+   *  it was not one. */
+  void share_heap_object(const irep_idt &heap);
 
   /** --partial-order: if \p instruction is a pthread_create whose argument
    *  is a pointer, share the heap objects it may point to. Aborts if it may
    *  point to anything but null, a heap object or an event object. */
   void share_thread_arg_targets(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: the hidden event object \p name, of type \p type. */
+  expr2tc hidden_object(const std::string &name, const type2tc &type) const;
+
   /** --partial-order: the hidden event object that holds whether the local
    *  or heap object \p object is live. */
   expr2tc live_object(const irep_idt &object) const;
+
+  /** --partial-order: the hidden event object that holds the size of the
+   *  heap object \p object. */
+  expr2tc size_object(const irep_idt &object) const;
 
   /** --partial-order: write \p value to the hidden event object \p flag, as
    *  an update of \p old if that is not nil. */
@@ -1003,7 +1014,7 @@ public:
           ? std::shared_ptr<state_hashing_level2t>(
               new state_hashing_level2t(*this))
           : std::shared_ptr<ex_state_level2t>(new ex_state_level2t(*this)),
-        options) {};
+        options){};
 
   dfs_execution_statet(const dfs_execution_statet &ref) = default;
   std::shared_ptr<execution_statet> clone() const override;
