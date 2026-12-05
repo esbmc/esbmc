@@ -4376,10 +4376,9 @@ code_contractst::materialize_old_snapshots_at_callsite(
 {
   std::vector<old_snapshot_t> callsite_snapshots;
 
-  const code_typet::argumentst *params =
-    function_symbol.get_type().is_code()
-      ? &to_code_type(function_symbol.get_type()).arguments()
-      : nullptr;
+  const type2tc func_type = migrate_symbol_type(function_symbol);
+  const code_type2t *params =
+    is_code_type(func_type) ? &to_code_type(func_type) : nullptr;
 
   // For each old() in the original body, create a call-site snapshot:
   //   - Evaluate the original expression with actual arguments
@@ -4398,11 +4397,11 @@ code_contractst::materialize_old_snapshots_at_callsite(
     // Apply the same parameter substitution used for requires/ensures
     if (params)
     {
-      for (size_t j = 0; j < params->size() && j < actual_args.size(); ++j)
+      for (size_t j = 0; j < params->arguments.size() && j < actual_args.size();
+           ++j)
       {
-        irep_idt param_id = (*params)[j].get_identifier();
-        expr2tc param_expr =
-          symbol2tc(migrate_type((*params)[j].type()), param_id);
+        irep_idt param_id = params->argument_names[j];
+        expr2tc param_expr = symbol2tc(params->arguments[j], param_id);
         original_expr =
           replace_symbol_in_expr(original_expr, param_expr, actual_args[j]);
       }
@@ -5261,7 +5260,7 @@ bool code_contractst::find_callsite_is_fresh_extent(
   const goto_programt &function_body,
   const expr2tc &target_param,
   const expr2tc &requires_clause,
-  const code_typet::argumentst &params,
+  const code_type2t &params,
   const std::vector<expr2tc> &actual_args,
   expr2tc &out_size) const
 {
@@ -5296,10 +5295,11 @@ bool code_contractst::find_callsite_is_fresh_extent(
     // github_4219_old_in_forall_array_param_replace_mode_global_extent for
     // this in practice.
     expr2tc size = call->operands[1];
-    for (size_t i = 0; i < params.size() && i < actual_args.size(); ++i)
+    for (size_t i = 0; i < params.arguments.size() && i < actual_args.size();
+         ++i)
     {
       expr2tc param_expr =
-        symbol2tc(migrate_type(params[i].type()), params[i].get_identifier());
+        symbol2tc(params.arguments[i], params.argument_names[i]);
       size = replace_symbol_in_expr(size, param_expr, actual_args[i]);
     }
     // A repeated, identically-resolved is_fresh(r, N) clause (redundant but
@@ -5329,20 +5329,20 @@ bool code_contractst::find_callsite_is_fresh_extent(
   return true;
 }
 
-/// The position of the parameter \p ptr names, or params.size() if it names
-/// none. Recorded before rebinding to actual arguments, which makes two
-/// formals bound to one actual indistinguishable from one formal named twice.
-static size_t
-fresh_param_index(const expr2tc &ptr, const code_typet::argumentst &params)
+/// The position of the parameter \p ptr names, or params.arguments.size() if
+/// it names none. Recorded before rebinding to actual arguments, which makes
+/// two formals bound to one actual indistinguishable from one formal named
+/// twice.
+static size_t fresh_param_index(const expr2tc &ptr, const code_type2t &params)
 {
   if (!is_symbol2t(ptr))
-    return params.size();
+    return params.arguments.size();
 
-  for (size_t i = 0; i < params.size(); ++i)
-    if (params[i].get_identifier() == to_symbol2t(ptr).thename)
+  for (size_t i = 0; i < params.arguments.size(); ++i)
+    if (params.argument_names[i] == to_symbol2t(ptr).thename)
       return i;
 
-  return params.size();
+  return params.arguments.size();
 }
 
 /// \brief The separations a caller must discharge for the fresh parameters.
@@ -5385,7 +5385,7 @@ static void collect_clause_globals(
 }
 
 static std::vector<expr2tc> is_fresh_separations(
-  const code_typet::argumentst &params,
+  const code_type2t &params,
   const std::vector<expr2tc> &actual_args,
   const std::set<size_t> &fresh_params,
   const std::vector<expr2tc> &fresh_others,
@@ -5404,8 +5404,9 @@ static std::vector<expr2tc> is_fresh_separations(
   // other, but have no position to key on.
   for (size_t a = 0; a < fresh_others.size(); ++a)
   {
-    for (size_t j = 0; j < params.size() && j < actual_args.size(); ++j)
-      if (is_pointer_type(migrate_type(params[j].type())))
+    for (size_t j = 0; j < params.arguments.size() && j < actual_args.size();
+         ++j)
+      if (is_pointer_type(params.arguments[j]))
         obligations.push_back(
           not2tc(same_object2tc(fresh_others[a], actual_args[j])));
 
@@ -5421,9 +5422,10 @@ static std::vector<expr2tc> is_fresh_separations(
     if (i >= actual_args.size())
       continue;
 
-    for (size_t j = 0; j < params.size() && j < actual_args.size(); ++j)
+    for (size_t j = 0; j < params.arguments.size() && j < actual_args.size();
+         ++j)
     {
-      if (j == i || !is_pointer_type(migrate_type(params[j].type())))
+      if (j == i || !is_pointer_type(params.arguments[j]))
         continue;
       // Emit each unordered pair once when both ends are fresh.
       if (fresh_params.count(j) && j < i)
@@ -5455,11 +5457,11 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
   expr2tc requires_clause,
   std::vector<expr2tc> &separation)
 {
-  if (is_nil_expr(requires_clause) || !function_symbol.get_type().is_code())
+  const type2tc func_type = migrate_symbol_type(function_symbol);
+  if (is_nil_expr(requires_clause) || !is_code_type(func_type))
     return requires_clause;
 
-  const code_typet::argumentst &params =
-    to_code_type(function_symbol.get_type()).arguments();
+  const code_type2t &params = to_code_type(func_type);
 
   std::set<size_t> fresh_params;
   std::vector<expr2tc> fresh_others;
@@ -5483,10 +5485,11 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
     // The extent is rebound alongside the pointer: __ESBMC_is_fresh(b, n) with
     // n a parameter has to mean the caller's n, not the callee's symbol.
     expr2tc size = call->operands[1];
-    for (size_t i = 0; i < params.size() && i < actual_args.size(); ++i)
+    for (size_t i = 0; i < params.arguments.size() && i < actual_args.size();
+         ++i)
     {
       expr2tc param_expr =
-        symbol2tc(migrate_type(params[i].type()), params[i].get_identifier());
+        symbol2tc(params.arguments[i], params.argument_names[i]);
       ptr = replace_symbol_in_expr(ptr, param_expr, actual_args[i]);
       size = replace_symbol_in_expr(size, param_expr, actual_args[i]);
     }
@@ -5502,7 +5505,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
     if (
       asserted_unconditionally(requires_clause, to_symbol2t(call->ret).thename))
     {
-      if (fresh_param != params.size())
+      if (fresh_param != params.arguments.size())
         fresh_params.insert(fresh_param);
       else
         // A global, `s->p`, `*out`: the enforce harness allocates that lvalue
@@ -5601,9 +5604,9 @@ expr2tc code_contractst::declare_call_result(
   type2tc result_type;
   if (!is_nil_expr(ret_val))
     result_type = ret_val->type;
-  else if (function_symbol.get_type().is_code())
-    result_type =
-      migrate_type(to_code_type(function_symbol.get_type()).return_type());
+  else if (const type2tc func_type = migrate_symbol_type(function_symbol);
+           is_code_type(func_type))
+    result_type = to_code_type(func_type).ret_type;
 
   // A void function returns nothing for a clause to name.
   if (is_nil_type(result_type) || is_empty_type(result_type))
