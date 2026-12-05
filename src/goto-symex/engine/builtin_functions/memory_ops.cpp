@@ -2276,7 +2276,9 @@ void goto_symext::intrinsic_havoc_target(const code_function_call2t &call)
   expr2tc ptr = call.operands[0];
   while (is_typecast2t(ptr) && is_pointer_type(to_typecast2t(ptr).from))
     ptr = to_typecast2t(ptr).from;
-  const type2tc &target_type = to_pointer_type(ptr->type).subtype;
+  // A struct's pointee is its tag here; the stores the target resolves to are
+  // typed with the struct itself.
+  const type2tc target_type = ns.follow(to_pointer_type(ptr->type).subtype);
   if (is_empty_type(target_type) || is_code_type(target_type))
   {
     intrinsic_havoc_object(call, false);
