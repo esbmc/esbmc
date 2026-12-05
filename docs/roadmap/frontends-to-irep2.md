@@ -5341,4 +5341,17 @@ test: the existing tests pin the behaviour.
 Not changed: `add_restrict_assertions.cpp` still reads the legacy type, because `#restricted` is
 kept only on the legacy pointer type.
 
+## 113. `recover_va_list_args` reads the function's IREP2 code type (2026-12-05)
+
+The formal-parameter exclusion in `goto_symext::recover_va_list_args` walked the legacy
+`code_typet::arguments()` to compare each `#identifier` with the va_list operand. It now takes
+`migrate_symbol_type(*fsym)` and compares `argument_names` of the `code_type2t`.
+
+Run with Z3: the 16 `github_10973*` and `github_9763*` tests pass, unit 1034/1034.
+
+Mutation check: no existing test pinned the parameter exclusion (never matching a parameter
+passed all 16). The new `github_10973_va_param` passes `va_list` as a parameter of a variadic
+function that has its own `bad` argument; with the exclusion disabled it fails with a
+non-NUL-terminated `%s` report, and it passes with the real code.
+
 Not run: SV-COMP, other solvers, the full suite.
