@@ -1,20 +1,26 @@
-/* #9060: as github_9060, with a failing assertion */
+/* #9060: an aggregate local leaves no member entries in the value set once
+ * it is dead. */
 struct S
 {
   int *p;
-  int a[2];
+  int *q;
 };
-int g = 0;
+int g, h;
 
-int f(void)
+void f(void)
 {
-  struct S s;
-  s.p = &g;
-  return *s.p + 1;
+  struct S s = {&g, &h};
+  *s.p = 1;
 }
 
 int main(void)
 {
-  __ESBMC_assert(f() == 2, "fails");
+  {
+    struct S t = {&g, &h};
+    *t.q = 2;
+  }
+  f();
+  int *x = &g;
+  __ESBMC_assert(*x == 2, "f wrote 1, not 2, to g");
   return 0;
 }
