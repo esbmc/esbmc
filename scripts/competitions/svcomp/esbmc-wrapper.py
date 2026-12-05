@@ -496,6 +496,35 @@ def strategy_flags(strat):
   exit(1)
 
 
+PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
+
+
+def partial_order_command_line(command_line, strat):
+  """--partial-order needs no context bound but rejects k-induction and state
+  hashing, so it runs as incremental BMC."""
+  return (command_line.replace(strategy_flags(strat), "--incremental-bmc ")
+          .replace("--state-hashing ", "")
+          + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
+
+
+def partial_order_verdict(output, prop):
+  """A TRUE or FALSE verdict from the --partial-order run, or None for anything
+  else (a rejected task, a timeout, running out of memory or a crash)."""
+  res = parse_result(output, prop)
+  return res if res == Result.success or Result.is_fail(res) else None
+
+
+def verify_partial_order(requested, command_line, strat, prop, benchmark, witness_path):
+  """The verdict under --partial-order, or None when it was not requested, the
+  task is not a threaded one it covers, is a witness validation, or the run
+  reaches no verdict."""
+  if (not requested or witness_path or prop not in PARTIAL_ORDER_PROPERTIES
+      or not check_if_benchmark_contains_pthread(benchmark)):
+    return None
+  output = run(partial_order_command_line(command_line, strat), PARTIAL_ORDER_TIMEOUT)
+  return partial_order_verdict(output.decode(), prop)
+
+
 def python_exception_flags(prop):
   """Report only the property's own exception family. Any other uncaught
   exception ends its path unreported, as CPython stops there, and the
@@ -601,6 +630,12 @@ IR_RERUN_TIMEOUT = 120
 # Keep both runs together under the competition's 900 s limit.
 TOTAL_BUDGET = 870
 MIN_RERUN_BUDGET = 30
+# The --partial-order attempt leaves the default command at least half the
+# budget. Its cap sits below benchexec's 6 GB, so running out falls back
+# instead of ending the task; on macOS --memlimit aborts, so it always falls
+# back there.
+PARTIAL_ORDER_TIMEOUT = TOTAL_BUDGET // 2
+PARTIAL_ORDER_MEMLIMIT = "4g"
 # Wall-clock seconds and memory cap for the k-induction round of a no-overflow
 # task.
 KIND_OVERFLOW_TIMEOUT = 60
@@ -1121,7 +1156,8 @@ def statically_race_free(prop, arch, benchmark, witness_path):
   return STATIC_RACE_FREE.search(output) is not None
 
 
-def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode):
+def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate_mode,
+           partial_order=False):
   if statically_race_free(prop, arch, benchmark, witness_path):
     return Result.success
 
@@ -1141,6 +1177,10 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
     esbmc_command_line += "--witness " + witness_path + " "
 
   started = time.monotonic()
+  result = verify_partial_order(partial_order, esbmc_command_line, strat, prop, benchmark,
+                                witness_path)
+  if result:
+    return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
     # The inductive step proves most no-overflow loops in seconds, but on
     # nonlinear arithmetic its solve can stall, and on goto-heavy code it can
@@ -1386,6 +1426,9 @@ if __name__ == "__main__":
                       help="Validate a correctness witness (use with --witness)")
   parser.add_argument("-o", "--coverage", help="Test-Comp: coverage criterion for the generated tests",
                       choices=["branch", "branch-function", "condition"])
+  parser.add_argument("--partial-order", action='store_true',
+                      help="verify a threaded unreach-call or no-data-race task with ESBMC's "
+                      "--partial-order, falling back to the default when it reaches no verdict")
 
   args = parser.parse_args()
 
@@ -1445,6 +1488,7 @@ if __name__ == "__main__":
   if category_property in PYTHON_EXCEPTION_FAMILIES:
     add_python_module_path(benchmark)
 
-  result = verify(strategy, category_property, arch, benchmark, esbmc_dargs, esbmc_ci, witness_path, validate_mode)
+  result = verify(strategy, category_property, arch, benchmark, esbmc_dargs, esbmc_ci, witness_path, validate_mode,
+                  args.partial_order)
 
   print(get_result_string(result))

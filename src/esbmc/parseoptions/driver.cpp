@@ -190,6 +190,9 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
+/// The --smt-symex-* and --smt-thread-guard questions are asked before the
+/// memory model rewrites the guards of the steps already encoded, so a join
+/// on a thread that aborted still returned.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -206,7 +209,11 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "atomicity-check",
         "ltl",
         "interactive-ileaves",
-        "interval-symex-assert"})
+        "interval-symex-assert",
+        "smt-symex-guard",
+        "smt-symex-assert",
+        "smt-symex-assume",
+        "smt-thread-guard"})
     if (cmdline.isset(incompatible))
     {
       log_error("--partial-order cannot be combined with --{}", incompatible);

@@ -32,7 +32,8 @@ Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
 thread's writes into the next. `--incremental-bmc` and `--falsification`
-raise its unwinding bound. The effort figures are estimates.
+raise its unwinding bound, and the SV-COMP wrapper runs it on request. The
+effort figures are estimates.
 Phase 5 (§4) is new: it takes what Iekkë, second to Theta in C.Concurrency at
 SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 **Origin:** [#10296](https://github.com/esbmc/esbmc/issues/10296), which found
@@ -352,8 +353,28 @@ program once no thread's loop passes the bound (`partial_order_incremental_bmc*`
 `partial_order_falsification_fail`). These strategies do not propagate
 arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
 slicer now counts that read, where it had dropped the stores to the array
-(`partial_order_incremental_join*`). `--k-induction` is still rejected; the
-SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
+(`partial_order_incremental_join*`). `--k-induction` is still rejected.
+
+The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
+or `no-data-race` task as `--partial-order --incremental-bmc`, and falls back
+to the default command when that run reaches no verdict within half the time
+budget and 4 GB; `--sv-comp` no longer adds
+falsification rounds under `--partial-order` (`partial_order_sv_comp*`). No run
+definition here passes it; a benchmark branch adds them to
+`ConcurrencySafety.xml`.
+
+That run's first attempt gave 689 wrong `false` verdicts, all from
+`--smt-symex-guard`, which `--sv-comp` turns on: the equation encoded during
+symex never received the clock and read-from constraints `--partial-order`
+splices in. #11284 encodes them (#11196; `partial_order_smt_symex*`). The
+900 s run still gave wrong `false` verdicts in `weaver`: the questions
+`--smt-symex-guard`, `--smt-symex-assume` and `--smt-thread-guard` ask during
+symex see the guards before the memory model rewrites them, so a join on a
+thread that aborted returned. `--sv-comp` no longer turns `--smt-symex-guard`
+on under `--partial-order` (`partial_order_sv_comp_abort*`), and
+`--partial-order` rejects those three flags and `--smt-symex-assert`
+(`partial_order_reject_smt_symex_guard`); `--smt-during-symex` alone gives
+the right verdicts.
 
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
