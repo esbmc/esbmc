@@ -7879,8 +7879,7 @@ exprt numpy_call_expr::runtime_eigen_pairs(
   const std::vector<std::vector<exprt>> &m)
 {
   const std::size_t n = m.size();
-  const std::vector<std::pair<exprt, exprt>> spectrum =
-    n == 2 ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m);
+  const std::vector<std::pair<exprt, exprt>> spectrum = runtime_spectrum(m);
   const exprt tolerance = from_double(lapack_tolerance, double_type());
   const exprt scale = entry_scale(m);
   const exprt residual =
@@ -8230,7 +8229,28 @@ exprt numpy_call_expr::linalg_unary(
   return runtime_linalg(function, m);
 }
 
-// The run-time routes, each over matrices of a bounded order.
+runtime_route
+numpy_call_expr::runtime_route_of(const std::string &function) const
+{
+  if (function == "det")
+    return runtime_route::det;
+  if (function == "inv" || function == "solve")
+    return runtime_route::inverse;
+  if (function == "eigvals")
+    return runtime_route::eigenvalues;
+  if (function == "eig")
+    return runtime_route::eigen_pairs;
+  return svd_values_only() ? runtime_route::singular_values
+                           : runtime_route::svd_factors;
+}
+
+// The largest order of a run-time matrix `route` models.
+static std::size_t largest_runtime_order(runtime_route)
+{
+  return 3;
+}
+
+// The run-time routes, each over matrices of its own bounded order.
 exprt numpy_call_expr::runtime_linalg(
   const std::string &function,
   const std::vector<std::vector<exprt>> &m,
@@ -8238,38 +8258,47 @@ exprt numpy_call_expr::runtime_linalg(
 {
   if (m.empty())
     reject_linalg_operand(function);
-  if (m.size() > 3 || m[0].size() > 3)
+  const runtime_route route = runtime_route_of(function);
+  const std::string limit = std::to_string(largest_runtime_order(route));
+  if (std::max(m.size(), m[0].size()) > largest_runtime_order(route))
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
-      " supports only run-time matrices up to 3x3");
-  if (function == "det")
+      " supports only run-time matrices up to " + limit + "x" + limit);
+  if (route == runtime_route::det)
     return symbolic_det(m);
-  if (function == "inv" || function == "solve")
+  if (route == runtime_route::inverse)
     return runtime_inverse(m, b);
-  return runtime_decomposition(function, m);
+  return runtime_decomposition(route, function, m);
 }
 
-// eig, eigvals and svd of a matrix known only at run time, up to 3x3
-// (runtime_linalg checks the order).
+// The eigenvalues of a square matrix known only at run time, as (real, imag)
+// pairs, from the relations its order has.
+std::vector<std::pair<exprt, exprt>>
+numpy_call_expr::runtime_spectrum(const std::vector<std::vector<exprt>> &m)
+{
+  return m.size() == 2 ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m);
+}
+
+// eig, eigvals and svd of a matrix known only at run time, of an order
+// runtime_linalg accepted for `route`.
 exprt numpy_call_expr::runtime_decomposition(
+  runtime_route route,
   const std::string &function,
   const std::vector<std::vector<exprt>> &m)
 {
-  const bool two_by_two = m.size() == 2 && m[0].size() == 2;
-  if (function == "svd" && !svd_values_only())
+  if (route == runtime_route::svd_factors)
     return runtime_svd_factors(m);
-  if (function == "svd")
-    return two_by_two ? runtime_singular_values(m)
-                      : runtime_singular_values_of(m);
+  if (route == runtime_route::singular_values)
+    return m.size() == 2 && m[0].size() == 2 ? runtime_singular_values(m)
+                                             : runtime_singular_values_of(m);
   if (m.size() == 1)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
       " of a run-time matrix supports only 2x2 and 3x3 matrices");
-  if (function == "eig")
+  if (route == runtime_route::eigen_pairs)
     return runtime_eigen_pairs(m);
   std::vector<exprt> values;
-  for (const auto &[re, im] :
-       two_by_two ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m))
+  for (const auto &[re, im] : runtime_spectrum(m))
     values.push_back(make_complex(re, im));
   return complex_array(values);
 }
