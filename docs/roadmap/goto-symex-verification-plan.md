@@ -13778,6 +13778,26 @@ over the offset and width pair for an `is_flat_integer_struct` base, then wire
 the branch. Not done: that, item 2, `altera_jtaguart`, Bitwuzla, the Mode C
 proof.
 
+**Item 2, `arr` profiled, nothing changed (2026-12-05, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `34661c3ba`).** The probe generator
+of the previous entry, same flags, "Symex completed", one run each, M = 128 /
+256 / 512: `int` 0.160 / 0.370 / 0.926 s, `arr` 1.054 / 3.266 / 7.950 s (40
+assignments throughout), so `arr` costs 6 to 9 times `int` and grows about
+x2.4 to x3.1 per doubling. Callgrind on `arr` at M = 128 (10.1 G instructions):
+self cost is allocator work (`malloc`, `free`, `_int_malloc`, `_int_free`,
+`malloc_consolidate`, about 28%), `feed_bigint` under `do_type_crc` (5.9%) and
+`expr2t::lt` (2.9%); no symex function has a large self cost. Inclusive costs
+are dominated by `expr2t::simplify` under `symex_assign_exclusive_if` and
+`symex_assign_rec`, but the functions are recursive and the inclusive figures
+exceed 100%, so they do not say which call site repeats. That the cost sits in
+simplifying freshly built terms, not in the arm guards, fits the observation
+that item 1's guard change moved `int` and barely moved `arr`. Hypothesis, not
+isolated: each `arr` arm rebuilds and re-simplifies a two-element
+`with`/`index` chain per member. Next step: a caller-restricted profile
+(`--toggle-collect=goto_symext::symex_assign_exclusive_if`) to find the
+`simplify` call site, then item 2's offset and width handover. Not done: that,
+the handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
