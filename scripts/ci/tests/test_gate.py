@@ -70,7 +70,7 @@ class SummaryTest(unittest.TestCase):
     def test_passing_modules_of_the_same_bundle_pass(self):
         code, text = self.summary()
         self.assertEqual(code, 0, text)
-        self.assertIn("| c-and-tools |", text)
+        self.assertIn("| native-1 |", text)
 
     def test_every_module_and_the_cpython_check_are_required(self):
         for job, result in (("cpython-check", "failure"), ("linux-build", "cancelled"),
@@ -90,10 +90,12 @@ class SummaryTest(unittest.TestCase):
                 self.assertIn(f"job ci-helpers is {state}", text)
 
     def test_a_missing_module_report_fails(self):
-        shutil.rmtree(os.path.join(self.results, "linux-result-cpp-1"))
+        result_dir = next(os.path.join(self.results, name) for name in os.listdir(self.results)
+                          if name.startswith("linux-result-native-1-"))
+        shutil.rmtree(result_dir)
         code, text = self.summary()
         self.assertEqual(code, 1)
-        self.assertIn("cpp published no report", text)
+        self.assertIn("native-1 published no report", text)
 
     def test_missing_producer_digests_fail(self):
         self.assertEqual(self.summary(bundle="")[0], 1)
@@ -123,10 +125,10 @@ class SummaryTest(unittest.TestCase):
 
     def test_the_latest_attempt_wins_even_when_it_fails(self):
         self.set_tool_exit(1)
-        self.run_executor("c-and-tools", attempt=2)
+        self.run_executor("native-1", attempt=2)
         code, text = self.summary()
         self.assertEqual(code, 1)
-        self.assertIn("c-and-tools: ctest exited", text)
+        self.assertIn("native-1: ctest exited", text)
 
 
 class ProducerReportTest(unittest.TestCase):

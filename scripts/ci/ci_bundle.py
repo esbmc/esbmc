@@ -86,7 +86,11 @@ def library_files(executables, build_dir):
 
 def bundle_files(workspace, build_dir, plan):
     tools = tool_files(plan, build_dir)
-    files = ctest_files(build_dir) | tools | library_files(tools, build_dir)
+    shard_files = {
+        os.path.abspath(os.path.join(build_dir, relative))
+        for relative in plan.get("shard_files", {}).values()
+    }
+    files = ctest_files(build_dir) | tools | shard_files | library_files(tools, build_dir)
     relative = sorted(os.path.relpath(f, workspace) for f in files)
     outside = [f for f in relative if f.startswith("..")]
     if outside:
