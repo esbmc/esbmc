@@ -526,6 +526,16 @@ public:
    *  nondet contents as a write. */
   void record_allocations(size_t before);
 
+  /** --partial-order: make \p heap, which \p holder points to, an event
+   *  object, and run symex again if it was not one. Aborts if main did not
+   *  allocate it. */
+  void share_heap_object(const irep_idt &heap, const std::string &holder);
+
+  /** --partial-order: if \p instruction is a pthread_create whose argument
+   *  is a pointer, share the heap objects it may point to. Aborts if it may
+   *  point to anything but null, a heap object or an event object. */
+  void share_thread_arg_targets(const goto_programt::instructiont &instruction);
+
   /** --partial-order: abort if \p instruction frees a pointer that may
    *  point to a shared heap object. */
   void reject_shared_free(const goto_programt::instructiont &instruction);

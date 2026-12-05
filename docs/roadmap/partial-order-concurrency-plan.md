@@ -9,7 +9,7 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects main allocates,
-and through thread arguments that point to main's locals, with threads created
+and through thread arguments that point to main's locals or heap objects, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -629,6 +629,12 @@ heap objects on each pass so the names match. A heap object a spawned
 thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
+
+Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
+symex reads its value set: a heap object main allocates becomes an event
+object, as a global pointer's does, and any target but null, a global or a
+shared local stops the run. Freeing such an object is still rejected
+(`partial_order_thread_arg_heap*`, `partial_order_reject_thread_arg_heap_*`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

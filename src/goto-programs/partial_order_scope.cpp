@@ -624,6 +624,7 @@ private:
 
   /// The thread receives the argument's value at the spawn. A pointer to a
   /// local would let it read the local's value at the end of its owner's run.
+  /// Symex checks a pointer's targets at the spawn.
   bool is_value_arg(expr2tc arg) const
   {
     while (is_typecast2t(arg))
@@ -633,8 +634,9 @@ private:
       const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
       if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
         return true;
+      return is_shared_address(arg);
     }
-    return is_null(arg) || is_shared_address(arg) || !has_pointer(arg);
+    return is_pointer_type(arg->type) || !has_pointer(arg);
   }
 
   static bool has_pointer(const expr2tc &e)
