@@ -996,6 +996,7 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
   for (;;)
   {
     partial_order_pointers.read.clear();
+    partial_order_pointers.allocated.clear();
     partial_order_pointers.stale = false;
     execution_statet &ex_state = get_cur_state();
     // A thread spawned along the way is appended, so the bound is re-read.

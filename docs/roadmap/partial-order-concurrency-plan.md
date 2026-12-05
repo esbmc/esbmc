@@ -3,13 +3,13 @@
 **Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a fix for missed violations on shared heap objects in review;
-a rejection of `--slice-assumes`, which gave false alarms, in review.
-Phase 0 is
+decision; a fix for missed violations on shared heap objects, and heap
+objects that spawned threads allocate and share, in review; a rejection of
+`--slice-assumes`, which gave false alarms, in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
-pointers that point only to globals and to heap objects main allocates,
+pointers that point only to globals and to heap objects,
 and through thread arguments that point to main's locals or heap objects, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
@@ -659,6 +659,15 @@ its thread's guard, not only where the pointer names the object, so with no
 write before the allocation it forced the reading thread's access after the
 allocation and hid violations. Main now writes nondet contents and "not
 live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
+
+Done, item 4, sixth part: a heap object that a spawned thread allocates may
+be shared, through a global pointer or a thread argument. The operational
+model's size of the object is in the allocating thread's state alone, so
+the allocation also writes a hidden size object, which main writes nondet at
+its start, and a bounds check that symex runs before the allocation reads
+it as an event. `--memory-leak-check` rejects any allocation by a thread
+other than main, since the leak check reads the valid bits at the end of
+main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

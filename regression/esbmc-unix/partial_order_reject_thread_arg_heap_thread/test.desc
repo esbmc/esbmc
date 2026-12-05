@@ -1,5 +1,0 @@
-CORE
-main.c
---partial-order
-^ERROR: --partial-order does not support a thread argument to a heap object that a thread other than main allocates yet, at file .*main\.c line 12 column 3 function t$
-\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

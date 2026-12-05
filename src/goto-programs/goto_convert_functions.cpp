@@ -27,7 +27,7 @@ void goto_convert_functionst::goto_convert()
 
   symbol_listt symbol_list;
   context.Foreach_operand_in_order([&symbol_list](symbolt &s) {
-    if (!s.is_type && s.get_type().is_code())
+    if (!s.is_type && is_code_type(migrate_symbol_type(s)))
       symbol_list.push_back(&s);
   });
 
@@ -1766,7 +1766,7 @@ bool goto_convert_functionst::convert_native_rec(
 
     const symbol2t &fsym = to_symbol2t(f.function);
     symbolt *s = context.find_symbol(fsym.thename);
-    if (!s || !s->get_type().is_code())
+    if (!s || !is_code_type(migrate_symbol_type(*s)))
       return delegate_to_legacy();
 
     bool skip_body =

@@ -221,6 +221,17 @@ void goto_symext::replace_valid_object(expr2tc &expr)
 /// Size the object DYNAMIC_SIZE names, falling back to the heap-only table.
 void goto_symext::replace_dynamic_size(expr2tc &expr)
 {
+  const expr2tc &ptr = to_dynamic_size2t(expr).value;
+  if (is_address_of2t(ptr))
+  {
+    const expr2tc size = shared_heap_size(to_address_of2t(ptr).ptr_obj);
+    if (!is_nil_expr(size))
+    {
+      expr = size;
+      return;
+    }
+  }
+
   if (!resolve_dynamic_size_by_value_set(expr))
     default_replace_dynamic_allocation(expr);
 }
