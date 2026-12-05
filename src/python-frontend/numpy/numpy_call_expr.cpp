@@ -6737,25 +6737,28 @@ static exprt complex_columns(const std::vector<std::vector<exprt>> &columns)
   return double_array(rows);
 }
 
-// A gap between eigenvalues of m above which dense_spectrum bounds their
-// eigenvectors, which it does above about 2e-6 n ||m|| for a symmetric m.
+// Twice the distance from an eigenvalue beyond which clustered_eigen_pairs
+// keeps the eigenvalue's vector orthogonal to another eigenvalue's.
 static double close_width(const std::vector<std::vector<double>> &m)
 {
   return 2.5e-6 * m.size() * frobenius_norm(m);
 }
 
-// Whether m is a symmetric matrix larger than 2x2, not diagonal, with two
-// eigenvalues within close_width.
+// Whether m is a symmetric matrix larger than 2x2, not diagonal, whose
+// eigenvalues are too close for dense_spectrum to bound eigenvectors.
 static bool has_symmetric_cluster(const std::vector<std::vector<double>> &m)
 {
   if (m.size() < 3 || is_diagonal(m) || !is_symmetric(m))
     return false;
-  const std::vector<double> values = dense_spectrum::symmetric_eigenvalues(m);
-  const double close = close_width(m);
-  for (std::size_t k = 0; k + 1 < values.size(); ++k)
-    if (values[k + 1] - values[k] <= close)
-      return true;
-  return false;
+  try
+  {
+    dense_spectrum::real_eigen_system("eig", m);
+    return false;
+  }
+  catch (const std::runtime_error &)
+  {
+    return true;
+  }
 }
 
 // A diagonal matrix's eigenvalues are its entries, in order, with the unit
