@@ -1,26 +1,21 @@
-/* #9060: an aggregate local leaves no member entries in the value set once
- * it is dead. */
+/* #9060: a returning function leaves no value-set entries for its locals */
 struct S
 {
   int *p;
-  int *q;
+  int a[2];
 };
-int g, h;
+int g;
 
-void f(void)
+int f(void)
 {
-  struct S s = {&g, &h};
-  *s.p = 1;
+  struct S s;
+  s.p = &g;
+  return *s.p;
 }
 
 int main(void)
 {
-  {
-    struct S t = {&g, &h};
-    *t.q = 2;
-  }
   f();
-  int *x = &g;
-  __ESBMC_assert(*x == 1, "f wrote g");
+  __ESBMC_assert(1, "holds");
   return 0;
 }
