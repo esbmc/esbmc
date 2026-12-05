@@ -203,33 +203,39 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
     events.push_back({&step, step.cond});
     per_thread[step.source.thread_nr].push_back(id);
 
-    if (step.type == symex_targett::SHARED_READ)
-      reads[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::SHARED_WRITE)
+    switch (step.type)
     {
+    case symex_targett::SHARED_READ:
+      reads[object_of(step)].push_back(id);
+      break;
+    case symex_targett::SHARED_WRITE:
       writes[object_of(step)].push_back(id);
       if (!is_nil_expr(step.rhs))
         reads[object_of(step)].push_back(id);
-    }
-    else if (step.type == symex_targett::SPAWN)
+      break;
+    case symex_targett::SPAWN:
       spawns.push_back(id);
-    else if (step.type == symex_targett::JOIN)
+      break;
+    case symex_targett::JOIN:
       joins.push_back(id);
-    else if (step.type == symex_targett::LOCK)
-      locks[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::RDLOCK)
-    {
-      locks[object_of(step)].push_back(id);
+      break;
+    case symex_targett::RDLOCK:
       rwlocks.insert(object_of(step));
-    }
-    else if (step.type == symex_targett::UNLOCK)
+      [[fallthrough]];
+    case symex_targett::LOCK:
+      locks[object_of(step)].push_back(id);
+      break;
+    case symex_targett::UNLOCK:
       unlocks[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::BUSY)
-      busy[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::RDBUSY)
-    {
-      busy[object_of(step)].push_back(id);
+      break;
+    case symex_targett::RDBUSY:
       rwlocks.insert(object_of(step));
+      [[fallthrough]];
+    case symex_targett::BUSY:
+      busy[object_of(step)].push_back(id);
+      break;
+    default:
+      break;
     }
   }
 }
