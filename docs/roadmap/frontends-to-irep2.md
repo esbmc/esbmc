@@ -5342,3 +5342,23 @@ Not changed: `add_restrict_assertions.cpp` still reads the legacy type, because 
 kept only on the legacy pointer type.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 115. Function-symbol tests in goto-convert and contracts read the IREP2 type (2026-12-05)
+
+Seven `symbol.get_type().is_code()` tests now read `is_code_type(migrate_symbol_type(sym))`:
+`goto_convert_functions` (the function list and the native-call lookup), `goto_convert` (the
+`code_decl` skip), `mark_decl_as_non_det` (an assertion), and three in `contracts.cpp` (the
+function-by-name lookup, the wrapper's `goto_functiont::type`, and the parameter-extent walk).
+`typet::is_code()` is `id() == "code"`, which `migrate_type` maps to `code_type2t` and nothing else.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after on
+550 programs (`esbmc/*`, `function_contract/*`, `python/*` main files); `function_contract` 480/480
+and unit tests 1034/1034 pass. In the `esbmc` label run, capped at 10 minutes, the only six failures
+need `--bitwuzla` or `--boolector`, which this build lacks.
+
+Mutation check: inverting the two `goto_convert_functions` and the `goto_convert` predicates stops
+the build at the Python library conversion; inverting the three `contracts.cpp` predicates fails
+`function_contract` tests. No new test.
+
+Not changed: `goto_convert.cpp`'s `return_type().id() != "constructor"` test and the `#`-flag
+reads, which exist only on the legacy type. Not run: SV-COMP, other solvers, the full suite.

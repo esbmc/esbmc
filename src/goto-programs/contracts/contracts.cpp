@@ -200,7 +200,7 @@ std::vector<symbolt *> code_contractst::short_name_candidates(
   {
     symbolt *candidate = context.find_symbol(it->first);
     if (
-      candidate && candidate->get_type().is_code() &&
+      candidate && is_code_type(migrate_symbol_type(*candidate)) &&
       id2string(candidate->name) == short_name && accept(*candidate))
       found.push_back(candidate);
   }
@@ -1614,7 +1614,7 @@ std::set<std::string> code_contractst::enforce_contracts(
     // Create new function entry
     goto_functiont new_func;
     new_func.body = wrapper;
-    if (func_sym->get_type().is_code())
+    if (is_code_type(migrate_symbol_type(*func_sym)))
       new_func.type = migrate_symbol_type(*func_sym);
     new_func.body_available = true;
     new_func.update_instructions_function(original_id);
@@ -6145,7 +6145,7 @@ void code_contractst::add_pointer_validity_assumptions(
   std::vector<expr2tc> &allocated_ptrs,
   std::map<irep_idt, param_extentt> &param_extents)
 {
-  if (!func.get_type().is_code())
+  if (!is_code_type(migrate_symbol_type(func)))
     return;
 
   // Parameters whose extent the contract leaves unstated, collected so the
