@@ -3326,12 +3326,10 @@ class LoopMixin:
         if not isinstance(call, ast.Call):
             return
         func_name = self._nondet_callee_name(call.func)
-        if (func_name not in ("nondet_list", "nondet_dict")
-                or (isinstance(call.func, ast.Name)
-                    and func_name in self.shadowed_nondet_collections)
+        if (func_name not in ("nondet_list", "nondet_dict") or
+            (isinstance(call.func, ast.Name) and func_name in self.shadowed_nondet_collections)
                 or any(self._is_nondet_generator(arg) for arg in call.args)
-                or any(kw.arg in ("elem_type", "key_type", "value_type")
-                       for kw in call.keywords)):
+                or any(kw.arg in ("elem_type", "key_type", "value_type") for kw in call.keywords)):
             return
         for keyword, name in self._nondet_collection_slots(func_name, annotation):
             generator = ast.Call(func=ast.Name(id=f"nondet_{name}", ctx=ast.Load()),
