@@ -116,10 +116,13 @@ bool goto_symext::recover_va_list_args(
 
   // Exclude formal parameters (condition 3).
   const symbolt *fsym = ns.lookup(frame.function_identifier);
-  if (fsym == nullptr || !fsym->get_type().is_code())
+  if (fsym == nullptr)
     return false;
-  for (const auto &param : to_code_type(fsym->get_type()).arguments())
-    if (param.get_identifier() == ap_id)
+  const type2tc fn_type = migrate_symbol_type(*fsym);
+  if (!is_code_type(fn_type))
+    return false;
+  for (const irep_idt &param : to_code_type(fn_type).argument_names)
+    if (param == ap_id)
       return false;
 
   // Freshness scan (condition 3 continued): being a non-parameter local is
