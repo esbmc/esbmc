@@ -449,7 +449,7 @@ install_gmp_linux() {
 
 install_python_deps_linux() {
   log "Installing Python dependencies"
-  python3 -m pip install --user --break-system-packages -r "$SCRIPT_DIR/python-requirements.txt"
+  "$ROOT_DIR/scripts/ci/linux-runtime.sh" python
   # pip --user puts meson here, which root's PATH does not include.
   local user_base
   user_base="$(python3 -m site --user-base)"
