@@ -12,13 +12,14 @@ import shlex
 import subprocess
 
 import ci_results
+import ci_selection
 
 BUNDLE_DIR = "ci-bundle"
 _INCLUDE = re.compile(r'^\s*(?:include|subdirs)\("([^"]+)"\)', re.MULTILINE)
 
 
 class BundleError(Exception):
-    pass
+    """The bundle cannot safely reproduce the producer's regression runtime."""
 
 
 def ctest_files(build_dir):
@@ -85,10 +86,11 @@ def library_files(executables, build_dir):
 
 
 def bundle_files(workspace, build_dir, plan):
+    """Collect only the validated files needed by regression consumers."""
     tools = tool_files(plan, build_dir)
     shard_files = {
-        os.path.abspath(os.path.join(build_dir, relative))
-        for relative in plan.get("shard_files", {}).values()
+        ci_selection.checked_shard_file(executor, plan, build_dir)
+        for executor in plan.get("shard_files", {})
     }
     files = ctest_files(build_dir) | tools | shard_files | library_files(tools, build_dir)
     relative = sorted(os.path.relpath(f, workspace) for f in files)
