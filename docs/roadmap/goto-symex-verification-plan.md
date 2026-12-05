@@ -13849,6 +13849,24 @@ walks (a store of one member needs only that member's `with`), which is a
 different design from item 2's and is not started. Nothing was changed. Not done: the
 handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, `arr` sampled by phase, nothing changed (2026-12-05, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `07c280e1f`).** Probe from
+`scripts/perf/s9785_probe.py`, same flags, "Symex completed", 40 assignments,
+one run each, M = 128 / 256 / 512: `int` 0.171 / 0.396 / 1.220 s, `arr` 1.248 /
+2.723 / 8.621 s (x2.2 to x3.2 per doubling), as in the entries above. 25 gdb
+stack samples of one `arr` M = 384 run, outermost symex frames: 19 under
+`symex_assign_member_arms` and `symex_assign_array` ending in
+`symex_assign_symbol` (6 in `get_original_name_rec` and 4 more in `assignment`
+itself, 5 in `rename`, 4 in `do_simplify`), 3 in `collect_if_arms` and 1 in
+`record_member_store`, the rest outside the arms. This agrees with the
+previous entry: the time is in the one assignment of the merged value, in
+three walks over it (`assignment`'s `get_original_name`, `rename`,
+`do_simplify`), not in the arm guards. Not tested: whether each walk visits
+Θ(M) nodes per store, as a floor says, or Θ(M²) because the merged members
+share no subterms; a count of nodes visited per walk against M settles it
+before any fix. Nothing was changed. Not done: that count, the handover,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
