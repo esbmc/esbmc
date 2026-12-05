@@ -7748,6 +7748,30 @@ static exprt columns_as_matrix(const std::vector<std::vector<exprt>> &columns)
   return double_array(rows);
 }
 
+// |m x - b| within lapack_tolerance (2n ||m|| max|x| + |b|), the backward
+// error of the solution x of m x = b, unless that bound or x is not finite.
+void numpy_call_expr::bind_backward_residual(
+  const std::vector<std::vector<exprt>> &m,
+  const std::vector<exprt> &x,
+  const std::vector<exprt> &b,
+  const exprt &rhs_norm)
+{
+  const exprt order = from_double(2.0 * m.size(), double_type());
+  const exprt reach = ieee_op(
+    "ieee_add",
+    product({order, infinity_norm(m), largest_magnitude(x)}),
+    rhs_norm);
+  const exprt bound = ieee_op(
+    "ieee_add",
+    product({from_double(lapack_tolerance, double_type()), reach}),
+    from_double(1e-300, double_type()));
+  std::vector<exprt> finite = x;
+  finite.push_back(reach);
+  const exprt excused = any_not_finite(finite);
+  for (std::size_t i = 0; i < m.size(); ++i)
+    assume_near(ieee_op("ieee_sub", dot_double(m[i], x), b[i]), bound, excused);
+}
+
 // inv(m), or solve(m, b) when `b` has entries, for a matrix of order at most
 // 3 known only at run time. LU with partial pivoting is backward stable:
 // LAPACK's X satisfies |m X - B| <= c u |L||U||X|. While
@@ -7755,8 +7779,11 @@ static exprt columns_as_matrix(const std::vector<std::vector<exprt>> &columns)
 // that |X| <= 2n max|adj m| |B| / |det|, so |m X - B| |det| is within
 // lapack_tolerance (2n ||m|| max|adj m| + |det|) |B|, a relation linear in X
 // that also covers evaluating the residual in doubles. Below that LAPACK may
-// meet a zero pivot: the call may raise LinAlgError, and otherwise its result
-// is unconstrained, as it is where X or its residual may overflow.
+// meet a zero pivot: the call may raise LinAlgError. However conditioned m
+// is, a result X solves m + E for |E| within lapack_tolerance ||m||, so
+// |m X - B| is within lapack_tolerance (2n ||m|| max|X| + |B|): a relation
+// that bounds X nowhere, but its residual everywhere, unless X or that
+// bound may overflow.
 exprt numpy_call_expr::runtime_inverse(
   const std::vector<std::vector<exprt>> &m,
   const std::vector<exprt> &b)
@@ -7803,6 +7830,7 @@ exprt numpy_call_expr::runtime_inverse(
           det),
         bound,
         unbounded);
+    bind_backward_residual(m, column, target, rhs_norm);
     columns.push_back(column);
   }
   return b.empty() ? columns_as_matrix(columns) : double_array(columns.front());

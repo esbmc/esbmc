@@ -584,6 +584,11 @@ private:
   std::vector<std::pair<exprt, exprt>>
   runtime_spectrum(const std::vector<std::vector<exprt>> &m);
   exprt runtime_eigen_pairs(const std::vector<std::vector<exprt>> &m);
+  void bind_backward_residual(
+    const std::vector<std::vector<exprt>> &m,
+    const std::vector<exprt> &x,
+    const std::vector<exprt> &b,
+    const exprt &rhs_norm);
   exprt clustered_eigen_pairs(const std::vector<std::vector<double>> &m);
   std::vector<exprt> separated_column(
     const std::vector<std::vector<double>> &m,
