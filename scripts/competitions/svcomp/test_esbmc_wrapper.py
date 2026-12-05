@@ -1438,6 +1438,19 @@ class TestCompRunTest(unittest.TestCase):
         self.assertFalse(wrapper.is_testcomp_run(None, UNREACH_CALL))
         self.assertFalse(wrapper.is_testcomp_run(None, "CHECK( init(main()), LTL(G valid-free) )\n"))
 
+    def test_error_call_cuts_invalid_paths(self):
+        """A test reproduces only paths that pass no invalid dereference and
+        no read of an uninitialised local (#10318, #10317)."""
+        for concurrency in (False, True):
+            with mock.patch.object(wrapper, "check_if_benchmark_contains_pthread",
+                                   return_value=concurrency):
+                args = shlex.split(
+                    wrapper.testcomp_command_line("kinduction", wrapper.TestGoal.error_call, 64,
+                                                  "main.c", None))
+            self.assertIn("--conv-assert-to-assume", args)
+            self.assertIn("--uninitialised-vars-check", args)
+            self.assertNotIn("--no-pointer-check", args)
+
     def test_goals(self):
         for content in (COVERAGE_BRANCHES, COVERAGE_CONDITIONS, COVERAGE_STATEMENTS):
             self.assertEqual(wrapper.test_goal(content), wrapper.TestGoal.coverage)

@@ -1,0 +1,5 @@
+CORE
+main.c
+--uninitialised-vars-check --conv-assert-to-assume
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +11 +assertion x != 42$
+^VERIFICATION FAILED$

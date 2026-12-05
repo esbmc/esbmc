@@ -759,7 +759,8 @@ int esbmc_parseoptionst::doit()
     // uninitialised DECL with a nondet ASSIGN and erase the property.
     if (cmdline.isset("uninitialised-vars-check"))
       goto_preprocess_algorithms.emplace_back(
-        std::make_unique<goto_check_uninit_vars>(context));
+        std::make_unique<goto_check_uninit_vars>(
+          context, cmdline.isset("conv-assert-to-assume")));
 
     // Unchecked-return-value check (CWE-252). Runs as a preprocessing
     // algorithm so the inserted ASSERTs participate in the same path-
