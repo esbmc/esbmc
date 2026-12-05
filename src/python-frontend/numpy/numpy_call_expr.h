@@ -577,6 +577,12 @@ private:
   std::vector<std::pair<exprt, exprt>>
   runtime_spectrum(const std::vector<std::vector<exprt>> &m);
   exprt runtime_eigen_pairs(const std::vector<std::vector<exprt>> &m);
+  exprt clustered_eigen_pairs(const std::vector<std::vector<double>> &m);
+  std::vector<exprt> separated_column(
+    const std::vector<std::vector<double>> &m,
+    const dense_spectrum::symmetric_system &system,
+    const exprt &re,
+    const exprt &im);
   exprt runtime_singular_values(const std::vector<std::vector<exprt>> &m);
   exprt runtime_singular_values_of(const std::vector<std::vector<exprt>> &m);
   exprt runtime_svd_factors(const std::vector<std::vector<exprt>> &m);

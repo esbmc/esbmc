@@ -318,6 +318,24 @@ TEST_CASE(
   REQUIRE(std::fabs(values[2] - 4) < 1e-15);
 }
 
+TEST_CASE(
+  "symmetric_eigen_system gives an orthonormal basis of a cluster",
+  "[dense_spectrum]")
+{
+  const matrix a = {{2, 1, 1, 1}, {1, 2, 1, 1}, {1, 1, 2, 1}, {1, 1, 1, 2}};
+  const auto system = dense_spectrum::symmetric_eigen_system(a);
+  REQUIRE(system.values.size() == 4);
+  for (std::size_t k = 0; k < 3; ++k)
+    REQUIRE(std::fabs(system.values[k] - 1) < 1e-15);
+  REQUIRE(std::fabs(system.values[3] - 5) < 1e-15);
+  require_orthonormal(system.vectors);
+  for (std::size_t k = 0; k < 4; ++k)
+  {
+    const complex_vector v(system.vectors[k].begin(), system.vectors[k].end());
+    REQUIRE(residual(a, system.values[k], v) < 1e-14);
+  }
+}
+
 TEST_CASE("close spectra keep their computed values", "[dense_spectrum]")
 {
   SECTION("symmetric eigenvalues a small gap apart stay apart")
