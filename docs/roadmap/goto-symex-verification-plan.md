@@ -12888,6 +12888,26 @@ the stubs; the choice between deleting the tree and completing it is for its
 own PR. Not run: Bitwuzla, the WI-4 drivers beyond `level1t l1;`, and the
 regression suites against the tree-less build.
 
+### M9 (WI-4, a driver that never updates `level1t`) — 2026-12-05, `find` on an empty map misses the gate
+
+Measured at master `07c280e1f`, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04
+(Boost 1.83, LLVM 18, 4 cores, 15 GB). The 2026-12-02 entry asked for a driver
+that avoids immer's release path. This one constructs `renaming::level1t l1;`,
+never calls `set`, `rename` or `remove`, and asserts that `find` of a
+`name_record` on the empty `current_names` is `nullptr` (the mutated twin
+asserts `!= nullptr`). Flags are those of the 2026-12-02 entry, with the two
+Boost pre-includes of 2026-12-01, `--std c++23 --no-unwinding-assertions`.
+
+An empty `main` that includes `renaming.h` verifies in 35 s on this host. The
+driver gives no verdict: killed at 300 s with `--unwind 3`, and at 200 s with
+`--unwind 1` and `--unwind 2`. All three reached "Starting Bounded Model
+Checking". The mutated twin was killed at 300 s at `--unwind 3`. So the wall is
+not the release loop alone: a read of an empty `persistent_map` already misses
+the 60 s gate, and WI-4 keeps its accept-the-negative-result branch (Tier A).
+
+Not done: where symex spends the time (the `find` path through immer's HAMT),
+peak RSS, Bitwuzla, a driver that never constructs the map.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -13848,6 +13868,45 @@ to keep the merged value out of `assignment` and `replace_dynamic_allocation`'s
 walks (a store of one member needs only that member's `with`), which is a
 different design from item 2's and is not started. Nothing was changed. Not done: the
 handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Item 2, `arr` sampled by phase, nothing changed (2026-12-05, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `07c280e1f`).** Probe from
+`scripts/perf/s9785_probe.py`, same flags, "Symex completed", 40 assignments,
+one run each, M = 128 / 256 / 512: `int` 0.171 / 0.396 / 1.220 s, `arr` 1.248 /
+2.723 / 8.621 s (x2.2 to x3.2 per doubling), as in the entries above. 25 gdb
+stack samples of one `arr` M = 384 run, outermost symex frames: 19 under
+`symex_assign_member_arms` and `symex_assign_array` ending in
+`symex_assign_symbol` (6 in `get_original_name_rec` and 4 more in `assignment`
+itself, 5 in `rename`, 4 in `do_simplify`), 3 in `collect_if_arms` and 1 in
+`record_member_store`, the rest outside the arms. This agrees with the
+previous entry: the time is in the one assignment of the merged value, in
+three walks over it (`assignment`'s `get_original_name`, `rename`,
+`do_simplify`), not in the arm guards. Not tested: whether each walk visits
+Θ(M) nodes per store, as a floor says, or Θ(M²) because the merged members
+share no subterms; a count of nodes visited per walk against M settles it
+before any fix. Nothing was changed. Not done: that count, the handover,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Item 2, nodes per walk counted (2026-12-05, Linux x86-64, Release, Z3 4.8.12,
+Ubuntu 24.04, LLVM 18, master `55ed6ab5d`).** The previous entry's untested
+point. A temporary, uncommitted counter in `symex_assign_symbol` walked the rhs
+of each store to `ports` before `rename`, after it and after `do_simplify`, and
+counted nodes as a tree and as distinct `expr2t *` (the DAG). `arr` probe from
+`scripts/perf/s9785_probe.py`, eight stores, `--no-slice --unwind 1
+--smt-formula-only`, M = 32 / 64 / 128, "Symex completed" 0.23 / 1.00 / 2.07 s.
+Seven of the eight merged values have tree 68,771 / 137,603 / 275,267 nodes and
+DAG 17,431 / 34,839 / 69,655: both linear in M, about 2,150 tree and 545 DAG
+nodes per member, and a tree/DAG ratio of 4. The eighth, the last store, has
+tree 104,196 / 278,084 / 834,756 (x2.7, x3.0 per doubling) against DAG 17,496 /
+34,968 / 69,912 (linear), a ratio of 6 / 8 / 12. So each walk is Θ(M) in shared
+nodes, as the floor says, and the walks `assignment`, `rename` and `do_simplify`
+make are unmemoised, so they pay the tree size; for the last store that size is
+superlinear in M because the store reads the earlier ones, which are shared.
+That is a candidate for the super-linear `arr` time, and it makes a memoised
+walk (or keeping the merged value out of those walks) the design to try, not
+item 2. Not tested: whether memoising `rename` or `do_simplify` by node pointer
+removes the time. Nothing in the engine changed. Not done: that, the handover,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 

@@ -354,6 +354,12 @@ slicer now counts that read, where it had dropped the stores to the array
 (`partial_order_incremental_join*`). `--k-induction` is still rejected; the
 SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
 
+`--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
+and `partial_order_free_heap_global` FAILED: the memory model's constraints
+come first in the equation, and the slicer's one reverse pass dropped those
+whose symbols no later step read. It is rejected
+(`partial_order_reject_slice_assumes`).
+
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
 and the joining thread's later claims held. So main's `reach_error()`, which

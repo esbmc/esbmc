@@ -190,6 +190,9 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
+/// --slice-assumes would drop the memory model's constraints, which come first
+/// in the equation: the slicer's one reverse pass keeps an assumption only if
+/// a later step already reads one of its symbols.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -206,7 +209,8 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "atomicity-check",
         "ltl",
         "interactive-ileaves",
-        "interval-symex-assert"})
+        "interval-symex-assert",
+        "slice-assumes"})
     if (cmdline.isset(incompatible))
     {
       log_error("--partial-order cannot be combined with --{}", incompatible);

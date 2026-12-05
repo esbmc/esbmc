@@ -429,7 +429,7 @@ static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
   const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
   const expr2tc &obj = to_address_of2t(call.operands[0]).ptr_obj;
   if (
-    !callee || !callee->get_type().is_code() ||
+    !callee || !is_code_type(migrate_symbol_type(*callee)) ||
     to_code_type(callee->get_type()).return_type().id() != "constructor" ||
     !is_symbol2t(obj))
     return irep_idt();

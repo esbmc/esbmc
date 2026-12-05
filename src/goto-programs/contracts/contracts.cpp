@@ -1176,7 +1176,7 @@ void code_contractst::havoc_function_parameters(
   goto_programt &dest,
   const locationt &location)
 {
-  if (!original_func.get_type().is_code())
+  if (!is_code_type(migrate_symbol_type(original_func)))
     return;
 
   const code_typet &code_type = to_code_type(original_func.get_type());
@@ -1228,7 +1228,7 @@ void code_contractst::havoc_static_globals(
   // Iterate over all symbols in context to find static lifetime globals
   ns.get_context().foreach_operand([&dest, &location](const symbolt &s) {
     // Skip functions, types, and non-lvalue symbols
-    if (s.get_type().is_code() || s.is_type || !s.lvalue)
+    if (is_code_type(migrate_symbol_type(s)) || s.is_type || !s.lvalue)
       return;
 
     // Only process static lifetime variables (globals and static locals)
