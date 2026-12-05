@@ -23,8 +23,6 @@ INTENSIVE_LABEL = "python-intensive/"
 REGRESSION_LABEL = "regression"
 PYTHON_BENCHMARK_LABELS = ("quixbugs/", "humaneval/", "mopsa/", "consensus/", "ai-generated-code/",
                            "python-coverage/", "python-contracts/", "typeevalpy/")
-# Every C++ suite: esbmc-cpp/<suite>/ and esbmc-cpp11/<suite>/ to esbmc-cpp23/<suite>/.
-CPP_LABELS = "^esbmc-cpp[0-9]*/.*$"
 NATIVE_EXCLUSION = ("^(numpy/|python/|quixbugs/|humaneval/|mopsa/|consensus/|"
                     "ai-generated-code/|python-coverage/|python-contracts/|typeevalpy/|"
                     "python-intensive/)$")
@@ -55,14 +53,11 @@ def anchored(labels):
     return "^(" + "|".join(labels) + ")$"
 
 
-# (module, regex of its suite labels, shards). The last module takes every other
-# regression test, so a new suite is never left out.
+# (module, regex of its suite labels, shards). Native tests use NATIVE_EXCLUSION.
 MODULES = (
     ("numpy", anchored(["numpy/"]), 1),
     ("python", anchored(["python/"]), 3),
     ("python-benchmarks", anchored(PYTHON_BENCHMARK_LABELS), 1),
-    ("cpp", CPP_LABELS, 1),
-    ("c-and-tools", None, 1),
 )
 
 NATIVE_SHARD_COUNT = 4
@@ -92,8 +87,7 @@ def _shard_args():
 
 def shard_executors():
     """The executors shared by the producer matrix and summary gate."""
-    return [name
-            for name in _shard_args() if name not in ("cpp", "c-and-tools")] + native_executors()
+    return list(_shard_args()) + native_executors()
 
 
 def native_executors():
@@ -127,14 +121,6 @@ def _timing_weights(names, bootstrap=False):
     weights = native_timing_profile.load(path)
     resolved, missing = native_timing_profile.weights_for(names, weights)
     return resolved, missing, os.path.basename(path)
-
-
-def module_of(labels):
-    """The module whose shards run a regression test with these labels."""
-    for name, regex, _ in MODULES:
-        if regex is None or any(re.match(regex, label) for label in labels):
-            return name
-    raise SelectionError(f"no module for labels {labels}")
 
 
 def selection_args(executor, plan=None, build_dir=None):
@@ -295,7 +281,7 @@ def _native_plan(build_dir, bootstrap):
         "native_estimates": {
             executor: {
                 "sum_seconds": sum(weights[name] for name in names),
-                "max_seconds": max(weights[name] for name in names),
+                "max_seconds": max((weights[name] for name in names), default=0),
                 "fallback_count": len(set(names).intersection(missing))
             }
             for executor, names in native_parts.items()

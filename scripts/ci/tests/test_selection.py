@@ -165,6 +165,17 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(SelectionError, "native-1 selects no test"):
             ci_selection.check_partition(["a"], list(parts), parts)
 
+    def test_fewer_native_tests_than_shards_is_rejected(self):
+        tests = [t for t in pr_suite() if t["name"] != "regression/esbmc/a[z3]"]
+        with self.assertRaisesRegex(SelectionError, "native-.* selects no test"):
+            self.plan_of(tests)
+
+    def test_retired_executors_are_rejected(self):
+        for executor in ("cpp", "c-and-tools"):
+            with self.subTest(executor=executor):
+                with self.assertRaisesRegex(SelectionError, "unknown executor"):
+                    ci_selection.selection_args(executor)
+
     def test_a_new_suite_lands_in_c_and_tools(self):
         tests = pr_suite() + [ci_fixture.regression("regression/brand-new/x", "brand-new/")]
         plan = self.plan_of(tests)
