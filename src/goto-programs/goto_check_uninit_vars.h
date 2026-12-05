@@ -51,5 +51,10 @@ protected:
   contextt &context;
   bool as_assumption;
 
+  goto_program_instruction_typet claim_kind() const
+  {
+    return as_assumption ? ASSUME : ASSERT;
+  }
+
   bool runOnFunction(std::pair<const irep_idt, goto_functiont> &F) override;
 };
