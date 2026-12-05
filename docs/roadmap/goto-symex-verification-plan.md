@@ -14099,6 +14099,21 @@ reassigned after the cast) pass on both. The 52 tests matching `q6_*`,
 cap after 892 of 4,038 tests, fails only `02_eureka23` and `gcc_popcount_01`,
 which need Boolector. Not done: SV-COMP, Bitwuzla, the full corpus.
 
+**Remaining shape re-measured; Bitwuzla not buildable here (2026-12-05, Linux
+x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `1e5222384`).**
+The shape no fold reaches is the `obj_N_C.c` probe of section 16.6: a table of
+`uintptr_t` addresses, `uintptr_t a = tab[(unsigned)nondet_int() % N]; int *p =
+(int *)a;`, nondet globals, `s != 123456789 || nondet_int()` asserted, flags of
+section 16.6 with `--no-slice`. "Runtime decision procedure", one run each, N,
+C = 16, 4 / 16, 8 / 32, 8: 2.9 / 12.5 / 84.7 s, all `VERIFICATION FAILED`.
+Growth is x4.3 from C = 4 to 8 and x6.8 from N = 16 to 32, as before, so the
+cast chain still dominates and the read is of an integer array, which carries
+no pointer to fold back to. The 50 tests matching `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*` and `github_9221*` pass. Bitwuzla was not measured: the
+sandbox's `-DENABLE_BITWUZLA=On` configure fails because meson's fallback
+download of cadical 2.1.2 from github.com returns HTTP 403, so the Bitwuzla
+column of every Q6 entry stays open. Nothing in the engine changed.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
