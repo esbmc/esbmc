@@ -1,7 +1,8 @@
 # ESBMC on the open verify-rust-std challenge PRs
 
 **Measured 2026-12-03** with ESBMC master `73f30f95ca`; the #804 row was
-re-measured on 2026-12-04, after esbmc#11442 and esbmc#11450. Master moves daily,
+re-measured on 2026-12-04, after esbmc#11442 and esbmc#11450, and the other
+rows on 2026-12-05 (see "Re-measured 2026-12-05"). Master moves daily,
 so treat the counts as a snapshot and re-measure before acting on one.
 
 **Related:** [`verify-rust-std-challenge-28-plan.md`](verify-rust-std-challenge-28-plan.md)
@@ -61,8 +62,37 @@ verdicts, 12 agree by coincidence: ESBMC fails a different property.
 | A VLA in a goto-binary gets no dynamic size, so a read through a pointer into it fails the bounds check (reached via `__CPROVER_havoc_slice`, reported in `__memmove_impl`) | 20 (#764) | esbmc#11426 | esbmc#11438 |
 | `posix_memalign` keeps CBMC's unaligned library body, so `data.is_aligned()` fails (`slice/iter.rs:4207`); CBMC passes only through its object encoding | 74 (#744) | esbmc#11427 | esbmc#11444 |
 
-All four fixes were merged on 2026-12-04. Only #804 has been re-measured since;
-the rows of #725, #741, #744, #764 and #807 still show the 2026-12-03 counts.
+All four fixes were merged on 2026-12-04; the re-measurement below includes
+them.
+
+## Re-measured 2026-12-05
+
+ESBMC master `522f37dcb8`, 3,600 s CPU and 24 GB per harness (against 900 s and
+15 GB above), on goto-binaries regenerated from the same PR heads with the same
+Kani commits. The CBMC verdicts are the 2026-12-03 ones, matched by harness
+name.
+
+| PR (challenge) | Same verdict as CBMC | 2026-12-03 | Different verdict | ESBMC timeout, out of memory or other |
+|---|---|---|---|---|
+| #744 (Ch18) | 681 of 843 (81%) | 85 | 34 | 124 timeouts, 2 crashes, 2 where CBMC timed out |
+| #741 (Ch22) | 25 of 30 (83%) | 5 | 0 | 2 timeouts, 1 out of memory, 2 refused |
+| #725 (Ch10) | 5 of 6 | 4 | 0 | 1 timeout (`harness_string_remove`) |
+| #807 (Ch16) | 160 of 292 (55%) | 77 | 32 | 89 timeouts, 11 out of memory |
+| #764 (Ch22) | 4 of 26 | 4 | 0 | 21 timeouts, 1 out of memory |
+
+#764's false alarms are gone (esbmc#11438), but those harnesses now time out
+where CBMC proves them. Of the remaining different verdicts:
+
+- 8 of #807's (`zip`) are esbmc#11477: `close_ptr_eq_sites()`
+  (`src/solvers/smt/smt_memspace.cpp`) lets any pointer whose object is INVALID
+  compare equal to another by address once any integer-to-pointer conversion
+  in the formula may name INVALID, so a havocked slice pointer satisfies the
+  loop invariant without pointing into the slice.
+- 8 of #807's (`map_windows`) are the `MaybeUninit<[T; N]>` window store of
+  esbmc#11474, which esbmc#11480 fixed for flat arrays but not for this one.
+- #741's 2 refusals are the quantifier crash of esbmc#11476, fixed by
+  esbmc#11502 after this run; #807's write to the dummy const slot is
+  esbmc#11475, fixed by esbmc#11486.
 
 The measured harness lists, per-harness verdicts and logs are kept outside the
 repository, in the benchmark run directory
