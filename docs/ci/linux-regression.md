@@ -4,7 +4,7 @@ The Linux tests of the PR workflow (`.github/workflows/ci-pull-request.yml`)
 run as:
 
 ```
-Linux / Build ESBMC (llvm-22 DebugOpt) ─► 7 regression shards ─┐
+Linux / Build ESBMC (llvm-22 DebugOpt) ─► 9 regression executors ─┐
 Linux / CPython regression check ─────────────────────────────┼─► Linux / Regression summary
 Linux / CI helper tests ──────────────────────────────────────┘
 ```
@@ -14,7 +14,7 @@ Linux / CI helper tests ──────────────────�
   the regression from its bundle, without rebuilding or waiting for CPython.
 - The producer uploads the bundle before running its non-regression tests.
   Only that test step uses `continue-on-error`: its report is judged by the
-  summary, so a test failure does not suppress the seven module jobs. Build,
+  summary, so a test failure does not suppress the module jobs. Build,
   planning and bundle failures still block them.
 - `Linux / Regression summary` always runs and is the required check of the Linux
   tests. It fails unless the build, the CPython check, `ci-helpers` and every
@@ -24,6 +24,7 @@ Linux / CI helper tests ──────────────────�
 
 This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
 and other Python suites with one shared build.
+The native C/C++ and tool regressions are also split into four executors.
 
 ## What runs where
 
@@ -41,12 +42,15 @@ so the budget cannot be lost by dropping the reconfigure. Tests without the
 | `numpy` | `-L '^(numpy/)$'` |
 | `python-1`, `python-2`, `python-3` | `-L '^(python/)$'`, `-I i,,3` |
 | `python-benchmarks` | quixbugs, humaneval, mopsa, consensus, ai-generated-code, python-coverage, python-contracts, typeevalpy |
-| `cpp` | `-L '^esbmc-cpp[0-9]*/.*$'`: every `esbmc-cpp*` suite |
-| `c-and-tools` | every other `regression` test, so a new suite is never left out |
+| `native-1..4` | all remaining `regression` tests, including every `esbmc-cpp*` suite and tools |
 
 Every module also excludes `python-intensive/`. The modules and their shard
 counts live in `MODULES` in `scripts/ci/ci_selection.py`; Python has three
-shards and NumPy one, reflecting NumPy's lower cost after #11228.
+shards, NumPy one, and the native remainder four. Native tests use a
+deterministic longest-processing-time (LPT) plan when `NATIVE_TIMING_PROFILE`
+points to validated per-test timing evidence. Without a profile, every test
+gets a conservative unit weight and the plan records the fallback count; this
+preserves coverage without claiming measured balance.
 `linux_tests.py plan` asks CTest for each selection and fails unless the
 producer and the shards cover the baseline exactly once; it also fails on a
 test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_LOCK`, `RUN_SERIAL` or `PROCESSORS`,
@@ -54,6 +58,12 @@ which striping ignores. `RESOURCE_GROUPS` supports the existing single
 `mem:1` through `mem:8` requests from `regression/MEMORY_COST`; other requests
 are rejected. Several `-LE` options are ANDed by CTest, which is why
 each exclusion is one anchored regex.
+
+Native planning writes one exact test-name list per shard under
+`build/ci-shards/`. CTest 3.31 uses `--tests-from-file`; older local CTest
+versions use an escaped exact-name regex. In both cases the restored inventory
+is compared with the producer's names, commands, labels, environment and
+budgets. The list files are included in the bundle.
 
 Each executor supplies CTest with a memory resource specification using
 available GiB minus one GiB per parallel slot, with a floor of eight GiB,
@@ -132,6 +142,16 @@ a new attempt; the latest artifact counts even if it has no report. Producer
 reports also carry the current bundle digest, so rebuilding cannot reuse an
 old green producer report. An expired bundle means a new run.
 
+Timing reports can be reviewed and merged into the profile consumed by the
+next run:
+
+```sh
+python3 scripts/ci/native_timing_profile.py --out native-profile.json \
+  ci-results/native-1/timing.json ci-results/native-2/timing.json
+NATIVE_TIMING_PROFILE=$PWD/native-profile.json \
+  python3 scripts/ci/linux_tests.py plan --build-dir build --out plan.json
+```
+
 ## Required check and rollback
 
 An administrator must update branch protection or the applicable ruleset:
@@ -175,11 +195,13 @@ the first and last log timestamps and exclude time queued before the job.
 In `python-2`, runtime installation ran from 00:38:45 to 01:12:42 UTC
 (about 34 minutes). Its 76-minute job was not 76 minutes of tests.
 
-The new layout assigns one runner to NumPy and three to Python, keeping
-seven regression jobs, `-j2` and all test budgets unchanged. Measure the new
-layout before claiming a wall-time improvement: striping is by index, not
-duration, and an extra shard cannot fix a slow runtime installation. The
-older sizing simulation predates #11228 and is no longer the sizing baseline.
+The new layout assigns one runner to NumPy, three to Python, one to the Python
+benchmarks and four to the native remainder, keeping `-j2` and all test
+budgets unchanged. With `NATIVE_TIMING_PROFILE`, the native lists are balanced
+from measured per-test durations; otherwise they are deterministic unit-weight
+lists. Measure the new layout before claiming a wall-time improvement: an
+extra shard cannot fix a slow runtime installation or runner queue. The older
+sizing simulation predates #11228 and is no longer the sizing baseline.
 
 ## Commands
 
@@ -194,6 +216,7 @@ python3 -m venv /tmp/esbmc-ci-tests
 python3 -m pip install PyYAML==6.0.4
 python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py'
 python3 scripts/ci/test_regression_timing_report.py
+python3 scripts/ci/native_timing_profile.py --help
 python3 scripts/ci/linux_tests.py plan --build-dir build --out plan.json
 ```
 
