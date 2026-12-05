@@ -13759,6 +13759,25 @@ solver-time comparisons of this item can be reproduced; then make the
 dereference layer hand over the offset and width pair. Not done: that, item 2,
 `arr`, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, the probe generator committed (2026-12-05, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `06690fbb0`).** The previous entry's
+next step. `scripts/perf/s9785_probe.py --members M [--kind int|arr] [--stores
+8]` prints §16.6's `s9785` source: `struct port` of M `unsigned int` (or
+`unsigned int[2]`) members, `static struct port ports[1]`, `base` from a
+nondet `i <= 0`, the stores at `base + 4*(1 + s % (M-1))`, and a read at a nondet
+member asserted with `r != 0x12345678u || nondet_int()`. With `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+40 assignments, one run each, "Symex completed" at M = 64 / 128 / 256 / 512:
+`int` 0.070 / 0.157 / 0.682 / 0.994 s, `arr` 0.572 / 1.297 / 2.556 / 8.510 s,
+so the quadratic still reproduces. Without `--smt-formula-only`, "Runtime
+decision procedure" for `int` at M = 8 / 16 is 0.059 / 0.120 s, both `FAILED`.
+These are not the §16.3 figures (0.4 s `SUCCESSFUL` at M = 8): the read here is
+at a nondet member, so the baseline for any later route is this file, not the
+older number. No engine code changed. Next step: make the dereference layer hand
+over the offset and width pair for an `is_flat_integer_struct` base, then wire
+the branch. Not done: that, item 2, `altera_jtaguart`, Bitwuzla, the Mode C
+proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
