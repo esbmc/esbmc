@@ -71,6 +71,9 @@ class SummaryTest(unittest.TestCase):
         code, text = self.summary()
         self.assertEqual(code, 0, text)
         self.assertIn("| native-1 |", text)
+        self.assertIn("Native critical path", text)
+        self.assertIn("Observed test sum", text)
+        self.assertIn("fallback", text)
 
     def test_every_module_and_the_cpython_check_are_required(self):
         for job, result in (("cpython-check", "failure"), ("linux-build", "cancelled"),
@@ -90,8 +93,9 @@ class SummaryTest(unittest.TestCase):
                 self.assertIn(f"job ci-helpers is {state}", text)
 
     def test_a_missing_module_report_fails(self):
-        result_dir = next(os.path.join(self.results, name) for name in os.listdir(self.results)
-                          if name.startswith("linux-result-native-1-"))
+        result_dir = next(
+            os.path.join(self.results, name) for name in os.listdir(self.results)
+            if name.startswith("linux-result-native-1-"))
         shutil.rmtree(result_dir)
         code, text = self.summary()
         self.assertEqual(code, 1)
@@ -99,6 +103,23 @@ class SummaryTest(unittest.TestCase):
 
     def test_missing_producer_digests_fail(self):
         self.assertEqual(self.summary(bundle="")[0], 1)
+
+    def test_oom_event_fails_even_with_a_successful_process_exit(self):
+        report = {
+            "plan_digest": "p",
+            "bundle_sha256": "b",
+            "problems": [],
+            "metrics": {
+                "oom_kills": 1
+            }
+        }
+        problems = ci_gate.report_problems({"native-1": report}, ["native-1"], "p", "b")
+        self.assertIn("native-1: cgroup recorded OOM kills", problems)
+
+    def test_native_timing_handles_missing_metrics(self):
+        text = ci_gate.timing_table({"native-1": {"expected": 1}})
+        self.assertIn("Native critical path (CTest only): n/a", text)
+        self.assertIn("| native-1 | n/a | n/a | n/a | n/a | n/a | n/a |", text)
 
     def test_a_report_of_another_bundle_fails(self):
         self.run_executor("python-2", attempt=2, bundle="c" * 64)
