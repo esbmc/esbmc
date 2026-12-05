@@ -6605,6 +6605,24 @@ numpy_call_expr::dense_eigenvalues(const std::vector<std::vector<double>> &m)
   return in_any_order(values);
 }
 
+static double symmetric_value_radius(const std::vector<std::vector<double>> &m)
+{
+  return 2e-12 * frobenius_norm(m);
+}
+
+// The first and last index of the run of ascending `values`, each within
+// `width` of the next, that holds values[k].
+static std::pair<std::size_t, std::size_t>
+chain_of(const std::vector<double> &values, std::size_t k, double width)
+{
+  std::size_t first = k, last = k;
+  while (first > 0 && values[first] - values[first - 1] <= width)
+    --first;
+  while (last + 1 < values.size() && values[last + 1] - values[last] <= width)
+    ++last;
+  return {first, last};
+}
+
 // The eigenvalues of a symmetric matrix, in any order. LAPACK's dgeev
 // returns those of a matrix within 1e-12 ||A|| of it, and as A is normal
 // each lies within that radius r of one of A's (Bauer-Fike), however close
@@ -6616,19 +6634,14 @@ std::vector<exprt> numpy_call_expr::symmetric_eigenvalues(
   const std::vector<std::vector<double>> &m)
 {
   const std::vector<double> exact = dense_spectrum::symmetric_eigenvalues(m);
-  const double r = 2e-12 * frobenius_norm(m);
+  const double r = symmetric_value_radius(m);
   std::vector<exprt> values;
-  for (std::size_t first = 0; first < exact.size();)
+  for (std::size_t k = 0; k < exact.size(); ++k)
   {
-    std::size_t last = first;
-    while (last + 1 < exact.size() && exact[last + 1] - exact[last] <= 2 * r)
-      ++last;
-    const double spread = exact[last] - exact[first];
-    for (std::size_t k = first; k <= last; ++k)
-      values.push_back(make_complex(
-        lapack_value(exact[k], r + spread),
-        lapack_value(0.0, first == last ? 0.0 : r)));
-    first = last + 1;
+    const auto [first, last] = chain_of(exact, k, 2 * r);
+    values.push_back(make_complex(
+      lapack_value(exact[k], r + exact[last] - exact[first]),
+      lapack_value(0.0, first == last ? 0.0 : r)));
   }
   return in_any_order(values);
 }
@@ -6724,6 +6737,45 @@ static exprt complex_columns(const std::vector<std::vector<exprt>> &columns)
   return double_array(rows);
 }
 
+// A gap between eigenvalues of m above which dense_spectrum bounds their
+// eigenvectors, which it does above about 2e-6 n ||m||.
+static double close_width(const std::vector<std::vector<double>> &m)
+{
+  return 1e-5 * m.size() * frobenius_norm(m);
+}
+
+// Whether m is a symmetric matrix larger than 2x2, not diagonal, with two
+// eigenvalues within close_width.
+static bool has_symmetric_cluster(const std::vector<std::vector<double>> &m)
+{
+  if (m.size() < 3 || is_diagonal(m) || !is_symmetric(m))
+    return false;
+  const std::vector<double> values = dense_spectrum::symmetric_eigenvalues(m);
+  const double close = close_width(m);
+  for (std::size_t k = 0; k + 1 < values.size(); ++k)
+    if (values[k + 1] - values[k] <= close)
+      return true;
+  return false;
+}
+
+// A diagonal matrix's eigenvalues are its entries, in order, with the unit
+// vectors.
+static void diagonal_eigen_pairs(
+  const std::vector<std::vector<double>> &m,
+  std::vector<exprt> &values,
+  std::vector<std::vector<exprt>> &columns)
+{
+  const std::size_t n = m.size();
+  for (std::size_t j = 0; j < n; ++j)
+  {
+    values.push_back(from_double(m[j][j], double_type()));
+    std::vector<exprt> column;
+    for (std::size_t i = 0; i < n; ++i)
+      column.push_back(from_double(i == j ? 1.0 : 0.0, double_type()));
+    columns.push_back(column);
+  }
+}
+
 // eig of a real matrix whose eigenvalues are real: the eigenvalues, and unit
 // eigenvectors as the columns of the second result. A diagonal matrix keeps
 // its entries and the identity, as LAPACK's dgeev leaves it.
@@ -6733,18 +6785,13 @@ exprt numpy_call_expr::eigen_decomposition(
   const std::size_t n = require_square(m);
   if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, true);
+  if (has_symmetric_cluster(m))
+    return clustered_eigen_pairs(m);
   std::vector<exprt> values;
   std::vector<std::vector<exprt>> columns;
   eigen_bounds bounds{INFINITY, INFINITY};
   if (is_diagonal(m))
-    for (std::size_t j = 0; j < n; ++j)
-    {
-      values.push_back(lapack_value(m[j][j], 0.0));
-      std::vector<exprt> column;
-      for (std::size_t i = 0; i < n; ++i)
-        column.push_back(lapack_value(i == j ? 1.0 : 0.0, 0.0));
-      columns.push_back(column);
-    }
+    diagonal_eigen_pairs(m, values, columns);
   else if (n == 2)
     eigen_pair_2x2(m, values, columns, bounds);
   else
@@ -6985,6 +7032,98 @@ static exprt is_finite_double(const exprt &value)
   expr2tc value2;
   migrate_expr(value, value2);
   return migrate_expr_back(not2tc(or2tc(isnan2tc(value2), isinf2tc(value2))));
+}
+
+static exprt
+dot_double(const std::vector<exprt> &a, const std::vector<exprt> &b);
+
+// eig of a symmetric matrix with a cluster of eigenvalues: those as
+// symmetric_eigenvalues bounds them, with their multiplicities, in any order,
+// each with a unit vector. LAPACK may return any vector of a cluster's
+// invariant subspace, not necessarily orthogonal to the others of the
+// cluster. Its pair (w, v) is exact for A + E, ||E|| <= r, so for an
+// eigenpair (lambda, u) of A, (lambda - w) u.v = -u.Ev: v is within
+// r / |lambda - w| of orthogonal to u, which bounds it where w is far from
+// lambda and leaves the cluster's subspace free. The residual and norm
+// relations of the other routes, and even a bound keeping v from zero, are
+// left out: with free vectors they keep a solver from finding
+// counterexamples within minutes.
+exprt numpy_call_expr::clustered_eigen_pairs(
+  const std::vector<std::vector<double>> &m)
+{
+  const std::size_t n = m.size();
+  const dense_spectrum::symmetric_system system =
+    dense_spectrum::symmetric_eigen_system(m);
+  const std::vector<double> &exact = system.values;
+  const double r = symmetric_value_radius(m);
+  std::vector<double> re_radius, im_radius;
+  for (std::size_t k = 0; k < n; ++k)
+  {
+    const auto [first, last] = chain_of(exact, k, 2 * r);
+    re_radius.push_back(r + exact[last] - exact[first]);
+    im_radius.push_back(first == last ? 0.0 : r);
+  }
+  const std::vector<double> zeros(n, 0.0);
+  std::vector<exprt> values;
+  std::vector<std::vector<exprt>> columns;
+  for (const exprt &slot : permutation_slots(n))
+  {
+    const exprt re = selected_box(slot, exact, re_radius);
+    const exprt im = selected_box(slot, zeros, im_radius);
+    values.push_back(make_complex(re, im));
+    columns.push_back(separated_column(m, system, re, im));
+  }
+  return bound_eigen_tuple(
+    constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// A unit vector for the eigenvalue re + i im, as clustered_eigen_pairs
+// bounds it: real for a real eigenvalue, each part of a component within 1,
+// and orthogonal to within r / (close_width / 2) to the eigenvectors of the
+// eigenvalues of m at least close_width / 2 from re.
+std::vector<exprt> numpy_call_expr::separated_column(
+  const std::vector<std::vector<double>> &m,
+  const dense_spectrum::symmetric_system &system,
+  const exprt &re,
+  const exprt &im)
+{
+  const std::size_t n = m.size();
+  const double far = close_width(m) / 2;
+  // The computed eigenvectors and the rounding of u.v err by far less.
+  const exprt reach =
+    from_double(symmetric_value_radius(m) / far + 1e-14, double_type());
+  const exprt zero = from_double(0.0, double_type());
+  std::vector<exprt> x, y;
+  exprt::operandst real_vector;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    x.push_back(lapack_value(0.0, 1.0 + 1e-12));
+    y.push_back(lapack_value(0.0, 1.0 + 1e-12));
+    real_vector.push_back(equality_exprt(y.back(), zero));
+  }
+  exprt::operandst relations{
+    or_exprt(not_exprt(equality_exprt(im, zero)), and_exprt(real_vector))};
+  for (std::size_t k = 0; k < n; ++k)
+  {
+    const exprt near_value = binary_relation_exprt(
+      abs_double(
+        ieee_op("ieee_sub", re, from_double(system.values[k], double_type()))),
+      "<=",
+      from_double(far, double_type()));
+    const std::vector<exprt> u = constant_row(system.vectors[k]);
+    relations.push_back(or_exprt(
+      near_value,
+      and_exprt(
+        binary_relation_exprt(abs_double(dot_double(u, x)), "<=", reach),
+        binary_relation_exprt(abs_double(dot_double(u, y)), "<=", reach))));
+  }
+  code_assumet within{and_exprt(relations)};
+  within.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(within);
+  std::vector<exprt> column;
+  for (std::size_t i = 0; i < n; ++i)
+    column.push_back(make_complex(x[i], y[i]));
+  return column;
 }
 
 // The residual and norm relations of a complex eigenvector as a program
