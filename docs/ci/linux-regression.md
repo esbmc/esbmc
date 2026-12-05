@@ -152,7 +152,12 @@ results. Re-running a failed shard reuses the producer's bundle and publishes
 a new attempt; the latest artifact counts even if it has no report. Producer
 reports also carry the current bundle digest, so rebuilding cannot reuse an
 old green producer report. An expired bundle means a new run.
-An OOM-kill event also fails the summary, even when CTest exits successfully.
+The producer test step has a 45-minute limit; a timeout leaves a failed or
+missing report that the summary rejects. If producer tests fail, use
+"Re-run all jobs": "Re-run failed jobs" does not rerun the green build job.
+An observed OOM-kill event also fails the summary, even when CTest exits
+successfully. If the cgroup counter is unavailable, the report shows `n/a`;
+the summary cannot establish whether an OOM kill occurred in that case.
 The summary shows each native shard's predicted work, observed per-test sum,
 largest test, skips, fallbacks and profile source. The longest observed CTest
 executor is identified separately; unavailable queue, setup and download
