@@ -83,6 +83,8 @@ class BundleTest(unittest.TestCase):
         self.assertIn("build/discovered.cmake", members)
         self.assertIn("build/tools/fake-esbmc", members)
         self.assertNotIn("build/unit/huge", members)
+        for executor in ci_selection.native_executors():
+            self.assertIn(f"build/ci-shards/{executor}.txt", members)
 
     def test_a_clean_restore_lists_and_runs_the_same_tests(self):
         shutil.move(self.build, self.build + ".orig")
@@ -221,7 +223,7 @@ class RunCommandTest(unittest.TestCase):
             return code, json.load(fp)
 
     def test_a_passing_shard_reports_no_problem(self):
-        code, report = self.run_executor("c-and-tools")
+        code, report = self.run_executor("native-1")
         self.assertEqual((code, report["problems"]), (0, []))
         self.assertEqual(report["exit_code"], 0)
         self.assertIn("seconds", report["metrics"])

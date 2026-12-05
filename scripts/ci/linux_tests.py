@@ -75,7 +75,8 @@ def cmd_run(args):
     inventory = os.path.join(args.out_dir, "inventory.json")
     _write_json(inventory, {
         "tests":
-        ci_selection.show_only(args.build_dir, ci_selection.selection_args(args.executor))
+        ci_selection.show_only(args.build_dir,
+                               ci_selection.selection_args(args.executor, plan, args.build_dir))
     })
     memory = ci_metrics.memory_slots(args.jobs)
     resource_spec = os.path.abspath(os.path.join(args.out_dir, "mem-spec.json"))
@@ -92,7 +93,8 @@ def cmd_run(args):
         }]
     })
     command = [
-        "ctest", "--test-dir", args.build_dir, *ci_selection.selection_args(args.executor), "-j",
+        "ctest", "--test-dir", args.build_dir,
+        *ci_selection.selection_args(args.executor, plan, args.build_dir), "-j",
         str(args.jobs), "--resource-spec-file", resource_spec, "--no-tests=error",
         "--output-on-failure", "--output-junit", junit
     ]
