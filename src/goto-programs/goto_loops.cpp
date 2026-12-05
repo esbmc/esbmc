@@ -385,6 +385,19 @@ void goto_loopst::collect_loop_symbols(
     out.insert(expr);
 }
 
+// `p->a[i]` with `a` a fixed-size array member: the element lies inside `*p`,
+// which a havoc through the pointer covers whole. A flexible array member can
+// reach past `*p`, so it does not qualify (#11491).
+static bool element_inside_pointee(const expr2tc &array)
+{
+  if (!is_member2t(array) || !is_array_type(array->type))
+    return false;
+  const array_type2t &type = to_array_type(array->type);
+  return !type.size_is_infinite && !is_nil_expr(type.array_size) &&
+         is_constant_int2t(type.array_size) &&
+         !to_constant_int2t(type.array_size).value.is_zero();
+}
+
 // Walk an assignment LHS, classifying each leaf symbol as modified or
 // merely read. See add_loop_var for the rationale; this is the same
 // distinction applied to the function-summary path.
@@ -405,7 +418,9 @@ void goto_loopst::collect_lhs_symbols(
     const index2t &idx = to_index2t(expr);
     // An array-element write into pointer-reached memory cannot be havoc'd
     // by the inductive step, making its hypothesis unsound (#5224).
-    if (indexes_through_pointer(idx.source_value))
+    if (
+      indexes_through_pointer(idx.source_value) &&
+      !element_inside_pointee(idx.source_value))
       out.modifies_pointer_array = true;
     collect_lhs_symbols(idx.source_value, out);
     collect_loop_symbols(idx.index, out.unmodified);
