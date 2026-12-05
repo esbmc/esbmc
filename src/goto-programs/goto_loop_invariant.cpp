@@ -367,16 +367,20 @@ static bool entered_past_head(const goto_programt &body, const loopst &loop)
     if (it == loop.get_original_loop_exit())
       break;
   }
-  // A jump to code that never comes back to the head (a return block laid out
-  // in the span) runs no iteration.
-  const auto reaches_head = instructions_reaching(body, head);
+  // A jump to code that never comes back to the head, such as a return block
+  // laid out in the span, runs no iteration.
+  std::optional<std::unordered_set<const goto_programt::instructiont *>>
+    reaches_head;
   for (const auto &instr : body.instructions)
     if (instr.is_goto() && !in_loop.count(&instr))
       for (const auto &target : instr.targets)
-        if (
-          target != head && in_loop.count(&*target) &&
-          reaches_head.count(&*target))
-          return true;
+        if (target != head && in_loop.count(&*target))
+        {
+          if (!reaches_head)
+            reaches_head = instructions_reaching(body, head);
+          if (reaches_head->count(&*target))
+            return true;
+        }
   return false;
 }
 

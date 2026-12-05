@@ -2,3 +2,4 @@ regression/esbmc/loop_invariant_exit_path_write
 regression/esbmc/loop_invariant_exit_path_write_fail
 regression/esbmc/loop_invariant_return_block_in_span
 regression/esbmc/loop_invariant_return_block_in_span_fail
+regression/esbmc/loop_invariant_write_before_failed_assert_fail
