@@ -3504,7 +3504,8 @@ bool goto_k_induction(
       !it->second.body.hide && reachable.count(it->first) != 0;
     // An exit path laid out before the back edge runs once, after the loop,
     // so its writes need no havoc (#11364).
-    goto_loopst loops(it->first, goto_functions, it->second, true);
+    goto_loopst loops(
+      it->first, goto_functions, it->second, loop_walkt::members);
     std::vector<iterationt> iterations;
     for (const loopst &loop : loops.get_loops())
       iterations.push_back(iteration_of(it->second, loop));
