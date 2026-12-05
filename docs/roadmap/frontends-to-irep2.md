@@ -5341,6 +5341,7 @@ test: the existing tests pin the behaviour.
 Not changed: `add_restrict_assertions.cpp` still reads the legacy type, because `#restricted` is
 kept only on the legacy pointer type.
 
+
 ## 113. `recover_va_list_args` reads the function's IREP2 code type (2026-12-05)
 
 The formal-parameter exclusion in `goto_symext::recover_va_list_args` walked the legacy
@@ -5353,5 +5354,23 @@ Mutation check: no existing test pinned the parameter exclusion (never matching 
 passed all 16). The new `github_10973_va_param` passes `va_list` as a parameter of a variadic
 function that has its own `bad` argument; with the exclusion disabled it fails with a
 non-NUL-terminated `%s` report, and it passes with the real code.
+
+## 114. "Is this symbol a function" tests read the IREP2 symbol type (2026-12-05)
+
+Six `symbol.get_type().is_code()` tests in goto-programs now read `is_code_type(migrate_symbol_type(sym))`:
+`partial_order_scope`, `static_race_check` (the shared-global filter), `frame_enforcer` (global
+collection), `goto_loop_invariant` (the same-named-local scan), and two in `builtin_functions`
+(`throws` over function symbols, the function-lookup type check). `typet::is_code()` is `id() == "code"`,
+and `migrate_type` turns exactly the legacy `code` type into `code_type2t`, so the predicates agree.
+
+Run with Z3: unit 1034/1034, `loop-invariants` 170/170, and the `partial_order`, race and frame tests
+pass except `partial_order_rounds_array_index{,_fail}`, which need `--bitwuzla` (not built here).
+
+Mutation check: inverting all six predicates fails `partial_order_github_10296_assert_join` and
+`partial_order_github_10296_counter`, so the `partial_order_scope`/`static_race_check` reads are pinned;
+the other four sites were not shown to be pinned individually. No new test.
+
+Not changed: the `#atomic` reads beside the `static_race_check` site stay legacy, since the flag is kept
+only on the legacy type.
 
 Not run: SV-COMP, other solvers, the full suite.
