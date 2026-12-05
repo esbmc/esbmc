@@ -8434,12 +8434,12 @@ exprt numpy_call_expr::runtime_linalg(
 {
   if (m.empty())
     reject_linalg_operand(function);
+  const runtime_route route = runtime_route_of(function);
   const std::string limit = std::to_string(largest_runtime_order);
   if (std::max(m.size(), m[0].size()) > largest_runtime_order)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
       " supports only run-time matrices up to " + limit + "x" + limit);
-  const runtime_route route = runtime_route_of(function);
   if (route == runtime_route::det)
     return symbolic_det(m);
   if (route == runtime_route::inverse)
