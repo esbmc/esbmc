@@ -2783,15 +2783,16 @@ void dereferencet::construct_from_multidir_array(
   construct_from_array(value, mod, type, guard, mode, alignment);
 }
 
-// Whether a struct of type read at offset_bits into a constant-size array
-// extends past the element it starts in.
-static bool struct_spans_elements(
+// Whether a struct or union of type read at offset_bits into a constant-size
+// array extends past the element it starts in.
+static bool aggregate_spans_elements(
   const type2tc &array_type,
   const BigInt &offset_bits,
   const type2tc &type)
 {
   if (
-    !is_array_type(array_type) || !is_struct_type(type) ||
+    !is_array_type(array_type) ||
+    !(is_struct_type(type) || is_union_type(type)) ||
     is_nil_expr(to_array_type(array_type).array_size) ||
     !is_constant_int2t(to_array_type(array_type).array_size))
     return false;
@@ -2834,9 +2835,10 @@ void dereferencet::construct_struct_ref_from_const_offset_array(
     is_vector_type(value->type) ||
     !is_byte_type(get_base_array_subtype(value->type)))
   {
-    // A struct spanning several elements, e.g. struct { S a, b; } read from
-    // S arr[2], is rebuilt member by member (#10888).
-    if (struct_spans_elements(value->type, intref.value, type))
+    // A struct or union spanning several elements, e.g. struct { S a, b; }
+    // read from S arr[2] (#10888) or union { char c[2]; } from a union array
+    // (#11474), is rebuilt member by member.
+    if (aggregate_spans_elements(value->type, intref.value, type))
     {
       expr2tc rebuilt =
         construct_struct_from_members(value, intref.value, type, guard, mode);
@@ -3240,7 +3242,8 @@ void dereferencet::add_stitched_struct_candidate(
    * CBMC goto-binary need not carry `packed`, so there any other type can. */
   const bool aggregate = is_structure_type(subtype);
   if (
-    !is_struct_type(type) || !(is_bv_type(subtype) || aggregate) ||
+    !(is_struct_type(type) || is_union_type(type)) ||
+    !(is_bv_type(subtype) || aggregate) ||
     (aggregate && base_type_eq(type, subtype, ns)) ||
     (aggregate && !options.get_bool_option("producer-asserts-alignment") &&
      ::alignment(migrate_type_back(type), ns) >=

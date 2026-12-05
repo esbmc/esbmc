@@ -5268,3 +5268,60 @@ Not changed: `intrinsic_init_thread_local` still reads the initial value from th
 `gen_zero(type2tc)` aborts (the same blocker as `make_exception_storage`, §105).
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 109. The CBMC static-init zero value reads the stored IREP2 symbol type (2026-12-04)
+
+`cbmc_static_init_value` in `esbmc/parseoptions/goto_program.cpp` built the zero value of a
+global without an initialiser from `migrate_type(sym.get_type())`. It now calls
+`migrate_symbol_type(sym)`, as the other symbol-type reads do. `base_type` resolves symbol types in
+the copy, so the stored type is not modified.
+
+The 392 `goto-transcoder/cbmc*` tests and the `github_2175*` and `goto_binary*` tests pass. Giving
+the zero value a fixed `uint8` type instead fails one `goto-transcoder/cbmc*` test, so no new test.
+The `is_code()` and `is_empty()` filters above still read the legacy type.
+
+## 110. Contract parameter types come from the function's IREP2 code type (2026-12-04)
+
+Six sites in `contracts.cpp` read a function's parameters from the legacy `code_typet` and migrated
+each argument type: `instantiate_target`, the pointer-field and pointer-deref assigns snapshots,
+`generate_replacement_at_call` (the clause substitution and the pointer-havoc loop) and
+`add_pointer_validity_assumptions`. They now read `argument_names`, `arguments` and
+`argument_base_names` of `migrate_symbol_type(func)`. `migrate_type` of a code type builds exactly
+those three vectors from the legacy argument identifiers, types and `#base_name`, and only a legacy
+`pointer` migrates to `pointer2t`, so `is_pointer_type` replaces `is_pointer()` with no change.
+
+The `--goto-functions-only` output of all 480 `function_contract` tests is identical before and
+after. Run with Z3: `function_contract` 480/480, unit 1033/1033.
+
+Mutation check: typing the `instantiate_target` symbol as `uint8` changes 5 dumps; matching `this`
+against another name in the receiver branch changes 4. Typing the `generate_replacement_at_call`
+clause-substitution symbol as `uint8` changes no verdict (`replace_symbol_in_expr` does not depend
+on it), but aborting there fails tests, so the site is reached and the read is not pinned by type.
+No new test: the existing suite pins the behaviour.
+
+Not changed: `havoc_function_parameters` has no caller and was left alone. Five sites that pass
+the legacy `argumentst` on to helpers (`fresh_param_index` and the `is_fresh` separation code,
+around the `__ESBMC_old` region snapshot) still read legacy types.
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 111. The callsite helpers and `declare_call_result` read the IREP2 code type (2026-12-05)
+
+Section 110 left the sites that pass the legacy `argumentst` to helpers. They now take the
+`code_type2t` of `migrate_symbol_type(func)`: the `__ESBMC_old` callsite snapshot loop,
+`find_callsite_is_fresh_extent`, `fresh_param_index`, `is_fresh_separations` and
+`lower_is_fresh_in_requires`. `declare_call_result` reads `ret_type` of the same type instead of
+migrating `return_type()`. `migrate_type` of a code type builds `arguments`, `argument_names` and
+`ret_type` from the same legacy fields, and `is_pointer_type` replaces `is_pointer()`.
+
+The `--goto-functions-only` output of all 480 `function_contract` tests is identical before and
+after (8 of them abort identically in both builds). Run with Z3: `function_contract` 480/480.
+
+Mutation check: inverting the pointer test in `is_fresh_separations` fails 9 tests. Aborting at the
+`declare_call_result` read fails 106, so the site is reached, but typing its result `uint8` fails
+none: no test pins that type. No new test.
+
+Not changed: `havoc_function_parameters` has no caller, and a type mutation there fails nothing,
+so it keeps the legacy read.
+
+Not run: SV-COMP, other solvers, the full suite.

@@ -360,7 +360,7 @@ void clang_cpp_adjust_irep2::adjust_cpp_member(expr2tc &expr)
   }
 
   assert(comp->get_type().is_code());
-  expr = symbol2tc(migrate_type(comp->get_type()), comp->id);
+  expr = symbol2tc(migrate_symbol_type(*comp), comp->id);
 }
 
 void clang_cpp_adjust_irep2::adjust_cpp_catch(expr2tc &expr)
