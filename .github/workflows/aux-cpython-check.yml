@@ -9,6 +9,11 @@ jobs:
     steps:
     - uses: actions/checkout@v6
     - name: Install the Python runtime
-      run: scripts/ci/linux-runtime.sh python
+      run: PATH="/bin:$PATH" scripts/ci/linux-runtime.sh python
     - name: Check Python regression tests
-      run: ./scripts/check_python_tests.sh
+      run: |
+        set -o pipefail
+        export PATH="/bin:$PATH"
+        python3 -c 'import importlib.metadata as m, pathlib; [m.version(n.strip()) for n in pathlib.Path("scripts/python-requirements.txt").read_text().splitlines() if n.strip() and not n.lstrip().startswith("#")]'
+        ./scripts/check_python_tests.sh | tee cpython-check.log
+        grep -q '^>>> Testing' cpython-check.log
