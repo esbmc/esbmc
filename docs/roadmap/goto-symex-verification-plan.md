@@ -13798,6 +13798,32 @@ isolated: each `arr` arm rebuilds and re-simplifies a two-element
 `simplify` call site, then item 2's offset and width handover. Not done: that,
 the handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, where the `arr` time is, by call site (2026-12-05, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `1e5222384`).** The previous
+entry's next step. Probe from `scripts/perf/s9785_probe.py`, same flags,
+"Symex completed", 40 assignments, `arr` M = 96 1.08 s. Callgrind of `arr` at
+M = 48 (5.2 G instructions) cannot split the cost by call site: `symex_assign_rec`
+and its callees are mutually recursive, so every inclusive figure exceeds 100%
+and `--toggle-collect` on the mangled `symex_assign_exclusive_if` collected
+nothing. Stack sampling did: 12 gdb samples of one `arr` M = 384 run, innermost
+non-allocator, non-walk frame. Nine are in `symex_assign_symbol` (reached
+through `symex_assign_array`, the `ports[0] = merged` store), four of them in
+its `goto_symex_statet::assignment`; one is in `replace_dynamic_allocation`,
+one in `replace_subexprs` and one in no named frame. Twelve samples locate the
+phase, not the percentages.
+So the repeating call site is the single assignment of the size-M merged value
+that each store ends in, not the per-arm work in `symex_assign_exclusive_if`
+(callgrind's `symex_assign_array` count, 1,544 at M = 48, is two per arm
+and is the arms' own `with` on the member array, cheap per call). That agrees
+with the "Θ(M) per store" floor above. It also shows `arr` cannot be helped by
+item 2 as scoped: `is_flat_integer_struct` rejects array members, so the
+`unsigned int[2]` probe never takes the byte-update route, and the item 3 route
+for it is item 1, already in. A change that would lower `arr` is
+to keep the merged value out of `assignment` and `replace_dynamic_allocation`'s
+walks (a store of one member needs only that member's `with`), which is a
+different design from item 2's and is not started. Nothing was changed. Not done: the
+handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
