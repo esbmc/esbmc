@@ -1060,7 +1060,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "normal verification run rather than instead of one"},
     {"conv-assert-to-assume",
      NULL,
-     "Convert assertions for bounds and pointer checks into assumptions"},
+     "Convert assertions for bounds, pointer and uninitialised-variable checks "
+     "into assumptions"},
     {"unknown-method-args-check",
      NULL,
      "Check pointer type arguments passed to the unknown function call"}}},

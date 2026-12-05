@@ -343,7 +343,7 @@ bool goto_check_uninit_vars::runOnFunction(
     }
 
     auto emit_assert = [&](const expr2tc &guard, const shadow_record &rec) {
-      auto t = new_code.add_instruction(ASSERT);
+      auto t = new_code.add_instruction(as_assumption ? ASSUME : ASSERT);
       t->guard = guard;
       t->location = it->location;
       t->location.comment("use of uninitialized variable: " + rec.user_name);

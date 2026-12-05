@@ -1315,10 +1315,15 @@ def testcomp_command_line(strat, goal, arch, benchmark, coverage):
   else:
     command_line += "--base-k-step 5 --enable-unreachability-intrinsic "
     command_line += "--generate-testcase "
+    # A test case supplies only nondet return values, and the program stops at
+    # an invalid dereference: a path through one, or through a read of an
+    # uninitialised local, has no reproducing test, so it is cut (#10318,
+    # #10317).
+    command_line += "--conv-assert-to-assume --uninitialised-vars-check "
     if concurrency:
-      command_line += "--no-pointer-check --no-bounds-check "
+      command_line += "--no-bounds-check "
     else:
-      command_line += "--no-pointer-check --interval-analysis --no-bounds-check --error-label ERROR --goto-unwind --unlimited-goto-unwind "
+      command_line += "--interval-analysis --no-bounds-check --error-label ERROR --goto-unwind --unlimited-goto-unwind "
 
   # Concurrency only works with incremental BMC. Test-Comp keeps
   # --max-inductive-step 8; strategy_flags() uses SV-COMP's 3.
