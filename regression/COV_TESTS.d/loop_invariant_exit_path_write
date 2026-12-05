@@ -1,0 +1,2 @@
+regression/esbmc/loop_invariant_exit_path_write
+regression/esbmc/loop_invariant_exit_path_write_fail

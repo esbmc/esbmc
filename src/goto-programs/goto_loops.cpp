@@ -147,6 +147,44 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
   return members;
 }
 
+/// The instructions of \p program from which a path reaches \p head. The rest
+/// of a loop's span lies on its exit paths, whose writes never reach another
+/// iteration. A throw counts as reaching it: its handler is no edge here.
+static std::unordered_set<const goto_programt::instructiont *>
+reaching(const goto_programt &program, goto_programt::const_targett head)
+{
+  using instructiont = goto_programt::instructiont;
+  std::unordered_map<const instructiont *, std::vector<const instructiont *>>
+    predecessors;
+  std::vector<const instructiont *> work{&*head};
+  goto_programt::const_targetst successors;
+  for (auto from = program.instructions.begin();
+       from != program.instructions.end();
+       ++from)
+  {
+    if (from->is_throw())
+      work.push_back(&*from);
+    program.get_successors(from, successors);
+    // A run may go on past a failed assertion (--multi-property, #7900).
+    if (from->is_assert() && is_false(from->guard))
+      successors.push_back(std::next(from));
+    for (const goto_programt::const_targett &to : successors)
+      if (to != program.instructions.end())
+        predecessors[&*to].push_back(&*from);
+  }
+
+  std::unordered_set<const instructiont *> reached(work.begin(), work.end());
+  while (!work.empty())
+  {
+    const instructiont *to = work.back();
+    work.pop_back();
+    for (const instructiont *from : predecessors[to])
+      if (reached.insert(from).second)
+        work.push_back(from);
+  }
+  return reached;
+}
+
 void goto_loopst::find_function_loops()
 {
   for (goto_programt::instructionst::iterator it =
@@ -213,8 +251,12 @@ void goto_loopst::create_function_loop(
         get_modified_variables(i, it1, function_names);
   }
   else
+  {
+    const auto reaches_head = reaching(goto_function.body, loop_head);
     for (auto i = loop_head; i != loop_exit; ++i)
-      get_modified_variables(i, it1, function_names);
+      if (reaches_head.count(&*i))
+        get_modified_variables(i, it1, function_names);
+  }
 
   // Include loop_exit
   it1->set_size(std::distance(loop_head, loop_exit) + 1);
