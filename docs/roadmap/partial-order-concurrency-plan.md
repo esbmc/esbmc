@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; a Bitwuzla failure in `--rounds` fixed in review. Phase 0 is
@@ -8,7 +8,7 @@ done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects main allocates,
-and through thread arguments that point to main's locals, with threads created
+and through thread arguments that point to main's locals or heap objects, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -41,7 +41,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-04.
+**Last updated:** 2026-12-05.
 
 ## 1. Goal
 
@@ -626,6 +626,12 @@ heap objects on each pass so the names match. A heap object a spawned
 thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
+
+Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
+symex reads its value set: a heap object main allocates becomes an event
+object, as a global pointer's does, and any target but null, a global or a
+shared local stops the run. Freeing such an object is still rejected
+(`partial_order_thread_arg_heap*`, `partial_order_reject_thread_arg_heap_*`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
