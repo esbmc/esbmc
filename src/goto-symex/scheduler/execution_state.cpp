@@ -1989,7 +1989,8 @@ enum class lock_callt
   read_lock,
   unlock,
   wait,
-  trylock
+  trylock,
+  read_trylock
 };
 
 lock_callt lock_call(const std::string &name)
@@ -2010,8 +2011,12 @@ lock_callt lock_call(const std::string &name)
   if (name.starts_with("c:@F@pthread_cond_wait"))
     return lock_callt::wait;
   if (
-    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock")
+    name == "c:@F@pthread_mutex_trylock" ||
+    name == "c:@F@pthread_spin_trylock" ||
+    name == "c:@F@pthread_rwlock_trywrlock")
     return lock_callt::trylock;
+  if (name == "c:@F@pthread_rwlock_tryrdlock")
+    return lock_callt::read_trylock;
   return lock_callt::none;
 }
 } // namespace
@@ -2032,8 +2037,8 @@ bool execution_statet::partial_order_mutex(
     const bool wait = kind == lock_callt::wait;
     const expr2tc sym =
       mutex_object(call.operands.at(wait ? 1 : 0), instruction.location);
-    if (kind == lock_callt::trylock)
-      try_lock(call, sym);
+    if (kind == lock_callt::trylock || kind == lock_callt::read_trylock)
+      try_lock(call, sym, kind == lock_callt::read_trylock);
     else
     {
       if (kind == lock_callt::unlock || wait)
@@ -2080,7 +2085,8 @@ expr2tc execution_statet::mutex_object(expr2tc mutex, const locationt &location)
 
 void execution_statet::try_lock(
   const code_function_call2t &call,
-  const expr2tc &mutex)
+  const expr2tc &mutex,
+  bool read)
 {
   expr2tc taken = symbol2tc(
     get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
@@ -2088,10 +2094,13 @@ void execution_statet::try_lock(
   cur_state->rename(taken);
   const expr2tc guard = cur_state->guard.as_expr();
   target->event(
-    and2tc(guard, taken), symex_targett::LOCK, mutex, cur_state->source);
+    and2tc(guard, taken),
+    read ? symex_targett::RDLOCK : symex_targett::LOCK,
+    mutex,
+    cur_state->source);
   target->event(
     and2tc(guard, not2tc(taken)),
-    symex_targett::BUSY,
+    read ? symex_targett::RDBUSY : symex_targett::BUSY,
     mutex,
     cur_state->source);
   if (is_nil_expr(call.ret))
