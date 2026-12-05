@@ -6738,10 +6738,10 @@ static exprt complex_columns(const std::vector<std::vector<exprt>> &columns)
 }
 
 // A gap between eigenvalues of m above which dense_spectrum bounds their
-// eigenvectors, which it does above about 2e-6 n ||m||.
+// eigenvectors, which it does above about 2e-6 n ||m|| for a symmetric m.
 static double close_width(const std::vector<std::vector<double>> &m)
 {
-  return 1e-5 * m.size() * frobenius_norm(m);
+  return 2.5e-6 * m.size() * frobenius_norm(m);
 }
 
 // Whether m is a symmetric matrix larger than 2x2, not diagonal, with two
@@ -6783,10 +6783,10 @@ exprt numpy_call_expr::eigen_decomposition(
   const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = require_square(m);
-  if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
-    return complex_spectrum(m, true);
   if (has_symmetric_cluster(m))
     return clustered_eigen_pairs(m);
+  if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
+    return complex_spectrum(m, true);
   std::vector<exprt> values;
   std::vector<std::vector<exprt>> columns;
   eigen_bounds bounds{INFINITY, INFINITY};
@@ -7052,6 +7052,11 @@ exprt numpy_call_expr::clustered_eigen_pairs(
   const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = m.size();
+  if (n > max_linalg_order)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.eig supports only matrices up to " +
+      std::to_string(max_linalg_order) + "x" +
+      std::to_string(max_linalg_order));
   const dense_spectrum::symmetric_system system =
     dense_spectrum::symmetric_eigen_system(m);
   const std::vector<double> &exact = system.values;
@@ -8407,15 +8412,15 @@ numpy_call_expr::runtime_route_of(const std::string &function) const
     return runtime_route::eigenvalues;
   if (function == "eig")
     return runtime_route::eigen_pairs;
-  return svd_values_only() ? runtime_route::singular_values
-                           : runtime_route::svd_factors;
+  if (function == "svd")
+    return svd_values_only() ? runtime_route::singular_values
+                             : runtime_route::svd_factors;
+  throw std::runtime_error(
+    "TypeError: numpy.linalg." + function + " has no run-time route");
 }
 
-// The largest order of a run-time matrix `route` models.
-static std::size_t largest_runtime_order(runtime_route)
-{
-  return 3;
-}
+// The largest order of a run-time matrix any route models.
+constexpr std::size_t largest_runtime_order = 3;
 
 // The run-time routes, each over matrices of its own bounded order.
 exprt numpy_call_expr::runtime_linalg(
@@ -8425,12 +8430,12 @@ exprt numpy_call_expr::runtime_linalg(
 {
   if (m.empty())
     reject_linalg_operand(function);
-  const runtime_route route = runtime_route_of(function);
-  const std::string limit = std::to_string(largest_runtime_order(route));
-  if (std::max(m.size(), m[0].size()) > largest_runtime_order(route))
+  const std::string limit = std::to_string(largest_runtime_order);
+  if (std::max(m.size(), m[0].size()) > largest_runtime_order)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
       " supports only run-time matrices up to " + limit + "x" + limit);
+  const runtime_route route = runtime_route_of(function);
   if (route == runtime_route::det)
     return symbolic_det(m);
   if (route == runtime_route::inverse)
@@ -9349,9 +9354,10 @@ constexpr double unit_box = 1 + 1e-9;
 // The coefficients of a space's vectors over a basis of it. For a plane, a
 // rotation or reflection: the unit (a, b), within 1e-10 of it, the first
 // vector a b1 + b b2 and the second +-(-b b1 + a b2). For more dimensions,
-// each coefficient anywhere in [-1, 1]: products of unknowns that kept the
-// vectors orthonormal would take a solver minutes.
-space_turn numpy_call_expr::turn(std::size_t dimension)
+// each coefficient of the first `count` vectors anywhere in [-1, 1]:
+// products of unknowns that kept the vectors orthonormal would take a
+// solver minutes.
+space_turn numpy_call_expr::turn(std::size_t dimension, std::size_t count)
 {
   space_turn turn;
   if (dimension == 2)
@@ -9365,20 +9371,25 @@ space_turn numpy_call_expr::turn(std::size_t dimension)
     turn.q = {{a, negate_double(b)}, {b, a}};
   }
   else
+  {
     for (std::size_t j = 0; j < dimension; ++j)
     {
       turn.q.emplace_back();
-      for (std::size_t c = 0; c < dimension; ++c)
+      for (std::size_t c = 0; c < count; ++c)
         turn.q.back().push_back(lapack_value(0.0, unit_box));
     }
+    // Free coefficients already take either sign.
+    turn.flip = false_exprt();
+    return turn;
+  }
   turn.flip = nondet_bool();
   return turn;
 }
 
 // The first `count` vectors of an orthonormal set LAPACK may return anywhere
 // in the space the orthonormal `basis` spans: vector c is the sum of
-// q[j][c] basis[j] for the turn's coefficients, the last one flipped by the
-// turn, up to the components' slack, which covers how far LAPACK's space
+// q[j][c] basis[j] for the turn's coefficients, the last of a plane flipped by
+// the turn, up to the components' slack, which covers how far LAPACK's space
 // lies from the computed one (`tilt` per component), LAPACK's own
 // orthogonality and rounding.
 std::vector<std::vector<exprt>> numpy_call_expr::space_vectors(
@@ -9409,8 +9420,9 @@ std::vector<std::vector<exprt>> numpy_call_expr::space_vectors(
         ieee_op(
           "ieee_sub",
           x,
-          c + 1 == d ? if_exprt(turn.flip, negate_double(centre), centre)
-                     : centre),
+          c + 1 == d && d == 2
+            ? if_exprt(turn.flip, negate_double(centre), centre)
+            : centre),
         NAN,
         slack);
       vector.push_back(x);
@@ -9437,7 +9449,7 @@ std::vector<std::vector<exprt>> numpy_call_expr::vectors_past_rank(
     (std::sqrt(static_cast<double>(vectors.front().size())) * radius +
      2 * lapack_tolerance);
   if (rest.size() >= 2 && count > 0)
-    return space_vectors(rest, count, tilt, turn(rest.size()));
+    return space_vectors(rest, count, tilt, turn(rest.size(), count));
   std::vector<std::vector<exprt>> out;
   for (std::size_t j = rank; j < vectors.size(); ++j)
   {
@@ -9527,7 +9539,7 @@ void numpy_call_expr::determined_vectors(
     // each of its vectors may be.
     const double tilt = 1.01 * std::sqrt(static_cast<double>(d)) *
                         (std::sqrt(length) * radius + 2 * lapack_tolerance);
-    const space_turn shared = turn(d);
+    const space_turn shared = turn(d, d);
     if (d > 2)
       for (std::size_t c = j; c < j + d; ++c)
         free_columns.push_back(c);

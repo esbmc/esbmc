@@ -540,7 +540,7 @@ private:
     const dense_spectrum::matrix &rest,
     std::size_t rank,
     double radius);
-  space_turn turn(std::size_t dimension);
+  space_turn turn(std::size_t dimension, std::size_t count);
   std::vector<std::vector<exprt>> space_vectors(
     const dense_spectrum::matrix &basis,
     std::size_t count,
