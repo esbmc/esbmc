@@ -12888,6 +12888,26 @@ the stubs; the choice between deleting the tree and completing it is for its
 own PR. Not run: Bitwuzla, the WI-4 drivers beyond `level1t l1;`, and the
 regression suites against the tree-less build.
 
+### M9 (WI-4, a driver that never updates `level1t`) — 2026-12-05, `find` on an empty map misses the gate
+
+Measured at master `07c280e1f`, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04
+(Boost 1.83, LLVM 18, 4 cores, 15 GB). The 2026-12-02 entry asked for a driver
+that avoids immer's release path. This one constructs `renaming::level1t l1;`,
+never calls `set`, `rename` or `remove`, and asserts that `find` of a
+`name_record` on the empty `current_names` is `nullptr` (the mutated twin
+asserts `!= nullptr`). Flags are those of the 2026-12-02 entry, with the two
+Boost pre-includes of 2026-12-01, `--std c++23 --no-unwinding-assertions`.
+
+An empty `main` that includes `renaming.h` verifies in 35 s on this host. The
+driver gives no verdict: killed at 300 s with `--unwind 3`, and at 200 s with
+`--unwind 1` and `--unwind 2`. All three reached "Starting Bounded Model
+Checking". The mutated twin was killed at 300 s at `--unwind 3`. So the wall is
+not the release loop alone: a read of an empty `persistent_map` already misses
+the 60 s gate, and WI-4 keeps its accept-the-negative-result branch (Tier A).
+
+Not done: where symex spends the time (the `find` path through immer's HAMT),
+peak RSS, Bitwuzla, a driver that never constructs the map.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
