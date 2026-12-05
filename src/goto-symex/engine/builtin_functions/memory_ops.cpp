@@ -2256,6 +2256,16 @@ void goto_symext::memset_finish(
   }
 }
 
+void goto_symext::intrinsic_havoc(
+  const code_function_call2t &call,
+  const irep_idt &name)
+{
+  if (name == "c:@F@__ESBMC_havoc_target")
+    intrinsic_havoc_target(call);
+  else
+    intrinsic_havoc_object(call, name == "c:@F@__ESBMC_havoc_object");
+}
+
 void goto_symext::intrinsic_havoc_target(const code_function_call2t &call)
 {
   assert(call.operands.size() == 1);

@@ -250,10 +250,10 @@ public:
     }
   };
 
-  static const constexpr modet READ = {modet::READ, false};
-  static const constexpr modet WRITE = {modet::WRITE, false};
-  static const constexpr modet FREE = {modet::FREE, false};
-  static const constexpr modet INTERNAL = {modet::INTERNAL, false};
+  static const constexpr modet READ = {modet::READ, false, false};
+  static const constexpr modet WRITE = {modet::WRITE, false, false};
+  static const constexpr modet FREE = {modet::FREE, false, false};
+  static const constexpr modet INTERNAL = {modet::INTERNAL, false, false};
   static const constexpr modet HAVOC = {modet::WRITE, false, true};
 
   /** Take an expression and dereference it.
