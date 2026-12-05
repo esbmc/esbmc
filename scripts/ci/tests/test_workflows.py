@@ -27,8 +27,7 @@ class WorkflowTest(unittest.TestCase):
             "cpython-check": "Linux / CPython regression check",
             "linux-test-summary": "Linux / Regression summary",
         }
-        self.assertEqual(
-            {job: jobs[job]["name"] for job in expected}, expected)
+        self.assertEqual({job: jobs[job]["name"] for job in expected}, expected)
 
     def test_shards_do_not_depend_on_cpython(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
@@ -58,6 +57,12 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn("continue-on-error", steps[index])
         reports = steps[names.index("Upload the producer's results")]
         self.assertIn("always()", reports["if"])
+
+    def test_producer_loads_the_checked_in_native_profile(self):
+        steps = workflow("aux-build-unix.yml")["jobs"]["build"]["steps"]
+        plan = next(step for step in steps if step.get("name") == "Plan the Linux tests")
+        self.assertEqual(plan["env"]["NATIVE_TIMING_PROFILE"],
+                         "scripts/ci/native-timing-profile.json")
 
 
 if __name__ == "__main__":
