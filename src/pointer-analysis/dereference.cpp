@@ -724,6 +724,17 @@ expr2tc dereferencet::dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
   }
 
+  // A constant aggregate built around dereferences, as Kani inlines a closure's
+  // environment into a quantifier (#11476), is a value: its dereferences are
+  // reads, resolved in place, and none is at the bottom of this.
+  if (is_constant_expr(expr) && has_dereference(expr))
+  {
+    expr->Foreach_operand([this, &guard](expr2tc &op) {
+      dereference_expr(op, guard, dereferencet::READ);
+    });
+    return expr2tc();
+  }
+
   // there should be no sudden transition back to scalars, except through
   // dereferences. Return nil to indicate that there was no dereference at
   // the bottom of this.

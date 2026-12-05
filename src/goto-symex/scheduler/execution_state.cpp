@@ -1478,8 +1478,6 @@ void execution_statet::record_allocations(size_t before)
       continue;
     const irep_idt id = "symex_dynamic::" + it->name;
     pointers.heap_owners[id] = active_thread;
-    if (!pointers.heap.count(id))
-      continue;
     expr2tc object;
     std::function<void(const expr2tc &)> find = [&](const expr2tc &e) {
       if (is_symbol2t(e) && to_symbol2t(e).thename == id)
@@ -1489,16 +1487,34 @@ void execution_statet::record_allocations(size_t before)
     };
     find(it->obj);
     assert(!is_nil_expr(object));
+    pointers.heap_objects[id] = object;
+    if (!pointers.heap.count(id))
+      continue;
     // A thread may read the object before main's first store to it.
-    const expr2tc nondet = sideeffect2tc(
-      object->type,
-      expr2tc(),
-      expr2tc(),
-      std::vector<expr2tc>(),
-      type2tc(),
-      sideeffect2t::allockind::nondet);
-    symex_assign(code_assign2tc(object, nondet), true, guard2tc());
+    write_nondet(object);
     record_flag_write(live_object(id), gen_true_expr());
+  }
+}
+
+void execution_statet::write_nondet(const expr2tc &object)
+{
+  const expr2tc nondet = sideeffect2tc(
+    object->type,
+    expr2tc(),
+    expr2tc(),
+    std::vector<expr2tc>(),
+    type2tc(),
+    sideeffect2t::allockind::nondet);
+  symex_assign(code_assign2tc(object, nondet), true, guard2tc());
+}
+
+void execution_statet::record_heap_initial_writes()
+{
+  const auto &pointers = art1->partial_order_pointers;
+  for (const irep_idt &id : pointers.heap)
+  {
+    write_nondet(pointers.heap_objects.at(id));
+    record_flag_write(live_object(id), gen_false_expr());
   }
 }
 

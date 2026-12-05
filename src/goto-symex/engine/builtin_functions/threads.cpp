@@ -92,7 +92,25 @@ void goto_symext::intrinsic_set_thread_data(
     abort();
   }
   unsigned int tid = to_constant_int2t(threadid).value.to_uint64();
-  art.get_cur_state().set_thread_start_data(tid, startdata);
+
+  // The data is the creating frame's local, whose member value sets pop_frame
+  // erases when that frame returns (#9060), before the thread reads it: copy it
+  // now into storage of its own, which keeps them.
+  const irep_idt id = "symex::thread_start_data$" + std::to_string(tid);
+  if (new_context.find_symbol(id) == nullptr)
+  {
+    symbolt symbol;
+    symbol.id = id;
+    symbol.name = id;
+    symbol.lvalue = true;
+    symbol.mode = "C";
+    symbol.set_type(ns.follow(startdata->type));
+    new_context.add(symbol);
+  }
+  expr2tc copy = symbol2tc(startdata->type, id);
+  symex_assign(code_assign2tc(copy, call.operands[1]), true);
+  state.rename(copy);
+  art.get_cur_state().set_thread_start_data(tid, copy);
 }
 
 void goto_symext::intrinsic_get_thread_data(

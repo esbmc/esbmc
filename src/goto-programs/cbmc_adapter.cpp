@@ -1795,6 +1795,10 @@ bool fix_builtin_call(irept &code)
   if (mem_it != mem_intrinsics.end())
   {
     code.get_sub()[1].set("identifier", mem_it->second);
+    // goto-instrument --dfcc passes the caller's write set as an extra last
+    // argument; the intrinsic takes three and does not check write sets.
+    if (sub[2].get_sub().size() > 3)
+      code.get_sub()[2].get_sub().resize(3);
     return false;
   }
 
