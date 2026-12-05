@@ -3,7 +3,8 @@
 **Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a fix for missed violations on shared heap objects in review.
+decision; a fix for missed violations on shared heap objects in review;
+a rejection of `--slice-assumes`, which gave false alarms, in review.
 Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
@@ -354,6 +355,12 @@ arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
 slicer now counts that read, where it had dropped the stores to the array
 (`partial_order_incremental_join*`). `--k-induction` is still rejected; the
 SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
+
+`--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
+and `partial_order_free_heap_global` FAILED: the memory model's constraints
+come first in the equation, and the slicer's one reverse pass dropped those
+whose symbols no later step read. It is rejected
+(`partial_order_reject_slice_assumes`).
 
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
