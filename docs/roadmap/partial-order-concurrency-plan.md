@@ -1,13 +1,15 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
-items 1 to 3 merged; item 4, the first part of item 5 and
-`--spin-loop-reduction` in review. Phase 0 is
+**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
+items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
+item 5 go/no-go measurements merged; item 5 awaits the maintainer's
+decision; a fix for missed violations on shared heap objects in review.
+Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects main allocates,
-and through thread arguments that point to main's locals, with threads created
+and through thread arguments that point to main's locals or heap objects, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -40,7 +42,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-04.
+**Last updated:** 2026-12-05.
 
 ## 1. Goal
 
@@ -604,20 +606,22 @@ assignments to 97, 175, 291, 457 and 685, and the time from 0.5, 0.5, 0.7,
 verdict changes on the 366 tests it does not reject, and the 291 it decides
 take 115.9 s in total against 119.4 s.
 
-In review, item 4, first part: a global pointer may be assigned any value
+Done, item 4, first part: a global pointer may be assigned any value
 but a call's result. Symex records what the pointer points to after each
 write, a read of it may see all of those targets, and if a write adds one
 after a read missed it, symex runs again from the start. A target that is
 not null or a shared global stops the run (`partial_order_pointer_copy*`).
 
-In review, item 4, second part, stacked on the first: a thread argument may
+Done, item 4, second part: a thread argument may
 point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
-declared again in a loop, a local of another function and `--data-races-check`
-are still rejected (`partial_order_thread_arg_local*`).
+declared again in a loop and a local of another function are still rejected
+(`partial_order_thread_arg_local*`). `--data-races-check` claims races on a
+scalar local, but not on the hidden object that marks its lifetime; an array
+or struct local is still rejected under it (`partial_order_race_thread_arg_local*`).
 
-In review, item 4, third part, stacked on the second: a global pointer may
+Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the
 object, its accesses are events and its allocation writes its nondet
 contents; symex runs again so that earlier accesses count, and renumbers
@@ -626,7 +630,30 @@ thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
 
-In review, item 5, first part: `--partial-order --rounds K` replaces the
+Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
+symex reads its value set: a heap object main allocates becomes an event
+object, as a global pointer's does, and any target but null, a global or a
+shared local stops the run (`partial_order_thread_arg_heap*`,
+`partial_order_reject_thread_arg_heap_*`).
+
+Done, item 4, fifth part: a heap object that threads share may be freed.
+Symex runs main, and so its free, before the threads, so the operational
+model's valid bit cannot say when the object is live. Its allocation and
+each free write a hidden liveness object as events instead, and the
+validity check of an access or a free reads it, so a use or a free after
+another thread's free fails. `--memory-leak-check`, which reads the valid
+bits at the end of main, still rejects it (`partial_order_free_heap*`).
+A thread that accessed a shared local of main only on one branch crashed
+symex, which found no type for the liveness object where the paths merge
+(`partial_order_thread_arg_local_branch*`).
+
+Fixed: a read of a shared heap object's contents or liveness happens under
+its thread's guard, not only where the pointer names the object, so with no
+write before the allocation it forced the reading thread's access after the
+allocation and hid violations. Main now writes nondet contents and "not
+live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
+
+Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
 order; each event has a round, and its clock follows from that round, its
 thread's place and its position, so spawns, joins, atomic sections and locks
@@ -637,7 +664,46 @@ rounds count; `--data-races-check` and `--deadlock-check` are rejected
 (`partial_order_rounds*`). On the §2 mutex counter (Z3 4.8.12, 2026-12-04),
 for 3, 4 and 5 threads, `--rounds 3` takes 0.4 s each against 0.5, 3.1 and
 15.5 s without it; the variants without the last join stay FAILED.
-`--infer-rounds` and the go/no-go measurements are next.
+
+Done, item 5, second part: `--infer-rounds` runs the round model with
+one round plus one per event that may follow an event of a later thread:
+an access that conflicts with a later thread's, a lock or unlock of a mutex
+a later thread uses, or a join on a later thread. An execution passes each
+event once, so every execution of the unwound program fits, and the verdict
+is the SC model's (`partial_order_infer_rounds*`). The bound counts events,
+not Iekkë's backward edges per happens-before path, so it is looser: on
+the §2 mutex counter (Z3 4.13.3, 2026-12-04) it gives 9, 14 and 19 rounds
+for 2 to 4 threads, and takes 0.5, 3.2 and 64.9 s against 0.4, 0.4 and
+2.1 s without it.
+
+Item 5 go/no-go measurements (Bitwuzla 0.9.0, 30 s and 5 GB each, 3 jobs on
+4 cores, 2026-12-04). On the 405 `unreach-call` tasks of the 12 `c/pthread*`
+directories at sv-benchmarks `631007d`, plain `--partial-order` decides 288,
+every verdict right (median 8.0 s, 275 of them in `pthread-wmm`); the scope
+check rejects 49, 33 for a global pointer assigned other than a global's
+address; 20 time out and 48 run out of memory. On those 68, `--rounds 3`,
+the bound SV-COMP's `--falsify-context-bound` uses, reports 7 violations
+(the `pthread-wmm` `mix006`, `mix008`, `mix014`, `mix018`, `mix023`,
+`safe023` and `safe032` tasks, median 1.0 s) and proves 4 tasks safe up to
+the bound, all 11 among the 20 timeouts. It misses the violations of
+`triangular-longer-2` and `triangular-longest-2`, which need more rounds;
+`--rounds 2` misses 9. The default at `--context-bound 3` decides the same
+11 (median 2.9 s) and 5 more among the 48 out of memory (`lamport` and four
+`pthread-ext` stacks), which the round model still runs out of memory on,
+since symex unwinds the threads' loops without a bound. `--infer-rounds`
+decides one of the 68 (`mix018`, 27.9 s). `--rounds` with Bitwuzla fails
+with "SMT solver failed" on `pthread-deagle/circular_buffer_ok` (equality
+over constant arrays); Z3 proves it. So the criterion as stated holds, 11
+tasks `--partial-order` times out on are decided within the bound, but none
+that the default at that bound does not decide. A per-path bound for
+`--infer-rounds` is the next step if the maintainer decides go.
+
+Fixed: the round model compared an array's value at the end of a turn as a
+whole, and Bitwuzla answers unknown on such an equality over constant
+arrays; it now compares a bounded array element by element, as the reads
+do. With Bitwuzla, `--rounds 3` proves `circular_buffer_ok` (64-bit,
+`--unwind 8 --no-unwinding-assertions`) in 11 s
+(`partial_order_rounds_array_index*`).
 
 Not worth porting, on Iekkë's measurements: thread symmetry (no verdict
 change on the 176 tasks where it applies), `--refined-pointer-analysis`
@@ -648,7 +714,7 @@ writes, so a wait loop unwinds fully (`--spin-loop-reduction`), and running
 the compiled program under UBSan or AddressSanitizer before the wrapper
 reports a TRUE, which caught 6 of the 8 deep wrong TRUEs Iekkë had.
 
-In review: `--spin-loop-reduction` drops a loop iteration that writes no
+Done: `--spin-loop-reduction` drops a loop iteration that writes no
 shared global and leaves the loop's locals unchanged, by an assumption at
 its end; an iteration that leaves the loop is kept. A loop with a call, an
 inner loop or a write through a pointer is left alone. ESBMC already

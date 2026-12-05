@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-04; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-05; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13558,6 +13558,23 @@ unchanged, and needs a build to compare verdicts on `intptr_struct_store{,_fail}
 and `github_9785_*` before and after. Next run: take this item on a machine
 that can build.
 
+**Item 2, build recovered and baseline re-measured (2026-12-05, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `ad345451c`).** The build
+works once `apt-get update` succeeds: `libboost-all-dev libz3-dev z3
+libclang-18-dev llvm-18-dev libclang-cpp18-dev libc6-dev-i386` are enough for
+`-DENABLE_Z3=On` (without the i386 headers `clib32.goto` fails on
+`bits/libc-header-start.h`). Probe: `int` members, eight stores at a nondet
+base, `--no-slice --unwind 1 --smt-formula-only`, 30 assignments, one run each,
+"Symex completed", M = 128 / 256 / 512 / 1024 / 2048: 0.15 / 0.34 / 0.83 / 2.17 /
+5.28 s (x2.2 to x2.6 per doubling). At M = 4 the store is already one `WITH`
+whose element has one guarded `if` per member (`.m0=SAME-OBJECT(...) && off %
+128 < 32 && off % 128 == 0 ? s : 0`), so a byte-update route replaces those
+arms, and its offset is the `off` in them. Recovering `off` from the arms'
+conditions is fragile; the construction site is
+`construct_from_dyn_struct_offset`, which knows the offset and the struct, and
+needs the access mode to emit a byte-update target for a flat-integer struct
+there. That is the design this item still needs. Nothing was changed.
+
 **Item 2 as byte stores, measured and not kept (2026-12-03, Linux x86-64,
 Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `cb52933f6`).** The
 prototype took a store into a struct whose members all have the access type
@@ -13701,6 +13718,111 @@ slower at M = 8 and over 60x at M = 128 than the arm form's range tests, on
 this Z3. Not kept; only R152's fix is. Not done: which part of the formula
 the solver spends the time on (the arm form's offset is `off % 128`, the word
 store's `(off % 128) / 8`), `arr`, `altera_jtaguart`, Bitwuzla.
+
+**Item 2, build recipe and re-measure (2026-12-04, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, LLVM 18, master `85749da12`).** The previous entry's
+build failure is an environment problem with a fix. `apt-get install
+libboost-all-dev libz3-dev z3 libclang-18-dev llvm-18-dev bison flex libfmt-dev
+libedit-dev` supplies the dependencies, and the bundled 32-bit libc model needs
+`libc6-dev-i386` and, with LLVM 18, `-DENABLE_BUNDLE_LIBC_32BIT=Off` (its
+`neon.c` uses `_Float16`, which LLVM 18 rejects under `--32`). Configured with
+`-DENABLE_Z3=On -DENABLE_PYTHON_FRONTEND=Off -DCMAKE_BUILD_TYPE=Release`, 4
+cores, `ninja esbmc` finishes in about 15 minutes. The probe of §16.6 (eight
+stores, `--no-slice --unwind 1 --smt-formula-only`, the three flags there, 39
+assignments, one run each) still reproduces. Symex time, `int` M = 128 / 256 /
+512: 0.17 / 0.60 / 1.18 s; `arr`: 1.29 / 3.72 / 7.71 s. Nothing was changed.
+Reading `symex_assign_member_arms` showed why item 2 is not a one-run change:
+the arms reach it already split per member by the dereference layer, with the
+byte offset inside each arm's condition, so a byte-update route needs the
+offset and width as one value at the call site, and `symex_assign_if` does not
+have them. Next step: make the dereference layer hand over that pair for a
+`is_flat_integer_struct` base, then wire the branch. Not done: that, item 2,
+`altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Item 2, the probe rebuilt from §16.6's text, nothing changed (2026-12-04,
+Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `27bde4386`).**
+`apt-get` reached the mirrors this time, so the recipe above built ESBMC (887
+targets, `-DENABLE_BUNDLE_LIBC_32BIT=Off`, 4 cores). The `s9785_int_<M>_8`
+sources are not in the tree, so the probe was regenerated from §16.6's
+description (`i` assumed `<= 0`, eight stores of nondet `s` at `base + 4*(1 + s
+% (M-1))`, one read at a nondet member, assert `r != 0x12345678u ||
+nondet_int()`), with `--no-pointer-check --no-bounds-check --no-align-check
+--no-slice --unwind 1`, one run each. "Symex completed": M = 8 / 16 0.010 /
+0.032 s, M = 128 / 256 0.175 / 0.403 s, 46 assignments throughout, in line with
+the entries above. "Runtime decision procedure": M = 8 / 16 10.9 / 36.5 s, M =
+32 not finished in 120 s, and all `VERIFICATION FAILED`. The earlier entries
+report `SUCCESSFUL` at 0.4 s for M = 8, so this rebuild is a different formula
+(its read is at a nondet member) and its solver times cannot be compared with
+theirs. Nothing was changed and no prototype was run. Next step: commit the
+generator to `regression/` or `scripts/` with the probe's exact read, so the
+solver-time comparisons of this item can be reproduced; then make the
+dereference layer hand over the offset and width pair. Not done: that, item 2,
+`arr`, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Item 2, the probe generator committed (2026-12-05, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `06690fbb0`).** The previous entry's
+next step. `scripts/perf/s9785_probe.py --members M [--kind int|arr] [--stores
+8]` prints §16.6's `s9785` source: `struct port` of M `unsigned int` (or
+`unsigned int[2]`) members, `static struct port ports[1]`, `base` from a
+nondet `i <= 0`, the stores at `base + 4*(1 + s % (M-1))`, and a read at a nondet
+member asserted with `r != 0x12345678u || nondet_int()`. With `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+40 assignments, one run each, "Symex completed" at M = 64 / 128 / 256 / 512:
+`int` 0.070 / 0.157 / 0.682 / 0.994 s, `arr` 0.572 / 1.297 / 2.556 / 8.510 s,
+so the quadratic still reproduces. Without `--smt-formula-only`, "Runtime
+decision procedure" for `int` at M = 8 / 16 is 0.059 / 0.120 s, both `FAILED`.
+These are not the §16.3 figures (0.4 s `SUCCESSFUL` at M = 8): the read here is
+at a nondet member, so the baseline for any later route is this file, not the
+older number. No engine code changed. Next step: make the dereference layer hand
+over the offset and width pair for an `is_flat_integer_struct` base, then wire
+the branch. Not done: that, item 2, `altera_jtaguart`, Bitwuzla, the Mode C
+proof.
+
+**Item 2, `arr` profiled, nothing changed (2026-12-05, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `34661c3ba`).** The probe generator
+of the previous entry, same flags, "Symex completed", one run each, M = 128 /
+256 / 512: `int` 0.160 / 0.370 / 0.926 s, `arr` 1.054 / 3.266 / 7.950 s (40
+assignments throughout), so `arr` costs 6 to 9 times `int` and grows about
+x2.4 to x3.1 per doubling. Callgrind on `arr` at M = 128 (10.1 G instructions):
+self cost is allocator work (`malloc`, `free`, `_int_malloc`, `_int_free`,
+`malloc_consolidate`, about 28%), `feed_bigint` under `do_type_crc` (5.9%) and
+`expr2t::lt` (2.9%); no symex function has a large self cost. Inclusive costs
+are dominated by `expr2t::simplify` under `symex_assign_exclusive_if` and
+`symex_assign_rec`, but the functions are recursive and the inclusive figures
+exceed 100%, so they do not say which call site repeats. That the cost sits in
+simplifying freshly built terms, not in the arm guards, fits the observation
+that item 1's guard change moved `int` and barely moved `arr`. Hypothesis, not
+isolated: each `arr` arm rebuilds and re-simplifies a two-element
+`with`/`index` chain per member. Next step: a caller-restricted profile
+(`--toggle-collect=goto_symext::symex_assign_exclusive_if`) to find the
+`simplify` call site, then item 2's offset and width handover. Not done: that,
+the handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
+
+**Item 2, where the `arr` time is, by call site (2026-12-05, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `1e5222384`).** The previous
+entry's next step. Probe from `scripts/perf/s9785_probe.py`, same flags,
+"Symex completed", 40 assignments, `arr` M = 96 1.08 s. Callgrind of `arr` at
+M = 48 (5.2 G instructions) cannot split the cost by call site: `symex_assign_rec`
+and its callees are mutually recursive, so every inclusive figure exceeds 100%
+and `--toggle-collect` on the mangled `symex_assign_exclusive_if` collected
+nothing. Stack sampling did: 12 gdb samples of one `arr` M = 384 run, innermost
+non-allocator, non-walk frame. Nine are in `symex_assign_symbol` (reached
+through `symex_assign_array`, the `ports[0] = merged` store), four of them in
+its `goto_symex_statet::assignment`; one is in `replace_dynamic_allocation`,
+one in `replace_subexprs` and one in no named frame. Twelve samples locate the
+phase, not the percentages.
+So the repeating call site is the single assignment of the size-M merged value
+that each store ends in, not the per-arm work in `symex_assign_exclusive_if`
+(callgrind's `symex_assign_array` count, 1,544 at M = 48, is two per arm
+and is the arms' own `with` on the member array, cheap per call). That agrees
+with the "Θ(M) per store" floor above. It also shows `arr` cannot be helped by
+item 2 as scoped: `is_flat_integer_struct` rejects array members, so the
+`unsigned int[2]` probe never takes the byte-update route, and the item 3 route
+for it is item 1, already in. A change that would lower `arr` is
+to keep the merged value out of `assignment` and `replace_dynamic_allocation`'s
+walks (a store of one member needs only that member's `with`), which is a
+different design from item 2's and is not started. Nothing was changed. Not done: the
+handover, `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
@@ -13968,6 +14090,55 @@ reassigned after the cast) pass on both. The 52 tests named `q6_*`,
 `builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `gcc_popcount_01`) fail on
 master too. An index with a bitwise operator (`n & 15`) or a read of another
 array still builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus.
+
+**The fold, widened to a bitwise index (2026-12-04, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `85749da12`).** The index of a carried
+read may now also use `&`, `|`, `^`, `~`, `<<` and `>>` (`is_carried_index`),
+so `(uintptr_t)ptrs[n & 15]` folds. Probe: N nondet globals, C casts of
+`ptrs[(n + k) & (N - 1)]` read through `*(int *)`, `s != 123456789` asserted,
+flags of section 16.6 with `--no-slice`, wall time, one run each, master /
+change, N, C = 16, 4 / 16, 8 / 32, 8: 3.90 / 1.01 s, 13.57 / 3.00 s, 92.42 /
+9.40 s; verdicts unchanged (`FAILED`).
+`q6_uintptr_bitwise_index_fold_formula` fails on master and passes with the
+change; `q6_uintptr_bitwise_index_stale{,_fail}` pass on both. The 49 tests
+named `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` and
+`github_9785_{push,formula}*` pass. A read of another array as the index still
+builds the chain. Not done: SV-COMP, Bitwuzla, the full corpus, a 32-bit build
+(the sandbox's clang cannot build the 32-bit C model).
+
+**The fold, widened to an index read from another array (2026-12-05, Linux
+x86-64, Release, Z3 only, Ubuntu 24.04, master `ad345451c`).** The index of a
+carried read may now be a read of a symbol or constant array (`is_carried_index`
+accepts an index2t that `is_carried_pointer_read` accepts), so
+`(uintptr_t)ptrs[tab[(j + c) % N]]` folds. The currency check already walks
+every L2 symbol in the source, `tab` included. Probe: N = 16 nondet globals, a
+`tab` of constants, C blocks of `uintptr_t a = (uintptr_t)ptrs[tab[(j + c) %
+N]]; s += *(int *)a;`, `s != 123456789 || nondet_int()` asserted, flags of
+section 16.6 with `--no-slice`, "Runtime decision procedure", one run each,
+master / change, N, C = 16, 4 / 16, 8: 3.57 / 1.55 s, 39.4 / 3.56 s; verdicts
+unchanged (`FAILED`). `int_to_ptr` symbols: 161 / 0 and 321 / 0.
+`q6_uintptr_array_index_fold_formula` has 13 on master and 0 with the change;
+`q6_uintptr_array_index_stale{,_fail}` (the index array and both elements
+reassigned after the cast) pass on both. The 52 tests matching `q6_*`,
+`ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*` and
+`github_9785_{push,formula}*` pass; `ctest -L 'esbmc/'`, cut at the 10-minute
+cap after 892 of 4,038 tests, fails only `02_eureka23` and `gcc_popcount_01`,
+which need Boolector. Not done: SV-COMP, Bitwuzla, the full corpus.
+
+**Remaining shape re-measured; Bitwuzla not buildable here (2026-12-05, Linux
+x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `1e5222384`).**
+The shape no fold reaches is the `obj_N_C.c` probe of section 16.6: a table of
+`uintptr_t` addresses, `uintptr_t a = tab[(unsigned)nondet_int() % N]; int *p =
+(int *)a;`, nondet globals, `s != 123456789 || nondet_int()` asserted, flags of
+section 16.6 with `--no-slice`. "Runtime decision procedure", one run each, N,
+C = 16, 4 / 16, 8 / 32, 8: 2.9 / 12.5 / 84.7 s, all `VERIFICATION FAILED`.
+Growth is x4.3 from C = 4 to 8 and x6.8 from N = 16 to 32, as before, so the
+cast chain still dominates and the read is of an integer array, which carries
+no pointer to fold back to. The 50 tests matching `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*` and `github_9221*` pass. Bitwuzla was not measured: the
+sandbox's `-DENABLE_BITWUZLA=On` configure fails because meson's fallback
+download of cadical 2.1.2 from github.com returns HTTP 403, so the Bitwuzla
+column of every Q6 entry stays open. Nothing in the engine changed.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

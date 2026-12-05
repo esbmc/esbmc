@@ -60,26 +60,10 @@ typedef signed char __esbmc_neon_q __attribute__((vector_size(16)));
     v = (j) / lanes;                                                           \
     l = (j) % lanes;                                                           \
     i = interleaved ? l * nvec + v : (j);                                      \
-    if (aligned)                                                               \
-    {                                                                          \
-      if (load)                                                                \
-        t[v][l] = m[i];                                                        \
-      else                                                                     \
-        m[i] = t[v][l];                                                        \
-    }                                                                          \
+    if (load)                                                                  \
+      t[v][l] = um[i].x;                                                       \
     else                                                                       \
-    {                                                                          \
-      if (load)                                                                \
-      {                                                                        \
-        u = um[i];                                                             \
-        t[v][l] = u.x;                                                         \
-      }                                                                        \
-      else                                                                     \
-      {                                                                        \
-        u.x = t[v][l];                                                         \
-        um[i] = u;                                                             \
-      }                                                                        \
-    }                                                                          \
+      um[i].x = t[v][l];                                                       \
   }
 
 #define __ESBMC_NEON_MOVE_W(T, W)                                              \
@@ -91,11 +75,8 @@ typedef signed char __esbmc_neon_q __attribute__((vector_size(16)));
     {                                                                          \
       T x;                                                                     \
     } U;                                                                       \
-    T *m = mem;                                                                \
     U *um = mem;                                                               \
-    int aligned = __ESBMC_POINTER_OFFSET(mem) % sizeof(T) == 0;                \
     V t[4];                                                                    \
-    U u;                                                                       \
     int v, l, i;                                                               \
     if (!load)                                                                 \
     {                                                                          \

@@ -410,6 +410,15 @@ public:
    *  --deadlock-check, an execution that reaches it counts for no claim. */
   bool halt_thread_at_bound(const expr2tc &cond) override;
 
+  /** --partial-order: a heap object that threads share is live per a hidden
+   *  event object, since symex runs main, and so its free, before the
+   *  threads. */
+  expr2tc shared_heap_live(const expr2tc &object) override;
+
+  /** --partial-order: freeing a heap object that threads share also writes
+   *  its liveness. */
+  void invalidate_object(const expr2tc &ptr) override;
+
   /**
    *  True iff every thread in this schedule has reached a terminal state,
    *  i.e. has either ended or has an empty call stack. This is the precondition
@@ -526,9 +535,34 @@ public:
    *  nondet contents as a write. */
   void record_allocations(size_t before);
 
-  /** --partial-order: abort if \p instruction frees a pointer that may
-   *  point to a shared heap object. */
-  void reject_shared_free(const goto_programt::instructiont &instruction);
+  /** --partial-order: write each shared heap object, as nondet contents and
+   *  not live, at the start of main, so that a read before its allocation,
+   *  through a pointer that does not point to it then, has a write to read
+   *  from. */
+  void record_heap_initial_writes();
+
+  void write_nondet(const expr2tc &object);
+
+  /** --partial-order: make \p heap, which \p holder points to, an event
+   *  object, and run symex again if it was not one. Aborts if main did not
+   *  allocate it. */
+  void share_heap_object(const irep_idt &heap, const std::string &holder);
+
+  /** --partial-order: if \p instruction is a pthread_create whose argument
+   *  is a pointer, share the heap objects it may point to. Aborts if it may
+   *  point to anything but null, a heap object or an event object. */
+  void share_thread_arg_targets(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the hidden event object that holds whether the local
+   *  or heap object \p object is live. */
+  expr2tc live_object(const irep_idt &object) const;
+
+  /** --partial-order: write \p value to the hidden event object \p flag, as
+   *  an update of \p old if that is not nil. */
+  void record_flag_write(
+    expr2tc flag,
+    const expr2tc &value,
+    const expr2tc &old = expr2tc());
 
   /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
    *  may reach. */

@@ -1,5 +1,6 @@
 #include <goto-programs/static_race_check.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <util/base/filesystem.h>
 
 #include <map>
@@ -438,7 +439,7 @@ private:
       return false;
     const symbolt *symbol = ns.lookup(to_symbol2t(sym).thename);
     return symbol && symbol->static_lifetime && !symbol->is_thread_local &&
-           !symbol->get_type().is_code() &&
+           !is_code_type(migrate_symbol_type(*symbol)) &&
            !symbol->get_type().get_bool("#atomic") &&
            !file_operations::is_bundled_source(
              symbol->location.get_file().as_string());

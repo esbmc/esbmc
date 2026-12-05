@@ -1162,8 +1162,13 @@ void goto_symext::pop_frame()
     expr2tc l1_sym = symbol2tc(ptr, it.base_name);
     frame.level1.get_ident_name(l1_sym);
 
-    // Erase from level 1 propagation
-    cur_state->value_set.erase(to_symbol2t(l1_sym).get_symbol_name());
+    // Erase from level 1 propagation, with the member and element entries an
+    // aggregate local keeps (#9060)
+    if (const symbolt *local = ns.lookup(it.base_name))
+      cur_state->value_set.erase_object(
+        to_symbol2t(l1_sym).get_symbol_name(), local->get_type2());
+    else
+      cur_state->value_set.erase(to_symbol2t(l1_sym).get_symbol_name());
 
     cur_state->level2.retire(it);
 

@@ -220,6 +220,20 @@ static bool is_bounded_round(const optionst &options)
          strategy_owns_property_table(options);
 }
 
+/// --rounds K and --infer-rounds (K = 0) select the round model.
+static std::unique_ptr<ssa_step_algorithm>
+partial_order_memory_model(const optionst &opts, const namespacet &ns)
+{
+  const std::string rounds = opts.get_option("rounds");
+  if (!rounds.empty() || opts.get_bool_option("infer-rounds"))
+    return std::make_unique<memory_model_roundst>(
+      rounds.empty() ? 0 : std::stoul(rounds));
+  return std::make_unique<memory_model_sct>(
+    opts.get_bool_option("data-races-check"),
+    opts.get_bool_option("deadlock-check"),
+    &ns);
+}
+
 bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   : options(opts), context(_context), ns(context), program(funcs)
 {
@@ -240,16 +254,8 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   // The next block will initialize the algorithms used for the analysis.
   {
     const bool partial_order = opts.get_bool_option("partial-order");
-    if (partial_order && !opts.get_option("rounds").empty())
-      algorithms.emplace_back(
-        std::make_unique<memory_model_roundst>(
-          std::stoul(opts.get_option("rounds"))));
-    else if (partial_order)
-      algorithms.emplace_back(
-        std::make_unique<memory_model_sct>(
-          opts.get_bool_option("data-races-check"),
-          opts.get_bool_option("deadlock-check"),
-          &ns));
+    if (partial_order)
+      algorithms.emplace_back(partial_order_memory_model(opts, ns));
 
     // Run cache if user has specified the option
     if (
@@ -257,14 +263,12 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
       !options.get_bool_option("forward-condition") &&
       !options.get_bool_option("k-induction") &&
       !options.get_bool_option("ltl"))
-      // Store the set between runs. --multi-property and --check-vacuity
-      // decide each claim alone, and an implied claim can differ from the
-      // one implying it there.
+      // --multi-property and --check-vacuity decide each claim alone, and an
+      // implied claim can differ from the one implying it there.
       algorithms.emplace_back(
         std::make_unique<assertion_cache>(
-          get_ssa_caching_db(),
           !options.get_bool_option("multi-property") &&
-            !options.get_bool_option("check-vacuity")));
+          !options.get_bool_option("check-vacuity")));
 
     // A shared read may observe a write after the last assertion.
     if (opts.get_bool_option("no-slice"))
@@ -2694,14 +2698,6 @@ static void prepare_property_verdicts(const optionst &options)
     goto_functionst::property_verdicts.begin_round();
 }
 
-/// The assertion cache keys on SSA names, which another interleaving or
-/// another k reuses with different definitions (#10276).
-static void clear_assertion_cache(const optionst &options)
-{
-  if (!options.get_bool_option("no-cache-asserts"))
-    get_ssa_caching_db().clear();
-}
-
 smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
 {
   symex->options.set_option("unwind", options.get_option("unwind"));
@@ -2712,10 +2708,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   report_incomplete = false;
 
   if (options.get_bool_option("schedule"))
-  {
-    clear_assertion_cache(options);
     return run_thread(eq);
-  }
 
   // Under --multi-property a violation no longer ends the run: a property
   // after the violated one may only be reachable in a later interleaving, and
@@ -2733,8 +2726,6 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   {
     if (++interleaving_number > 1)
       log_status("Thread interleavings {}", interleaving_number);
-
-    clear_assertion_cache(options);
 
     fine_timet bmc_start = current_time();
     res = run_thread(eq);

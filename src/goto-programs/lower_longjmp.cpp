@@ -151,7 +151,7 @@ private:
     const symbolt *s = context.find_symbol(id);
     if (!s)
       return false;
-    e = symbol2tc(migrate_type(s->get_type()), s->id);
+    e = symbol2tc(migrate_symbol_type(*s), s->id);
     return true;
   }
 

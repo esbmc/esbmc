@@ -536,7 +536,7 @@ frame_enforcert::collect_global_variables(const contextt &context)
 
   context.foreach_operand([&globals](const symbolt &s) {
     // Skip functions, types, and non-lvalue symbols
-    if (s.get_type().is_code() || s.is_type || !s.lvalue)
+    if (is_code_type(migrate_symbol_type(s)) || s.is_type || !s.lvalue)
       return;
 
     // Only process static lifetime variables (globals and static locals).

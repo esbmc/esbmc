@@ -1884,7 +1884,7 @@ expr2tc pointer_offset2t::do_simplify() const
         if (!is_nil_expr(folded))
           offs = folded;
         if (is_constant_int2t(offs))
-          return offs;
+          return constant_int2tc(type, to_constant_int2t(offs).value);
       }
     }
 
@@ -1894,12 +1894,14 @@ expr2tc pointer_offset2t::do_simplify() const
 
       // First, try to use our existing compute_pointer_offset function
       // This should handle most struct member cases
+      // compute_pointer_offset is in the size type, but a pointer offset is
+      // signed: a comparison over it would mix the two (#11477).
       expr2tc offs = try_simplification(compute_pointer_offset(addrof.ptr_obj));
       if (
         !is_nil_expr(offs) &&
         (!is_dereference2t(member.source_value) ||
          is_null_pointer_constant(to_dereference2t(member.source_value).value)))
-        return offs;
+        return try_simplification(typecast2tc(type, offs));
 
       // For dereference-rooted members (i.e. &p->m), the byte offset is
       // pointer_offset(p) + member_offset. Reserve gen_zero for the

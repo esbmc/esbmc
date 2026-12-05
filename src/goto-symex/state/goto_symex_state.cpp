@@ -1116,12 +1116,20 @@ bool goto_symex_statet::constant_propagation_reference(
   return false;
 }
 
-/// Symbols and integer constants combined by casts and arithmetic.
+static bool is_carried_pointer_read(const expr2tc &e);
+
+/// Symbols, integer constants and reads of them from a symbol or constant
+/// array, combined by casts, arithmetic and bitwise operators.
 static bool is_carried_index(const expr2tc &e)
 {
   if (is_symbol2t(e) || is_constant_int2t(e))
     return true;
-  if (!is_typecast2t(e) && !is_arith_expr(e))
+  if (is_index2t(e))
+    return is_carried_pointer_read(e);
+  if (
+    !is_typecast2t(e) && !is_arith_expr(e) && !is_bitand2t(e) &&
+    !is_bitor2t(e) && !is_bitxor2t(e) && !is_bitnot2t(e) && !is_shl2t(e) &&
+    !is_lshr2t(e) && !is_ashr2t(e))
     return false;
   bool carried = true;
   e->foreach_operand([&carried](const expr2tc &op) {

@@ -238,19 +238,27 @@ static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
   return false;
 }
 
-/// --rounds bounds the turns --partial-order's threads take. Its memory model
+/// --rounds bounds the turns --partial-order's threads take, and
+/// --infer-rounds takes a bound every execution fits in. Their memory model
 /// has no race or deadlock claims yet.
 static bool rounds_conflicts(const cmdlinet &cmdline)
 {
-  if (!cmdline.isset("rounds"))
+  const bool given = cmdline.isset("rounds");
+  if (!given && !cmdline.isset("infer-rounds"))
     return false;
+  const char *flag = given ? "rounds" : "infer-rounds";
 
   if (!cmdline.isset("partial-order"))
   {
-    log_error("--rounds needs --partial-order");
+    log_error("--{} needs --partial-order", flag);
     return true;
   }
-  if (atoi(cmdline.getval("rounds")) < 1)
+  if (given && cmdline.isset("infer-rounds"))
+  {
+    log_error("--rounds cannot be combined with --infer-rounds");
+    return true;
+  }
+  if (given && atoi(cmdline.getval("rounds")) < 1)
   {
     log_error("--rounds needs at least one round");
     return true;
@@ -259,7 +267,7 @@ static bool rounds_conflicts(const cmdlinet &cmdline)
        {"data-races-check", "data-races-check-only", "deadlock-check"})
     if (cmdline.isset(incompatible))
     {
-      log_error("--rounds cannot be combined with --{}", incompatible);
+      log_error("--{} cannot be combined with --{}", flag, incompatible);
       return true;
     }
   return false;
@@ -751,7 +759,8 @@ int esbmc_parseoptionst::doit()
     // uninitialised DECL with a nondet ASSIGN and erase the property.
     if (cmdline.isset("uninitialised-vars-check"))
       goto_preprocess_algorithms.emplace_back(
-        std::make_unique<goto_check_uninit_vars>(context));
+        std::make_unique<goto_check_uninit_vars>(
+          context, cmdline.isset("conv-assert-to-assume")));
 
     // Unchecked-return-value check (CWE-252). Runs as a preprocessing
     // algorithm so the inserted ASSERTs participate in the same path-

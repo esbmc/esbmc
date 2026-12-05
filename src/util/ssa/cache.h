@@ -11,13 +11,15 @@
  *        for a given SSA, and ignores an assertion that an earlier
  *        one implies: the same claim under the same guard conjuncts or,
  *        with subsume_guards, under a subset of them.
+ *        The set lives for one run() only: it keys on SSA names, which
+ *        another equation reuses with different definitions (#10276).
  *        Currently, this works for the base case check only.
  */
 class assertion_cache : public ssa_step_algorithm
 {
 public:
-  assertion_cache(assert_db &db, bool subsume_guards)
-    : ssa_step_algorithm(true), db(db), subsume_guards(subsume_guards)
+  explicit assertion_cache(bool subsume_guards)
+    : ssa_step_algorithm(true), subsume_guards(subsume_guards)
   {
   }
 
@@ -29,10 +31,8 @@ public:
     return hits;
   }
 
-protected:
-  assert_db &db;
-
 private:
+  assert_db db;
   const bool subsume_guards;
   BigInt hits = 0;
   BigInt total = 0;

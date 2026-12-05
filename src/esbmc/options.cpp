@@ -732,6 +732,11 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<int>()->value_name("K"),
      "With --partial-order, check only the executions in which the threads "
      "take turns, in thread-number order, for at most K rounds"},
+    {"infer-rounds",
+     NULL,
+     "With --partial-order, check the executions in which the threads take "
+     "turns as --rounds does, with as many rounds as every execution of the "
+     "unwound program needs"},
     {"spin-loop-reduction",
      NULL,
      "With --partial-order, drop each loop iteration that writes no shared "
@@ -1055,7 +1060,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "normal verification run rather than instead of one"},
     {"conv-assert-to-assume",
      NULL,
-     "Convert assertions for bounds and pointer checks into assumptions"},
+     "Convert assertions for bounds, pointer and uninitialised-variable checks "
+     "into assumptions"},
     {"unknown-method-args-check",
      NULL,
      "Check pointer type arguments passed to the unknown function call"}}},

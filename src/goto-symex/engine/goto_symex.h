@@ -751,6 +751,14 @@ protected:
    *  @p checked, claim nothing about the objects, as CBMC's havoc_object. */
   void
   intrinsic_havoc_object(const code_function_call2t &call, bool checked = true);
+
+  /** Assign nondet to what the argument points to, a contract's havoc of a
+   *  target it may assign: checked as a write, except that a const target is
+   *  not a violation (#11475). Only the CBMC reader emits it. */
+  void intrinsic_havoc_target(const code_function_call2t &call);
+
+  /** Run the __ESBMC_havoc_* intrinsic @p name. */
+  void intrinsic_havoc(const code_function_call2t &call, const irep_idt &name);
   /** Perform init_thread_local; seeds each `__thread`-qualified global
    *  to its static initializer in the active thread's renaming scope. */
   void intrinsic_init_thread_local(reachability_treet &art);
@@ -1720,7 +1728,7 @@ protected:
   /** Symbolic implementation of free */
   void symex_free(const expr2tc &expr);
   /** Clear the valid bit of the object \p ptr points to, with no free checks */
-  void invalidate_object(const expr2tc &ptr);
+  virtual void invalidate_object(const expr2tc &ptr);
   /** Symbolic implementation of c++'s delete. */
   void symex_cpp_delete(const expr2tc &code);
   /** Symbolic implementation of c++'s new. */
@@ -1936,6 +1944,13 @@ protected:
   virtual bool halt_thread_at_bound(const expr2tc &)
   {
     return false;
+  }
+
+  /** Whether the heap object \p object is allocated, or nil to read the
+   *  operational model's valid bit. */
+  virtual expr2tc shared_heap_live(const expr2tc &)
+  {
+    return expr2tc();
   }
 
   // Members

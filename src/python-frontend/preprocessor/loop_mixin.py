@@ -3298,6 +3298,46 @@ class LoopMixin:
             f"{self.nondet_collection_size}",
             file=sys.stderr)
 
+    def _nondet_collection_slots(self, func_name, annotation):
+        """The ``(keyword, type)`` pairs a ``list[T]``/``dict[K, V]`` annotation
+        gives a ``nondet_list``/``nondet_dict`` call, or () if it gives none."""
+        if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name)):
+            return ()
+        args = annotation.slice
+        args = args.elts if isinstance(args, ast.Tuple) else [args]
+        names = [a.id if isinstance(a, ast.Name) else None for a in args]
+        slots = {
+            ("nondet_list", "list"): (("elem_type", self._NONDET_LIST_ELEM_TYPES), ),
+            ("nondet_dict", "dict"): (("key_type", self._NONDET_DICT_KEY_TYPES),
+                                      ("value_type", self._NONDET_DICT_VALUE_TYPES)),
+        }.get((func_name, annotation.value.id.lower()), ())
+        if len(names) != len(slots) or any(n not in allowed
+                                           for n, (_, allowed) in zip(names, slots)):
+            return ()
+        return tuple((keyword, name) for name, (keyword, _) in zip(names, slots))
+
+    def _type_nondet_collection_from_annotation(self, call, annotation):
+        """Give an untyped ``nondet_list()``/``nondet_dict()`` the element types
+        of the ``list[T]``/``dict[K, V]`` it is assigned to.
+
+        Without them the call builds ints, so ``x: list[str] = nondet_list()``
+        held ints read as strings (#11484). Types the call names itself win.
+        """
+        if not isinstance(call, ast.Call):
+            return
+        func_name = self._nondet_callee_name(call.func)
+        if (func_name not in ("nondet_list", "nondet_dict") or
+            (isinstance(call.func, ast.Name) and func_name in self.shadowed_nondet_collections)
+                or any(self._is_nondet_generator(arg) for arg in call.args)
+                or any(kw.arg in ("elem_type", "key_type", "value_type") for kw in call.keywords)):
+            return
+        for keyword, name in self._nondet_collection_slots(func_name, annotation):
+            generator = ast.Call(func=ast.Name(id=f"nondet_{name}", ctx=ast.Load()),
+                                 args=[],
+                                 keywords=[])
+            call.keywords.append(ast.keyword(arg=keyword, value=generator))
+        ast.fix_missing_locations(call)
+
     def _rewrite_nondet_collection_call(self, call):
         """Rewrite a nondet collection call to its monomorphic builder.
 

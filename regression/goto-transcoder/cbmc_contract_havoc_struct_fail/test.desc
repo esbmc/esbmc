@@ -1,0 +1,5 @@
+CORE
+cbmc_contract_havoc_struct_fail.goto
+--binary
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +16 +b is havocked with the target$
+^VERIFICATION FAILED$

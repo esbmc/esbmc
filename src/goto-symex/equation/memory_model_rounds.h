@@ -13,18 +13,24 @@
 /// no reads-from choice and the value constraints grow linearly with K and the
 /// events. Each event's clock follows from its round, its thread's place and
 /// its position, so spawns, joins, atomic sections and locks keep the SC
-/// model's constraints.
+/// model's constraints. With no rounds given, run() takes the rounds that
+/// every execution of the equation fits in, so its verdict is the SC model's.
 class memory_model_roundst : public memory_model_sct
 {
 public:
-  explicit memory_model_roundst(unsigned rounds) : rounds(rounds)
+  explicit memory_model_roundst(unsigned rounds = 0)
+    : infer(rounds == 0), rounds(rounds)
   {
   }
 
   bool run(symex_target_equationt::SSA_stepst &steps) override;
 
+  static unsigned
+  needed_rounds(const symex_target_equationt::SSA_stepst &steps);
+
 private:
-  const unsigned rounds;
+  const bool infer;
+  unsigned rounds;
   type2tc round_type;
   std::vector<expr2tc> round_of;
 

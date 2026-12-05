@@ -2256,6 +2256,40 @@ void goto_symext::memset_finish(
   }
 }
 
+void goto_symext::intrinsic_havoc(
+  const code_function_call2t &call,
+  const irep_idt &name)
+{
+  if (name == "c:@F@__ESBMC_havoc_target")
+    intrinsic_havoc_target(call);
+  else
+    intrinsic_havoc_object(call, name == "c:@F@__ESBMC_havoc_object");
+}
+
+void goto_symext::intrinsic_havoc_target(const code_function_call2t &call)
+{
+  assert(call.operands.size() == 1);
+  if (cur_state->guard.is_false())
+    return;
+
+  // The prototype takes void *; the target has the type DFCC declared.
+  expr2tc ptr = call.operands[0];
+  while (is_typecast2t(ptr) && is_pointer_type(to_typecast2t(ptr).from))
+    ptr = to_typecast2t(ptr).from;
+  // A struct's pointee is its tag here; the stores the target resolves to are
+  // typed with the struct itself.
+  const type2tc target_type = ns.follow(to_pointer_type(ptr->type).subtype);
+  if (is_empty_type(target_type) || is_code_type(target_type))
+  {
+    intrinsic_havoc_object(call, false);
+    return;
+  }
+
+  expr2tc target = dereference2tc(target_type, ptr);
+  dereference(target, dereferencet::HAVOC);
+  symex_assign(code_assign2tc(target, gen_nondet(target_type)));
+}
+
 void goto_symext::intrinsic_havoc_object(
   const code_function_call2t &call,
   bool checked)
