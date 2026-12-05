@@ -9,6 +9,7 @@ for tests without timing evidence.
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -39,7 +40,7 @@ _LABEL_SYNTAX = re.compile(r"^[A-Za-z0-9_./-]+$")
 
 
 class SelectionError(Exception):
-    pass
+    """The selected tests cannot safely represent the PR regression."""
 
 
 def anchored(labels):
@@ -67,6 +68,7 @@ MODULES = (
 NATIVE_SHARD_COUNT = 4
 NATIVE_PREFIX = "native-"
 FALLBACK_WEIGHT = 1.0
+DEFAULT_TIMING_PROFILE = os.path.join(os.path.dirname(__file__), "native-timing-profile.json")
 
 
 def _module_args(regex):
@@ -89,10 +91,13 @@ def _shard_args():
 
 
 def shard_executors():
-    return [name for name in _shard_args() if name not in ("cpp", "c-and-tools")] + native_executors()
+    """The executors shared by the producer matrix and summary gate."""
+    return [name
+            for name in _shard_args() if name not in ("cpp", "c-and-tools")] + native_executors()
 
 
 def native_executors():
+    """Stable names of the native regression consumers."""
     return [f"{NATIVE_PREFIX}{index}" for index in range(1, NATIVE_SHARD_COUNT + 1)]
 
 
@@ -102,22 +107,26 @@ def balance_tests(weights, shard_count=NATIVE_SHARD_COUNT):
         raise SelectionError("shard count must be positive")
     parts = {f"{NATIVE_PREFIX}{index}": [] for index in range(1, shard_count + 1)}
     loads = {name: 0.0 for name in parts}
-    ordered = sorted(weights.items(), key=lambda item: (-max(float(item[1]), FALLBACK_WEIGHT), item[0]))
+    if any(
+            type(value) not in (int, float) or not math.isfinite(value) or value < 0
+            for value in weights.values()):
+        raise SelectionError("native weights must be finite non-negative durations")
+    ordered = sorted(weights.items(), key=lambda item: (-(item[1] or FALLBACK_WEIGHT), item[0]))
     for name, value in ordered:
-        weight = max(float(value), FALLBACK_WEIGHT)
+        weight = value or FALLBACK_WEIGHT
         target = min(parts, key=lambda shard: (loads[shard], shard))
         parts[target].append(name)
         loads[target] += weight
     return parts
 
 
-def _timing_weights(names):
-    path = os.environ.get("NATIVE_TIMING_PROFILE")
-    if not path:
-        return {name: FALLBACK_WEIGHT for name in names}, len(names), "fallback"
+def _timing_weights(names, bootstrap=False):
+    if bootstrap:
+        return {name: FALLBACK_WEIGHT for name in names}, list(names), "bootstrap-unit-weights"
+    path = os.environ.get("NATIVE_TIMING_PROFILE", DEFAULT_TIMING_PROFILE)
     weights = native_timing_profile.load(path)
-    fallback = sum(name not in weights for name in names)
-    return {name: weights.get(name, FALLBACK_WEIGHT) for name in names}, fallback, path
+    resolved, missing = native_timing_profile.weights_for(names, weights)
+    return resolved, missing, os.path.basename(path)
 
 
 def module_of(labels):
@@ -136,8 +145,8 @@ def selection_args(executor, plan=None, build_dir=None):
         return ["-LE", anchored([REGRESSION_LABEL])]
     if executor in native_executors():
         if plan is None or build_dir is None:
-            return _module_args(None)
-        path = os.path.join(build_dir, plan["shard_files"][executor])
+            raise SelectionError("native selection requires the producer plan and build directory")
+        path = checked_shard_file(executor, plan, build_dir)
         if ctest_supports_test_files():
             return ["--tests-from-file", path]
         names = plan["executors"][executor]
@@ -146,6 +155,24 @@ def selection_args(executor, plan=None, build_dir=None):
     if executor not in table:
         raise SelectionError(f"unknown executor {executor!r}")
     return table[executor]
+
+
+def checked_shard_file(executor, plan, build_dir):
+    """Reject list corruption even when CTest would ignore or deduplicate it."""
+    relative = plan["shard_files"][executor]
+    if relative != os.path.join("ci-shards", executor + ".txt"):
+        raise SelectionError(f"unexpected native list path: {relative!r}")
+    path = os.path.abspath(os.path.join(build_dir, relative))
+    try:
+        with open(path, encoding="utf-8") as stream:
+            names = stream.read().splitlines()
+    except OSError as error:
+        raise SelectionError(f"cannot read native list {path}: {error}") from error
+    if not names or any(not name for name in names) or len(names) != len(set(names)):
+        raise SelectionError(f"empty or duplicate names in {path}")
+    if set(names) != set(plan["executors"][executor]):
+        raise SelectionError(f"native list differs from the producer plan: {executor}")
+    return path
 
 
 def show_only(build_dir, args):
@@ -159,12 +186,13 @@ def show_only(build_dir, args):
 
 
 def ctest_supports_test_files():
-    output = subprocess.run(["ctest", "--help"], capture_output=True, text=True,
-                            check=True).stdout
+    """Check the actual local CTest interface before choosing exact selection."""
+    output = subprocess.run(["ctest", "--help"], capture_output=True, text=True, check=True).stdout
     return "--tests-from-file" in output
 
 
 def properties(test):
+    """Return the named properties from one json-v1 inventory entry."""
     return {p["name"]: p["value"] for p in test.get("properties", [])}
 
 
@@ -247,23 +275,10 @@ def cached_regress_timeout(build_dir):
     return None
 
 
-def make_plan(build_dir):
-    """The expected tests of every executor, proven to partition the PR baseline."""
-    budget = cached_regress_timeout(build_dir)
-    if budget != REGRESS_TIMEOUT:
-        raise SelectionError(f"the build has ESBMC_REGRESS_TIMEOUT={budget}, "
-                             f"not the PR's {REGRESS_TIMEOUT}")
-    inventory = show_only(build_dir, [])
-    check_inventory(inventory)
-    records = {t["name"]: test_record(t) for t in inventory}
-    baseline = _unique_names(show_only(build_dir, selection_args("baseline-pr")), "the baseline")
-    executors = ["producer"] + [e for e in shard_executors() if e not in native_executors()]
-    parts = {e: _unique_names(show_only(build_dir, selection_args(e)), e) for e in executors}
+def _native_plan(build_dir, bootstrap):
     native_names = _unique_names(show_only(build_dir, _module_args(None)), "native")
-    weights, fallback_count, timing_source = _timing_weights(native_names)
+    weights, missing, timing_source = _timing_weights(native_names, bootstrap)
     native_parts = balance_tests(weights)
-    parts.update(native_parts)
-    check_partition(baseline, executors, parts)
     shard_dir = os.path.join(build_dir, "ci-shards")
     os.makedirs(shard_dir, exist_ok=True)
     shard_files = {}
@@ -272,22 +287,48 @@ def make_plan(build_dir):
         with open(os.path.join(build_dir, relative), "w", encoding="utf-8") as stream:
             stream.write("\n".join(names) + "\n")
         shard_files[executor] = relative
-    plan = {
-        "schema_version": 2,
-        "executors": parts,
+    return {
+        "executors": native_parts,
         "shard_files": shard_files,
         "timing_source": timing_source,
-        "timing_fallback_count": fallback_count,
-        "tests": {
-            name: records[name]
-            for name in baseline
+        "timing_fallback_count": len(missing),
+        "native_estimates": {
+            executor: {
+                "sum_seconds": sum(weights[name] for name in names),
+                "max_seconds": max(weights[name] for name in names),
+                "fallback_count": len(set(names).intersection(missing))
+            }
+            for executor, names in native_parts.items()
         },
     }
+
+
+def make_plan(build_dir, bootstrap=False):
+    """The expected tests of every executor, proven to partition the PR baseline."""
+    budget = cached_regress_timeout(build_dir)
+    if budget != REGRESS_TIMEOUT:
+        raise SelectionError(f"the build has ESBMC_REGRESS_TIMEOUT={budget}, "
+                             f"not the PR's {REGRESS_TIMEOUT}")
+    inventory = show_only(build_dir, [])
+    check_inventory(inventory)
+    records = {test["name"]: test_record(test) for test in inventory}
+    baseline = _unique_names(show_only(build_dir, selection_args("baseline-pr")), "the baseline")
+    executors = ["producer"
+                 ] + [name for name in shard_executors() if name not in native_executors()]
+    parts = {
+        name: _unique_names(show_only(build_dir, selection_args(name)), name)
+        for name in executors
+    }
+    plan = _native_plan(build_dir, bootstrap)
+    parts.update(plan["executors"])
+    check_partition(baseline, list(parts), parts)
+    plan.update(schema_version=2, executors=parts, tests={name: records[name] for name in baseline})
     plan["digest"] = plan_digest(plan)
     return plan
 
 
 def plan_digest(plan):
+    """Hash the canonical plan body, excluding its own digest field."""
     body = {k: v for k, v in plan.items() if k != "digest"}
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
