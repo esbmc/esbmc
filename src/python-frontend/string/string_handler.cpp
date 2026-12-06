@@ -2915,7 +2915,8 @@ exprt string_handler::handle_ord_conversion(
   if (!ord_symbol)
     throw std::runtime_error("__python_ord function not found in symbol table");
 
-  exprt ord_call = build_call_expr(*ord_symbol, int_type(), {str_addr});
+  exprt ord_call =
+    build_call_expr(*ord_symbol, long_long_int_type(), {str_addr});
   ord_call.location() = location;
   return ord_call;
 }
