@@ -1,15 +1,20 @@
-"""CTest selections of the Linux PR regression, and proof that they partition it.
+"""CTest selections of the Linux PR regression, and partition validation.
 
-The PR baseline is `ctest -LE python-intensive`. The producer runs the tests
-without the `regression` label; the regression is split into modules of
-suites, and the heaviest modules are striped into shards with `ctest -I i,,k`.
+The PR baseline is `ctest -LE python-intensive`. The producer runs tests
+without the `regression` label. Regression tests are split into fixed Python
+modules and four deterministic native shards. Native shards use an LPT plan
+from measured per-test timings when available, with a unit-weight fallback
+for tests without timing evidence.
 """
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
+
+import native_timing_profile
 
 # The PR budget of a regression test; regression/CMakeLists.txt defaults to 1200
 # and derives the 2x and 3x exceptions and the CTest TIMEOUT from it.
@@ -18,8 +23,9 @@ INTENSIVE_LABEL = "python-intensive/"
 REGRESSION_LABEL = "regression"
 PYTHON_BENCHMARK_LABELS = ("quixbugs/", "humaneval/", "mopsa/", "consensus/", "ai-generated-code/",
                            "python-coverage/", "python-contracts/", "typeevalpy/")
-# Every C++ suite: esbmc-cpp/<suite>/ and esbmc-cpp11/<suite>/ to esbmc-cpp23/<suite>/.
-CPP_LABELS = "^esbmc-cpp[0-9]*/.*$"
+NATIVE_EXCLUSION = ("^(numpy/|python/|quixbugs/|humaneval/|mopsa/|consensus/|"
+                    "ai-generated-code/|python-coverage/|python-contracts/|typeevalpy/|"
+                    "python-intensive/)$")
 
 # Properties that make a test depend on another one or on a shared resource;
 # striping assumes every test runs on its own, so any of them needs a review.
@@ -32,7 +38,7 @@ _LABEL_SYNTAX = re.compile(r"^[A-Za-z0-9_./-]+$")
 
 
 class SelectionError(Exception):
-    pass
+    """The selected tests cannot safely represent the PR regression."""
 
 
 def anchored(labels):
@@ -47,22 +53,23 @@ def anchored(labels):
     return "^(" + "|".join(labels) + ")$"
 
 
-# (module, regex of its suite labels, shards). The last module takes every other
-# regression test, so a new suite is never left out.
+# (module, regex of its suite labels, shards). Native tests use NATIVE_EXCLUSION.
 MODULES = (
     ("numpy", anchored(["numpy/"]), 1),
     ("python", anchored(["python/"]), 3),
     ("python-benchmarks", anchored(PYTHON_BENCHMARK_LABELS), 1),
-    ("cpp", CPP_LABELS, 1),
-    ("c-and-tools", None, 1),
 )
+
+NATIVE_SHARD_COUNT = 4
+NATIVE_PREFIX = "native-"
+FALLBACK_WEIGHT = 1.0
+DEFAULT_TIMING_PROFILE = os.path.join(os.path.dirname(__file__), "native-timing-profile.json")
 
 
 def _module_args(regex):
     if regex is not None:
         return ["-L", regex, "-LE", anchored([INTENSIVE_LABEL])]
-    others = [r for _, r, _ in MODULES if r] + [anchored([INTENSIVE_LABEL])]
-    return ["-L", anchored([REGRESSION_LABEL]), "-LE", "|".join(others)]
+    return ["-L", anchored([REGRESSION_LABEL]), "-LE", NATIVE_EXCLUSION]
 
 
 def _shard_args():
@@ -79,27 +86,79 @@ def _shard_args():
 
 
 def shard_executors():
-    return list(_shard_args())
+    """The executors shared by the producer matrix and summary gate."""
+    return list(_shard_args()) + native_executors()
 
 
-def module_of(labels):
-    """The module whose shards run a regression test with these labels."""
-    for name, regex, _ in MODULES:
-        if regex is None or any(re.match(regex, label) for label in labels):
-            return name
-    raise SelectionError(f"no module for labels {labels}")
+def native_executors():
+    """Stable names of the native regression consumers."""
+    return [f"{NATIVE_PREFIX}{index}" for index in range(1, NATIVE_SHARD_COUNT + 1)]
 
 
-def selection_args(executor):
+def balance_tests(weights, shard_count=NATIVE_SHARD_COUNT):
+    """Distribute names with LPT; zero or missing weights use the fallback."""
+    if shard_count < 1:
+        raise SelectionError("shard count must be positive")
+    parts = {f"{NATIVE_PREFIX}{index}": [] for index in range(1, shard_count + 1)}
+    loads = {name: 0.0 for name in parts}
+    if any(
+            type(value) not in (int, float) or not math.isfinite(value) or value < 0
+            for value in weights.values()):
+        raise SelectionError("native weights must be finite non-negative durations")
+    ordered = sorted(weights.items(), key=lambda item: (-(item[1] or FALLBACK_WEIGHT), item[0]))
+    for name, value in ordered:
+        weight = value or FALLBACK_WEIGHT
+        target = min(parts, key=lambda shard: (loads[shard], shard))
+        parts[target].append(name)
+        loads[target] += weight
+    return parts
+
+
+def _timing_weights(names, bootstrap=False):
+    if bootstrap:
+        return {name: FALLBACK_WEIGHT for name in names}, list(names), "bootstrap-unit-weights"
+    path = os.environ.get("NATIVE_TIMING_PROFILE", DEFAULT_TIMING_PROFILE)
+    weights = native_timing_profile.load(path)
+    resolved, missing = native_timing_profile.weights_for(names, weights)
+    return resolved, missing, os.path.basename(path)
+
+
+def selection_args(executor, plan=None, build_dir=None):
     """The CTest options that select one executor's tests."""
     if executor == "baseline-pr":
         return ["-LE", anchored([INTENSIVE_LABEL])]
     if executor == "producer":
         return ["-LE", anchored([REGRESSION_LABEL])]
+    if executor in native_executors():
+        if plan is None or build_dir is None:
+            raise SelectionError("native selection requires the producer plan and build directory")
+        path = checked_shard_file(executor, plan, build_dir)
+        if ctest_supports_test_files():
+            return ["--tests-from-file", path]
+        names = plan["executors"][executor]
+        return ["-R", "^(" + "|".join(re.escape(name) for name in names) + ")$"]
     table = _shard_args()
     if executor not in table:
         raise SelectionError(f"unknown executor {executor!r}")
     return table[executor]
+
+
+def checked_shard_file(executor, plan, build_dir):
+    """Reject list corruption even when CTest would ignore or deduplicate it."""
+    relative = plan["shard_files"][executor]
+    if relative != os.path.join("ci-shards", executor + ".txt"):
+        raise SelectionError(f"unexpected native list path: {relative!r}")
+    path = os.path.abspath(os.path.join(build_dir, relative))
+    try:
+        with open(path, encoding="utf-8") as stream:
+            names = stream.read().splitlines()
+    except OSError as error:
+        raise SelectionError(f"cannot read native list {path}: {error}") from error
+    if not names or any(not name for name in names) or len(names) != len(set(names)):
+        raise SelectionError(f"empty or duplicate names in {path}")
+    if set(names) != set(plan["executors"][executor]):
+        raise SelectionError(f"native list differs from the producer plan: {executor}")
+    return path
 
 
 def show_only(build_dir, args):
@@ -112,7 +171,14 @@ def show_only(build_dir, args):
     return json.loads(completed.stdout)["tests"]
 
 
+def ctest_supports_test_files():
+    """Check the actual local CTest interface before choosing exact selection."""
+    output = subprocess.run(["ctest", "--help"], capture_output=True, text=True, check=True).stdout
+    return "--tests-from-file" in output
+
+
 def properties(test):
+    """Return the named properties from one json-v1 inventory entry."""
     return {p["name"]: p["value"] for p in test.get("properties", [])}
 
 
@@ -195,7 +261,35 @@ def cached_regress_timeout(build_dir):
     return None
 
 
-def make_plan(build_dir):
+def _native_plan(build_dir, bootstrap):
+    native_names = _unique_names(show_only(build_dir, _module_args(None)), "native")
+    weights, missing, timing_source = _timing_weights(native_names, bootstrap)
+    native_parts = balance_tests(weights)
+    shard_dir = os.path.join(build_dir, "ci-shards")
+    os.makedirs(shard_dir, exist_ok=True)
+    shard_files = {}
+    for executor, names in native_parts.items():
+        relative = os.path.join("ci-shards", executor + ".txt")
+        with open(os.path.join(build_dir, relative), "w", encoding="utf-8") as stream:
+            stream.write("\n".join(names) + "\n")
+        shard_files[executor] = relative
+    return {
+        "executors": native_parts,
+        "shard_files": shard_files,
+        "timing_source": timing_source,
+        "timing_fallback_count": len(missing),
+        "native_estimates": {
+            executor: {
+                "sum_seconds": sum(weights[name] for name in names),
+                "max_seconds": max((weights[name] for name in names), default=0),
+                "fallback_count": len(set(names).intersection(missing))
+            }
+            for executor, names in native_parts.items()
+        },
+    }
+
+
+def make_plan(build_dir, bootstrap=False):
     """The expected tests of every executor, proven to partition the PR baseline."""
     budget = cached_regress_timeout(build_dir)
     if budget != REGRESS_TIMEOUT:
@@ -203,24 +297,24 @@ def make_plan(build_dir):
                              f"not the PR's {REGRESS_TIMEOUT}")
     inventory = show_only(build_dir, [])
     check_inventory(inventory)
-    records = {t["name"]: test_record(t) for t in inventory}
+    records = {test["name"]: test_record(test) for test in inventory}
     baseline = _unique_names(show_only(build_dir, selection_args("baseline-pr")), "the baseline")
-    executors = ["producer"] + shard_executors()
-    parts = {e: _unique_names(show_only(build_dir, selection_args(e)), e) for e in executors}
-    check_partition(baseline, executors, parts)
-    plan = {
-        "schema_version": 1,
-        "executors": parts,
-        "tests": {
-            name: records[name]
-            for name in baseline
-        },
+    executors = ["producer"
+                 ] + [name for name in shard_executors() if name not in native_executors()]
+    parts = {
+        name: _unique_names(show_only(build_dir, selection_args(name)), name)
+        for name in executors
     }
+    plan = _native_plan(build_dir, bootstrap)
+    parts.update(plan["executors"])
+    check_partition(baseline, list(parts), parts)
+    plan.update(schema_version=2, executors=parts, tests={name: records[name] for name in baseline})
     plan["digest"] = plan_digest(plan)
     return plan
 
 
 def plan_digest(plan):
+    """Hash the canonical plan body, excluding its own digest field."""
     body = {k: v for k, v in plan.items() if k != "digest"}
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -229,9 +323,9 @@ def plan_digest(plan):
 def check_restored(plan, build_dir, executor):
     """The restored build must select exactly what the producer planned."""
     expected = plan["executors"][executor]
-    tests = show_only(build_dir, selection_args(executor))
+    tests = show_only(build_dir, selection_args(executor, plan, build_dir))
     names = _unique_names(tests, executor)
-    if names != expected:
+    if set(names) != set(expected):
         raise SelectionError(f"{executor} selects {len(names)} tests on this runner, "
                              f"{len(expected)} on the producer")
     for test in tests:

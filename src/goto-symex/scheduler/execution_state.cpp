@@ -1989,7 +1989,8 @@ enum class lock_callt
   read_lock,
   unlock,
   wait,
-  trylock
+  trylock,
+  read_trylock
 };
 
 lock_callt lock_call(const std::string &name)
@@ -2010,8 +2011,12 @@ lock_callt lock_call(const std::string &name)
   if (name.starts_with("c:@F@pthread_cond_wait"))
     return lock_callt::wait;
   if (
-    name == "c:@F@pthread_mutex_trylock" || name == "c:@F@pthread_spin_trylock")
+    name == "c:@F@pthread_mutex_trylock" ||
+    name == "c:@F@pthread_spin_trylock" ||
+    name == "c:@F@pthread_rwlock_trywrlock")
     return lock_callt::trylock;
+  if (name == "c:@F@pthread_rwlock_tryrdlock")
+    return lock_callt::read_trylock;
   return lock_callt::none;
 }
 } // namespace
@@ -2032,8 +2037,8 @@ bool execution_statet::partial_order_mutex(
     const bool wait = kind == lock_callt::wait;
     const auto mutexes =
       mutex_objects(call.operands.at(wait ? 1 : 0), instruction.location);
-    if (kind == lock_callt::trylock)
-      try_lock(call, mutexes);
+    if (kind == lock_callt::trylock || kind == lock_callt::read_trylock)
+      try_lock(call, mutexes, kind == lock_callt::read_trylock);
     else
     {
       if (kind == lock_callt::unlock || wait)
@@ -2130,7 +2135,8 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 
 void execution_statet::try_lock(
   const code_function_call2t &call,
-  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes)
+  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  bool read)
 {
   expr2tc taken = symbol2tc(
     get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
@@ -2140,12 +2146,12 @@ void execution_statet::try_lock(
   {
     target->event(
       and2tc(and_guard(cond), taken),
-      symex_targett::LOCK,
+      read ? symex_targett::RDLOCK : symex_targett::LOCK,
       mutex,
       cur_state->source);
     target->event(
       and2tc(and_guard(cond), not2tc(taken)),
-      symex_targett::BUSY,
+      read ? symex_targett::RDBUSY : symex_targett::BUSY,
       mutex,
       cur_state->source);
   }
@@ -2427,7 +2433,9 @@ void execution_statet::get_expr_globals(
     expr2tc p = expr;
     bool point_to_global = false;
     std::vector<expr2tc> deeper_targets;
-    if (symbol->get_type().is_pointer() && symbol->name != "invalid_object")
+    if (
+      is_pointer_type(migrate_symbol_type(*symbol)) &&
+      symbol->name != "invalid_object")
     {
       std::vector<expr2tc> others;
       p =

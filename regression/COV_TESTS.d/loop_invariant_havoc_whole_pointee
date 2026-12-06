@@ -1,0 +1,2 @@
+regression/esbmc/loop_invariant_havoc_whole_pointee
+regression/esbmc/loop_invariant_havoc_whole_pointee_oob

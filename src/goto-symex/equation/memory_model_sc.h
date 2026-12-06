@@ -29,7 +29,8 @@
 /// later event happens. One that halts inside an atomic section keeps every
 /// other event before it.
 /// A lock is taken only if every earlier lock of its mutex was released
-/// before it, and a trylock finds it busy only if a lock is held then.
+/// before it, and a trylock finds it busy only if a lock is held then; a
+/// rwlock's read trylock, only if a write lock is held.
 /// Two read locks of a rwlock need no release between them, and a rwlock
 /// is released only by the thread that holds it.
 /// Without \p deadlocks, an execution in which a thread waits forever for a
@@ -147,7 +148,8 @@ private:
   expr2tc waits(size_t id) const;
   expr2tc held(
     const irep_idt &mutex,
-    const std::function<expr2tc(size_t)> &happened) const;
+    const std::function<expr2tc(size_t)> &happened,
+    bool write_locks_only = false) const;
   expr2tc done(size_t id) const;
   void halt_inside(size_t begin, size_t halt);
   expr2tc before(size_t a, size_t b) const;

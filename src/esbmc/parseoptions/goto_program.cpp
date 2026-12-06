@@ -1037,7 +1037,7 @@ static void warn_undefined_external_symbols(const contextt &context)
 {
   std::vector<const symbolt *> undefined;
   context.foreach_operand([&undefined](const symbolt &s) {
-    if (s.is_extern && !s.is_type && !s.get_type().is_code())
+    if (s.is_extern && !s.is_type && !is_code_type(migrate_symbol_type(s)))
       undefined.push_back(&s);
   });
 

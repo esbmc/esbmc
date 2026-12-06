@@ -632,10 +632,12 @@ public:
   expr2tc and_guard(const expr2tc &cond) const;
 
   /** --partial-order: a pthread_mutex_trylock either takes its mutex, a LOCK
-   *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. */
+   *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. With
+   *  \p read, a pthread_rwlock_tryrdlock: an RDLOCK or an RDBUSY event. */
   void try_lock(
     const code_function_call2t &call,
-    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes);
+    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    bool read);
 
   /** --partial-order: a lock may wait forever, as on a mutex its holder
    *  never releases. The thread then halts before the lock, and the other

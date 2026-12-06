@@ -3,16 +3,14 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a fix for missed violations on shared heap objects, heap objects
-that spawned threads allocate and share, and a rejection of
-`--slice-assumes`, which gave false alarms, merged; locks in global arrays,
-in review. Phase 0 is done, with the measurements below (§4), and the
-maintainer decided **go** on
+decision; rwlock trylocks, `pthread_detach`, the C11 and semaphore timed waits,
+and locks in global arrays in review. Phase 0 is
+done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
 and through thread arguments that point to main's locals or heap objects, with threads created
-in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
+in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
@@ -489,15 +487,17 @@ that spins forever is a thread that waits forever for a lock
 
 `pthread_rwlock_wrlock` is a LOCK event and `pthread_rwlock_rdlock` an RDLOCK
 event: two read locks need no release between them, any other pair does, and
-only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
-try variants stay rejected, and so do rwlocks under `--deadlock-check`.
+only the holder's thread releases a rwlock (`partial_order_rwlock*`).
+`pthread_rwlock_trywrlock` is a LOCK or a BUSY event, as a mutex trylock
+is; `pthread_rwlock_tryrdlock` is an RDLOCK event or an RDBUSY event, which
+needs a write lock held (`partial_order_rwlock_try*`). Rwlocks stay rejected
+under `--deadlock-check`.
 
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
-`mtx_*` calls but `mtx_timedlock`, the `cnd_*` calls but `cnd_timedwait`,
-and `call_once`. `mtx_init` must name a constant type without
-`mtx_recursive`, since an owner's second LOCK would wait for itself, and
+`mtx_*` and `cnd_*` calls, and `call_once`. `mtx_init` must name a constant
+type without `mtx_recursive`, since an owner's second LOCK would wait for itself, and
 `--deadlock-check` rejects them all: the model calls `pthread_mutex_lock`,
 which the frontend does not rename to its checking variant
 (`partial_order_c11_*`, `partial_order_reject_c11_*`).
@@ -506,8 +506,16 @@ which the frontend does not rename to its checking variant
 operational model, whose atomic sections now count as events, as
 `pthread_once`'s do, since they guard the user's `sem_t`. A wait whose
 assumption fails halts its thread, as a lock that is never released does.
-`sem_timedwait` is still rejected, and `--deadlock-check` rejects every
-semaphore call, since a wait's assumption is kept (`partial_order_sem*`).
+`--deadlock-check` rejects every semaphore call, since a wait's assumption
+is kept (`partial_order_sem*`).
+
+The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
+`mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
+and `sem_timedwait` runs its model, as `sem_wait` does
+(`partial_order_c11_timed*`, `partial_order_sem_timedwait*`).
+`pthread_cond_timedwait` has no model and stays rejected. On
+`partial_order_sem_timedwait_fail` the default reports no violation, though
+main may time out before the post; `--partial-order` finds it.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
@@ -516,6 +524,12 @@ too, but a kind other than a constant that is neither recursive nor
 error-checking is rejected, since a LOCK event cannot model an owner's relock
 or the errors such a mutex returns (`partial_order_mutexattr*`,
 `partial_order_reject_mutexattr_recursive`).
+
+`pthread_detach` runs its operational model, so detaching a thread twice
+fails, whichever thread detaches first. Its result is rejected: the model
+returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
+that symex renames in its own thread order (`partial_order_detach*`,
+`partial_order_reject_detach_result`).
 
 A mutex, spinlock or rwlock may be an element of a global array. Each
 element is a lock object of its own; a lock at a symbolic index is one

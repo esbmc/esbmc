@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-05; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-06; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13908,6 +13908,26 @@ item 2. Not tested: whether memoising `rename` or `do_simplify` by node pointer
 removes the time. Nothing in the engine changed. Not done: that, the handover,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, a shared-DAG scan before `replace_dynamic_allocation`, measured and
+not kept (2026-12-06, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18,
+master `c38cc6043`).** The previous entry's candidate: the rewriting walk in
+`goto_symext::replace_dynamic_allocation` uses `Foreach_operand`, which detaches
+shared nodes, so it copies the merged value's DAG into a tree. The prototype
+scanned the expression read-only, once per node, for the seven kinds the walk
+replaces, and skipped the walk when none occurs. `scripts/perf/s9785_probe.py`,
+`--no-pointer-check --no-bounds-check --no-align-check --no-slice --unwind 1
+--smt-formula-only`, 40 assignments, "Symex completed", one run each, master /
+prototype: `int` M = 128 / 256 / 512 0.191 / 0.597 / 1.154 s against 0.147 /
+0.297 / 0.791 s; `arr` M = 128 / 256 / 512 1.372 / 3.514 / 8.158 s against 1.252
+/ 3.176 / 7.764 s. Two more runs at `arr` M = 512: 8.073 and 8.011 s on master,
+8.039 and 7.292 s with the scan. The `arr` change is inside run-to-run noise and
+the `int` one is one run each, so the walk is not the cost and the scan is not
+kept; no code changed. `rename` and `get_original_name_rec` already memoise
+shared nodes. Remaining candidates: `do_simplify` (`expr2t::simplify`, not
+memoised) and the `assignment` bookkeeping. Next step: count nodes visited by
+`simplify` per store against M. Not done: that, the handover, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14223,6 +14243,25 @@ no pointer to fold back to. The 50 tests matching `q6_*`, `ptr_roundtrip*`,
 sandbox's `-DENABLE_BITWUZLA=On` configure fails because meson's fallback
 download of cadical 2.1.2 from github.com returns HTTP 403, so the Bitwuzla
 column of every Q6 entry stays open. Nothing in the engine changed.
+
+**The `obj_N_C` shape re-measured, and what a fold would have to read
+(2026-12-06, Linux x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18,
+master `c38cc6043`).** Probe as in section 16.6, with the table filled by
+`tab[k] = (uintptr_t)&g_k` after each `g_k = nondet_int()` and flags of
+section 16.6 with `--no-slice`. "Runtime decision procedure", one run each, N,
+C = 16, 4 / 16, 8 / 32, 8: 0.8 / 8.9 / 53.2 s, all `VERIFICATION FAILED`;
+`int_to_ptr` symbols at 16, 4: 161. Growth is x11 from C = 4 to 8 and x6 from
+N = 16 to 32, so the shape still reproduces. `--program-only` shows what a fold
+meets: after the 16 stores `tab` is a `{ 0 } WITH [0:=(uintptr_t)&g0] ... WITH
+[15:=(uintptr_t)&g15]` chain, and each load is the assignment `a#1 == <that
+chain>[i]`, with `p#1 == (int *)a#1`. The chain is not carried into `a`'s
+reads (a symbolic index is not `constant_propagation`), so `(T *)a#1` sees an
+opaque symbol. A fold for this shape needs two steps, neither taken: carry
+`a` as an integer read of a chain whose leaves are zero or `(uintptr_t)` of an
+address (currency checked as for the `ptrs[i]` fold), and push the pointer
+cast through the chain's leaves so the adjacent-cast fold fires. A zero leaf
+becomes a null pointer, which needs its own test pair. Nothing was
+changed, and Bitwuzla, the corpus and SV-COMP were not run.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
