@@ -779,8 +779,13 @@ tvt esbmc_parseoptionst::is_base_case_violated(
         options.get_option("kind-base-cut-loops-running"));
     return tvt(tvt::TV_FALSE);
 
-  case P_SMTLIB:
   case P_ERROR:
+    // A larger k only needs more memory, so no later base case can finish.
+    if (bmc.ran_out_of_memory)
+      options.set_option("base-case-out-of-memory", true);
+    break;
+
+  case P_SMTLIB:
     break;
 
   case P_SATISFIABLE:

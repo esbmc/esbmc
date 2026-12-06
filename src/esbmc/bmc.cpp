@@ -3183,6 +3183,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
   catch (std::bad_alloc &)
   {
     log_error("Out of memory\n");
+    ran_out_of_memory = true;
     return P_ERROR;
   }
 }
