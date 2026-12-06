@@ -2381,7 +2381,9 @@ void execution_statet::get_expr_globals(
     expr2tc p = expr;
     bool point_to_global = false;
     std::vector<expr2tc> deeper_targets;
-    if (symbol->get_type().is_pointer() && symbol->name != "invalid_object")
+    if (
+      is_pointer_type(migrate_symbol_type(*symbol)) &&
+      symbol->name != "invalid_object")
     {
       std::vector<expr2tc> others;
       p =

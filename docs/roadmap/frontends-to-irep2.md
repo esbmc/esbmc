@@ -5412,6 +5412,22 @@ Not changed: the `read_bin_goto_object` and `read_cbmc_goto_object` sites, which
 from foreign goto binaries before an IREP2 form is guaranteed. Not run: SV-COMP, other solvers, the
 full suite.
 
+## 117. Two symex symbol-type tests read the IREP2 type (2026-12-05)
+
+`memory_alloc.cpp` (the `tag-` struct lookup) now reads `is_struct_type(migrate_symbol_type(*sym))`
+and `execution_state.cpp` (the pointer-symbol test in the race-target walk) reads
+`is_pointer_type(migrate_symbol_type(*symbol))`. `migrate_type` maps `"struct"` to `struct_type2t`
+and `"pointer"` to `pointer2t` and nothing else.
+
+Evidence, Z3: unit tests 1036/1036 and the 24 `esbmc` thread/malloc regressions pass.
+`--goto-functions-only` runs before symex and cannot see these sites; the verdicts are the evidence.
+
+Mutation check: inverting both predicates fails the `esbmc` thread tests (5 of the first 5 reported
+failures shown; the run was cut at 30 s per test). No new test.
+
+Not changed: the same `id() == "struct"` tests in `destructor.cpp` and `remove_exceptions.cpp`, and
+the `is_bool()` test in `ld-frontend/property_encoder.cpp`. Not run: SV-COMP, other solvers, the full
+suite.
 ## 117. The Python `hasattr` method lookup reads the IREP2 type; three sites that must not (2026-12-05)
 
 `class_has_method` in `python_builtins.cpp` tests `method->get_type().is_code()` on a looked-up
