@@ -5448,4 +5448,19 @@ which turned 87 more `goto-transcoder` tests into failures. These tests must kee
 `is_code()` until the binary reader has converted the types. The same applies to any
 `is_code()` test that runs on a symbol table read from a CBMC binary.
 
+## 118. Two more symbol-type tests read the IREP2 type (2026-12-05)
+
+`warn_undefined_external_symbols` (esbmc driver) and `class_has_method` (Python builtins in
+goto-symex) now test `is_code_type(migrate_symbol_type(sym))` instead of `get_type().is_code()`.
+
+Evidence, Z3: unit tests 1036/1036, `regression/cbmc` 307/307, `github_1424*`, `hasattr` and
+`github_6739*` Python tests 17/17. Inverting the two predicates fails `github_1424` and
+`github_1424_fail` (2/2) and `github_8457_hasattr_method{,_fail}` (2/15 of the hasattr set).
+
+Not changed: `cbmc_static_init_value`'s `is_code()`/`is_empty()` test, which no regression test
+pins (inverting it left `regression/cbmc` green), so a migration there would be unverified.
+
+§117 lists `warn_undefined_external_symbols` among the sites that abort on a CBMC binary. With this
+change alone, `regression/goto-transcoder` passes 486/489 locally; the 3 failures
+(`cbmc_deref_array`, `cbmc_fpclassify`, `cbmc_modf`) fail on master too.
 Not run: SV-COMP, other solvers, the full suite.
