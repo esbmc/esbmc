@@ -1986,6 +1986,21 @@ bool function_call_builder::receiver_class_defines_method() const
     call_["func"]["attr"].get<std::string>());
 }
 
+/// Whether the receiver is a name of type Any, so nothing says it is a str.
+bool function_call_builder::receiver_is_untyped_name() const
+{
+  const nlohmann::json &receiver = call_["func"]["value"];
+  if (receiver.value("_type", "") != "Name")
+    return false;
+  symbol_id sid(
+    converter_.python_file(),
+    converter_.current_classname(),
+    converter_.current_function_name());
+  sid.set_object(receiver["id"].get<std::string>());
+  const symbolt *symbol = converter_.find_symbol(sid.to_string());
+  return symbol && symbol->get_type() == any_type();
+}
+
 exprt function_call_builder::build_method_call_on_receiver() const
 {
   if (receiver_is_bound_to_none())
@@ -1994,6 +2009,17 @@ exprt function_call_builder::build_method_call_on_receiver() const
   raise_if_none_receiver();
   if (receiver_class_defines_method())
     return nil_exprt();
+  // A method a user class defines, on a receiver of unknown type, is not
+  // taken for the str method of the same name (#8915).
+  const std::string &method =
+    call_["func"]["attr"].get_ref<const std::string &>();
+  if (
+    instance_class_name(call_["func"]["value"]).empty() &&
+    receiver_is_untyped_name() &&
+    json_utils::any_class_defines_method(converter_.ast(), method))
+    throw std::runtime_error(
+      "unsupported: calling method '" + method +
+      "' on a value whose class is not known");
   exprt number_error = str_method_on_number_error();
   if (!number_error.is_nil())
     return number_error;
