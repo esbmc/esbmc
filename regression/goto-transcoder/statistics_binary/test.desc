@@ -1,0 +1,6 @@
+CORE
+../jbmc_virtual_dispatch/jbmc_virtual_dispatch.goto
+--binary --force-malloc-success --statistics
+^GOTO loops \(user\): 0$
+^GOTO loops \(library\): [1-9][0-9]*$
+^VERIFICATION SUCCESSFUL$

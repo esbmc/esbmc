@@ -1209,6 +1209,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Configure memory limit, of form \"100m\" or \"2g\"; without suffix the "
      "default unit is 'm'"},
     {"memstats", NULL, "Print memory usage statistics"},
+    {"statistics", NULL, "Print statistics about the verification run"},
     {"timeout",
      boost::program_options::value<std::string>()->value_name("t"),
      "Configure time limit, integer followed by {s,m,h}"},
