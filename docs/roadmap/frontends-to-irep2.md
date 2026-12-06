@@ -5464,3 +5464,24 @@ pins (inverting it left `regression/cbmc` green), so a migration there would be 
 change alone, `regression/goto-transcoder` passes 486/489 locally; the 3 failures
 (`cbmc_deref_array`, `cbmc_fpclassify`, `cbmc_modf`) fail on master too.
 Not run: SV-COMP, other solvers, the full suite.
+
+## 119. Extern-variable and library-pruning tests read the IREP2 symbol type (2026-12-05)
+
+Two `get_type().is_code()` tests in `cprover_library.cpp` now read
+`is_code_type(migrate_symbol_type(sym))`: the doomed library-function scan and the extern-variable
+nondet initialisation. This change also covered `warn_undefined_external_symbols` in
+`goto_program.cpp`, which §118 migrated first. The library scan runs on contexts built by the
+frontends and the ESBMC-written C library binary, never on a CBMC goto binary.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after
+on 289 programs (`esbmc/*` main files); unit tests 1036/1036 pass; `esbmc` regressions
+`0*` and `github_1[0-9]*` pass except tests that need `--boolector` and `github_11421_fail`,
+`github_1172-3`, which fail identically without the change.
+
+Mutation check: negating the `warn_undefined_external_symbols` predicate fails `github_1424` and
+`github_1424_fail`; negating the extern-initialisation predicate fails many `esbmc` tests. Negating
+the doomed-function scan changed no test: it only decides which unreachable library functions are
+pruned, so it is not pinned by behaviour. No new test.
+
+Not changed: `goto_program.cpp`'s CBMC-additions test (`sym.get_type().is_code()` before the
+`code_typet` downcast), which can see CBMC-only types. Not run: SV-COMP, other solvers, the full suite.

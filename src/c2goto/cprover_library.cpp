@@ -10,6 +10,7 @@
 #include <util/symtab/context.h>
 #include <util/message/message.h>
 #include <util/base/time_stopping.h>
+#include <util/irep/migrate.h>
 #include <util/lang/c_link.h>
 #include <util/config/config.h>
 #include <util/lang/language.h>
@@ -671,7 +672,7 @@ void prune_unreferenced_library_functions(
   std::vector<irep_idt> doomed;
   context.foreach_operand([&doomed, &live](const symbolt &s) {
     if (
-      !s.is_type && s.get_type().is_code() &&
+      !s.is_type && is_code_type(migrate_symbol_type(s)) &&
       library_ids.find(s.id) != library_ids.end() &&
       live.find(s.id) == live.end())
       doomed.push_back(s.id);
@@ -924,7 +925,7 @@ void add_cprover_library(contextt &context, const languaget *language)
   // would reject such files, but we provide some compatibility with those and
   // initialize the extern variables to nondet.
   context.Foreach_operand([&context](symbolt &s) {
-    if (s.is_extern && !s.get_type().is_code())
+    if (s.is_extern && !is_code_type(migrate_symbol_type(s)))
     {
       log_debug(
         "c2goto",
