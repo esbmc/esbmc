@@ -589,7 +589,8 @@ called_function(const code_function_callt &call, const contextt &symbols)
   const symbolt *callee = call.function().is_symbol()
                             ? symbols.find_symbol(call.function().identifier())
                             : nullptr;
-  return callee && callee->get_type().is_code() ? callee : nullptr;
+  return callee && is_code_type(migrate_symbol_type(*callee)) ? callee
+                                                              : nullptr;
 }
 
 /// The call's first argument with its casts stripped, or nil.
