@@ -108,6 +108,112 @@ expr2tc havoc_object_function()
     "c:@F@__ESBMC_havoc_object");
 }
 
+/// The instructions that can follow \p from. A run may go on past a failed
+/// assertion (--multi-property, #7900).
+static std::vector<goto_programt::const_targett>
+successors_of(const goto_programt &program, goto_programt::const_targett from)
+{
+  goto_programt::const_targetst successors;
+  program.get_successors(from, successors);
+  if (from->is_assert() && is_false(from->guard))
+    successors.push_back(std::next(from));
+  std::vector<goto_programt::const_targett> result;
+  for (const goto_programt::const_targett &to : successors)
+    if (to != program.instructions.end())
+      result.push_back(to);
+  return result;
+}
+
+std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
+  const goto_programt &program,
+  goto_programt::const_targett head)
+{
+  using instructiont = goto_programt::instructiont;
+  std::unordered_map<const instructiont *, std::vector<const instructiont *>>
+    predecessors;
+  for (auto from = program.instructions.begin();
+       from != program.instructions.end();
+       ++from)
+    for (const goto_programt::const_targett &to : successors_of(program, from))
+      predecessors[&*to].push_back(&*from);
+
+  std::unordered_set<const instructiont *> reached{&*head};
+  std::vector<const instructiont *> work{&*head};
+  while (!work.empty())
+  {
+    const instructiont *to = work.back();
+    work.pop_back();
+    for (const instructiont *from : predecessors[to])
+      if (reached.insert(from).second)
+        work.push_back(from);
+  }
+  return reached;
+}
+
+/// Tarjan's strongly connected components of \p program, numbered per
+/// instruction: two instructions share a number when each reaches the other.
+static std::unordered_map<const goto_programt::instructiont *, size_t>
+cycle_components(const goto_programt &program)
+{
+  using instructiont = goto_programt::instructiont;
+  struct framet
+  {
+    const instructiont *node;
+    std::vector<goto_programt::const_targett> next;
+    size_t visited = 0;
+  };
+  std::unordered_map<const instructiont *, size_t> index, low, component;
+  std::unordered_set<const instructiont *> on_stack;
+  std::vector<const instructiont *> stack;
+  std::vector<framet> frames;
+  size_t counter = 0, components = 0;
+
+  auto enter = [&](goto_programt::const_targett it) {
+    index[&*it] = low[&*it] = counter++;
+    stack.push_back(&*it);
+    on_stack.insert(&*it);
+    frames.push_back({&*it, successors_of(program, it)});
+  };
+
+  for (auto root = program.instructions.begin();
+       root != program.instructions.end();
+       ++root)
+  {
+    if (index.count(&*root))
+      continue;
+    enter(root);
+    while (!frames.empty())
+    {
+      framet &top = frames.back();
+      if (top.visited < top.next.size())
+      {
+        const goto_programt::const_targett to = top.next[top.visited++];
+        if (!index.count(&*to))
+          enter(to);
+        else if (on_stack.count(&*to))
+          low[top.node] = std::min(low[top.node], index[&*to]);
+        continue;
+      }
+      const instructiont *node = top.node;
+      frames.pop_back();
+      if (!frames.empty())
+        low[frames.back().node] = std::min(low[frames.back().node], low[node]);
+      if (low[node] != index[node])
+        continue;
+      const instructiont *member;
+      do
+      {
+        member = stack.back();
+        stack.pop_back();
+        on_stack.erase(member);
+        component[member] = components;
+      } while (member != node);
+      ++components;
+    }
+  }
+  return component;
+}
+
 std::unordered_set<const goto_programt::instructiont *> loop_members(
   const goto_programt &program,
   goto_programt::const_targett head,
@@ -119,19 +225,12 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
   std::unordered_map<const instructiont *, std::vector<const instructiont *>>
     predecessors;
   std::vector<goto_programt::const_targett> work{head};
-  goto_programt::const_targetst successors;
   while (!work.empty())
   {
     const goto_programt::const_targett from = work.back();
     work.pop_back();
-    program.get_successors(from, successors);
-    // A run may go on past a failed assertion (--multi-property, #7900).
-    if (from->is_assert() && is_false(from->guard))
-      successors.push_back(std::next(from));
-    for (const goto_programt::const_targett &to : successors)
+    for (const goto_programt::const_targett &to : successors_of(program, from))
     {
-      if (to == program.instructions.end())
-        continue;
       predecessors[&*to].push_back(&*from);
       if (reached.insert(&*to).second)
         work.push_back(to);
@@ -214,13 +313,22 @@ void goto_loopst::create_function_loop(
   std::vector<irep_idt> function_names;
   function_names.push_back(function_name);
 
-  if (members_only)
+  if (writes == loop_walkt::members)
   {
     const auto members = loop_members(goto_function.body, loop_head, loop_exit);
     for (auto i = goto_function.body.instructions.begin();
          i != goto_function.body.instructions.end();
          ++i)
       if (members.count(&*i))
+        get_modified_variables(i, it1, function_names);
+  }
+  else if (writes == loop_walkt::cycling)
+  {
+    if (!components)
+      components = cycle_components(goto_function.body);
+    const size_t head_component = components->at(&*loop_head);
+    for (auto i = loop_head; i != loop_exit; ++i)
+      if (components->at(&*i) == head_component)
         get_modified_variables(i, it1, function_names);
   }
   else

@@ -345,11 +345,34 @@ protected:
     return id;
   }
 
+  /// The name @p caller imports as @p id: `f` after `from m import f as id`,
+  /// or @p id itself.
+  std::string imported_as(const std::string &id, size_t caller) const
+  {
+    const nlohmann::json &ast = *modules_[caller].read;
+    for (const auto &stmt : ast["body"])
+      if (is_node(stmt, "ImportFrom"))
+        for (const auto &alias : stmt["names"])
+          if (alias["asname"] == id)
+            return json_utils::count_name_bindings(ast, id) == 1
+                     ? alias["name"].get<std::string>()
+                     : id;
+    return id;
+  }
+
+  /// The name of the function a call to @p func in @p caller reaches, seen
+  /// through an import alias (#10454).
+  std::string callee_key(const nlohmann::json &func, size_t caller) const
+  {
+    return is_node(func, "Name") ? imported_as(func["id"], caller)
+                                 : callee_name(func);
+  }
+
   /// The module defining @p func, or none when it is unknown or ambiguous.
   std::optional<size_t>
   resolve_callee(const nlohmann::json &func, size_t caller) const
   {
-    const std::string name = callee_name(func);
+    const std::string name = callee_key(func, caller);
     if (name.empty() || shadowing_names_.count(name))
       return std::nullopt;
 
@@ -578,7 +601,9 @@ private:
 
     const nlohmann::json &body = modules_[*callee].read->at("body");
     const nlohmann::json &params =
-      find_function(body, callee_name(call["func"]))->at("args").at("args");
+      find_function(body, callee_key(call["func"], caller))
+        ->at("args")
+        .at("args");
     if (list_pos >= params.size())
       return std::nullopt;
 
@@ -635,7 +660,7 @@ private:
     if (!callee)
       return;
 
-    const std::string name = callee_name(call["func"]);
+    const std::string name = callee_key(call["func"], caller);
     const nlohmann::json &params =
       find_function(modules_[*callee].read->at("body"), name)
         ->at("args")
@@ -981,11 +1006,12 @@ private:
   {
     if (std::optional<call_target> method = resolve_method(func, caller))
       return method;
-    const std::string name = callee_name(func);
+    const std::string name = callee_key(func, caller);
     const std::optional<size_t> callee = resolve_callee(func, caller);
     if (
-      !callee || (is_node(func, "Name") && json_utils::count_name_bindings(
-                                             *modules_[caller].read, name) > 1))
+      !callee || (is_node(func, "Name") &&
+                  json_utils::count_name_bindings(
+                    *modules_[caller].read, func["id"].get<std::string>()) > 1))
       return std::nullopt;
     const nlohmann::json &body = modules_[*callee].read->at("body");
     const bool plain = find_function(body, name) != nullptr;
@@ -1122,12 +1148,12 @@ private:
     size_t caller,
     const nlohmann::json *scope)
   {
-    const std::string name = callee_name(call["func"]);
+    const std::string name = callee_key(call["func"], caller);
     const std::optional<call_target> target =
       resolve_target(call["func"], caller);
     if (!target)
     {
-      poisoned_.insert(name);
+      poison(name);
       return;
     }
     if (modules_[target->module].name.empty() || !target->def)
@@ -1139,7 +1165,7 @@ private:
       !binds_by_position_only(call, *def) ||
       (target->constructor && base_names_.count(name)))
     {
-      poisoned_.insert(name);
+      poison(name);
       return;
     }
 
@@ -1147,7 +1173,7 @@ private:
     const size_t required = params.size() - (*def)["args"]["defaults"].size();
     if (call["args"].size() + skipped < required)
     {
-      poisoned_.insert(name);
+      poison(name);
       return;
     }
     ++calls_[{target->module, target->key}];
@@ -1175,16 +1201,27 @@ private:
   }
 
   /// The function name @p node may carry outside callee position: a Name or
-  /// Attribute value, or an import that rebinds it (`from lib import f as g`).
+  /// Attribute value.
   static std::string escaped_name(const nlohmann::json &node)
   {
     if (is_node(node, "Name") || is_node(node, "Attribute"))
       return callee_name(node);
-    if (
-      is_node(node, "alias") && !node["asname"].is_null() &&
-      node["asname"] != node["name"])
-      return node["name"].get<std::string>();
     return "";
+  }
+
+  /// Poison @p name and every function some module imports as @p name, whose
+  /// calls through that alias this pass may not see.
+  void poison(const std::string &name)
+  {
+    if (name.empty())
+      return;
+    poisoned_.insert(name);
+    for (const auto &module : modules_)
+      for (const auto &stmt : module.read->at("body"))
+        if (is_node(stmt, "ImportFrom"))
+          for (const auto &alias : stmt["names"])
+            if (alias["asname"] == name)
+              poisoned_.insert(alias["name"].get<std::string>());
   }
 
   static bool opens_scope(const nlohmann::json &node)
@@ -1213,7 +1250,7 @@ private:
       return;
 
     if (!is_callee && !in_annotation)
-      poisoned_.insert(escaped_name(node));
+      poison(escaped_name(node));
 
     const bool is_call = is_node(node, "Call");
     if (is_call)

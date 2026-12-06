@@ -39,11 +39,10 @@ The cost was not slow tests but work every test repeated.
   another Python version compiles as before, and so gains nothing. The binary
   grows 2.5 MB (0.35 %), and a run writes 5.09 MB instead of 2.76 MB.
 - **Per-test timings in CI** (`scripts/ci/regression_timing_report.py`): the
-  summary of the Python and NumPy jobs and their `python-timing-<run>-<attempt>`
-  and `numpy-timing-<run>-<attempt>` artifacts.
+  executor job summaries and `timing.json` in their `linux-result-*` artifacts.
 - **The CPython check of the Python tests has its own job** (#11307), which
   needs no ESBMC build. A failure there no longer fails the Python job; it
-  fails the new check. Neither is required to merge.
+  fails the Linux regression summary.
 
 Checked for #11228, over about 13,100 tests of the Python-frontend suites:
 

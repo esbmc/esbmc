@@ -27,6 +27,7 @@ bool is_supported_thread_call(const std::string &name)
   static const std::set<std::string> supported{
     "pthread_create",
     "pthread_join",
+    "pthread_detach",
     "pthread_mutex_init",
     "pthread_mutex_lock",
     "pthread_mutex_unlock",
@@ -41,6 +42,8 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_rwlock_destroy",
     "pthread_rwlock_rdlock",
     "pthread_rwlock_wrlock",
+    "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_trywrlock",
     "pthread_rwlock_unlock",
     // What the C frontend renames them to without --deadlock-check.
     "pthread_join_noswitch",
@@ -71,6 +74,7 @@ bool is_supported_thread_call(const std::string &name)
     "sem_destroy",
     "sem_post",
     "sem_trywait",
+    "sem_timedwait",
     "sem_wait_nocheck",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
@@ -90,7 +94,9 @@ bool is_supported_thread_call(const std::string &name)
 bool is_rwlock_lock(const std::string &name)
 {
   return name.starts_with("pthread_rwlock_rdlock") ||
-         name.starts_with("pthread_rwlock_wrlock");
+         name.starts_with("pthread_rwlock_wrlock") ||
+         name == "pthread_rwlock_tryrdlock" ||
+         name == "pthread_rwlock_trywrlock";
 }
 
 /// The pthread call a C11 <threads.h> call's operational model makes, which
@@ -105,6 +111,7 @@ std::string pthread_counterpart(const std::string &name)
     {"thrd_sleep", "__ESBMC_yield"},
     {"mtx_init", "pthread_mutex_init"},
     {"mtx_lock", "pthread_mutex_lock"},
+    {"mtx_timedlock", "pthread_mutex_lock"},
     {"mtx_unlock", "pthread_mutex_unlock"},
     {"mtx_trylock", "pthread_mutex_trylock"},
     {"mtx_destroy", "pthread_mutex_destroy"},
@@ -112,6 +119,7 @@ std::string pthread_counterpart(const std::string &name)
     {"cnd_signal", "pthread_cond_signal"},
     {"cnd_broadcast", "pthread_cond_broadcast"},
     {"cnd_wait", "pthread_cond_wait_nocheck"},
+    {"cnd_timedwait", "pthread_cond_wait_nocheck"},
     {"cnd_destroy", "pthread_cond_destroy"},
     {"call_once", "pthread_once"}};
   auto it = counterparts.find(name);
@@ -572,6 +580,10 @@ private:
         "thread argument points to");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
+    // The model returns ESRCH for a thread that has ended, which it reads
+    // from bookkeeping that symex renames in its own thread order.
+    if (name == "pthread_detach" && !is_nil_expr(call.ret))
+      return reject("using the result of pthread_detach");
     if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
       return reject("a mutex kind that may be recursive or error-checking");
     return true;

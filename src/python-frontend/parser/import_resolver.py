@@ -7,6 +7,7 @@ import importlib
 import importlib.util
 import os
 import sys
+import sysconfig
 from collections import Counter
 from dataclasses import dataclass
 from types import ModuleType, new_class
@@ -189,7 +190,19 @@ def _base_module_name(module_name: str) -> str:
     return module_name.split(".")[0]
 
 
+def _interpreter_stdlib_dirs() -> tuple[str, ...]:
+    """The stdlib directories of the interpreter running the parser, which is
+    the one ESBMC verifies against, wherever it is installed (#11174)."""
+    paths = sysconfig.get_paths()
+    return tuple(
+        os.path.join(os.path.abspath(paths[key]), "") for key in ("stdlib", "platstdlib")
+        if paths.get(key))
+
+
 def _is_standard_library_file(filename: str) -> bool:
+    if filename.startswith(_interpreter_stdlib_dirs()):
+        return True
+
     stdlib_paths = [
         '/usr/lib/python',
         '/usr/local/lib/python',

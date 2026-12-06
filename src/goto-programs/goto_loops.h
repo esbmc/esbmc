@@ -5,6 +5,7 @@
 #include <goto-programs/loopst.h>
 #include <util/irep/std_types.h>
 #include <unordered_map>
+#include <optional>
 #include <unordered_set>
 
 /// True for symbols that name genuine user storage — excludes ESBMC
@@ -25,15 +26,35 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
 /// The intrinsic symex runs to havoc whole every object a pointer may reach.
 expr2tc havoc_object_function();
 
+/// The instructions of \p program from which a path reaches \p head.
+std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
+  const goto_programt &program,
+  goto_programt::const_targett head);
+
+/// Which instructions of a loop its writes are collected over.
+enum class loop_walkt
+{
+  /// Every instruction from its head to its back edge.
+  span,
+  /// loop_members.
+  members,
+  /// Those in the span on a cycle through the head: code on an exit path,
+  /// such as a return block laid out in the span, never reaches another
+  /// iteration.
+  cycling
+};
+
 class goto_loopst
 {
 protected:
   irep_idt function_name;
   goto_functionst &goto_functions;
   goto_functiont &goto_function;
-  /// Collect a loop's writes over loop_members rather than over every
-  /// instruction from its head to its back edge.
-  bool members_only;
+  loop_walkt writes;
+  /// The strongly connected component of each instruction of the body, once
+  /// a cycling walk needs it.
+  std::optional<std::unordered_map<const goto_programt::instructiont *, size_t>>
+    components;
 
   typedef std::list<loopst> function_loopst;
   function_loopst function_loops;
@@ -139,11 +160,11 @@ public:
     const irep_idt &_function_name,
     goto_functionst &_goto_functions,
     goto_functiont &_goto_function,
-    bool _members_only = false)
+    loop_walkt _writes = loop_walkt::span)
     : function_name(_function_name),
       goto_functions(_goto_functions),
       goto_function(_goto_function),
-      members_only(_members_only)
+      writes(_writes)
   {
     find_function_loops();
   }

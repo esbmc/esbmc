@@ -2195,12 +2195,18 @@ std::optional<exprt> python_converter::try_dispatch_dunder_getitem(
       "__getitem__",
       nlohmann::json::array({slice}));
 
+  const std::string class_name = instance_class_name(element["value"]);
+  if (
+    std::optional<nlohmann::json> bounds =
+      model_slice_bounds(class_name, "__getitem_slice__", slice))
+    return get_function_call(build_dunder_call(
+      element["value"], "__getitem_slice__", *bounds, element));
+
   nlohmann::json args = nlohmann::json::array();
   args.push_back(slice);
   nlohmann::json call_node = build_dunder_call(
     element["value"],
-    keyed_dunder_name(
-      instance_class_name(element["value"]), "__getitem__", slice),
+    keyed_dunder_name(class_name, "__getitem__", slice),
     args,
     element);
   return get_function_call(call_node);
@@ -2576,6 +2582,16 @@ void python_converter::add_presence_flags(
       collect_self_stores(method["body"], true, elsewhere, elsewhere);
   }
   const std::string class_name = class_node.value("name", "");
+  auto add_flag = [&](const std::string &attr) {
+    const std::string flag = attr + "$set";
+    if (!clazz.has_component(flag))
+      clazz.components().push_back(
+        python_frontend::build_component(class_name, flag, bool_type()));
+  };
+  // A subclass that skips this class's __init__ lacks these (#11152).
+  for (const std::string &attr :
+       class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
+    add_flag(attr);
   for (const std::string &attr : nested)
   {
     if (top.count(attr) || elsewhere.count(attr))
@@ -2590,12 +2606,8 @@ void python_converter::add_presence_flags(
     for (const auto &base : class_node["bases"])
       base_binds |=
         class_binds_attribute(*ast_json, base.value("id", ""), attr);
-    if (base_binds)
-      continue;
-    const std::string flag = attr + "$set";
-    if (!clazz.has_component(flag))
-      clazz.components().push_back(
-        python_frontend::build_component(class_name, flag, bool_type()));
+    if (!base_binds)
+      add_flag(attr);
   }
 }
 

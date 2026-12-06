@@ -203,29 +203,40 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
     events.push_back({&step, step.cond});
     per_thread[step.source.thread_nr].push_back(id);
 
-    if (step.type == symex_targett::SHARED_READ)
-      reads[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::SHARED_WRITE)
+    switch (step.type)
     {
+    case symex_targett::SHARED_READ:
+      reads[object_of(step)].push_back(id);
+      break;
+    case symex_targett::SHARED_WRITE:
       writes[object_of(step)].push_back(id);
       if (!is_nil_expr(step.rhs))
         reads[object_of(step)].push_back(id);
-    }
-    else if (step.type == symex_targett::SPAWN)
+      break;
+    case symex_targett::SPAWN:
       spawns.push_back(id);
-    else if (step.type == symex_targett::JOIN)
+      break;
+    case symex_targett::JOIN:
       joins.push_back(id);
-    else if (step.type == symex_targett::LOCK)
-      locks[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::RDLOCK)
-    {
-      locks[object_of(step)].push_back(id);
+      break;
+    case symex_targett::RDLOCK:
       rwlocks.insert(object_of(step));
-    }
-    else if (step.type == symex_targett::UNLOCK)
+      [[fallthrough]];
+    case symex_targett::LOCK:
+      locks[object_of(step)].push_back(id);
+      break;
+    case symex_targett::UNLOCK:
       unlocks[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::BUSY)
+      break;
+    case symex_targett::RDBUSY:
+      rwlocks.insert(object_of(step));
+      [[fallthrough]];
+    case symex_targett::BUSY:
       busy[object_of(step)].push_back(id);
+      break;
+    default:
+      break;
+    }
   }
 }
 
@@ -605,7 +616,10 @@ void memory_model_sct::mutexes()
       constrain(
         implies2tc(
           events[b].step->guard,
-          held(mutex, [this, b](size_t e) { return before(e, b); })),
+          held(
+            mutex,
+            [this, b](size_t e) { return before(e, b); },
+            events[b].step->type == symex_targett::RDBUSY)),
         events[b]);
 }
 
@@ -740,21 +754,26 @@ expr2tc memory_model_sct::waits(size_t id) const
 /// \p happened after it.
 expr2tc memory_model_sct::held(
   const irep_idt &mutex,
-  const std::function<expr2tc(size_t)> &happened) const
+  const std::function<expr2tc(size_t)> &happened,
+  bool write_locks_only) const
 {
   auto lock_it = locks.find(mutex);
   if (lock_it == locks.end())
     return gen_false_expr();
   auto unlock_it = unlocks.find(mutex);
+  const bool rwlock = rwlocks.count(mutex) != 0;
   // The false seeds: disjunction() of nothing is true.
   std::vector<expr2tc> held{gen_false_expr()};
   for (size_t taken : lock_it->second)
   {
+    if (write_locks_only && events[taken].step->type == symex_targett::RDLOCK)
+      continue;
     std::vector<expr2tc> released{gen_false_expr()};
     if (unlock_it != unlocks.end())
       for (size_t u : unlock_it->second)
-        released.push_back(
-          conjunction({events[u].step->guard, happened(u), before(taken, u)}));
+        if (!rwlock || same_thread(taken, u))
+          released.push_back(conjunction(
+            {events[u].step->guard, happened(u), before(taken, u)}));
     held.push_back(conjunction(
       {events[taken].step->guard,
        happened(taken),

@@ -62,7 +62,7 @@ static bool base_has_virtual_destructor(const type2tc &t, const namespacet &ns)
     return false;
 
   const symbolt *sym = ns.lookup("tag-" + id2string(tag));
-  if (sym == nullptr || sym->get_type().id() != "struct")
+  if (sym == nullptr || !is_struct_type(migrate_symbol_type(*sym)))
     return false;
 
   const struct_typet::componentt *dtor =

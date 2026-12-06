@@ -706,6 +706,49 @@ TEST_CASE("only its holder releases a read lock", "[po]")
   CHECK_FALSE(all_hold(eq, times({1, 5, 2, 3, 4})));
 }
 
+/// Events 0: \p held m (thread 0), 1: \p busy m (thread 1).
+bool busy_while_held(
+  symex_targett::step_typet held,
+  symex_targett::step_typet busy)
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, held, m);
+  add_event(eq, 1, busy, m);
+  memory_model_sct().run(eq.SSA_steps);
+  return all_hold(eq, times({1, 2}));
+}
+
+TEST_CASE("a read trylock is busy only under a write lock", "[po]")
+{
+  CHECK(busy_while_held(symex_targett::LOCK, symex_targett::RDBUSY));
+  CHECK_FALSE(busy_while_held(symex_targett::RDLOCK, symex_targett::RDBUSY));
+}
+
+TEST_CASE("a write trylock is busy under a read lock", "[po]")
+{
+  CHECK(busy_while_held(symex_targett::RDLOCK, symex_targett::BUSY));
+}
+
+/// Events 0: RDLOCK m (thread 0), 1: RDLOCK m, 2: UNLOCK m (thread 1),
+/// 3: BUSY m (thread 2).
+TEST_CASE("another reader's unlock leaves a write trylock busy", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m);
+  add_event(eq, 2, symex_targett::BUSY, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, times({1, 2, 3, 4})));
+}
+
 TEST_CASE("different mutexes do not exclude each other", "[po]")
 {
   contextt ctx;
