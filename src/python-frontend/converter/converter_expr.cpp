@@ -2576,6 +2576,16 @@ void python_converter::add_presence_flags(
       collect_self_stores(method["body"], true, elsewhere, elsewhere);
   }
   const std::string class_name = class_node.value("name", "");
+  auto add_flag = [&](const std::string &attr) {
+    const std::string flag = attr + "$set";
+    if (!clazz.has_component(flag))
+      clazz.components().push_back(
+        python_frontend::build_component(class_name, flag, bool_type()));
+  };
+  // A subclass that skips this class's __init__ lacks these (#11152).
+  for (const std::string &attr :
+       class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
+    add_flag(attr);
   for (const std::string &attr : nested)
   {
     if (top.count(attr) || elsewhere.count(attr))
@@ -2590,12 +2600,8 @@ void python_converter::add_presence_flags(
     for (const auto &base : class_node["bases"])
       base_binds |=
         class_binds_attribute(*ast_json, base.value("id", ""), attr);
-    if (base_binds)
-      continue;
-    const std::string flag = attr + "$set";
-    if (!clazz.has_component(flag))
-      clazz.components().push_back(
-        python_frontend::build_component(class_name, flag, bool_type()));
+    if (!base_binds)
+      add_flag(attr);
   }
 }
 
