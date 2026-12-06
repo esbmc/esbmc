@@ -1087,6 +1087,41 @@ TEST_CASE("a thread waiting on main is no deadlock once main ends", "[po]")
   CHECK_FALSE(deadlocked(eq, timed({1, 2}, 2)));
 }
 
+TEST_CASE("a thread waiting on main deadlocks once main exits", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::LOCK, mutex("c:@m"));
+  add_event(
+    eq,
+    0,
+    symex_targett::SHARED_WRITE,
+    symbol2tc(pointer_type2tc(get_empty_type()), "__ESBMC_po_end$0"));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  CHECK(deadlocked(eq, timed({1, 2, 3}, 3)));
+  // main has not called pthread_exit yet, nor does it wait.
+  CHECK_FALSE(deadlocked(eq, timed({1, 2, 3}, 2)));
+}
+
+TEST_CASE("no deadlock once main exits and the threads finish", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(
+    eq,
+    0,
+    symex_targett::SHARED_WRITE,
+    symbol2tc(pointer_type2tc(get_empty_type()), "__ESBMC_po_end$0"));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  CHECK_FALSE(deadlocked(eq, timed({1, 2}, 3)));
+}
+
 TEST_CASE("main joining a thread that waits on main deadlocks", "[po]")
 {
   contextt ctx;

@@ -522,15 +522,14 @@ private:
     return true;
   }
 
-  /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // reads as a bound cut.
+    // reads as a bound cut. The deadlock claim takes main's end for the
+    // process's end unless main calls pthread_exit, which records its end.
     if (
-      deadlocks &&
-      (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once" || name.starts_with("sem_")))
+      deadlocks && (name == "__ESBMC_terminate_thread" ||
+                    name == "pthread_once" || name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }

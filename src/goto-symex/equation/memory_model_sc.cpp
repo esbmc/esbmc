@@ -694,7 +694,8 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
 
 /// A deadlock is a prefix after which main, and every other thread that has
 /// events left, waits at its first pending event. Returning from main ends
-/// the process, so main must be one of the waiting threads.
+/// the process, so main must be one of the waiting threads unless it called
+/// pthread_exit; then some other thread must wait.
 void memory_model_sct::claim_no_deadlock()
 {
   auto main_it = per_thread.find(0);
@@ -707,7 +708,7 @@ void memory_model_sct::claim_no_deadlock()
     unspawned[thread_of(*events[s].step)].push_back(
       and2tc(events[s].step->guard, not2tc(done(s))));
 
-  std::vector<expr2tc> all_wait;
+  std::vector<expr2tc> all_wait, some_waits{gen_false_expr()};
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};
@@ -722,10 +723,11 @@ void memory_model_sct::claim_no_deadlock()
         conjunction({guard, not2tc(done(id)), earlier_done, waits(id)}));
       earlier_done = and2tc(earlier_done, implies2tc(guard, done(id)));
     }
-    all_wait.push_back(
-      thread == 0 ? disjunction(waiting)
-                  : or2tc(finished(thread), disjunction(waiting)));
+    some_waits.push_back(disjunction(waiting));
+    all_wait.push_back(or2tc(
+      thread == 0 ? main_exited(ids) : finished(thread), disjunction(waiting)));
   }
+  all_wait.push_back(disjunction(some_waits));
 
   claims.emplace_back();
   symex_target_equationt::SSA_stept &step = claims.back();
@@ -736,6 +738,22 @@ void memory_model_sct::claim_no_deadlock()
   step.cond = not2tc(step.cond_neg);
   step.source = events[main_it->second.back()].step->source;
   step.comment = "Deadlocked state";
+}
+
+/// Whether main, whose events are \p ids, has called pthread_exit, which
+/// writes its end value and leaves the process to the other threads.
+expr2tc memory_model_sct::main_exited(const std::vector<size_t> &ids) const
+{
+  std::vector<expr2tc> exits{gen_false_expr()};
+  for (size_t id : ids)
+  {
+    const symex_target_equationt::SSA_stept &step = *events[id].step;
+    if (
+      step.type == symex_targett::SHARED_WRITE &&
+      object_of(step) == "__ESBMC_po_end$0")
+      exits.push_back(and2tc(step.guard, done(id)));
+  }
+  return disjunction(exits);
 }
 
 /// Whether \p id, pending at the stop time, cannot run: it locks a mutex
