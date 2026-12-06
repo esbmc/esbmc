@@ -5500,3 +5500,23 @@ Mutation check: negating the predicate fails 43 of those 50 tests. No new test.
 
 Not changed: the `initialization()` test at `clang_c_main.cpp:50`, which needs the legacy type
 attribute. Not run: SV-COMP, other solvers, the full suite.
+
+## 121. Three Python converter symbol-type tests read the IREP2 type (2026-12-06)
+
+`called_function` and the misaligned-self-call scan in `converter_class.cpp`, and the module-function
+lookup in `converter_symbols.cpp`, now test `is_code_type(migrate_symbol_type(sym))` instead of
+`get_type().is_code()`. These run on the Python frontend's own context, never on a CBMC binary.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines, addresses and the random
+`esbmc-python-astgen-*` directory excluded) is identical before and after on 400 `python/*` programs
+matching class/self/method/func/import/module/attr; the one remaining difference
+(`function_value_lambda_caller_shadow_fail`) also differs between two runs of the unchanged binary.
+Unit tests 1044/1044; 392 of 394 Python regressions matching
+`self|method|alias|misalign|module_func|function_value` passed with none failing (the run hit its 500 s
+cap before the last two reported).
+
+Mutation check: negating the three predicates fails `github_8408_later_base_unsupported`
+(1 of 63 `github_8408|7546|8492` tests), which pins the `called_function` site. The scan and the
+module-function lookup are not pinned by a test of their own. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
