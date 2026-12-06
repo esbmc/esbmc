@@ -5748,16 +5748,8 @@ exprt python_list::handle_index_access(
     // would reinterpret those int payloads as float garbage (math.dist with
     // integer coordinates returned ~0). The type_id dispatch promotes int
     // payloads correctly, so widen the dispatch to every float read.
-    // The other way round, a list[int] parameter can receive a mixed int/float
-    // literal, whose ints construction promoted to double (#10970).
-    const symbolt *list_sym =
-      array.is_symbol()
-        ? converter_.symbol_table().find_symbol(array.identifier())
-        : nullptr;
-    const bool int_parameter =
-      elem_type == long_long_int_type() && list_sym && list_sym->is_parameter;
     const bool dispatch_numeric =
-      mixed_numeric || elem_type.is_floatbv() || int_parameter;
+      dispatches_numeric_read(array, elem_type, mixed_numeric);
 
     // A heap-migrated user-class instance is stored in a list as a `Class*`
     // pointer: the push path records a pointer-sized element (type_size 8), not
@@ -6013,6 +6005,29 @@ exprt python_list::guard_bytes_param_index(
   converter_.add_instruction(oob_guard);
 
   return idx;
+}
+
+bool python_list::dispatches_numeric_read(
+  const exprt &array,
+  const typet &elem_type,
+  bool mixed_numeric)
+{
+  if (mixed_numeric || elem_type.is_floatbv())
+    return true;
+  // The other way round, a list[int] parameter can receive a mixed int/float
+  // literal, whose ints construction promoted to double (#10970). Only a
+  // read: a store target must stay an lvalue, and a contract clause cannot
+  // take the assertion the read adds.
+  if (
+    converter_.is_store_target(list_value_) || converter_.in_contract_clause())
+    return false;
+  const symbolt *list_sym =
+    array.is_symbol()
+      ? converter_.symbol_table().find_symbol(array.identifier())
+      : nullptr;
+  return elem_type == long_long_int_type() && list_sym &&
+         list_sym->is_parameter &&
+         unrecorded_base_elem_type() == long_long_int_type();
 }
 
 exprt python_list::int_or_whole_float_element(

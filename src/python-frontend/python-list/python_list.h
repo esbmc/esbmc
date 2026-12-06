@@ -815,6 +815,13 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// Whether an element read of \p array dispatches on the stored type_id:
+  /// a float read, a mixed int/float list, or a list[int] parameter.
+  bool dispatches_numeric_read(
+    const exprt &array,
+    const typet &elem_type,
+    bool mixed_numeric);
+
   /// An int read of an element that may be stored as a float: a whole float
   /// reads as the int it equals, and any other float is refused by an
   /// assertion, since an int cannot hold it.
