@@ -1239,8 +1239,7 @@ goto_coveraget::get_total_cond_assert() const
           std::pair<std::string, std::string> claim_pair = std::make_pair(
             it->location.comment().as_string(), it->location.as_string());
           total_cond_assert.insert(claim_pair);
-          claim_negation[claim_pair] =
-            from_expr(ns, "", gen_not_expr(it->guard));
+          claim_negation[claim_pair] = from_expr(ns, "", dead_guard(it->guard));
         }
       }
     }
@@ -1541,6 +1540,18 @@ expr2tc goto_coveraget::gen_and_expr(const expr2tc &lhs, const expr2tc &rhs)
   expr2tc _lhs = is_bool_type(lhs->type) ? lhs : typecast2tc(bt, lhs);
   expr2tc _rhs = is_bool_type(rhs->type) ? rhs : typecast2tc(bt, rhs);
   return and2tc(_lhs, _rhs);
+}
+
+// The direction a probe `assert(guard)` that is never violated proves dead.
+// A k-path probe's guard is a simplified negation, `!a || !b` for the goal
+// `a && b`, which a bare not2t would print as `!(!a || !b)` (#7302).
+expr2tc goto_coveraget::dead_guard(const expr2tc &guard) const
+{
+  if (is_not2t(guard))
+    return to_not2t(guard).value;
+  expr2tc dead = not2tc(guard);
+  simplify(dead);
+  return dead;
 }
 
 expr2tc goto_coveraget::gen_not_expr(const expr2tc &guard) const
