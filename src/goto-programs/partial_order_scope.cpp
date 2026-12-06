@@ -500,14 +500,16 @@ private:
     return true;
   }
 
-  /// The C11 model calls the pthread functions under their own names, which
-  /// the frontend does not rename for --deadlock-check.
   bool check_c11_call(const code_function_call2t &call) const
   {
     const std::string name = callee_name(call);
     if (pthread_counterpart(name).empty())
       return true;
-    if (deadlocks)
+    // mtx_timedlock's model may take a lock that waits forever where the call
+    // would time out, and a condition wait wakes at will here.
+    if (
+      deadlocks && (name == "mtx_timedlock" || name == "cnd_wait" ||
+                    name == "cnd_timedwait"))
       return reject("checking deadlocks with a call to " + name);
     // A LOCK event waits for every earlier lock of its mutex to be released,
     // so a recursive mutex's owner could not lock it again.
