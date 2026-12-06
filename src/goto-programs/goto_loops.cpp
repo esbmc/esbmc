@@ -97,6 +97,17 @@ bool check_var_name(const expr2tc &expr)
   return true;
 }
 
+expr2tc havoc_object_function()
+{
+  return symbol2tc(
+    code_type2tc(
+      std::vector<type2tc>{pointer_type2tc(get_empty_type())},
+      get_empty_type(),
+      std::vector<irep_idt>{"ptr"},
+      false),
+    "c:@F@__ESBMC_havoc_object");
+}
+
 /// The instructions that can follow \p from. A run may go on past a failed
 /// assertion (--multi-property, #7900).
 static std::vector<goto_programt::const_targett>

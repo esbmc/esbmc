@@ -483,18 +483,6 @@ struct havocst
   pinst pins;
 };
 
-/// The intrinsic symex runs to havoc whole every object a pointer may reach.
-expr2tc havoc_object_function()
-{
-  return symbol2tc(
-    code_type2tc(
-      std::vector<type2tc>{pointer_type2tc(get_empty_type())},
-      get_empty_type(),
-      std::vector<irep_idt>{"ptr"},
-      false),
-    "c:@F@__ESBMC_havoc_object");
-}
-
 /// With \p flag, each havoc takes effect only where \p flag holds.
 void add_havoc_assigns(
   goto_programt &dest,
