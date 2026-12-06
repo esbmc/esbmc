@@ -436,16 +436,25 @@ class VarargMixin:
         self._vararg_dropped_defs.add(id(func_def))
         return spec_name
 
+    def _star_call_fits(self, node, func_def, named):
+        """Whether `node` passes `named` positional arguments and then one starred list to
+        `func_def`, whose other parameter is its *args."""
+        args = node.args
+        if node.keywords or not args or not isinstance(args[-1], ast.Starred):
+            return False
+        if any(isinstance(arg, ast.Starred) for arg in args[:-1]) or len(args) - 1 != named:
+            return False
+        if func_def.args.vararg is None or func_def.args.kwarg is not None:
+            return False
+        return self._is_specializable_vararg_arity(func_def, named)
+
     def _specialize_star_call(self, node, func_def):
         """Point `f(a, b, *xs)`, where `xs` has no length known before the run and `a, b` fill
         the named parameters, at a copy of `f` that takes its *args as one parameter (#10345).
         The call passes the list `xs`: the copy only reads it, as a tuple is read."""
         args = node.args
         named = len(func_def.args.args)
-        if (node.keywords or not args or not isinstance(args[-1], ast.Starred)
-                or any(isinstance(arg, ast.Starred) for arg in args[:-1]) or len(args) - 1 != named
-                or func_def.args.vararg is None or func_def.args.kwarg is not None
-                or not self._is_specializable_vararg_arity(func_def, named)):
+        if not self._star_call_fits(node, func_def, named):
             return False
         packed = func_def.args.vararg.arg
         if not _reads_only_as_sequence(func_def, packed):
@@ -882,16 +891,20 @@ def _reads_only_as_sequence(func_def, name):
     for node in ast.walk(func_def):
         if not (isinstance(node, ast.Name) and node.id == name):
             continue
-        parent = parents.get(id(node))
-        if not isinstance(node.ctx, ast.Load):
-            return False
-        read = ((isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node)
-                or (isinstance(parent, ast.Subscript) and parent.value is node
-                    and isinstance(parent.ctx, ast.Load))
-                or (isinstance(parent, ast.Compare) and node in parent.comparators
-                    and all(isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops))
-                or (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
-                    and parent.func.id in _SEQUENCE_READERS and node in parent.args))
-        if not read:
+        if not isinstance(node.ctx, ast.Load) or not _is_sequence_read(node, parents.get(id(node))):
             return False
     return True
+
+
+def _is_sequence_read(node, parent):
+    """Whether `parent` uses `node` only as a sequence is read: iterates it, indexes it, tests
+    membership in it or passes it to a builtin that only reads it."""
+    if isinstance(parent, (ast.For, ast.comprehension)):
+        return parent.iter is node
+    if isinstance(parent, ast.Subscript):
+        return parent.value is node and isinstance(parent.ctx, ast.Load)
+    if isinstance(parent, ast.Compare):
+        return node in parent.comparators and all(
+            isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops)
+    return (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+            and parent.func.id in _SEQUENCE_READERS and node in parent.args)
