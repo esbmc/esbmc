@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --memory-leak-check
+^ERROR: --partial-order does not support a leak check after a spawn yet, at file .*stdlib\.c line [0-9]+ column [0-9]+ function abort$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

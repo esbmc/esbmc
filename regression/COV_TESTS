@@ -3358,3 +3358,15 @@ regression/esbmc-unix/partial_order_deadlock_mutex_array
 regression/esbmc-unix/partial_order_deadlock_mutex_array_fail
 regression/esbmc-unix/partial_order_atomicity
 regression/esbmc-unix/partial_order_atomicity_fail
+regression/esbmc-unix/partial_order_leak
+regression/esbmc-unix/partial_order_leak_fail
+regression/esbmc-unix/partial_order_leak_free_heap
+regression/esbmc-unix/partial_order_leak_free_heap_fail
+regression/esbmc-unix/partial_order_leak_halt
+regression/esbmc-unix/partial_order_leak_halt_fail
+regression/esbmc-unix/partial_order_leak_thread_heap
+regression/esbmc-unix/partial_order_leak_thread_heap_fail
+regression/esbmc-unix/partial_order_reject_leak_after_spawn
+regression/esbmc-unix/partial_order_reject_leak_deadlock
+regression/esbmc-unix/partial_order_reject_leak_no_reachable
+regression/esbmc-unix/partial_order_reject_leak_free_before_alloc

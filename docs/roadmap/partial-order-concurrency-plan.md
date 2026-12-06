@@ -3,7 +3,7 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--atomicity-check` in review. Phase 0 is
+decision; `--lock-order-check` and `--memory-leak-check` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -217,6 +217,16 @@ that the global still holds it are two read events, so the solver may place
 another thread's write between them. Only event objects are checked, since
 symex renames the operational model's state in thread order
 (`partial_order_atomicity*`).
+
+`--memory-leak-check` checks for leaks once every thread has run in symex,
+where the operational model's valid bits hold every thread's frees, and
+counts only executions that reach no HALT, as the default checks only
+schedules in which every thread ends; before, `--partial-order` added no
+check at the end and missed every leak (`partial_order_leak*`). Rejected
+with it: a free that symex runs before the object's allocation, which would
+set the valid bit again; a leak check that `abort()` or `exit()` runs after a
+spawn; `--no-reachable-memory-leak`, which reads the globals' final values;
+and `--deadlock-check`, which counts prefixes (`partial_order_reject_leak_*`).
 
 ### Phase 3 — traces and witnesses (1–2 weeks)
 
@@ -687,8 +697,7 @@ Symex runs main, and so its free, before the threads, so the operational
 model's valid bit cannot say when the object is live. Its allocation and
 each free write a hidden liveness object as events instead, and the
 validity check of an access or a free reads it, so a use or a free after
-another thread's free fails. `--memory-leak-check`, which reads the valid
-bits at the end of main, still rejects it (`partial_order_free_heap*`).
+another thread's free fails (`partial_order_free_heap*`).
 A thread that accessed a shared local of main only on one branch crashed
 symex, which found no type for the liveness object where the paths merge
 (`partial_order_thread_arg_local_branch*`).
@@ -704,9 +713,7 @@ be shared, through a global pointer or a thread argument. The operational
 model's size of the object is in the allocating thread's state alone, so
 the allocation also writes a hidden size object, which main writes nondet at
 its start, and a bounds check that symex runs before the allocation reads
-it as an event. `--memory-leak-check` rejects any allocation by a thread
-other than main, since the leak check reads the valid bits at the end of
-main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
+it as an event (`partial_order_*_heap_thread*`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

@@ -225,7 +225,7 @@ public:
    *  This should contain anything that must happen at the end of a program run,
    *  for example assertions about dynamic memory being freed.
    */
-  void add_memory_leak_checks();
+  virtual void add_memory_leak_checks();
 
 protected:
   /**

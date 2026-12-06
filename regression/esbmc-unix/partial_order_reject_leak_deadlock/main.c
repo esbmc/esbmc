@@ -1,8 +1,9 @@
+/* --deadlock-check counts prefixes, in which t need not have freed p. */
 #include <pthread.h>
 #include <stdlib.h>
 void *t(void *arg)
 {
-  *(int *)arg = 2;
+  free(arg);
   return 0;
 }
 int main(void)
@@ -12,7 +13,5 @@ int main(void)
   if (!p)
     return 0;
   pthread_create(&id, 0, t, p);
-  pthread_join(id, 0);
-  free(p);
   return 0;
 }
