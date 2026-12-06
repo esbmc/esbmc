@@ -4031,7 +4031,13 @@ private:
   /// Resolves both a bound name and a constructor temporary.
   std::string instance_class_name(const nlohmann::json &value_node);
   nlohmann::json fixed_attribute_value(const nlohmann::json &attribute);
+  nlohmann::json fixed_attribute_value(
+    const nlohmann::json &attribute,
+    const std::string &owner);
   std::string attribute_class_name(const nlohmann::json &attribute);
+  std::string
+  attribute_owner_class(const nlohmann::json &attribute, const exprt &member);
+  bool holds_fixed_value(const nlohmann::json &attribute, const exprt &member);
 
   /// True when @p value_node denotes a user-defined class instance, as opposed
   /// to a model container that merely resolves to a class name.
