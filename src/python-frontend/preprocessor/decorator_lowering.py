@@ -12,6 +12,7 @@ from preprocessor.check_type_lowering import _bound_names
 from preprocessor.rejection import attach_location
 
 UNDECORATED_PREFIX = "ESBMC_undecorated_"
+NOT_CALLABLE_PREFIX = "ESBMC_not_callable_"
 
 
 def _decorator_root(decorator):
@@ -178,6 +179,107 @@ def _applied_clone(decorator, definition, value, clone_name):
     return clone, ast.Call(func=applied, args=[value], keywords=[])
 
 
+def _own_nodes(function):
+    """The nodes of the body of `function` outside its nested scopes."""
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            yield node
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _own_returns(function):
+    return [node for node in _own_nodes(function) if isinstance(node, ast.Return)]
+
+
+def _constant_kind(function):
+    """The type name of the constant every `return` of `function` gives, or None."""
+    if not function.body or not isinstance(function.body[-1], ast.Return):
+        return None
+    kinds = {
+        type(r.value.value).__name__ if isinstance(r.value, ast.Constant) else None
+        for r in _own_returns(function)
+    }
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
+def _never_callable_kind(value, defs):
+    """The type name of `value` when it is a constant, or a call with no arguments of a def in
+    `defs` that returns only constants of one type; else None."""
+    if isinstance(value, ast.Constant):
+        return type(value.value).__name__
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and not value.args
+            and not value.keywords and value.func.id in defs):
+        return _constant_kind(defs[value.func.id])
+    return None
+
+
+def _applied_decorator(clone, decorator, defined):
+    """The def applying `decorator` calls on the decorated function, with the defs its body
+    may call by name: `clone` itself, or the nested def a factory `clone` ends by returning."""
+    if not isinstance(decorator, ast.Call):
+        return clone, defined
+    nested = [s for s in clone.body if isinstance(s, ast.FunctionDef)]
+    last = clone.body[-1]
+    if not (isinstance(last, ast.Return) and isinstance(last.value, ast.Name)):
+        return None, {}
+    names = Counter(n.name for n in nested)
+    applied = [n for n in nested if n.name == last.value.id]
+    if len(applied) != 1 or any(count > 1 for count in names.values()):
+        return None, {}
+    return applied[0], {n.name: n for n in nested}
+
+
+def _not_callable_stub(function, kind):
+    """A def with the parameters of `function` raising the TypeError of calling a `kind`. Its
+    unreachable `return` of a call of `function` gives it the same return type."""
+    params = ", ".join(a.arg for a in function.args.args)
+    stub = ast.parse(f"def {NOT_CALLABLE_PREFIX}{function.name}({params}):\n"
+                     f"    raise TypeError(\"'{kind}' object is not callable\")\n"
+                     f"    return {UNDECORATED_PREFIX}{function.name}({params})\n").body[0]
+    stub.args = copy.deepcopy(function.args)
+    stub.returns = copy.deepcopy(function.returns)
+    for node in ast.walk(stub):
+        ast.copy_location(node, function)
+    return stub
+
+
+def _raise_for_never_callable_returns(clone, decorator, defined, function):
+    """When the decorator applied by `clone` returns its parameter on one path and a value no
+    call accepts on another, return in its place a def with the parameters of `function` that
+    raises the TypeError calling that value raises (#10457). The statements to add before
+    `clone`."""
+    applied, defs = _applied_decorator(clone, decorator, defined)
+    if (applied is None or len(applied.args.args) != 1 or not _has_plain_params(applied)
+            or not _has_plain_params(function)):
+        return []
+    param = applied.args.args[0].arg
+    returns = _own_returns(applied)
+    if not any(isinstance(r.value, ast.Name) and r.value.id == param for r in returns):
+        return []
+    kinds = {id(r): _never_callable_kind(r.value, defs) for r in returns}
+    rewritten = {kind for kind in kinds.values() if kind}
+    if len(rewritten) != 1:
+        return []
+    stub = _not_callable_stub(function, rewritten.pop())
+
+    def replaced(stmt):
+        if not kinds.get(id(stmt)):
+            return [stmt]
+        done = ast.copy_location(ast.Return(value=ast.Name(id=stub.name, ctx=ast.Load())), stmt)
+        if isinstance(stmt.value, ast.Constant):
+            return [done]
+        return [ast.copy_location(ast.Expr(value=stmt.value), stmt), done]
+
+    for node in [applied, *_own_nodes(applied)]:
+        for field in ("body", "orelse", "finalbody"):
+            statements = getattr(node, field, None)
+            if isinstance(statements, list):
+                setattr(node, field, [new for stmt in statements for new in replaced(stmt)])
+    return [stub]
+
+
 def _rebind(function, defined, original, module_name, lift_only=False):
     """`def f` renamed, then `f = d1(d2(renamed))`, as Python applies them;
     a factory `@d(a)` applies `d(a)`. With `lift_only`, None unless every
@@ -202,6 +304,9 @@ def _rebind(function, defined, original, module_name, lift_only=False):
         if lift_only:
             return None
         clone, value = _applied_clone(decorator, definition, value, clone_name)
+        if position == len(function.decorator_list) - 1:
+            statements.extend(_raise_for_never_callable_returns(clone, decorator, defined,
+                                                                function))
         statements.append(clone)
     function.name = UNDECORATED_PREFIX + name
     function.decorator_list = []
