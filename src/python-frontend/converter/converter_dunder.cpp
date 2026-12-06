@@ -258,9 +258,17 @@ init_stored_value(const nlohmann::json &class_def, const std::string &attr)
 nlohmann::json
 python_converter::fixed_attribute_value(const nlohmann::json &attribute)
 {
+  return fixed_attribute_value(
+    attribute, instance_class_name(attribute["value"]));
+}
+
+/// As above, for an owner of class @p owner.
+nlohmann::json python_converter::fixed_attribute_value(
+  const nlohmann::json &attribute,
+  const std::string &owner)
+{
   if (python_file() != main_python_filename())
     return nullptr;
-  const std::string owner = instance_class_name(attribute["value"]);
   const std::string attr = attribute.value("attr", "");
   const nlohmann::json owner_def =
     json_utils::find_class((*ast_json)["body"], owner);
@@ -780,6 +788,38 @@ static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
                                             : arg;
 }
 
+// The class of the owner of the attribute @p attribute reads, from the AST
+// or else from the type of the converted @p member, as for `hs[0].box`.
+std::string python_converter::attribute_owner_class(
+  const nlohmann::json &attribute,
+  const exprt &member)
+{
+  const std::string named = instance_class_name(attribute["value"]);
+  if (!named.empty() || !member.is_member())
+    return named;
+  const typet owner =
+    resolve_operand_type(to_member_expr(member).struct_op(), symbol_table_, ns);
+  return owner.is_struct() && is_user_class_struct_type(owner)
+           ? class_name_of(owner)
+           : std::string();
+}
+
+// Whether the attribute @p attribute reads, converted as @p member, holds
+// the one value its class stores: on every path, or wherever a presence flag
+// lets the read succeed (#10417).
+bool python_converter::holds_fixed_value(
+  const nlohmann::json &attribute,
+  const exprt &member)
+{
+  const std::string owner = attribute_owner_class(attribute, member);
+  if (!fixed_attribute_value(attribute, owner).is_null())
+    return true;
+  return python_file() == main_python_filename() &&
+         presence_flag_of(member).is_not_nil() && !owner.empty() &&
+         !json_utils::has_subclass(owner, *ast_json) &&
+         attribute_writes(*ast_json, attribute.value("attr", "")) == 1;
+}
+
 // `boxes[1][i]` or `self.data[i] = v`: the AST names no class for the
 // receiver, but its type does. A class instance must not be indexed as a list.
 std::optional<exprt> python_converter::dispatch_item_dunder_by_type(
@@ -795,11 +835,12 @@ std::optional<exprt> python_converter::dispatch_item_dunder_by_type(
     return std::nullopt;
   const std::string cls = class_name_of(t);
   // The static type names the runtime class only when no subclass exists
-  // and an attribute holds a value on every path.
+  // and an attribute holds a value on every path, or raises AttributeError
+  // where it holds none.
   if (
     json_utils::has_subclass(cls, *ast_json) ||
     (receiver_node.value("_type", "") == "Attribute" &&
-     fixed_attribute_value(receiver_node).is_null()))
+     !holds_fixed_value(receiver_node, receiver)))
     return std::nullopt;
 
   const std::runtime_error unsupported(
