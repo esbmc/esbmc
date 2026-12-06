@@ -241,17 +241,49 @@ class LoopMixin:
         A range kept in a variable is otherwise a list that has a size but no
         items when a bound is not a constant.
         """
-        origin = self._assignment_call_origins.get(iterable.id) if isinstance(iterable,
-                                                                              ast.Name) else None
-        if not (isinstance(origin, ast.Call) and isinstance(origin.func, ast.Name)
-                and origin.func.id == "range" and not origin.keywords):
+        if not isinstance(iterable, ast.Name):
             return iterable
         scope = id(self._vararg_scope_stack[-1]) if self._vararg_scope_stack else None
         _, counts = self.scope_binding_counts.get(scope, (None, {}))
-        fixed = all(
-            isinstance(arg, ast.Constant) or (isinstance(arg, ast.Name) and counts.get(arg.id) == 1)
-            for arg in origin.args)
-        return copy.deepcopy(origin) if counts.get(iterable.id) == 1 and fixed else iterable
+        local = counts.get(iterable.id) == 1
+        origin = (self._assignment_call_origins.get(iterable.id)
+                  if local else self._module_value_before_def(iterable.id))
+        if not (isinstance(origin, ast.Call) and isinstance(origin.func, ast.Name)
+                and origin.func.id == "range" and not origin.keywords):
+            return iterable
+
+        def fixed(arg):
+            if isinstance(arg, ast.Constant):
+                return True
+            if not isinstance(arg, ast.Name):
+                return False
+            if local:
+                return counts.get(arg.id) == 1
+            return self._module_value_before_def(arg.id) is not None
+
+        return copy.deepcopy(origin) if all(map(fixed, origin.args)) else iterable
+
+    def _module_value_before_def(self, name):
+        """The value of `name` in every def being visited, when the module binds
+        it once, in a statement of its own before the outermost def, and
+        neither these defs nor a `global` rebind it (#11145)."""
+        module, counts = self.scope_binding_counts.get(None, (None, {}))
+        if module is None or not self._vararg_scope_stack or counts.get(name) != 1:
+            return None
+        if any(
+                self.scope_binding_counts.get(id(scope), (None, {}))[1].get(name)
+                for scope in self._vararg_scope_stack):
+            return None
+        if any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(module)):
+            return None
+        outer_line = self._vararg_scope_stack[0].lineno
+        for stmt in module.body:
+            if getattr(stmt, "lineno", outer_line) >= outer_line:
+                break
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == name):
+                return stmt.value
+        return None
 
     def _forget_literals_changed_in_loop(self, loop):
         """Drop the tracked literals that @p loop rebinds or mutates anywhere.
