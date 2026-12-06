@@ -106,9 +106,10 @@ protected:
   /// insert_havoc_and_assume_before_condition, kept for use in the ASSERT
   /// step).
   std::vector<expr2tc> active_loop_assigns;
-  /// Largest pointee, in bits, the havoc will cover. Measured on
-  /// quantified_array_invariant: 128 bits is free, 4096 costs eight seconds and
-  /// 16384 nine minutes.
+  /// Largest `*ptr` type, in bits, of a pointer write the cut accepts; the
+  /// havoc then covers every object `ptr` may reach. Measured on
+  /// quantified_array_invariant when it havocked `*ptr` alone: 128 bits is
+  /// free, 4096 costs eight seconds and 16384 nine minutes.
   static constexpr unsigned kMaxHavocPointeeBits = 1024;
 
   void goto_loop_invariant();

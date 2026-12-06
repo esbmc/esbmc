@@ -26,6 +26,11 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
 /// The intrinsic symex runs to havoc whole every object a pointer may reach.
 expr2tc havoc_object_function();
 
+/// Adds the intrinsic havoc_object_function() names to \p goto_functions:
+/// symex answers the call by name, but goto_loopst, for the loops still to
+/// come, and later passes resolve every call through function_map.
+void register_havoc_object(goto_functionst &goto_functions);
+
 /// The instructions of \p program from which a path reaches \p head.
 std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
   const goto_programt &program,

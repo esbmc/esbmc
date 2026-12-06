@@ -917,6 +917,8 @@ void goto_loop_invariantt::havoc_pointees(
 {
   const expr2tc havoc_object = havoc_object_function();
   const type2tc void_ptr = pointer_type2tc(get_empty_type());
+  if (!loop.get_pointer_array_write_ptrs().empty())
+    register_havoc_object(goto_functions);
   for (const expr2tc &ptr : loop.get_pointer_array_write_ptrs())
   {
     goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);

@@ -1,5 +1,5 @@
 CORE
 main.c
 --loop-invariant-check --multi-property
-^  UNKNOWN      \[fill.array-bounds-violated.1\]  line 10  dereference failure: array bounds violated
+^\s+UNKNOWN\s+\[fill\.array-bounds-violated\.1\]\s+line\s+10\s+dereference failure: array bounds violated
 ^VERIFICATION UNKNOWN$

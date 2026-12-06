@@ -108,6 +108,13 @@ expr2tc havoc_object_function()
     "c:@F@__ESBMC_havoc_object");
 }
 
+void register_havoc_object(goto_functionst &goto_functions)
+{
+  const expr2tc havoc_object = havoc_object_function();
+  goto_functions.function_map[to_symbol2t(havoc_object).thename].type =
+    havoc_object->type;
+}
+
 /// The instructions that can follow \p from. A run may go on past a failed
 /// assertion (--multi-property, #7900).
 static std::vector<goto_programt::const_targett>
@@ -386,6 +393,7 @@ written_arguments(const irep_idt &function, const std::vector<expr2tc> &args)
     {"c:@F@__ESBMC_memmove", 0},
     {"c:@F@__ESBMC_memset", 0},
     {"c:@F@__ESBMC_init_object", 0},
+    {"c:@F@__ESBMC_havoc_object", 0},
     {"c:@F@__ESBMC_havoc_object_unchecked", 0},
     {"c:@F@__ESBMC_havoc_target", 0},
     {"c:@F@scanf", 1},

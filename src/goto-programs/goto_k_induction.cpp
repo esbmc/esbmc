@@ -3302,14 +3302,8 @@ bool havoc_loop(
     // the step checks no bounds there; the base case does. A pointer that
     // cannot be pinned stays as it was.
     pin_havoced_pointers(w, havocs.pins, true);
-  // Symex answers the call by name, but goto_loopst, for the loops still to
-  // come, and later passes resolve every call through function_map.
   if (!havocs.through.empty())
-  {
-    const expr2tc havoc_object = havoc_object_function();
-    goto_functions.function_map[to_symbol2t(havoc_object).thename].type =
-      havoc_object->type;
-  }
+    register_havoc_object(goto_functions);
   // When the havoc covers every state the loop changes, a run that leaves the
   // loop after n iterations leaves it in the step from its state k iterations
   // earlier, so the step need not follow the paths the bound cuts out of the
