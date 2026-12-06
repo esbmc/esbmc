@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --deadlock-check
+^ERROR: --partial-order does not support checking deadlocks with a call to cnd_wait yet, at file .*main\.c line 21 column 5 function main$

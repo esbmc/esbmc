@@ -2513,8 +2513,9 @@ exprt python_converter::get_right_operand_expr(
   const nlohmann::json &right,
   const exprt &lhs)
 {
-  return is_literal_percent_format(element, lhs) ? probe_expr(right)
-                                                 : get_expr(right);
+  if (is_literal_percent_format(element, lhs))
+    return probe_expr(right);
+  return element.contains("ops") ? get_value_expr(right) : get_expr(right);
 }
 
 /// Converts \p right. An operator method of it is user code with no Call in
@@ -2656,7 +2657,9 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
     if (cmp == "Is" || cmp == "IsNot" || cmp == "Eq" || cmp == "NotEq")
       type_compared_operands_ = {&left, &right};
   }
-  const exprt left_value = get_expr(left);
+  // A compared in-place list call (`xs.sort() is None`) is its None value.
+  const exprt left_value =
+    element.contains("ops") ? get_value_expr(left) : get_expr(left);
   exprt lhs = snapshot_left_operand(left, left_value, right);
   exprt rhs =
     get_right_operand_after_left(element, left, left_value, right, lhs);

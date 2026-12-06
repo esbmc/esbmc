@@ -3,7 +3,9 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; rwlocks and trylocks under `--deadlock-check` in review. Phase 0 is
+decision; rwlock trylocks, `pthread_detach`, the C11 and semaphore timed waits,
+locks in global arrays, and rwlocks, trylocks and the C11 mutex calls under
+`--deadlock-check` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -499,10 +501,17 @@ The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
 `mtx_*` and `cnd_*` calls, and `call_once`. `mtx_init` must name a constant
-type without `mtx_recursive`, since an owner's second LOCK would wait for itself, and
-`--deadlock-check` rejects them all: the model calls `pthread_mutex_lock`,
-which the frontend does not rename to its checking variant
-(`partial_order_c11_*`, `partial_order_reject_c11_*`).
+type without `mtx_recursive`, since an owner's second LOCK would wait for itself
+(`partial_order_c11_*`, `partial_order_reject_c11_*`). `--deadlock-check`
+accepts them too, since symex turns the model's `pthread_mutex_lock` and
+`pthread_join` into events whatever the frontend renames them to, but
+rejects `mtx_timedlock`, whose model may wait forever where the call would
+time out, `cnd_wait` and `cnd_timedwait`, which wake at will here, and
+`thrd_exit` and `call_once`, as it rejects `pthread_exit` and
+`pthread_once` (`partial_order_deadlock_c11*`). On
+`partial_order_deadlock_c11_fail` the default reports no deadlock, since
+the model's `pthread_mutex_lock` is the variant without the check;
+`--partial-order` finds it.
 
 `sem_init`, `sem_wait`, `sem_trywait`, `sem_post` and `sem_destroy` run their
 operational model, whose atomic sections now count as events, as

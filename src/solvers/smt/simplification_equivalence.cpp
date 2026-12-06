@@ -406,7 +406,45 @@ void simplification_equivalence_checkert::drop_solver()
   solvers.erase(std::this_thread::get_id());
 }
 
+std::size_t simplification_equivalence_checkert::pair_hasht::operator()(
+  const std::pair<expr2tc, expr2tc> &p) const
+{
+  return irep2_hash()(p.first) * 31 + irep2_hash()(p.second);
+}
+
 simplification_equivalencet simplification_equivalence_checkert::check(
+  const expr2tc &before,
+  const expr2tc &after,
+  std::string *witness)
+{
+  if (is_nil_expr(before) || is_nil_expr(after))
+    return decide(before, after, witness);
+  const std::pair<expr2tc, expr2tc> key{before, after};
+  {
+    std::lock_guard<std::mutex> lock(verdicts_mutex);
+    if (auto it = verdicts.find(key); it != verdicts.end())
+    {
+      if (it->second.first == simplification_equivalencet::equivalent)
+        ++simplification_check_stats::proved;
+      if (witness)
+        *witness = it->second.second;
+      return it->second.first;
+    }
+  }
+
+  std::string found;
+  const simplification_equivalencet verdict = decide(before, after, &found);
+  if (verdict != simplification_equivalencet::skipped)
+  {
+    std::lock_guard<std::mutex> lock(verdicts_mutex);
+    verdicts.emplace(key, std::make_pair(verdict, found));
+  }
+  if (witness)
+    *witness = found;
+  return verdict;
+}
+
+simplification_equivalencet simplification_equivalence_checkert::decide(
   const expr2tc &before,
   const expr2tc &after,
   std::string *witness)
