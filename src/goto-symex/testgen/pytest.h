@@ -22,9 +22,6 @@ private:
   /// Emit the counterexample as data rather than as a callable test.
   bool values_only = false;
 
-  /// Clean up ESBMC internal variable names
-  std::string clean_variable_name(const std::string &name) const;
-
   /// Write either the witness values or the importing test body.
   void write_test_body(
     std::ofstream &file,
@@ -100,6 +97,9 @@ public:
 
   /// Generate pytest filename from module name
   static std::string generate_pytest_filename(const std::string &module_name);
+
+  /// Clean up ESBMC internal variable names
+  static std::string clean_variable_name(const std::string &name);
 
   /// Clear collected data (called at start of coverage run)
   void clear();
