@@ -97,6 +97,17 @@ bool check_var_name(const expr2tc &expr)
   return true;
 }
 
+expr2tc havoc_object_function()
+{
+  return symbol2tc(
+    code_type2tc(
+      std::vector<type2tc>{pointer_type2tc(get_empty_type())},
+      get_empty_type(),
+      std::vector<irep_idt>{"ptr"},
+      false),
+    "c:@F@__ESBMC_havoc_object");
+}
+
 std::unordered_set<const goto_programt::instructiont *> loop_members(
   const goto_programt &program,
   goto_programt::const_targett head,
