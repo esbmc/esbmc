@@ -4026,6 +4026,16 @@ private:
     const std::string &class_name,
     const std::string &dunder,
     const nlohmann::json &key_node);
+  /// Whether the operational model of @p class_name defines method @p name.
+  bool is_model_dunder(const std::string &class_name, const std::string &name);
+  /// The bounds of a step-less slice @p key_node, 0 and the largest int when
+  /// omitted, as the leading arguments of @p variant (such as array's
+  /// `__getitem_slice__`) when the operational model of @p class_name
+  /// defines it.
+  std::optional<nlohmann::json> model_slice_bounds(
+    const std::string &class_name,
+    const std::string &variant,
+    const nlohmann::json &key_node);
 
   /// Class @p value_node is an instance of, or "" when it is not an instance.
   /// Resolves both a bound name and a constructor temporary.

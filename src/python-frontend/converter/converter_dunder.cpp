@@ -10,6 +10,7 @@
 #include <util/lang/python_types.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -88,13 +89,38 @@ std::string python_converter::keyed_dunder_name(
     return dunder;
   const std::string variant =
     dunder.substr(0, dunder.size() - 2) + "_" + kind + "__";
-  const symbolt *method = find_dunder_method(class_name, variant);
+  return is_model_dunder(class_name, variant) ? variant : dunder;
+}
+
+bool python_converter::is_model_dunder(
+  const std::string &class_name,
+  const std::string &name)
+{
+  const symbolt *method = find_dunder_method(class_name, name);
+  return method &&
+         model_path::in_models(
+           model_path::normalised(method->location.get_file().as_string()));
+}
+
+std::optional<nlohmann::json> python_converter::model_slice_bounds(
+  const std::string &class_name,
+  const std::string &variant,
+  const nlohmann::json &key_node)
+{
   if (
-    !method ||
-    !model_path::in_models(
-      model_path::normalised(method->location.get_file().as_string())))
-    return dunder;
-  return variant;
+    key_node.value("_type", "") != "Slice" ||
+    (key_node.contains("step") && !key_node["step"].is_null()) ||
+    !is_model_dunder(class_name, variant))
+    return std::nullopt;
+  auto bound = [&](const char *field, long long omitted) {
+    if (key_node.contains(field) && !key_node[field].is_null())
+      return key_node[field];
+    nlohmann::json constant = {{"_type", "Constant"}, {"value", omitted}};
+    copy_location_fields_from_decl(key_node, constant);
+    return constant;
+  };
+  return nlohmann::json::array(
+    {bound("lower", 0), bound("upper", std::numeric_limits<long long>::max())});
 }
 
 std::string

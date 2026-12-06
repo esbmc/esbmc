@@ -8150,11 +8150,19 @@ bool python_converter::try_dispatch_dunder_setitem(
   args.push_back(target["slice"]);
   args.push_back(ast_node["value"]);
   std::optional<exprt> setitem_call;
-  if (has_dunder_method(target["value"], "__setitem__"))
+  const std::string class_name = instance_class_name(target["value"]);
+  std::optional<nlohmann::json> bounds =
+    model_slice_bounds(class_name, "__setitem_slice__", target["slice"]);
+  if (bounds)
+  {
+    bounds->push_back(ast_node["value"]);
+    setitem_call = get_function_call(build_dunder_call(
+      target["value"], "__setitem_slice__", *bounds, ast_node));
+  }
+  else if (has_dunder_method(target["value"], "__setitem__"))
     setitem_call = get_function_call(build_dunder_call(
       target["value"],
-      keyed_dunder_name(
-        instance_class_name(target["value"]), "__setitem__", target["slice"]),
+      keyed_dunder_name(class_name, "__setitem__", target["slice"]),
       args,
       ast_node));
   else
