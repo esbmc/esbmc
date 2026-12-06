@@ -16,4 +16,4 @@ new_unit_test(native-expression-code-operand-test "native_expression_code_operan
 new_unit_test(native-delegated-code-test "native_delegated_code.test.cpp" "test_goto_factory;clangcppfrontend;clibs;filesystem;langapi")
 new_unit_test(native-decline-guards-test "native_decline_guards.test.cpp" "test_goto_factory;clangcppfrontend;clibs;filesystem;langapi")
 new_unit_test(loop-members-test "loop_members.test.cpp" "test_goto_factory;gotoprograms;gotoalgorithms;langapi")
-new_unit_test(coverage-dead-guard-test "coverage_dead_guard.test.cpp" "test_goto_factory;symex;solvers;gotoalgorithms;pointeranalysis;clangcppfrontend;clibs;filesystem;langapi")
+new_unit_test(coverage-dead-guard-test "coverage_dead_guard.test.cpp" "gotoprograms;gotoalgorithms;langapi;test_goto_factory;symex;solvers;pointeranalysis;clangcppfrontend;clibs;filesystem")
