@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  file .*main\.py line 14 column 0$
+\A(?![\s\S]*uncaught exception: IndexError)
