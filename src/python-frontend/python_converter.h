@@ -1202,6 +1202,9 @@ private:
     const std::string &class_name,
     const std::string &attr_name);
 
+  /// The body of the function being converted, or the module's.
+  nlohmann::json current_scope_body() const;
+
   /// The number bindings of `name` in the scope being converted that are
   /// live at line `before`: the ones that reach it, or with `include_later`
   /// also the ones that share its storage further on.
