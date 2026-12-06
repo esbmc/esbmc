@@ -131,7 +131,7 @@ static bool begin_pytest_generation(const std::filesystem::path &file_path)
   return can_write_all({file_path}, "--pytest-output-dir");
 }
 
-std::string pytest_generator::clean_variable_name(const std::string &name) const
+std::string pytest_generator::clean_variable_name(const std::string &name)
 {
   std::string var_name = name;
 
@@ -157,17 +157,11 @@ std::string pytest_generator::clean_variable_name(const std::string &name) const
   if (at_pos != std::string::npos)
     var_name = var_name.substr(at_pos + 1);
 
-  // Remove everything after '!' (SSA suffix)
-  size_t exclaim_pos = var_name.find('!');
-  if (exclaim_pos != std::string::npos)
-    if (exclaim_pos < var_name.size())
-      var_name.resize(exclaim_pos);
-
-  // Remove everything after '?' (other suffix)
-  size_t question_pos = var_name.find('?');
-  if (question_pos != std::string::npos)
-    if (question_pos < var_name.size())
-      var_name.resize(question_pos);
+  // Drop the renaming suffixes: `!` level 0, `&` level 1, `#` level 2 and
+  // `?`. Under --ir a global's name has no `!` part (#11175).
+  const size_t suffix_pos = var_name.find_first_of("!?&#");
+  if (suffix_pos != std::string::npos)
+    var_name.resize(suffix_pos);
 
   // Remove "c::main::" prefix if present
   if (has_prefix(var_name, "c::main::"))
