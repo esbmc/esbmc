@@ -532,6 +532,11 @@ returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
 that symex renames in its own thread order (`partial_order_detach*`,
 `partial_order_reject_detach_result`).
 
+A mutex, spinlock or rwlock may be an element of a global array. Each
+element is a lock object of its own; a lock at a symbolic index is one
+event per element, under the condition that the index names it
+(`partial_order_mutex_array*`, `partial_order_deadlock_mutex_array*`).
+
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 
 Iekkë (§8) is CBMC with Deagle's front end and two concurrency encodings: a
