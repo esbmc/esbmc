@@ -13928,6 +13928,46 @@ memoised) and the `assignment` bookkeeping. Next step: count nodes visited by
 `simplify` per store against M. Not done: that, the handover, `altera_jtaguart`,
 Bitwuzla, the Mode C proof.
 
+**Item 2, `simplify` calls per store counted (2026-12-06, Linux x86-64, Release,
+Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `90578f64d`).** The previous entry's
+next step. A temporary, uncommitted counter incremented on every entry to
+`expr2t::simplify(bool)` and, around `do_simplify(rhs)` in
+`symex_assign_symbol`, printed the calls made and the rhs's node count as a
+tree and as distinct `expr2t *`. Probe generated as in §16.6 (eight stores,
+read asserted with `r != 0x12345678u || nondet_int()`), `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+44 assignments, one run each, M = 128 / 256 / 512. "Symex completed" (with the
+counting walk in the build, so a little inflated): `int` 0.225 / 0.430 /
+0.895 s, `arr` 1.23 / 4.28 / 9.62 s. The seven earlier merged-value stores of
+each probe cost the same as each other:
+
+| probe | simplify calls | tree nodes | DAG nodes |
+|---|---|---|---|
+| `int` | 19,217 / 38,417 / 76,817 | 16,667 / 33,307 / 66,587 | 11,053 / 22,061 / 44,077 |
+| `arr` | 73,492 / 146,964 / 293,908 | 275,267 / 550,595 / 1,101,251 | 69,655 / 139,287 / 278,551 |
+
+All are linear in M, and the calls track the DAG (1.7x for `int`, 1.05x for
+`arr`), not the tree, so `simplify` does not re-walk shared subterms in these
+stores. The eighth store, which reads the earlier ones, is the only
+superlinear one:
+
+| probe | simplify calls | tree nodes | DAG nodes |
+|---|---|---|---|
+| `int` | 52,498 / 170,514 / 603,154 | 33,308 / 99,356 / 329,756 | 11,182 / 22,318 / 44,590 |
+| `arr` | 272,021 / 937,237 / 3,447,317 | 834,756 / 2,783,684 / 10,023,876 | 69,912 / 139,800 / 279,576 |
+
+Its calls grow x3.2 to x3.7 per doubling and follow the tree (0.33x for `arr`,
+0.5x for `int`) while its DAG stays linear, so `simplify` does visit the
+shared copies there. At `arr` M = 512 that one store makes 3.4 M calls against
+0.29 M for each of the others. Not tested: how much of the 9.6 s the calls
+take (the earlier gdb sampling put 4 of 25 samples in `do_simplify`, so
+making `simplify` visit each node once would not remove the superlinear time
+by itself), and whether the last rhs's tree is inherent or a copy `rename`
+makes. Nothing in the engine changed. Next step: the same probe with the last
+store's read of earlier stores replaced by a fresh nondet, to see whether the
+superlinear time goes. Not done: that, the handover, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:

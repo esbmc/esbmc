@@ -665,11 +665,17 @@ private:
     if (is_nil_expr(e))
       return true;
 
-    // Symex resolves the pointer to the global when it is locked.
-    if (
-      is_address_of2t(e) && is_symbol2t(to_address_of2t(e).ptr_obj) &&
-      is_mutex_type(to_address_of2t(e).ptr_obj->type))
-      return true;
+    // Symex resolves the pointer to the global, or to the element of a global
+    // array, when it is locked.
+    if (is_address_of2t(e) && is_mutex_type(to_address_of2t(e).ptr_obj->type))
+    {
+      expr2tc obj = to_address_of2t(e).ptr_obj;
+      bool ok = true;
+      for (; ok && is_index2t(obj); obj = to_index2t(obj).source_value)
+        ok = check_expr(to_index2t(obj).index);
+      if (!ok || is_symbol2t(obj))
+        return ok;
+    }
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");

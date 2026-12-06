@@ -8273,6 +8273,15 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         const std::string &func_name = function_id_.get_function();
         locationt location = converter_.get_location_from_decl(call_);
 
+        // Namespace introspection has no model: refuse it rather than report
+        // the unsupported call as a property violation (#9467).
+        static const std::set<std::string> introspection{
+          "dir", "globals", "locals", "vars"};
+        if (
+          introspection.count(func_name) && call_.contains("func") &&
+          call_["func"].value("_type", "") == "Name")
+          throw std::runtime_error(func_name + "() is not supported");
+
         // A method call `recv.foo()` on a receiver of a *known* type that has
         // no such method is a Python AttributeError, not an unsupported free
         // function. Raise a catchable AttributeError (issue #5904) so it can

@@ -7,6 +7,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <utility>
 #include <irep2/irep2_expr.h>
 #include <util/symtab/namespace.h>
 #include <util/config/options.h>
@@ -58,6 +60,10 @@ public:
     std::string *witness = nullptr);
 
 private:
+  /** check() before the cache: decides one pair. */
+  simplification_equivalencet
+  decide(const expr2tc &before, const expr2tc &after, std::string *witness);
+
   /** Format the live model's valuation of `before`/`after`'s free symbols into
    *  @p witness. Only callable while the frame that produced the model is
    *  still pushed. */
@@ -77,6 +83,20 @@ private:
   optionst options;
   std::mutex solvers_mutex;
   std::map<std::thread::id, std::unique_ptr<smt_convt>> solvers;
+
+  /** Decided verdicts, and the witness of a `differs`, by (before, after).
+   *  An unrolled loop asks about one fold thousands of times, and its verdict
+   *  cannot change (esbmc/esbmc#7326). */
+  struct pair_hasht
+  {
+    std::size_t operator()(const std::pair<expr2tc, expr2tc> &p) const;
+  };
+  std::mutex verdicts_mutex;
+  std::unordered_map<
+    std::pair<expr2tc, expr2tc>,
+    std::pair<simplification_equivalencet, std::string>,
+    pair_hasht>
+    verdicts;
 };
 
 /** One-shot convenience over the above; builds and discards a solver. */

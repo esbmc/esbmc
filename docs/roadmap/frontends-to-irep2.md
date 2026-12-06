@@ -5485,3 +5485,18 @@ pruned, so it is not pinned by behaviour. No new test.
 
 Not changed: `goto_program.cpp`'s CBMC-additions test (`sym.get_type().is_code()` before the
 `code_typet` downcast), which can see CBMC-only types. Not run: SV-COMP, other solvers, the full suite.
+
+## 120. Main-symbol lookup reads the IREP2 symbol type (2026-12-06)
+
+The two `s->get_type().is_code()` tests in the main-symbol lookup of `clang_c_main.cpp` now read
+`is_code_type(migrate_symbol_type(*s))`. The lookup runs on contexts built by the clang frontend,
+never on a CBMC binary, so the `migrate_symbol_type` abort recorded in §119 does not apply.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines and addresses excluded) is identical
+before and after on 289 programs (`esbmc/*` main files); unit tests 1044/1044 pass; the 50
+`esbmc` regressions that pass `--function` or `--main` pass (`realloc20`, a THOROUGH test, not run).
+
+Mutation check: negating the predicate fails 43 of those 50 tests. No new test.
+
+Not changed: the `initialization()` test at `clang_c_main.cpp:50`, which needs the legacy type
+attribute. Not run: SV-COMP, other solvers, the full suite.
