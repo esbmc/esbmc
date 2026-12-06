@@ -3782,17 +3782,11 @@ bool function_call_expr::receiver_is_literal() const
   return literal_kinds.count(call_["func"]["value"].value("_type", "")) != 0;
 }
 
-/// Refuse a call whose receiver class is not known when some module of the
-/// program defines a class with a method named @p method_name. Such a method
-/// may write to its receiver, so the null fallback would drop those writes and
-/// prove what Python fails (#8915). A literal display is never such an
-/// instance.
-/// Whether the function being converted is a method of one of \p classes,
-/// whose methods may call others not yet in the symbol table.
+/// Whether the function being converted is a method of one of @p classes.
 bool function_call_expr::caller_is_method_of(
   const std::vector<std::string> &classes) const
 {
-  const std::string current_func = converter_.current_function_name();
+  const std::string &current_func = converter_.current_function_name();
   const symbolt *current_func_sym =
     converter_.find_symbol(converter_.create_symbol_id().to_string());
   for (const auto &check_class : classes)
@@ -3813,6 +3807,11 @@ bool function_call_expr::caller_is_method_of(
   return false;
 }
 
+/// Refuse a call whose receiver class is not known when some module of the
+/// program defines a class with a method named @p method_name. Such a method
+/// may write to its receiver, so the null fallback would drop those writes and
+/// prove what Python fails (#8915). A literal display is never such an
+/// instance.
 void function_call_expr::reject_unresolved_user_method(
   const std::string &method_name) const
 {
