@@ -13968,6 +13968,23 @@ store's read of earlier stores replaced by a fresh nondet, to see whether the
 superlinear time goes. Not done: that, the handover, `altera_jtaguart`,
 Bitwuzla, the Mode C proof.
 
+**Item 2, symex time against the number of stores (2026-12-06, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `6928d8d60`).** A cheaper
+form of the previous entry's next step: the probe of `scripts/perf/s9785_probe.py`
+with `--stores` varied, same flags, "Symex completed", one run each. One store
+is linear in M: `int` 0.028 / 0.113 / 0.205 s and `arr` 0.200 / 0.445 / 0.907 s
+at M = 128 / 256 / 512 (33 assignments). At M = 256, `--stores` 1 / 2 / 4 / 8 /
+16: `int` 0.088 / 0.109 / 0.198 / 0.438 / 0.889 s, `arr` 0.462 / 0.863 / 2.06 /
+3.19 / 6.56 s. Both are linear in the number of stores (about 0.05 s and 0.4 s
+per store), and the assignment count grows by one per store. So a store does
+not get dearer as earlier stores accumulate at this M; the superlinear term
+of the 8-store probe in M (x2.7 to x3.2 per doubling) appears only when
+both M and the store count are large, which fits the last store's rhs having
+a tree size that grows with M times the stores it reads. The floor per store
+is Θ(M), as the earlier entries say. Nothing in the engine changed. Not done:
+the nondet-read variant, the handover, `altera_jtaguart`, Bitwuzla, the Mode C
+proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:

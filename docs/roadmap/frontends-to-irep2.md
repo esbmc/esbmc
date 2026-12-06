@@ -5501,10 +5501,26 @@ Mutation check: negating the predicate fails 43 of those 50 tests. No new test.
 Not changed: the `initialization()` test at `clang_c_main.cpp:50`, which needs the legacy type
 attribute. Not run: SV-COMP, other solvers, the full suite.
 
-## 121. Three Python converter symbol-type tests read the IREP2 type (2026-12-06)
+## 121. The Python misaligned-self check reads the IREP2 symbol type (2026-12-06)
 
-`called_function` and the misaligned-self-call scan in `converter_class.cpp`, and the module-function
-lookup in `converter_symbols.cpp`, now test `is_code_type(migrate_symbol_type(sym))` instead of
+`refuse_misaligned_self_calls` in `converter_class.cpp` selects function symbols with
+`is_code_type(migrate_symbol_type(s))` instead of `s.get_type().is_code()`. The symbol table is
+built by the Python frontend, never read from a CBMC binary (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 300 Python programs
+(`python/*/main.py`); unit tests 1044/1044; `regression/python` class, global, static, self, init,
+inherit, method and module tests pass 140/142 (the two failures, `class10` and `class12`, need
+`--bitwuzla`). Negating the predicate fails `github_8408_later_base_unsupported`. No new test.
+
+Not changed: the static-initialisation loops in `python_converter.cpp` and
+`ld-frontend/ir_gen/ld_converter.cpp`. Negating the Python one changed no verdict, so it is
+unpinned. The LD frontend was not built, so that site is unverified. Not run: SV-COMP, other
+solvers, the full suite.
+
+## 122. Two Python converter symbol-type tests read the IREP2 type (2026-12-06)
+
+`called_function` in `converter_class.cpp` and the module-function lookup in `converter_symbols.cpp`
+now test `is_code_type(migrate_symbol_type(sym))` instead of
 `get_type().is_code()`. These run on the Python frontend's own context, never on a CBMC binary.
 
 Evidence, Z3: `--goto-functions-only` output (timing lines, addresses and the random
@@ -5515,8 +5531,8 @@ Unit tests 1044/1044; 392 of 394 Python regressions matching
 `self|method|alias|misalign|module_func|function_value` passed with none failing (the run hit its 500 s
 cap before the last two reported).
 
-Mutation check: negating the three predicates fails `github_8408_later_base_unsupported`
-(1 of 63 `github_8408|7546|8492` tests), which pins the `called_function` site. The scan and the
-module-function lookup are not pinned by a test of their own. No new test.
+Mutation check: negating the predicates fails `github_8408_later_base_unsupported`
+(1 of 63 `github_8408|7546|8492` tests), which pins the `called_function` site. The module-function
+lookup is not pinned by a test of its own. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.

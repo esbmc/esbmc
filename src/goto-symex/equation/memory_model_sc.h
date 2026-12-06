@@ -46,7 +46,8 @@
 /// deadlocks, the events whose clock is below a free stop time form a prefix of
 /// the execution, and only the locks in it need a release before them. A claim
 /// states that no prefix leaves main, and every other thread that has events
-/// left, waiting on a held mutex or an unfinished thread. Every other claim is
+/// left, waiting on a held mutex or an unfinished thread; a trylock never
+/// waits. Every other claim is
 /// checked on each prefix that reaches it, so a run in which some thread never
 /// finishes still counts. A prefix that reaches a HALT, a bound cut or a failed
 /// assumption, counts for no claim.
@@ -91,6 +92,7 @@ protected:
   std::vector<size_t> spawns, joins;
   std::map<irep_idt, std::vector<size_t>> locks, unlocks, busy;
   std::set<irep_idt> rwlocks;
+  std::set<size_t> trylocks;
   std::set<size_t> in_atomic;
   symex_target_equationt::SSA_stepst constraints, claims;
   const bool races;
