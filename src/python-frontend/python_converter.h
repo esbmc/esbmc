@@ -166,6 +166,7 @@ public:
   std::optional<code_typet>
   shared_signature(const std::vector<std::string> &names);
   typet unannotated_return_type(const nlohmann::json &function_node);
+  bool imported_results_only_called(const std::string &name);
   typet named_return_type(
     const std::string &name,
     const nlohmann::json &return_node,
