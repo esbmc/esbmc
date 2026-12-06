@@ -5,7 +5,8 @@ items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; a fix for missed violations on shared heap objects, and heap
 objects that spawned threads allocate and share, in review; a rejection of
-`--slice-assumes`, which gave false alarms, in review. Phase 0 is
+`--slice-assumes`, which gave false alarms, in review; `pthread_detach` in
+review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -43,7 +44,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-05.
+**Last updated:** 2026-12-06.
 
 ## 1. Goal
 
@@ -515,6 +516,12 @@ too, but a kind other than a constant that is neither recursive nor
 error-checking is rejected, since a LOCK event cannot model an owner's relock
 or the errors such a mutex returns (`partial_order_mutexattr*`,
 `partial_order_reject_mutexattr_recursive`).
+
+`pthread_detach` runs its operational model, so detaching a thread twice
+fails, whichever thread detaches first. Its result is rejected: the model
+returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
+that symex renames in its own thread order (`partial_order_detach*`,
+`partial_order_reject_detach_result`).
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 

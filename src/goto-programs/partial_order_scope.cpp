@@ -27,6 +27,7 @@ bool is_supported_thread_call(const std::string &name)
   static const std::set<std::string> supported{
     "pthread_create",
     "pthread_join",
+    "pthread_detach",
     "pthread_mutex_init",
     "pthread_mutex_lock",
     "pthread_mutex_unlock",
@@ -572,6 +573,10 @@ private:
         "thread argument points to");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
+    // The model returns ESRCH for a thread that has ended, which it reads
+    // from bookkeeping that symex renames in its own thread order.
+    if (name == "pthread_detach" && !is_nil_expr(call.ret))
+      return reject("using the result of pthread_detach");
     if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
       return reject("a mutex kind that may be recursive or error-checking");
     return true;
