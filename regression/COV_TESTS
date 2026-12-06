@@ -3357,3 +3357,5 @@ regression/esbmc-unix/partial_order_mutex_array_index
 regression/esbmc-unix/partial_order_mutex_array_index_fail
 regression/esbmc-unix/partial_order_deadlock_mutex_array
 regression/esbmc-unix/partial_order_deadlock_mutex_array_fail
+regression/esbmc-unix/partial_order_atomicity
+regression/esbmc-unix/partial_order_atomicity_fail

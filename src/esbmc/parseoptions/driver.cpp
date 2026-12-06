@@ -206,7 +206,6 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "k-induction-parallel",
         "termination",
         "lock-order-check",
-        "atomicity-check",
         "ltl",
         "interactive-ileaves",
         "interval-symex-assert",

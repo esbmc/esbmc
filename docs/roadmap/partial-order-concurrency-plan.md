@@ -3,8 +3,8 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; rwlock trylocks, `pthread_detach`, the C11 and semaphore timed waits,
-and locks in global arrays in review. Phase 0 is
+decision; deadlock checks on rwlocks and through `pthread_exit`, and
+`--atomicity-check`, in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -207,6 +207,12 @@ thread and its spawn have run that far, and the prefix reaches no HALT (a
 bound cut or a failed assumption). Condition waits, which wake at
 will here, and `pthread_exit`, which lets threads outlive main, are rejected
 under the check.
+
+`--atomicity-check` is accepted. Its snapshot of a global and the assertion
+that the global still holds it are two read events, so the solver may place
+another thread's write between them. Only event objects are checked, since
+symex renames the operational model's state in thread order
+(`partial_order_atomicity*`).
 
 ### Phase 3 — traces and witnesses (1–2 weeks)
 
