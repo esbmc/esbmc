@@ -5748,7 +5748,8 @@ exprt python_list::handle_index_access(
     // would reinterpret those int payloads as float garbage (math.dist with
     // integer coordinates returned ~0). The type_id dispatch promotes int
     // payloads correctly, so widen the dispatch to every float read.
-    const bool dispatch_numeric = mixed_numeric || elem_type.is_floatbv();
+    const bool dispatch_numeric =
+      dispatches_numeric_read(array, elem_type, mixed_numeric);
 
     // A heap-migrated user-class instance is stored in a list as a `Class*`
     // pointer: the push path records a pointer-sized element (type_size 8), not
@@ -6006,6 +6007,67 @@ exprt python_list::guard_bytes_param_index(
   return idx;
 }
 
+bool python_list::dispatches_numeric_read(
+  const exprt &array,
+  const typet &elem_type,
+  bool mixed_numeric)
+{
+  if (mixed_numeric || elem_type.is_floatbv())
+    return true;
+  // The other way round, a list[int] parameter can receive a mixed int/float
+  // literal, whose ints construction promoted to double (#10970). Only a
+  // read: a store target must stay an lvalue, and a contract clause cannot
+  // take the assertion the read adds.
+  if (
+    converter_.is_store_target(list_value_) || converter_.in_contract_clause())
+    return false;
+  const symbolt *list_sym =
+    array.is_symbol()
+      ? converter_.symbol_table().find_symbol(array.identifier())
+      : nullptr;
+  return elem_type == long_long_int_type() && list_sym &&
+         list_sym->is_parameter &&
+         unrecorded_base_elem_type() == long_long_int_type();
+}
+
+exprt python_list::int_or_whole_float_element(
+  const exprt &pyobject_expr,
+  const typet &int_type)
+{
+  auto member_of = [&](const char *field, const typet &ftype) -> exprt {
+    return build_deref_member(pyobject_expr, field, ftype);
+  };
+  const symbolt *fbuf_sym =
+    converter_.symbol_table().find_symbol("c:list.c@__ESBMC_float_buf");
+  assert(fbuf_sym && "could not find __ESBMC_float_buf symbol");
+  const exprt float_val = build_index(
+    build_symbol(*fbuf_sym),
+    member_of("float_idx", size_type()),
+    double_type());
+  const size_t float_type_id = std::hash<std::string>{}(
+    converter_.get_type_handler().type_to_string(double_type()));
+  const exprt is_float = build_equal(
+    member_of("type_id", size_type()),
+    from_integer(float_type_id, size_type()));
+  const exprt as_int = build_typecast(float_val, int_type);
+
+  code_assertt whole{or_exprt(
+    not_exprt(is_float),
+    build_equal(build_typecast(as_int, double_type()), float_val))};
+  whole.location() = converter_.get_location_from_decl(list_value_);
+  whole.location().user_provided(true);
+  whole.location().comment(
+    "Unsupported: a float element read through a list[int] annotation");
+  converter_.add_instruction(whole);
+
+  const exprt int_val = build_dereference(
+    build_typecast(
+      member_of("value", pointer_typet(empty_typet())),
+      pointer_typet(int_type)),
+    int_type);
+  return build_if(is_float, as_int, int_val);
+}
+
 exprt python_list::extract_pyobject_value(
   const exprt &pyobject_expr,
   const typet &elem_type,
@@ -6066,6 +6128,9 @@ exprt python_list::extract_pyobject_value(
       equality2tc(tid2, from_integer(float_type_id, migrate_type(size_type())));
     return migrate_expr_back(if2tc(et2, is_float, fv2, iaf2));
   }
+
+  if (mixed_numeric && elem_type == long_long_int_type())
+    return int_or_whole_float_element(pyobject_expr, elem_type);
 
   // A tagged-scalar element (a variable that was itself dynamically typed
   // before being stored) already IS a PyObject header with its own
