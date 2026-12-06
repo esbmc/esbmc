@@ -1,5 +1,6 @@
 #include <irep2/irep2_utils.h>
 #include <irep2/irep2_dispatch.h>
+#include <algorithm>
 #include <util/lang/c_types.h>
 #include <util/irep/pad_names.h>
 
@@ -717,4 +718,79 @@ irep_idt quantifier_direct_bound_name(const expr2tc &binder)
 {
   const expr2tc sym = strip_typecasts(binder);
   return is_address_of2t(sym) ? quantifier_bound_name(sym) : irep_idt();
+}
+
+static bool is_address_table_element(const expr2tc &e)
+{
+  if (is_constant_int2t(e))
+    return to_constant_int2t(e).value.is_zero();
+  if (!is_typecast2t(e) || !is_unsignedbv_type(e))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  return is_address_of2t(from) && is_symbol2t(to_address_of2t(from).ptr_obj);
+}
+
+bool is_address_table(const expr2tc &e)
+{
+  if (config.ansi_c.cheri != configt::ansi_ct::CHERI_OFF)
+    return false;
+  if (!is_array_type(e) || is_nil_expr(to_array_type(e->type).array_size))
+    return false;
+  if (
+    to_array_type(e->type).subtype->get_width() !=
+    config.ansi_c.pointer_width())
+    return false;
+  if (is_constant_array2t(e))
+  {
+    const auto &members = to_constant_array2t(e).datatype_members;
+    return std::all_of(members.begin(), members.end(), [](const expr2tc &m) {
+      return is_address_table_element(m);
+    });
+  }
+  if (is_constant_array_of2t(e))
+    return is_address_table_element(to_constant_array_of2t(e).initializer);
+  if (is_with2t(e))
+    return is_address_table_element(to_with2t(e).update_value) &&
+           is_address_table(to_with2t(e).source_value);
+  return false;
+}
+
+static expr2tc
+address_as_pointer(const type2tc &pointer_type, const expr2tc &element)
+{
+  if (is_constant_int2t(element))
+    return gen_zero(pointer_type);
+  const expr2tc &address = to_typecast2t(element).from;
+  return address->type == pointer_type ? address
+                                       : typecast2tc(pointer_type, address);
+}
+
+expr2tc
+address_table_as_pointers(const type2tc &pointer_type, const expr2tc &table)
+{
+  if (!is_address_table(table))
+    return expr2tc();
+  const array_type2t &old_type = to_array_type(table->type);
+  type2tc type =
+    array_type2tc(pointer_type, old_type.array_size, old_type.size_is_infinite);
+
+  if (is_constant_array2t(table))
+  {
+    std::vector<expr2tc> members;
+    for (const expr2tc &m : to_constant_array2t(table).datatype_members)
+      members.push_back(address_as_pointer(pointer_type, m));
+    return constant_array2tc(type, members);
+  }
+  if (is_constant_array_of2t(table))
+    return constant_array_of2tc(
+      type,
+      address_as_pointer(
+        pointer_type, to_constant_array_of2t(table).initializer));
+
+  const with2t &w = to_with2t(table);
+  return with2tc(
+    type,
+    address_table_as_pointers(pointer_type, w.source_value),
+    w.update_field,
+    address_as_pointer(pointer_type, w.update_value));
 }
