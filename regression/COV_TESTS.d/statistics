@@ -3,3 +3,5 @@ regression/esbmc/statistics_loops_fail
 regression/esbmc-unix/statistics_kinduction_parallel_reject
 regression/python/statistics_loops
 regression/python/statistics_loops_fail
+regression/goto-transcoder/statistics_binary
+regression/goto-transcoder/statistics_binary_fail

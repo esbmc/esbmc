@@ -1257,10 +1257,13 @@ GOTO loops (library): 2
 ```
 
 A loop is a backwards `GOTO`, the definition `--show-loops` uses. `library`
-counts the loops in ESBMC's bundled operational models. The count is taken from
-the GOTO program as generated, before any later pass transforms it, so it
-includes loops in functions that are never called. `--statistics` cannot be
-combined with `--k-induction-parallel`.
+counts the loops in ESBMC's operational models and the loops with no source
+file, such as the one in the entry point of a JBMC goto-binary. `user` counts
+the rest. That includes library code a `--binary` input brings with it, since
+its paths are the producer's and ESBMC cannot tell it from the program. The
+count is taken from the GOTO program as generated, before any later pass
+transforms it, so it includes loops in functions that are never called.
+`--statistics` cannot be combined with `--k-induction-parallel`.
 
 ## When an option value swallows another option
 
