@@ -1165,6 +1165,20 @@ static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
          e->type->get_width() == config.ansi_c.pointer_width();
 }
 
+/// `table[i]` for a small address table, which level2t::rename carries so that
+/// `(T *)a` folds to a read of a pointer table. Everything in it is an address
+/// or null, so no generation can go stale.
+static bool is_address_table_read(const expr2tc &e)
+{
+  if (!is_index2t(e) || e->type->get_width() != config.ansi_c.pointer_width())
+    return false;
+  const index2t &read = to_index2t(e);
+  const std::optional<BigInt> elems =
+    array_element_count(read.source_value->type);
+  return elems && *elems <= pinned_array_bound &&
+         is_address_table(read.source_value) && is_carried_index(read.index);
+}
+
 /// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
 /// with the @p updates to carry over the name it defines instead.
 static expr2tc propagated_value(
@@ -1173,7 +1187,9 @@ static expr2tc propagated_value(
   const expr2tc &rhs,
   std::vector<const with2t *> &updates)
 {
-  if (is_pointer_width_int_of_pointer_read(rhs) && state.propagation_enabled())
+  if (
+    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs)) &&
+    state.propagation_enabled())
     return rhs;
   if (!state.constant_propagation(rhs))
     return expr2tc();

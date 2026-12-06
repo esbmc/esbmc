@@ -14303,6 +14303,30 @@ cast through the chain's leaves so the adjacent-cast fold fires. A zero leaf
 becomes a null pointer, which needs its own test pair. Nothing was
 changed, and Bitwuzla, the corpus and SV-COMP were not run.
 
+**The fold, widened to a read of an address table (2026-12-06, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `44f8e8180`).** A read
+`a = tab[i]` of a table whose elements are null or `(uintptr_t)&symbol` (a
+constant array, an array of one value, or a `with` chain over either, at most 64
+elements) is now carried like the `ptrs[i]` read, and
+`(T *)tab[i]` simplifies to a read of the same table with its elements cast to
+`T *`, null elements becoming null pointers (`address_table_as_pointers`). No
+integer-to-pointer chain is built for it. Probe `obj_N_C.c` of section 16.6 with
+`uintptr_t tab[N] = {0}` filled as above, flags of section 16.6 with
+`--no-slice`, "Runtime decision procedure", one run each, master / change, N, C
+= 16, 4 / 16, 8 / 32, 8: 2.34 / 0.46 s, 15.7 / 1.94 s, 133.5 / 8.64 s; all
+`VERIFICATION FAILED` both ways. `int_to_ptr` symbols in
+`q6_uintptr_table_fold_formula`: 17 on master, 0 with the change.
+`q6_uintptr_table_fold{,_fail}` and `q6_uintptr_table_stale{,_fail}` (the table
+rewritten after the read) keep their verdicts on both;
+`q6_uintptr_table_null_fail` pins the null-pointer failure of a null element.
+The 60 tests matching `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`,
+`github_9221*`, `github_9785_{push,formula}*` and `github_2673*` pass;
+`ctest -L 'esbmc/'`, cut at the 10-minute cap after 821 passes, fails only
+`02_eureka23` and `gcc_popcount_01`, which need Boolector. A table with a
+non-address element (a nondet integer, a symbol's value) still builds the chain.
+Not done: SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new
+branches.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
