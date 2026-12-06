@@ -2042,16 +2042,11 @@ bool execution_statet::partial_order_mutex(
       try_lock(call, mutexes, kind == lock_callt::read_trylock);
     else
     {
-      const bool checked = name == "c:@F@pthread_mutex_unlock_nocheck" ||
-                           name == "c:@F@pthread_mutex_unlock_check";
       if (kind == lock_callt::unlock || wait)
-        for (const auto &[cond, mutex] : mutexes)
-          target->event(
-            and_guard(cond),
-            symex_targett::UNLOCK,
-            mutex,
-            cur_state->source,
-            checked ? claim_held(cond) : expr2tc());
+        record_unlocks(
+          mutexes,
+          name == "c:@F@pthread_mutex_unlock_nocheck" ||
+            name == "c:@F@pthread_mutex_unlock_check");
       if (kind != lock_callt::unlock)
       {
         wait_forever_at_lock();
@@ -2068,6 +2063,19 @@ bool execution_statet::partial_order_mutex(
   }
   cur_state->source.pc++;
   return true;
+}
+
+void execution_statet::record_unlocks(
+  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  bool checked)
+{
+  for (const auto &[cond, mutex] : mutexes)
+    target->event(
+      and_guard(cond),
+      symex_targett::UNLOCK,
+      mutex,
+      cur_state->source,
+      checked ? claim_held(cond) : expr2tc());
 }
 
 expr2tc execution_statet::claim_held(const expr2tc &cond)

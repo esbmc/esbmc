@@ -129,6 +129,7 @@ protected:
   void thread_order();
   void atomic_sections();
   void mutexes();
+  void checked_unlocks();
   void constrain(const expr2tc &cond, const eventt &about);
 
 private:

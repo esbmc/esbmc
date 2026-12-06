@@ -628,6 +628,12 @@ public:
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
 
+  /** --partial-order: an UNLOCK event on each of \p mutexes, which with
+   *  \p checked also claims that the mutex is held. */
+  void record_unlocks(
+    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    bool checked);
+
   /** --partial-order: claim that a mutex is held at the unlock about to be
    *  recorded under \p cond, as the operational model of
    *  --lock-order-check and --deadlock-check asserts. The memory model

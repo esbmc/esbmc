@@ -144,6 +144,7 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   thread_order();
   atomic_sections();
   mutexes();
+  checked_unlocks();
   if (races)
     data_races();
   if (deadlocks)
@@ -617,6 +618,22 @@ void memory_model_sct::mutexes()
       }
   }
 
+  for (const auto &[mutex, busy_ids] : busy)
+    for (size_t b : busy_ids)
+      constrain(
+        implies2tc(
+          events[b].step->guard,
+          held(
+            mutex,
+            [this, b](size_t e) { return before(e, b); },
+            events[b].step->type == symex_targett::RDBUSY)),
+        events[b]);
+}
+
+/// --lock-order-check: an unlock that carries a symbol in its rhs defines it
+/// as whether its mutex is held.
+void memory_model_sct::checked_unlocks()
+{
   // With deadlocks, events past the stop time do not happen, wherever their
   // clocks fall.
   for (const auto &[mutex, unlock_ids] : unlocks)
@@ -628,17 +645,6 @@ void memory_model_sct::mutexes()
         };
         constrain(equality2tc(is_held, held(mutex, earlier, false)), events[u]);
       }
-
-  for (const auto &[mutex, busy_ids] : busy)
-    for (size_t b : busy_ids)
-      constrain(
-        implies2tc(
-          events[b].step->guard,
-          held(
-            mutex,
-            [this, b](size_t e) { return before(e, b); },
-            events[b].step->type == symex_targett::RDBUSY)),
-        events[b]);
 }
 
 void memory_model_sct::data_races()
