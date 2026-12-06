@@ -500,14 +500,16 @@ private:
     return true;
   }
 
-  /// The C11 model calls the pthread functions under their own names, which
-  /// the frontend does not rename for --deadlock-check.
   bool check_c11_call(const code_function_call2t &call) const
   {
     const std::string name = callee_name(call);
     if (pthread_counterpart(name).empty())
       return true;
-    if (deadlocks)
+    // mtx_timedlock's model may take a lock that waits forever where the call
+    // would time out, and a condition wait wakes at will here.
+    if (
+      deadlocks && (name == "mtx_timedlock" || name == "cnd_wait" ||
+                    name == "cnd_timedwait"))
       return reject("checking deadlocks with a call to " + name);
     // A LOCK event waits for every earlier lock of its mutex to be released,
     // so a recursive mutex's owner could not lock it again.
@@ -524,15 +526,11 @@ private:
   bool check_deadlock_call(const std::string &name) const
   {
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // reads as a bound cut; the deadlock claim would take a pending trylock
-    // for a waiting lock, and it does not tell a rwlock's read locks from its
-    // write locks.
+    // reads as a bound cut.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once" || name == "pthread_mutex_trylock" ||
-       name == "pthread_spin_trylock" || is_rwlock_lock(name) ||
-       name.starts_with("sem_")))
+       name == "pthread_once" || name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }

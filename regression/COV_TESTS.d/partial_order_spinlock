@@ -4,6 +4,5 @@ regression/esbmc-unix/partial_order_spin_trylock
 regression/esbmc-unix/partial_order_spin_trylock_fail
 regression/esbmc-unix/partial_order_deadlock_spin
 regression/esbmc-unix/partial_order_deadlock_spin_fail
-regression/esbmc-unix/partial_order_reject_deadlock_spin_trylock
 regression/esbmc-unix/partial_order_spinlock_pointer
 regression/esbmc-unix/partial_order_spinlock_pointer_fail

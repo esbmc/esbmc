@@ -1102,6 +1102,45 @@ TEST_CASE("main joining a thread that waits on main deadlocks", "[po]")
   CHECK_FALSE(deadlocked(eq, timed({1, 3, 2}, 1)));
 }
 
+/// Events 0: \p held m, 1: JOIN 1 (thread 0), 2: RDLOCK m (thread 1), with
+/// main holding m and its join pending at the stop time.
+bool read_lock_deadlocks(symex_targett::step_typet held)
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, held, mutex("c:@m"));
+  add_event(eq, 0, symex_targett::JOIN, thread_id(1));
+  add_event(eq, 1, symex_targett::RDLOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+  return deadlocked(eq, timed({1, 3, 2}, 2));
+}
+
+TEST_CASE("a read lock waits only for a write lock", "[po]")
+{
+  CHECK(read_lock_deadlocks(symex_targett::LOCK));
+  CHECK_FALSE(read_lock_deadlocks(symex_targett::RDLOCK));
+}
+
+/// Events 0: LOCK m, 1: JOIN 1 (thread 0), and a trylock of m, 2: LOCK m and
+/// 3: BUSY m, then 4: LOCK m (thread 1), with main holding m.
+TEST_CASE("a pending trylock does not wait", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::LOCK, mutex("c:@m"));
+  add_event(eq, 0, symex_targett::JOIN, thread_id(1));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  add_event(eq, 1, symex_targett::BUSY, mutex("c:@m"));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  CHECK_FALSE(deadlocked(eq, timed({1, 6, 3, 4, 5}, 2)));
+  // Past the trylock, the thread's lock waits.
+  CHECK(deadlocked(eq, timed({1, 6, 2, 3, 5}, 4)));
+}
+
 TEST_CASE("an event off the path does not wait", "[po]")
 {
   contextt ctx;
