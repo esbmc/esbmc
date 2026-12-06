@@ -7,6 +7,7 @@
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
+#include <util/irep/migrate.h>
 #include <clang-c-frontend/clang_c_main.h>
 
 void clang_c_maint::init_variable(codet &dest, const symbolt &sym)
@@ -169,7 +170,7 @@ bool clang_c_maint::clang_main()
       if (is_found_sym)
       {
         symbolt *s = context.find_symbol(id);
-        if (s != nullptr && s->get_type().is_code())
+        if (s != nullptr && is_code_type(migrate_symbol_type(*s)))
           matches.push_back(id);
         return false; // first cname match wins; stop scanning
       }
@@ -178,7 +179,7 @@ bool clang_c_maint::clang_main()
     {
       // look it up
       symbolt *s = context.find_symbol(id);
-      if (s != nullptr && s->get_type().is_code())
+      if (s != nullptr && is_code_type(migrate_symbol_type(*s)))
         matches.push_back(id);
     }
     return true; // keep scanning
