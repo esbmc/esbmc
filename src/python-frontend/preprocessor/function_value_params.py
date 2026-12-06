@@ -246,41 +246,80 @@ def _has_not_callable_arm(value, returns):
 def raise_not_callable_arms(module):
     """Spell `t = f(a if c else b)` as an `if`, where `f` only calls its one parameter and `b`
     is a value of a type that cannot be called, so that the arm passing `b` raises the TypeError
-    CPython raises there and the other arm passes `a` alone.
+    CPython raises there and the other arm passes `a` alone. `f(b)` alone raises it.
 
-    Only a statement of the module itself is split, after the one binding of `f`: CPython then
-    evaluates `f`, `c`, the arm and the call in the same order."""
+    Only a statement after the one binding of `f` is split: of the module itself, or of a
+    module-level def that does not bind `f` (#10314). CPython then evaluates `f`, `c`, the arm
+    and the call in the same order."""
     from preprocessor.receiver_split import _return_kinds  # pylint: disable=import-outside-toplevel
     sites = binding_sites(module)
     returns = _return_kinds(module)
     callers = set()
-    for at, stmt in enumerate(module.body):
+    body = []
+    for stmt in module.body:
         name = _calls_its_parameter(stmt)
         if name is not None:
             param = (stmt.value.args if isinstance(stmt, ast.Assign) else stmt.args).args[0].arg
             if sites[name] == 1 + (param == name):
                 callers.add(name)
+        elif isinstance(stmt, ast.FunctionDef):
+            _split_body(stmt.body, {c for c in callers if not _is_local_to(stmt, c)}, returns)
+            body.append(stmt)
             continue
-        split = _split_statement(stmt, callers, returns)
-        if split is not None:
-            module.body[at] = ast.fix_missing_locations(ast.copy_location(split, stmt))
+        body += _split_statement(stmt, callers, returns) or _split_blocks(stmt, callers, returns)
+    module.body[:] = body
+
+
+def _split_blocks(stmt, callers, returns):
+    """`stmt`, with the statements of its blocks split in place; nested scopes are left alone."""
+    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        for field in ("body", "orelse", "finalbody"):
+            _split_body(getattr(stmt, field, []), callers, returns)
+        for handler in getattr(stmt, "handlers", []):
+            _split_body(handler.body, callers, returns)
+    return [stmt]
+
+
+def _split_body(body, callers, returns):
+    """Split the statements of `body` in place."""
+    if not callers:
+        return
+    new_body = []
+    for stmt in body:
+        new_body += _split_statement(stmt, callers, returns) or _split_blocks(
+            stmt, callers, returns)
+    body[:] = new_body
 
 
 def _split_statement(stmt, callers, returns):
-    """`stmt` spelt by `_split_call_arms` when it is `t = f(x)` or `f(x)`, with `f` in `callers`
-    and `x` a conditional expression with an arm that cannot be called, else None."""
+    """`stmt` spelt by `_split_call_arms` when it is `t = f(x)`, `f(x)` or `return f(x)`, with
+    `f` in `callers` and `x` a value that cannot be called or a conditional expression with
+    such an arm, else None."""
     if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
 
         def bind(call):
             return ast.Assign(targets=copy.deepcopy(stmt.targets), value=call)
     elif isinstance(stmt, ast.Expr):
         bind = ast.Expr
+    elif isinstance(stmt, ast.Return) and stmt.value is not None:
+
+        def bind(call):
+            return ast.Return(value=call)
     else:
         return None
     call = stmt.value
     if not (isinstance(call, ast.Call) and getattr(call.func, "id", None) in callers
             and len(call.args) == 1 and not call.keywords):
         return None
-    if not isinstance(call.args[0], ast.IfExp) or not _has_not_callable_arm(call.args[0], returns):
+    if not _has_not_callable_arm(call.args[0], returns):
         return None
-    return _split_call_arms(call.func.id, call.args[0], bind, returns)[0]
+    split = [
+        ast.fix_missing_locations(ast.copy_location(part, stmt))
+        for part in _split_call_arms(call.func.id, call.args[0], bind, returns)
+    ]
+    # The converter declares a local at its assignment: one the split dropped
+    # stays, unreachable after the raise.
+    if isinstance(stmt, ast.Assign) and not any(
+            isinstance(n, ast.Assign) for part in split for n in ast.walk(part)):
+        split.append(stmt)
+    return split
