@@ -617,6 +617,18 @@ void memory_model_sct::mutexes()
       }
   }
 
+  // With deadlocks, events past the stop time do not happen, wherever their
+  // clocks fall.
+  for (const auto &[mutex, unlock_ids] : unlocks)
+    for (size_t u : unlock_ids)
+      if (const expr2tc &is_held = events[u].step->rhs; !is_nil_expr(is_held))
+      {
+        const auto earlier = [this, u](size_t e) {
+          return deadlocks ? and2tc(done(e), before(e, u)) : before(e, u);
+        };
+        constrain(equality2tc(is_held, held(mutex, earlier, false)), events[u]);
+      }
+
   for (const auto &[mutex, busy_ids] : busy)
     for (size_t b : busy_ids)
       constrain(

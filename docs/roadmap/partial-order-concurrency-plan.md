@@ -3,7 +3,7 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `pthread_exit` under `--deadlock-check` in review. Phase 0 is
+decision; `--lock-order-check` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -211,6 +211,13 @@ call writes its end value as an event, and once that event is in the prefix
 main need not wait: the threads outlive it, and some thread must wait
 instead (`partial_order_deadlock_pthread_exit*`). `__ESBMC_terminate_thread`
 in user code records no end and stays rejected under the check.
+
+`--lock-order-check` is accepted. Its operational model asserts at each
+`pthread_mutex_unlock` that the mutex is held, and so does
+`--deadlock-check`'s; symex records that claim with the UNLOCK event, and
+the memory model states that some lock of the mutex has no release between
+it and the unlock (`partial_order_lock_order*`,
+`partial_order_deadlock_unlock_unheld_fail`).
 
 ### Phase 3 — traces and witnesses (1–2 weeks)
 
