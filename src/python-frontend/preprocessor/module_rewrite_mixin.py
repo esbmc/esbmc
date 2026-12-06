@@ -30,7 +30,7 @@ from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_value_calls import dispatch_class_value_calls
 from preprocessor.sibling_defs import define_read_siblings_first
-from preprocessor.skipped_base_init import refuse_skipped_base_init
+from preprocessor.skipped_base_init import flag_skipped_base_init
 from preprocessor.zip_lowering import inline_zip_names, lower_zip_builds
 from preprocessor.unbound_locals import guard_unbound_locals
 # pylint: disable=too-many-branches,too-many-boolean-expressions
@@ -668,7 +668,7 @@ class ModuleRewriteMixin:
             dispatch_class_value_calls(node)
             split_path_dependent_receivers(node, self.module_name)
         refuse_path_dependent_receivers(node, self.module_name)
-        refuse_skipped_base_init(node, self.module_name)
+        flag_skipped_base_init(node)
         self.expand_unittest_main(node)
         self._rewrite_module_aliases(node)
         self._rewrite_map_values(node)
