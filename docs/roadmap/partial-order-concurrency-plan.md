@@ -1,9 +1,9 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; rwlock trylocks and `pthread_detach` in review. Phase 0 is
+decision; rwlocks under `--deadlock-check` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -489,8 +489,10 @@ event: two read locks need no release between them, any other pair does, and
 only the holder's thread releases a rwlock (`partial_order_rwlock*`).
 `pthread_rwlock_trywrlock` is a LOCK or a BUSY event, as a mutex trylock
 is; `pthread_rwlock_tryrdlock` is an RDLOCK event or an RDBUSY event, which
-needs a write lock held (`partial_order_rwlock_try*`). Rwlocks stay rejected
-under `--deadlock-check`.
+needs a write lock held (`partial_order_rwlock_try*`). Under
+`--deadlock-check` a pending read lock waits only for a write lock that has
+no release, so two readers never deadlock; the rwlock trylocks stay rejected
+under it (`partial_order_deadlock_rwlock*`).
 
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:

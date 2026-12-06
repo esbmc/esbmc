@@ -522,14 +522,13 @@ private:
   {
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
     // reads as a bound cut; the deadlock claim would take a pending trylock
-    // for a waiting lock, and it does not tell a rwlock's read locks from its
-    // write locks.
+    // for a waiting lock.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
        name == "pthread_once" || name == "pthread_mutex_trylock" ||
-       name == "pthread_spin_trylock" || is_rwlock_lock(name) ||
-       name.starts_with("sem_")))
+       name == "pthread_spin_trylock" || name == "pthread_rwlock_tryrdlock" ||
+       name == "pthread_rwlock_trywrlock" || name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }

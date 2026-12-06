@@ -1102,6 +1102,26 @@ TEST_CASE("main joining a thread that waits on main deadlocks", "[po]")
   CHECK_FALSE(deadlocked(eq, timed({1, 3, 2}, 1)));
 }
 
+/// Events 0: \p held m, 1: JOIN 1 (thread 0), 2: RDLOCK m (thread 1), with
+/// main holding m and its join pending at the stop time.
+bool read_lock_deadlocks(symex_targett::step_typet held)
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, held, mutex("c:@m"));
+  add_event(eq, 0, symex_targett::JOIN, thread_id(1));
+  add_event(eq, 1, symex_targett::RDLOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+  return deadlocked(eq, timed({1, 3, 2}, 2));
+}
+
+TEST_CASE("a read lock waits only for a write lock", "[po]")
+{
+  CHECK(read_lock_deadlocks(symex_targett::LOCK));
+  CHECK_FALSE(read_lock_deadlocks(symex_targett::RDLOCK));
+}
+
 TEST_CASE("an event off the path does not wait", "[po]")
 {
   contextt ctx;
