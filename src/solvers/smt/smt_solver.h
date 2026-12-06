@@ -1075,6 +1075,27 @@ public:
     symbol_provenance;
   int_provenancet int_provenance(const expr2tc &e) const;
   bool may_be_int_offset(const expr2tc &e) const;
+
+  /** The right-hand side of each SSA symbol whose provenance is not none, or
+   *  nil when it has more than one, from which close_ptr_eq_sites() decides
+   *  path by path whether a side is offset (#11477). */
+  std::unordered_map<irep_idt, expr2tc, irep_id_hash> provenance_definitions;
+  /** Whether a value is made from an integer (base) and whether it is offset
+   *  from such a pointer, as formulas over the paths that build it, kept per
+   *  struct member. */
+  struct provenance_tagt
+  {
+    smt_astt base;
+    smt_astt offset;
+    /** Empty when base and offset describe every member. */
+    std::vector<provenance_tagt> members;
+  };
+  struct provenance_memot;
+  provenance_tagt provenance_tag(const expr2tc &e, provenance_memot &memo);
+  provenance_tagt
+  symbol_provenance_tag(const irep_idt &name, provenance_memot &memo);
+  std::optional<provenance_tagt>
+  struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
   void track_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
