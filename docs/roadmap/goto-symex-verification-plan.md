@@ -13908,6 +13908,26 @@ item 2. Not tested: whether memoising `rename` or `do_simplify` by node pointer
 removes the time. Nothing in the engine changed. Not done: that, the handover,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, a shared-DAG scan before `replace_dynamic_allocation`, measured and
+not kept (2026-12-06, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18,
+master `c38cc6043`).** The previous entry's candidate: the rewriting walk in
+`goto_symext::replace_dynamic_allocation` uses `Foreach_operand`, which detaches
+shared nodes, so it copies the merged value's DAG into a tree. The prototype
+scanned the expression read-only, once per node, for the seven kinds the walk
+replaces, and skipped the walk when none occurs. `scripts/perf/s9785_probe.py`,
+`--no-pointer-check --no-bounds-check --no-align-check --no-slice --unwind 1
+--smt-formula-only`, 40 assignments, "Symex completed", one run each, master /
+prototype: `int` M = 128 / 256 / 512 0.191 / 0.597 / 1.154 s against 0.147 /
+0.297 / 0.791 s; `arr` M = 128 / 256 / 512 1.372 / 3.514 / 8.158 s against 1.252
+/ 3.176 / 7.764 s. Two more runs at `arr` M = 512: 8.073 and 8.011 s on master,
+8.039 and 7.292 s with the scan. The `arr` change is inside run-to-run noise and
+the `int` one is one run each, so the walk is not the cost and the scan is not
+kept; no code changed. `rename` and `get_original_name_rec` already memoise
+shared nodes. Remaining candidates: `do_simplify` (`expr2t::simplify`, not
+memoised) and the `assignment` bookkeeping. Next step: count nodes visited by
+`simplify` per store against M. Not done: that, the handover, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
