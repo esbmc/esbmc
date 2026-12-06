@@ -133,6 +133,13 @@ class SkipAndRunTest(unittest.TestCase):
         ]
         self.assertEqual(self.evaluate(tests, expected=PASSED), [])
 
+    def test_capabilities_match_harness_whitespace_parsing(self):
+        test = self.case("needs_z3", capabilities="lp64_host, z3_binary;arch32\tuchar_h")
+        self.assertEqual(self.evaluate([test], expected=PASSED), [])
+        args = ci_results.harness_arguments(test["command"])
+        self.assertEqual(ci_results._static_capabilities(args, [], HARNESS),
+                         {"lp64_host", "z3_binary", "arch32", "uchar_h"})
+
     def long_timeout_case(self, environment):
         test = self.case("needs_long", capabilities="lp64_host,long_timeout")
         test["props"]["ENVIRONMENT"] = environment

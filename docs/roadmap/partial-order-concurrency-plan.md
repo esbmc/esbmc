@@ -3,16 +3,13 @@
 **Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a fix for missed violations on shared heap objects, and heap
-objects that spawned threads allocate and share, in review; a rejection of
-`--slice-assumes`, which gave false alarms, in review; `pthread_detach` in
-review. Phase 0 is
+decision; rwlock trylocks and `pthread_detach` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
 and through thread arguments that point to main's locals or heap objects, with threads created
-in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
+in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
@@ -489,8 +486,11 @@ that spins forever is a thread that waits forever for a lock
 
 `pthread_rwlock_wrlock` is a LOCK event and `pthread_rwlock_rdlock` an RDLOCK
 event: two read locks need no release between them, any other pair does, and
-only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
-try variants stay rejected, and so do rwlocks under `--deadlock-check`.
+only the holder's thread releases a rwlock (`partial_order_rwlock*`).
+`pthread_rwlock_trywrlock` is a LOCK or a BUSY event, as a mutex trylock
+is; `pthread_rwlock_tryrdlock` is an RDLOCK event or an RDBUSY event, which
+needs a write lock held (`partial_order_rwlock_try*`). Rwlocks stay rejected
+under `--deadlock-check`.
 
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
