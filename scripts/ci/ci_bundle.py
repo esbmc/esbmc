@@ -10,15 +10,17 @@ import os
 import re
 import shlex
 import subprocess
+import tarfile
 
 import ci_results
+import ci_selection
 
 BUNDLE_DIR = "ci-bundle"
 _INCLUDE = re.compile(r'^\s*(?:include|subdirs)\("([^"]+)"\)', re.MULTILINE)
 
 
 class BundleError(Exception):
-    pass
+    """The bundle cannot safely reproduce the producer's regression runtime."""
 
 
 def ctest_files(build_dir):
@@ -85,8 +87,13 @@ def library_files(executables, build_dir):
 
 
 def bundle_files(workspace, build_dir, plan):
+    """Collect only the validated files needed by regression consumers."""
     tools = tool_files(plan, build_dir)
-    files = ctest_files(build_dir) | tools | library_files(tools, build_dir)
+    shard_files = {
+        ci_selection.checked_shard_file(executor, plan, build_dir)
+        for executor in plan.get("shard_files", {})
+    }
+    files = ctest_files(build_dir) | tools | shard_files | library_files(tools, build_dir)
     relative = sorted(os.path.relpath(f, workspace) for f in files)
     outside = [f for f in relative if f.startswith("..")]
     if outside:
@@ -105,19 +112,37 @@ def create(workspace, build_dir, plan, metadata, out_path):
     with open(os.path.join(workspace, BUNDLE_DIR, "metadata.json"), "w", encoding="utf-8") as fp:
         json.dump(meta, fp, indent=1, sort_keys=True)
     members = bundle_files(workspace, build_dir, plan) + [BUNDLE_DIR]
-    subprocess.run(["tar", "-I", "zstd -3 -T0", "-cf", out_path, "-C", workspace, *members],
+    subprocess.run([
+        "tar", "--dereference", "--hard-dereference", "-I", "zstd -3 -T0", "-cf", out_path, "-C",
+        workspace, *members
+    ],
                    check=True)
     return ci_results.file_digest(out_path)
 
 
-def _check_members(tar_path):
-    names = subprocess.run(["tar", "-I", "zstd", "-tf", tar_path],
-                           check=True,
-                           capture_output=True,
-                           text=True).stdout.split()
-    unsafe = [n for n in names if os.path.isabs(n) or ".." in n.split("/")]
-    if unsafe:
-        raise BundleError(f"bundle member paths escape the workspace: {unsafe[:5]}")
+def _check_members(tar_path, workspace):
+    root = os.path.realpath(workspace)
+    with subprocess.Popen(["zstd", "-d", "-c", tar_path], stdout=subprocess.PIPE) as process:
+        try:
+            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                for member in archive:
+                    name = member.name
+                    path = os.path.realpath(os.path.join(root, name))
+                    outside = os.path.commonpath((root, path)) != root
+                    if os.path.isabs(name) or ".." in name.split("/") or outside:
+                        raise BundleError(f"bundle member paths escape the workspace: {name!r}")
+                    if not (member.isfile() or member.isdir()):
+                        raise BundleError(f"bundle member has unsupported type: {name!r}")
+            # Tar can end before its padding; drain it so zstd does not get SIGPIPE.
+            while process.stdout.read(1 << 20):
+                pass
+        except (tarfile.TarError, OSError) as error:
+            raise BundleError(f"invalid bundle archive: {error}") from error
+        finally:
+            process.stdout.close()
+        status = process.wait()
+    if status:
+        raise BundleError(f"bundle decompression failed: {status}")
 
 
 def restore(tar_path, expected_sha256, workspace):
@@ -125,7 +150,7 @@ def restore(tar_path, expected_sha256, workspace):
     digest = ci_results.file_digest(tar_path)
     if digest != expected_sha256:
         raise BundleError(f"bundle digest {digest} is not the producer's {expected_sha256}")
-    _check_members(tar_path)
+    _check_members(tar_path, workspace)
     subprocess.run(["tar", "-I", "zstd", "-xf", tar_path, "-C", workspace], check=True)
     with open(os.path.join(workspace, BUNDLE_DIR, "metadata.json"), encoding="utf-8") as fp:
         meta = json.load(fp)

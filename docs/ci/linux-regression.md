@@ -4,7 +4,7 @@ The Linux tests of the PR workflow (`.github/workflows/ci-pull-request.yml`)
 run as:
 
 ```
-Linux / Build ESBMC (llvm-22 DebugOpt) ─► 7 regression shards ─┐
+Linux / Build ESBMC (llvm-22 DebugOpt) ─► 9 regression executors ─┐
 Linux / CPython regression check ─────────────────────────────┼─► Linux / Regression summary
 Linux / CI helper tests ──────────────────────────────────────┘
 ```
@@ -14,7 +14,7 @@ Linux / CI helper tests ──────────────────�
   the regression from its bundle, without rebuilding or waiting for CPython.
 - The producer uploads the bundle before running its non-regression tests.
   Only that test step uses `continue-on-error`: its report is judged by the
-  summary, so a test failure does not suppress the seven module jobs. Build,
+  summary, so a test failure does not suppress the module jobs. Build,
   planning and bundle failures still block them.
 - `Linux / Regression summary` always runs and is the required check of the Linux
   tests. It fails unless the build, the CPython check, `ci-helpers` and every
@@ -24,6 +24,7 @@ Linux / CI helper tests ──────────────────�
 
 This replaces the `static llvm-22 DebugOpt` jobs for rest, Python, NumPy
 and other Python suites with one shared build.
+The native C/C++ and tool regressions are also split into four executors.
 
 ## What runs where
 
@@ -41,12 +42,24 @@ so the budget cannot be lost by dropping the reconfigure. Tests without the
 | `numpy` | `-L '^(numpy/)$'` |
 | `python-1`, `python-2`, `python-3` | `-L '^(python/)$'`, `-I i,,3` |
 | `python-benchmarks` | quixbugs, humaneval, mopsa, consensus, ai-generated-code, python-coverage, python-contracts, typeevalpy |
-| `cpp` | `-L '^esbmc-cpp[0-9]*/.*$'`: every `esbmc-cpp*` suite |
-| `c-and-tools` | every other `regression` test, so a new suite is never left out |
+| `native-1..4` | all remaining `regression` tests, including every `esbmc-cpp*` suite and tools |
 
 Every module also excludes `python-intensive/`. The modules and their shard
-counts live in `MODULES` in `scripts/ci/ci_selection.py`; Python has three
-shards and NumPy one, reflecting NumPy's lower cost after #11228.
+counts live in `MODULES` and `NATIVE_SHARD_COUNT` in `scripts/ci/ci_selection.py`; Python has three
+shards, NumPy one, and the native remainder four. Native tests use a
+deterministic longest-processing-time (LPT) plan using
+`scripts/ci/native-timing-profile.json`. The producer explicitly selects this
+profile through `NATIVE_TIMING_PROFILE`; local planning uses the same default.
+A missing or invalid configured profile is an error. `plan --bootstrap` is an
+explicit local option for unit weights and identifies that mode in the plan.
+The PR workflow uses measured weights.
+
+Positive durations below one second keep their measured values. A new,
+renamed, previously skipped or zero-duration test uses the maximum measured
+duration under its test-name parent, or the global maximum if that parent has
+no positive measurement. Removed tests never enter the current inventory.
+The plan records the source, predicted per-shard sums and fallback counts.
+These sums estimate work; they are not predicted CTest wall times under `-j2`.
 `linux_tests.py plan` asks CTest for each selection and fails unless the
 producer and the shards cover the baseline exactly once; it also fails on a
 test with `DEPENDS`, `FIXTURES_*`, `RESOURCE_LOCK`, `RUN_SERIAL` or `PROCESSORS`,
@@ -54,6 +67,15 @@ which striping ignores. `RESOURCE_GROUPS` supports the existing single
 `mem:1` through `mem:8` requests from `regression/MEMORY_COST`; other requests
 are rejected. Several `-LE` options are ANDed by CTest, which is why
 each exclusion is one anchored regex.
+
+Native planning writes one exact test-name list per shard under
+`build/ci-shards/`. CTest 3.31 uses `--tests-from-file`; older local CTest
+versions use an escaped exact-name regex. In both cases the restored inventory
+is compared with the producer's names, commands, labels, environment and
+budgets. The list files are included in the bundle.
+Raw list contents are validated before packaging and before either selection
+path: empty, duplicate, unknown or missing names fail even if CTest would
+deduplicate or ignore them.
 
 Each executor supplies CTest with a memory resource specification using
 available GiB minus one GiB per parallel slot, with a floor of eight GiB,
@@ -120,8 +142,7 @@ truncated file fails it. The JUnit counters are not used: CTest counts a
 missing executable as skipped.
 
 `Linux / Regression summary` fails unless the build, the CPython check,
-`ci-helpers`
-and every module job succeeded, the producer published its plan and bundle digests,
+`ci-helpers` and every module job succeeded, the producer published its plan and bundle digests,
 and the latest report of the producer and of
 every shard carries the producer's plan digest and bundle digest with no
 problem. A successful `linux-build` is not proof that producer tests passed:
@@ -131,6 +152,62 @@ results. Re-running a failed shard reuses the producer's bundle and publishes
 a new attempt; the latest artifact counts even if it has no report. Producer
 reports also carry the current bundle digest, so rebuilding cannot reuse an
 old green producer report. An expired bundle means a new run.
+The producer test step has a 45-minute limit; a timeout leaves a failed or
+missing report that the summary rejects. If producer tests fail, use
+"Re-run all jobs": "Re-run failed jobs" does not rerun the green build job.
+An observed OOM-kill event also fails the summary, even when CTest exits
+successfully. If the cgroup counter is unavailable, the report shows `n/a`;
+the summary cannot establish whether an OOM kill occurred in that case.
+The summary shows each native shard's predicted work, observed per-test sum,
+largest test, skips, fallbacks and profile source. The longest observed CTest
+executor is identified separately; unavailable queue, setup and download
+measurements remain `n/a`.
+
+## Updating the measured profile
+
+The checked-in profile uses run
+[46777198704](https://github.com/esbmc/esbmc/actions/runs/46777198704), attempt 1,
+with CTest 3.31.6, llvm-22 DebugOpt, `-j2` and image
+`ubuntu-24.04 20261122.23.1`. It covers 13,107 native cases: 13,076 executed
+measurements and 31 justified skips. Three executions were accepted timeouts
+under existing KNOWNBUG expectations; their measured costs remain in the
+profile. A passed harness result does not mean the corresponding known bug is
+fixed. No budget or expectation changes as a result of this profile.
+
+Provenance distinguishes the PR head SHA
+`1c6428e4ef704d623fa3ae40438b65a4a12c1b86` from the checked-out merge SHA
+`04418d4a7984bf8a97f8e379f84046aa7aeb9444`. Artifact IDs and archive digests,
+plan/bundle identities, source inventory checksum, configuration and creation
+time are retained in the JSON. They describe this historical measurement,
+not the current inventory or a controlled before/after experiment.
+
+To regenerate it while the artifacts remain available, download the original
+result ZIPs named `<artifact-id>.zip`, extract their result directories, and
+obtain `ci-bundle/plan.json` from the producer result artifact. The bundle ZIP
+contains `linux-regression-bundle.tar.zst`. For this profile the result IDs
+are 15558201607 (`cpp`), 15559118965 (`c-and-tools`), and 15557720349
+(`producer`); the bundle artifact ID is 15557151147. Use authenticated
+`gh api repos/esbmc/esbmc/actions/artifacts/<id>/zip` to retain original ZIP
+bytes. The profile's `provenance` object can serve as `metadata.json`:
+
+```sh
+python3 scripts/ci/native_timing_profile.py \
+  --out scripts/ci/native-timing-profile.json \
+  --plan evidence/producer/ci-bundle/plan.json \
+  --metadata evidence/metadata.json --archives-dir evidence \
+  --bundle evidence/bundle/linux-regression-bundle.tar.zst \
+  evidence/cpp evidence/c-and-tools
+```
+
+The command validates ZIP digests against the API metadata, compares extracted
+timing/report bytes with those ZIPs, verifies the producer bundle hash, and
+reads its checkout, CTest, run, attempt and plan metadata. All source reports
+must be complete, successful and free of OOM events. Exactly one layout is
+accepted: the old pair or all four native executors. Skips remain in source
+coverage but provide no measurement. Future updates use artifacts from one
+complete new run and its API provenance; PR jobs never fetch historical runs.
+Regeneration from the same inputs is deterministic. Once artifacts expire,
+refresh from a complete new run rather than reconstructing missing evidence.
 
 ## Required check and rollback
 
@@ -155,6 +232,12 @@ necessary. A failed, cancelled, skipped or missing helper job fails the summary.
 For rollback, revert the replacement commits and restore the previous required
 checks together, without leaving a period with no Linux test gate.
 
+The native four-shard change itself does not change branch protection. To roll
+it back, restore the previous `cpp`/`c-and-tools` selection and executor names
+in a single reviewed commit, including matching gate/tests. Keep the shared
+build and the required summary. The original activation commit also contains
+other changes, so reverting that commit alone is not a complete rollback.
+
 ## Sizing
 
 Measured in [run 46777198704](https://github.com/esbmc/esbmc/actions/runs/46777198704)
@@ -175,11 +258,18 @@ the first and last log timestamps and exclude time queued before the job.
 In `python-2`, runtime installation ran from 00:38:45 to 01:12:42 UTC
 (about 34 minutes). Its 76-minute job was not 76 minutes of tests.
 
-The new layout assigns one runner to NumPy and three to Python, keeping
-seven regression jobs, `-j2` and all test budgets unchanged. Measure the new
-layout before claiming a wall-time improvement: striping is by index, not
-duration, and an extra shard cannot fix a slow runtime installation. The
-older sizing simulation predates #11228 and is no longer the sizing baseline.
+The new layout assigns one runner to NumPy, three to Python, one to the Python
+benchmarks and four to the native remainder, keeping `-j2` and all test
+budgets unchanged. The native lists are balanced from the versioned measured
+profile. Measure the new layout before claiming a wall-time improvement: an
+extra shard cannot fix a slow runtime installation or runner queue. The older
+sizing simulation predates #11228 and is no longer the sizing baseline.
+
+Acceptance of a performance gain still requires two comparable green runs of
+the new layout, with no OOM events, lost cases or additional skips. Record
+queue, preparation, transport, CTest time and runner image separately when
+available. Local partition checks prove coverage, not a reduction in total CI
+time; Python or runner availability can remain the critical path.
 
 ## Commands
 
@@ -194,8 +284,13 @@ python3 -m venv /tmp/esbmc-ci-tests
 python3 -m pip install PyYAML==6.0.4
 python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py'
 python3 scripts/ci/test_regression_timing_report.py
+python3 scripts/ci/native_timing_profile.py --help
 python3 scripts/ci/linux_tests.py plan --build-dir build --out plan.json
 ```
+
+Run the helpers with both a recent CTest (the CI uses 3.31.6) and an older
+supported local CTest to exercise file and regex selection. Source archives
+are needed only for profile regeneration, not for planning or normal tests.
 
 Skip tests invoke `regression/testing_tool.py` through CTest, using small
 Python programs for executable cases. They check actual mode/capability skips,
