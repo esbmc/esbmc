@@ -3787,6 +3787,32 @@ bool function_call_expr::receiver_is_literal() const
 /// may write to its receiver, so the null fallback would drop those writes and
 /// prove what Python fails (#8915). A literal display is never such an
 /// instance.
+/// Whether the function being converted is a method of one of \p classes,
+/// whose methods may call others not yet in the symbol table.
+bool function_call_expr::caller_is_method_of(
+  const std::vector<std::string> &classes) const
+{
+  const std::string current_func = converter_.current_function_name();
+  const symbolt *current_func_sym =
+    converter_.find_symbol(converter_.create_symbol_id().to_string());
+  for (const auto &check_class : classes)
+  {
+    // An unknown class is the fallback "", which a module-level caller's
+    // empty function name would otherwise match (#8915).
+    if (check_class.empty())
+      continue;
+    if (current_func == check_class || current_func == "__init__")
+      return true;
+    const std::string class_marker =
+      std::string(CLASS_MARKER) + check_class + std::string(FUNCTION_MARKER);
+    if (
+      current_func_sym &&
+      current_func_sym->id.as_string().find(class_marker) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
 void function_call_expr::reject_unresolved_user_method(
   const std::string &method_name) const
 {
@@ -8065,41 +8091,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // 1. Method doesn't exist in the class hierarchy, AND
         // 2. We're not currently processing any method in the same class
         //    (methods may reference other methods not yet in the symbol table)
-        std::string current_func = converter_.current_function_name();
-        bool is_in_same_class = false;
-
-        // Check if we're in any method of the target class
-        for (const auto &check_class : possible_classes)
-        {
-          // An unknown class is the fallback "", which a module-level caller's
-          // empty function name would otherwise match (#8915).
-          if (check_class.empty())
-            continue;
-          // We're in the same class if:
-          // - current function is the class name (constructor)
-          // - current function is __init__
-          // - the function symbol exists and contains the class marker for this
-          // class
-          if (current_func == check_class || current_func == "__init__")
-          {
-            is_in_same_class = true;
-            break;
-          }
-
-          // Check if current function belongs to this class by looking for
-          // @C@ClassName pattern
-          std::string class_marker = std::string(CLASS_MARKER) + check_class +
-                                     std::string(FUNCTION_MARKER);
-          const symbolt *current_func_sym =
-            converter_.find_symbol(converter_.create_symbol_id().to_string());
-          if (
-            current_func_sym && current_func_sym->id.as_string().find(
-                                  class_marker) != std::string::npos)
-          {
-            is_in_same_class = true;
-            break;
-          }
-        }
+        const bool is_in_same_class = caller_is_method_of(possible_classes);
 
         if (!method_exists && !is_in_same_class)
         {
