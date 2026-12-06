@@ -14018,6 +14018,27 @@ record as failing on master here. Next step: a per-top-level-call memo of
 can be reused within the call), then re-measure `arr` with stores. Not done:
 that, SV-COMP, Bitwuzla, the Mode C proof of the new branch.
 
+**Item 2, the per-call `simplify` memo, tried and not kept (2026-12-06, Linux
+x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `1feaf75a1`).** The
+previous entry's next step. `expr2t::simplify(bool)` got a thread-local memo
+live for the outermost call, keyed by (node, `suppress_reassoc`), for
+`constant_struct` and `constant_array` operands only, each entry holding its
+key node so an address cannot be reused. Probe from `scripts/perf/s9785_probe.py`
+(eight stores, `--no-pointer-check --no-bounds-check --no-align-check
+--no-slice --unwind 1 --smt-formula-only`), whole-process wall time, one run
+each, M = 128 / 256 / 512. `int` before 0.54 / 0.95 / 1.99 s, with the memo
+0.67 / 1.16 / 2.96 s; `arr` before 2.48 / 4.80 / 13.5 s, with the memo
+2.42 / 5.28 / 12.9 s. No gain, inside run-to-run noise. A temporary counter
+shows the memo does fire as designed: at M = 512 `int` has 512 hits and 11
+misses, `arr` 1,536 hits and 11 misses, so the shared M-member value is
+simplified once and then reused per member. The walk of that value is therefore
+not where the time goes, and the earlier reading that each arm re-walks an
+unshared copy does not hold for these probes. The change was reverted; nothing
+in the engine changed. The remaining cost is still spread over node creation and
+`rename` of the size-M merged value (see the callgrind entries above), so only
+item 2, a store that never builds the size-M value, goes below Θ(M) per store.
+Not done: item 2, SV-COMP, Bitwuzla, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
