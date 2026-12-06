@@ -17,6 +17,7 @@ import ci_gate
 import ci_metrics
 import ci_results
 import ci_selection
+import native_timing_profile
 import regression_timing_report
 
 
@@ -39,7 +40,8 @@ def _identity(bundle_sha256):
 
 
 def cmd_plan(args):
-    plan = ci_selection.make_plan(args.build_dir)
+    """Write the current partition and its measured or explicit bootstrap costs."""
+    plan = ci_selection.make_plan(args.build_dir, bootstrap=args.bootstrap)
     _write_json(args.out, plan)
     print(f"plan {plan['digest']}: " + ", ".join(f"{e}={len(n)}"
                                                  for e, n in plan["executors"].items()))
@@ -47,6 +49,7 @@ def cmd_plan(args):
 
 
 def cmd_probe(args):
+    """Record capabilities that consumers must reproduce before running tests."""
     probes = ci_results.probe_capabilities(_read_json(args.plan), ci_results.load_testing_tool())
     _write_json(args.out, probes)
     return 0
@@ -62,6 +65,7 @@ def _report(args, plan, junit, exit_code):
 
 
 def cmd_evaluate(args):
+    """Judge external JUnit output against the producer's expected test names."""
     report = _report(args, _read_json(args.plan), args.junit, args.exit_code)
     _write_json(args.out, report)
     return 1 if report["problems"] else 0
@@ -73,10 +77,12 @@ def cmd_run(args):
     os.makedirs(args.out_dir, exist_ok=True)
     junit = os.path.abspath(os.path.join(args.out_dir, "junit.xml"))
     inventory = os.path.join(args.out_dir, "inventory.json")
-    _write_json(inventory, {
-        "tests":
-        ci_selection.show_only(args.build_dir, ci_selection.selection_args(args.executor))
-    })
+    _write_json(
+        inventory, {
+            "tests":
+            ci_selection.show_only(args.build_dir,
+                                   ci_selection.selection_args(args.executor, plan, args.build_dir))
+        })
     memory = ci_metrics.memory_slots(args.jobs)
     resource_spec = os.path.abspath(os.path.join(args.out_dir, "mem-spec.json"))
     _write_json(resource_spec, {
@@ -92,7 +98,8 @@ def cmd_run(args):
         }]
     })
     command = [
-        "ctest", "--test-dir", args.build_dir, *ci_selection.selection_args(args.executor), "-j",
+        "ctest", "--test-dir", args.build_dir,
+        *ci_selection.selection_args(args.executor, plan, args.build_dir), "-j",
         str(args.jobs), "--resource-spec-file", resource_spec, "--no-tests=error",
         "--output-on-failure", "--output-junit", junit
     ]
@@ -102,7 +109,13 @@ def cmd_run(args):
     if os.path.exists(last_test):
         shutil.copy(last_test, args.out_dir)
     report = _report(args, plan, junit, exit_code)
-    report["problems"].extend(_timing_report(args, inventory, junit))
+    timing = _timing_report(args, inventory, junit)
+    if timing is not None:
+        report["problems"].extend(timing["errors"])
+        report["timing"] = timing["summary"]
+    if args.executor in plan.get("native_estimates", {}):
+        report["native_estimate"] = dict(plan["native_estimates"][args.executor],
+                                         source=plan["timing_source"])
     report.update(_identity(args.bundle_sha256), metrics=metrics)
     _write_json(os.path.join(args.out_dir, "report.json"), report)
     return 1 if report["problems"] else 0
@@ -110,17 +123,17 @@ def cmd_run(args):
 
 def _timing_report(args, inventory, junit):
     if not os.path.exists(junit):
-        return []
+        return None
     try:
         timing = regression_timing_report.build_report(inventory, junit)
     except ElementTree.ParseError:
         # The evaluator already reports incomplete JUnit; keep its report.
-        return []
+        return None
     _write_json(os.path.join(args.out_dir, "timing.json"), timing)
     summary = os.environ.get("GITHUB_STEP_SUMMARY", os.path.join(args.out_dir, "timing.md"))
     with open(summary, "a", encoding="utf-8") as fp:
         fp.write(regression_timing_report.markdown(timing, f"Regression timing ({args.executor})"))
-    return timing["errors"]
+    return timing
 
 
 def cmd_preflight(args):
@@ -143,6 +156,7 @@ def _tool_version(tool):
 
 
 def cmd_bundle(args):
+    """Package one build and publish its identities and complete executor list."""
     plan = _read_json(args.plan)
     metadata = {
         "checkout_sha":
@@ -161,11 +175,15 @@ def cmd_bundle(args):
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as fp:
             fp.write(f"bundle-sha256={sha256}\nplan-digest={plan['digest']}\n")
-            fp.write(f"shard-executors={json.dumps(ci_selection.shard_executors())}\n")
+            executors = [name for name in plan["executors"] if name != "producer"]
+            if set(executors) != set(ci_selection.shard_executors()):
+                raise ci_selection.SelectionError("bundle executors differ from the summary gate")
+            fp.write(f"shard-executors={json.dumps(executors)}\n")
     return 0
 
 
 def cmd_restore(args):
+    """Restore a checked bundle into the producer's absolute workspace path."""
     meta = ci_bundle.restore(args.tar, args.sha256, args.workspace)
     print(f"restored plan {meta['plan_digest']} built at {meta['checkout_sha']}")
     return 0
@@ -209,9 +227,14 @@ def _add(commands, name, handler, help_text, *options):
 
 
 def parser():
+    """Define the producer, consumer and summary command interfaces."""
     top = argparse.ArgumentParser(description=__doc__)
     commands = top.add_subparsers(dest="command", required=True)
-    _add(commands, "plan", cmd_plan, "write the executors' expected tests", "build-dir", "out")
+    plan = _add(commands, "plan", cmd_plan, "write the executors' expected tests", "build-dir",
+                "out")
+    plan.add_argument("--bootstrap",
+                      action="store_true",
+                      help="explicitly use unit weights instead of measured timing evidence")
     _add(commands, "probe", cmd_probe, "record the harness's dynamic capabilities", "plan", "out")
     evaluate = _add(commands, "evaluate", cmd_evaluate, "judge a JUnit file and exit code", "plan",
                     "probes", "executor", "junit", "out")
@@ -236,11 +259,12 @@ def parser():
 
 
 def main(argv=None):
+    """Run one CI operation and report contract failures to GitHub Actions."""
     args = parser().parse_args(argv)
     try:
         return args.run(args)
-    except (ci_selection.SelectionError, ci_bundle.BundleError,
-            ci_results.RuntimeMismatch) as error:
+    except (ci_selection.SelectionError, ci_bundle.BundleError, ci_results.RuntimeMismatch,
+            native_timing_profile.ProfileError) as error:
         print(f"::error::{error}")
         return 1
 

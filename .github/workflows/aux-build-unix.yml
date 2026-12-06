@@ -206,6 +206,8 @@ jobs:
 
     - name: Plan the Linux tests
       if: ${{ inputs.linux-test-layout == 'pr-bundle' }}
+      env:
+        NATIVE_TIMING_PROFILE: scripts/ci/native-timing-profile.json
       run: |
         cmake --version | head -1
         ctest --version | head -1
@@ -245,6 +247,7 @@ jobs:
       if: ${{ inputs.linux-test-layout == 'pr-bundle' }}
       # The summary rejects failed or missing reports without blocking shards.
       continue-on-error: true
+      timeout-minutes: 45
       env:
         SHA256: ${{ steps.bundle.outputs.bundle-sha256 }}
       run: |

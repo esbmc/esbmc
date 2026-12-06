@@ -28,7 +28,7 @@ class PreflightTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def preflight(self, digest=None, executor="c-and-tools"):
+    def preflight(self, digest=None, executor="native-1"):
         return linux_tests.main([
             "preflight", "--build-dir", self.build, "--plan", self.paths["plan"], "--plan-digest",
             digest or self.plan["digest"], "--probes", self.paths["probes"], "--executor", executor
@@ -44,7 +44,7 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(self.preflight(digest="0" * 64), 1)
 
     def test_an_edited_plan_is_refused(self):
-        self.plan["executors"]["c-and-tools"].append("regression/extra")
+        self.plan["executors"]["native-1"].append("regression/extra")
         with open(self.paths["plan"], "w", encoding="utf-8") as fp:
             json.dump(self.plan, fp)
         self.assertEqual(self.preflight(), 1)

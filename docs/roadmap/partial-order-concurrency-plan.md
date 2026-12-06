@@ -3,16 +3,14 @@
 **Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a fix for missed violations on shared heap objects, heap
-objects that spawned threads allocate and share, and a rejection of
-`--slice-assumes`, which gave false alarms, merged; rwlock trylocks and the
-C11 and semaphore timed waits in review. Phase 0 is
+decision; rwlock trylocks, `pthread_detach`, and the C11 and semaphore timed waits
+in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
 and through thread arguments that point to main's locals or heap objects, with threads created
-in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
+in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
@@ -44,7 +42,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-05.
+**Last updated:** 2026-12-06.
 
 ## 1. Goal
 
@@ -489,8 +487,11 @@ that spins forever is a thread that waits forever for a lock
 
 `pthread_rwlock_wrlock` is a LOCK event and `pthread_rwlock_rdlock` an RDLOCK
 event: two read locks need no release between them, any other pair does, and
-only the holder's thread releases a rwlock (`partial_order_rwlock*`). The
-try variants stay rejected, and so do rwlocks under `--deadlock-check`.
+only the holder's thread releases a rwlock (`partial_order_rwlock*`).
+`pthread_rwlock_trywrlock` is a LOCK or a BUSY event, as a mutex trylock
+is; `pthread_rwlock_tryrdlock` is an RDLOCK event or an RDBUSY event, which
+needs a write lock held (`partial_order_rwlock_try*`). Rwlocks stay rejected
+under `--deadlock-check`.
 
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
@@ -523,6 +524,12 @@ too, but a kind other than a constant that is neither recursive nor
 error-checking is rejected, since a LOCK event cannot model an owner's relock
 or the errors such a mutex returns (`partial_order_mutexattr*`,
 `partial_order_reject_mutexattr_recursive`).
+
+`pthread_detach` runs its operational model, so detaching a thread twice
+fails, whichever thread detaches first. Its result is rejected: the model
+returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
+that symex renames in its own thread order (`partial_order_detach*`,
+`partial_order_reject_detach_result`).
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 

@@ -47,14 +47,15 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("regression/python/intensive_a", names)
         self.assertEqual(plan["executors"]["producer"], ["unit: parses [x]", "csmith-kind"])
         executors = plan["executors"]
-        self.assertEqual(sorted(executors["c-and-tools"]),
-                         ["regression/esbmc/a[z3]", "regression/floats-regression/b"])
-        self.assertEqual(sorted(executors["cpp"]),
-                         ["regression/esbmc-cpp/cpp/c", "regression/esbmc-cpp11/lambda/d"])
+        native_names = set().union(*(set(executors[name]) for name in ci_selection.native_executors()))
+        self.assertEqual(native_names, {
+            "regression/esbmc/a[z3]", "regression/floats-regression/b",
+            "regression/esbmc-cpp/cpp/c", "regression/esbmc-cpp11/lambda/d"
+        })
         self.assertEqual(
             set(executors), {
-                "producer", "numpy", "python-1", "python-2", "python-3", "python-benchmarks", "cpp",
-                "c-and-tools"
+                "producer", "numpy", "python-1", "python-2", "python-3", "python-benchmarks",
+                *ci_selection.native_executors()
             })
         self.assertEqual(sorted(executors["numpy"]),
                          ["regression/numpy/t", "regression/numpy/u", "regression/numpy/v"])
@@ -66,7 +67,7 @@ class PlanTest(unittest.TestCase):
     def test_a_missing_shard_breaks_the_partition(self):
         plan = ci_selection.make_plan(self.build)
         parts = dict(plan["executors"])
-        del parts["cpp"]
+        del parts["native-1"]
         with self.assertRaisesRegex(SelectionError, "miss"):
             ci_selection.check_partition(plan["tests"], list(parts), parts)
 
@@ -74,12 +75,12 @@ class PlanTest(unittest.TestCase):
         plan = ci_selection.make_plan(self.build)
         parts = {e: list(n) for e, n in plan["executors"].items()}
         # Same count, but one test twice and another not at all.
-        parts["c-and-tools"] = parts["c-and-tools"][1:] + [parts["cpp"][0]]
+        parts["native-1"] = parts["native-1"][1:] + [parts["native-2"][0]]
         with self.assertRaisesRegex(SelectionError, "selected by"):
             ci_selection.check_partition(plan["tests"], list(parts), parts)
 
     def test_two_exclusion_options_are_anded(self):
-        # Why c-and-tools needs one union regex: two -LE exclude nothing.
+        # Why the native selection needs one union regex: two -LE exclude nothing.
         anded = ci_selection.show_only(self.build, ["-LE", "^numpy/$", "-LE", "^python/$"])
         union = ci_selection.show_only(self.build, ["-LE", "^(numpy/|python/)$"])
         self.assertEqual(len(anded), len(pr_suite()))
@@ -94,31 +95,33 @@ class PlanTest(unittest.TestCase):
 
     def test_restored_build_must_match_the_plan(self):
         plan = ci_selection.make_plan(self.build)
-        ci_selection.check_restored(plan, self.build, "c-and-tools")
+        ci_selection.check_restored(plan, self.build, "native-1")
         changed = pr_suite()
-        changed[3]["command"] = ["/bin/false"]
+        changed_name = plan["executors"]["native-1"][0]
+        next(test for test in changed if test["name"] == changed_name)["command"] = ["/bin/false"]
         ci_fixture.write_project(self.tmp.name, changed)
         ci_fixture.configure(self.tmp.name)
         with self.assertRaisesRegex(SelectionError, "differs"):
-            ci_selection.check_restored(plan, self.build, "c-and-tools")
+            ci_selection.check_restored(plan, self.build, "native-1")
 
     def test_memory_resources_are_preserved_in_the_plan(self):
         tests = pr_suite()
-        tests[3]["props"]["RESOURCE_GROUPS"] = "mem:8"
+        plan_name = ci_selection.make_plan(self.build)["executors"]["native-1"][0]
+        next(test for test in tests if test["name"] == plan_name)["props"]["RESOURCE_GROUPS"] = "mem:8"
         ci_fixture.write_project(self.tmp.name, tests)
         ci_fixture.configure(self.tmp.name)
         plan = ci_selection.make_plan(self.build)
-        record = plan["tests"][tests[3]["name"]]
+        record = plan["tests"][plan_name]
         self.assertEqual(record["resource_groups"][0]["requirements"], [{
             ".type": "mem",
             "slots": 8
         }])
-        ci_selection.check_restored(plan, self.build, "c-and-tools")
-        tests[3]["props"]["RESOURCE_GROUPS"] = "mem:4"
+        ci_selection.check_restored(plan, self.build, "native-1")
+        next(test for test in tests if test["name"] == plan_name)["props"]["RESOURCE_GROUPS"] = "mem:4"
         ci_fixture.write_project(self.tmp.name, tests)
         ci_fixture.configure(self.tmp.name)
         with self.assertRaisesRegex(SelectionError, "differs"):
-            ci_selection.check_restored(plan, self.build, "c-and-tools")
+            ci_selection.check_restored(plan, self.build, "native-1")
 
 
 class InventoryTest(unittest.TestCase):
@@ -158,21 +161,36 @@ class InventoryTest(unittest.TestCase):
             self.plan_of(tests)
 
     def test_an_empty_executor_is_rejected(self):
-        parts = {"producer": ["a"], "cpp": []}
-        with self.assertRaisesRegex(SelectionError, "cpp selects no test"):
+        parts = {"producer": ["a"], "native-1": []}
+        with self.assertRaisesRegex(SelectionError, "native-1 selects no test"):
             ci_selection.check_partition(["a"], list(parts), parts)
+
+    def test_fewer_native_tests_than_shards_is_rejected(self):
+        tests = [t for t in pr_suite() if t["name"] != "regression/esbmc/a[z3]"]
+        with self.assertRaisesRegex(SelectionError, "native-.* selects no test"):
+            self.plan_of(tests)
+
+    def test_retired_executors_are_rejected(self):
+        for executor in ("cpp", "c-and-tools"):
+            with self.subTest(executor=executor):
+                with self.assertRaisesRegex(SelectionError, "unknown executor"):
+                    ci_selection.selection_args(executor)
 
     def test_a_new_suite_lands_in_c_and_tools(self):
         tests = pr_suite() + [ci_fixture.regression("regression/brand-new/x", "brand-new/")]
         plan = self.plan_of(tests)
-        self.assertIn("regression/brand-new/x", plan["executors"]["c-and-tools"])
+        native = set().union(*(set(plan["executors"][name])
+                               for name in ci_selection.native_executors()))
+        self.assertIn("regression/brand-new/x", native)
 
     def test_a_new_cpp_standard_lands_in_cpp(self):
         tests = pr_suite() + [
             ci_fixture.regression("regression/esbmc-cpp26/cpp/x", "esbmc-cpp26/cpp/")
         ]
         plan = self.plan_of(tests)
-        self.assertIn("regression/esbmc-cpp26/cpp/x", plan["executors"]["cpp"])
+        native = set().union(*(set(plan["executors"][name])
+                               for name in ci_selection.native_executors()))
+        self.assertIn("regression/esbmc-cpp26/cpp/x", native)
 
     def test_labels_with_regex_characters_are_refused(self):
         with self.assertRaises(SelectionError):
