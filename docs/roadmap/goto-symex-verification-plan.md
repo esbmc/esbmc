@@ -13985,6 +13985,39 @@ is Θ(M), as the earlier entries say. Nothing in the engine changed. Not done:
 the nondet-read variant, the handover, `altera_jtaguart`, Bitwuzla, the Mode C
 proof.
 
+**Item 2, the read at a nondet member is quadratic by itself, and one resimplify
+of it is removed (2026-12-06, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04,
+LLVM 18, master `902a59fdf`).** The probe with `--stores 0` (the read alone,
+flags as above, `--smt-formula-only`, "Symex completed", one run each) is
+already superlinear on master: `arr` M = 256 / 512 / 1024 / 2048 0.149 / 0.429 /
+1.417 / 4.714 s, `int` 0.045 / 0.115 / 0.267 / 0.792 s. Per store the cost is
+linear (`arr` M = 512 / 1024, marginal store 1.2 / 2.2 s), so the stores
+entries above were partly measuring this read. Callgrind of the read at M = 512
+/ 1024: 6.6 G / 15.3 G instructions, with `expr2t::simplify` self cost x3.8.
+A counter on `expr2t::simplify` gave 1.27 M / 4.63 M / 17.7 M calls at M = 256 /
+512 / 1024, and 2.1 M of the 4.6 M at M = 512 were the second `simplify` that
+step 3 runs on the result of an `index` rewrite: `ports[0]` is an array-of
+whose element is the M-member constant struct, `index2t::do_simplify` returns
+that struct, and the walk then visits all of it, once per `ports[0].mK`. The
+element is an operand the walk has already simplified, so
+`resimplify_rewrite` returns it as is for an index into a constant array,
+vector or array-of. Same probe after: `arr` 0.097 / 0.294 / 0.944 / 2.810 s,
+`int` 0.030 / 0.078 / 0.198 / 0.474 s (calls 0.74 M / 2.53 M / 9.26 M at M =
+256 / 512 / 1024). The eight-store probe does not move (`arr` M = 512 7.56 s
+before, 7.51 s after), so this is not the Q5 fix. Still superlinear (x3.4 per
+doubling in calls): one `simplify` of the read's rhs, id `if`, makes 2.38 M
+calls at M = 512, about 4,650 per arm and growing with M, which fits each arm
+reading the M-member `ports` value as an unshared tree. Nothing memoises
+`simplify` by node. `q5_array_of_index{,_fail}` pin the verdicts and pass on
+master and with the change. `ctest -R 'q5_|q6_'` 31/31; 393 of 472 tests
+matching `q5_|q6_|github_9785|intptr|ptr_int|array_of|struct` ran before the
+cap, and the only failures (`github_8694_32bit_struct_copy`,
+`tuple_const_array_struct_member{,_fail}`) are the ones earlier entries
+record as failing on master here. Next step: a per-top-level-call memo of
+`simplify` over shared nodes (it must keep each key node alive, or an address
+can be reused within the call), then re-measure `arr` with stores. Not done:
+that, SV-COMP, Bitwuzla, the Mode C proof of the new branch.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
