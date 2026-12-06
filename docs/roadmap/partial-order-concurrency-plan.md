@@ -3,8 +3,7 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; deadlock checks through `pthread_exit`, and `--atomicity-check`,
-in review. Phase 0 is
+decision; `--atomicity-check` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -205,8 +204,13 @@ every other thread with events left, waiting on a held mutex or on a join.
 The other claims are checked on every prefix that reaches them: the claim's
 thread and its spawn have run that far, and the prefix reaches no HALT (a
 bound cut or a failed assumption). Condition waits, which wake at
-will here, and `pthread_exit`, which lets threads outlive main, are rejected
-under the check.
+will here, are rejected under the check.
+
+`pthread_exit` and `thrd_exit` are accepted under `--deadlock-check`. Main's
+call writes its end value as an event, and once that event is in the prefix
+main need not wait: the threads outlive it, and some thread must wait
+instead (`partial_order_deadlock_pthread_exit*`). `__ESBMC_terminate_thread`
+in user code records no end and stays rejected under the check.
 
 `--atomicity-check` is accepted. Its snapshot of a global and the assertion
 that the global still holds it are two read events, so the solver may place
@@ -512,8 +516,7 @@ accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
 rejects `mtx_timedlock`, whose model may wait forever where the call would
 time out, `cnd_wait` and `cnd_timedwait`, which wake at will here, and
-`thrd_exit` and `call_once`, as it rejects `pthread_exit` and
-`pthread_once` (`partial_order_deadlock_c11*`). On
+`call_once`, as it rejects `pthread_once` (`partial_order_deadlock_c11*`). On
 `partial_order_deadlock_c11_fail` the default reports no deadlock, since
 the model's `pthread_mutex_lock` is the variant without the check;
 `--partial-order` finds it.
