@@ -14,6 +14,7 @@
 #include <sstream>
 #include <map>
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 
 // The entry Python file: the first positional file on the command line.
@@ -718,6 +719,64 @@ void pytest_generator::clear()
   test_cases.clear();
   param_names.clear();
   function_name.clear();
+  input_names.clear();
+}
+
+void pytest_generator::record_input_names(const symex_target_equationt &eq)
+{
+  const auto names = input_source_names(eq);
+  std::lock_guard<std::mutex> lock(data_mutex);
+  input_names.insert(names.begin(), names.end());
+}
+
+/// Whether @p name says nothing of the input: empty, or the temporary a
+/// nondet_T() call fills.
+static bool is_generic_input_name(const std::string &name)
+{
+  static const std::unordered_set<std::string> generic = {
+    "",
+    "nondet_str",
+    "nondet_list",
+    "nondet_dict",
+    "nondet_int",
+    "nondet_float",
+    "nondet_bool"};
+  return generic.count(name) != 0;
+}
+
+/// The name of the first variable or parameter each nondet symbol is copied
+/// into. nondet_int() fills a `$nondet_int$` temporary first (#9923), so the
+/// step that draws the value names only the temporary (#10009).
+std::unordered_map<std::string, std::string>
+pytest_generator::input_source_names(const symex_target_equationt &target)
+{
+  // The nondet symbol each symbol was last assigned, by its unrenamed name.
+  std::unordered_map<std::string, std::string> origin;
+  std::unordered_map<std::string, std::string> names;
+  for (const auto &step : target.SSA_steps)
+  {
+    // A step sliced away from this path still names the input.
+    if (!step.is_assignment() || !is_symbol2t(step.lhs))
+      continue;
+    const expr2tc source = symex_slicet::get_nondet_symbol(step.rhs);
+    if (!source || !is_symbol2t(source))
+      continue;
+    const std::string source_name = to_symbol2t(source).thename.as_string();
+    std::string nondet = source_name;
+    if (!has_prefix(source_name, "nondet$"))
+    {
+      const auto it = origin.find(source_name);
+      if (it == origin.end())
+        continue;
+      nondet = it->second;
+    }
+    const symbol2t &lhs = to_symbol2t(step.lhs);
+    origin[lhs.thename.as_string()] = nondet;
+    const std::string name = clean_variable_name(lhs.get_symbol_name());
+    if (!is_generic_input_name(name))
+      names.emplace(nondet, name);
+  }
+  return names;
 }
 
 void pytest_generator::collect(
@@ -752,6 +811,14 @@ void pytest_generator::collect(
   // Extract nondet values from counterexample
   int checked_assignments = 0;
   int found_nondets = 0;
+  std::unordered_map<std::string, std::string> source_names =
+    input_source_names(target);
+  {
+    // Slicing for one goal may drop the step that copies an input, so the
+    // whole equation's names fill the gaps.
+    std::lock_guard<std::mutex> lock(data_mutex);
+    source_names.insert(input_names.begin(), input_names.end());
+  }
 
   for (auto const &SSA_step : target.SSA_steps)
   {
@@ -929,13 +996,16 @@ void pytest_generator::collect(
         continue;
       }
 
+      if (is_generic_input_name(var_name))
+      {
+        const auto named = source_names.find(sym.thename.as_string());
+        if (named != source_names.end())
+          var_name = named->second;
+      }
+
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
-      if (
-        var_name.empty() || var_name == "nondet_str" ||
-        var_name == "nondet_list" || var_name == "nondet_dict" ||
-        var_name == "nondet_int" || var_name == "nondet_float" ||
-        var_name == "nondet_bool")
+      if (is_generic_input_name(var_name))
       {
         // Generic nondet name - use argN format
         final_var_name = "arg" + std::to_string(current_param_names.size());

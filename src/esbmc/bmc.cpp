@@ -3601,6 +3601,9 @@ smt_resultt bmct::multi_property_check(
   smt_convt &runtime_solver,
   unsigned int truncated_loops)
 {
+  if (options.get_bool_option("generate-pytest-testcase"))
+    pytest_gen.record_input_names(eq);
+
   // Initial values
   smt_resultt final_result = P_UNSATISFIABLE;
   std::mutex result_mutex;
