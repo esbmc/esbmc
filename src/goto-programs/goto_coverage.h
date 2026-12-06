@@ -73,6 +73,7 @@ public:
   expr2tc gen_not_eq_expr(const expr2tc &lhs, const expr2tc &rhs);
   expr2tc gen_and_expr(const expr2tc &lhs, const expr2tc &rhs);
   expr2tc gen_not_expr(const expr2tc &expr) const;
+  expr2tc dead_guard(const expr2tc &guard) const;
   int get_total_instrument() const;
   int get_total_assert_instance() const;
   std::set<std::pair<std::string, std::string>> get_total_cond_assert() const;
