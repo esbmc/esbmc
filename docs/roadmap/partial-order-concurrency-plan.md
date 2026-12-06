@@ -1,12 +1,13 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a fix for missed violations on shared heap objects, and heap
-objects that spawned threads allocate and share, in review; a rejection of
-`--slice-assumes`, which gave false alarms, in review. Phase 0 is
-done, with the measurements below (§4), and the maintainer decided **go** on
+decision; a fix for missed violations on shared heap objects, heap objects
+that spawned threads allocate and share, and a rejection of
+`--slice-assumes`, which gave false alarms, merged; locks in global arrays,
+in review. Phase 0 is done, with the measurements below (§4), and the
+maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
@@ -43,7 +44,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-05.
+**Last updated:** 2026-12-06.
 
 ## 1. Goal
 
@@ -515,6 +516,11 @@ too, but a kind other than a constant that is neither recursive nor
 error-checking is rejected, since a LOCK event cannot model an owner's relock
 or the errors such a mutex returns (`partial_order_mutexattr*`,
 `partial_order_reject_mutexattr_recursive`).
+
+A mutex, spinlock or rwlock may be an element of a global array. Each
+element is a lock object of its own; a lock at a symbolic index is one
+event per element, under the condition that the index names it
+(`partial_order_mutex_array*`, `partial_order_deadlock_mutex_array*`).
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 

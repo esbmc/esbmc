@@ -2030,27 +2030,26 @@ bool execution_statet::partial_order_mutex(
   if (!cur_state->guard.is_false())
   {
     const bool wait = kind == lock_callt::wait;
-    const expr2tc sym =
-      mutex_object(call.operands.at(wait ? 1 : 0), instruction.location);
+    const auto mutexes =
+      mutex_objects(call.operands.at(wait ? 1 : 0), instruction.location);
     if (kind == lock_callt::trylock)
-      try_lock(call, sym);
+      try_lock(call, mutexes);
     else
     {
       if (kind == lock_callt::unlock || wait)
-        target->event(
-          cur_state->guard.as_expr(),
-          symex_targett::UNLOCK,
-          sym,
-          cur_state->source);
+        for (const auto &[cond, mutex] : mutexes)
+          target->event(
+            and_guard(cond), symex_targett::UNLOCK, mutex, cur_state->source);
       if (kind != lock_callt::unlock)
       {
         wait_forever_at_lock();
-        target->event(
-          cur_state->guard.as_expr(),
-          kind == lock_callt::read_lock ? symex_targett::RDLOCK
-                                        : symex_targett::LOCK,
-          sym,
-          cur_state->source);
+        for (const auto &[cond, mutex] : mutexes)
+          target->event(
+            and_guard(cond),
+            kind == lock_callt::read_lock ? symex_targett::RDLOCK
+                                          : symex_targett::LOCK,
+            mutex,
+            cur_state->source);
       }
       return_zero(call);
     }
@@ -2059,15 +2058,66 @@ bool execution_statet::partial_order_mutex(
   return true;
 }
 
-expr2tc execution_statet::mutex_object(expr2tc mutex, const locationt &location)
+expr2tc execution_statet::and_guard(const expr2tc &cond) const
+{
+  const expr2tc guard = cur_state->guard.as_expr();
+  return is_true(cond) ? guard : and2tc(guard, cond);
+}
+
+bool execution_statet::mutex_parts(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (is_symbol2t(obj))
+  {
+    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
+      return false;
+    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    return true;
+  }
+  if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
+    return false;
+  const index2t &index = to_index2t(obj);
+  const expr2tc &size = to_array_type(index.source_value->type).array_size;
+  std::vector<std::pair<expr2tc, expr2tc>> arrays;
+  if (
+    is_nil_expr(size) || !is_constant_int2t(size) ||
+    !mutex_parts(index.source_value, cond, arrays))
+    return false;
+  for (const auto &[array_cond, array] : arrays)
+  {
+    const auto element = [&](const BigInt &i) {
+      return symbol2tc(
+        obj->type,
+        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+    };
+    if (is_constant_int2t(index.index))
+    {
+      parts.emplace_back(
+        array_cond, element(to_constant_int2t(index.index).value));
+      continue;
+    }
+    for (BigInt i = 0; i < to_constant_int2t(size).value; ++i)
+    {
+      const expr2tc is_i =
+        equality2tc(index.index, constant_int2tc(index.index->type, i));
+      parts.emplace_back(
+        is_true(array_cond) ? is_i : and2tc(array_cond, is_i), element(i));
+    }
+  }
+  return true;
+}
+
+std::vector<std::pair<expr2tc, expr2tc>>
+execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
   cur_state->rename(mutex);
   simplify(mutex);
-  const expr2tc obj =
-    is_address_of2t(mutex) ? to_address_of2t(mutex).ptr_obj : expr2tc();
+  std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    is_nil_expr(obj) || !is_symbol2t(obj) ||
-    !is_partial_order_global(ns, to_symbol2t(obj).thename))
+    !is_address_of2t(mutex) ||
+    !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
       "--partial-order needs a mutex that is a global known during "
@@ -2075,25 +2125,30 @@ expr2tc execution_statet::mutex_object(expr2tc mutex, const locationt &location)
       location.as_string());
     abort();
   }
-  return symbol2tc(obj->type, to_symbol2t(obj).thename);
+  return objects;
 }
 
 void execution_statet::try_lock(
   const code_function_call2t &call,
-  const expr2tc &mutex)
+  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes)
 {
   expr2tc taken = symbol2tc(
     get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
   // An L2 name, which renaming the assignment below leaves as it is.
   cur_state->rename(taken);
-  const expr2tc guard = cur_state->guard.as_expr();
-  target->event(
-    and2tc(guard, taken), symex_targett::LOCK, mutex, cur_state->source);
-  target->event(
-    and2tc(guard, not2tc(taken)),
-    symex_targett::BUSY,
-    mutex,
-    cur_state->source);
+  for (const auto &[cond, mutex] : mutexes)
+  {
+    target->event(
+      and2tc(and_guard(cond), taken),
+      symex_targett::LOCK,
+      mutex,
+      cur_state->source);
+    target->event(
+      and2tc(and_guard(cond), not2tc(taken)),
+      symex_targett::BUSY,
+      mutex,
+      cur_state->source);
+  }
   if (is_nil_expr(call.ret))
     return;
   expr2tc ret = call.ret;
