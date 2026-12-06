@@ -827,7 +827,8 @@ bool esbmc_parseoptionst::process_goto_program(
     goto_loop_simplify(goto_functions, options);
 
     if (options.get_bool_option("atomicity-check"))
-      goto_atomicity_check(goto_functions, ns, context);
+      goto_atomicity_check(
+        goto_functions, ns, context, options.get_bool_option("partial-order"));
 
     // Process function contracts if enabled
     bool has_enforce = cmdline.isset("enforce-contract");

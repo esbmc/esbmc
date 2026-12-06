@@ -1,4 +1,5 @@
 #include <goto-programs/goto_atomicity_check.h>
+#include <goto-programs/partial_order_scope.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
@@ -7,8 +8,14 @@
 class goto_atomicity_checkt
 {
 public:
-  goto_atomicity_checkt(const namespacet &_ns, contextt &_context)
-    : ns(_ns), context(_context), tmp_sym("goto_atomicity::")
+  goto_atomicity_checkt(
+    const namespacet &_ns,
+    contextt &_context,
+    bool partial_order)
+    : ns(_ns),
+      context(_context),
+      partial_order(partial_order),
+      tmp_sym("goto_atomicity::")
   {
   }
 
@@ -20,6 +27,7 @@ public:
 private:
   const namespacet &ns;
   contextt &context;
+  const bool partial_order;
   symbol_generator tmp_sym;
 
   /// Returns true iff the named symbol is a global (static_lifetime or
@@ -58,6 +66,8 @@ bool goto_atomicity_checkt::is_global(const irep_idt &id) const
 {
   if (id == "__ESBMC_alloc" || id == "__ESBMC_alloc_size")
     return false;
+  if (partial_order)
+    return is_partial_order_global(ns, id);
   const symbolt *sym = ns.lookup(id);
   if (!sym)
     return false;
@@ -309,9 +319,10 @@ void goto_atomicity_checkt::check(goto_programt &program)
 void goto_atomicity_check(
   goto_functionst &goto_functions,
   const namespacet &ns,
-  contextt &context)
+  contextt &context,
+  bool partial_order)
 {
-  goto_atomicity_checkt checker(ns, context);
+  goto_atomicity_checkt checker(ns, context, partial_order);
   for (auto &kv : goto_functions.function_map)
     if (!kv.second.body.empty())
       checker.check(kv.second.body);

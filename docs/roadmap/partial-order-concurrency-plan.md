@@ -212,6 +212,12 @@ main need not wait: the threads outlive it, and some thread must wait
 instead (`partial_order_deadlock_pthread_exit*`). `__ESBMC_terminate_thread`
 in user code records no end and stays rejected under the check.
 
+`--atomicity-check` is accepted. Its snapshot of a global and the assertion
+that the global still holds it are two read events, so the solver may place
+another thread's write between them. Only event objects are checked, since
+symex renames the operational model's state in thread order
+(`partial_order_atomicity*`).
+
 `--lock-order-check` is accepted. Its operational model asserts at each
 `pthread_mutex_unlock` that the mutex is held, and so does
 `--deadlock-check`'s; symex records that claim with the UNLOCK event, and

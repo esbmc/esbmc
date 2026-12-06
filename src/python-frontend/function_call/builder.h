@@ -107,6 +107,7 @@ private:
 
   /// For `recv.method(...)`: the AttributeError of a None receiver or the
   /// str-method lowering, or nil when neither applies.
+  bool receiver_is_untyped_name() const;
   exprt build_method_call_on_receiver() const;
   exprt build_attribute_call() const;
 

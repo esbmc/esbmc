@@ -653,6 +653,7 @@ private:
   /// and for none when that binding is not known.
   const symbolt *find_callee_symbol(const std::string &func_symbol_id);
   bool receiver_is_literal() const;
+  bool caller_is_method_of(const std::vector<std::string> &classes) const;
   void reject_unresolved_user_method(const std::string &method_name) const;
   void flag_unresolved_method_call(
     const std::string &method_name,

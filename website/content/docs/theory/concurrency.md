@@ -156,7 +156,7 @@ elements and fields of arrays and structs; `--data-races-check-only` runs as
 `--incremental-bmc` or `--falsification`
 ([#11125](https://github.com/esbmc/esbmc/pull/11125)), and is rejected with
 `--schedule`, `--incremental-context-bound`, `--state-hashing`,
-`--k-induction`, `--termination`, `--atomicity-check`,
+`--k-induction`, `--termination`,
 `--ltl`, `--interval-symex-assert`, `--k-induction-parallel`,
 `--interactive-ileaves` and `--falsify-context-bound`. Because `--sv-comp` sets
 `--falsify-context-bound` for a program that starts a thread, `--sv-comp
