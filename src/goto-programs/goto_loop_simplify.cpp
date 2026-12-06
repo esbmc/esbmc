@@ -3,6 +3,7 @@
 #include <goto-programs/loopst.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
+#include <util/base/prefix.h>
 #include <unordered_set>
 
 namespace
@@ -597,6 +598,134 @@ bool is_top_test_loop(inst_iter loop_head, inst_iter loop_exit)
          *loop_head->targets.begin() == std::next(loop_exit);
 }
 
+/// The builtins that atomically store their second argument and return the
+/// value they replaced.
+bool is_atomic_exchange(const expr2tc &function)
+{
+  if (!is_symbol2t(function))
+    return false;
+  const std::string name = to_symbol2t(function).thename.as_string();
+  return has_prefix(name, "c:@F@__atomic_exchange_n") ||
+         has_prefix(name, "c:@F@__c11_atomic_exchange") ||
+         has_prefix(name, "c:@F@__sync_lock_test_and_set");
+}
+
+bool inside(inst_iter it, inst_iter loop_head, inst_iter loop_exit)
+{
+  for (inst_iter i = loop_head;; ++i)
+  {
+    if (i == it)
+      return true;
+    if (i == loop_exit)
+      return false;
+  }
+}
+
+/// An instruction that neither computes nor transfers control.
+bool is_inert(const goto_programt::instructiont &i)
+{
+  return i.is_location() || i.is_skip() || i.is_decl() || i.type == DEAD;
+}
+
+/// A jump from inside [loop_head, loop_exit] to one target outside it.
+bool leaves_loop(inst_iter it, inst_iter loop_head, inst_iter loop_exit)
+{
+  return it->is_goto() && it->targets.size() == 1 &&
+         !inside(*it->targets.begin(), loop_head, loop_exit);
+}
+
+/// Finds, in the loop [loop_head, loop_exit), its one atomic exchange and,
+/// after it, its one test that leaves the loop; anything else but
+/// declarations makes it some other loop.
+bool exchange_loop_shape(
+  inst_iter loop_head,
+  inst_iter loop_exit,
+  inst_iter none,
+  inst_iter &exchange,
+  inst_iter &test)
+{
+  exchange = test = none;
+  for (inst_iter it = loop_head; it != loop_exit; ++it)
+  {
+    if (it != loop_head && it->is_target())
+      return false;
+    if (is_inert(*it))
+      continue;
+    if (
+      it->is_function_call() && exchange == none &&
+      is_atomic_exchange(to_code_function_call2t(it->code).function))
+      exchange = it;
+    else if (
+      exchange != none && test == none && leaves_loop(it, loop_head, loop_exit))
+      test = it;
+    else
+      return false;
+  }
+  return test != none;
+}
+
+/// Whether \p call stores a constant and \p guard reads only what it
+/// returned. A typecast reads the rounding mode, which the loop leaves alone.
+bool stores_constant_tests_result(
+  const code_function_call2t &call,
+  const expr2tc &guard)
+{
+  if (!is_symbol2t(call.ret) || call.operands.size() < 2)
+    return false;
+  name_set stored, tested;
+  collect_symbol_names(call.operands[1], stored);
+  collect_symbol_names(guard, tested);
+  stored.erase("c:@__ESBMC_rounding_mode");
+  tested.erase("c:@__ESBMC_rounding_mode");
+  return stored.empty() && tested == name_set{to_symbol2t(call.ret).thename};
+}
+
+/// A wait loop `while (exchange(p, v) <test>);`, whose body is one atomic
+/// exchange of a constant into a local and a test of that local that leaves
+/// the loop. An iteration that stays read `v` back, so it changed nothing
+/// and the next one starts from the same state: cut it with `assume(old !=
+/// v)`, which leaves a lock taken by another thread for that thread to
+/// release before this one tries (#9663).
+bool cut_idle_exchange(
+  goto_programt &body,
+  inst_iter loop_head,
+  inst_iter loop_exit)
+{
+  inst_iter exchange, test;
+  if (
+    !is_true(loop_exit->guard) ||
+    !loop_head_has_only_backedge_predecessor(body, loop_head, loop_exit) ||
+    !exchange_loop_shape(
+      loop_head, loop_exit, body.instructions.end(), exchange, test))
+    return false;
+
+  const code_function_call2t &call = to_code_function_call2t(exchange->code);
+  if (!stores_constant_tests_result(call, test->guard))
+    return false;
+
+  goto_programt::instructiont cut(ASSUME);
+  cut.guard =
+    notequal2tc(call.ret, typecast2tc(call.ret->type, call.operands[1]));
+  cut.location = loop_exit->location;
+  cut.function = loop_exit->function;
+  body.instructions.insert(std::next(test), cut);
+  return true;
+}
+
+/// cut_idle_exchange on every loop of \p body. Under --termination a thread
+/// that spins forever is the verdict, so nothing is cut.
+bool cut_idle_exchange_loops(goto_programt &body, const optionst &options)
+{
+  if (options.get_bool_option("termination"))
+    return false;
+  bool changed = false;
+  for (inst_iter it = body.instructions.begin(); it != body.instructions.end();
+       ++it)
+    if (it->is_backwards_goto() && it->targets.size() == 1)
+      changed |= cut_idle_exchange(body, *it->targets.begin(), it);
+  return changed;
+}
+
 /// One pass over a function. Returns true iff any loop was erased (so
 /// the caller can iterate to fixpoint).
 bool simplify_function_once(
@@ -608,7 +737,7 @@ bool simplify_function_once(
     return false;
 
   goto_programt &body = fn.body;
-  bool changed = false;
+  bool changed = cut_idle_exchange_loops(body, options);
 
   for (inst_iter it = body.instructions.begin(); it != body.instructions.end();
        ++it)
