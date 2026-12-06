@@ -1,18 +1,13 @@
 #include <goto-programs/goto_statistics.h>
-#include <algorithm>
 #include <util/base/filesystem.h>
 #include <util/message/message.h>
 
 namespace
 {
-bool is_library_source(std::string file)
+bool is_library_source(const std::string &file)
 {
-  if (file_operations::is_bundled_source(file))
-    return true;
-
-  std::replace(file.begin(), file.end(), '\\', '/');
-  return file.find("/c2goto/library/") != std::string::npos ||
-         file.find("/esbmc-python-astgen-") != std::string::npos;
+  return file_operations::is_model_source(file) ||
+         file.find("esbmc-python-astgen-") != std::string::npos;
 }
 } // namespace
 
