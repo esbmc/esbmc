@@ -226,8 +226,8 @@ def _selected_aliases(module, values, attributes, replaced, called_among=None):
         compared = values if called_among is None else ()
         # One value is enough for a conditional, which the converter cannot
         # read as that value: `m = pkg if c else pkg` (#9935).
-        chooses = len(leaves) > 1 or any(isinstance(a.value, ast.IfExp) for a in assigns)
-        if (not chooses or sites[name] != len(assigns) or id(assigns[0]) in replaced
+        if (len(leaves) < 2 and not any(isinstance(a.value, ast.IfExp) for a in assigns)
+                or sites[name] != len(assigns) or id(assigns[0]) in replaced
                 or not _reads_are_late_uses(module, name, compared, attributes)):
             continue
         ordered = sorted(leaves)
