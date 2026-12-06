@@ -3450,3 +3450,13 @@ failed assertion, abort, invariant violation or signal compared.
 With §8.62 and §8.63, the C, C++ and Python suites have run under an
 assert-enabled build with the flag forced on under both Z3 and Bitwuzla. Not
 measured: SV-COMP. The Phase 3 gate stays unmet on it.
+
+### 8.65 Phase 3: SV-COMP run dispatched on master `85749da12`
+
+`Run Benchexec`, mode Full, `svcomp27-freeze`, 900 s, validation off, on
+master, started 2026-12-05. Without the flag:
+https://github.com/esbmc/esbmc/actions/runs/47495421820. With
+`--field-sensitive-ssa` in `ESBMC_OPTS`:
+https://github.com/esbmc/esbmc/actions/runs/47495423634. Results are not in
+yet; the Phase 3 gate stays unmet on SV-COMP until the per-task diff is
+recorded here.
