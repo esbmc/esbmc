@@ -1,5 +1,0 @@
-CORE
-main.c
---partial-order
-^ERROR: --partial-order does not support a call to pthread_rwlock_tryrdlock yet, at file .*main\.c line 5 column 7 function main$
-\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

@@ -1,0 +1,19 @@
+on:
+  workflow_call:
+
+jobs:
+  check:
+    name: Check Python regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install the Python runtime
+      run: PATH="/bin:$PATH" scripts/ci/linux-runtime.sh python
+    - name: Check Python regression tests
+      run: |
+        set -o pipefail
+        export PATH="/bin:$PATH"
+        python3 -c 'import importlib.metadata as m, pathlib; [m.version(n.strip()) for n in pathlib.Path("scripts/python-requirements.txt").read_text().splitlines() if n.strip() and not n.lstrip().startswith("#")]'
+        ./scripts/check_python_tests.sh | tee cpython-check.log
+        grep -q '^>>> Testing' cpython-check.log

@@ -38,6 +38,7 @@ void ssa_step_algorithm::run_on_step(symex_target_equationt::SSA_stept &step)
   case ssa_type::UNLOCK:
   case ssa_type::BUSY:
   case ssa_type::RDLOCK:
+  case ssa_type::RDBUSY:
   case ssa_type::HALT:
     run_on_event(step);
     break;
