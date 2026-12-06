@@ -815,6 +815,12 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// An int read of an element that may be stored as a float: a whole float
+  /// reads as the int it equals, and any other float is refused by an
+  /// assertion, since an int cannot hold it.
+  exprt
+  int_or_whole_float_element(const exprt &pyobject_expr, const typet &int_type);
+
   /**
    * @brief Infer the element type of a list literal AST node, accounting for
    * the int->float promotion applied at construction.
