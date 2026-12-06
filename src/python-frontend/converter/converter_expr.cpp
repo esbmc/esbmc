@@ -2195,12 +2195,18 @@ std::optional<exprt> python_converter::try_dispatch_dunder_getitem(
       "__getitem__",
       nlohmann::json::array({slice}));
 
+  const std::string class_name = instance_class_name(element["value"]);
+  if (
+    std::optional<nlohmann::json> bounds =
+      model_slice_bounds(class_name, "__getitem_slice__", slice))
+    return get_function_call(build_dunder_call(
+      element["value"], "__getitem_slice__", *bounds, element));
+
   nlohmann::json args = nlohmann::json::array();
   args.push_back(slice);
   nlohmann::json call_node = build_dunder_call(
     element["value"],
-    keyed_dunder_name(
-      instance_class_name(element["value"]), "__getitem__", slice),
+    keyed_dunder_name(class_name, "__getitem__", slice),
     args,
     element);
   return get_function_call(call_node);
