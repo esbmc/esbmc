@@ -733,7 +733,7 @@ void python_converter::refuse_misaligned_self_calls() const
       refuse_misaligned_self_call(*call, ns);
   };
   symbol_table_.foreach_operand_in_order([&](const symbolt &s) {
-    if (s.get_type().is_code())
+    if (is_code_type(migrate_symbol_type(s)))
       visit(s.get_value());
   });
 }

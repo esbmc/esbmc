@@ -5500,3 +5500,19 @@ Mutation check: negating the predicate fails 43 of those 50 tests. No new test.
 
 Not changed: the `initialization()` test at `clang_c_main.cpp:50`, which needs the legacy type
 attribute. Not run: SV-COMP, other solvers, the full suite.
+
+## 121. The Python misaligned-self check reads the IREP2 symbol type (2026-12-06)
+
+`refuse_misaligned_self_calls` in `converter_class.cpp` selects function symbols with
+`is_code_type(migrate_symbol_type(s))` instead of `s.get_type().is_code()`. The symbol table is
+built by the Python frontend, never read from a CBMC binary (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 300 Python programs
+(`python/*/main.py`); unit tests 1044/1044; `regression/python` class, global, static, self, init,
+inherit, method and module tests pass 140/142 (the two failures, `class10` and `class12`, need
+`--bitwuzla`). Negating the predicate fails `github_8408_later_base_unsupported`. No new test.
+
+Not changed: the static-initialisation loops in `python_converter.cpp` and
+`ld-frontend/ir_gen/ld_converter.cpp`. Negating the Python one changed no verdict, so it is
+unpinned. The LD frontend was not built, so that site is unverified. Not run: SV-COMP, other
+solvers, the full suite.
