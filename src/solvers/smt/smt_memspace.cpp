@@ -1,4 +1,5 @@
 #include <sstream>
+#include <unordered_set>
 #include <utility>
 #include <solvers/smt/array_conv.h>
 #include <solvers/smt/smt_solver.h>
@@ -139,9 +140,12 @@ void smt_solver_baset::note_pointer_provenance(
   const int_provenancet p = int_provenance(rhs);
   if (p == int_provenancet::none)
     return;
-  int_provenancet &recorded =
-    (*symbol_provenance)[to_symbol2t(lhs).get_symbol_name()];
+  const irep_idt &name = to_symbol2t(lhs).get_symbol_name();
+  int_provenancet &recorded = (*symbol_provenance)[name];
   recorded = std::max(recorded, p);
+  auto [definition, first] = provenance_definitions.emplace(name, rhs);
+  if (!first)
+    definition->second = expr2tc();
 }
 
 static bool may_hold_pointer(const type2tc &type)
@@ -237,6 +241,162 @@ bool smt_solver_baset::may_be_int_offset(const expr2tc &e) const
   return !symbol_provenance || int_provenance(e) == int_provenancet::offset;
 }
 
+struct smt_solver_baset::provenance_memot
+{
+  std::unordered_map<const expr2t *, provenance_tagt> exprs;
+  std::unordered_map<irep_idt, provenance_tagt, irep_id_hash> symbols;
+  std::unordered_set<irep_idt, irep_id_hash> open;
+};
+
+namespace
+{
+using tagt = smt_solver_baset::provenance_tagt;
+
+tagt member_tag(const tagt &t, unsigned int i)
+{
+  return t.members.empty() ? tagt{t.base, t.offset, {}} : t.members[i];
+}
+
+void spread(tagt &t, std::size_t count)
+{
+  if (t.members.empty())
+    t.members.assign(count, tagt{t.base, t.offset, {}});
+}
+
+std::optional<unsigned int>
+struct_member_index(const type2tc &type, const expr2tc &name)
+{
+  if (!is_struct_type(type) || !is_constant_string2t(name))
+    return std::nullopt;
+  return struct_union_get_component_number(
+    type, to_constant_string2t(name).value);
+}
+} // namespace
+
+/* The whole value's tags: any member may carry the pointer. */
+static void join_members(smt_solver_baset &s, tagt &t)
+{
+  smt_solver_baset::ast_vec base, offset;
+  for (const tagt &m : t.members)
+  {
+    base.push_back(m.base);
+    offset.push_back(m.offset);
+  }
+  t.base = s.make_n_ary_or(base);
+  t.offset = s.make_n_ary_or(offset);
+}
+
+static tagt ite_tag(smt_solver_baset &s, smt_astt c, tagt a, tagt b)
+{
+  tagt r{s.mk_ite(c, a.base, b.base), s.mk_ite(c, a.offset, b.offset), {}};
+  if (a.members.empty() && b.members.empty())
+    return r;
+  const std::size_t n = std::max(a.members.size(), b.members.size());
+  spread(a, n);
+  spread(b, n);
+  if (a.members.size() != b.members.size())
+    return r;
+  for (std::size_t i = 0; i < n; ++i)
+    r.members.push_back(ite_tag(s, c, a.members[i], b.members[i]));
+  return r;
+}
+
+smt_solver_baset::provenance_tagt smt_solver_baset::symbol_provenance_tag(
+  const irep_idt &name,
+  provenance_memot &memo)
+{
+  const smt_astt yes = mk_smt_bool(true), no = mk_smt_bool(false);
+  auto cls = symbol_provenance->find(name);
+  if (cls == symbol_provenance->end())
+    return {no, no, {}};
+  if (auto it = memo.symbols.find(name); it != memo.symbols.end())
+    return it->second;
+  auto def = provenance_definitions.find(name);
+  if (
+    def == provenance_definitions.end() || is_nil_expr(def->second) ||
+    memo.open.count(name))
+    // No single definition to follow: what the static pass recorded.
+    return {yes, cls->second == int_provenancet::offset ? yes : no, {}};
+  memo.open.insert(name);
+  const provenance_tagt r = provenance_tag(def->second, memo);
+  memo.open.erase(name);
+  return memo.symbols[name] = r;
+}
+
+std::optional<smt_solver_baset::provenance_tagt>
+smt_solver_baset::struct_provenance_tag(
+  const expr2tc &x,
+  provenance_memot &memo)
+{
+  if (is_member2t(x))
+  {
+    const member2t &m = to_member2t(x);
+    auto i = struct_union_get_component_number(m.source_value->type, m.member);
+    if (!is_struct_type(m.source_value->type) || !i)
+      return std::nullopt;
+    return member_tag(provenance_tag(m.source_value, memo), *i);
+  }
+  if (is_with2t(x))
+  {
+    auto i = struct_member_index(x->type, to_with2t(x).update_field);
+    if (!i)
+      return std::nullopt;
+    provenance_tagt r = provenance_tag(to_with2t(x).source_value, memo);
+    spread(r, to_struct_type(x->type).members.size());
+    r.members[*i] = provenance_tag(to_with2t(x).update_value, memo);
+    join_members(*this, r);
+    return r;
+  }
+  if (!is_constant_struct2t(x))
+    return std::nullopt;
+  provenance_tagt r{nullptr, nullptr, {}};
+  for (const expr2tc &op : to_constant_struct2t(x).datatype_members)
+    r.members.push_back(provenance_tag(op, memo));
+  join_members(*this, r);
+  return r;
+}
+
+smt_solver_baset::provenance_tagt
+smt_solver_baset::provenance_tag(const expr2tc &x, provenance_memot &memo)
+{
+  const smt_astt yes = mk_smt_bool(true), no = mk_smt_bool(false);
+  if (!x)
+    return {no, no, {}};
+  if (auto it = memo.exprs.find(x.get()); it != memo.exprs.end())
+    return it->second;
+
+  provenance_tagt r{no, no, {}};
+  if (is_symbol2t(x))
+    r = symbol_provenance_tag(to_symbol2t(x).get_symbol_name(), memo);
+  else if (makes_pointer_from_integer(x))
+    r = {yes, no, {}};
+  else if (is_if2t(x))
+    r = ite_tag(
+      *this,
+      convert_ast(to_if2t(x).cond),
+      provenance_tag(to_if2t(x).true_value, memo),
+      provenance_tag(to_if2t(x).false_value, memo));
+  else if (auto s = struct_provenance_tag(x, memo))
+    r = *s;
+  else
+  {
+    ast_vec base, offset;
+    for (const expr2tc &op : value_operands(x))
+    {
+      const provenance_tagt t = provenance_tag(op, memo);
+      base.push_back(t.base);
+      offset.push_back(t.offset);
+    }
+    r.base = make_n_ary_or(base);
+    r.offset = make_n_ary_or(offset);
+    // Arithmetic over such a pointer can carry it, still INVALID, to a real
+    // object's address.
+    if ((is_add2t(x) || is_sub2t(x)) && is_pointer_type(x->type))
+      r = {no, mk_or(r.base, r.offset), {}};
+  }
+  return memo.exprs[x.get()] = r;
+}
+
 /* Offsetting a pointer made from an integer outside every object keeps it in
  * INVALID, so it differs from a pointer into a real object at the same address
  * (#10905). Such a pointer's object is one convert_typecast_to_ptr() named; a
@@ -259,6 +419,7 @@ void smt_solver_baset::close_ptr_eq_sites()
     }
 
     ast_vec from_integer;
+    provenance_memot memo;
     for (const auto &[side, offset] :
          {std::pair{&site.side1, site.offset1},
           std::pair{&site.side2, site.offset2}})
@@ -269,8 +430,11 @@ void smt_solver_baset::close_ptr_eq_sites()
       ast_vec names;
       for (const int_to_ptr_objectt &c : int_to_ptr_objects)
         names.push_back(obj->eq(this, c.object));
-      from_integer.push_back(
-        mk_and(obj->eq(this, invalid), make_n_ary_or(names)));
+      const smt_astt path_offset = symbol_provenance
+                                     ? provenance_tag(*side, memo).offset
+                                     : mk_smt_bool(true);
+      from_integer.push_back(mk_and(
+        path_offset, mk_and(obj->eq(this, invalid), make_n_ary_or(names))));
     }
     smt_astt same_address = convert_ast(equality2tc(
       typecast2tc(addr_type, site.side1), typecast2tc(addr_type, site.side2)));
