@@ -8071,6 +8071,10 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // Check if we're in any method of the target class
         for (const auto &check_class : possible_classes)
         {
+          // An unknown class is the fallback "", which a module-level caller's
+          // empty function name would otherwise match (#8915).
+          if (check_class.empty())
+            continue;
           // We're in the same class if:
           // - current function is the class name (constructor)
           // - current function is __init__
