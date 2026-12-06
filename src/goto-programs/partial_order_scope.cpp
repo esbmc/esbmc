@@ -524,14 +524,11 @@ private:
   bool check_deadlock_call(const std::string &name) const
   {
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // reads as a bound cut; the deadlock claim would take a pending trylock
-    // for a waiting lock.
+    // reads as a bound cut.
     if (
       deadlocks &&
       (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once" || name == "pthread_mutex_trylock" ||
-       name == "pthread_spin_trylock" || name == "pthread_rwlock_tryrdlock" ||
-       name == "pthread_rwlock_trywrlock" || name.starts_with("sem_")))
+       name == "pthread_once" || name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }

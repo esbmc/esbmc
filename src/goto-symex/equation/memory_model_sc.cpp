@@ -171,6 +171,7 @@ void memory_model_sct::start(symex_target_equationt::SSA_stepst &steps)
   unlocks.clear();
   busy.clear();
   rwlocks.clear();
+  trylocks.clear();
   in_atomic.clear();
   constraints.clear();
   claims.clear();
@@ -232,8 +233,13 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
       rwlocks.insert(object_of(step));
       [[fallthrough]];
     case symex_targett::BUSY:
+    {
       busy[object_of(step)].push_back(id);
+      // A trylock records its LOCK or RDLOCK right before its BUSY.
+      const std::vector<size_t> &mine = per_thread[step.source.thread_nr];
+      trylocks.insert(mine[mine.size() - 2]);
       break;
+    }
     default:
       break;
     }
@@ -734,7 +740,8 @@ void memory_model_sct::claim_no_deadlock()
 
 /// Whether \p id, pending at the stop time, cannot run: it locks a mutex
 /// whose last lock in the prefix has no release after it, read-locks a rwlock
-/// whose write lock has none, or joins a thread with events left.
+/// whose write lock has none, or joins a thread with events left. A trylock
+/// that would wait returns EBUSY instead, which its BUSY event covers.
 expr2tc memory_model_sct::waits(size_t id) const
 {
   const symex_target_equationt::SSA_stept &step = *events[id].step;
@@ -745,7 +752,9 @@ expr2tc memory_model_sct::waits(size_t id) const
       unfinished.push_back(and2tc(names, not2tc(finished(k))));
     return disjunction(unfinished);
   }
-  if (step.type != symex_targett::LOCK && step.type != symex_targett::RDLOCK)
+  if (
+    (step.type != symex_targett::LOCK && step.type != symex_targett::RDLOCK) ||
+    trylocks.count(id))
     return gen_false_expr();
   return held(
     object_of(step),

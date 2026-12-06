@@ -3,7 +3,7 @@
 **Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; rwlocks under `--deadlock-check` in review. Phase 0 is
+decision; rwlocks and trylocks under `--deadlock-check` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -13,10 +13,10 @@ in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
-elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks
-and joins, also under `--data-races-check-only`. Its counterexamples list steps
-in the order the solver's clocks give them, and its violation witnesses carry
-thread ids.
+elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
+rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
+counterexamples list steps in the order the solver's clocks give them, and its
+violation witnesses carry thread ids.
 A loop or recursion cut by `--no-unwinding-assertions` stops only its own
 thread and the threads that wait for it, and so does a lock on a mutex that
 is never released. An access inside an atomic section races with a plain
@@ -476,8 +476,10 @@ dereferences a pointer, and a statement that reads two parts of one
 
 `pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
-before it with no release in between. `--deadlock-check` rejects it, since its
-claim would take a pending trylock for a waiting lock (`partial_order_trylock*`).
+before it with no release in between (`partial_order_trylock*`). Under
+`--deadlock-check` a pending trylock never waits, since it would return
+`EBUSY`; this holds for spinlock and rwlock trylocks too
+(`partial_order_deadlock_*trylock*`).
 
 `pthread_spin_lock`, `pthread_spin_unlock` and `pthread_spin_trylock` on a
 global spinlock are the LOCK, UNLOCK and trylock events of a mutex; a thread
@@ -491,8 +493,7 @@ only the holder's thread releases a rwlock (`partial_order_rwlock*`).
 is; `pthread_rwlock_tryrdlock` is an RDLOCK event or an RDBUSY event, which
 needs a write lock held (`partial_order_rwlock_try*`). Under
 `--deadlock-check` a pending read lock waits only for a write lock that has
-no release, so two readers never deadlock; the rwlock trylocks stay rejected
-under it (`partial_order_deadlock_rwlock*`).
+no release, so two readers never deadlock (`partial_order_deadlock_rwlock*`).
 
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
