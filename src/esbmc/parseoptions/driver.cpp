@@ -192,7 +192,10 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// inductive step and the checks that need a scheduler are out of its scope.
 /// The --smt-symex-* and --smt-thread-guard questions are asked before the
 /// memory model rewrites the guards of the steps already encoded, so a join
-/// on a thread that aborted still returned.
+/// on a thread that aborted still returned. --slice-assumes would drop the
+/// memory model's constraints, which come first in the equation: the slicer's
+/// one reverse pass keeps an assumption only if a later step already reads one
+/// of its symbols.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -213,7 +216,8 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "smt-symex-guard",
         "smt-symex-assert",
         "smt-symex-assume",
-        "smt-thread-guard"})
+        "smt-thread-guard",
+        "slice-assumes"})
     if (cmdline.isset(incompatible))
     {
       log_error("--partial-order cannot be combined with --{}", incompatible);
@@ -766,7 +770,8 @@ int esbmc_parseoptionst::doit()
     // uninitialised DECL with a nondet ASSIGN and erase the property.
     if (cmdline.isset("uninitialised-vars-check"))
       goto_preprocess_algorithms.emplace_back(
-        std::make_unique<goto_check_uninit_vars>(context));
+        std::make_unique<goto_check_uninit_vars>(
+          context, cmdline.isset("conv-assert-to-assume")));
 
     // Unchecked-return-value check (CWE-252). Runs as a preprocessing
     // algorithm so the inserted ASSERTs participate in the same path-

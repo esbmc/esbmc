@@ -1,5 +1,6 @@
 # Adds tests as regression
 include(CTest)
+include(RegressionMemory)
 enable_testing()
 
 # Use Python3_EXECUTABLE if set (from build.sh), otherwise find Python
@@ -219,8 +220,8 @@ function(add_esbmc_regression_test folder modes test)
     set_tests_properties(${test_name}
       PROPERTIES SKIP_RETURN_CODE 10
       TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT}
-      ENVIRONMENT "ESBMC_REGRESS_TIMEOUT=${ESBMC_REGRESS_TIMEOUT};ESBMC_REGRESS_MEMORY_LIMIT=${ESBMC_REGRESS_MEMORY_LIMIT}"
       LABELS "regression;${folder}/${extra_labels}")
+    esbmc_set_regression_environment(${test_name} ${ESBMC_REGRESS_TIMEOUT})
     list(FIND ESBMC_MEM_COST_TESTS "${test_name}" mem_idx)
     if(mem_idx GREATER -1)
         list(GET ESBMC_MEM_COST_GB ${mem_idx} mem_gb)
@@ -853,15 +854,15 @@ foreach(_t IN LISTS _slow_regression_tests)
         # wins the race (kill + grace + regex check time).
         set_tests_properties(${_t} PROPERTIES
           TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT_SLOW}
-          ENVIRONMENT "ESBMC_REGRESS_TIMEOUT=${ESBMC_REGRESS_TIMEOUT_SLOW};ESBMC_REGRESS_MEMORY_LIMIT=${ESBMC_REGRESS_MEMORY_LIMIT}"
         )
+        esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_SLOW})
     endif()
 endforeach()
 foreach(_t IN LISTS _very_slow_regression_tests)
     if(TEST ${_t})
         set_tests_properties(${_t} PROPERTIES
           TIMEOUT ${ESBMC_REGRESS_CTEST_TIMEOUT_VERY_SLOW}
-          ENVIRONMENT "ESBMC_REGRESS_TIMEOUT=${ESBMC_REGRESS_TIMEOUT_VERY_SLOW};ESBMC_REGRESS_MEMORY_LIMIT=${ESBMC_REGRESS_MEMORY_LIMIT}"
         )
+        esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_VERY_SLOW})
     endif()
 endforeach()

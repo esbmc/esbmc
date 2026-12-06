@@ -9,6 +9,7 @@
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/message/format.h>
 #include <util/base/prefix.h>
@@ -428,7 +429,7 @@ static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
   const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
   const expr2tc &obj = to_address_of2t(call.operands[0]).ptr_obj;
   if (
-    !callee || !callee->get_type().is_code() ||
+    !callee || !is_code_type(migrate_symbol_type(*callee)) ||
     to_code_type(callee->get_type()).return_type().id() != "constructor" ||
     !is_symbol2t(obj))
     return irep_idt();
@@ -611,6 +612,24 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
 
     // add a goto to the end of the 'catch' block
     dest.add_instruction()->make_goto(end_target);
+  }
+
+  // An exception no handler takes leaves the try, and the objects between the
+  // enclosing try and this one are not on the throw's unwind
+  // ([except.ctor]/1). Destroy them and rethrow.
+  const destructor_stackt &stack = targets.destructor_stack;
+  if (
+    std::none_of(
+      exception_list.begin(),
+      exception_list.end(),
+      [](const irep_idt &id) { return id == "ellipsis"; }) &&
+    std::any_of(
+      stack.begin() + old_throw_stack_size, stack.end(), is_destructor_entry))
+  {
+    exception_list.push_back("ellipsis");
+    convert_throw(side_effect_exprt("cpp-throw", empty_typet()), tmp);
+    catch_push_instruction->targets.push_back(tmp.instructions.begin());
+    dest.destructive_append(tmp);
   }
 
   // add end-target
@@ -1331,7 +1350,7 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
 
   // A static variable will be declared in the global scope and
   // a code type means a function declaration, we ignore both
-  if (s->static_lifetime || s->get_type().is_code())
+  if (s->static_lifetime || is_code_type(migrate_symbol_type(*s)))
   {
     if (new_code.operands().size() == 2)
       if (

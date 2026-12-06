@@ -1,14 +1,16 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-04):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; a Bitwuzla failure in `--rounds` fixed in review. Phase 0 is
+decision; a fix for missed violations on shared heap objects, and heap
+objects that spawned threads allocate and share, in review; a rejection of
+`--slice-assumes`, which gave false alarms, in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
-pointers that point only to globals and to heap objects main allocates,
-and through thread arguments that point to main's locals, with threads created
+pointers that point only to globals and to heap objects,
+and through thread arguments that point to main's locals or heap objects, with threads created
 in loops, thread attributes, mutexes, spinlocks and their trylocks, rwlocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -375,6 +377,12 @@ on under `--partial-order` (`partial_order_sv_comp_abort*`), and
 (`partial_order_reject_smt_symex_guard`); `--smt-during-symex` alone gives
 the right verdicts.
 
+`--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
+and `partial_order_free_heap_global` FAILED: the memory model's constraints
+come first in the equation, and the slicer's one reverse pass dropped those
+whose symbols no later step read. It is rejected
+(`partial_order_reject_slice_assumes`).
+
 A halt hid violations. Once any thread halted, a join on a thread that never
 halts was taken never to return, since the disjunction of no halts is true,
 and the joining thread's later claims held. So main's `reach_error()`, which
@@ -636,8 +644,10 @@ Done, item 4, second part: a thread argument may
 point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
-declared again in a loop, a local of another function and `--data-races-check`
-are still rejected (`partial_order_thread_arg_local*`).
+declared again in a loop and a local of another function are still rejected
+(`partial_order_thread_arg_local*`). `--data-races-check` claims races on a
+scalar local, but not on the hidden object that marks its lifetime; an array
+or struct local is still rejected under it (`partial_order_race_thread_arg_local*`).
 
 Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the
@@ -647,6 +657,38 @@ heap objects on each pass so the names match. A heap object a spawned
 thread allocates, and `free` of a shared one, are still rejected, since
 symex runs main first and the operational model's heap state is not an
 event (`partial_order_pointer_heap*`, `partial_order_reject_pointer_heap_*`).
+
+Done, item 4, fourth part: a thread argument may be a pointer. At the spawn,
+symex reads its value set: a heap object main allocates becomes an event
+object, as a global pointer's does, and any target but null, a global or a
+shared local stops the run (`partial_order_thread_arg_heap*`,
+`partial_order_reject_thread_arg_heap_*`).
+
+Done, item 4, fifth part: a heap object that threads share may be freed.
+Symex runs main, and so its free, before the threads, so the operational
+model's valid bit cannot say when the object is live. Its allocation and
+each free write a hidden liveness object as events instead, and the
+validity check of an access or a free reads it, so a use or a free after
+another thread's free fails. `--memory-leak-check`, which reads the valid
+bits at the end of main, still rejects it (`partial_order_free_heap*`).
+A thread that accessed a shared local of main only on one branch crashed
+symex, which found no type for the liveness object where the paths merge
+(`partial_order_thread_arg_local_branch*`).
+
+Fixed: a read of a shared heap object's contents or liveness happens under
+its thread's guard, not only where the pointer names the object, so with no
+write before the allocation it forced the reading thread's access after the
+allocation and hid violations. Main now writes nondet contents and "not
+live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
+
+Done, item 4, sixth part: a heap object that a spawned thread allocates may
+be shared, through a global pointer or a thread argument. The operational
+model's size of the object is in the allocating thread's state alone, so
+the allocation also writes a hidden size object, which main writes nondet at
+its start, and a bounds check that symex runs before the allocation reads
+it as an event. `--memory-leak-check` rejects any allocation by a thread
+other than main, since the leak check reads the valid bits at the end of
+main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

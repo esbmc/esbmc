@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --slice-assumes
+^ERROR: --partial-order cannot be combined with --slice-assumes$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

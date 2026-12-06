@@ -996,12 +996,15 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
   for (;;)
   {
     partial_order_pointers.read.clear();
+    partial_order_pointers.allocated.clear();
     partial_order_pointers.stale = false;
     execution_statet &ex_state = get_cur_state();
     // A thread spawned along the way is appended, so the bound is re-read.
     for (unsigned int tid = 0; tid < ex_state.threads_state.size(); ++tid)
     {
       ex_state.switch_to_thread(tid);
+      if (tid == 0)
+        ex_state.record_heap_initial_writes();
       while (ex_state.can_execution_continue())
         ex_state.symex_step(*this);
     }

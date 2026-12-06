@@ -52,9 +52,10 @@ bool assign_params_as_non_det::runOnFunction(
   if (fn_sym == nullptr)
     return false; // Not exist
 
-  if (!fn_sym->get_type().is_code())
+  const type2tc fn_type = migrate_symbol_type(*fn_sym);
+  if (!is_code_type(fn_type))
     return false; // Not expected
-  const code_typet t = to_code_type(fn_sym->get_type());
+  const code_type2t &t = to_code_type(fn_type);
 
   if (fn_sym->name.as_string() != target_function)
     return false; // Not target function
@@ -72,9 +73,8 @@ bool assign_params_as_non_det::runOnFunction(
   auto it = goto_program.instructions.begin();
   const locationt l = fn_sym->location;
 
-  for (const auto &arg : t.arguments())
+  for (const irep_idt &_id : t.argument_names)
   {
-    const auto &_id = arg.get("#identifier");
     const symbolt *lhs_sym = context.find_symbol(_id);
     if (lhs_sym == nullptr)
       return false; // Not expected

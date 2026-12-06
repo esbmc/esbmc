@@ -69,6 +69,9 @@ void assertion_cache::run_on_assert(symex_target_equationt::SSA_stept &step)
 bool assertion_cache::run(symex_target_equationt::SSA_stepst &eq)
 {
   fine_timet algorithm_start = current_time();
+  db.clear();
+  hits = 0;
+  total = 0;
   for (auto &step : eq)
     run_on_step(step);
   fine_timet algorithm_stop = current_time();

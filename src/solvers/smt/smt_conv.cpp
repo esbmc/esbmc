@@ -110,6 +110,16 @@ void smt_convt::note_division_operands(
   solver_impl->note_division_operands(expr, seen);
 }
 
+void smt_convt::track_pointer_provenance()
+{
+  solver_impl->track_pointer_provenance();
+}
+
+void smt_convt::note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs)
+{
+  solver_impl->note_pointer_provenance(lhs, rhs);
+}
+
 void smt_convt::begin_step(const expr2tc &guard, const expr2tc &cond)
 {
   solver_impl->begin_step(guard, cond);

@@ -40,6 +40,7 @@
 #include <util/irep/std_expr.h>
 #include <util/config/options.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <algorithm>
 #include <functional>
 #include <climits>
@@ -1441,7 +1442,9 @@ static bool is_plain_c_symbol(
     return false;
   unsigned named = 0;
   ns.get_context().foreach_operand([&](const symbolt &other) {
-    if (other.is_type || other.get_type().is_code() || other.name != s->name)
+    if (
+      other.is_type || is_code_type(migrate_symbol_type(other)) ||
+      other.name != s->name)
       return;
     const irep_idt owner = other.get_function_name();
     if (owner.empty() || owner == function)
