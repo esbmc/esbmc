@@ -5412,12 +5412,66 @@ Not changed: the `read_bin_goto_object` and `read_cbmc_goto_object` sites, which
 from foreign goto binaries before an IREP2 form is guaranteed. Not run: SV-COMP, other solvers, the
 full suite.
 
-## 117. Extern-variable and library-pruning tests read the IREP2 symbol type (2026-12-05)
+## 117. Two symex symbol-type tests read the IREP2 type (2026-12-05)
 
-Three `get_type().is_code()` tests now read `is_code_type(migrate_symbol_type(sym))`:
-`warn_undefined_external_symbols` in `goto_program.cpp`, and in `cprover_library.cpp` the doomed
-library-function scan and the extern-variable nondet initialisation. The first two run on contexts
-built by the frontends and the ESBMC-written C library binary, never on a CBMC goto binary.
+`memory_alloc.cpp` (the `tag-` struct lookup) now reads `is_struct_type(migrate_symbol_type(*sym))`
+and `execution_state.cpp` (the pointer-symbol test in the race-target walk) reads
+`is_pointer_type(migrate_symbol_type(*symbol))`. `migrate_type` maps `"struct"` to `struct_type2t`
+and `"pointer"` to `pointer2t` and nothing else.
+
+Evidence, Z3: unit tests 1036/1036 and the 24 `esbmc` thread/malloc regressions pass.
+`--goto-functions-only` runs before symex and cannot see these sites; the verdicts are the evidence.
+
+Mutation check: inverting both predicates fails the `esbmc` thread tests (5 of the first 5 reported
+failures shown; the run was cut at 30 s per test). No new test.
+
+Not changed: the same `id() == "struct"` tests in `destructor.cpp` and `remove_exceptions.cpp`, and
+the `is_bool()` test in `ld-frontend/property_encoder.cpp`. Not run: SV-COMP, other solvers, the full
+suite.
+## 117. The Python `hasattr` method lookup reads the IREP2 type; three sites that must not (2026-12-05)
+
+`class_has_method` in `python_builtins.cpp` tests `method->get_type().is_code()` on a looked-up
+method symbol; it now reads `is_code_type(migrate_symbol_type(*method))`. Both test for the code
+type, so behaviour is unchanged.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 4788
+programs (`esbmc/*`, `function_contract/*`, `cbmc*/*`, `python/*` main files), apart from clang AST
+pointer addresses in error text; unit tests 1036/1036; the 47 `hasattr`-related Python tests pass.
+Negating the predicate fails `github_8457_hasattr_method` and `github_8457_hasattr_method_fail`.
+No new test: those two already pin both verdicts.
+
+Sites tried and dropped: `read_bin_goto_object.cpp` (`declare_empty_function`) and two in
+`esbmc/parseoptions/goto_program.cpp` (`cbmc_static_init_value`,
+`warn_undefined_external_symbols`) run on every symbol of a CBMC-produced binary before
+conversion. `migrate_symbol_type` aborts there with `Unexpected type: integer` on a CBMC-only type,
+which turned 87 more `goto-transcoder` tests into failures. These tests must keep the legacy
+`is_code()` until the binary reader has converted the types. The same applies to any
+`is_code()` test that runs on a symbol table read from a CBMC binary.
+
+## 118. Two more symbol-type tests read the IREP2 type (2026-12-05)
+
+`warn_undefined_external_symbols` (esbmc driver) and `class_has_method` (Python builtins in
+goto-symex) now test `is_code_type(migrate_symbol_type(sym))` instead of `get_type().is_code()`.
+
+Evidence, Z3: unit tests 1036/1036, `regression/cbmc` 307/307, `github_1424*`, `hasattr` and
+`github_6739*` Python tests 17/17. Inverting the two predicates fails `github_1424` and
+`github_1424_fail` (2/2) and `github_8457_hasattr_method{,_fail}` (2/15 of the hasattr set).
+
+Not changed: `cbmc_static_init_value`'s `is_code()`/`is_empty()` test, which no regression test
+pins (inverting it left `regression/cbmc` green), so a migration there would be unverified.
+
+§117 lists `warn_undefined_external_symbols` among the sites that abort on a CBMC binary. With this
+change alone, `regression/goto-transcoder` passes 486/489 locally; the 3 failures
+(`cbmc_deref_array`, `cbmc_fpclassify`, `cbmc_modf`) fail on master too.
+Not run: SV-COMP, other solvers, the full suite.
+
+## 119. Extern-variable and library-pruning tests read the IREP2 symbol type (2026-12-05)
+
+Two `get_type().is_code()` tests in `cprover_library.cpp` now read
+`is_code_type(migrate_symbol_type(sym))`: the doomed library-function scan and the extern-variable
+nondet initialisation. This change also covered `warn_undefined_external_symbols` in
+`goto_program.cpp`, which §118 migrated first. The library scan runs on contexts built by the
+frontends and the ESBMC-written C library binary, never on a CBMC goto binary.
 
 Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after
 on 289 programs (`esbmc/*` main files); unit tests 1036/1036 pass; `esbmc` regressions

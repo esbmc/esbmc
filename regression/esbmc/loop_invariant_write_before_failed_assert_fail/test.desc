@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --multi-property
+^  UNKNOWN      \[main.assertion.4\]  line 18  x is untouched
+^VERIFICATION FAILED$

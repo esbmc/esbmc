@@ -58,11 +58,14 @@ def report_problems(reports, executors, plan_digest, bundle_sha256):
         if bundle_sha256 and report.get("bundle_sha256") != bundle_sha256:
             problems.append(f"{executor} ran bundle {report.get('bundle_sha256')}, "
                             f"not {bundle_sha256}")
+        if report.get("metrics", {}).get("oom_kills", 0) > 0:
+            problems.append(f"{executor}: cgroup recorded OOM kills")
         problems += [f"{executor}: {p}" for p in report["problems"]]
     return problems
 
 
 def timing_table(reports):
+    """Present observed executor costs separately from planned native weights."""
     rows = [
         "| executor | tests | CTest seconds | max sampled memory (MiB) | oom kills |",
         "|---|---|---|---|---|"
@@ -74,4 +77,26 @@ def timing_table(reports):
                     f"{metrics.get('seconds', 'n/a')} | "
                     f"{round(memory / 2**20) if memory else 'n/a'} | "
                     f"{metrics.get('oom_kills', 'n/a')} |")
+    rows.extend(_native_timing_rows(reports))
     return "\n".join(rows)
+
+
+def _native_timing_rows(reports):
+    native = {name: report for name, report in reports.items() if name.startswith("native-")}
+    if not native:
+        return []
+    measured = [(report.get("metrics", {}).get("seconds"), name) for name, report in native.items()]
+    measured = [(seconds, name) for seconds, name in measured if isinstance(seconds, (int, float))]
+    critical = f"{max(measured)[1]} ({max(measured)[0]:.3f}s)" if measured else "n/a"
+    rows = [
+        "", f"Native critical path (CTest only): {critical}. Queue/setup/download: n/a.", "",
+        "| executor | Predicted test sum (s) | Observed test sum (s) | "
+        "Largest test (s) | skips | fallback | profile |", "|---|---|---|---|---|---|---|"
+    ]
+    for name, report in sorted(native.items()):
+        timing, estimate = report.get("timing", {}), report.get("native_estimate", {})
+        rows.append(f"| {name} | {estimate.get('sum_seconds', 'n/a')} | "
+                    f"{timing.get('sum', 'n/a')} | {timing.get('max', 'n/a')} | "
+                    f"{timing.get('skipped', 'n/a')} | {estimate.get('fallback_count', 'n/a')} | "
+                    f"{estimate.get('source', 'n/a')} |")
+    return rows

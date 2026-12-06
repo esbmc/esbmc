@@ -88,6 +88,10 @@ def measure(command, interval=1.0):
         peak = _read(directory, "memory.peak")
         record["memory_peak_cgroup"] = int(peak) if peak else None
         record["events_after"] = _events(directory)
-        record["oom_kills"] = (record["events_after"].get("oom_kill", 0) -
-                               record["events_before"].get("oom_kill", 0))
+        before = record["events_before"].get("oom_kill")
+        after = record["events_after"].get("oom_kill")
+        if before is not None and after is not None:
+            record["oom_kills"] = after - before
+        else:
+            record["oom_unavailable"] = "memory.events oom_kill counter unavailable"
     return exit_code, record

@@ -41,6 +41,8 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_rwlock_destroy",
     "pthread_rwlock_rdlock",
     "pthread_rwlock_wrlock",
+    "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_trywrlock",
     "pthread_rwlock_unlock",
     // What the C frontend renames them to without --deadlock-check.
     "pthread_join_noswitch",
@@ -90,7 +92,9 @@ bool is_supported_thread_call(const std::string &name)
 bool is_rwlock_lock(const std::string &name)
 {
   return name.starts_with("pthread_rwlock_rdlock") ||
-         name.starts_with("pthread_rwlock_wrlock");
+         name.starts_with("pthread_rwlock_wrlock") ||
+         name == "pthread_rwlock_tryrdlock" ||
+         name == "pthread_rwlock_trywrlock";
 }
 
 /// The pthread call a C11 <threads.h> call's operational model makes, which
