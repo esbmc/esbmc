@@ -497,9 +497,8 @@ under it (`partial_order_deadlock_rwlock*`).
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
-`mtx_*` calls but `mtx_timedlock`, the `cnd_*` calls but `cnd_timedwait`,
-and `call_once`. `mtx_init` must name a constant type without
-`mtx_recursive`, since an owner's second LOCK would wait for itself, and
+`mtx_*` and `cnd_*` calls, and `call_once`. `mtx_init` must name a constant
+type without `mtx_recursive`, since an owner's second LOCK would wait for itself, and
 `--deadlock-check` rejects them all: the model calls `pthread_mutex_lock`,
 which the frontend does not rename to its checking variant
 (`partial_order_c11_*`, `partial_order_reject_c11_*`).
@@ -508,8 +507,16 @@ which the frontend does not rename to its checking variant
 operational model, whose atomic sections now count as events, as
 `pthread_once`'s do, since they guard the user's `sem_t`. A wait whose
 assumption fails halts its thread, as a lock that is never released does.
-`sem_timedwait` is still rejected, and `--deadlock-check` rejects every
-semaphore call, since a wait's assumption is kept (`partial_order_sem*`).
+`--deadlock-check` rejects every semaphore call, since a wait's assumption
+is kept (`partial_order_sem*`).
+
+The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
+`mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
+and `sem_timedwait` runs its model, as `sem_wait` does
+(`partial_order_c11_timed*`, `partial_order_sem_timedwait*`).
+`pthread_cond_timedwait` has no model and stays rejected. On
+`partial_order_sem_timedwait_fail` the default reports no violation, though
+main may time out before the post; `--partial-order` finds it.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned

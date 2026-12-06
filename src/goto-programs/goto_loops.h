@@ -23,6 +23,9 @@ std::unordered_set<const goto_programt::instructiont *> loop_members(
   goto_programt::const_targett head,
   goto_programt::const_targett latch);
 
+/// The intrinsic symex runs to havoc whole every object a pointer may reach.
+expr2tc havoc_object_function();
+
 /// The instructions of \p program from which a path reaches \p head.
 std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
   const goto_programt &program,
