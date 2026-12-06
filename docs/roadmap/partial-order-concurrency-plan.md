@@ -1,10 +1,10 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-05):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; rwlock trylocks, `pthread_detach`, and the C11 and semaphore timed waits
-in review. Phase 0 is
+decision; rwlock trylocks, `pthread_detach`, the C11 and semaphore timed waits,
+and locks in global arrays in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -530,6 +530,11 @@ fails, whichever thread detaches first. Its result is rejected: the model
 returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
 that symex renames in its own thread order (`partial_order_detach*`,
 `partial_order_reject_detach_result`).
+
+A mutex, spinlock or rwlock may be an element of a global array. Each
+element is a lock object of its own; a lock at a symbolic index is one
+event per element, under the condition that the index names it
+(`partial_order_mutex_array*`, `partial_order_deadlock_mutex_array*`).
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 
