@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <array>
 #include <functional>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -500,8 +501,8 @@ private:
     const std::vector<exprt> &slots);
   exprt squared_eigen_pairs(const std::vector<std::vector<double>> &m);
   std::vector<exprt> squared_column(
-    const std::vector<std::vector<double>> &m,
     const dense_spectrum::eigenvalue_squares &squares,
+    const std::map<std::size_t, dense_spectrum::eigenvector_space> &spaces,
     const exprt &slot,
     const exprt &lambda,
     const std::vector<exprt> &previous);

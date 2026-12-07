@@ -7178,11 +7178,18 @@ exprt numpy_call_expr::squared_eigen_pairs(
     dense_spectrum::eigenvalue_squares_of("eig", m);
   const std::vector<exprt> slots = permutation_slots(m.size());
   const std::vector<exprt> values = squared_eigenvalues(squares, slots);
+  std::map<std::size_t, dense_spectrum::eigenvector_space> spaces;
+  for (std::size_t k = 0; k < m.size(); ++k)
+    if (
+      std::find(
+        squares.centers.begin(), squares.centers.end(), squares.centers[k]) ==
+      squares.centers.begin() + k)
+      spaces[k] = dense_spectrum::eigenvector_space_of(m, squares, k);
   std::vector<std::vector<exprt>> columns;
   for (std::size_t p = 0; p < slots.size(); ++p)
     columns.push_back(squared_column(
-      m,
       squares,
+      spaces,
       slots[p],
       values[p],
       p == 0 ? std::vector<exprt>() : columns[p - 1]));
@@ -7191,28 +7198,33 @@ exprt numpy_call_expr::squared_eigen_pairs(
 }
 
 // A unit vector LAPACK may return for lambda, the eigenvalue in the square
-// `slot` selects: in that square's eigenvector_space_of, with any
-// coefficients. dgeev makes a real eigenvalue's vector real and the second of
-// a conjugate pair the conjugate of the first (`previous`).
+// `slot` selects: in that square's space (`spaces`, keyed by the first
+// eigenvalue of each square), with any coefficients. dgeev makes a real
+// eigenvalue's vector real and the second of a conjugate pair the conjugate of
+// the first (`previous`).
 std::vector<exprt> numpy_call_expr::squared_column(
-  const std::vector<std::vector<double>> &m,
   const dense_spectrum::eigenvalue_squares &squares,
+  const std::map<std::size_t, dense_spectrum::eigenvector_space> &spaces,
   const exprt &slot,
   const exprt &lambda,
   const std::vector<exprt> &previous)
 {
-  const std::size_t n = m.size();
+  const std::size_t n = squares.centers.size();
+  std::size_t widest = 0;
+  for (const auto &[first, space] : spaces)
+    widest = std::max(widest, space.basis.size());
   std::vector<exprt> parts, coefficients;
   for (std::size_t i = 0; i < 2 * n; ++i)
-  {
     parts.push_back(lapack_value(0.0, INFINITY));
+  for (std::size_t l = 0; l < widest; ++l)
     coefficients.push_back(lapack_value(0.0, 1 + 1e-12));
-  }
   exprt::operandst relations;
-  for (std::size_t k = 0; k < n; ++k)
+  for (const auto &[first, space] : spaces)
   {
-    const dense_spectrum::eigenvector_space space =
-      dense_spectrum::eigenvector_space_of(m, squares, k);
+    exprt::operandst selected;
+    for (std::size_t k = first; k < n; ++k)
+      if (squares.centers[k] == squares.centers[first])
+        selected.push_back(equality_exprt(slot, from_integer(k, size_type())));
     const exprt radius = from_double(space.radius, double_type());
     exprt::operandst within;
     for (std::size_t i = 0; i < 2 * n; ++i)
@@ -7229,9 +7241,8 @@ std::vector<exprt> numpy_call_expr::squared_column(
               coefficients[l]));
       within.push_back(binary_relation_exprt(abs_double(offset), "<=", radius));
     }
-    relations.push_back(or_exprt(
-      not_exprt(equality_exprt(slot, from_integer(k, size_type()))),
-      and_exprt(within)));
+    relations.push_back(
+      or_exprt(not_exprt(or_exprt(selected)), and_exprt(within)));
   }
   const exprt zero = from_double(0.0, double_type());
   const exprt imag = complex_part(lambda, "imag");
