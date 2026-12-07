@@ -7699,7 +7699,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
     return std::nullopt;
 
   const symbolt *class_sym = converter_.find_symbol("tag-" + class_name);
-  if (!class_sym || !class_sym->get_type().is_struct())
+  if (!class_sym || !is_struct_type(migrate_symbol_type(*class_sym)))
     return std::nullopt;
 
   const struct_typet &st = to_struct_type(class_sym->get_type());

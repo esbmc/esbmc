@@ -6383,7 +6383,7 @@ void python_converter::process_function_arguments(
       {
         const symbolt *cls_sym =
           symbol_table_.find_symbol("tag-" + current_class_name_);
-        if (cls_sym && cls_sym->get_type().is_struct())
+        if (cls_sym && is_struct_type(migrate_symbol_type(*cls_sym)))
         {
           const struct_typet &cs = to_struct_type(cls_sym->get_type());
           for (const std::string &a : stored_attrs)
