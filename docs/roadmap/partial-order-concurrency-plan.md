@@ -219,6 +219,13 @@ another thread's write between them. Only event objects are checked, since
 symex renames the operational model's state in thread order
 (`partial_order_atomicity*`).
 
+`--lock-order-check` is accepted. Its operational model asserts at each
+`pthread_mutex_unlock` that the mutex is held, and so does
+`--deadlock-check`'s; symex records that claim with the UNLOCK event, and
+the memory model states that some lock of the mutex has no release between
+it and the unlock (`partial_order_lock_order*`,
+`partial_order_deadlock_unlock_unheld_fail`).
+
 ### Phase 3 — traces and witnesses (1–2 weeks)
 
 - `build_goto_trace` orders steps by their clock values in the model.

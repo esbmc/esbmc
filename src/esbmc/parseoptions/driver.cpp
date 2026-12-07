@@ -249,7 +249,6 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "incremental-context-bound",
         "state-hashing",
         "termination",
-        "lock-order-check",
         "ltl",
         "interactive-ileaves",
         "interval-symex-assert",
