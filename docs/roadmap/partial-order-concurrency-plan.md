@@ -3,8 +3,8 @@
 **Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, the leak check, `--k-induction` and
-`--k-induction-parallel` in review. Phase 0 is
+decision; `--lock-order-check`, the leak check, `--k-induction`,
+`--k-induction-parallel` and item 4's call results in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -720,6 +720,13 @@ its start, and a bounds check that symex runs before the allocation reads
 it as an event. `--memory-leak-check` rejects any allocation by a thread
 other than main, since the leak check reads the valid bits at the end of
 main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
+
+Done, item 4, seventh part: a global pointer may be assigned a call's
+result. Symex records the pointer's targets at the call's return as at any
+other write; a call without a body still stops the run, since its result
+points nowhere symex knows (`partial_order_pointer_call*`,
+`partial_order_pointer_initialiser*`,
+`partial_order_reject_pointer_call_external`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

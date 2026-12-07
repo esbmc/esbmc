@@ -438,8 +438,13 @@ void execution_statet::symex_return_instruction(
     {
       auto saved_source = cur_state->source;
       cur_state->source = cur_state->top().calling_location;
-      if (!partial_order || !partial_order_update(assign, false, guard2tc()))
+      if (!partial_order)
         goto_symext::symex_assign(assign);
+      else if (!partial_order_update(assign, false, guard2tc()))
+      {
+        goto_symext::symex_assign(assign);
+        collect_pointer_targets(to_code_assign2t(assign).target);
+      }
       cur_state->source = saved_source;
     }
     // symex_return falsifies the path guard, and analyze_assign ignores a
