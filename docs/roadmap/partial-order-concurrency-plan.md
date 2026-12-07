@@ -389,7 +389,7 @@ symex see the guards before the memory model rewrites them, so a join on a
 thread that aborted returned. `--sv-comp` no longer turns `--smt-symex-guard`
 on under `--partial-order` (`partial_order_sv_comp_abort*`), and
 `--partial-order` rejects those three flags and `--smt-symex-assert`
-(`partial_order_reject_smt_symex_guard`); `--smt-during-symex` alone gives
+(`partial_order_reject_smt_*`); `--smt-during-symex` alone gives
 the right verdicts.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`

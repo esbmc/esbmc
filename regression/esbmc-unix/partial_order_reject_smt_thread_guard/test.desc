@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --smt-thread-guard
+^ERROR: --partial-order cannot be combined with --smt-thread-guard$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z
