@@ -2,6 +2,7 @@
  * - loads and stores: vld1-4 and vst1-4, with the vld1/vst1 _x2-_x4 forms;
  * - lane gets and sets: vget(q)_lane and vset(q)_lane;
  * - min/max and bitwise select: vmax(q), vmin(q) and vbsl(q);
+ * - reductions across the lanes: vaddv(q), vmaxv(q) and vminv(q);
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
@@ -276,19 +277,18 @@ __ESBMC_NEON_LANE_GET_SET(q, f64, double, double, 16)
  * float lane follows FMAX and FMIN: a NaN in either lane gives a NaN, and of
  * two equal lanes, which differ at most in the sign of zero, max takes the
  * one with a clear sign bit and min the one with a set sign bit. */
+#define __ESBMC_NEON_INT_PICK(a, b, max)                                       \
+  (((max) ? (a) > (b) : (a) < (b)) ? (a) : (b))
+#define __ESBMC_NEON_FLOAT_PICK(a, b, max)                                     \
+  ((a) != (a) || (b) != (b) ? ((a) != (a) ? (a) : (b))                         \
+   : (a) == (b)             ? ((max) == !!__builtin_signbit(a) ? (b) : (a))    \
+                            : __ESBMC_NEON_INT_PICK(a, b, max))
 #define __ESBMC_NEON_MINMAX_LANE(j)                                            \
   if ((j) < lanes)                                                             \
-  {                                                                            \
-    if (x[j] != x[j] || y[j] != y[j])                                          \
-      z[j] = x[j] != x[j] ? x[j] : y[j];                                       \
-    else if (x[j] == y[j])                                                     \
-      z[j] = (max == !!__builtin_signbit(x[j])) ? y[j] : x[j];                 \
-    else                                                                       \
-      z[j] = (max ? x[j] > y[j] : x[j] < y[j]) ? x[j] : y[j];                  \
-  }
+    z[j] = __ESBMC_NEON_FLOAT_PICK(x[j], y[j], max);
 #define __ESBMC_NEON_INT_MINMAX_LANE(j)                                        \
   if ((j) < lanes)                                                             \
-    z[j] = (max ? x[j] > y[j] : x[j] < y[j]) ? x[j] : y[j];
+    z[j] = __ESBMC_NEON_INT_PICK(x[j], y[j], max);
 
 #define __ESBMC_NEON_MINMAX_W(T, W, LANE)                                      \
   {                                                                            \
@@ -363,6 +363,83 @@ __ESBMC_NEON_MINMAX_FN(vmax_v, __esbmc_neon_d, 1)
 __ESBMC_NEON_MINMAX_FN(vmaxq_v, __esbmc_neon_q, 1)
 __ESBMC_NEON_MINMAX_FN(vmin_v, __esbmc_neon_d, 0)
 __ESBMC_NEON_MINMAX_FN(vminq_v, __esbmc_neon_q, 0)
+
+/* vaddvq_u8, vmaxv_s16 and the rest reduce the N lanes of a vector to one
+ * scalar, combining them in order with __ESBMC_NEON_COMBINE: an integer sum
+ * wraps to the lane width, and max and min pick as vmax and vmin do. */
+#define __ESBMC_NEON_ACROSS_LANE(j)                                            \
+  if ((j) > 0 && (j) < lanes)                                                  \
+    r = __ESBMC_NEON_COMBINE(r, v[j]);
+
+#define __ESBMC_NEON_ACROSS(name, T, N)                                        \
+  typedef T __esbmc_neon_##name##_t                                            \
+    __attribute__((vector_size(N * sizeof(T))));                               \
+  T __ESBMC_neon_##name(__esbmc_neon_##name##_t v)                             \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    int lanes = N;                                                             \
+    T r = v[0];                                                                \
+    __ESBMC_NEON_REP16(__ESBMC_NEON_ACROSS_LANE, 0)                            \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_ACROSS_INT(op)                                            \
+  __ESBMC_NEON_ACROSS(op##v_s8, int8_t, 8)                                     \
+  __ESBMC_NEON_ACROSS(op##vq_s8, int8_t, 16)                                   \
+  __ESBMC_NEON_ACROSS(op##v_u8, uint8_t, 8)                                    \
+  __ESBMC_NEON_ACROSS(op##vq_u8, uint8_t, 16)                                  \
+  __ESBMC_NEON_ACROSS(op##v_s16, int16_t, 4)                                   \
+  __ESBMC_NEON_ACROSS(op##vq_s16, int16_t, 8)                                  \
+  __ESBMC_NEON_ACROSS(op##v_u16, uint16_t, 4)                                  \
+  __ESBMC_NEON_ACROSS(op##vq_u16, uint16_t, 8)                                 \
+  __ESBMC_NEON_ACROSS(op##v_s32, int32_t, 2)                                   \
+  __ESBMC_NEON_ACROSS(op##vq_s32, int32_t, 4)                                  \
+  __ESBMC_NEON_ACROSS(op##v_u32, uint32_t, 2)                                  \
+  __ESBMC_NEON_ACROSS(op##vq_u32, uint32_t, 4)
+
+#define __ESBMC_NEON_ACROSS_FLOAT(op)                                          \
+  __ESBMC_NEON_ACROSS(op##v_f32, float, 2)                                     \
+  __ESBMC_NEON_ACROSS(op##vq_f32, float, 4)                                    \
+  __ESBMC_NEON_ACROSS(op##vq_f64, double, 2)
+
+#define __ESBMC_NEON_COMBINE(a, b) ((uint64_t)(a) + (uint64_t)(b))
+__ESBMC_NEON_ACROSS_INT(vadd)
+__ESBMC_NEON_ACROSS(vaddvq_s64, int64_t, 2)
+__ESBMC_NEON_ACROSS(vaddvq_u64, uint64_t, 2)
+#undef __ESBMC_NEON_COMBINE
+
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_INT_PICK(a, b, 1)
+__ESBMC_NEON_ACROSS_INT(vmax)
+#undef __ESBMC_NEON_COMBINE
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_INT_PICK(a, b, 0)
+__ESBMC_NEON_ACROSS_INT(vmin)
+#undef __ESBMC_NEON_COMBINE
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_FLOAT_PICK(a, b, 1)
+__ESBMC_NEON_ACROSS_FLOAT(vmax)
+#undef __ESBMC_NEON_COMBINE
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_FLOAT_PICK(a, b, 0)
+__ESBMC_NEON_ACROSS_FLOAT(vmin)
+#undef __ESBMC_NEON_COMBINE
+
+/* A float sum adds neighbouring lanes pairwise, as FADDP does, so rounding
+ * follows (v0 + v1) + (v2 + v3). */
+float __ESBMC_neon_vaddv_f32(__esbmc_neon_vmaxv_f32_t v)
+{
+__ESBMC_HIDE:;
+  return v[0] + v[1];
+}
+
+float __ESBMC_neon_vaddvq_f32(__esbmc_neon_vmaxvq_f32_t v)
+{
+__ESBMC_HIDE:;
+  return (v[0] + v[1]) + (v[2] + v[3]);
+}
+
+double __ESBMC_neon_vaddvq_f64(__esbmc_neon_vmaxvq_f64_t v)
+{
+__ESBMC_HIDE:;
+  return v[0] + v[1];
+}
 
 /* vbslq_u8 and the rest pick each bit from a where the mask m is set and from
  * b where it is clear, whatever the element type. */
