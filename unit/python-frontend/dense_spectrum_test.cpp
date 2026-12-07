@@ -549,4 +549,24 @@ TEST_CASE(
        3.5598454193878068e-16},
       1e-3);
   }
+
+  SECTION("a derogatory eigenvalue and a square wider than its matrix")
+  {
+    // 2 has the eigenvectors e1 and e3: the space is theirs, two complex
+    // dimensions, with nothing along e2.
+    const dense_spectrum::matrix a{{2, 1, 0}, {0, 2, 0}, {0, 0, 2}};
+    const dense_spectrum::eigenvector_space space =
+      dense_spectrum::eigenvector_space_of(
+        a, dense_spectrum::eigenvalue_squares_of("eig", a), 0);
+    REQUIRE(space.basis.size() == 4);
+    REQUIRE(space.radius < 2e-3);
+    for (const std::vector<double> &y : space.basis)
+      REQUIRE((std::abs(y[1]) < 1e-9 && std::abs(y[4]) < 1e-9));
+    // A square that reaches past A's spectrum bounds nothing better than the
+    // unit box.
+    const dense_spectrum::eigenvector_space wide =
+      dense_spectrum::eigenvector_space_of(a, {{2, 2, 2}, {4, 4, 4}}, 0);
+    REQUIRE(wide.basis.empty());
+    REQUIRE((wide.radius >= 1 && wide.radius < 1 + 1e-9));
+  }
 }
