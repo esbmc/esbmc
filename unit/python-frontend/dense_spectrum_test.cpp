@@ -3,7 +3,6 @@
 
 #include <python-frontend/numpy/dense_spectrum.h>
 
-#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <stdexcept>
@@ -485,11 +484,8 @@ TEST_CASE(
     std::size_t k = 0;
     while (std::abs(squares.centers[k] - value) > 1e-3)
       ++k;
-    const std::size_t multiplicity = std::count(
-      squares.centers.begin(), squares.centers.end(), squares.centers[k]);
     const dense_spectrum::eigenvector_space space =
-      dense_spectrum::eigenvector_space_of(
-        a, squares.centers[k], squares.radius[k], multiplicity);
+      dense_spectrum::eigenvector_space_of(a, squares, k);
     REQUIRE(space.basis.size() == 2);
     REQUIRE(space.radius < 1e-4);
     std::vector<double> rest = x;

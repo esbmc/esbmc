@@ -884,10 +884,13 @@ complex_eigen_system bounded_eigen_system(
 
 eigenvector_space eigenvector_space_of(
   const matrix &m,
-  std::complex<double> center,
-  double half,
-  std::size_t multiplicity)
+  const eigenvalue_squares &squares,
+  std::size_t k)
 {
+  const std::complex<double> center = squares.centers[k];
+  const double half = squares.radius[k];
+  const std::size_t multiplicity =
+    std::count(squares.centers.begin(), squares.centers.end(), center);
   const std::size_t n = m.size();
   const mat a = widen(m);
   const real norm = frobenius(a);

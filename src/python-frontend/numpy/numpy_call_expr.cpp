@@ -7211,11 +7211,8 @@ std::vector<exprt> numpy_call_expr::squared_column(
   exprt::operandst relations;
   for (std::size_t k = 0; k < n; ++k)
   {
-    const std::size_t multiplicity = std::count(
-      squares.centers.begin(), squares.centers.end(), squares.centers[k]);
     const dense_spectrum::eigenvector_space space =
-      dense_spectrum::eigenvector_space_of(
-        m, squares.centers[k], squares.radius[k], multiplicity);
+      dense_spectrum::eigenvector_space_of(m, squares, k);
     const exprt radius = from_double(space.radius, double_type());
     exprt::operandst within;
     for (std::size_t i = 0; i < 2 * n; ++i)
