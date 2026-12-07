@@ -193,6 +193,7 @@ private:
   std::string sole_constructed_class(const nlohmann::json &def) const;
   std::string
   method_result_class(const std::string &cls, const std::string &method) const;
+  bool list_holds_only(const std::string &name, const std::string &cls) const;
   std::string stored_item_class(
     const nlohmann::json &value,
     const std::string &name,

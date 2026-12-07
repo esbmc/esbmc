@@ -909,6 +909,31 @@ std::string function_call_builder::stored_item_class(
   return method_result_class(cls, func.value("attr", ""));
 }
 
+/// Whether list @p name, up to this call, has one binding (or a parameter
+/// annotated with @p cls), no aliases, and only @p cls instances stored into
+/// its items.
+bool function_call_builder::list_holds_only(
+  const std::string &name,
+  const std::string &cls) const
+{
+  // stored_items points into before, so it must outlive their use below.
+  const nlohmann::json before =
+    statements_before_call(converter_.ast()["body"], call_);
+  list_name_uses uses;
+  scan_list_uses(before, name, uses);
+  if (uses.escapes)
+    return false;
+  const bool bound_once =
+    (uses.bindings == 1 && uses.params.empty()) ||
+    (uses.bindings == 0 && uses.params == std::set<std::string>{cls});
+  return bound_once && std::all_of(
+                         uses.stored_items.begin(),
+                         uses.stored_items.end(),
+                         [&](const nlohmann::json *value) {
+                           return stored_item_class(*value, name, cls) == cls;
+                         });
+}
+
 std::string function_call_builder::subscript_receiver_class(
   const nlohmann::json &receiver) const
 {
@@ -953,21 +978,7 @@ std::string function_call_builder::subscript_receiver_class(
   // reports holds only for a list that nothing else can fill: one binding (or
   // a parameter annotated with that class), no item stores and no aliases.
   const std::string &cls = *classes.begin();
-  list_name_uses uses;
-  const nlohmann::json before =
-    statements_before_call(converter_.ast()["body"], call_);
-  scan_list_uses(before, name, uses);
-  const bool tracked =
-    !uses.escapes &&
-    ((uses.bindings == 1 && uses.params.empty()) ||
-     (uses.bindings == 0 && uses.params == std::set<std::string>{cls})) &&
-    std::all_of(
-      uses.stored_items.begin(),
-      uses.stored_items.end(),
-      [&](const nlohmann::json *value) {
-        return stored_item_class(*value, name, cls) == cls;
-      });
-  if (!tracked)
+  if (!list_holds_only(name, cls))
     throw std::runtime_error(message);
 
   // A push converted later, e.g. further down a loop body, must not change
