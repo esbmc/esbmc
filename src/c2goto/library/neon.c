@@ -3,6 +3,7 @@
  * - lane gets and sets: vget(q)_lane and vset(q)_lane;
  * - min/max and bitwise select: vmax(q), vmin(q) and vbsl(q);
  * - reductions across the lanes: vaddv(q), vmaxv(q) and vminv(q);
+ * - pairwise sums: vpadd(q), vpaddl(q), vpadal(q) and vpaddd;
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
@@ -409,6 +410,8 @@ __ESBMC_NEON_MINMAX_FN(vminq_v, __esbmc_neon_q, 0)
 __ESBMC_NEON_ACROSS_INT(vadd)
 __ESBMC_NEON_ACROSS(vaddvq_s64, int64_t, 2)
 __ESBMC_NEON_ACROSS(vaddvq_u64, uint64_t, 2)
+__ESBMC_NEON_ACROSS(vpaddd_s64, int64_t, 2)
+__ESBMC_NEON_ACROSS(vpaddd_u64, uint64_t, 2)
 #undef __ESBMC_NEON_COMBINE
 
 #define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_INT_PICK(a, b, 1)
@@ -443,6 +446,176 @@ double __ESBMC_neon_vaddvq_f64(__esbmc_neon_vmaxvq_f64_t v)
 __ESBMC_HIDE:;
   return v[0] + v[1];
 }
+
+double __ESBMC_neon_vpaddd_f64(__esbmc_neon_vmaxvq_f64_t v)
+{
+__ESBMC_HIDE:;
+  return v[0] + v[1];
+}
+
+/* vpadd(a, b) puts the sums of neighbouring lanes of a, then of b, in the
+ * lanes of the result, in the lane type: an integer sum wraps. vpaddl sums
+ * each pair of lanes of a in the type twice as wide, which the NeonTypeFlags
+ * code names, and vpadal adds those sums to the lanes of acc, wrapping. */
+#define __ESBMC_NEON_PADD_LANE(j)                                              \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    int k = (j) < lanes / 2 ? 2 * (j) : 2 * (j) - lanes;                       \
+    V s = (j) < lanes / 2 ? x : y;                                             \
+    z[j] = __ESBMC_NEON_SUM(s[k], s[k + 1]);                                   \
+  }
+
+#define __ESBMC_NEON_PADD_W(T, U, W)                                           \
+  {                                                                            \
+    typedef U EU;                                                              \
+    typedef T V __attribute__((vector_size(W)));                               \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(T);                                                 \
+    V x = __builtin_bit_cast(V, *(Q *)a), y = __builtin_bit_cast(V, *(Q *)b);  \
+    V z;                                                                       \
+    __ESBMC_NEON_REP16(__ESBMC_NEON_PADD_LANE, 0)                              \
+    *(Q *)r = __builtin_bit_cast(Q, z);                                        \
+  }
+
+#define __ESBMC_NEON_PADDL_LANE(j)                                             \
+  if ((j) < lanes)                                                             \
+    z[j] = (WU)(accumulate ? (WU)c[j] : 0) + (WU)(WT)x[2 * (j)] +              \
+           (WU)(WT)x[2 * (j) + 1];
+
+#define __ESBMC_NEON_PADDL_W(N, WS, WUS, W)                                    \
+  {                                                                            \
+    typedef WS WT;                                                             \
+    typedef WUS WU;                                                            \
+    typedef N VN __attribute__((vector_size(W)));                              \
+    typedef WS VW __attribute__((vector_size(W)));                             \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(WS);                                                \
+    VN x = __builtin_bit_cast(VN, *(Q *)a);                                    \
+    VW c = __builtin_bit_cast(VW, *(Q *)acc);                                  \
+    VW z;                                                                      \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_PADDL_LANE, 0)                              \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_PADDL_LANE, 4)                              \
+    *(Q *)r = __builtin_bit_cast(Q, z);                                        \
+  }
+
+#define __ESBMC_NEON_PADD(S, U)                                                \
+  {                                                                            \
+    if (is_unsigned && q)                                                      \
+      __ESBMC_NEON_PADD_W(U, U, 16)                                            \
+    else if (is_unsigned)                                                      \
+      __ESBMC_NEON_PADD_W(U, U, 8)                                             \
+    else if (q)                                                                \
+      __ESBMC_NEON_PADD_W(S, U, 16)                                            \
+    else                                                                       \
+      __ESBMC_NEON_PADD_W(S, U, 8)                                             \
+  }
+
+#define __ESBMC_NEON_PADDL(NS, NU, WS, WUS)                                    \
+  {                                                                            \
+    if (is_unsigned && q)                                                      \
+      __ESBMC_NEON_PADDL_W(NU, WUS, WUS, 16)                                   \
+    else if (is_unsigned)                                                      \
+      __ESBMC_NEON_PADDL_W(NU, WUS, WUS, 8)                                    \
+    else if (q)                                                                \
+      __ESBMC_NEON_PADDL_W(NS, WS, WUS, 16)                                    \
+    else                                                                       \
+      __ESBMC_NEON_PADDL_W(NS, WS, WUS, 8)                                     \
+  }
+
+/* Write to r the pairwise sums of the vectors at a and b (vpadd) or, when
+ * widen, those of the vector at a in the wide type, added to the vector at
+ * acc when accumulate (vpaddl, vpadal). */
+void __ESBMC_neon_pairwise(
+  void *r,
+  const void *acc,
+  const void *a,
+  const void *b,
+  int type,
+  int widen,
+  int accumulate)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10, q = type & 0x20;
+  if (widen)
+  {
+    switch (type & 0xf)
+    {
+    case 1: /* Int16 */
+      __ESBMC_NEON_PADDL(int8_t, uint8_t, int16_t, uint16_t)
+      break;
+    case 2: /* Int32 */
+      __ESBMC_NEON_PADDL(int16_t, uint16_t, int32_t, uint32_t)
+      break;
+    case 3: /* Int64 */
+      __ESBMC_NEON_PADDL(int32_t, uint32_t, int64_t, uint64_t)
+      break;
+    default:
+      __ESBMC_assert(0, "unsupported NEON element type");
+    }
+    return;
+  }
+#define __ESBMC_NEON_SUM(p, s) (EU)((EU)(p) + (EU)(s))
+  switch (type & 0xf)
+  {
+  case 0: /* Int8 */
+    __ESBMC_NEON_PADD(int8_t, uint8_t)
+    break;
+  case 1: /* Int16 */
+    __ESBMC_NEON_PADD(int16_t, uint16_t)
+    break;
+  case 2: /* Int32 */
+    __ESBMC_NEON_PADD(int32_t, uint32_t)
+    break;
+  case 3: /* Int64 */
+    __ESBMC_NEON_PADD(int64_t, uint64_t)
+    break;
+#undef __ESBMC_NEON_SUM
+#define __ESBMC_NEON_SUM(p, s) ((p) + (s))
+  case 9: /* Float32 */
+    __ESBMC_NEON_PADD(float, float)
+    break;
+  case 10: /* Float64 */
+    __ESBMC_NEON_PADD(double, double)
+    break;
+#undef __ESBMC_NEON_SUM
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_PADD_FN(name, V)                                          \
+  V __ESBMC_neon_##name(V a, V b, int type)                                    \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_pairwise(&r, &a, &a, &b, type, 0, 0);                         \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_PADDL_FN(name, V)                                         \
+  V __ESBMC_neon_##name(V a, int type)                                         \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_pairwise(&r, &a, &a, &a, type, 1, 0);                         \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_PADAL_FN(name, V)                                         \
+  V __ESBMC_neon_##name(V acc, V a, int type)                                  \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_pairwise(&r, &acc, &a, &a, type, 1, 1);                       \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_PADD_FN(vpadd_v, __esbmc_neon_d)
+__ESBMC_NEON_PADD_FN(vpaddq_v, __esbmc_neon_q)
+__ESBMC_NEON_PADDL_FN(vpaddl_v, __esbmc_neon_d)
+__ESBMC_NEON_PADDL_FN(vpaddlq_v, __esbmc_neon_q)
+__ESBMC_NEON_PADAL_FN(vpadal_v, __esbmc_neon_d)
+__ESBMC_NEON_PADAL_FN(vpadalq_v, __esbmc_neon_q)
 
 /* vbslq_u8 and the rest pick each bit from a where the mask m is set and from
  * b where it is clear, whatever the element type. */
