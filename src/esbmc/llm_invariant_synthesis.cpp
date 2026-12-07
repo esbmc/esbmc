@@ -5,6 +5,7 @@
 #include <llm/goto/parse_expr.h>
 #include <llm/goto/render.h>
 #include <util/message/message.h>
+#include <util/base/prefix.h>
 
 #include <algorithm>
 #include <map>
@@ -106,12 +107,14 @@ public:
     goto_functionst &goto_functions,
     contextt &context,
     const optionst &options,
-    bool use_frame_rule)
+    bool use_frame_rule,
+    bool strict)
     : goto_functions(goto_functions),
       context(context),
       ns(context),
       run_options(options),
-      use_frame_rule(use_frame_rule)
+      use_frame_rule(use_frame_rule),
+      strict(strict)
   {
     // The check is a guide, not the verdict, so it runs quietly and writes
     // nothing; the caller's run re-checks whatever is kept.
@@ -137,7 +140,7 @@ public:
     // reports FAILED. Upgrade by cutting or fully unwinding those loops.
     if (run_options.get_option("unwind").empty())
       run_options.set_option("unwind", "1");
-    run_options.set_option("no-unwinding-assertions", true);
+    run_options.set_option("no-unwinding-assertions", !strict);
 
     Forall_goto_functions (it, goto_functions)
     {
@@ -317,6 +320,11 @@ public:
                   : "is not preserved by one iteration of the loop body"});
         continue;
       }
+      // A cut loop or recursion leaves the check incomplete.
+      if (
+        strict && (has_prefix(row.loc.description, "unwinding assertion") ||
+                   row.loc.description == "recursion unwinding assertion"))
+        return refute_all(candidates);
       if (row.verdict == property_verdictt::Failed)
         result.real_violation = true;
       std::ostringstream s;
@@ -438,6 +446,7 @@ private:
   namespacet ns;
   optionst run_options;
   bool use_frame_rule;
+  bool strict;
   std::vector<functiont> functions;
   std::vector<loopt> loops;
 };
@@ -449,7 +458,8 @@ void llm_synthesise_loop_invariants(
   const optionst &options,
   llm::clientt &client,
   unsigned max_rounds,
-  bool use_frame_rule)
+  bool use_frame_rule,
+  bool strict)
 {
   if (spawns_threads(goto_functions))
   {
@@ -469,7 +479,7 @@ void llm_synthesise_loop_invariants(
     return;
   }
 
-  llm_cegist cegis(goto_functions, context, options, use_frame_rule);
+  llm_cegist cegis(goto_functions, context, options, use_frame_rule, strict);
   if (!cegis.has_loops())
   {
     log_warning("--llm-invariants added no invariant: no loop was found");
