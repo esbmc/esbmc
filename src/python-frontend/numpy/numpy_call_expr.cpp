@@ -6867,7 +6867,9 @@ exprt numpy_call_expr::eigen_decomposition(
   const std::size_t n = require_square(m);
   if (has_symmetric_cluster(m))
     return clustered_eigen_pairs(m);
-  if (n > 2 && n <= max_linalg_order && !has_separated_spectrum(m))
+  if (
+    n > 2 && n <= max_linalg_order && !is_diagonal(m) &&
+    !has_separated_spectrum(m))
     return squared_eigen_pairs(m);
   if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, true);
