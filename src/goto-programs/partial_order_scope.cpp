@@ -261,24 +261,23 @@ void each_pointer_assignment(
     }
 }
 
-/// A local of main whose address \p arg, a thread argument, is, or nil.
-expr2tc shared_local_of(
-  const namespacet &ns,
-  const irep_idt &function,
-  const expr2tc &arg)
+/// A local whose address \p arg, a thread argument, is, or nil. A parameter
+/// has no DECL to record when its lifetime starts.
+expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
 {
   const expr2tc a = strip_casts(arg);
-  if (function != "c:@F@main" || !is_address_of2t(a))
+  if (!is_address_of2t(a))
     return expr2tc();
   const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
   if (!is_symbol2t(obj) || !is_partial_order_type(obj->type))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
-  return symbol && !symbol->static_lifetime ? obj : expr2tc();
+  return symbol && !symbol->static_lifetime && !symbol->is_parameter
+           ? obj
+           : expr2tc();
 }
 
-/// Calls \p f on each pthread_create in \p goto_functions, with the function
-/// that makes it.
+/// Calls \p f on each pthread_create in \p goto_functions.
 template <typename F>
 void each_thread_create(const goto_functionst &goto_functions, F f)
 {
@@ -288,7 +287,7 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
         instruction.is_function_call() &&
         callee_name(to_code_function_call2t(instruction.code)) ==
           "pthread_create")
-        f(name, to_code_function_call2t(instruction.code));
+        f(to_code_function_call2t(instruction.code));
 }
 
 class scope_checkt
@@ -784,13 +783,11 @@ std::set<irep_idt> partial_order_shared_locals(
   const namespacet &ns)
 {
   std::set<irep_idt> locals;
-  each_thread_create(
-    goto_functions,
-    [&](const irep_idt &function, const code_function_call2t &call) {
-      const expr2tc local = shared_local_of(ns, function, call.operands.back());
-      if (!is_nil_expr(local))
-        locals.insert(to_symbol2t(local).thename);
-    });
+  each_thread_create(goto_functions, [&](const code_function_call2t &call) {
+    const expr2tc local = shared_local_of(ns, call.operands.back());
+    if (!is_nil_expr(local))
+      locals.insert(to_symbol2t(local).thename);
+  });
   return locals;
 }
 
