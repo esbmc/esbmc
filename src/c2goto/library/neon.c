@@ -4,6 +4,8 @@
  * - min/max and bitwise select: vmax(q), vmin(q) and vbsl(q);
  * - reductions across the lanes: vaddv(q), vmaxv(q) and vminv(q);
  * - pairwise sums: vpadd(q), vpaddl(q), vpadal(q) and vpaddd;
+ * - conversions between float and integer lanes, vcvt(q) in each rounding
+ *   mode, and rounding to integral float lanes, vrnd(q);
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
@@ -29,6 +31,8 @@
  * (see #11135). Registers are accessed as whole vectors of that type. The moves
  * are unrolled, not looped, so they need no --unwind. */
 
+#include <fenv.h>
+#include <math.h>
 #include <stdint.h>
 
 typedef signed char __esbmc_neon_d __attribute__((vector_size(8)));
@@ -1140,6 +1144,178 @@ __ESBMC_NEON_NARROW_N_FN(vqshrn_n_v, 1, 0, 0)
 __ESBMC_NEON_NARROW_N_FN(vqrshrn_n_v, 1, 0, 1)
 __ESBMC_NEON_NARROW_N_FN(vqshrun_n_v, 1, 1, 0)
 __ESBMC_NEON_NARROW_N_FN(vqrshrun_n_v, 1, 1, 1)
+
+/* Rounding of a float or double lane to an integral value: toward zero, to
+ * nearest with ties away from zero, down, to nearest with ties to even, up,
+ * or in the current rounding mode. A float lane is rounded as a double, which
+ * is exact. */
+enum
+{
+  __ESBMC_NEON_RND_Z,
+  __ESBMC_NEON_RND_A,
+  __ESBMC_NEON_RND_M,
+  __ESBMC_NEON_RND_N,
+  __ESBMC_NEON_RND_P,
+  __ESBMC_NEON_RND_I
+};
+
+double __ESBMC_neon_round(double x, int mode)
+{
+__ESBMC_HIDE:;
+  switch (mode)
+  {
+  case __ESBMC_NEON_RND_Z:
+    return trunc(x);
+  case __ESBMC_NEON_RND_A:
+    return round(x);
+  case __ESBMC_NEON_RND_M:
+    return floor(x);
+  case __ESBMC_NEON_RND_P:
+    return ceil(x);
+  case __ESBMC_NEON_RND_N:
+  {
+    int save = fegetround();
+    fesetround(FE_TONEAREST);
+    double r = nearbyint(x);
+    fesetround(save);
+    return r;
+  }
+  default:
+    return nearbyint(x);
+  }
+}
+
+/* vcvtq_s32_f32 and the rest round each float lane in their mode and convert
+ * it to the integer lane type, saturating, with a NaN giving 0. vcvtq_f32_s32
+ * and the rest convert integer lanes to float lanes. vrndq_f32 and the rest
+ * round float lanes to integral float lanes. */
+enum
+{
+  __ESBMC_NEON_TO_INT,
+  __ESBMC_NEON_TO_FLOAT,
+  __ESBMC_NEON_TO_INTEGRAL
+};
+
+#define __ESBMC_NEON_CONVERT_LANE(j)                                           \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    if (kind == __ESBMC_NEON_TO_FLOAT)                                         \
+      f[j] = (FT)i[j];                                                         \
+    else                                                                       \
+    {                                                                          \
+      FT t = (FT)__ESBMC_neon_round(f[j], mode);                               \
+      if (kind == __ESBMC_NEON_TO_INTEGRAL)                                    \
+        f[j] = t;                                                              \
+      else                                                                     \
+        i[j] = t != t ? 0 : t >= hi ? imax : t < lo ? imin : (IT)t;            \
+    }                                                                          \
+  }
+
+#define __ESBMC_NEON_CONVERT_W(F, I, U, W)                                     \
+  {                                                                            \
+    typedef F FT;                                                              \
+    typedef I IT;                                                              \
+    typedef F VF __attribute__((vector_size(W)));                              \
+    typedef I VI __attribute__((vector_size(W)));                              \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(F);                                                 \
+    U umax = ~(U)0, half = umax - (umax >> 1);                                 \
+    int is_signed = (I)umax < 0;                                               \
+    IT imax = (I)(is_signed ? umax >> 1 : umax),                               \
+       imin = is_signed ? (I)half : 0;                                         \
+    FT hi = is_signed ? (F)half : 2 * (F)half, lo = is_signed ? -(F)half : 0;  \
+    VF f = __builtin_bit_cast(VF, *(Q *)a);                                    \
+    VI i = __builtin_bit_cast(VI, *(Q *)a);                                    \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_CONVERT_LANE, 0)                            \
+    if (kind == __ESBMC_NEON_TO_INT)                                           \
+      *(Q *)r = __builtin_bit_cast(Q, i);                                      \
+    else                                                                       \
+      *(Q *)r = __builtin_bit_cast(Q, f);                                      \
+  }
+
+#define __ESBMC_NEON_CONVERT(F, S, U)                                          \
+  {                                                                            \
+    if (is_unsigned && q)                                                      \
+      __ESBMC_NEON_CONVERT_W(F, U, U, 16)                                      \
+    else if (is_unsigned)                                                      \
+      __ESBMC_NEON_CONVERT_W(F, U, U, 8)                                       \
+    else if (q)                                                                \
+      __ESBMC_NEON_CONVERT_W(F, S, U, 16)                                      \
+    else                                                                       \
+      __ESBMC_NEON_CONVERT_W(F, S, U, 8)                                       \
+  }
+
+/* Write to r the conversion of the vector at a. The NeonTypeFlags code names
+ * the integer lane type, the result's or the source's, or the float lane type
+ * when rounding to integral values. */
+void __ESBMC_neon_convert(void *r, const void *a, int type, int kind, int mode)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10, q = type & 0x20;
+  switch (type & 0xf)
+  {
+  case 2: /* Int32 */
+  case 9: /* Float32 */
+    __ESBMC_NEON_CONVERT(float, int32_t, uint32_t)
+    break;
+  case 3:  /* Int64 */
+  case 10: /* Float64 */
+    __ESBMC_NEON_CONVERT(double, int64_t, uint64_t)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_CONVERT_FN(name, V, kind, mode)                           \
+  V __ESBMC_neon_##name(V a, int type)                                         \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_convert(&r, &a, type, kind, mode);                            \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_TO_INT_FNS(m, mode)                                       \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_s32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_s32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_u32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_u32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_s64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_s64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_u64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_u64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)
+
+#define __ESBMC_NEON_TO_INTEGRAL_FNS(m, mode)                                  \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vrnd##m##_v, __esbmc_neon_d, __ESBMC_NEON_TO_INTEGRAL, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vrnd##m##q_v, __esbmc_neon_q, __ESBMC_NEON_TO_INTEGRAL, mode)
+
+__ESBMC_NEON_TO_INT_FNS(, __ESBMC_NEON_RND_Z)
+__ESBMC_NEON_TO_INT_FNS(a, __ESBMC_NEON_RND_A)
+__ESBMC_NEON_TO_INT_FNS(m, __ESBMC_NEON_RND_M)
+__ESBMC_NEON_TO_INT_FNS(n, __ESBMC_NEON_RND_N)
+__ESBMC_NEON_TO_INT_FNS(p, __ESBMC_NEON_RND_P)
+__ESBMC_NEON_TO_INTEGRAL_FNS(, __ESBMC_NEON_RND_Z)
+__ESBMC_NEON_TO_INTEGRAL_FNS(a, __ESBMC_NEON_RND_A)
+__ESBMC_NEON_TO_INTEGRAL_FNS(m, __ESBMC_NEON_RND_M)
+__ESBMC_NEON_TO_INTEGRAL_FNS(n, __ESBMC_NEON_RND_N)
+__ESBMC_NEON_TO_INTEGRAL_FNS(p, __ESBMC_NEON_RND_P)
+__ESBMC_NEON_TO_INTEGRAL_FNS(i, __ESBMC_NEON_RND_I)
+__ESBMC_NEON_TO_INTEGRAL_FNS(x, __ESBMC_NEON_RND_I)
+__ESBMC_NEON_CONVERT_FN(vcvt_f32_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_CONVERT_FN(vcvtq_f32_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_CONVERT_FN(vcvt_f64_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_CONVERT_FN(vcvtq_f64_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
 
 /* vextq_u8(a, b, n) and the rest take the lanes from n on of a followed by
  * b. Lanes are moved whole, so only their size matters. */
