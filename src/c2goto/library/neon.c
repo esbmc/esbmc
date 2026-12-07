@@ -6,7 +6,8 @@
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
- * - narrowing: vmovn, vqmovn, vqmovun and vshrn_n;
+ * - narrowing: vmovn, vqmovn, vqmovun, and vshrn_n with its rounding and
+ *   saturating forms;
  * - lane-wise: vabs(q), vqabs(q), vabd(q), vqadd(q), vqsub(q), vceqz(q),
  *   vcgtz(q), vcltz(q) and vtst(q);
  * - extracts: vext(q).
@@ -846,13 +847,15 @@ __ESBMC_NEON_UNARY_FN(vcltzq_v, __esbmc_neon_q, __ESBMC_NEON_CLTZ)
 __ESBMC_NEON_BINARY_FN(vtst_v, __esbmc_neon_d, __ESBMC_NEON_TST)
 __ESBMC_NEON_BINARY_FN(vtstq_v, __esbmc_neon_q, __ESBMC_NEON_TST)
 
-/* Lane j of the D result is lane j of the Q vector x shifted right by n and
- * truncated to the narrow type, or saturated to it. Truncation keeps the low
- * bits, as a conversion to the unsigned narrow type does. */
+/* Lane j of the D result is lane j of the Q vector x shifted right by n,
+ * rounded to the nearest with halves up when round (adding bit n - 1 of x,
+ * which cannot overflow), then truncated to the narrow type or saturated to
+ * it. Truncation keeps the low bits, as a conversion to the unsigned narrow
+ * type does. */
 #define __ESBMC_NEON_NARROW_LANE(j)                                            \
   if ((j) < lanes)                                                             \
   {                                                                            \
-    W w = x[j] >> n;                                                           \
+    W w = round ? (x[j] >> n) + ((x[j] >> (n - 1)) & 1) : x[j] >> n;           \
     z[j] = !saturate ? (N)(UN)w : w < lo ? (N)lo : w > hi ? (N)hi : (N)w;      \
   }
 
@@ -875,16 +878,18 @@ __ESBMC_NEON_BINARY_FN(vtstq_v, __esbmc_neon_q, __ESBMC_NEON_TST)
     *(__esbmc_neon_d *)r = __builtin_bit_cast(__esbmc_neon_d, z);              \
   }
 
-/* Write to r the Q vector at a narrowed after a right shift by n: truncated,
- * or saturated to the narrow type, which the NeonTypeFlags code names. The
- * wide lanes are signed when the narrow ones are, or when from_signed. */
+/* Write to r the Q vector at a narrowed after a right shift by n, rounded or
+ * not: truncated, or saturated to the narrow type, which the NeonTypeFlags
+ * code names. The wide lanes are signed when the narrow ones are, or when
+ * from_signed. */
 void __ESBMC_neon_narrow(
   void *r,
   const void *a,
   int type,
   int n,
   int saturate,
-  int from_signed)
+  int from_signed,
+  int round)
 {
 __ESBMC_HIDE:;
   int is_unsigned = type & 0x10;
@@ -923,15 +928,7 @@ __esbmc_neon_d __ESBMC_neon_vmovn_v(__esbmc_neon_q a, int type)
 {
 __ESBMC_HIDE:;
   __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, 0, 0, 0);
-  return r;
-}
-
-__esbmc_neon_d __ESBMC_neon_vshrn_n_v(__esbmc_neon_q a, int n, int type)
-{
-__ESBMC_HIDE:;
-  __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, n, 0, 0);
+  __ESBMC_neon_narrow(&r, &a, type, 0, 0, 0, 0);
   return r;
 }
 
@@ -939,7 +936,7 @@ __esbmc_neon_d __ESBMC_neon_vqmovn_v(__esbmc_neon_q a, int type)
 {
 __ESBMC_HIDE:;
   __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 0);
+  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 0, 0);
   return r;
 }
 
@@ -948,9 +945,28 @@ __esbmc_neon_d __ESBMC_neon_vqmovun_v(__esbmc_neon_q a, int type)
 {
 __ESBMC_HIDE:;
   __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 1);
+  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 1, 0);
   return r;
 }
+
+/* vshrn_n_s16 and the rest shift right by n from 1 to the narrow width; the
+ * q forms saturate, the r forms round, and the un forms saturate a signed lane
+ * to the unsigned type. */
+#define __ESBMC_NEON_NARROW_N_FN(name, saturate, from_signed, round)           \
+  __esbmc_neon_d __ESBMC_neon_##name(__esbmc_neon_q a, int n, int type)        \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    __esbmc_neon_d r;                                                          \
+    __ESBMC_neon_narrow(&r, &a, type, n, saturate, from_signed, round);        \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_NARROW_N_FN(vshrn_n_v, 0, 0, 0)
+__ESBMC_NEON_NARROW_N_FN(vrshrn_n_v, 0, 0, 1)
+__ESBMC_NEON_NARROW_N_FN(vqshrn_n_v, 1, 0, 0)
+__ESBMC_NEON_NARROW_N_FN(vqrshrn_n_v, 1, 0, 1)
+__ESBMC_NEON_NARROW_N_FN(vqshrun_n_v, 1, 1, 0)
+__ESBMC_NEON_NARROW_N_FN(vqrshrun_n_v, 1, 1, 1)
 
 /* vextq_u8(a, b, n) and the rest take the lanes from n on of a followed by
  * b. Lanes are moved whole, so only their size matters. */

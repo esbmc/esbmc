@@ -4370,7 +4370,7 @@ void clang_c_convertert::rewrite_builtin_ref(
     static const llvm::Regex neon_modelled(
       "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
       "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
-      "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|shrn_n_v|"
+      "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|q?r?shru?n_n_v|"
       "(add|max|min)vq?_([su](8|16|32|64)|f32|f64)|"
       "(q?abs|abd|q(add|sub)|c(eq|gt|lt)z|tst)q?_v)$");
     if (builtin_id && neon_modelled.match(name))
