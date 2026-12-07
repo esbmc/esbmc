@@ -1537,3 +1537,117 @@ __ESBMC_NEON_TABLE_FNS(4)
 
 __ESBMC_NEON_EXT(vext_v, __esbmc_neon_d, 8)
 __ESBMC_NEON_EXT(vextq_v, __esbmc_neon_q, 16)
+
+/* Bytes in one lane of the type a NeonTypeFlags code names. */
+static int __ESBMC_neon_esize(int type)
+{
+__ESBMC_HIDE:;
+  switch (type & 0xf)
+  {
+  case 0:  /* Int8 */
+  case 4:  /* Poly8 */
+  case 12: /* MFloat8 */
+    return 1;
+  case 1: /* Int16 */
+  case 5: /* Poly16 */
+  case 8: /* Float16 */
+    return 2;
+  case 2: /* Int32 */
+  case 9: /* Float32 */
+    return 4;
+  case 3:  /* Int64 */
+  case 6:  /* Poly64 */
+  case 10: /* Float64 */
+    return 8;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+    return 1;
+  }
+}
+
+/* vld1_dup reads one lane at p into every lane of the result. */
+#define __ESBMC_NEON_DUP_BYTE(k)                                               \
+  if ((k) < w)                                                                 \
+    d[k] = s[(k) % es];
+
+void __ESBMC_neon_dup(void *r, const void *p, int type)
+{
+__ESBMC_HIDE:;
+  const int es = __ESBMC_neon_esize(type), w = type & 0x20 ? 16 : 8;
+  signed char *d = r;
+  const signed char *s = p;
+  __ESBMC_NEON_REP16(__ESBMC_NEON_DUP_BYTE, 0)
+}
+
+__esbmc_neon_d __ESBMC_neon_vld1_dup_v(const void *p, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_d r;
+  __ESBMC_neon_dup(&r, p, type);
+  return r;
+}
+
+__esbmc_neon_q __ESBMC_neon_vld1q_dup_v(const void *p, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_q r;
+  __ESBMC_neon_dup(&r, p, type);
+  return r;
+}
+
+/* vzip, vuzp and vtrn write two vectors at ret. Lane o of that pair is lane
+ * src of a followed by b:
+ * - vzip interleaves a and b;
+ * - vuzp takes the even lanes, then the odd ones;
+ * - vtrn transposes each 2x2 block: lanes 2i and 2i + 1 of the first vector
+ *   are a[2i] and b[2i], those of the second a[2i + 1] and b[2i + 1]. */
+enum
+{
+  __ESBMC_NEON_ZIP,
+  __ESBMC_NEON_UZP,
+  __ESBMC_NEON_TRN
+};
+
+#define __ESBMC_NEON_PERMUTE_BYTE(k)                                           \
+  if ((k) < 2 * w)                                                             \
+  {                                                                            \
+    int o = (k) / es, l = o % lanes, src;                                      \
+    if (op == __ESBMC_NEON_ZIP)                                                \
+      src = o % 2 ? lanes + o / 2 : o / 2;                                     \
+    else if (op == __ESBMC_NEON_UZP)                                           \
+      src = o < lanes ? 2 * o : 2 * (o - lanes) + 1;                           \
+    else                                                                       \
+      src = l % 2 ? lanes + l - 1 + o / lanes : l + o / lanes;                 \
+    d[k] =                                                                     \
+      src < lanes ? x[src * es + (k) % es] : y[(src - lanes) * es + (k) % es]; \
+  }
+
+void __ESBMC_neon_permute(
+  void *ret,
+  const void *a,
+  const void *b,
+  int type,
+  int op)
+{
+__ESBMC_HIDE:;
+  const int es = __ESBMC_neon_esize(type), w = type & 0x20 ? 16 : 8;
+  const int lanes = w / es;
+  signed char *d = ret;
+  const signed char *x = a, *y = b;
+  __ESBMC_NEON_REP16(__ESBMC_NEON_PERMUTE_BYTE, 0)
+  __ESBMC_NEON_REP16(__ESBMC_NEON_PERMUTE_BYTE, 16)
+}
+
+#define __ESBMC_NEON_PERMUTE_FN(name, V, op)                                   \
+  void __ESBMC_neon_##name(void *ret, V a, V b, int type)                      \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    __ESBMC_neon_permute(ret, &a, &b, type, op);                               \
+  }
+
+__ESBMC_NEON_PERMUTE_FN(vzip_v, __esbmc_neon_d, __ESBMC_NEON_ZIP)
+__ESBMC_NEON_PERMUTE_FN(vzipq_v, __esbmc_neon_q, __ESBMC_NEON_ZIP)
+__ESBMC_NEON_PERMUTE_FN(vuzp_v, __esbmc_neon_d, __ESBMC_NEON_UZP)
+__ESBMC_NEON_PERMUTE_FN(vuzpq_v, __esbmc_neon_q, __ESBMC_NEON_UZP)
+__ESBMC_NEON_PERMUTE_FN(vtrn_v, __esbmc_neon_d, __ESBMC_NEON_TRN)
+__ESBMC_NEON_PERMUTE_FN(vtrnq_v, __esbmc_neon_q, __ESBMC_NEON_TRN)
