@@ -2580,6 +2580,9 @@ private:
   once_bound_exponent(const nlohmann::json &right, const exprt &rhs) const;
   symbolt *find_enclosing_scope_symbol(symbol_id sid) const;
   symbolt *find_global_symbol(const symbol_id &sid);
+  symbolt *
+  forward_guarded_local(const symbol_id &sid, const nlohmann::json &element);
+  nlohmann::json binding_annotation(const nlohmann::json &binding);
   symbolt *find_callee_variable(const nlohmann::json &func);
   symbolt *forward_function_global(
     const std::string &name,
