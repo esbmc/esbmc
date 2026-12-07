@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-05; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-07; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13908,6 +13908,151 @@ item 2. Not tested: whether memoising `rename` or `do_simplify` by node pointer
 removes the time. Nothing in the engine changed. Not done: that, the handover,
 `altera_jtaguart`, Bitwuzla, the Mode C proof.
 
+**Item 2, a shared-DAG scan before `replace_dynamic_allocation`, measured and
+not kept (2026-12-06, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18,
+master `c38cc6043`).** The previous entry's candidate: the rewriting walk in
+`goto_symext::replace_dynamic_allocation` uses `Foreach_operand`, which detaches
+shared nodes, so it copies the merged value's DAG into a tree. The prototype
+scanned the expression read-only, once per node, for the seven kinds the walk
+replaces, and skipped the walk when none occurs. `scripts/perf/s9785_probe.py`,
+`--no-pointer-check --no-bounds-check --no-align-check --no-slice --unwind 1
+--smt-formula-only`, 40 assignments, "Symex completed", one run each, master /
+prototype: `int` M = 128 / 256 / 512 0.191 / 0.597 / 1.154 s against 0.147 /
+0.297 / 0.791 s; `arr` M = 128 / 256 / 512 1.372 / 3.514 / 8.158 s against 1.252
+/ 3.176 / 7.764 s. Two more runs at `arr` M = 512: 8.073 and 8.011 s on master,
+8.039 and 7.292 s with the scan. The `arr` change is inside run-to-run noise and
+the `int` one is one run each, so the walk is not the cost and the scan is not
+kept; no code changed. `rename` and `get_original_name_rec` already memoise
+shared nodes. Remaining candidates: `do_simplify` (`expr2t::simplify`, not
+memoised) and the `assignment` bookkeeping. Next step: count nodes visited by
+`simplify` per store against M. Not done: that, the handover, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
+**Item 2, `simplify` calls per store counted (2026-12-06, Linux x86-64, Release,
+Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `90578f64d`).** The previous entry's
+next step. A temporary, uncommitted counter incremented on every entry to
+`expr2t::simplify(bool)` and, around `do_simplify(rhs)` in
+`symex_assign_symbol`, printed the calls made and the rhs's node count as a
+tree and as distinct `expr2t *`. Probe generated as in §16.6 (eight stores,
+read asserted with `r != 0x12345678u || nondet_int()`), `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+44 assignments, one run each, M = 128 / 256 / 512. "Symex completed" (with the
+counting walk in the build, so a little inflated): `int` 0.225 / 0.430 /
+0.895 s, `arr` 1.23 / 4.28 / 9.62 s. The seven earlier merged-value stores of
+each probe cost the same as each other:
+
+| probe | simplify calls | tree nodes | DAG nodes |
+|---|---|---|---|
+| `int` | 19,217 / 38,417 / 76,817 | 16,667 / 33,307 / 66,587 | 11,053 / 22,061 / 44,077 |
+| `arr` | 73,492 / 146,964 / 293,908 | 275,267 / 550,595 / 1,101,251 | 69,655 / 139,287 / 278,551 |
+
+All are linear in M, and the calls track the DAG (1.7x for `int`, 1.05x for
+`arr`), not the tree, so `simplify` does not re-walk shared subterms in these
+stores. The eighth store, which reads the earlier ones, is the only
+superlinear one:
+
+| probe | simplify calls | tree nodes | DAG nodes |
+|---|---|---|---|
+| `int` | 52,498 / 170,514 / 603,154 | 33,308 / 99,356 / 329,756 | 11,182 / 22,318 / 44,590 |
+| `arr` | 272,021 / 937,237 / 3,447,317 | 834,756 / 2,783,684 / 10,023,876 | 69,912 / 139,800 / 279,576 |
+
+Its calls grow x3.2 to x3.7 per doubling and follow the tree (0.33x for `arr`,
+0.5x for `int`) while its DAG stays linear, so `simplify` does visit the
+shared copies there. At `arr` M = 512 that one store makes 3.4 M calls against
+0.29 M for each of the others. Not tested: how much of the 9.6 s the calls
+take (the earlier gdb sampling put 4 of 25 samples in `do_simplify`, so
+making `simplify` visit each node once would not remove the superlinear time
+by itself), and whether the last rhs's tree is inherent or a copy `rename`
+makes. Nothing in the engine changed. Next step: the same probe with the last
+store's read of earlier stores replaced by a fresh nondet, to see whether the
+superlinear time goes. Not done: that, the handover, `altera_jtaguart`,
+Bitwuzla, the Mode C proof.
+
+**Item 2, symex time against the number of stores (2026-12-06, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `6928d8d60`).** A cheaper
+form of the previous entry's next step: the probe of `scripts/perf/s9785_probe.py`
+with `--stores` varied, same flags, "Symex completed", one run each. One store
+is linear in M: `int` 0.028 / 0.113 / 0.205 s and `arr` 0.200 / 0.445 / 0.907 s
+at M = 128 / 256 / 512 (33 assignments). At M = 256, `--stores` 1 / 2 / 4 / 8 /
+16: `int` 0.088 / 0.109 / 0.198 / 0.438 / 0.889 s, `arr` 0.462 / 0.863 / 2.06 /
+3.19 / 6.56 s. Both are linear in the number of stores (about 0.05 s and 0.4 s
+per store), and the assignment count grows by one per store. So a store does
+not get dearer as earlier stores accumulate at this M; the superlinear term
+of the 8-store probe in M (x2.7 to x3.2 per doubling) appears only when
+both M and the store count are large, which fits the last store's rhs having
+a tree size that grows with M times the stores it reads. The floor per store
+is Θ(M), as the earlier entries say. Nothing in the engine changed. Not done:
+the nondet-read variant, the handover, `altera_jtaguart`, Bitwuzla, the Mode C
+proof.
+
+**Item 2, the read at a nondet member is quadratic by itself, and one resimplify
+of it is removed (2026-12-06, Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04,
+LLVM 18, master `902a59fdf`).** The probe with `--stores 0` (the read alone,
+flags as above, `--smt-formula-only`, "Symex completed", one run each) is
+already superlinear on master: `arr` M = 256 / 512 / 1024 / 2048 0.149 / 0.429 /
+1.417 / 4.714 s, `int` 0.045 / 0.115 / 0.267 / 0.792 s. Per store the cost is
+linear (`arr` M = 512 / 1024, marginal store 1.2 / 2.2 s), so the stores
+entries above were partly measuring this read. Callgrind of the read at M = 512
+/ 1024: 6.6 G / 15.3 G instructions, with `expr2t::simplify` self cost x3.8.
+A counter on `expr2t::simplify` gave 1.27 M / 4.63 M / 17.7 M calls at M = 256 /
+512 / 1024, and 2.1 M of the 4.6 M at M = 512 were the second `simplify` that
+step 3 runs on the result of an `index` rewrite: `ports[0]` is an array-of
+whose element is the M-member constant struct, `index2t::do_simplify` returns
+that struct, and the walk then visits all of it, once per `ports[0].mK`. The
+element is an operand the walk has already simplified, so
+`resimplify_rewrite` returns it as is for an index into a constant array,
+vector or array-of. Same probe after: `arr` 0.097 / 0.294 / 0.944 / 2.810 s,
+`int` 0.030 / 0.078 / 0.198 / 0.474 s (calls 0.74 M / 2.53 M / 9.26 M at M =
+256 / 512 / 1024). The eight-store probe does not move (`arr` M = 512 7.56 s
+before, 7.51 s after), so this is not the Q5 fix. Still superlinear (x3.4 per
+doubling in calls): one `simplify` of the read's rhs, id `if`, makes 2.38 M
+calls at M = 512, about 4,650 per arm and growing with M, which fits each arm
+reading the M-member `ports` value as an unshared tree. Nothing memoises
+`simplify` by node. `q5_array_of_index{,_fail}` pin the verdicts and pass on
+master and with the change. `ctest -R 'q5_|q6_'` 31/31; 393 of 472 tests
+matching `q5_|q6_|github_9785|intptr|ptr_int|array_of|struct` ran before the
+cap, and the only failures (`github_8694_32bit_struct_copy`,
+`tuple_const_array_struct_member{,_fail}`) are the ones earlier entries
+record as failing on master here. Next step: a per-top-level-call memo of
+`simplify` over shared nodes (it must keep each key node alive, or an address
+can be reused within the call), then re-measure `arr` with stores. Not done:
+that, SV-COMP, Bitwuzla, the Mode C proof of the new branch.
+
+**Item 2, the per-call `simplify` memo, tried and not kept (2026-12-06, Linux
+x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `1feaf75a1`).** The
+previous entry's next step. `expr2t::simplify(bool)` got a thread-local memo
+live for the outermost call, keyed by (node, `suppress_reassoc`), for
+`constant_struct` and `constant_array` operands only, each entry holding its
+key node so an address cannot be reused. Probe from `scripts/perf/s9785_probe.py`
+(eight stores, `--no-pointer-check --no-bounds-check --no-align-check
+--no-slice --unwind 1 --smt-formula-only`), whole-process wall time, one run
+each, M = 128 / 256 / 512. `int` before 0.54 / 0.95 / 1.99 s, with the memo
+0.67 / 1.16 / 2.96 s; `arr` before 2.48 / 4.80 / 13.5 s, with the memo
+2.42 / 5.28 / 12.9 s. No gain, inside run-to-run noise. A temporary counter
+shows the memo does fire as designed: at M = 512 `int` has 512 hits and 11
+misses, `arr` 1,536 hits and 11 misses, so the shared M-member value is
+simplified once and then reused per member. The walk of that value is therefore
+not where the time goes, and the earlier reading that each arm re-walks an
+unshared copy does not hold for these probes. The change was reverted; nothing
+in the engine changed. The remaining cost is still spread over node creation and
+`rename` of the size-M merged value (see the callgrind entries above), so only
+item 2, a store that never builds the size-M value, goes below Θ(M) per store.
+Not done: item 2, SV-COMP, Bitwuzla, the Mode C proof.
+
+**Item 2, baseline re-measured on a clean build (2026-12-07, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `dad7c5d8c`).** Probe from
+`scripts/perf/s9785_probe.py` (eight stores, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`),
+whole-process wall time, one run each. `int` M = 128 / 512 0.71 / 2.52 s;
+`arr` M = 128 / 512 3.02 / 15.9 s. The growth reproduces and matches the
+2026-12-06 entry, so Q5 stays open. Every item 2 prototype so far (byte
+stores, one word `byte_update`, the unguarded store, the `simplify` memo) is
+recorded above as not kept; none was retried. The build needs
+`-DENABLE_BUNDLE_LIBC_32BIT=Off` here, because `clib32.goto` fails on
+`_Float16` in `neon.c` under the i386 target. Nothing in the engine changed.
+Next: item 2 needs a design that never builds the size-M merged value and
+that the encoder splits per member; `altera_jtaguart` is not in the tree.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14223,6 +14368,67 @@ no pointer to fold back to. The 50 tests matching `q6_*`, `ptr_roundtrip*`,
 sandbox's `-DENABLE_BITWUZLA=On` configure fails because meson's fallback
 download of cadical 2.1.2 from github.com returns HTTP 403, so the Bitwuzla
 column of every Q6 entry stays open. Nothing in the engine changed.
+
+**The `obj_N_C` shape re-measured, and what a fold would have to read
+(2026-12-06, Linux x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18,
+master `c38cc6043`).** Probe as in section 16.6, with the table filled by
+`tab[k] = (uintptr_t)&g_k` after each `g_k = nondet_int()` and flags of
+section 16.6 with `--no-slice`. "Runtime decision procedure", one run each, N,
+C = 16, 4 / 16, 8 / 32, 8: 0.8 / 8.9 / 53.2 s, all `VERIFICATION FAILED`;
+`int_to_ptr` symbols at 16, 4: 161. Growth is x11 from C = 4 to 8 and x6 from
+N = 16 to 32, so the shape still reproduces. `--program-only` shows what a fold
+meets: after the 16 stores `tab` is a `{ 0 } WITH [0:=(uintptr_t)&g0] ... WITH
+[15:=(uintptr_t)&g15]` chain, and each load is the assignment `a#1 == <that
+chain>[i]`, with `p#1 == (int *)a#1`. The chain is not carried into `a`'s
+reads (a symbolic index is not `constant_propagation`), so `(T *)a#1` sees an
+opaque symbol. A fold for this shape needs two steps, neither taken: carry
+`a` as an integer read of a chain whose leaves are zero or `(uintptr_t)` of an
+address (currency checked as for the `ptrs[i]` fold), and push the pointer
+cast through the chain's leaves so the adjacent-cast fold fires. A zero leaf
+becomes a null pointer, which needs its own test pair. Nothing was
+changed, and Bitwuzla, the corpus and SV-COMP were not run.
+
+**The fold, widened to a read of an address table (2026-12-06, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `44f8e8180`).** A read
+`a = tab[i]` of a table whose elements are null or `(uintptr_t)&symbol` (a
+constant array, an array of one value, or a `with` chain over either, at most 64
+elements) is now carried like the `ptrs[i]` read, and
+`(T *)tab[i]` simplifies to a read of the same table with its elements cast to
+`T *`, null elements becoming null pointers (`address_table_as_pointers`). No
+integer-to-pointer chain is built for it. Probe `obj_N_C.c` of section 16.6 with
+`uintptr_t tab[N] = {0}` filled as above, flags of section 16.6 with
+`--no-slice`, "Runtime decision procedure", one run each, master / change, N, C
+= 16, 4 / 16, 8 / 32, 8: 2.34 / 0.46 s, 15.7 / 1.94 s, 133.5 / 8.64 s; all
+`VERIFICATION FAILED` both ways. `int_to_ptr` symbols in
+`q6_uintptr_table_fold_formula`: 17 on master, 0 with the change.
+`q6_uintptr_table_fold{,_fail}` and `q6_uintptr_table_stale{,_fail}` (the table
+rewritten after the read) keep their verdicts on both;
+`q6_uintptr_table_null_fail` pins the null-pointer failure of a null element.
+The 60 tests matching `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`,
+`github_9221*`, `github_9785_{push,formula}*` and `github_2673*` pass;
+`ctest -L 'esbmc/'`, cut at the 10-minute cap after 821 passes, fails only
+`02_eureka23` and `gcc_popcount_01`, which need Boolector. A table with a
+non-address element (a nondet integer, a symbol's value) still builds the chain.
+Not done: SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new
+branches.
+
+**The fold, widened to a symbol element (2026-12-07, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, master `dad7c5d8c`).** An address table may now also
+hold `(uintptr_t)v` for a symbol `v` of an integer type, so
+`(T *)tab[i]` becomes a read of a pointer table whose such elements are
+`(T *)(uintptr_t)v`. The cast chain is then built once per such element, not
+once per cast. Probe: N globals, even table slots `(uintptr_t)&g_k`, odd slots
+`(uintptr_t)nondet_uint()`, C blocks `a = tab[nondet % N]; p = (int *)a; s +=
+*p`, `s != 123456789 || nondet_int()` asserted, `--no-slice` and the three flags
+of section 16.6, wall time, one run each, master / change, N, C = 8, 4 / 8, 8 /
+16, 4 / 16, 8: 0.83 / 0.53 s, 1.86 / 0.97 s, 0.96 / 0.88 s, 3.52 / 2.52 s; all
+`VERIFICATION FAILED` both ways. The gain is small because the odd slots keep
+their chains. `q6_uintptr_table_value_formula` has 41 `int_to_ptr` lines on
+master and 14 with the change; `q6_uintptr_table_value{,_fail}` and
+`q6_uintptr_table_value_stale{,_fail}` (the source variable reassigned after the
+store) keep their verdicts on both. Not done: SV-COMP, Bitwuzla, the full
+corpus, the Mode C proof of the new branches. A table element that is an
+arbitrary expression (not a symbol under one cast) still builds the chain.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

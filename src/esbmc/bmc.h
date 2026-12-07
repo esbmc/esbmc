@@ -72,6 +72,9 @@ public:
   /// The comment of the claim the last counterexample violated.
   std::string violated_claim;
 
+  /// Whether the run stopped on std::bad_alloc.
+  bool ran_out_of_memory = false;
+
   /** Mirrors reachability_treet::cs_bound_pruned; valid after start_bmc(). */
   bool cs_bound_pruned = false;
 

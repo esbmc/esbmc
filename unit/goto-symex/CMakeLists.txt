@@ -16,3 +16,4 @@ new_unit_test(constant-propagation-test "constant_propagation.test.cpp" "test_go
 new_unit_test(partial-order-events-test "partial_order_events.test.cpp" "mode_table_obj;symex")
 new_unit_test(memory-model-sc-test "memory_model_sc.test.cpp" "mode_table_obj;symex")
 new_unit_test(memory-model-rounds-test "memory_model_rounds.test.cpp" "mode_table_obj;symex")
+new_unit_test(pytest-names-test "pytest_names.test.cpp" "mode_table_obj;symex")

@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -83,6 +84,8 @@ class BundleTest(unittest.TestCase):
         self.assertIn("build/discovered.cmake", members)
         self.assertIn("build/tools/fake-esbmc", members)
         self.assertNotIn("build/unit/huge", members)
+        for executor in ci_selection.native_executors():
+            self.assertIn(f"build/ci-shards/{executor}.txt", members)
 
     def test_a_clean_restore_lists_and_runs_the_same_tests(self):
         shutil.move(self.build, self.build + ".orig")
@@ -127,6 +130,40 @@ class BundleTest(unittest.TestCase):
                        check=True)
         with self.assertRaisesRegex(BundleError, "escape"):
             ci_bundle.restore(evil, ci_bundle.ci_results.file_digest(evil), self.workspace)
+
+    def test_archive_links_cannot_escape_the_workspace(self):
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE):
+            with self.subTest(kind=kind):
+                plain = os.path.join(os.path.dirname(self.tar), "links.tar")
+                compressed = plain + ".zst"
+                with tarfile.open(plain, "w") as archive:
+                    member = tarfile.TarInfo("build/link with spaces")
+                    member.type = kind
+                    member.linkname = "../../outside"
+                    archive.addfile(member)
+                subprocess.run(["zstd", "-q", "-f", plain, "-o", compressed], check=True)
+                with self.assertRaisesRegex(BundleError, "unsupported type"):
+                    ci_bundle.restore(compressed, ci_bundle.ci_results.file_digest(compressed),
+                                      self.workspace)
+
+    def test_member_names_with_spaces_remain_intact(self):
+        path = os.path.join(self.workspace, "file with spaces")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("data")
+        archive = os.path.join(os.path.dirname(self.tar), "spaces.tar.zst")
+        subprocess.run(
+            ["tar", "-I", "zstd", "-cf", archive, "-C", self.workspace, "file with spaces"],
+            check=True)
+        ci_bundle._check_members(archive, self.workspace)
+
+    def test_archive_padding_is_consumed(self):
+        archive = os.path.join(os.path.dirname(self.tar), "padded.tar.zst")
+        subprocess.run([
+            "tar", "--blocking-factor=10000", "-I", "zstd", "-cf", archive, "-C", self.workspace,
+            "CMakeLists.txt"
+        ],
+                       check=True)
+        ci_bundle._check_members(archive, self.workspace)
 
 
 class PermissionTest(unittest.TestCase):
@@ -221,7 +258,7 @@ class RunCommandTest(unittest.TestCase):
             return code, json.load(fp)
 
     def test_a_passing_shard_reports_no_problem(self):
-        code, report = self.run_executor("c-and-tools")
+        code, report = self.run_executor("native-1")
         self.assertEqual((code, report["problems"]), (0, []))
         self.assertEqual(report["exit_code"], 0)
         self.assertIn("seconds", report["metrics"])
@@ -244,7 +281,7 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual((code, record["exit_code"]), (3, 3))
         if record["cgroup"]:
             self.assertGreaterEqual(record["samples"], 1)
-            self.assertIn("oom_kills", record)
+            self.assertTrue("oom_kills" in record or "oom_unavailable" in record)
         else:
             self.assertIn("unavailable", record)
 

@@ -367,11 +367,20 @@ static bool entered_past_head(const goto_programt &body, const loopst &loop)
     if (it == loop.get_original_loop_exit())
       break;
   }
+  // A jump to code that never comes back to the head, such as a return block
+  // laid out in the span, runs no iteration.
+  std::optional<std::unordered_set<const goto_programt::instructiont *>>
+    reaches_head;
   for (const auto &instr : body.instructions)
     if (instr.is_goto() && !in_loop.count(&instr))
       for (const auto &target : instr.targets)
         if (target != head && in_loop.count(&*target))
-          return true;
+        {
+          if (!reaches_head)
+            reaches_head = instructions_reaching(body, head);
+          if (reaches_head->count(&*target))
+            return true;
+        }
   return false;
 }
 
@@ -895,23 +904,26 @@ bool goto_loop_invariantt::pointees_havocable(const loopst &loop) const
   });
 }
 
-/// Storage a loop writes through a pointer has no named symbol, so havoc the
-/// pointed-to object through the pointer itself and let symex resolve it
-/// against its own value set. Without this the pointee keeps its pre-loop value
-/// across the abstract iteration and a claim about it after the loop is decided
-/// on state the loop overwrote (issue #7478).
+/// Storage a loop writes through a pointer has no named symbol, so havoc every
+/// object the pointer may reach, which symex resolves against its own value
+/// set. Without this the pointee keeps its pre-loop value across the abstract
+/// iteration and a claim about it after the loop is decided on state the loop
+/// overwrote (issue #7478). The whole object, not `*ptr`: at the head the
+/// pointer's index is stale, and earlier iterations wrote other elements.
 void goto_loop_invariantt::havoc_pointees(
   const loopst &loop,
   const locationt &loc,
   goto_programt &dest) const
 {
-  const namespacet ns(context);
-
+  const expr2tc havoc_object = havoc_object_function();
+  const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : loop.get_pointer_array_write_ptrs())
   {
-    const type2tc pointee = havoc_pointee_type(ptr, ns);
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(dereference2tc(pointee, ptr), gen_nondet(pointee));
+    goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
+    t->code = code_function_call2tc(
+      expr2tc(),
+      havoc_object,
+      std::vector<expr2tc>{typecast2tc(void_ptr, ptr)});
     t->location = loc;
     t->location.comment("loop invariant havoc");
     t->loop_invariant_havoc = true;

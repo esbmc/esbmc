@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <python-frontend/symbol_id.h>
 #include <util/arith/arith_tools.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 
 #include <algorithm>
@@ -449,7 +450,8 @@ const symbolt *python_converter::module_alias_target(const symbolt &alias) const
       return nullptr;
 
   const symbolt *target = symbol_table_.find_symbol(value.op0().identifier());
-  return target && target->get_type().is_code() ? target : nullptr;
+  return target && is_code_type(migrate_symbol_type(*target)) ? target
+                                                              : nullptr;
 }
 
 using scope_bindings = python_converter::scope_bindings;

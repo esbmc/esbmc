@@ -346,6 +346,17 @@ expr2tc gen_nondet(const type2tc &type);
  *  Useful when downstream consumers prefer the run-length form. */
 expr2tc gen_zero(const type2tc &type, bool array_as_array_of = false);
 
+/** Whether @p e is a table of addresses: a constant array, an array of one
+ *  value or a `with` chain over either, whose elements are null or
+ *  `(uintptr_t)&symbol`. */
+bool is_address_table(const expr2tc &e);
+
+/** @p table, an address table, with its elements cast to @p pointer_type, or
+ *  nil. A pointer cast of a read of it is the same read of this table, so no
+ *  integer-to-pointer chain is needed (plan section 16, Q6). */
+expr2tc
+address_table_as_pointers(const type2tc &pointer_type, const expr2tc &table);
+
 /** Build the canonical one value of @p type. Defined for bool, BV
  *  (any width), fixedbv, floatbv. Aborts on aggregate types — "one"
  *  isn't meaningful for structs/arrays/unions. */

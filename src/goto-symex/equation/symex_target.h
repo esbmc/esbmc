@@ -39,6 +39,8 @@ public:
     BUSY,
     // A pthread_rwlock_rdlock: it excludes write locks only.
     RDLOCK,
+    // A pthread_rwlock_tryrdlock that found its rwlock write-locked.
+    RDBUSY,
     HALT
   };
 

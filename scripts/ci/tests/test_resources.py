@@ -21,9 +21,9 @@ class ResourcesTest(unittest.TestCase):
         inventory.write_text('{"tests": []}', encoding="utf-8")
         junit = Path(tmp.name) / "junit.xml"
         args = SimpleNamespace(out_dir=tmp.name, executor="numpy")
-        self.assertEqual(linux_tests._timing_report(args, inventory, junit), [])
+        self.assertIsNone(linux_tests._timing_report(args, inventory, junit))
         junit.write_text("<testsuite>", encoding="utf-8")
-        self.assertEqual(linux_tests._timing_report(args, inventory, junit), [])
+        self.assertIsNone(linux_tests._timing_report(args, inventory, junit))
 
     def test_run_allocates_memory_and_keeps_timing_for_failed_tests(self):
         helper = Path(__file__).resolve().parents[1] / "linux_tests.py"

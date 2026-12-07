@@ -166,6 +166,7 @@ public:
   std::optional<code_typet>
   shared_signature(const std::vector<std::string> &names);
   typet unannotated_return_type(const nlohmann::json &function_node);
+  bool imported_results_only_called(const std::string &name);
   typet named_return_type(
     const std::string &name,
     const nlohmann::json &return_node,
@@ -1201,6 +1202,9 @@ private:
   symbolt *find_class_attribute_symbol(
     const std::string &class_name,
     const std::string &attr_name);
+
+  /// The body of the function being converted, or the module's.
+  nlohmann::json current_scope_body() const;
 
   /// The number bindings of `name` in the scope being converted that are
   /// live at line `before`: the ones that reach it, or with `include_later`
@@ -4026,12 +4030,28 @@ private:
     const std::string &class_name,
     const std::string &dunder,
     const nlohmann::json &key_node);
+  /// Whether the operational model of @p class_name defines method @p name.
+  bool is_model_dunder(const std::string &class_name, const std::string &name);
+  /// The bounds of a step-less slice @p key_node, 0 and the largest int when
+  /// omitted, as the leading arguments of @p variant (such as array's
+  /// `__getitem_slice__`) when the operational model of @p class_name
+  /// defines it.
+  std::optional<nlohmann::json> model_slice_bounds(
+    const std::string &class_name,
+    const std::string &variant,
+    const nlohmann::json &key_node);
 
   /// Class @p value_node is an instance of, or "" when it is not an instance.
   /// Resolves both a bound name and a constructor temporary.
   std::string instance_class_name(const nlohmann::json &value_node);
   nlohmann::json fixed_attribute_value(const nlohmann::json &attribute);
+  nlohmann::json fixed_attribute_value(
+    const nlohmann::json &attribute,
+    const std::string &owner);
   std::string attribute_class_name(const nlohmann::json &attribute);
+  std::string
+  attribute_owner_class(const nlohmann::json &attribute, const exprt &member);
+  bool holds_fixed_value(const nlohmann::json &attribute, const exprt &member);
 
   /// True when @p value_node denotes a user-defined class instance, as opposed
   /// to a model container that merely resolves to a class name.

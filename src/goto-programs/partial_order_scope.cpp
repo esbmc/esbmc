@@ -27,6 +27,7 @@ bool is_supported_thread_call(const std::string &name)
   static const std::set<std::string> supported{
     "pthread_create",
     "pthread_join",
+    "pthread_detach",
     "pthread_mutex_init",
     "pthread_mutex_lock",
     "pthread_mutex_unlock",
@@ -41,6 +42,8 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_rwlock_destroy",
     "pthread_rwlock_rdlock",
     "pthread_rwlock_wrlock",
+    "pthread_rwlock_tryrdlock",
+    "pthread_rwlock_trywrlock",
     "pthread_rwlock_unlock",
     // What the C frontend renames them to without --deadlock-check.
     "pthread_join_noswitch",
@@ -71,6 +74,7 @@ bool is_supported_thread_call(const std::string &name)
     "sem_destroy",
     "sem_post",
     "sem_trywait",
+    "sem_timedwait",
     "sem_wait_nocheck",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
@@ -90,7 +94,9 @@ bool is_supported_thread_call(const std::string &name)
 bool is_rwlock_lock(const std::string &name)
 {
   return name.starts_with("pthread_rwlock_rdlock") ||
-         name.starts_with("pthread_rwlock_wrlock");
+         name.starts_with("pthread_rwlock_wrlock") ||
+         name == "pthread_rwlock_tryrdlock" ||
+         name == "pthread_rwlock_trywrlock";
 }
 
 /// The pthread call a C11 <threads.h> call's operational model makes, which
@@ -105,6 +111,7 @@ std::string pthread_counterpart(const std::string &name)
     {"thrd_sleep", "__ESBMC_yield"},
     {"mtx_init", "pthread_mutex_init"},
     {"mtx_lock", "pthread_mutex_lock"},
+    {"mtx_timedlock", "pthread_mutex_lock"},
     {"mtx_unlock", "pthread_mutex_unlock"},
     {"mtx_trylock", "pthread_mutex_trylock"},
     {"mtx_destroy", "pthread_mutex_destroy"},
@@ -112,6 +119,7 @@ std::string pthread_counterpart(const std::string &name)
     {"cnd_signal", "pthread_cond_signal"},
     {"cnd_broadcast", "pthread_cond_broadcast"},
     {"cnd_wait", "pthread_cond_wait_nocheck"},
+    {"cnd_timedwait", "pthread_cond_wait_nocheck"},
     {"cnd_destroy", "pthread_cond_destroy"},
     {"call_once", "pthread_once"}};
   auto it = counterparts.find(name);
@@ -492,14 +500,16 @@ private:
     return true;
   }
 
-  /// The C11 model calls the pthread functions under their own names, which
-  /// the frontend does not rename for --deadlock-check.
   bool check_c11_call(const code_function_call2t &call) const
   {
     const std::string name = callee_name(call);
     if (pthread_counterpart(name).empty())
       return true;
-    if (deadlocks)
+    // mtx_timedlock's model may take a lock that waits forever where the call
+    // would time out, and a condition wait wakes at will here.
+    if (
+      deadlocks && (name == "mtx_timedlock" || name == "cnd_wait" ||
+                    name == "cnd_timedwait"))
       return reject("checking deadlocks with a call to " + name);
     // A LOCK event waits for every earlier lock of its mutex to be released,
     // so a recursive mutex's owner could not lock it again.
@@ -512,19 +522,14 @@ private:
     return true;
   }
 
-  /// The deadlock claim takes main's end for the process's end.
   bool check_deadlock_call(const std::string &name) const
   {
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // reads as a bound cut; the deadlock claim would take a pending trylock
-    // for a waiting lock, and it does not tell a rwlock's read locks from its
-    // write locks.
+    // reads as a bound cut. The deadlock claim takes main's end for the
+    // process's end unless main calls pthread_exit, which records its end.
     if (
-      deadlocks &&
-      (name == "pthread_exit" || name == "__ESBMC_terminate_thread" ||
-       name == "pthread_once" || name == "pthread_mutex_trylock" ||
-       name == "pthread_spin_trylock" || is_rwlock_lock(name) ||
-       name.starts_with("sem_")))
+      deadlocks && (name == "__ESBMC_terminate_thread" ||
+                    name == "pthread_once" || name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -572,6 +577,10 @@ private:
         "thread argument points to");
     if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
       return false;
+    // The model returns ESRCH for a thread that has ended, which it reads
+    // from bookkeeping that symex renames in its own thread order.
+    if (name == "pthread_detach" && !is_nil_expr(call.ret))
+      return reject("using the result of pthread_detach");
     if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
       return reject("a mutex kind that may be recursive or error-checking");
     return true;
@@ -655,11 +664,17 @@ private:
     if (is_nil_expr(e))
       return true;
 
-    // Symex resolves the pointer to the global when it is locked.
-    if (
-      is_address_of2t(e) && is_symbol2t(to_address_of2t(e).ptr_obj) &&
-      is_mutex_type(to_address_of2t(e).ptr_obj->type))
-      return true;
+    // Symex resolves the pointer to the global, or to the element of a global
+    // array, when it is locked.
+    if (is_address_of2t(e) && is_mutex_type(to_address_of2t(e).ptr_obj->type))
+    {
+      expr2tc obj = to_address_of2t(e).ptr_obj;
+      bool ok = true;
+      for (; ok && is_index2t(obj); obj = to_index2t(obj).source_value)
+        ok = check_expr(to_index2t(obj).index);
+      if (!ok || is_symbol2t(obj))
+        return ok;
+    }
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");

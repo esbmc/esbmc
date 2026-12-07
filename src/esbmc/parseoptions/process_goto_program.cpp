@@ -18,6 +18,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <util/arith/ieee_float.h>
 #include <util/expr/expr_util.h>
@@ -442,6 +443,24 @@ static bool needs_k_induction_havoc(
           options.get_bool_option("incremental-bmc"));
 }
 
+// The Python modules a program imports, which coverage measures alongside
+// the entry file (#11176). Bundled models live under the VFS root.
+static std::set<std::string>
+imported_python_modules(const goto_functionst &goto_functions)
+{
+  std::set<std::string> modules;
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (it, f_it->second.body)
+    {
+      const std::string file = it->location.file().as_string();
+      if (
+        file.size() > 3 && file.compare(file.size() - 3, 3, ".py") == 0 &&
+        !has_prefix(file, file_operations::ESBMC_VFS_ROOT))
+        modules.insert(file);
+    }
+  return modules;
+}
+
 bool esbmc_parseoptionst::process_goto_program(
   optionst &options,
   goto_functionst &goto_functions)
@@ -489,6 +508,9 @@ bool esbmc_parseoptionst::process_goto_program(
     if (is_coverage && cmdline.args.size() > 1)
       for (size_t i = 1; i < cmdline.args.size(); i++)
         config.ansi_c.include_files.push_back(cmdline.args[i]);
+    if (is_coverage && config.language.lid == language_idt::PYTHON)
+      for (const std::string &module : imported_python_modules(goto_functions))
+        config.ansi_c.include_files.push_back(module);
 
     // For Solidity coverage mode: neutralize the multi-transaction harness
     // loop. The _ESBMC_Main_* functions contain a while(nondet_bool()) loop
@@ -805,7 +827,8 @@ bool esbmc_parseoptionst::process_goto_program(
     goto_loop_simplify(goto_functions, options);
 
     if (options.get_bool_option("atomicity-check"))
-      goto_atomicity_check(goto_functions, ns, context);
+      goto_atomicity_check(
+        goto_functions, ns, context, options.get_bool_option("partial-order"));
 
     // Process function contracts if enabled
     bool has_enforce = cmdline.isset("enforce-contract");

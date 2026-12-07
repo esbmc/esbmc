@@ -3,6 +3,8 @@
 import ast
 import copy
 
+from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
+
 
 class VarargMixin:
 
@@ -47,13 +49,39 @@ class VarargMixin:
                 continue
             init = self._plain_init(cls)
             signatures = {self._construction_signature(call) for call in calls}
-            if init is None or len(signatures) != 1 or None in signatures:
+            if init is None or None in signatures:
                 continue
-            arity, kwnames = signatures.pop()
-            if self._fix_init_arity(init, arity + 1, kwnames):
-                for call in calls:
-                    call.args += [kw.value for kw in call.keywords]
-                    call.keywords = []
+            if len(signatures) == 1:
+                arity, kwnames = next(iter(signatures))
+                if self._fix_init_arity(init, arity + 1, kwnames):
+                    for call in calls:
+                        call.args += [kw.value for kw in call.keywords]
+                        call.keywords = []
+                    continue
+            self._kwargs_gets_as_parameters(init, signatures)
+
+    @staticmethod
+    def _kwargs_gets_as_parameters(init, signatures):
+        """Give `init` a defaulted parameter per key its body reads from
+        **kwargs, when it reads **kwargs only as `kwargs.get("key", constant)`
+        and every construction passes only those keys, and no more positional
+        arguments than `init` takes, so none can bind to them (#10346)."""
+        args = init.args
+        if args.kwarg is None or args.vararg is not None or args.kwonlyargs:
+            return
+        kwarg = args.kwarg.arg
+        nodes = [n for stmt in init.body for n in ast.walk(stmt)]
+        defaults = kwargs_get_defaults(nodes, kwarg)
+        if not defaults:
+            return
+        names = {n.id for n in nodes if isinstance(n, ast.Name)}
+        clash = names.union(a.arg for a in args.args + args.posonlyargs).intersection(defaults)
+        fits = all(arity + 1 <= len(args.args) and set(kwnames) <= defaults.keys()
+                   for arity, kwnames in signatures)
+        nested = any(isinstance(n, (ast.FunctionDef, ast.Lambda, ast.ClassDef)) for n in nodes)
+        if clash or not fits or nested:
+            return
+        read_kwargs_gets_as_parameters(init, defaults)
 
     @staticmethod
     def _construction_signature(call):
@@ -299,6 +327,8 @@ class VarargMixin:
         if func_def is None:
             self._call_imported_vararg_spec(node)
             return
+        if self._specialize_star_call(node, func_def):
+            return
         if not self._is_specializable_vararg_call(node, func_def):
             return
         extra = len(node.args) - len(func_def.args.args)
@@ -420,14 +450,62 @@ class VarargMixin:
         if kwnames:
             kw_suffix = "_kw" + kw_suffix
         spec_name = f"{prefix}{func_def.name}__esbmc_va{extra}{kw_suffix}"
+        return self._register_vararg_specialization(
+            func_def, spec_name,
+            lambda: self._build_vararg_specialization(func_def, spec_name, extra, kwnames))
+
+    def _register_vararg_specialization(self, func_def, spec_name, build):
         if spec_name not in self._vararg_specializations:
-            self._vararg_specializations[spec_name] = self._build_vararg_specialization(
-                func_def, spec_name, extra, kwnames)
+            self._vararg_specializations[spec_name] = build()
+            owner = self._vararg_def_owners.get(id(func_def))
             owner_key = id(owner) if owner is not None else None
             owned = self._vararg_owner_specs.setdefault(owner_key, {})
             owned.setdefault(id(func_def), []).append(spec_name)
         self._vararg_dropped_defs.add(id(func_def))
         return spec_name
+
+    def _star_call_fits(self, node, func_def, named):
+        """Whether `node` passes `named` positional arguments and then one starred list to
+        `func_def`, whose other parameter is its *args."""
+        args = node.args
+        if node.keywords or not args or not isinstance(args[-1], ast.Starred):
+            return False
+        if any(isinstance(arg, ast.Starred) for arg in args[:-1]) or len(args) - 1 != named:
+            return False
+        if func_def.args.vararg is None or func_def.args.kwarg is not None:
+            return False
+        return self._is_specializable_vararg_arity(func_def, named)
+
+    def _specialize_star_call(self, node, func_def):
+        """Point `f(a, b, *xs)`, where `xs` has no length known before the run and `a, b` fill
+        the named parameters, at a copy of `f` that takes its *args as one parameter (#10345).
+        The call passes the list `xs`: the copy only reads it, as a tuple is read."""
+        args = node.args
+        named = len(func_def.args.args)
+        if not self._star_call_fits(node, func_def, named):
+            return False
+        packed = func_def.args.vararg.arg
+        if not _reads_only_as_sequence(func_def, packed):
+            return False
+        owner = self._vararg_def_owners.get(id(func_def))
+        prefix = f"{owner.name}__" if owner is not None else ""
+        spec_name = f"{prefix}{func_def.name}__esbmc_vastar"
+
+        def build():
+            spec = copy.deepcopy(func_def)
+            spec.name = spec_name
+            spec.args.args = spec.args.args + [ast.arg(arg=packed)]
+            spec.args.vararg = None
+            spec.args.defaults = []
+            self.functionParams[spec_name] = [arg.arg for arg in spec.args.args]
+            self.functionKwonlyParams[spec_name] = []
+            return ast.fix_missing_locations(spec)
+
+        node.func = ast.Name(id=self._register_vararg_specialization(func_def, spec_name, build),
+                             ctx=ast.Load())
+        node.args = args[:named] + [args[-1].value]
+        ast.fix_missing_locations(node)
+        return True
 
     def _build_vararg_specialization(self, func_def, spec_name, extra, kwnames):
         spec = copy.deepcopy(func_def)
@@ -829,3 +907,32 @@ class VarargMixin:
                 args.append(arg)
         node.args = args
         ast.fix_missing_locations(node)
+
+
+_SEQUENCE_READERS = {"len", "sum", "min", "max", "any", "all", "sorted", "list"}
+
+
+def _reads_only_as_sequence(func_def, name):
+    """Whether `func_def` only reads `name` as a list reads like a tuple: iterated, indexed,
+    tested with `in` or passed to a builtin that only reads it, and never rebinds it."""
+    parents = {id(c): n for n in ast.walk(func_def) for c in ast.iter_child_nodes(n)}
+    for node in ast.walk(func_def):
+        if not (isinstance(node, ast.Name) and node.id == name):
+            continue
+        if not isinstance(node.ctx, ast.Load) or not _is_sequence_read(node, parents.get(id(node))):
+            return False
+    return True
+
+
+def _is_sequence_read(node, parent):
+    """Whether `parent` uses `node` only as a sequence is read: iterates it, indexes it, tests
+    membership in it or passes it to a builtin that only reads it."""
+    if isinstance(parent, (ast.For, ast.comprehension)):
+        return parent.iter is node
+    if isinstance(parent, ast.Subscript):
+        return parent.value is node and isinstance(parent.ctx, ast.Load)
+    if isinstance(parent, ast.Compare):
+        return node in parent.comparators and all(
+            isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops)
+    return (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+            and parent.func.id in _SEQUENCE_READERS and node in parent.args)

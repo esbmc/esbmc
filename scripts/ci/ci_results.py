@@ -8,6 +8,7 @@ counts a test whose executable is missing as skipped.
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 from typing import NamedTuple
 from xml.etree import ElementTree
@@ -97,7 +98,7 @@ def _effective_timeout(environment, harness):
 def _static_capabilities(args, environment, harness):
     if "capabilities" not in args:
         return None
-    capabilities = {c for c in args["capabilities"].replace(";", ",").split(",") if c}
+    capabilities = set(filter(None, re.split(r"[,;\s]+", args["capabilities"].strip())))
     timeout = _effective_timeout(environment, harness)
     if timeout is not None and timeout < harness._LONG_TIMEOUT_SECONDS:  # pylint: disable=protected-access
         capabilities.discard("long_timeout")

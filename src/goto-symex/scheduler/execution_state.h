@@ -618,12 +618,26 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_mutex(const goto_programt::instructiont &instruction);
 
-  /** --partial-order: the global a mutex argument points to. */
-  expr2tc mutex_object(expr2tc mutex, const locationt &location);
+  /** --partial-order: the globals a mutex argument may point to, each with
+   *  the condition under which it does. An element of a global array of
+   *  mutexes is an object of its own. */
+  std::vector<std::pair<expr2tc, expr2tc>>
+  mutex_objects(expr2tc mutex, const locationt &location);
+  bool mutex_parts(
+    const expr2tc &obj,
+    const expr2tc &cond,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+
+  /** The current guard, conjoined with \p cond unless that is true. */
+  expr2tc and_guard(const expr2tc &cond) const;
 
   /** --partial-order: a pthread_mutex_trylock either takes its mutex, a LOCK
-   *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. */
-  void try_lock(const code_function_call2t &call, const expr2tc &mutex);
+   *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. With
+   *  \p read, a pthread_rwlock_tryrdlock: an RDLOCK or an RDBUSY event. */
+  void try_lock(
+    const code_function_call2t &call,
+    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    bool read);
 
   /** --partial-order: a lock may wait forever, as on a mutex its holder
    *  never releases. The thread then halts before the lock, and the other
