@@ -690,6 +690,40 @@ void pytest_generator::write_test_body(
   write_test_function(file, func_name, param_names);
 }
 
+void pytest_generator::write_replay_test(
+  std::ofstream &file,
+  const std::string &module_name,
+  const std::vector<std::string> &param_names,
+  const std::vector<std::vector<std::string>> &test_data) const
+{
+  file << "from collections import deque\n";
+  file << "import builtins\n";
+  file << "import runpy\n";
+  file << "import pytest\n\n";
+  file << "NONDET = (\"nondet_int\", \"nondet_float\", \"nondet_bool\", "
+          "\"nondet_str\",\n";
+  file << "          \"nondet_bytes\", \"nondet_list\", \"nondet_dict\")\n\n";
+  file << "def assume(cond):\n";
+  file << "    if not cond:\n";
+  file << "        pytest.skip(\"the replay leaves the verified path\")\n\n";
+  write_test_data(file, param_names, test_data);
+
+  const std::string param_list = build_param_list(param_names);
+  file << "def test_" << module_name << "(monkeypatch, " << param_list
+       << "):\n";
+  file << "    \"\"\"Replays " << module_name
+       << " with the counterexample's nondet values\"\"\"\n";
+  file << "    values = deque([" << param_list << "])\n";
+  file << "    for name in NONDET:\n";
+  file << "        monkeypatch.setattr(builtins, name, "
+          "lambda *args: values.popleft(),\n";
+  file << "                            raising=False)\n";
+  file << "    monkeypatch.setattr(builtins, \"__ESBMC_assume\", assume, "
+          "raising=False)\n";
+  file << "    runpy.run_module(\"" << module_name
+       << "\", run_name=\"__main__\")\n";
+}
+
 void pytest_generator::write_test_function(
   std::ofstream &file,
   const std::string &func_name,
@@ -1304,6 +1338,18 @@ bool pytest_generator::has_tests() const
   return !test_cases.empty();
 }
 
+/// The function holding the assertion that the counterexample violates.
+static std::string
+violated_function(const symex_target_equationt &target, smt_convt &smt_conv)
+{
+  for (const auto &step : target.SSA_steps)
+    if (
+      step.is_assert() && smt_conv.l_get(step.guard).is_true() &&
+      smt_conv.l_get(step.cond).is_false())
+      return step.source.pc->location.function().as_string();
+  return "";
+}
+
 void pytest_generator::generate_single(
   const std::string &output_dir,
   const std::string &file_name,
@@ -1685,8 +1731,17 @@ void pytest_generator::generate_single(
   write_file_header(pytest_file, original_file);
 
   std::vector<std::vector<std::string>> test_data = {current_params};
-  write_test_body(
-    pytest_file, module_name, func_name, current_param_names, test_data);
+  // A call to func_name cannot fail when the violated assertion lies outside
+  // it (#11175). The replay takes the values in the order they were drawn,
+  // which the composite inputs, appended last, do not keep.
+  const bool replay = !values_only && list_sizes.empty() &&
+                      dict_sizes.empty() &&
+                      violated_function(target, smt_conv) != func_name;
+  if (replay)
+    write_replay_test(pytest_file, module_name, current_param_names, test_data);
+  else
+    write_test_body(
+      pytest_file, module_name, func_name, current_param_names, test_data);
 
   pytest_file.close();
   log_status("Wrote generated files to {}", output_dir);
