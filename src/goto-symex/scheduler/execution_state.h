@@ -973,7 +973,7 @@ protected:
   /** --partial-order: per shared global pointer, the null, global-address
    *  and unknown values the program assigns it. */
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
-  /** --partial-order: the locals of main whose address a thread receives. */
+  /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
   /** --partial-order: the shared locals declared so far. */
   std::set<irep_idt> declared_locals;
