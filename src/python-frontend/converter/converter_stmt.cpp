@@ -4808,7 +4808,7 @@ std::string python_converter::infer_type_from_any_annotation(
     }
   }
 
-  if (func_symbol && func_symbol->get_type().is_code())
+  if (func_symbol && is_code_type(migrate_symbol_type(*func_symbol)))
   {
     const code_typet &func_type = to_code_type(func_symbol->get_type());
     const typet &ret_type = func_type.return_type();
