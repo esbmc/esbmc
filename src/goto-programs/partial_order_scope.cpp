@@ -303,13 +303,6 @@ public:
   {
     functions = &goto_functions;
     shared_locals = partial_order_shared_locals(goto_functions, ns);
-    find_foreign_pointer_values(goto_functions);
-    // Whether or not a user function names it: a C++ dynamic initialiser can
-    // read it in __ESBMC_main, and symex widens it there too (#11229).
-    if (foreign_pointer_value)
-      return reject(
-        "a global pointer assigned other than a global's address",
-        foreign_pointer_value);
     if (!check_initialisers(goto_functions))
       return false;
     find_join_results(goto_functions);
@@ -340,8 +333,6 @@ private:
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
   std::set<irep_idt> shared_locals;
-  /// The first call that returns into a shared global pointer.
-  const locationt *foreign_pointer_value = nullptr;
   std::set<irep_idt> start_functions;
   bool reads_join_results = false;
 
@@ -757,19 +748,6 @@ private:
   bool is_shared_address(const expr2tc &e) const
   {
     return is_global_address(ns, e);
-  }
-
-  /// Symex checks that every other value names globals, but a call's result
-  /// is not recorded as the write it is (#11413).
-  void find_foreign_pointer_values(const goto_functionst &goto_functions)
-  {
-    each_pointer_assignment(
-      goto_functions,
-      ns,
-      [this](const irep_idt &, const expr2tc &value, const locationt &loc) {
-        if (!foreign_pointer_value && is_code_function_call2t(value))
-          foreign_pointer_value = &loc;
-      });
   }
 };
 } // namespace

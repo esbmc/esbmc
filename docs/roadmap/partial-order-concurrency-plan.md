@@ -1,9 +1,10 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-06):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--atomicity-check` in review. Phase 0 is
+decision; `--atomicity-check` in review; item 4's call results in review.
+Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -41,7 +42,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-06.
+**Last updated:** 2026-12-07.
 
 ## 1. Goal
 
@@ -707,6 +708,13 @@ its start, and a bounds check that symex runs before the allocation reads
 it as an event. `--memory-leak-check` rejects any allocation by a thread
 other than main, since the leak check reads the valid bits at the end of
 main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
+
+Done, item 4, seventh part: a global pointer may be assigned a call's
+result. Symex records the pointer's targets at the call's return as at any
+other write; a call without a body still stops the run, since its result
+points nowhere symex knows (`partial_order_pointer_call*`,
+`partial_order_pointer_initialiser*`,
+`partial_order_reject_pointer_call_external`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
