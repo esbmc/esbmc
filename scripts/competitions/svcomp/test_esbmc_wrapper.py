@@ -1587,9 +1587,17 @@ class PartialOrderCommandLineTest(unittest.TestCase):
                 self.assertNotIn(rejected, words)
 
     def test_data_race_keeps_the_race_only_check(self):
-        words = self.command("kinduction", wrapper.Property.datarace)
-        self.assertIn("--data-races-check-only", words)
-        self.assertIn("--no-assertions", words)
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.datarace)
+            self.assertIn("--data-races-check-only", words)
+            self.assertIn("--no-assertions", words)
+            self.assertIn("--incremental-bmc", words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
+    def test_missing_strategy_flags_give_no_command(self):
+        self.assertIsNone(
+            wrapper.partial_order_command_line("./esbmc task.c --no-assertions ", "kinduction"))
 
 
 class PartialOrderVerdictTest(unittest.TestCase):

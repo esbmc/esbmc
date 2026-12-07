@@ -501,7 +501,10 @@ PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
 
 def partial_order_command_line(command_line, strat):
   """--partial-order needs no context bound but rejects k-induction and state
-  hashing, so it runs as incremental BMC."""
+  hashing, so it runs as incremental BMC. None when the strategy's flags are
+  not in the command line to replace."""
+  if strategy_flags(strat) not in command_line:
+    return None
   return (command_line.replace(strategy_flags(strat), "--incremental-bmc ")
           .replace("--state-hashing ", "")
           + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
@@ -521,7 +524,10 @@ def verify_partial_order(requested, command_line, strat, prop, benchmark, witnes
   if (not requested or witness_path or prop not in PARTIAL_ORDER_PROPERTIES
       or not check_if_benchmark_contains_pthread(benchmark)):
     return None
-  output = run(partial_order_command_line(command_line, strat), PARTIAL_ORDER_TIMEOUT)
+  po_command_line = partial_order_command_line(command_line, strat)
+  if po_command_line is None:
+    return None
+  output = run(po_command_line, PARTIAL_ORDER_TIMEOUT)
   return partial_order_verdict(output.decode(), prop)
 
 
