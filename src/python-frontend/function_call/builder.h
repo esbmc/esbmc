@@ -191,6 +191,12 @@ private:
     const std::string &definer,
     const std::string &method) const;
   std::string sole_constructed_class(const nlohmann::json &def) const;
+  std::string
+  method_result_class(const std::string &cls, const std::string &method) const;
+  std::string stored_item_class(
+    const nlohmann::json &value,
+    const std::string &name,
+    const std::string &cls) const;
 
   python_converter &converter_;
   const nlohmann::json &call_;
