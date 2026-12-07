@@ -5615,3 +5615,23 @@ Mutation check: inverting the four predicates fails `harness_enum_eq`, `harness_
 pass on the real change. The `converter_funcdef.cpp` site was not shown to be pinned on its own. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 127. Eight Python dict pointer-element tests read the IREP2 type (2026-12-07)
+
+Eight `elem_symbol->get_type().is_pointer()` tests in `python-dict/dict_access.cpp` and
+`python-dict/dict_methods.cpp` (key and value string-argument selection) now read
+`is_pointer_type(migrate_symbol_type(*sym))`. The `subtype() == char_type()` half of each guard still reads
+the legacy type, and guards and short-circuit order are unchanged.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on all 511 `python/*dict*`
+programs once timing lines are masked; 37 differ between two runs of the unchanged binary and the two
+that looked real (`github_5444_dictcomp_scope_fail`, `param_dict_tuple_comp_fail`) produce the same two
+outputs before and after. 505 of the 511 `python/.*dict` regressions pass; six were not run to completion
+(`dict23`, `nondet_dict_str_key_cap{,_fail}` are `THOROUGH`; `github_8947_nondet_dict_fn_fail`,
+`typed_dict_defaultdict_fail`, `nondet_collection_size_str_dict` exceed 45 s on the unchanged binary on this
+machine). Unit tests 1050/1050.
+
+Mutation check: inverting the eight predicates fails `dict1`, `dict2`, `dict5` and `dict10` with a
+`__ESBMC_list_try_find_index` argument type mismatch. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
