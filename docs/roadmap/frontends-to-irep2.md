@@ -5572,4 +5572,25 @@ pointer-derived names and the astgen directory. Unit tests 1050/1050; 72 of 73 P
 Mutation check: inverting both predicates fails `function_values`, `function_values_fail`, `lambda11`,
 `lambda14`, `lambda15` among others; the restored file passes these four. No new test.
 
+## 125. Two Python function-pointer symbol tests read the IREP2 type (2026-12-07)
+
+`resolve_lambda_call_result_type` in `converter_stmt.cpp` and `try_indirect_variable_call` in
+`function_call/expr.cpp` tested `get_type().is_pointer()` and `subtype().is_code()` on a looked-up
+variable symbol. Both now migrate the symbol type once and test `is_pointer_type` and
+`is_code_type(to_pointer_type(...).subtype)`. The guards are kept, so the short-circuit order is
+unchanged. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 224 `python/*` programs
+(lambda, callback, higher-order, function-value, hasattr, decorator, closure) after masking the random
+astgen directory in `__file__` and pointer-derived names; `function_value_lambda_caller_shadow_fail`
+differs only in a pointer-derived name, as it does between two runs of the unchanged binary. Unit tests
+1050/1050; 221 of 222 Python regressions matching `lambda|callback|higher|function_value|hasattr|
+decorator|closure` reported passed with none failing (the last was cut by the 9-minute cap).
+
+Mutation check: inverting the `converter_stmt.cpp` predicate changes the GOTO of 16 programs but no
+existing test verdict. New test `lambda_call_result_type_wide_int` (a lambda result above 2^53 compared
+exactly) fails under that mutation, because the result variable becomes `double`. Inverting the
+`expr.cpp` predicate changed neither GOTO output on those 224 programs nor any verdict, so that site is
+not pinned by a test and was not shown to be reachable by the inputs tried.
+
 Not run: SV-COMP, other solvers, the full suite.
