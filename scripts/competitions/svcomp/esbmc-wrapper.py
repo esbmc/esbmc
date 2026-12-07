@@ -496,7 +496,9 @@ def strategy_flags(strat):
   exit(1)
 
 
-PARTIAL_ORDER_PROPERTIES = (Property.reach, Property.datarace)
+# Not no-data-race: --partial-order reports false races on heap objects
+# (#11141, run 47640990859).
+PARTIAL_ORDER_PROPERTIES = (Property.reach,)
 
 
 def partial_order_command_line(command_line, strat):

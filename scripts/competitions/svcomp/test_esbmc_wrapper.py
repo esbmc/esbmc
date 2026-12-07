@@ -1641,6 +1641,22 @@ class PartialOrderScopeTest(unittest.TestCase):
             self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
                                                            f.name, None))
 
+    def test_only_reach_runs_partial_order(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f, \
+                mock.patch.object(wrapper, "run",
+                                  return_value=b"VERIFICATION SUCCESSFUL\n") as esbmc:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            self.assertIsNone(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                           "incr", wrapper.Property.datarace,
+                                                           f.name, None))
+            esbmc.assert_not_called()
+            self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                          "incr", wrapper.Property.reach,
+                                                          f.name, None),
+                             wrapper.Result.success)
+            esbmc.assert_called_once()
+
 
 class PointerArithCheckTest(unittest.TestCase):
     """Forming an out-of-range &a[i] dereferences nothing, so memsafety runs
