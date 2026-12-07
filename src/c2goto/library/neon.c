@@ -7,6 +7,8 @@
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
  * - narrowing: vmovn, vqmovn, vqmovun and vshrn_n;
+ * - lane-wise: vabs(q), vqabs(q), vabd(q), vqadd(q), vqsub(q), vceqz(q),
+ *   vcgtz(q), vcltz(q) and vtst(q);
  * - extracts: vext(q).
  *
  * arm_neon.h lowers vld1q_u8, vst2_f32 and the rest to type-generic
@@ -646,6 +648,203 @@ __ESBMC_NEON_SHIFT_FN(vshl_n_v, __esbmc_neon_d, 0)
 __ESBMC_NEON_SHIFT_FN(vshlq_n_v, __esbmc_neon_q, 0)
 __ESBMC_NEON_SHIFT_FN(vshr_n_v, __esbmc_neon_d, 1)
 __ESBMC_NEON_SHIFT_FN(vshrq_n_v, __esbmc_neon_q, 1)
+
+/* Lane-wise operations: lane j of the result comes from lane j of x (and y).
+ * vabs wraps the most negative integer to itself and vqabs saturates it;
+ * vabd is the exact difference modulo the lane width; vqadd and vqsub
+ * saturate. A compare gives a lane of all ones or all zeros of the lane's
+ * width. A float vabs or vabd clears the sign bit, NaN included. */
+enum
+{
+  __ESBMC_NEON_ABS,
+  __ESBMC_NEON_QABS,
+  __ESBMC_NEON_ABD,
+  __ESBMC_NEON_QADD,
+  __ESBMC_NEON_QSUB,
+  __ESBMC_NEON_CEQZ,
+  __ESBMC_NEON_CGTZ,
+  __ESBMC_NEON_CLTZ,
+  __ESBMC_NEON_TST
+};
+
+#define __ESBMC_NEON_INT_LANEWISE_LANE(j)                                      \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    ET t = x[j] < 0 ? (ET)(0 - (EU)x[j]) : x[j];                               \
+    switch (op)                                                                \
+    {                                                                          \
+    case __ESBMC_NEON_ABS:                                                     \
+      z[j] = t;                                                                \
+      break;                                                                   \
+    case __ESBMC_NEON_QABS:                                                    \
+      z[j] = t < 0 ? smax : t;                                                 \
+      break;                                                                   \
+    case __ESBMC_NEON_ABD:                                                     \
+      z[j] = (ET)(x[j] > y[j] ? (EU)x[j] - (EU)y[j] : (EU)y[j] - (EU)x[j]);    \
+      break;                                                                   \
+    case __ESBMC_NEON_QADD:                                                    \
+      if (__builtin_add_overflow(x[j], y[j], &t))                              \
+        t = is_unsigned ? (ET)umax : x[j] < 0 ? smin : smax;                   \
+      z[j] = t;                                                                \
+      break;                                                                   \
+    case __ESBMC_NEON_QSUB:                                                    \
+      if (__builtin_sub_overflow(x[j], y[j], &t))                              \
+        t = is_unsigned ? 0 : x[j] < 0 ? smin : smax;                          \
+      z[j] = t;                                                                \
+      break;                                                                   \
+    case __ESBMC_NEON_CEQZ:                                                    \
+      m[j] = x[j] == 0 ? umax : 0;                                             \
+      break;                                                                   \
+    case __ESBMC_NEON_CGTZ:                                                    \
+      m[j] = x[j] > 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_CLTZ:                                                    \
+      m[j] = x[j] < 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_TST:                                                     \
+      m[j] = (x[j] & y[j]) != 0 ? umax : 0;                                    \
+      break;                                                                   \
+    }                                                                          \
+  }
+
+#define __ESBMC_NEON_FLOAT_LANEWISE_LANE(j)                                    \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    ET d = op == __ESBMC_NEON_ABD ? x[j] - y[j] : x[j];                        \
+    switch (op)                                                                \
+    {                                                                          \
+    case __ESBMC_NEON_ABS:                                                     \
+    case __ESBMC_NEON_ABD:                                                     \
+      z[j] =                                                                   \
+        __builtin_bit_cast(ET, (EU)(__builtin_bit_cast(EU, d) & umax >> 1));   \
+      break;                                                                   \
+    case __ESBMC_NEON_CEQZ:                                                    \
+      m[j] = x[j] == 0 ? umax : 0;                                             \
+      break;                                                                   \
+    case __ESBMC_NEON_CGTZ:                                                    \
+      m[j] = x[j] > 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_CLTZ:                                                    \
+      m[j] = x[j] < 0 ? umax : 0;                                              \
+      break;                                                                   \
+    default:                                                                   \
+      __ESBMC_assert(0, "unsupported NEON operation on float lanes");          \
+    }                                                                          \
+  }
+
+/* T is the lane type and U the unsigned integer type of its width. */
+#define __ESBMC_NEON_LANEWISE_W(T, U, W, LANE)                                 \
+  {                                                                            \
+    typedef T ET;                                                              \
+    typedef U EU;                                                              \
+    typedef T V __attribute__((vector_size(W)));                               \
+    typedef U UV __attribute__((vector_size(W)));                              \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(T);                                                 \
+    EU umax = ~(EU)0;                                                          \
+    ET smax = (ET)(umax >> 1), smin = (ET)(umax - (umax >> 1));                \
+    V x = __builtin_bit_cast(V, *(Q *)a), y = __builtin_bit_cast(V, *(Q *)b);  \
+    V z;                                                                       \
+    UV m;                                                                      \
+    __ESBMC_NEON_REP16(LANE, 0)                                                \
+    if (op >= __ESBMC_NEON_CEQZ)                                               \
+      *(Q *)r = __builtin_bit_cast(Q, m);                                      \
+    else                                                                       \
+      *(Q *)r = __builtin_bit_cast(Q, z);                                      \
+  }
+
+#define __ESBMC_NEON_LANEWISE(T, U, LANE)                                      \
+  {                                                                            \
+    if (type & 0x20)                                                           \
+      __ESBMC_NEON_LANEWISE_W(T, U, 16, LANE)                                  \
+    else                                                                       \
+      __ESBMC_NEON_LANEWISE_W(T, U, 8, LANE)                                   \
+  }
+
+#define __ESBMC_NEON_INT_LANEWISE(S, U)                                        \
+  {                                                                            \
+    if (is_unsigned)                                                           \
+      __ESBMC_NEON_LANEWISE(U, U, __ESBMC_NEON_INT_LANEWISE_LANE)              \
+    else                                                                       \
+      __ESBMC_NEON_LANEWISE(S, U, __ESBMC_NEON_INT_LANEWISE_LANE)              \
+  }
+
+/* Write to r operation op on the vector at a, or on those at a and b, whose
+ * lane type the NeonTypeFlags code names. */
+void __ESBMC_neon_lanewise(
+  void *r,
+  const void *a,
+  const void *b,
+  int type,
+  int op)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10;
+  switch (type & 0xf)
+  {
+  case 4: /* Poly8 */
+    is_unsigned = 1;
+  case 0: /* Int8 */
+    __ESBMC_NEON_INT_LANEWISE(int8_t, uint8_t)
+    break;
+  case 1: /* Int16 */
+    __ESBMC_NEON_INT_LANEWISE(int16_t, uint16_t)
+    break;
+  case 2: /* Int32 */
+    __ESBMC_NEON_INT_LANEWISE(int32_t, uint32_t)
+    break;
+  case 6: /* Poly64 */
+    is_unsigned = 1;
+  case 3: /* Int64 */
+    __ESBMC_NEON_INT_LANEWISE(int64_t, uint64_t)
+    break;
+  case 9: /* Float32 */
+    __ESBMC_NEON_LANEWISE(float, uint32_t, __ESBMC_NEON_FLOAT_LANEWISE_LANE)
+    break;
+  case 10: /* Float64 */
+    __ESBMC_NEON_LANEWISE(double, uint64_t, __ESBMC_NEON_FLOAT_LANEWISE_LANE)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_UNARY_FN(name, V, op)                                     \
+  V __ESBMC_neon_##name(V a, int type)                                         \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_lanewise(&r, &a, &a, type, op);                               \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_BINARY_FN(name, V, op)                                    \
+  V __ESBMC_neon_##name(V a, V b, int type)                                    \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_lanewise(&r, &a, &b, type, op);                               \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_UNARY_FN(vabs_v, __esbmc_neon_d, __ESBMC_NEON_ABS)
+__ESBMC_NEON_UNARY_FN(vabsq_v, __esbmc_neon_q, __ESBMC_NEON_ABS)
+__ESBMC_NEON_UNARY_FN(vqabs_v, __esbmc_neon_d, __ESBMC_NEON_QABS)
+__ESBMC_NEON_UNARY_FN(vqabsq_v, __esbmc_neon_q, __ESBMC_NEON_QABS)
+__ESBMC_NEON_BINARY_FN(vabd_v, __esbmc_neon_d, __ESBMC_NEON_ABD)
+__ESBMC_NEON_BINARY_FN(vabdq_v, __esbmc_neon_q, __ESBMC_NEON_ABD)
+__ESBMC_NEON_BINARY_FN(vqadd_v, __esbmc_neon_d, __ESBMC_NEON_QADD)
+__ESBMC_NEON_BINARY_FN(vqaddq_v, __esbmc_neon_q, __ESBMC_NEON_QADD)
+__ESBMC_NEON_BINARY_FN(vqsub_v, __esbmc_neon_d, __ESBMC_NEON_QSUB)
+__ESBMC_NEON_BINARY_FN(vqsubq_v, __esbmc_neon_q, __ESBMC_NEON_QSUB)
+__ESBMC_NEON_UNARY_FN(vceqz_v, __esbmc_neon_d, __ESBMC_NEON_CEQZ)
+__ESBMC_NEON_UNARY_FN(vceqzq_v, __esbmc_neon_q, __ESBMC_NEON_CEQZ)
+__ESBMC_NEON_UNARY_FN(vcgtz_v, __esbmc_neon_d, __ESBMC_NEON_CGTZ)
+__ESBMC_NEON_UNARY_FN(vcgtzq_v, __esbmc_neon_q, __ESBMC_NEON_CGTZ)
+__ESBMC_NEON_UNARY_FN(vcltz_v, __esbmc_neon_d, __ESBMC_NEON_CLTZ)
+__ESBMC_NEON_UNARY_FN(vcltzq_v, __esbmc_neon_q, __ESBMC_NEON_CLTZ)
+__ESBMC_NEON_BINARY_FN(vtst_v, __esbmc_neon_d, __ESBMC_NEON_TST)
+__ESBMC_NEON_BINARY_FN(vtstq_v, __esbmc_neon_q, __ESBMC_NEON_TST)
 
 /* Lane j of the D result is lane j of the Q vector x shifted right by n and
  * truncated to the narrow type, or saturated to it. Truncation keeps the low
