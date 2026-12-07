@@ -163,8 +163,6 @@ class BoolType(Type):
             return self
         if isinstance(other, BoolType):
             return self
-        if isinstance(other, IntType):
-            return other
         if isinstance(other, UnionType):
             return other.join(self)
         return UnionType([self, other])
@@ -185,12 +183,10 @@ class BoolType(Type):
 class IntType(Type):
 
     def join(self, other: 'Type') -> 'Type':
-        if isinstance(other, Unknown):
+        if isinstance(other, (Unknown, Bottom)):
             return self
         if isinstance(other, IntType) or isinstance(other, BoolType):
             return self
-        if isinstance(other, FloatType):
-            return other
         if isinstance(other, UnionType):
             return other.join(self)
         return UnionType([self, other])
@@ -211,11 +207,9 @@ class IntType(Type):
 class FloatType(Type):
 
     def join(self, other: 'Type') -> 'Type':
-        if isinstance(other, Unknown):
+        if isinstance(other, (Unknown, Bottom)):
             return self
         if isinstance(other, FloatType):
-            return self
-        if isinstance(other, IntType) or isinstance(other, BoolType):
             return self
         if isinstance(other, UnionType):
             return other.join(self)
@@ -577,19 +571,10 @@ class UnionType(Type):
         self.members = out
 
     def join(self, other: 'Type') -> 'Type':
-        if isinstance(other, Unknown):
+        if isinstance(other, (Unknown, Bottom)):
             return self
         if isinstance(other, UnionType):
             return UnionType(self.members + other.members)
-        # if any(isinstance(m, FloatType) for m in self.members) and isinstance(other, IntType):
-        #     new_members: List[Type] = []
-
-        #     for member in self.members:
-        #         if isinstance(member, IntType):
-        #             new_members.append(FloatType())
-        #         else:
-        #             new_members.append(member)
-        #     return UnionType(new_members)
         return UnionType(self.members + [other])
 
     def widen(self, other: 'Type') -> 'Type':

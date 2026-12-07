@@ -1,6 +1,7 @@
 import ast
+import copy
 from typing import cast, TypeGuard
-from .dataflow_solver import analyze_function, dotted_expression_name, has_unresolved_inferred_parameter, canonical_module_key, save_module_summary, infer_type_from_expr, process_imported_module_summaries, collect_known_classes, InferenceContext, collect_function_argument_types, function_key, function_owner, register_function_context, update_method_signature, subscript_root_name
+from .dataflow_solver import analyze_function, resolve_method_key, is_static_method, has_implicit_receiver, dotted_expression_name, has_unresolved_inferred_parameter, canonical_module_key, save_module_summary, infer_type_from_expr, process_imported_module_summaries, collect_known_classes, InferenceContext, collect_function_argument_types, function_key, function_owner, register_function_context, update_method_signature, subscript_root_name
 from .lattice import *
 from .lattice import IntType, ListType, StrType, TupleType, BoolType, UnionType, InstanceType, NoneType, AnyType, Unknown, Bottom, Type, CallableType, ComplexType, FloatType
 from .cfg_builder import UnsupportedCFGError
@@ -61,7 +62,7 @@ def annotate_parameters(funct_node: ast.FunctionDef, param_types, skip_names=Non
 
         t = param_types.get(arg.arg, Unknown())
 
-        if isinstance(t, Unknown):
+        if isinstance(t, (Unknown, NoneType, TupleType)):
             continue
 
         if not can_make_annotation(t):
@@ -88,65 +89,195 @@ def annotate_parameters(funct_node: ast.FunctionDef, param_types, skip_names=Non
             arg.annotation = annotation
 
 def safe_parameter_to_annotate(function_name, index, observed_params):
+   
     observed = observed_params.get(function_name, [],)
 
     if index >= len(observed):
         return True
 
-    return len(observed[index]) <= 1
+    distinct_types =[]
 
-def collect_unsafe_function_signatures(ast_node, context,) -> set[str]:
-    unsafe: set[str] = set()
+    for observed_type in observed[index]:
 
-    for function_name, observations in (context.function_param_observations.items()):
-        for observed_types in observations:
-            if len(observed_types) > 1:
-                unsafe.add(function_name)
-                break
+        members = (observed_type.members if isinstance(observed_type, UnionType) else [observed_type])
 
-    changed = True
+        for member in members:
+            if not any (member == existing for existing in distinct_types):
+                distinct_types.append(member)
+    
+    return len(distinct_types) <= 1
 
-    while changed:
-        changed = False
+def collect_unsafe_optional_method_returns(
+    ast_node,
+    module_out_envs,
+    context,
+):
+    unsafe_returns = set()
+    optional_methods = set()
 
-        for func_node in ast.walk(ast_node):
-            if not isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef),):
+    def walk_scope(statements):
+        pending = list(statements)
+
+        while pending:
+            node = pending.pop()
+
+            if isinstance(
+                node,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.Lambda,
+                ),
+            ):
                 continue
 
-            current_key = function_key(func_node, context)
+            yield node
+            pending.extend(ast.iter_child_nodes(node))
 
-            parameter_names = {arg.arg for arg in func_node.args.args}
+    # Identify methods returning Optional attributes.
+    for func_node in ast.walk(ast_node):
 
-            for node in ast.walk(func_node):
-                if not isinstance(node, ast.Call,):
+        if not isinstance(
+            func_node,
+            (ast.FunctionDef, ast.AsyncFunctionDef),
+        ):
+            continue
+
+        owner = function_owner(func_node, context)
+
+        if owner is has_implicit_receiver(func_node, context):
+            continue
+
+        if not func_node.args.args:
+            continue
+
+        if func_node.returns is not None:
+            continue
+
+        key = function_key(func_node, context)
+
+        receiver_name = func_node.args.args[0].arg
+
+        class_info = context.known_classes.get(owner)
+
+        if class_info is None:
+            continue
+
+        for node in walk_scope(func_node.body):
+
+            if not isinstance(node, ast.Return):
+                continue
+
+            value = node.value
+
+            if not isinstance(value, ast.Attribute):
+                continue
+
+            if not isinstance(value.value, ast.Name):
+                continue
+
+            if value.value.id != receiver_name:
+                continue
+
+            attribute_type = class_info.attributes.get(
+                value.attr,
+                Unknown(),
+            )
+
+            print(
+                "[OPTIONAL ATTRIBUTE]",
+                key,
+                value.attr,
+                attribute_type,
+            )
+
+            if isinstance(attribute_type, UnionType):
+                if any(
+                    isinstance(member, NoneType)
+                    for member in attribute_type.members
+                ):
+                    optional_methods.add(key)
+
+    print("[OPTIONAL METHODS]", optional_methods)
+
+    # Inspect module-level assignments.
+    for node in walk_scope(ast_node.body):
+
+        if not isinstance(node, ast.Assign):
+            continue
+
+        if not isinstance(node.value, ast.Call):
+            continue
+
+        callee = node.value.func
+
+        if not isinstance(callee, ast.Attribute):
+            continue
+
+        for env in module_out_envs:
+
+            receiver_type = infer_type_from_expr(
+                callee.value,
+                env,
+                context,
+            )
+
+            if not isinstance(receiver_type, InstanceType):
+                continue
+
+            method_key = resolve_method_key(
+                receiver_type.class_name,
+                callee.attr,
+                context,
+            )
+
+            if method_key not in optional_methods:
+                continue
+
+            return_type = context.function_returns.get(
+                method_key
+            )
+
+            if return_type is None:
+                continue
+
+            if isinstance(
+                return_type,
+                (Unknown, Bottom, AnyType, UnionType),
+            ):
+                continue
+
+            for target in node.targets:
+
+                if not isinstance(target, ast.Name):
                     continue
 
-                if not isinstance(node.func,ast.Name,):
+                target_type = env.get(target.id)
+
+                if not isinstance(target_type, UnionType):
                     continue
 
-                called_name = node.func.id
+                print(
+                    "[OPTIONAL ASSIGNMENT]",
+                    method_key,
+                    target.id,
+                    target_type,
+                )
 
-                if (called_name not in context.function_keys.values()):
-                    continue
+                if any(
+                    member != return_type
+                    and not isinstance(member, NoneType)
+                    for member in target_type.members
+                ):
+                    unsafe_returns.add(method_key)
 
-                unsafe_argument = False
+    print(
+        "[PYTYPE UNSAFE OPTIONAL METHOD RETURNS]",
+        unsafe_returns,
+    )
 
-                for arg in node.args:
-                    for child in ast.walk(arg):
-                        if (isinstance(child, ast.Call) and isinstance(child.func, ast.Name,) and child.func.id in unsafe):
-                            unsafe_argument = True
-                            break
-
-                        if (current_key in unsafe and isinstance(arg, ast.Name,) and arg.id in parameter_names):
-                                unsafe_argument = True
-                        if unsafe_argument:
-                            break
-
-                    if (unsafe_argument and called_name not in unsafe):
-                        unsafe.add(called_name)
-                        changed = True
-
-    return unsafe   
+    return unsafe_returns
 
 def initialize_instance_attributes(
     target_name,
@@ -751,7 +882,7 @@ def collect_incompatible_function_values(
     return functions
 
 
-def annotate_return(func_node: ast.FunctionDef, ret_type):
+def annotate_return(func_node: ast.FunctionDef, ret_type, has_receiver=False,):
 
     if ret_type is None:
         return
@@ -766,11 +897,32 @@ def annotate_return(func_node: ast.FunctionDef, ret_type):
         return
 
     if isinstance(ret_type, UnionType):
+        #return
         supported_types = (BoolType, IntType, FloatType)
 
         for member in ret_type.members:
             if not isinstance(member, supported_types):
                 return
+
+        distinct_types = { type(member) for member in ret_type.members}
+
+        print(
+            "[PYTYPE UNION RETURN SAFETY]",
+            func_node.name,
+            "RECEIVER =", has_receiver,
+            "TYPES =", distinct_types,
+        )
+
+        if has_receiver and len(distinct_types) > 1:
+
+            print(
+                "[PYTYPE] Keeping heterogeneous "
+                "method return type internal:",
+                func_node.name,
+                ret_type,
+            )
+
+            return  
 
     if isinstance(ret_type, TupleType):
         for member in ret_type.elems:
@@ -903,6 +1055,118 @@ def collect_rebound_parameters(func_node):
 
     return rebound
 
+# def collect_unsafe_optional_method_returns(ast_node, module_out_envs, context,):
+
+#     unsafe_returns = set()
+
+#     merged = merge_out_envs(module_out_envs)
+
+#     optional_methods = set()
+
+#     for func_node in ast.walk(ast_node):
+
+#         if not isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef),):
+#             continue
+
+#         owner = function_owner(func_node, context)
+
+#         if owner is None:
+#             continue
+
+#         if not func_node.args.args:
+#             continue
+
+#         receiver_name = func_node.args.args[0].arg
+
+#         key = function_key(func_node, context)
+
+#         if func_node.returns is not None:
+#             continue
+
+#         receiver_name = { receiver_name: InstanceType(owner)
+#         }
+
+#         for node in ast.walk(func_node):
+#             if not isinstance(node, ast.Return):
+#                 continue
+
+#             if not isinstance(node.value, ast.Attribute):
+#                 continue
+
+#             if not isinstance(node.value.value, ast.Name):
+#                 continue
+
+#             if node.value.value.id != receiver_name:
+#                 continue
+
+#             attribute_type = infer_type_from_expr(node.value, receiver_env, context,)
+
+#             if not isinstance(attribute_type, UnionType):
+#                 continue
+
+#             has_none = any(isinstance(member, NoneType) for member in attribute_type.members)
+
+#             if has_none:
+#                 optional_methods.add(key)
+
+#     pending = list(ast_node.body)
+
+#     while pending:
+#         node = pending.pop()
+
+#         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),):
+#             continue
+
+#         pending.extend(ast.iter_child_nodes(node))
+
+#         if not isinstance(node, ast.Assign):
+#             continue
+
+#         if not isinstance(node.value, ast.Call):
+#             continue
+
+#         callee = node.value.func
+
+#         if not isinstance(callee, ast.Attribute):
+#             continue
+
+#         receiver_type = infer_type_from_expr(callee.value, merged, context,)
+
+#         if not isinstance(receiver_type, InstanceType):
+#             continue
+
+#         method_key = resolve_method_key(receiver_type.class_name, callee.attr, context,)
+
+#         if method_key not in optional_methods:
+#             continue
+
+#         return_type = context.function_returns.get(method_key)
+
+#         if return_type is None:
+#             continue
+
+#         if isinstance(return_type, (Unknown, Bottom, AnyType, UnionType),):
+#             continue
+
+#         for target in node.targets:
+
+#             if not isinstance(target, ast.Name):
+#                 continue
+
+#             target_type = merged.get(target.id)
+
+#             if not isinstance(target_type, UnionType):
+#                 continue
+
+#             incompatible = any(member != return_type and not isinstance(member, NoneType) for member in target_type.members)
+
+#             if incompatible:
+#                 unsafe_returns.add(method_key)
+
+#     print("[PYTYPE UNSAFE OPTIONAL METHOD RETURNS]", unsafe_returns)
+
+#     return unsafe_returns                        
+
 
 def annotate_function_with_env_and_signatures(
     func_node,
@@ -910,7 +1174,11 @@ def annotate_function_with_env_and_signatures(
     return_types,
     context: InferenceContext,
     skip_function_signatures,
+    skip_return_annotations=None,
 ):
+    if skip_return_annotations is None:
+        skip_return_annotations = set()
+    
     param_types, ret_type = derive_param_and_return_types(
         func_node,
         out_envs,
@@ -924,15 +1192,9 @@ def annotate_function_with_env_and_signatures(
         rebound_parameters
     )
 
-    owner = function_owner(
-        func_node,
-        context,
-    )
+    has_receiver = has_implicit_receiver(func_node, context)
 
-    if (
-        owner is not None
-        and func_node.args.args
-    ):
+    if has_receiver and func_node.args.args:
         skip_parameters.add(
             func_node.args.args[0].arg
         )
@@ -944,14 +1206,7 @@ def annotate_function_with_env_and_signatures(
 
     for i, _ in enumerate(
         func_node.args.args):
-        if (
-            function_owner(
-                func_node,
-                context,
-            )
-            is not None
-            and i == 0
-        ):
+        if ( has_receiver and i == 0):
             # self
             continue
 
@@ -987,12 +1242,14 @@ def annotate_function_with_env_and_signatures(
             param_types,
             skip_parameters,
         )
-
-        annotate_return(
-            func_node,
-            ret_type,
-        )
-
+        if key not in skip_return_annotations:
+            annotate_return(
+                func_node,
+                 ret_type,
+                 has_receiver=has_implicit_receiver(func_node, context,)
+             )
+        else:
+           print("[PYTYPE] Keeping return type internal:", key,)
     merged = merge_out_envs(out_envs)
 
     parameter_names = set()
@@ -1093,6 +1350,14 @@ def annotate_function_with_env_and_signatures(
 
     func_node.body = new_body
 
+   # if key == "Op.compute":
+  #      func_node.returns = None
+
+     #   print(
+    #       "[DEBUG] Final method without return annotation:",
+      #      ast.unparse(func_node),
+      #  )
+
     return func_node
 
 
@@ -1117,6 +1382,9 @@ def is_typed_assignment(stmt, merged, already_annotated) -> TypeGuard[ast.Assign
         return False
 
     inferred_type = merged[name]
+
+    if isinstance(inferred_type, (Unknown, NoneType)):
+        return False
 
     if not can_make_annotation(inferred_type):
         return False
@@ -1456,6 +1724,10 @@ def type_to_ast_annotation(t: Type) -> ast.expr | None:
         )
 
     if isinstance(t, InstanceType):
+        
+        if not t.class_name.isidentifier():
+            return None
+        
         return ast.Name(
             id=t.class_name,
             ctx=ast.Load(),
@@ -1545,6 +1817,7 @@ def annotate_module_with_outenvs(
     return_types_by_func,
     context: InferenceContext,
     skip_function_signatures,
+    skip_return_annotations,
 ):
     for node, out_envs in out_envs_by_func.items():
         return_types = return_types_by_func.get(node, {})
@@ -1559,11 +1832,11 @@ def annotate_module_with_outenvs(
         #print(ast.unparse(module_node))
 
         print(f"\n[ANNOTATE DEBUG] BEFORE function: {node.name}")
-        print(ast.unparse(node))
+        #print(ast.unparse(node))
 
         print("[ANNOTATE DEBUG] outenvs:")
         print(out_envs)
-        annotate_function_with_env_and_signatures(node, out_envs, return_types, context, skip_function_signatures,)
+        annotate_function_with_env_and_signatures(node, out_envs, return_types, context, skip_function_signatures, skip_return_annotations)
 
         print(f"[ANNOTATE DEBUG] AFTER function: {node.name}")
         print(ast.unparse(node))
@@ -1776,6 +2049,463 @@ def receiver_attribute_environment(
 
     return result
 
+def collect_unsafe_function_signatures(ast_node, context,):
+
+    unsafe_functions = set()
+
+    for func_node in ast.walk(ast_node):
+
+        if not isinstance(
+            func_node,
+            (ast.FunctionDef, ast.AsyncFunctionDef),
+        ):
+            continue
+
+        key = function_key(func_node, context)
+        owner = function_owner(func_node, context)
+
+        for i, _ in enumerate(func_node.args.args):
+
+            # Skip the receiver of instance methods.
+            if has_implicit_receiver(func_node, context) and i == 0:
+                continue
+
+            if not safe_parameter_to_annotate(
+                key,
+                i,
+                context.function_param_observations,
+            ):
+                unsafe_functions.add(key)
+                break
+
+        if has_unresolved_inferred_parameter(
+            func_node,
+            context,
+        ):
+            unsafe_functions.add(key)
+
+    return unsafe_functions
+
+def specialize_simple_class(
+    ast_node,
+    class_node,
+    call_types,
+    parameters,
+    attributes,
+    used_names,
+    context,
+):
+    class_name = class_node.name
+
+    # Restrict specialization to straight-line module code.
+    if not all(
+        isinstance(
+            stmt,
+            (ast.ClassDef, ast.Assign, ast.Assert),
+        )
+        for stmt in ast_node.body
+    ):
+        return False
+
+    empty_classes = set()
+    declared_classes = set()
+
+    for stmt in ast_node.body:
+
+        if not isinstance(stmt, ast.ClassDef):
+            continue
+
+        if stmt.name in declared_classes:
+            return False
+
+        declared_classes.add(stmt.name)
+
+        if stmt is class_node:
+            continue
+
+        if (
+            stmt.bases
+            or stmt.keywords
+            or stmt.decorator_list
+            or not all(
+                isinstance(s, ast.Pass)
+                for s in stmt.body
+            )
+        ):
+            return False
+
+        empty_classes.add(stmt.name)
+
+    # Identify constructor call sites and their targets.
+    calls = {}
+    instance_names = set()
+    assigned_names = set()
+
+    for stmt in ast_node.body:
+
+        if not isinstance(stmt, ast.Assign):
+            continue
+
+        if (
+            len(stmt.targets) != 1
+            or not isinstance(stmt.targets[0], ast.Name)
+        ):
+            return False
+
+        target_name = stmt.targets[0].id
+
+        if (
+            target_name in assigned_names
+            or target_name in declared_classes
+            or target_name.startswith("__")
+        ):
+            return False
+
+        assigned_names.add(target_name)
+
+        if (
+            isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Name)
+            and stmt.value.func.id == class_name
+        ):
+            calls[id(stmt.value)] = stmt.value
+            instance_names.add(target_name)
+
+    # Ensure all constructor calls have been observed.
+    if set(calls) != set(call_types):
+        return False
+
+    # Check that specialization will not change observable
+    # class identity or interfere with aliasing and mutation.
+    for stmt in ast_node.body:
+
+        if isinstance(stmt, ast.ClassDef):
+            continue
+
+        parents = {
+            child: parent
+            for parent in ast.walk(stmt)
+            for child in ast.iter_child_nodes(parent)
+        }
+
+        for node in ast.walk(stmt):
+
+            if not isinstance(
+                node,
+                (
+                    ast.Assign,
+                    ast.Assert,
+                    ast.Name,
+                    ast.Constant,
+                    ast.Attribute,
+                    ast.Call,
+                    ast.BinOp,
+                    ast.UnaryOp,
+                    ast.Compare,
+                    ast.BoolOp,
+                    ast.expr_context,
+                    ast.operator,
+                    ast.unaryop,
+                    ast.cmpop,
+                    ast.boolop,
+                ),
+            ):
+                return False
+
+            if isinstance(node, ast.Call):
+
+                if id(node) in calls:
+                    continue
+
+                if not (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in empty_classes
+                    and not node.args
+                    and not node.keywords
+                ):
+                    return False
+
+            if isinstance(node, ast.Name):
+
+                if isinstance(node.ctx, ast.Store):
+                    continue
+
+                parent = parents.get(node)
+
+                if node.id == class_name:
+
+                    if not (
+                        isinstance(parent, ast.Call)
+                        and parent.func is node
+                        and id(parent) in calls
+                    ):
+                        return False
+
+                if node.id in instance_names:
+
+                    if not (
+                        isinstance(parent, ast.Attribute)
+                        and parent.value is node
+                        and parent.attr in attributes
+                        and isinstance(parent.ctx, ast.Load)
+                    ):
+                        return False
+
+    # Group calls according to their constructor types.
+    groups = {}
+
+    for call_id, observations in call_types.items():
+
+        if len(observations) != 1:
+            return False
+
+        arg_types = observations[0]
+
+        call = calls[call_id]
+
+        if (
+            len(arg_types) != len(parameters)
+            or len(call.args) != len(parameters)
+            or call.keywords
+        ):
+            return False
+
+        for arg, typ in zip(call.args, arg_types):
+
+            if not isinstance(
+                typ,
+                (
+                    BoolType,
+                    IntType,
+                    FloatType,
+                    StrType,
+                    InstanceType,
+                ),
+            ):
+                return False
+
+            if isinstance(typ, InstanceType):
+
+                if typ.class_name not in empty_classes:
+                    return False
+
+            # Only accept literal or simple object arguments.
+            if not (
+                isinstance(arg, ast.Constant)
+                or (
+                    isinstance(arg, ast.Call)
+                    and isinstance(arg.func, ast.Name)
+                    and arg.func.id in empty_classes
+                    and not arg.args
+                    and not arg.keywords
+                )
+            ):
+                return False
+
+            if infer_type_from_expr(arg, {}, context) != typ:
+                return False
+
+        signature = tuple(repr(t) for t in arg_types)
+
+        if signature not in groups:
+            groups[signature] = (arg_types, [])
+
+        groups[signature][1].append(call)
+
+    if len(groups) < 2:
+        return False
+
+    # Prevent shadowing of generated annotation names.
+    if {"bool", "int", "float", "str"} & (
+        assigned_names | declared_classes
+    ):
+        return False
+
+    class_index = ast_node.body.index(class_node)
+
+    earlier_classes = {
+        stmt.name
+        for stmt in ast_node.body[:class_index]
+        if isinstance(stmt, ast.ClassDef)
+    }
+
+    specialized_classes = []
+    replacements = []
+
+    # Generate a separate class for each concrete signature.
+    for index, (arg_types, group_calls) in enumerate(
+        groups.values()
+    ):
+
+        specialized_name = (
+            f"{class_name}__pytype_poly_{index}"
+        )
+
+        if specialized_name in used_names:
+            return False
+
+        specialized_class = copy.deepcopy(class_node)
+
+        specialized_class.name = specialized_name
+
+        constructor = specialized_class.body[0]
+
+        if not isinstance(constructor, ast.FunctionDef):
+            return False
+
+        # Restrict this prototype to unannotated constructors.
+        if (
+            constructor.returns is not None
+            or any(
+                arg.annotation is not None
+                for arg in constructor.args.args
+            )
+        ):
+            return False
+
+        for arg, typ in zip(
+            constructor.args.args[1:],
+            arg_types,
+        ):
+
+            if isinstance(typ, InstanceType):
+
+                if typ.class_name not in earlier_classes:
+                    return False
+
+            annotation = type_to_ast_annotation(typ)
+
+            if annotation is None:
+                return False
+
+            arg.annotation = annotation
+
+        specialized_classes.append(specialized_class)
+
+        for call in group_calls:
+            replacements.append(
+                (call, specialized_name)
+            )
+
+    # Modify the AST only after all checks have succeeded.
+    for call, specialized_name in replacements:
+
+        call.func = ast.copy_location(
+            ast.Name(
+                id=specialized_name,
+                ctx=ast.Load(),
+            ),
+            call.func,
+        )
+
+    ast_node.body[class_index:class_index + 1] = (
+        specialized_classes
+    )
+
+    ast.fix_missing_locations(ast_node)
+
+    print(
+        "[PYTYPE CLASS SPECIALIZATION]",
+        class_name,
+        "=>",
+        [cls.name for cls in specialized_classes],
+    )
+
+    return True
+
+def specialize_constructor_classes(ast_node, context):
+
+    class_nodes = {
+        node.name: node
+        for node in ast_node.body
+        if isinstance(node, ast.ClassDef)
+    }
+
+    used_names = {
+        node.id
+        for node in ast.walk(ast_node)
+        if isinstance(node, ast.Name)
+    }
+
+    used_names.update(class_nodes)
+
+    for class_name, call_types in (context.constructor_call_types.items()):
+        
+        class_node = class_nodes.get(class_name)
+
+        if class_node is None:
+            continue
+
+        if len(call_types) <2:
+            continue
+
+        if ( class_node.bases or class_node.keywords or class_node.decorator_list):
+            continue
+
+        if len(class_node.body) !=1:
+            continue
+
+        constructor = class_node.body[0]
+
+        if not isinstance(constructor, ast.FunctionDef):
+            continue
+
+        if constructor.name != "__init__":
+            continue
+
+        if (
+            constructor.decorator_list
+            or constructor.args.defaults
+            or constructor.args.kwonlyargs
+            or constructor.args.posonlyargs
+            or constructor.args.vararg
+            or constructor.args.kwarg
+        ):
+            continue
+
+        parameters = constructor.args.args[1:]
+
+        if not constructor.args.args:
+            continue
+
+        receiver = constructor.args.args[0].arg
+
+        parameter_names = {
+            arg.arg for arg in parameters
+        }
+
+        attributes = set()
+
+        # Restrict the constructor to direct field initialization.
+        for stmt in constructor.body:
+
+            if not (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Attribute)
+                and isinstance(stmt.targets[0].value, ast.Name)
+                and stmt.targets[0].value.id == receiver
+                and not stmt.targets[0].attr.startswith("__")
+                and isinstance(stmt.value, ast.Name)
+                and stmt.value.id in parameter_names
+            ):
+                break
+
+            attributes.add(stmt.targets[0].attr)
+
+        else:
+            if specialize_simple_class(
+                ast_node,
+                class_node,
+                call_types,
+                parameters,
+                attributes,
+                used_names,
+                context,
+            ):
+                return True
+
+    return False
 
 
 def annotate_ast(ast_node, opts=None):
@@ -1851,6 +2581,20 @@ def annotate_ast(ast_node, opts=None):
     module_return_types = None
 
     max_interprocedural_iters = 10
+
+    for func_node in ast.walk(ast_node):
+
+        if not isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef),):
+            continue
+
+        if is_static_method(func_node):
+            
+            key = function_key(func_node, context)
+
+            context.static_method_keys.add(key)
+
+    print("[PYTYPE STATIC METHODS]", context.static_method_keys,)        
+
 
     for iteration in range(
         max_interprocedural_iters
@@ -2080,6 +2824,24 @@ def annotate_ast(ast_node, opts=None):
             "analysis reached iteration limit"
         )
 
+    skip_return_annotations = set()
+
+    if module_result is not None:
+
+        (module_cfg, module_in_envs, module_out_envs, module_return_types) = module_result
+
+        skip_return_annotations = (collect_unsafe_optional_method_returns(ast_node, module_out_envs, context,))
+
+    for func_node in ast.walk(ast_node):
+
+        if not isinstance(func_node, (ast.FunctionDef, ast.AsyncFunctionDef),):
+            continue
+
+        if is_static_method(func_node):
+
+            context.static_method_keys.add(function_key(func_node, context))
+
+
     for (key, node,) in (context.external_inferred_return_nodes.items()):
         original_type = (
             context.external_original_returns.get(
@@ -2111,6 +2873,28 @@ def annotate_ast(ast_node, opts=None):
 
             node.returns = None
 
+    print(
+    "[PYTYPE CONSTRUCTOR CALL TYPES]",
+    context.constructor_call_types,
+        )
+
+    if (not (opts or {}).get("pytype_class_specialized", False) and not (opts or {}).get(
+        "defer_function_signatures", False)):
+
+        if specialize_constructor_classes(
+            ast_node,
+            context,
+        ):
+
+            new_opts = dict(opts or {})
+
+            new_opts["pytype_class_specialized"] = True
+
+            return annotate_ast(
+                ast_node,
+                new_opts,
+            )
+    
     if module_name is not None:
         save_module_summary(module_name, ast_node, context,)
 
@@ -2135,6 +2919,8 @@ def annotate_ast(ast_node, opts=None):
         for node in local_function_nodes:
             skip_function_signatures.add(function_key(node, context,))
 
+    print("[PYTYPE RUNTIME TUPLE CALL FUNCTIONS]", context.runtime_tuple_call_functions,)
+
     print(
         "[PYTYPE UNSAFE SIGNATURES]",
         unsafe_function_signatures,
@@ -2155,6 +2941,7 @@ def annotate_ast(ast_node, opts=None):
         return_types_by_func,
         context,
         skip_function_signatures,
+        skip_return_annotations,
     )
 
     if (
@@ -2177,14 +2964,6 @@ def annotate_ast(ast_node, opts=None):
 
     ast.fix_missing_locations(
         ast_node
-    )
-
-    print(
-        "[PYTYPE] FINAL SOURCE"
-    )
-
-    print(
-        ast.unparse(ast_node)
     )
 
     return ast_node

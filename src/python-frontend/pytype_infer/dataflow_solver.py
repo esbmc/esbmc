@@ -20,6 +20,10 @@ class InferenceContext:
     function_owners: Dict[int, str] = field(default_factory=dict) #Maps method nodes to their containg class
     external_original_returns: dict[str, Type,] = field(default_factory=dict)
     external_inferred_return_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef,] = field(default_factory=dict)
+    constructor_call_types:dict = field(default_factory=dict)
+    static_method_keys: set[str] = field(default_factory=set)
+    runtime_tuple_call_functions: set[str] = field(default_factory=set)
+
 
 @dataclass
 class ModuleInferenceSummary:
@@ -740,15 +744,6 @@ class CallArgumentCollector(
             )
             for arg in node.args
         ]
-
-        print(
-            "[PYTYPE CALL ARGUMENTS]",
-            ast.unparse(node),
-            "args=",
-            arg_types,
-            "env=",
-            self.env,
-        )
         
         call_key = None  
         collected_types = None                                                   #                 [[] for _ in arg_types],))
@@ -774,6 +769,12 @@ class CallArgumentCollector(
                     InstanceType(callee_name),
                     *arg_types,
                 ]
+
+                constructor_calls =  (self.context.constructor_call_types.setdefault(callee_name, {},))
+                observations = constructor_calls.setdefault(id(node), [],)
+
+                if not any (arg_types == existing for existing in observations):
+                    observations.append(list(arg_types))
 
         # Case 2: Direct function calls.
         # f(...)
@@ -804,10 +805,27 @@ class CallArgumentCollector(
                 if method_key is not None:
                     call_key = method_key
 
-                    collected_types = [
-                        receiver_type,
-                        *arg_types,
-                    ]
+                    is_static = (method_key in self.context.static_method_keys)
+
+                   # if is_static:
+                    #    collected_types = [receiver_type, *arg_types,]
+                   # else:
+                    #    collected_types = [receiver_type, *arg_types]    
+                    collected_types = (list(arg_types) if is_static else [receiver_type, *arg_types])
+
+                    print("[PYTYPE METHOD CALL]", 
+                        method_key,
+                        "STATIC =", is_static,
+                        "ARGS =", collected_types,
+                        )                        
+
+                    #if method_key in self.context.static_method_keys:
+                 #       collected_types = list(arg_types)
+
+                  #  else:
+
+                    #    collected_types = [receiver_type, *arg_types,]    
+
 
             elif callee_name in known_functions:
                 call_key = callee_name
@@ -817,6 +835,22 @@ class CallArgumentCollector(
             call_key is not None
             and collected_types is not None
         ):
+            if call_key is not None and collected_types is not None:
+
+                for arg in node.args:
+
+                        if (
+                            isinstance(arg, ast.Call)
+                            and isinstance(arg.func, ast.Name)
+                            and arg.func.id == "tuple"
+                            and arg.func.id not in self.env
+                            and arg.func.id not in known_functions
+                            and arg.func.id not in self.context.known_classes
+                        ):
+                            self.context.runtime_tuple_call_functions.add(
+                                call_key
+                            )
+
             merge_call_argument_types(
                 self.collected,
                 call_key,
@@ -1076,8 +1110,8 @@ def analyze_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef,
                         print(f"  [{j}] TYPE:", type(item))
                         print(f"  [{j}] VALUE:", repr(item))
 
-                if isinstance(stmt, ast.AST):
-                    print("AST:", ast.dump(stmt))
+               # if isinstance(stmt, ast.AST):
+                #    print("AST:", ast.dump(stmt))
                 else:
                     print("NOT AST!", repr(stmt))
                 if isinstance(stmt, ast.Return):
@@ -2137,7 +2171,7 @@ def function_parameter_environment(
 
     for i, arg in enumerate(func_node.args.args):
         
-        if owner is not None and i ==0:
+        if (has_implicit_receiver(func_node, context) and i ==0):
             env[arg.arg] = InstanceType(owner)
             continue
         
@@ -3033,6 +3067,52 @@ def infer_binop_type(expr, env, context):
         context,
     )
 
+    if ( isinstance(left, (IntType, BoolType)) and isinstance(right, (IntType, BoolType))):
+
+        exponent = expr.right
+
+        if isinstance(exponent, ast.Constant):
+
+            if isinstance(exponent.value, int):
+
+                if exponent.value < 0:
+                    return FloatType()
+
+                return IntType()
+
+        if isinstance(exponent, ast.UnaryOp):
+
+            if (isinstance(exponent.operand, ast.Constant)
+                and isinstance(exponent.operand.value, int)):
+
+                if isinstance(exponent.op, ast.USub):
+
+                    if exponent.operand.value > 0:
+                        return FloatType()
+
+                    return IntType()
+
+                if isinstance(exponent.op, ast.UAdd):
+                    return IntType()
+            
+            if isinstance(right, BoolType):
+                return IntType()
+
+            return Unknown()        
+
+
+    numeric_result = infer_numeric_binop_type(left, right, expr.op,)
+
+    if numeric_result is not None:
+        return numeric_result
+
+    if isinstance(expr.op, ast.Add):
+        
+        result = infer_add_type(left, right)
+
+        if result is not None:
+            return result
+
     print(
         "[PYTYPE BINOP]",
         ast.dump(expr),
@@ -3069,6 +3149,11 @@ def infer_binop_type(expr, env, context):
 
     # Tuple repetition is only valid for multiplication.
     if isinstance(expr.op, ast.Mult):
+        if (isinstance(left, StrType) and isinstance(right, (IntType, BoolType))):
+            return StrType()
+
+        if isinstance(right, StrType) and isinstance(left, (BoolType, IntType)):
+            return StrType()
         if (isinstance(left, TupleType) and isinstance(expr.right, ast.Constant)
                 and isinstance(expr.right.value, int)):
             count = expr.right.value
@@ -3125,6 +3210,25 @@ def infer_binop_type(expr, env, context):
         return IntType()
 
     return Unknown()
+
+def is_static_method(func_node):
+
+    for decorator in func_node.decorator_list:
+
+        if (isinstance(decorator, ast.Name) and decorator.id == "staticmethod"):
+            return True
+
+        if (isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name) and decorator.value.id == "builtins" and decorator.attr == "staticmethod"):
+            return True
+
+    return False    
+
+def has_implicit_receiver(func_node, context):
+
+    owner = function_owner(func_node, context,)
+
+    return (owner is not None and not is_static_method(func_node))
+
 
 
 def infer_add_type(left, right):
@@ -3261,11 +3365,25 @@ def snapshot_class_attributes(
     }
 
 def infer_builtin_call_type(name, expr, env, context):
-    if name == "nondet_bool" and name not in env:
+    nondet_types = {
+        "nondet_bool": BoolType,
+        "nondet_int": IntType,
+        "nondet_float": FloatType,
+        "nondet_str": StrType,
+    }
+    
+    if ( 
+      name in nondet_types 
+      and name not in env
+      and name not in context.function_keys.values()
+      and name not in context.known_classes
+      ):
+      
         if expr.args or expr.keywords:
             return Unknown()
 
-        return BoolType()
+        return nondet_types[name]()
+
     if name == "len":
         return IntType()
 
@@ -3426,6 +3544,77 @@ def infer_tuple_attribute_type(obj_type, attr_name):
         )
 
     return Unknown()
+
+def infer_numeric_binop_type(left, right, op):
+
+    numeric_types = (
+        BoolType,
+        IntType,
+        FloatType,
+    )
+
+    left_members = (
+        left.members
+        if isinstance(left, UnionType)
+        else [left]
+    )
+
+    right_members = (
+        right.members
+        if isinstance(right, UnionType)
+        else [right]
+    )
+
+    if not left_members or not right_members:
+        return None
+
+    if not all(
+        isinstance(member, numeric_types)
+        for member in left_members
+    ):
+        return None
+
+    if not all(
+        isinstance(member, numeric_types)
+        for member in right_members
+    ):
+        return None
+
+    if not isinstance(
+        op,
+        (
+            ast.Add,
+            ast.Sub,
+            ast.Mult,
+            ast.Div,
+            ast.FloorDiv,
+            ast.Mod,
+        ),
+    ):
+        return None
+
+    result = Bottom()
+
+    for left_type in left_members:
+
+        for right_type in right_members:
+
+            if isinstance(op, ast.Div):
+                current_type = FloatType()
+
+            elif (
+                isinstance(left_type, FloatType)
+                or isinstance(right_type, FloatType)
+            ):
+                current_type = FloatType()
+
+            else:
+                current_type = IntType()
+
+            result = result.join(current_type)
+
+    return result
+
 
 
 def infer_str_attribute_type(obj_type, attr_name):
@@ -3854,7 +4043,7 @@ def has_unresolved_inferred_parameter(
     ):
         # Explicitly annotated arguments
         # are already known from source.
-        if (owner is not None and index == 0 and arg.arg == "self"):
+        if (has_implicit_receiver(func_node, context) and index == 0):
             continue
 
         if arg.annotation is not None:
@@ -4025,17 +4214,23 @@ def infer_type_from_expr(expr, env, context):
             )
         )
 
-        else_type = (
-            infer_type_from_expr(
-                expr.orelse,
-                env,
-                context,
-            )
+        else_type = infer_type_from_expr(
+            expr.orelse,
+            env,
+            context,
         )
 
-        return body_type.join(
-            else_type
+        result = body_type.join(else_type)
+
+        print(
+            "[PYTYPE IFEXP]",
+            ast.unparse(expr),
+            "BODY =", body_type,
+            "ELSE =", else_type,
+            "RESULT =", result,
         )
+
+        return result
 
     if isinstance(expr, ast.Lambda):
         return infer_lambda_type(expr, env, context)

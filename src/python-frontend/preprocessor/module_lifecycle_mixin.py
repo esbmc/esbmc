@@ -85,15 +85,15 @@ class ModuleLifecycleMixin:
             self._import_used_vararg_specs(node)
 
             #print("Before pytype module annotations:")
-            #print(ast.unparse(node))
+            print(ast.unparse(ast.fix_missing_locations(node)))
             print(
                 "[PREPROCESSOR PYTYPE MODULE]",
                 repr(self.pytype_module_name),
             )
             node = pytype_infer.annotate_tree(node, module_name=self.pytype_module_name, defer_function_signatures=(not self.is_entry_module),)
 
-            print("After pytype annotation module:")
-            print(ast.unparse(node))
+           # print("After pytype annotation module:")
+            #print(ast.unparse(node))
 
             if self._needs_dataclass_initvar_import:
                 self._ensure_dataclass_initvar_import(node)
