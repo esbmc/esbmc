@@ -706,7 +706,11 @@ const struct group_opt_templ all_cmd_options[] = {
     {"llm-max-rounds",
      boost::program_options::value<int>()->default_value(3)->value_name("nr"),
      "Model queries --llm-invariants makes before the "
-     "invariants found so far are kept"},
+     "invariants found so far are kept, and --llm-pdr-cti makes in a run"},
+    {"llm-pdr-cti",
+     NULL,
+     "Under --ts-pdr, ask the --llm-command model for lemmas when PDR keeps "
+     "finding counterexamples to induction; only inductive ones are kept"},
     {"loop-frame-rule",
      NULL,
      "Enable frame rule for loop invariant checking "

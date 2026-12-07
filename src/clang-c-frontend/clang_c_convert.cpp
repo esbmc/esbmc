@@ -4366,14 +4366,17 @@ void clang_c_convertert::rewrite_builtin_ref(
     // sets, min/max, bitwise selects, widening moves, shifts and multiplies,
     // shifts by an immediate, narrowing moves, reductions across the lanes,
     // absolute values, saturating arithmetic, compares against zero, bit tests,
-    // pairwise sums and extracts, modelled in the C library's neon.c.
+    // pairwise sums, conversions, rounding, table lookups and extracts,
+    // modelled in the C library's neon.c.
     static const llvm::Regex neon_modelled(
       "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
       "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
       "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|q?r?shru?n_n_v|"
       "(add|max|min)vq?_([su](8|16|32|64)|f32|f64)|"
       "(q?abs|abd|q(add|sub)|c(eq|gt|lt)z|tst)q?_v|"
-      "p(add(q|lq?)?|adalq?)_v|paddd_([su]64|f64))$");
+      "p(add(q|lq?)?|adalq?)_v|paddd_([su]64|f64)|"
+      "cvt[amnp]?q?_([su](32|64)|f32|f64)_v|rnd[amnpix]?q?_v|"
+      "tbl[1-4]_v|qtb[lx][1-4]q?_v|fmaq?_v|ca[gl][te]q?_v|qr?dmulhq?_v)$");
     if (builtin_id && neon_modelled.match(name))
     {
       boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");

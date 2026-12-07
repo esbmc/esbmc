@@ -1,4 +1,7 @@
 #include <esbmc/esbmc_parseoptions.h>
+#ifdef ENABLE_LLM
+#  include <esbmc/llm_invariant_synthesis.h>
+#endif
 
 #include <transition-system/ts_btor2.h>
 #include <transition-system/ts_engines.h>
@@ -20,9 +23,13 @@ static int run_pdr(
   const namespacet &ns,
   optionst &options,
   uint64_t max_k,
-  std::string &unknown_reason)
+  std::string &unknown_reason,
+  ts_pdrt::oraclet oracle,
+  unsigned oracle_calls)
 {
   ts_pdrt pdr(ts, ns, options);
+  if (oracle)
+    pdr.set_oracle(std::move(oracle), oracle_calls);
   unsigned depth = 0;
   switch (pdr.run(max_k, depth))
   {
@@ -220,7 +227,29 @@ int esbmc_parseoptionst::do_ts_strategy(
   if (cmdline.isset("ts-pdr"))
   {
     std::string reason;
-    const int rc = run_pdr(ts, ns, options, max_k, reason);
+    ts_pdrt::oraclet oracle;
+#ifdef ENABLE_LLM
+    std::shared_ptr<llm::clientt> client;
+    if (cmdline.isset("llm-pdr-cti"))
+    {
+      client = llm_cli_client(cmdline);
+      oracle = [client, &ns, this](
+                 const std::map<std::string, expr2tc> &scope,
+                 const std::string &cti,
+                 const std::string &feedback) {
+        return llm_propose_cti_lemmas(
+          *client, llm_pdr_program, scope, cti, feedback, ns);
+      };
+    }
+#endif
+    const int rc = run_pdr(
+      ts,
+      ns,
+      options,
+      max_k,
+      reason,
+      std::move(oracle),
+      unsigned(atoi(cmdline.getval("llm-max-rounds"))));
     if (rc >= 0)
       return rc;
     if (cmdline.getval("ts-fallback") != std::string("none"))

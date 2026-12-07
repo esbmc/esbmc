@@ -480,6 +480,11 @@ options:
   `VERIFICATION UNKNOWN`, `bmc` runs BMC without the inductive step, and
   `bidirectional` runs bidirectional k-induction. `--ts-bmc` falls back only
   when extraction fails. Replaces `--ts-no-fallback`.
+- `--llm-pdr-cti` — when a PDR frame keeps finding counterexamples to
+  induction, ask the `--llm-command` model for lemmas that exclude one, at
+  most `--llm-max-rounds` times. A lemma is kept only if it holds when the
+  loop is first reached and is inductive; the invariant PDR reports is checked
+  again in a fresh solver. Needs a build with `-DENABLE_LLM=On`.
 - `--ts-no-live-filter` — keep every havocked variable as state rather than
   slicing the system to the properties' cone of influence.
 - `--ts-fresh-solver` — solve each bound as one formula in a new solver,
