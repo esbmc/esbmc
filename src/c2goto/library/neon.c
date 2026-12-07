@@ -6,6 +6,7 @@
  * - pairwise sums: vpadd(q), vpaddl(q), vpadal(q) and vpaddd;
  * - conversions between float and integer lanes, vcvt(q) in each rounding
  *   mode, and rounding to integral float lanes, vrnd(q);
+ * - table lookups: vtbl1-4, vqtbl1-4(q) and vqtbx1-4(q);
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
@@ -1316,6 +1317,72 @@ __ESBMC_NEON_CONVERT_FN(vcvt_f32_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
 __ESBMC_NEON_CONVERT_FN(vcvtq_f32_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
 __ESBMC_NEON_CONVERT_FN(vcvt_f64_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
 __ESBMC_NEON_CONVERT_FN(vcvtq_f64_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
+
+/* Byte j of the result is byte k = idx[j] of the tables laid end to end when
+ * k is below their size, and otherwise 0 (vtbl, vqtbl) or byte j of fallback
+ * (vqtbx). The NeonTypeFlags code only names the byte type. */
+#define __ESBMC_NEON_TABLE_LANE(j)                                             \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    uint8_t k = ((const uint8_t *)idx)[j];                                     \
+    ((uint8_t *)r)[j] = k < size   ? ((const uint8_t *)table)[k]               \
+                        : fallback ? ((const uint8_t *)fallback)[j]            \
+                                   : 0;                                        \
+  }
+
+void __ESBMC_neon_table(
+  void *r,
+  const void *fallback,
+  const void *table,
+  int size,
+  const void *idx,
+  int lanes)
+{
+__ESBMC_HIDE:;
+  __ESBMC_NEON_REP16(__ESBMC_NEON_TABLE_LANE, 0)
+}
+
+#define __ESBMC_NEON_TABLES1(T) T t0
+#define __ESBMC_NEON_TABLES2(T) T t0, T t1
+#define __ESBMC_NEON_TABLES3(T) T t0, T t1, T t2
+#define __ESBMC_NEON_TABLES4(T) T t0, T t1, T t2, T t3
+#define __ESBMC_NEON_TABLE_ARGS1 t0
+#define __ESBMC_NEON_TABLE_ARGS2 t0, t1
+#define __ESBMC_NEON_TABLE_ARGS3 t0, t1, t2
+#define __ESBMC_NEON_TABLE_ARGS4 t0, t1, t2, t3
+
+/* N tables of type TT, indices and result of type R. */
+#define __ESBMC_NEON_TBL_FN(name, N, TT, R)                                    \
+  R __ESBMC_neon_##name(__ESBMC_NEON_TABLES##N(TT), R idx, int type)           \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    TT t[N] = {__ESBMC_NEON_TABLE_ARGS##N};                                    \
+    R r;                                                                       \
+    __ESBMC_neon_table(&r, 0, t, sizeof(t), &idx, sizeof(R));                  \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_TBX_FN(name, N, TT, R)                                    \
+  R __ESBMC_neon_##name(R a, __ESBMC_NEON_TABLES##N(TT), R idx, int type)      \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    TT t[N] = {__ESBMC_NEON_TABLE_ARGS##N};                                    \
+    R r;                                                                       \
+    __ESBMC_neon_table(&r, &a, t, sizeof(t), &idx, sizeof(R));                 \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_TABLE_FNS(N)                                              \
+  __ESBMC_NEON_TBL_FN(vtbl##N##_v, N, __esbmc_neon_d, __esbmc_neon_d)          \
+  __ESBMC_NEON_TBL_FN(vqtbl##N##_v, N, __esbmc_neon_q, __esbmc_neon_d)         \
+  __ESBMC_NEON_TBL_FN(vqtbl##N##q_v, N, __esbmc_neon_q, __esbmc_neon_q)        \
+  __ESBMC_NEON_TBX_FN(vqtbx##N##_v, N, __esbmc_neon_q, __esbmc_neon_d)         \
+  __ESBMC_NEON_TBX_FN(vqtbx##N##q_v, N, __esbmc_neon_q, __esbmc_neon_q)
+
+__ESBMC_NEON_TABLE_FNS(1)
+__ESBMC_NEON_TABLE_FNS(2)
+__ESBMC_NEON_TABLE_FNS(3)
+__ESBMC_NEON_TABLE_FNS(4)
 
 /* vextq_u8(a, b, n) and the rest take the lanes from n on of a followed by
  * b. Lanes are moved whole, so only their size matters. */
