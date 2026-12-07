@@ -19,11 +19,14 @@
 /// synthesised LOOP_INVARIANT markers, which the caller's goto_loop_invariant
 /// checks again, so a wrong answer can never fake a proof. A conjunct the
 /// check could not vouch for is dropped, since one that fails in the caller's
-/// run makes it report FAILED.
+/// run makes it report FAILED. With @p strict, for callers that assume the
+/// survivors instead, a check that had to cut a loop or a recursion refutes
+/// every conjunct.
 void llm_synthesise_loop_invariants(
   goto_functionst &goto_functions,
   contextt &context,
   const optionst &options,
   llm::clientt &client,
   unsigned max_rounds,
-  bool use_frame_rule);
+  bool use_frame_rule,
+  bool strict = false);
