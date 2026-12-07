@@ -3,6 +3,8 @@
 #include <transition-system/ts_engines.h>
 
 #include <cstdint>
+#include <functional>
+#include <iosfwd>
 #include <map>
 #include <string>
 #include <vector>
@@ -30,6 +32,18 @@ public:
 
   /// Why run() returned `unknown`.
   std::string reason;
+
+  /// Proposes lemmas for a counterexample to induction (CTI). It gets the
+  /// state names a lemma may use, the CTI as `name = value` text and what
+  /// became of its last proposals, and answers (text, expression) pairs.
+  using oraclet = std::function<std::vector<std::pair<std::string, expr2tc>>(
+    const std::map<std::string, expr2tc> &scope,
+    const std::string &cti,
+    const std::string &feedback)>;
+
+  /// Consult @p propose, at most @p calls times, when a frame keeps finding
+  /// CTIs. Only lemmas that hold initially and are inductive are kept.
+  void set_oracle(oraclet propose, unsigned calls);
 
 private:
   struct litt
@@ -61,7 +75,15 @@ private:
   /// Per bit, the initial value when the component starts at a constant.
   std::vector<int> init_bit; // -1 unknown, 0, 1
   std::map<std::string, std::pair<unsigned, double>> query_stats;
-  std::vector<expr2tc> component_cur;
+  std::vector<expr2tc> component_cur, component_next;
+  /// The C names of the state components, which lemmas are written over.
+  std::map<std::string, expr2tc> scope;
+  oraclet oracle;
+  unsigned oracle_calls = 0;
+  std::string oracle_feedback;
+  /// Inductive lemmas from the oracle, over the current state, and the
+  /// Boolean naming each, assumed in every frame.
+  std::vector<expr2tc> lemmas, lemma_lits;
   std::vector<std::pair<unsigned, unsigned>> bit_of; // (component, bit)
   std::vector<expr2tc> cur_bit, next_bit;            // "bit is 1"
   std::vector<std::vector<cubet>> frames;            // frames[level]
@@ -98,4 +120,13 @@ private:
   /// Returns the first level whose delta emptied, or 0.
   unsigned propagate();
   bool check_invariant(unsigned from_level);
+  expr2tc to_next(const expr2tc &e) const;
+  /// The state of the last SAT model, as `name = value` text.
+  std::string cti_text();
+  void consult_oracle();
+  /// Keep the @p candidates that hold initially and are inductive together
+  /// with the lemmas kept so far (Houdini); say what became of each.
+  size_t add_lemmas(
+    std::vector<std::pair<std::string, expr2tc>> candidates,
+    std::ostream &feedback);
 };

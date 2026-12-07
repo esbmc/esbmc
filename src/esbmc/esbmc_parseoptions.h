@@ -69,6 +69,12 @@ protected:
   /// Whether the run needs the loop-invariant machinery.
   bool wants_loop_invariants() const;
 
+  /// --llm-invariants under a TS strategy: assume the proven invariants at
+  /// the loop heads, before the k-induction transform.
+  void seed_ts_with_llm_invariants(
+    goto_functionst &goto_functions,
+    const optionst &options);
+
   /// Synthesise the invariants when asked, then run the schema over them.
   void apply_loop_invariants(
     goto_functionst &goto_functions,
@@ -98,6 +104,10 @@ protected:
   int do_bmc_strategy(optionst &options, goto_functionst &goto_functions);
 
   int do_ts_strategy(optionst &options, goto_functionst &goto_functions);
+  int do_ts_fallback(
+    optionst &options,
+    goto_functionst &goto_functions,
+    const std::string &reason);
   bool ts_strategy_requested() const;
 
   int do_context_bound_deepening(
@@ -201,6 +211,13 @@ protected:
   /// --termination: the program with recurrent-state checks, and its loops.
   goto_functionst recurrent_state_program;
   std::vector<recurrent_state_loopt> recurrent_state_loops;
+
+  /// --ts-fallback bidirectional: the program k-induction ran on with
+  /// loop-entry flags, which the transition-system path drops (#10201).
+  goto_functionst ts_fallback_program;
+  /// --llm-pdr-cti: the flattened program, as the model is shown it.
+  std::string llm_pdr_program;
+  bool ts_fallback_inductive_step_unsound = false;
 
   // coverage mode
   bool is_coverage;
