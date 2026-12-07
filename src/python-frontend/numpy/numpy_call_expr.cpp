@@ -6450,7 +6450,9 @@ exprt numpy_call_expr::eigenvalues(const std::vector<std::vector<double>> &m)
   else if (is_symmetric(m))
     values = symmetric_eigenvalues(m);
   else if (!has_separated_spectrum(m))
-    values = squared_eigenvalues(m);
+    values = squared_eigenvalues(
+      dense_spectrum::eigenvalue_squares_of("eigvals", m),
+      permutation_slots(n));
   else if (!dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, false);
   else
@@ -6628,11 +6630,10 @@ numpy_call_expr::dense_eigenvalues(const std::vector<std::vector<double>> &m)
 // The eigenvalues of a real matrix too close to repeated for
 // dense_eigenvalues: each in the square dense_spectrum certifies for it,
 // which keeps their multiplicities, in any order.
-std::vector<exprt>
-numpy_call_expr::squared_eigenvalues(const std::vector<std::vector<double>> &m)
+std::vector<exprt> numpy_call_expr::squared_eigenvalues(
+  const dense_spectrum::eigenvalue_squares &squares,
+  const std::vector<exprt> &slots)
 {
-  const dense_spectrum::eigenvalue_squares squares =
-    dense_spectrum::eigenvalue_squares_of("eigvals", m);
   std::vector<double> re, im;
   for (const std::complex<double> &center : squares.centers)
   {
@@ -6640,7 +6641,7 @@ numpy_call_expr::squared_eigenvalues(const std::vector<std::vector<double>> &m)
     im.push_back(center.imag());
   }
   std::vector<exprt> real_parts, imag_parts;
-  for (const exprt &slot : permutation_slots(m.size()))
+  for (const exprt &slot : slots)
   {
     real_parts.push_back(selected_box(slot, re, squares.radius));
     imag_parts.push_back(selected_box(slot, im, squares.radius));
@@ -6866,6 +6867,8 @@ exprt numpy_call_expr::eigen_decomposition(
   const std::size_t n = require_square(m);
   if (has_symmetric_cluster(m))
     return clustered_eigen_pairs(m);
+  if (n > 2 && n <= max_linalg_order && !has_separated_spectrum(m))
+    return squared_eigen_pairs(m);
   if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, true);
   std::vector<exprt> values;
@@ -7161,6 +7164,97 @@ exprt numpy_call_expr::clustered_eigen_pairs(
   }
   return bound_eigen_tuple(
     constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// eig of a real matrix too close to repeated for dense_eigen_pairs: the
+// eigenvalues as squared_eigenvalues bounds them, each with a vector that
+// squared_column bounds, which may depend on the others'.
+exprt numpy_call_expr::squared_eigen_pairs(
+  const std::vector<std::vector<double>> &m)
+{
+  const dense_spectrum::eigenvalue_squares squares =
+    dense_spectrum::eigenvalue_squares_of("eig", m);
+  const std::vector<exprt> slots = permutation_slots(m.size());
+  const std::vector<exprt> values = squared_eigenvalues(squares, slots);
+  std::vector<std::vector<exprt>> columns;
+  for (std::size_t p = 0; p < slots.size(); ++p)
+    columns.push_back(squared_column(
+      m,
+      squares,
+      slots[p],
+      values[p],
+      p == 0 ? std::vector<exprt>() : columns[p - 1]));
+  return bound_eigen_tuple(
+    constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// A unit vector LAPACK may return for lambda, the eigenvalue in the square
+// `slot` selects: in that square's eigenvector_space_of, with any
+// coefficients. dgeev makes a real eigenvalue's vector real and the second of
+// a conjugate pair the conjugate of the first (`previous`).
+std::vector<exprt> numpy_call_expr::squared_column(
+  const std::vector<std::vector<double>> &m,
+  const dense_spectrum::eigenvalue_squares &squares,
+  const exprt &slot,
+  const exprt &lambda,
+  const std::vector<exprt> &previous)
+{
+  const std::size_t n = m.size();
+  std::vector<exprt> parts, coefficients;
+  for (std::size_t i = 0; i < 2 * n; ++i)
+  {
+    parts.push_back(lapack_value(0.0, INFINITY));
+    coefficients.push_back(lapack_value(0.0, 1 + 1e-12));
+  }
+  exprt::operandst relations;
+  for (std::size_t k = 0; k < n; ++k)
+  {
+    const std::size_t multiplicity = std::count(
+      squares.centers.begin(), squares.centers.end(), squares.centers[k]);
+    const dense_spectrum::eigenvector_space space =
+      dense_spectrum::eigenvector_space_of(
+        m, squares.centers[k], squares.radius[k], multiplicity);
+    const exprt radius = from_double(space.radius, double_type());
+    exprt::operandst within;
+    for (std::size_t i = 0; i < 2 * n; ++i)
+    {
+      exprt offset = parts[i];
+      for (std::size_t l = 0; l < space.basis.size(); ++l)
+        if (space.basis[l][i] != 0.0)
+          offset = ieee_op(
+            "ieee_sub",
+            offset,
+            ieee_op(
+              "ieee_mul",
+              from_double(space.basis[l][i], double_type()),
+              coefficients[l]));
+      within.push_back(binary_relation_exprt(abs_double(offset), "<=", radius));
+    }
+    relations.push_back(or_exprt(
+      not_exprt(equality_exprt(slot, from_integer(k, size_type()))),
+      and_exprt(within)));
+  }
+  const exprt zero = from_double(0.0, double_type());
+  const exprt imag = complex_part(lambda, "imag");
+  std::vector<exprt> column;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const exprt &re = parts[i], &im = parts[n + i];
+    relations.push_back(or_exprt(
+      not_exprt(equality_exprt(imag, zero)), equality_exprt(im, zero)));
+    if (!previous.empty())
+      relations.push_back(or_exprt(
+        not_exprt(binary_relation_exprt(imag, "<", zero)),
+        and_exprt(
+          equality_exprt(re, complex_part(previous[i], "real")),
+          equality_exprt(
+            im, negate_double(complex_part(previous[i], "imag"))))));
+    column.push_back(make_complex(re, im));
+  }
+  code_assumet assumption{and_exprt(relations)};
+  assumption.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(assumption);
+  return column;
 }
 
 // A vector for the eigenvalue re + i im, as clustered_eigen_pairs bounds it,

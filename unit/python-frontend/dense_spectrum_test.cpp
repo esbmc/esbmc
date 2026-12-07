@@ -3,6 +3,7 @@
 
 #include <python-frontend/numpy/dense_spectrum.h>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <stdexcept>
@@ -452,5 +453,55 @@ TEST_CASE(
         a[r][c] = static_cast<double>((r * 7 + c * 3 + r * c) % 5) - 2;
     REQUIRE_THROWS_AS(
       dense_spectrum::eigenvalue_squares_of("eigvals", a), std::runtime_error);
+  }
+}
+
+TEST_CASE(
+  "eigenvector_space_of holds LAPACK's vectors of a defective eigenvalue",
+  "[dense_spectrum]")
+{
+  const dense_spectrum::matrix a{
+    {2.5, 0.5, -0.5}, {-1.5, 3.5, 1.5}, {-1.0, 2.0, 3.0}};
+  const dense_spectrum::eigenvalue_squares squares =
+    dense_spectrum::eigenvalue_squares_of("eig", a);
+  // NumPy 2.5.5's columns for 5 and for 2 + 2.66e-8i, as (Re v, Im v).
+  const std::vector<std::pair<double, std::vector<double>>> columns{
+    {5.0,
+     {4.4617490109686210e-16,
+      -7.0710678118654724e-01,
+      -7.0710678118654779e-01,
+      0,
+      0,
+      0}},
+    {2.0,
+     {-7.0710678118654768e-01,
+      -1.4077063874919014e-16,
+      -7.0710678118654702e-01,
+      0,
+      -1.8795499546536380e-08,
+      1.8795499546536377e-08}}};
+  for (const auto &[value, x] : columns)
+  {
+    std::size_t k = 0;
+    while (std::abs(squares.centers[k] - value) > 1e-3)
+      ++k;
+    const std::size_t multiplicity = std::count(
+      squares.centers.begin(), squares.centers.end(), squares.centers[k]);
+    const dense_spectrum::eigenvector_space space =
+      dense_spectrum::eigenvector_space_of(
+        a, squares.centers[k], squares.radius[k], multiplicity);
+    REQUIRE(space.basis.size() == 2);
+    REQUIRE(space.radius < 1e-4);
+    std::vector<double> rest = x;
+    for (const std::vector<double> &y : space.basis)
+    {
+      double beta = 0;
+      for (std::size_t i = 0; i < x.size(); ++i)
+        beta += y[i] * x[i];
+      for (std::size_t i = 0; i < x.size(); ++i)
+        rest[i] -= beta * y[i];
+    }
+    for (double part : rest)
+      REQUIRE(std::abs(part) <= space.radius);
   }
 }

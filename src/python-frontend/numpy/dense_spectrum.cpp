@@ -489,9 +489,10 @@ void jacobi_rotation(mat &a, mat &q, std::size_t p, std::size_t r)
 }
 } // namespace
 
-symmetric_system symmetric_eigen_system(const matrix &m)
+namespace
 {
-  mat a = widen(m);
+symmetric_system jacobi_system(mat a)
+{
   const std::size_t n = a.size();
   mat q(n, vec(n, 0));
   for (std::size_t i = 0; i < n; ++i)
@@ -523,6 +524,12 @@ symmetric_system symmetric_eigen_system(const matrix &m)
     system.vectors.push_back(v);
   }
   return system;
+}
+} // namespace
+
+symmetric_system symmetric_eigen_system(const matrix &m)
+{
+  return jacobi_system(widen(m));
 }
 
 std::vector<double> symmetric_eigenvalues(const matrix &m)
@@ -874,6 +881,70 @@ complex_eigen_system bounded_eigen_system(
   return system;
 }
 } // namespace
+
+eigenvector_space eigenvector_space_of(
+  const matrix &m,
+  std::complex<double> center,
+  double half,
+  std::size_t multiplicity)
+{
+  const std::size_t n = m.size();
+  const mat a = widen(m);
+  const real norm = frobenius(a);
+  // b maps (Re v, Im v) to the parts of (A - c) v.
+  mat b(2 * n, vec(2 * n, 0));
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    for (std::size_t j = 0; j < n; ++j)
+      b[i][j] = b[n + i][n + j] = a[i][j];
+    b[i][i] -= center.real();
+    b[n + i][n + i] -= center.real();
+    b[i][n + i] = center.imag();
+    b[n + i][i] = -center.imag();
+  }
+  mat gram(2 * n, vec(2 * n, 0));
+  for (std::size_t i = 0; i < 2 * n; ++i)
+    for (std::size_t j = 0; j < 2 * n; ++j)
+      for (std::size_t k = 0; k < 2 * n; ++k)
+        gram[i][j] += b[k][i] * b[k][j];
+  const symmetric_system s = jacobi_system(gram);
+  // A unit pair (lambda, v) exact for A + E has ||(A - c) v|| <= ||E|| +
+  // |lambda - c|, so v is within that over sigma of the right singular
+  // vectors of A - c below sigma; Jacobi's error tilts them by err / gap.
+  const real residual =
+    (2 * backward_error * norm + 1.5L * half) * (1 + 1e-12L);
+  const real err = 1e-12L * frobenius(gram);
+  eigenvector_space space{{}, 1 + 1e-12};
+  for (std::size_t d = 2; d <= 2 * multiplicity && d < 2 * n; d += 2)
+  {
+    const real lower = s.values[d] - err;
+    const real gap = s.values[d] - s.values[d - 1] - 2 * err;
+    if (lower <= 0 || gap <= 0)
+      continue;
+    const real radius = residual / std::sqrt(lower) + err / gap + 1e-13L;
+    if (radius >= space.radius)
+      continue;
+    space.basis.assign(s.vectors.begin(), s.vectors.begin() + d);
+    space.radius = static_cast<double>(radius);
+    // Small enough: a larger space would only free more coefficients.
+    if (radius * radius <= residual / norm)
+      break;
+  }
+  // Components far below the radius only cost the solver multiplications.
+  const real tiny = 1e-3L * space.radius;
+  std::vector<real> dropped(2 * n, 0);
+  for (std::vector<double> &vector : space.basis)
+    for (std::size_t i = 0; i < 2 * n; ++i)
+      if (std::fabs(vector[i]) < tiny)
+      {
+        dropped[i] += std::fabs(vector[i]) * (1 + 1e-12L);
+        vector[i] = 0;
+      }
+  space.radius = static_cast<double>(
+    (space.radius + *std::max_element(dropped.begin(), dropped.end())) *
+    (1 + 1e-15L));
+  return space;
+}
 
 complex_eigen_system
 complex_eigen_system_of(const std::string &function, const matrix &m)

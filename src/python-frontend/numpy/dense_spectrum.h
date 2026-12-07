@@ -99,6 +99,24 @@ struct eigenvalue_squares
 eigenvalue_squares
 eigenvalue_squares_of(const std::string &function, const matrix &m);
 
+// The unit eigenvectors LAPACK may return for an eigenvalue of m in the
+// square centred on `center` with half-width `half` that holds
+// `multiplicity` eigenvalues, as real vectors of their parts (the real parts,
+// then the imaginary ones): each part within `radius` of a combination of
+// `basis`, whose coefficients are within 1 + 1e-12. The basis spans a
+// subspace with room for every vector of a cluster, however dependent.
+struct eigenvector_space
+{
+  matrix basis;
+  double radius;
+};
+
+eigenvector_space eigenvector_space_of(
+  const matrix &m,
+  std::complex<double> center,
+  double half,
+  std::size_t multiplicity);
+
 // Throws, as real_eigen_system does, when the spectrum is too close to
 // repeated to bound it.
 complex_eigen_system
