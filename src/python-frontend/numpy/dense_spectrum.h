@@ -84,6 +84,21 @@ symmetric_system symmetric_eigen_system(const matrix &m);
 // routes need to tell a complex pair from a repeated real eigenvalue).
 bool has_real_spectrum(const matrix &m);
 
+// Disjoint squares, each holding exactly as many of LAPACK's eigenvalues as
+// of the computed ones, so multiplicities hold however defective or close the
+// eigenvalues are: the k-th computed eigenvalue's square is centred on
+// centers[k] with half-width radius[k], and computed eigenvalues in the same
+// square share it. Throws, as real_eigen_system does, when no grouping of
+// the eigenvalues can be certified.
+struct eigenvalue_squares
+{
+  std::vector<std::complex<double>> centers;
+  std::vector<double> radius;
+};
+
+eigenvalue_squares
+eigenvalue_squares_of(const std::string &function, const matrix &m);
+
 // Throws, as real_eigen_system does, when the spectrum is too close to
 // repeated to bound it.
 complex_eigen_system

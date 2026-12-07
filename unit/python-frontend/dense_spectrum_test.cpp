@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <complex>
+#include <stdexcept>
 
 using dense_spectrum::complex_vector;
 using dense_spectrum::matrix;
@@ -379,5 +380,77 @@ TEST_CASE("close spectra keep their computed values", "[dense_spectrum]")
     require_orthonormal(system.u);
     require_orthonormal(system.v);
     require_reconstructs(a, system);
+  }
+}
+
+namespace
+{
+std::size_t squares_holding(
+  const dense_spectrum::eigenvalue_squares &s,
+  std::complex<double> value)
+{
+  std::size_t count = 0;
+  for (std::size_t k = 0; k < s.centers.size(); ++k)
+    if (
+      std::abs(value.real() - s.centers[k].real()) <= s.radius[k] &&
+      std::abs(value.imag() - s.centers[k].imag()) <= s.radius[k])
+      ++count;
+  return count;
+}
+} // namespace
+
+TEST_CASE(
+  "eigenvalue_squares_of keeps the multiplicities of close eigenvalues",
+  "[dense_spectrum]")
+{
+  SECTION("a 1x1 matrix")
+  {
+    const auto s = dense_spectrum::eigenvalue_squares_of("eigvals", {{3}});
+    REQUIRE(squares_holding(s, 3.0) == 1);
+    REQUIRE(s.radius[0] < 1e-9);
+  }
+
+  SECTION("a defective eigenvalue of multiplicity four")
+  {
+    const auto s = dense_spectrum::eigenvalue_squares_of(
+      "eigvals", {{0, 1, 0, 0}, {0, 1, 1, 0}, {0, 0, 1, 1}, {-1, 1, -1, 2}});
+    REQUIRE(squares_holding(s, 1.0) == 4);
+    REQUIRE(s.radius[0] < 0.05);
+  }
+
+  SECTION("a 7x7 matrix with a repeated complex pair")
+  {
+    const auto s = dense_spectrum::eigenvalue_squares_of(
+      "eigvals",
+      {{2, 1, -1, 1, -1, 1, -1},
+       {0, 2, -1, -1, 1, -1, 1},
+       {0, 0, 3, -4, 4, -4, 4},
+       {0, 0, 2, -1, 2, -4, 4},
+       {0, 0, 0, 0, 3, -4, 4},
+       {0, 0, 0, 0, 2, -1, 4},
+       {0, 0, 0, 0, 0, 0, 3}});
+    REQUIRE(squares_holding(s, 2.0) == 2);
+    REQUIRE(squares_holding(s, {1.0, 2.0}) == 2);
+    REQUIRE(squares_holding(s, {1.0, -2.0}) == 2);
+    REQUIRE(squares_holding(s, 3.0) == 1);
+    for (std::size_t k = 0; k < s.centers.size(); ++k)
+      for (std::size_t l = 0; l < s.centers.size(); ++l)
+        if (s.centers[k] != s.centers[l])
+        {
+          const double reach = s.radius[k] + s.radius[l];
+          const std::complex<double> gap = s.centers[k] - s.centers[l];
+          REQUIRE(
+            (std::abs(gap.real()) > reach || std::abs(gap.imag()) > reach));
+        }
+  }
+
+  SECTION("a spectrum no square can certify is refused")
+  {
+    matrix a(16, std::vector<double>(16));
+    for (std::size_t r = 0; r < 16; ++r)
+      for (std::size_t c = 0; c < 16; ++c)
+        a[r][c] = static_cast<double>((r * 7 + c * 3 + r * c) % 5) - 2;
+    REQUIRE_THROWS_AS(
+      dense_spectrum::eigenvalue_squares_of("eigvals", a), std::runtime_error);
   }
 }

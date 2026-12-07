@@ -1,9 +1,13 @@
 #include <python-frontend/numpy/dense_spectrum.h>
 
+#include <boost/multiprecision/cpp_int.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 
 namespace dense_spectrum
@@ -121,7 +125,7 @@ std::vector<T> characteristic_polynomial(const std::vector<std::vector<T>> &a)
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t l = 0; l < n; ++l)
         trace += a[i][l] * next[l][i];
-    c[n - k] = -trace / static_cast<real>(k);
+    c[n - k] = -trace / T(static_cast<long>(k));
     m = next;
   }
   return c;
@@ -538,6 +542,268 @@ bool has_real_spectrum(const matrix &m)
     if (std::fabs(root.imag()) > 1e-6L)
       return false;
   return true;
+}
+
+namespace
+{
+using rational = boost::multiprecision::cpp_rational;
+using roots_t = std::vector<std::complex<double>>;
+
+std::vector<rational> exact_characteristic_polynomial(const matrix &m)
+{
+  std::vector<std::vector<rational>> exact;
+  for (const auto &row : m)
+    exact.emplace_back(row.begin(), row.end());
+  return characteristic_polynomial(exact);
+}
+
+// Upper bounds on |p_k - q_k|, lowest degree first, for q = prod_j (x - z_j).
+vec coefficient_gaps(const std::vector<rational> &p, const roots_t &z)
+{
+  std::vector<rational> re{1}, im{0};
+  for (const std::complex<double> &root : z)
+  {
+    const rational a(root.real()), b(root.imag());
+    std::vector<rational> next_re(re.size() + 1), next_im(im.size() + 1);
+    for (std::size_t k = 0; k < re.size(); ++k)
+    {
+      next_re[k + 1] += re[k];
+      next_im[k + 1] += im[k];
+      next_re[k] -= a * re[k] - b * im[k];
+      next_im[k] -= a * im[k] + b * re[k];
+    }
+    re = next_re;
+    im = next_im;
+  }
+  vec gaps;
+  for (std::size_t k = 0; k < p.size(); ++k)
+  {
+    const rational gap = abs(p[k] - re[k]) + abs(im[k]);
+    gaps.push_back(gap.convert_to<real>() * (1 + 1e-15L));
+  }
+  return gaps;
+}
+
+// Whether the square of half-width h around `center` holds as many
+// eigenvalues of every A + E, ||E||_2 <= backward_error * norm with
+// norm >= ||A||_2, as of z, A's characteristic polynomial being within
+// `gaps` of q = prod_j (x - z_j). By Rouche's theorem it does when
+// |det(A + E - xI) - q(x)| < |q(x)| on the square's boundary, where
+// |q(x)| >= prod_j dist(z_j, boundary) and the left side is at most
+// sum_k gaps_k |x|^k + (||A - xI|| + ||E||)^n - ||A - xI||^n: expanding
+// det(A - xI + E) column by column, each of the C(n, k) terms with k columns
+// of E is at most ||E||^k ||A - xI||^(n-k) by Hadamard's inequality.
+bool holds_its_eigenvalues(
+  const roots_t &z,
+  const vec &gaps,
+  real norm,
+  std::complex<real> center,
+  real h)
+{
+  real lower = 1;
+  for (const std::complex<double> &root : z)
+  {
+    const real dx = std::fabs(root.real() - center.real());
+    const real dy = std::fabs(root.imag() - center.imag());
+    const real inside = h - std::max(dx, dy);
+    lower *=
+      inside > 0
+        ? inside
+        : std::hypot(std::max(dx - h, real(0)), std::max(dy - h, real(0)));
+  }
+  const real reach =
+    std::hypot(std::fabs(center.real()) + h, std::fabs(center.imag()) + h);
+  real upper = 0, power = 1;
+  for (real gap : gaps)
+  {
+    upper += gap * power;
+    power *= reach;
+  }
+  const std::size_t n = z.size();
+  real term = 1;
+  for (std::size_t k = 1; k <= n; ++k)
+  {
+    term *= backward_error * norm * static_cast<real>(n - k + 1) /
+            static_cast<real>(k);
+    upper += term * std::pow(norm + reach, static_cast<real>(n - k));
+  }
+  // The margins cover the rounding of these sums and products.
+  return lower * (1 - 1e-12L) > upper * (1 + 1e-12L);
+}
+
+vec derivative(const vec &c)
+{
+  vec d;
+  for (std::size_t k = 1; k < c.size(); ++k)
+    d.push_back(c[k] * static_cast<real>(k));
+  return d;
+}
+
+// The m-fold root of p that a group of m computed eigenvalues around `mean`
+// approximates: a simple root of p's (m - 1)-th derivative, which Newton's
+// method finds to full precision where the eigenvalues themselves, roots of
+// p, are only accurate to the m-th root of it. `mean` when Newton's method
+// leaves the group's `spread` or fails.
+std::complex<real>
+cluster_root(const vec &p, std::complex<real> mean, std::size_t m, real spread)
+{
+  vec d = p;
+  for (std::size_t k = 1; k < m; ++k)
+    d = derivative(d);
+  const vec slope = derivative(d);
+  std::complex<real> x = mean;
+  for (int iteration = 0; iteration < 50; ++iteration)
+  {
+    const std::complex<real> step = evaluate(d, x) / evaluate(slope, x);
+    x -= step;
+    if (!(std::abs(step) > 1e-21L * std::abs(x)))
+      break;
+  }
+  return std::abs(x - mean) <= 2 * spread ? x : mean;
+}
+
+struct root_group
+{
+  std::vector<std::size_t> members;
+  std::complex<double> center;
+  real half = 0;
+};
+
+// The smallest half-width tried that certifies the square around `center`,
+// or 0, growing by a quarter up to past every eigenvalue.
+real certified_half_width(
+  std::complex<double> center,
+  const roots_t &z,
+  const vec &gaps,
+  real norm)
+{
+  for (real h = norm * 1e-15L; h < 4 * norm; h *= 1.25L)
+    if (holds_its_eigenvalues(z, gaps, norm, center, h))
+      return h;
+  return 0;
+}
+
+// Whether two groups need merging: one has no square, or their squares meet.
+bool must_merge(const root_group &a, const root_group &b)
+{
+  const real reach = (a.half + b.half) * (1 + 1e-12L);
+  const real re = static_cast<real>(a.center.real()) - b.center.real();
+  const real im = static_cast<real>(a.center.imag()) - b.center.imag();
+  return a.half == 0 || b.half == 0 ||
+         (std::fabs(re) <= reach && std::fabs(im) <= reach);
+}
+
+// Centres g on the m-fold root of p that its m computed eigenvalues z
+// approximate.
+void centre(root_group &g, const roots_t &z, const vec &p)
+{
+  std::complex<real> mean = 0;
+  for (std::size_t j : g.members)
+    mean += std::complex<real>(z[j]);
+  mean /= static_cast<real>(g.members.size());
+  real spread = 0;
+  for (std::size_t j : g.members)
+    spread = std::max(spread, std::abs(mean - std::complex<real>(z[j])));
+  const std::complex<real> root =
+    g.members.size() > 1 ? cluster_root(p, mean, g.members.size(), spread)
+                         : mean;
+  g.center = {
+    static_cast<double>(root.real()), static_cast<double>(root.imag())};
+}
+
+std::optional<std::pair<std::size_t, std::size_t>>
+merge_candidate(const std::vector<root_group> &groups)
+{
+  std::optional<std::pair<std::size_t, std::size_t>> best;
+  real closest = INFINITY;
+  for (std::size_t a = 0; a < groups.size(); ++a)
+    for (std::size_t b = a + 1; b < groups.size(); ++b)
+    {
+      const real distance = std::abs(groups[a].center - groups[b].center);
+      if (must_merge(groups[a], groups[b]) && distance < closest)
+      {
+        closest = distance;
+        best = {a, b};
+      }
+    }
+  return best;
+}
+
+// Groups the computed eigenvalues z of m, each with a certified square
+// holding only its own members. The eigenvalues of a group are replaced by
+// the multiple root they approximate, which is well conditioned where they
+// are not; the closest two groups that must merge merge first. Empty when
+// not even one square around all of z holds.
+std::vector<root_group>
+certified_groups(const matrix &m, const roots_t &z, real norm)
+{
+  const std::vector<rational> p = exact_characteristic_polynomial(m);
+  vec approximate;
+  for (const rational &c : p)
+    approximate.push_back(c.convert_to<real>());
+  std::vector<root_group> groups;
+  for (std::size_t j = 0; j < z.size(); ++j)
+    groups.push_back({{j}, z[j], 0});
+  for (;;)
+  {
+    roots_t centred(z.size());
+    for (root_group &g : groups)
+    {
+      centre(g, z, approximate);
+      for (std::size_t j : g.members)
+        centred[j] = g.center;
+    }
+    const vec gaps = coefficient_gaps(p, centred);
+    for (root_group &g : groups)
+      g.half = certified_half_width(g.center, centred, gaps, norm);
+    if (groups.size() == 1)
+      return groups[0].half == 0 ? std::vector<root_group>{} : groups;
+    const auto pair = merge_candidate(groups);
+    if (!pair)
+      return groups;
+    root_group &kept = groups[pair->first];
+    const root_group &merged = groups[pair->second];
+    kept.members.insert(
+      kept.members.end(), merged.members.begin(), merged.members.end());
+    groups.erase(groups.begin() + pair->second);
+  }
+}
+} // namespace
+
+eigenvalue_squares
+eigenvalue_squares_of(const std::string &function, const matrix &m)
+{
+  const mat wide = widen(m);
+  const real norm = frobenius(wide);
+  mat a = wide;
+  for (vec &row : a)
+    for (real &x : row)
+      x /= norm;
+  roots_t z;
+  for (const std::complex<real> &root : roots(characteristic_polynomial(a)))
+    z.emplace_back(
+      static_cast<double>(root.real() * norm),
+      static_cast<double>(root.imag() * norm));
+  const std::vector<root_group> groups =
+    certified_groups(m, z, norm * (1 + 1e-15L));
+  if (groups.empty())
+    reject_spectrum(function, "repeated or ill-conditioned eigenvalues");
+  eigenvalue_squares squares;
+  squares.centers.resize(z.size());
+  squares.radius.resize(z.size());
+  for (const root_group &g : groups)
+  {
+    // Widened by the program's rounding of centre -/+ radius.
+    const real slack = 4 * std::numeric_limits<double>::epsilon() *
+                       (std::abs(g.center) + g.half);
+    const double radius = static_cast<double>((g.half + slack) * (1 + 1e-12L));
+    for (std::size_t j : g.members)
+    {
+      squares.centers[j] = g.center;
+      squares.radius[j] = radius;
+    }
+  }
+  return squares;
 }
 
 namespace

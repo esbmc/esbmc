@@ -495,6 +495,11 @@ private:
     const std::vector<double> &radii);
   std::vector<exprt>
   dense_eigenvalues(const std::vector<std::vector<double>> &m);
+  std::vector<exprt>
+  squared_eigenvalues(const std::vector<std::vector<double>> &m);
+  void assume_conjugate_pairs(
+    const std::vector<exprt> &re,
+    const std::vector<exprt> &im);
   void dense_eigen_pairs(
     const std::vector<std::vector<double>> &m,
     std::vector<exprt> &values,

@@ -6403,6 +6403,24 @@ static bool is_symmetric(const std::vector<std::vector<double>> &m)
   return true;
 }
 
+// Whether dense_spectrum bounds each eigenvalue of m on its own, which it
+// does while they are well separated.
+static bool has_separated_spectrum(const std::vector<std::vector<double>> &m)
+{
+  try
+  {
+    if (dense_spectrum::has_real_spectrum(m))
+      dense_spectrum::real_eigen_system("eigvals", m);
+    else
+      dense_spectrum::complex_eigen_system_of("eigvals", m);
+    return true;
+  }
+  catch (const std::runtime_error &)
+  {
+    return false;
+  }
+}
+
 // NumPy returns complex eigenvalues, from LAPACK's dgeev: a diagonal matrix
 // keeps its entries, in order, and a triangular one has its diagonal in
 // some order.
@@ -6431,6 +6449,8 @@ exprt numpy_call_expr::eigenvalues(const std::vector<std::vector<double>> &m)
   }
   else if (is_symmetric(m))
     values = symmetric_eigenvalues(m);
+  else if (!has_separated_spectrum(m))
+    values = squared_eigenvalues(m);
   else if (!dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, false);
   else
@@ -6603,6 +6623,64 @@ numpy_call_expr::dense_eigenvalues(const std::vector<std::vector<double>> &m)
       lapack_value(system.values[k], system.value_radius[k]),
       lapack_value(0.0, 0.0)));
   return in_any_order(values);
+}
+
+// The eigenvalues of a real matrix too close to repeated for
+// dense_eigenvalues: each in the square dense_spectrum certifies for it,
+// which keeps their multiplicities, in any order.
+std::vector<exprt>
+numpy_call_expr::squared_eigenvalues(const std::vector<std::vector<double>> &m)
+{
+  const dense_spectrum::eigenvalue_squares squares =
+    dense_spectrum::eigenvalue_squares_of("eigvals", m);
+  std::vector<double> re, im;
+  for (const std::complex<double> &center : squares.centers)
+  {
+    re.push_back(center.real());
+    im.push_back(center.imag());
+  }
+  std::vector<exprt> real_parts, imag_parts;
+  for (const exprt &slot : permutation_slots(m.size()))
+  {
+    real_parts.push_back(selected_box(slot, re, squares.radius));
+    imag_parts.push_back(selected_box(slot, im, squares.radius));
+  }
+  assume_conjugate_pairs(real_parts, imag_parts);
+  std::vector<exprt> values;
+  for (std::size_t k = 0; k < real_parts.size(); ++k)
+    values.push_back(make_complex(real_parts[k], imag_parts[k]));
+  return values;
+}
+
+// dgeev's order for a real matrix: a complex eigenvalue, its imaginary part
+// positive, is followed by its exact conjugate; a real one has a zero
+// imaginary part.
+void numpy_call_expr::assume_conjugate_pairs(
+  const std::vector<exprt> &re,
+  const std::vector<exprt> &im)
+{
+  const std::size_t n = re.size();
+  const exprt zero = from_double(0.0, double_type());
+  exprt::operandst shape;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const exprt above = binary_relation_exprt(im[i], ">", zero);
+    const exprt below = binary_relation_exprt(im[i], "<", zero);
+    shape.push_back(
+      i + 1 < n ? exprt(or_exprt(
+                    not_exprt(above),
+                    and_exprt(
+                      equality_exprt(re[i + 1], re[i]),
+                      equality_exprt(im[i + 1], negate_double(im[i])))))
+                : exprt(not_exprt(above)));
+    shape.push_back(
+      i > 0 ? exprt(or_exprt(
+                not_exprt(below), binary_relation_exprt(im[i - 1], ">", zero)))
+            : exprt(not_exprt(below)));
+  }
+  code_assumet pairs{and_exprt(shape)};
+  pairs.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(pairs);
 }
 
 static double symmetric_value_radius(const std::vector<std::vector<double>> &m)
