@@ -13985,6 +13985,18 @@ is Θ(M), as the earlier entries say. Nothing in the engine changed. Not done:
 the nondet-read variant, the handover, `altera_jtaguart`, Bitwuzla, the Mode C
 proof.
 
+**Item 1, a growth gate that does not read the clock (2026-12-07, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `9acebb68a`).**
+§16.5 gate 1 had no test for item 1: `struct_arm_guards{,_fail}` pass with the
+negations left in. `q5_arm_guard_literals` runs an eight-member store at a
+nondet index with `--ssa-trace` and requires that no `.mK=` arm line of the
+printed store contains `||`, which is where a kept negation
+(`off % W < a || off % W >= b`) shows. With `arm_ranges_disjoint` forced to
+keep every negation, the probe's ` || ` count is 13 and the test fails;
+without that, the count is 0 and the test passes. `ctest -R
+'q5_|struct_arm_guards|intptr_struct|github_9221|byte_update'`: 31 of 31 pass.
+Not done: a gate for item 2, Bitwuzla, the Mode C proof of item 1's branches.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
