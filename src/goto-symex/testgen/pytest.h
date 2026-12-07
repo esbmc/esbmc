@@ -81,6 +81,14 @@ private:
     const std::vector<std::string> &param_names,
     const std::vector<std::vector<std::string>> &test_data) const;
 
+  /// Write a test that runs the module as __main__, each nondet call taking
+  /// the next counterexample value in turn.
+  void write_replay_test(
+    std::ofstream &file,
+    const std::string &module_name,
+    const std::vector<std::string> &param_names,
+    const std::vector<std::vector<std::string>> &test_data) const;
+
   /// Write test function definition
   void write_test_function(
     std::ofstream &file,
