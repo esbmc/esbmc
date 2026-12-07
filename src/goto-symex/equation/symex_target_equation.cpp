@@ -847,7 +847,6 @@ runtime_encoded_equationt::runtime_encoded_equationt(
   solver_state->states.emplace_back();
   solver_state->states.back().assumpt_expr = gen_true_expr();
   cvt_progress = SSA_steps.end();
-  cvt_first = SSA_steps.end();
 }
 
 runtime_encoded_equationt::~runtime_encoded_equationt() = default;
@@ -893,7 +892,6 @@ void runtime_encoded_equationt::flush_latest_instructions()
   if (run_it == SSA_steps.end())
   {
     run_it = SSA_steps.begin();
-    cvt_first = run_it;
   }
   else
   {
@@ -969,28 +967,6 @@ void runtime_encoded_equationt::convert(
   assert(
     mode == assertion_modet::Violated &&
     "runtime_encoded_equationt::convert supports only the default mode");
-
-  // Passes such as the --partial-order memory model splice constraints in
-  // front of the steps symex already encoded. They constrain fresh symbols,
-  // so asserting them outright equals assuming them in every claim.
-  for (auto it = SSA_steps.begin();
-       cvt_progress != SSA_steps.end() && it != cvt_first;
-       ++it)
-  {
-    ::convert_internal_step(
-      ns,
-      ssa_trace,
-      ssa_smt_trace,
-      output_count,
-      conv,
-      solver_state->states.back(),
-      *it,
-      assertion_modet::Violated);
-    if (it->is_assume() && !it->ignore)
-      smt_conv.assert_expr(it->cond);
-  }
-  if (cvt_progress != SSA_steps.end())
-    cvt_first = SSA_steps.begin();
 
   // Don't actually convert. We've already done most of the conversion by now
   // (probably), instead flush all unconverted instructions. We don't push
