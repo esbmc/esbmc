@@ -5,12 +5,14 @@
 #include <goto-symex/trace/printf_formatter.h>
 #include <goto-symex/witness/witnesses.h>
 
+#include <optional>
 #include <regex>
 #include <unordered_map>
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <util/arith/arith_tools.h>
 #include <util/base/cwe_mapping.h>
+#include <util/base/filesystem.h>
 #include <util/irep/std_types.h>
 #include <util/symtab/namespace.h>
 #include <ostream>
@@ -1110,6 +1112,28 @@ static void show_function_call_trace(
   }
 }
 
+/// The innermost call outside the operational models that led to @p step,
+/// when @p step itself lies inside a model: the user can fix only that call
+/// (#11264).
+static std::optional<locationt>
+model_violation_call_site(const goto_trace_stept &step)
+{
+  if (!file_operations::is_model_source(
+        step.pc->location.get_file().as_string()))
+    return std::nullopt;
+  for (const auto &frame : step.stack_trace)
+  {
+    if (frame.src == nullptr)
+      continue;
+    const locationt &call = frame.src->pc->location;
+    if (
+      call.is_not_nil() &&
+      !file_operations::is_model_source(call.get_file().as_string()))
+      return call;
+  }
+  return std::nullopt;
+}
+
 static void show_failed_property(
   std::ostream &out,
   const namespacet &ns,
@@ -1129,6 +1153,8 @@ static void show_failed_property(
     }
     else
       out << "  " << step.pc->location << "\n";
+    if (const auto call = model_violation_call_site(step))
+      out << "  called from " << *call << "\n";
   }
   if (config.options.get_bool_option("show-stacktrace"))
   {
