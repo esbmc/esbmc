@@ -634,6 +634,33 @@ TEST_CASE("a trylock finds its mutex busy only while it is held", "[po]")
   CHECK_FALSE(all_hold(eq, clocks(2, 3, 1)));
 }
 
+/// Events 0: LOCK m, 1: UNLOCK m (thread 0), 2: UNLOCK m (thread 1), which
+/// defines h as whether m is held.
+TEST_CASE("a checked unlock finds its mutex held only between", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  const expr2tc h = symbol2tc(get_bool_type(), "__ESBMC_po_held$0");
+  add_event(eq, 0, symex_targett::LOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m, h);
+  memory_model_sct().run(eq.SSA_steps);
+
+  auto held = [&](unsigned a, unsigned b, unsigned c, bool value) {
+    valuation v = clocks(a, b, c);
+    v[h] = value ? gen_true_expr() : gen_false_expr();
+    return all_hold(eq, v);
+  };
+  CHECK(held(1, 3, 2, true));
+  CHECK_FALSE(held(1, 3, 2, false));
+  CHECK(held(1, 2, 3, false));
+  CHECK_FALSE(held(1, 2, 3, true));
+  CHECK(held(2, 3, 1, false));
+  CHECK_FALSE(held(2, 3, 1, true));
+}
+
 TEST_CASE("a trylock on a mutex nobody locks is never busy", "[po]")
 {
   contextt ctx;
