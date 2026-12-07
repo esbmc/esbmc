@@ -9449,6 +9449,19 @@ constructs: `flatten_to_bitvector` has no vector case (a union holding
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of
 structs holding a vector trips `mk_fresh` on Bitwuzla.
 
+**Residuals re-probed (2026-12-07, Linux x86-64, Release, Z3 4.8.12, Ubuntu
+24.04, LLVM 18, master `3c8333f1f`).** None of the three reproduces with Z3, so
+nothing here is a Z3 defect to fix. A union holding `v4i a[2]` written through
+`a[0][0]` and read back as `char c[0]`; a vector `+` between `a[0]` (an array
+element copied from four nondet lanes) and a constant vector, read at a nondet
+lane `c[i]`, asserted against `b[i] + i + 1`; and `struct S { int x; v4i v; }
+a[3]` written and read at `a[i].v[1]` with nondet `i`: all three report
+`VERIFICATION SUCCESSFUL`, with and without `--no-slice --no-simplify`. The
+first two are R75 and R74's fixes. The struct shape is the one the row records
+as failing on Bitwuzla only (`mk_fresh`); this sandbox has no Bitwuzla, so that
+part is neither confirmed nor closed. Nothing in the engine changed and no test
+was added. Not done: Bitwuzla, Boolector, `--array-flattener` support.
+
 ### M9 (R68) — 2026-09-28, the C++ H-C1 census, and a pointer difference's width
 
 H-C1 (default slicing against `--no-slice`) had been measured on
@@ -14429,6 +14442,25 @@ master and 14 with the change; `q6_uintptr_table_value{,_fail}` and
 store) keep their verdicts on both. Not done: SV-COMP, Bitwuzla, the full
 corpus, the Mode C proof of the new branches. A table element that is an
 arbitrary expression (not a symbol under one cast) still builds the chain.
+
+**The fold, widened to an offset element (2026-12-07, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, master `2f69388c6`).** An address-table element may
+also be `(uintptr_t)&v + c` or `- c` for a constant `c`, so a table of
+interior addresses folds like a table of base addresses. The cast is applied to
+the sum once per element. Probe: N globals, `tab[k] = (uintptr_t)&g_k + 4 * (k %
+2)`, C blocks `a = tab[nondet % N]; p = (int *)a; s += (int)(uintptr_t)p`,
+`s != 123456789 || nondet_int()` asserted, `--no-slice` and the three flags of
+section 16.6, "Runtime decision procedure", one run each, master / change, N, C
+= 8, 4 / 16, 4 / 16, 8: 3.69 / 0.86 s, 45.6 / 4.09 s, 138.7 / 14.3 s; all
+`VERIFICATION SUCCESSFUL` both ways. `q6_uintptr_table_offset_formula` has 41
+`int_to_ptr` lines on master and 14 with the change, and fails its regex on
+master. `q6_uintptr_table_offset{,_fail}` and `q6_uintptr_table_offset_stale_fail`
+keep their verdicts on both. The 65 tests matching `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*`, `github_9221*`, `github_9785_{push,formula}*` and
+`github_2673*` pass. A base that is `&a[i]` or `&s.m` (an `address_of` of
+anything but a symbol) is not recognised, and an element that is any other
+expression still builds the chain. Not done: SV-COMP, Bitwuzla, the full
+corpus, the Mode C proof of the new branches.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

@@ -1,0 +1,7 @@
+CORE
+main.c
+--ts-pdr --max-k-step 3 --llm-pdr-cti --llm-command model.py
+REQUIRES posix_host
+^PDR: 2 of 2 lemma\(s\) from the model are inductive$
+^Solution found by PDR
+^VERIFICATION SUCCESSFUL$

@@ -283,6 +283,8 @@ public:
     std::set<irep_idt> heap;
     /// The heap objects this pass has allocated so far.
     std::set<irep_idt> allocated;
+    /// Where this pass freed a heap object before allocating it, if it did.
+    std::string free_before_allocation;
     /// Each heap object, by name, as its allocation typed it.
     std::map<irep_idt, expr2tc> heap_objects;
   } partial_order_pointers;
