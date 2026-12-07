@@ -258,6 +258,19 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
       log_error("--partial-order cannot be combined with --{}", incompatible);
       return true;
     }
+
+  // The leak check reads the globals' and valid bits' values after every
+  // thread has run, which only executions that end have.
+  if (cmdline.isset("memory-leak-check"))
+    for (const char *incompatible :
+         {"no-reachable-memory-leak", "deadlock-check"})
+      if (cmdline.isset(incompatible))
+      {
+        log_error(
+          "--partial-order --memory-leak-check cannot be combined with --{}",
+          incompatible);
+        return true;
+      }
   return false;
 }
 
