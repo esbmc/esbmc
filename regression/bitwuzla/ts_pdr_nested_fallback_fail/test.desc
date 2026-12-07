@@ -1,6 +1,6 @@
 CORE
 main.c
---bitwuzla --no-pointer-check --no-bounds-check --ts-pdr --max-k-step 10
+--bitwuzla --no-pointer-check --no-bounds-check --ts-pdr --max-k-step 10 --ts-fallback bmc
 ^WARNING: havocked state holds a pointer or an empty aggregate$
-^Not a transition system$
+^Not a transition system; falling back to BMC$
 ^VERIFICATION FAILED$

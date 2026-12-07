@@ -143,6 +143,49 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       return true;
     }
 
+  const std::string fallback = cmdline.getval("ts-fallback");
+  if (fallback != "none" && fallback != "bmc" && fallback != "bidirectional")
+  {
+    log_error(
+      "--ts-fallback must be none, bmc or bidirectional; got '{}'", fallback);
+    return true;
+  }
+  // --ts-check and --ts-btor2 stop before any engine runs.
+  for (const char *stops : {"ts-check", "ts-btor2"})
+    if (fallback != "none" && cmdline.isset(stops))
+    {
+      log_error(
+        "--ts-fallback {} cannot be combined with --{}", fallback, stops);
+      return true;
+    }
+
+  // The bidirectional fallback runs on a copy taken before these passes add
+  // their claims or rewrites, so it would report SUCCESSFUL without them.
+  if (fallback == "bidirectional")
+    for (const char *late :
+         {"atomicity-check",
+          "enforce-contract",
+          "replace-call-with-contract",
+          "enforce-all-contracts",
+          "replace-all-contracts",
+          "data-races-check",
+          "data-races-check-only",
+          "restrict-check",
+          "restrict-assume",
+          "ltl",
+          "assertion-coverage",
+          "assertion-coverage-claims",
+          "condition-coverage",
+          "condition-coverage-claims",
+          "condition-coverage-rm",
+          "condition-coverage-claims-rm"})
+      if (cmdline.isset(late))
+      {
+        log_error(
+          "--ts-fallback bidirectional cannot be combined with --{}", late);
+        return true;
+      }
+
   // --ts-pdr runs instead of the BMC engine, which these flags configure.
   for (const char *bmc : {"ts-bmc", "ts-fresh-solver", "ts-push-pop"})
     if (cmdline.isset("ts-pdr") && cmdline.isset(bmc))
@@ -190,6 +233,9 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
+/// --k-induction and --k-induction-parallel are accepted: a spawn disables
+/// their inductive step, as in the default mode, and the base case and forward
+/// condition remain.
 /// --slice-assumes would drop the memory model's constraints, which come first
 /// in the equation: the slicer's one reverse pass keeps an assumption only if
 /// a later step already reads one of its symbols.
@@ -202,10 +248,7 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
        {"schedule",
         "incremental-context-bound",
         "state-hashing",
-        "k-induction",
-        "k-induction-parallel",
         "termination",
-        "lock-order-check",
         "ltl",
         "interactive-ileaves",
         "interval-symex-assert",
@@ -215,6 +258,19 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
       log_error("--partial-order cannot be combined with --{}", incompatible);
       return true;
     }
+
+  // The leak check reads the globals' and valid bits' values after every
+  // thread has run, which only executions that end have.
+  if (cmdline.isset("memory-leak-check"))
+    for (const char *incompatible :
+         {"no-reachable-memory-leak", "deadlock-check"})
+      if (cmdline.isset(incompatible))
+      {
+        log_error(
+          "--partial-order --memory-leak-check cannot be combined with --{}",
+          incompatible);
+        return true;
+      }
   return false;
 }
 
@@ -284,20 +340,28 @@ static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a
 /// model as the synthesiser, so it sets that flag and inherits every
-/// implication and conflict check made on it.
-static bool select_loop_synthesiser(cmdlinet &cmdline)
+/// implication and conflict check made on it. Under a TS strategy the
+/// invariants seed the transition system instead, so the flag stays unset.
+static bool select_loop_synthesiser(cmdlinet &cmdline, bool ts_strategy)
 {
-  if (!cmdline.isset("llm-invariants"))
+  if (cmdline.isset("llm-pdr-cti") && !cmdline.isset("ts-pdr"))
+  {
+    log_error("--llm-pdr-cti needs --ts-pdr");
+    return true;
+  }
+  const char *const llm_flag =
+    cmdline.isset("llm-invariants") ? "llm-invariants" : "llm-pdr-cti";
+  if (!cmdline.isset(llm_flag))
   {
     if (cmdline.isset("llm-command"))
     {
-      log_error("--llm-command needs --llm-invariants");
+      log_error("--llm-command needs --llm-invariants or --llm-pdr-cti");
       return true;
     }
     return false;
   }
 #ifndef ENABLE_LLM
-  log_error("--llm-invariants needs a build with -DENABLE_LLM=On");
+  log_error("--{} needs a build with -DENABLE_LLM=On", llm_flag);
   return true;
 #endif
   if (
@@ -305,7 +369,7 @@ static bool select_loop_synthesiser(cmdlinet &cmdline)
     std::string(cmdline.getval("llm-command")).find_first_not_of(' ') ==
       std::string::npos)
   {
-    log_error("--llm-invariants needs --llm-command");
+    log_error("--{} needs --llm-command", llm_flag);
     return true;
   }
   for (const char *count : {"llm-timeout", "llm-max-rounds"})
@@ -314,7 +378,8 @@ static bool select_loop_synthesiser(cmdlinet &cmdline)
       log_error("--{} must be at least 1", count);
       return true;
     }
-  cmdline.set("synthesise-loop-invariants", std::string(), {""});
+  if (!ts_strategy && cmdline.isset("llm-invariants"))
+    cmdline.set("synthesise-loop-invariants", std::string(), {""});
   return false;
 }
 
@@ -589,7 +654,7 @@ void esbmc_parseoptionst::default_kani_strategy()
 //    - Perform a single run of Bounded Model Checking and rely
 //      on the simplifier to determine the sufficient verification bound
 //      (see "do_bmc")
-int esbmc_parseoptionst::do_partial_order(
+bool esbmc_parseoptionst::prepare_partial_order(
   optionst &options,
   goto_functionst &goto_functions)
 {
@@ -603,7 +668,7 @@ int esbmc_parseoptionst::do_partial_order(
         !options.get_bool_option("program-only"),
         options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
-    return 1;
+    return true;
   if (options.get_bool_option("spin-loop-reduction"))
     log_status(
       "--spin-loop-reduction replaced {} loops",
@@ -611,9 +676,19 @@ int esbmc_parseoptionst::do_partial_order(
   // Symex runs threads one after another, so the online interval domain
   // would hand one thread's writes to the next thread's loop guards.
   options.set_option("no-interval-symex-guard", true);
+  return false;
+}
+
+int esbmc_parseoptionst::do_partial_order(
+  optionst &options,
+  goto_functionst &goto_functions)
+{
+  if (prepare_partial_order(options, goto_functions))
+    return 1;
   if (
     options.get_bool_option("incremental-bmc") ||
-    options.get_bool_option("falsification"))
+    options.get_bool_option("falsification") ||
+    options.get_bool_option("k-induction"))
     return do_bmc_strategy(options, goto_functions);
   bmct bmc(goto_functions, options, context);
   return do_bmc(bmc);
@@ -698,9 +773,10 @@ static bool redirect_output(const cmdlinet &cmdline)
   return true;
 }
 
-static bool rejected_flags(cmdlinet &cmdline)
+static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
-  return select_loop_synthesiser(cmdline) || incompatible_flags(cmdline);
+  return select_loop_synthesiser(cmdline, ts_strategy) ||
+         incompatible_flags(cmdline);
 }
 
 int esbmc_parseoptionst::doit()
@@ -732,7 +808,7 @@ int esbmc_parseoptionst::doit()
   }
 
   default_kani_strategy();
-  if (rejected_flags(cmdline))
+  if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;
 
   // Preprocess the input program.

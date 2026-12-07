@@ -724,9 +724,21 @@ static bool is_address_table_element(const expr2tc &e)
 {
   if (is_constant_int2t(e))
     return to_constant_int2t(e).value.is_zero();
-  if (!is_typecast2t(e) || !is_unsignedbv_type(e))
+  if (!is_unsignedbv_type(e))
+    return false;
+  if (is_add2t(e))
+    return is_constant_int2t(to_add2t(e).side_2) &&
+           is_typecast2t(to_add2t(e).side_1) &&
+           is_address_table_element(to_add2t(e).side_1);
+  if (is_sub2t(e))
+    return is_constant_int2t(to_sub2t(e).side_2) &&
+           is_typecast2t(to_sub2t(e).side_1) &&
+           is_address_table_element(to_sub2t(e).side_1);
+  if (!is_typecast2t(e))
     return false;
   const expr2tc &from = to_typecast2t(e).from;
+  if (is_symbol2t(from))
+    return is_bv_type(from);
   return is_address_of2t(from) && is_symbol2t(to_address_of2t(from).ptr_obj);
 }
 
@@ -760,7 +772,11 @@ address_as_pointer(const type2tc &pointer_type, const expr2tc &element)
 {
   if (is_constant_int2t(element))
     return gen_zero(pointer_type);
+  if (!is_typecast2t(element))
+    return typecast2tc(pointer_type, element);
   const expr2tc &address = to_typecast2t(element).from;
+  if (is_symbol2t(address))
+    return typecast2tc(pointer_type, element);
   return address->type == pointer_type ? address
                                        : typecast2tc(pointer_type, address);
 }
