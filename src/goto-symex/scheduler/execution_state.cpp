@@ -1,4 +1,5 @@
 #include <goto-programs/partial_order_scope.h>
+#include <goto-symex/equation/symex_target_equation.h>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/scheduler/reachability_tree.h>
 #include <goto-symex/symex_invariant.h>
@@ -438,8 +439,13 @@ void execution_statet::symex_return_instruction(
     {
       auto saved_source = cur_state->source;
       cur_state->source = cur_state->top().calling_location;
-      if (!partial_order || !partial_order_update(assign, false, guard2tc()))
+      if (!partial_order)
         goto_symext::symex_assign(assign);
+      else if (!partial_order_update(assign, false, guard2tc()))
+      {
+        goto_symext::symex_assign(assign);
+        collect_pointer_targets(to_code_assign2t(assign).target);
+      }
       cur_state->source = saved_source;
     }
     // symex_return falsifies the path guard, and analyze_assign ignores a
@@ -1475,16 +1481,6 @@ void execution_statet::record_allocations(size_t before)
   {
     if (it->auto_deallocd)
       continue;
-    // The leak check reads the valid bits at the end of main, which symex
-    // runs before the threads.
-    if (active_thread != 0 && options.get_bool_option("memory-leak-check"))
-    {
-      log_error(
-        "--partial-order does not support a heap object that a thread other "
-        "than main allocates under --memory-leak-check yet, at {}",
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
     const irep_idt id = "symex_dynamic::" + it->name;
     expr2tc object;
     std::function<void(const expr2tc &)> find = [&](const expr2tc &e) {
@@ -1513,6 +1509,35 @@ void execution_statet::record_allocations(size_t before)
     write_nondet(object);
     record_flag_write(live_object(id), gen_true_expr());
   }
+}
+
+void execution_statet::add_memory_leak_checks()
+{
+  if (memory_leak_check && partial_order && threads_state.size() > 1)
+  {
+    log_error(
+      "--partial-order does not support a leak check after a spawn yet, at {}",
+      cur_state->source.pc->location.as_string());
+    abort();
+  }
+  goto_symext::add_memory_leak_checks();
+}
+
+void execution_statet::add_end_memory_leak_checks()
+{
+  if (!memory_leak_check)
+    return;
+  // The operational model's valid bits are renamed in thread order, so they
+  // hold every thread's frees once all have run.
+  std::vector<expr2tc> no_halt;
+  for (const auto &step :
+       static_cast<symex_target_equationt &>(*target).SSA_steps)
+    if (step.type == symex_targett::HALT && !step.ignore)
+      no_halt.push_back(not2tc(step.guard));
+  switch_to_thread(0);
+  cur_state->guard.make_true();
+  cur_state->guard.add(conjunction(no_halt));
+  goto_symext::add_memory_leak_checks();
 }
 
 static expr2tc nondet_value(const type2tc &type)
@@ -1583,20 +1608,17 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
   goto_symext::invalidate_object(ptr);
   if (!partial_order || cur_state->guard.is_false())
     return;
+  auto &pointers = art1->partial_order_pointers;
   for (const expr2tc &sym : shared_pointees(ptr))
   {
-    if (!art1->partial_order_pointers.heap.count(to_symbol2t(sym).thename))
+    const irep_idt &id = to_symbol2t(sym).thename;
+    if (!pointers.heap.count(id))
       continue;
-    // The leak check reads the valid bits at the end of main, which symex
-    // runs before the threads.
-    if (options.get_bool_option("memory-leak-check"))
-    {
-      log_error(
-        "--partial-order does not support freeing a heap object that threads "
-        "share under --memory-leak-check yet, at {}",
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
+    if (
+      memory_leak_check && !pointers.allocated.count(id) &&
+      pointers.free_before_allocation.empty())
+      pointers.free_before_allocation =
+        cur_state->source.pc->location.as_string();
     expr2tc points_to = same_object2tc(ptr, address_of2tc(sym->type, sym));
     cur_state->rename(points_to);
     const expr2tc flag = live_object(to_symbol2t(sym).thename);

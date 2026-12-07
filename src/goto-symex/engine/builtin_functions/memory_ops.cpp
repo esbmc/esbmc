@@ -2122,7 +2122,7 @@ bool goto_symext::memset_symbolic(
   const uint64_t cap = is_constant_int2t(off) ? 4096 : 1024;
   const uint64_t size = integer_object_size(object->type);
   if (size == 0)
-    return memset_whole_dynamic(item, value, n);
+    return memset_dynamic(item, value, n);
   if (size > cap || dereferencet::is_read_only(object, ns))
     return false;
 
@@ -2183,7 +2183,7 @@ static const expr2tc &requested_size(const expr2tc &array_size)
            : array_size;
 }
 
-bool goto_symext::memset_whole_dynamic(
+bool goto_symext::memset_dynamic(
   const dereference_callbackt::internal_item &item,
   const expr2tc &value,
   const expr2tc &n)
@@ -2202,35 +2202,66 @@ bool goto_symext::memset_whole_dynamic(
   expr2tc off = item.offset;
   cur_state->rename(off);
   simplify(off);
-  if (!is_constant_int2t(off) || !to_constant_int2t(off).value.is_zero())
-    return false;
-
   const expr2tc &size = arr.array_size;
-  if (requested_size(size) != n)
-    return false;
+  const bool whole = is_constant_int2t(off) &&
+                     to_constant_int2t(off).value.is_zero() &&
+                     requested_size(size) == n;
 
   guard2tc guard = cur_state->guard;
   expr2tc item_guard = item.guard;
   cur_state->rename(item_guard);
   guard.add(item_guard);
 
+  const type2tc &n_t = n->type;
+  const expr2tc off_n = typecast2tc(n_t, off);
+  const expr2tc size_n = typecast2tc(n_t, size);
   if (
     !options.get_bool_option("no-pointer-check") &&
     !options.get_bool_option("no-bounds-check"))
+  {
+    expr2tc in_bounds = lessthanequal2tc(n, size_n);
+    if (!whole)
+      in_bounds = and2tc(
+        and2tc(
+          greaterthanequal2tc(off, gen_zero(off->type)),
+          lessthanequal2tc(off_n, size_n)),
+        lessthanequal2tc(n, sub2tc(n_t, size_n, off_n)));
     claim(
       implies2tc(
-        guard.as_expr(),
-        or2tc(
-          equality2tc(n, gen_zero(n->type)),
-          lessthanequal2tc(n, typecast2tc(n->type, size)))),
+        guard.as_expr(), or2tc(equality2tc(n, gen_zero(n_t)), in_bounds)),
       "dereference failure: memset length exceeds object bounds");
+  }
 
+  const expr2tc byte = typecast2tc(arr.subtype, value);
+  if (whole)
+  {
+    symex_assign(
+      code_assign2tc(object, constant_array_of2tc(object->type, byte)),
+      false,
+      guard);
+    return true;
+  }
+
+  // The item's guard goes inside the lambda: assigned under it, the value
+  // would be ite(guard, lambda, old), which is not propagated, so a later
+  // read would reach the solver as a quantified whole-array definition.
+  static unsigned lambdas = 0;
+  const expr2tc k =
+    symbol2tc(size_type2(), fmt::format("__ESBMC_memset_index${}", lambdas++));
+  const expr2tc k_n = typecast2tc(n_t, k);
+  const expr2tc within = and2tc(
+    item_guard,
+    and2tc(
+      lessthanequal2tc(off_n, k_n), lessthan2tc(sub2tc(n_t, k_n, off_n), n)));
   symex_assign(
     code_assign2tc(
       object,
-      constant_array_of2tc(object->type, typecast2tc(arr.subtype, value))),
+      array_lambda2tc(
+        object->type,
+        k,
+        if2tc(arr.subtype, within, byte, index2tc(arr.subtype, object, k)))),
     false,
-    guard);
+    cur_state->guard);
   return true;
 }
 
