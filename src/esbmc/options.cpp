@@ -617,10 +617,13 @@ const struct group_opt_templ all_cmd_options[] = {
      "Write the transition system to file as BTOR2 and stop"},
     {"ts-bmc", NULL, "Bounded model checking over the transition system"},
     {"ts-pdr", NULL, "IC3/PDR over the transition system"},
-    {"ts-no-fallback",
-     NULL,
-     "Report UNKNOWN instead of falling back when the program is not a "
-     "transition system"},
+    {"ts-fallback",
+     boost::program_options::value<std::string>()
+       ->default_value("none")
+       ->value_name("none|bmc|bidirectional"),
+     "When the program is not a transition system, or PDR is inconclusive: "
+     "report UNKNOWN (none), run BMC without the inductive step (bmc), or run "
+     "bidirectional k-induction (bidirectional)"},
     {"ts-no-live-filter",
      NULL,
      "Keep every havocked variable as state instead of slicing to the "

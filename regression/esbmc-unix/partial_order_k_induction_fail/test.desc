@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --k-induction
+^Bug found \(k = 2\)$
+^VERIFICATION FAILED$
