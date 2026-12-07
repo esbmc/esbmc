@@ -720,6 +720,24 @@ irep_idt quantifier_direct_bound_name(const expr2tc &binder)
   return is_address_of2t(sym) ? quantifier_bound_name(sym) : irep_idt();
 }
 
+/// `&v`, `&v.m` or `&v[c]` for a symbol `v` and constant indices `c`.
+static bool is_constant_address_of(const expr2tc &e)
+{
+  if (!is_address_of2t(e))
+    return false;
+  expr2tc obj = to_address_of2t(e).ptr_obj;
+  while (!is_symbol2t(obj))
+  {
+    if (is_member2t(obj))
+      obj = to_member2t(obj).source_value;
+    else if (is_index2t(obj) && is_constant_int2t(to_index2t(obj).index))
+      obj = to_index2t(obj).source_value;
+    else
+      return false;
+  }
+  return true;
+}
+
 static bool is_address_table_element(const expr2tc &e)
 {
   if (is_constant_int2t(e))
@@ -739,7 +757,7 @@ static bool is_address_table_element(const expr2tc &e)
   const expr2tc &from = to_typecast2t(e).from;
   if (is_symbol2t(from))
     return is_bv_type(from);
-  return is_address_of2t(from) && is_symbol2t(to_address_of2t(from).ptr_obj);
+  return is_constant_address_of(from);
 }
 
 bool is_address_table(const expr2tc &e)

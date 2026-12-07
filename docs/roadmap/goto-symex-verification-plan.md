@@ -14462,6 +14462,21 @@ anything but a symbol) is not recognised, and an element that is any other
 expression still builds the chain. Not done: SV-COMP, Bitwuzla, the full
 corpus, the Mode C proof of the new branches.
 
+**The fold, widened to a member or constant-index base (2026-12-07, Linux
+x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, master `8f50e2bc5`).** An
+address-table element may now be `(uintptr_t)&v.m` or `&v[c]` for a symbol `v`
+and constant indices `c`, nested, alone or under the `+ c` of the offset case.
+Formula count, not wall time: `q6_uintptr_table_member_formula` (a two-element
+table of `&g.b` and `&arr[2]`, four reads and casts) has 49 `int_to_ptr` lines
+on master and 0 with the change, and fails its regex on master.
+`q6_uintptr_table_member{,_fail}` keep their verdicts on both;
+`q6_uintptr_table_member_stale_fail` (`&arr[i]` with a symbolic `i`, reassigned
+after the store) pins that a symbolic index is still not folded. The 73 tests
+matching `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*`,
+`github_9785_{push,formula}*` and `github_2673*` pass. Not done: run times,
+SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new branches. A
+base with a symbolic index, or any other expression, still builds the chain.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
