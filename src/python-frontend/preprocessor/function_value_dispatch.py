@@ -44,6 +44,7 @@ _PREFIX = "_esbmc_fv"
 _HOISTED = "_esbmc_hc"
 _INLINED = "_esbmc_in"
 _LAMBDA_PARAM = "_esbmc_lp_"
+_LAMBDA_ARG = "_esbmc_lambda_"
 # Marks left on nodes between checking a use and rewriting it.
 _SITE = "esbmc_fv_site"
 _CODE = "esbmc_fv_code"
@@ -274,6 +275,69 @@ def _lambdas_as_defs(module):
                              returns=None,
                              type_params=[])
         module.body[i] = ast.fix_missing_locations(ast.copy_location(fn, stmt))
+
+
+def _lambda_args_as_defs(module, analysis, roots):
+    """Rewrite each lambda of `roots`' groups passed directly as an argument at module scope to
+    a module-level def of a fresh name (#10336). The defs bind only their own names, so all go
+    before the first statement holding such a call, ahead of every call site.
+    A lambda nested in another scope may capture its locals, so it is left alone."""
+    lambdas = {
+        id(member[0])
+        for root in roots
+        for member in analysis.members[root].values() if isinstance(member[0], ast.Lambda)
+    }
+    parents, taken = _parents(module), _bound_names([module])
+    defs, first = [], None
+    for i, stmt in enumerate(module.body):
+        if isinstance(stmt, _NESTED):
+            continue
+        for node in ast.walk(stmt):
+            if not (isinstance(node, ast.Call) and _module_scope(node, stmt, parents)):
+                continue
+            for index, lam in enumerate(node.args + [k.value for k in node.keywords]):
+                if id(lam) not in lambdas or not _liftable_lambda(lam):
+                    continue
+                name = f"{_LAMBDA_ARG}{lam.lineno}_{lam.col_offset}"
+                if name not in taken:
+                    defs.append(_lambda_to_def(node, index, name))
+                    first = i if first is None else first
+    if defs:
+        module.body[first:first] = defs
+
+
+def _lambda_to_def(call, index, name):
+    """The def `name` of the lambda that is argument `index` of `call`, which now reads `name`."""
+    lam = (call.args + [k.value for k in call.keywords])[index]
+    fn = ast.FunctionDef(name=name,
+                         args=lam.args,
+                         body=[ast.Return(lam.body)],
+                         decorator_list=[],
+                         returns=None,
+                         type_params=[])
+    ref = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), lam)
+    if index < len(call.args):
+        call.args[index] = ref
+    else:
+        call.keywords[index - len(call.args)].value = ref
+    return ast.fix_missing_locations(ast.copy_location(fn, lam))
+
+
+def _module_scope(node, stmt, parents):
+    """Whether `node`, within the module-level statement `stmt`, is in the module's scope."""
+    while node is not stmt:
+        node = parents[id(node)]
+        if isinstance(node, _NESTED):
+            return False
+    return True
+
+
+def _liftable_lambda(lam):
+    """A lambda without defaults whose body binds nothing and does not suspend."""
+    args = lam.args
+    return not (args.defaults or any(d is not None for d in args.kw_defaults)) and not any(
+        isinstance(n, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, *_NESTED))
+        for n in ast.walk(lam.body))
 
 
 def _unshadowed(lam, name, module):
@@ -1672,6 +1736,8 @@ def dispatch_mixed_function_values(module, path):
         return
     try:
         _lambdas_as_defs(candidate)
+        lambdas = _propagated(candidate, path)
+        _lambda_args_as_defs(candidate, lambdas, _dispatch_groups(lambdas))
         _inline_once_defs(candidate)
         original = _propagated(candidate, path)
         lifted = lift_nested_defs(candidate,
