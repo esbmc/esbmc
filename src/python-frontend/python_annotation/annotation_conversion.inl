@@ -1360,6 +1360,10 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
         return fixed_element_type(arg, var_node["value"], var_name);
       }
     }
+    if (
+      val["_type"] == "Attribute" && arg["slice"].value("_type", "") != "Slice")
+      return attribute_element_class(
+        ast_, val["attr"].template get<std::string>());
     return "";
   }
   else if (arg["_type"] == "Slice")
@@ -2045,10 +2049,84 @@ std::string python_annotation<Json>::bare_list_subscript_type(
   bool is_slice)
 {
   if (!is_empty_list_literal(var_node))
+  {
+    const std::string through_alias =
+      comprehension_alias_subscript_type(var_node, var_name, is_slice);
+    if (!through_alias.empty())
+      return through_alias;
     return homogeneous_literal_subscript_type(var_node, var_name, is_slice);
+  }
   const std::string elem =
     subscript_result_type(recover_list_type_from_appends(var_name), is_slice);
   return elem.empty() ? "Any" : elem;
+}
+
+/// Element type of `name[...]` when @p var_node is `name = tmp`, the result
+/// list of a comprehension (#11144), and every use of `name` in the function
+/// keeps that type. "" otherwise.
+template <class Json>
+std::string python_annotation<Json>::comprehension_alias_subscript_type(
+  const Json &var_node,
+  const std::string &var_name,
+  bool is_slice)
+{
+  const Json &value = var_node.value("value", Json());
+  if (
+    current_func == nullptr || !value.is_object() ||
+    value.value("_type", "") != "Name" ||
+    value.value("id", "").rfind("ESBMC_listcomp_", 0) != 0)
+    return "";
+  const std::string tmp = value["id"].template get<std::string>();
+  if (!is_empty_list_literal(find_var_node_for_inference(tmp)))
+    return "";
+  const std::string elem =
+    subscript_result_type(recover_list_type_from_appends(tmp), false);
+  if (
+    elem.empty() || elem == "Any" ||
+    !keeps_element_type((*current_func)["body"], var_name, elem))
+    return "";
+  return is_slice ? "list[" + elem + "]" : elem;
+}
+
+/// Whether every use of the list @p name under @p node reads an item, binds
+/// the name, or stores an item of type @p elem, so its elements stay @p elem.
+template <class Json>
+bool python_annotation<Json>::keeps_element_type(
+  const Json &node,
+  const std::string &name,
+  const std::string &elem)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    const auto indexes = [&](const Json &n) {
+      return n.value("_type", "") == "Subscript" &&
+             n["value"].value("_type", "") == "Name" &&
+             n["value"].value("id", "") == name;
+    };
+    if (
+      kind == "AnnAssign" && node["target"].value("_type", "") == "Name" &&
+      node["target"]["id"] == name)
+      return keeps_element_type(node["value"], name, elem);
+    if (kind == "Assign" && node["targets"].size() == 1)
+    {
+      const Json &target = node["targets"][0];
+      if (target.value("_type", "") == "Name" && target["id"] == name)
+        return keeps_element_type(node["value"], name, elem);
+      if (indexes(target))
+        return get_argument_type(node["value"]) == elem &&
+               keeps_element_type(target["slice"], name, elem) &&
+               keeps_element_type(node["value"], name, elem);
+    }
+    if (indexes(node) && node["ctx"].value("_type", "") == "Load")
+      return keeps_element_type(node["slice"], name, elem);
+    if (kind == "Name" && node.value("id", "") == name)
+      return false;
+  }
+  for (const Json &child : node)
+    if (child.is_structured() && !keeps_element_type(child, name, elem))
+      return false;
+  return true;
 }
 
 /// Whether every read of @p name under @p node indexes it (`name[i]`), so no
