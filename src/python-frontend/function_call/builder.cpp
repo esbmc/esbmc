@@ -1,4 +1,5 @@
 #include <python-frontend/model_path.h>
+#include <python-frontend/attribute_elements.h>
 #include <python-frontend/function_call/builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/function_call/expr.h>
@@ -697,8 +698,11 @@ struct list_name_uses
   /// The list[Class] element of each same-named parameter; "" when a
   /// parameter is not annotated so.
   std::set<std::string> params;
-  /// A use the registry cannot follow: an item store, an alias, an argument.
+  /// A use the registry cannot follow: an alias, an argument, or an item
+  /// store not recorded in stored_items.
   bool escapes = false;
+  /// The value of each `name[k] = value` store.
+  std::vector<const nlohmann::json *> stored_items;
 };
 } // namespace
 
@@ -713,8 +717,11 @@ static void scan_list_uses(
   const std::string &name,
   list_name_uses &uses);
 
+/// @p value is what an Assign stores into @p target, or null for any other
+/// store.
 static void scan_store_target(
   const nlohmann::json &target,
+  const nlohmann::json *value,
   const std::string &name,
   list_name_uses &uses)
 {
@@ -722,7 +729,15 @@ static void scan_store_target(
     ++uses.bindings;
   else if (
     target.value("_type", "") == "Subscript" && is_name(target["value"], name))
-    uses.escapes = true;
+  {
+    if (value != nullptr)
+    {
+      uses.stored_items.push_back(value);
+      scan_list_uses(target["slice"], name, uses);
+    }
+    else
+      uses.escapes = true;
+  }
   else
     scan_list_uses(target, name, uses);
 }
@@ -799,10 +814,14 @@ static void scan_list_uses(
   for (const auto &[key, child] : node.items())
   {
     if (key == "targets" && child.is_array())
+    {
+      const nlohmann::json *value =
+        node.value("_type", "") == "Assign" ? &node["value"] : nullptr;
       for (const auto &target : child)
-        scan_store_target(target, name, uses);
+        scan_store_target(target, value, name, uses);
+    }
     else if (key == "target")
-      scan_store_target(child, name, uses);
+      scan_store_target(child, nullptr, name, uses);
     else if (!(key == "iter" && is_name(child, name)))
       scan_list_uses(child, name, uses);
   }
@@ -865,109 +884,55 @@ statements_before_call(const nlohmann::json &body, const nlohmann::json &call)
   return before;
 }
 
-namespace
+/// The class of an instance @p value stores into list @p name, whose
+/// elements are @p cls instances: a module class constructed directly, or
+/// built by a method called on an element of the list. Empty otherwise.
+std::string function_call_builder::stored_item_class(
+  const nlohmann::json &value,
+  const std::string &name,
+  const std::string &cls) const
 {
-/// How a module sets and reads one attribute name, for
-/// attribute_element_class.
-struct attribute_uses
-{
-  std::vector<const nlohmann::json *> values;
-  int stores = 0;
-  bool other_use = false;
-};
-
-void scan_attribute_uses(
-  const nlohmann::json &node,
-  const nlohmann::json *parent,
-  const std::string &key,
-  const std::string &attr,
-  attribute_uses &uses)
-{
-  if (node.is_array())
+  if (value.value("_type", "") != "Call")
+    return "";
+  const nlohmann::json &func = value["func"];
+  if (func.value("_type", "") == "Name")
   {
-    for (const auto &child : node)
-      scan_attribute_uses(child, parent, key, attr, uses);
-    return;
+    const std::string built = func.value("id", "");
+    return json_utils::is_class(built, converter_.ast()) ? built : "";
   }
-  if (!node.is_object())
-    return;
-  const std::string kind = node.value("_type", "");
-  if (kind == "Name")
-  {
-    const std::string id = node.value("id", "");
-    uses.other_use |= id == "setattr" || id == "vars";
-  }
-  if (kind == "Attribute" && node.value("attr", "") == "__dict__")
-    uses.other_use = true;
-  const auto sets_attr = [&attr](const nlohmann::json &target) {
-    return target.value("_type", "") == "Attribute" &&
-           target.value("attr", "") == attr;
-  };
+  const nlohmann::json &receiver = func.value("value", nlohmann::json());
   if (
-    (kind == "Assign" && node["targets"].size() == 1 &&
-     sets_attr(node["targets"][0])) ||
-    (kind == "AnnAssign" && sets_attr(node["target"]) &&
-     !node["value"].is_null()))
-    uses.values.push_back(&node["value"]);
-  if (kind == "Attribute" && node.value("attr", "") == attr)
-  {
-    const std::string ctx = node["ctx"].value("_type", "");
-    const std::string parent_kind = parent ? parent->value("_type", "") : "";
-    if (
-      ctx == "Store" && ((parent_kind == "Assign" && key == "targets") ||
-                         (parent_kind == "AnnAssign" && key == "target")))
-      ++uses.stores;
-    else if (
-      ctx != "Load" || parent_kind != "Subscript" || key != "value" ||
-      (*parent)["ctx"].value("_type", "") != "Load")
-      uses.other_use = true;
-  }
-  for (const auto &[child_key, child] : node.items())
-    scan_attribute_uses(child, &node, child_key, attr, uses);
+    func.value("_type", "") != "Attribute" ||
+    receiver.value("_type", "") != "Subscript" ||
+    !is_name(receiver["value"], name))
+    return "";
+  return method_result_class(cls, func.value("attr", ""));
 }
 
-/// The class a list display or comprehension constructs every element of, or
-/// "" when its elements are not all one class's constructions.
-std::string constructed_element_class(const nlohmann::json &value)
+/// Whether list @p name, up to this call, has one binding (or a parameter
+/// annotated with @p cls), no aliases, and only @p cls instances stored into
+/// its items.
+bool function_call_builder::list_holds_only(
+  const std::string &name,
+  const std::string &cls) const
 {
-  const auto constructed = [](const nlohmann::json &elt) -> std::string {
-    return elt.value("_type", "") == "Call" &&
-               elt["func"].value("_type", "") == "Name"
-             ? elt["func"].value("id", "")
-             : "";
-  };
-  const std::string kind = value.value("_type", "");
-  if (kind == "ListComp")
-    return constructed(value["elt"]);
-  if (kind != "List" || value["elts"].empty())
-    return "";
-  const std::string cls = constructed(value["elts"][0]);
-  for (const auto &elt : value["elts"])
-    if (constructed(elt) != cls)
-      return "";
-  return cls;
+  // stored_items points into before, so it must outlive their use below.
+  const nlohmann::json before =
+    statements_before_call(converter_.ast()["body"], call_);
+  list_name_uses uses;
+  scan_list_uses(before, name, uses);
+  if (uses.escapes)
+    return false;
+  const bool bound_once =
+    (uses.bindings == 1 && uses.params.empty()) ||
+    (uses.bindings == 0 && uses.params == std::set<std::string>{cls});
+  return bound_once && std::all_of(
+                         uses.stored_items.begin(),
+                         uses.stored_items.end(),
+                         [&](const nlohmann::json *value) {
+                           return stored_item_class(*value, name, cls) == cls;
+                         });
 }
-
-/// The class of every element of the list attribute @p attr, when the module
-/// sets it once, to a list of one class's constructions, and otherwise only
-/// reads its items by subscript (#10354). Every object holding @p attr then
-/// holds that list. Returns "" otherwise.
-std::string
-attribute_element_class(const nlohmann::json &ast, const std::string &attr)
-{
-  attribute_uses uses;
-  scan_attribute_uses(ast["body"], nullptr, "", attr, uses);
-  if (uses.other_use || uses.values.size() != 1 || uses.stores != 1)
-    return "";
-  const std::string cls = constructed_element_class(*uses.values.front());
-  if (cls.empty() || !json_utils::is_class(cls, ast))
-    return "";
-  for (const auto &member : json_utils::find_class(ast["body"], cls)["body"])
-    if (member.value("name", "") == "__new__")
-      return "";
-  return cls;
-}
-} // namespace
 
 std::string function_call_builder::subscript_receiver_class(
   const nlohmann::json &receiver) const
@@ -1013,14 +978,7 @@ std::string function_call_builder::subscript_receiver_class(
   // reports holds only for a list that nothing else can fill: one binding (or
   // a parameter annotated with that class), no item stores and no aliases.
   const std::string &cls = *classes.begin();
-  list_name_uses uses;
-  scan_list_uses(
-    statements_before_call(converter_.ast()["body"], call_), name, uses);
-  const bool tracked =
-    !uses.escapes &&
-    ((uses.bindings == 1 && uses.params.empty()) ||
-     (uses.bindings == 0 && uses.params == std::set<std::string>{cls}));
-  if (!tracked)
+  if (!list_holds_only(name, cls))
     throw std::runtime_error(message);
 
   // A push converted later, e.g. further down a loop body, must not change
@@ -1103,10 +1061,43 @@ function_call_builder::sole_constructed_class(const nlohmann::json &def) const
            : "";
 }
 
-/// The class of `self.m()` inside a method: the class `m` constructs when its
-/// only return is the last statement and builds a module class, provided no
-/// class derived from the caller's class, wherever it is defined, overrides
-/// `m` (self may be an instance of one). Empty otherwise.
+/// The class `cls.method` constructs when its only return is the last
+/// statement and builds a module class, provided no class derived from @p cls,
+/// wherever it is defined, overrides it (the receiver may be an instance of
+/// one). Empty otherwise.
+std::string function_call_builder::method_result_class(
+  const std::string &cls,
+  const std::string &method) const
+{
+  const nlohmann::json &ast = converter_.ast();
+  const auto mro = converter_.class_mro(cls);
+  if (!mro)
+    return "";
+
+  const nlohmann::json *def = nullptr;
+  std::string definer;
+  for (const std::string &base : *mro)
+  {
+    for (const auto &stmt : ast["body"])
+      if (stmt.value("_type", "") == "ClassDef" && stmt["name"] == base)
+        def = method_of(stmt, method);
+    if (def)
+    {
+      definer = base;
+      break;
+    }
+  }
+  if (!def || !(*def)["decorator_list"].empty())
+    return "";
+
+  if (overridden_below(cls, definer, method))
+    return "";
+
+  return sole_constructed_class(*def);
+}
+
+/// The class of `self.m()` inside a method, as method_result_class gives it
+/// for the caller's class.
 std::string function_call_builder::self_method_result_class(
   const nlohmann::json &inner_call) const
 {
@@ -1117,33 +1108,7 @@ std::string function_call_builder::self_method_result_class(
     func["value"].value("_type", "") != "Name" ||
     func["value"].value("id", "") != "self")
     return "";
-  const std::string method = func.value("attr", "");
-  const nlohmann::json &ast = converter_.ast();
-  const auto mro = converter_.class_mro(current);
-  if (!mro)
-    return "";
-
-  const nlohmann::json *def = nullptr;
-  std::string definer;
-  for (const std::string &cls : *mro)
-  {
-    for (const auto &stmt : ast["body"])
-      if (stmt.value("_type", "") == "ClassDef" && stmt["name"] == cls)
-        def = method_of(stmt, method);
-    if (def)
-    {
-      definer = cls;
-      break;
-    }
-  }
-  if (!def || !(*def)["decorator_list"].empty())
-    return "";
-
-  if (overridden_below(current, definer, method))
-    return "";
-
-  const std::string built = sole_constructed_class(*def);
-  return built;
+  return method_result_class(current, func.value("attr", ""));
 }
 
 std::string function_call_builder::call_receiver_class(
