@@ -1149,13 +1149,13 @@ bool goto_symext::memcpy_symbolic_length(
   if (
     !resolve_byte_object(src_arg, src_obj, src_off, src_size) ||
     !resolve_byte_object(dst_arg, dst_obj, dst_off, dst_size, false))
-    return false;
+    return memcpy_dynamic(dst_arg, src_arg, n_arg);
 
   const type2tc n_t = n_arg->type;
   const uint64_t nbytes =
     symbolic_copy_width(dst_obj, dst_off, dst_size, src_off, src_size, n_t);
   if (nbytes == 0)
-    return false;
+    return memcpy_dynamic(dst_arg, src_arg, n_arg);
 
   // Soundness: only bytes inside both objects are modelled, so if n could
   // exceed what is left of either the real memcpy would run past an object.
@@ -1331,9 +1331,7 @@ void goto_symext::intrinsic_memcpy_impl(
     // A non-constant length used to go straight to the C byte loop, which then
     // unwinds --unwind times on every call (docs/roadmap/
     // symex-dead-work-cost-plan.md W6).
-    if (
-      !memcpy_symbolic_length(dst_arg, src_arg, n_arg) &&
-      !memcpy_dynamic(dst_arg, src_arg, n_arg))
+    if (!memcpy_symbolic_length(dst_arg, src_arg, n_arg))
     {
       bump_call(func_call, bump_name);
       return;

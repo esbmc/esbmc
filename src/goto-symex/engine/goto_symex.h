@@ -864,8 +864,8 @@ protected:
    *  with i < n, and claim n <= that bound so an over-long copy is still
    *  reported. A source at a symbolic offset is read through the offset; a
    *  byte-array destination at a symbolic offset gets one store per byte.
-   *  Returns false when the operands cannot be resolved, leaving the caller
-   *  to bump. */
+   *  When the operands are not fixed-size, defers to memcpy_dynamic and
+   *  returns its result; false leaves the caller to bump. */
   bool memcpy_symbolic_length(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
