@@ -2482,6 +2482,9 @@ regression/esbmc-unix/partial_order_incremental_bmc
 regression/esbmc-unix/partial_order_incremental_bmc_fail
 regression/esbmc-unix/partial_order_incremental_join
 regression/esbmc-unix/partial_order_incremental_join_fail
+regression/esbmc-unix/partial_order_k_induction
+regression/esbmc-unix/partial_order_k_induction_fail
+regression/esbmc-unix/partial_order_k_induction_unknown
 regression/esbmc-unix/partial_order_loop_guard
 regression/esbmc-unix/partial_order_loop_guard_fail
 regression/esbmc-unix/partial_order_reject_interval_assert
