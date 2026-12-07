@@ -69,6 +69,12 @@ protected:
   /// Whether the run needs the loop-invariant machinery.
   bool wants_loop_invariants() const;
 
+  /// --llm-invariants under a TS strategy: assume the proven invariants at
+  /// the loop heads, before the k-induction transform.
+  void seed_ts_with_llm_invariants(
+    goto_functionst &goto_functions,
+    const optionst &options);
+
   /// Synthesise the invariants when asked, then run the schema over them.
   void apply_loop_invariants(
     goto_functionst &goto_functions,
