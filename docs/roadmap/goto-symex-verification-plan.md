@@ -9449,6 +9449,19 @@ constructs: `flatten_to_bitvector` has no vector case (a union holding
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of
 structs holding a vector trips `mk_fresh` on Bitwuzla.
 
+**Residuals re-probed (2026-12-07, Linux x86-64, Release, Z3 4.8.12, Ubuntu
+24.04, LLVM 18, master `3c8333f1f`).** None of the three reproduces with Z3, so
+nothing here is a Z3 defect to fix. A union holding `v4i a[2]` written through
+`a[0][0]` and read back as `char c[0]`; a vector `+` between `a[0]` (an array
+element copied from four nondet lanes) and a constant vector, read at a nondet
+lane `c[i]`, asserted against `b[i] + i + 1`; and `struct S { int x; v4i v; }
+a[3]` written and read at `a[i].v[1]` with nondet `i`: all three report
+`VERIFICATION SUCCESSFUL`, with and without `--no-slice --no-simplify`. The
+first two are R75 and R74's fixes. The struct shape is the one the row records
+as failing on Bitwuzla only (`mk_fresh`); this sandbox has no Bitwuzla, so that
+part is neither confirmed nor closed. Nothing in the engine changed and no test
+was added. Not done: Bitwuzla, Boolector, `--array-flattener` support.
+
 ### M9 (R68) — 2026-09-28, the C++ H-C1 census, and a pointer difference's width
 
 H-C1 (default slicing against `--no-slice`) had been measured on
