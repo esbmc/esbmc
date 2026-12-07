@@ -4377,7 +4377,8 @@ void clang_c_convertert::rewrite_builtin_ref(
       "p(add(q|lq?)?|adalq?)_v|paddd_([su]64|f64)|"
       "cvt[amnp]?q?_([su](32|64)|f32|f64)_v|rnd[amnpix]?q?_v|"
       "tbl[1-4]_v|qtb[lx][1-4]q?_v|fmaq?_v|ca[gl][te]q?_v|qr?dmulhq?_v|"
-      "ld1q?_dup_v|(zip|uzp|trn)q?_v)$");
+      "ld1q?_dup_v|(zip|uzp|trn)q?_v|cvtq?_n_([su](32|64)|f32|f64)_v|"
+      "cvt_(f32_f64|f64_f32|f16_f32|f32_f16))$");
     if (builtin_id && neon_modelled.match(name))
     {
       boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");

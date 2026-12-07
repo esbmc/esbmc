@@ -1297,7 +1297,9 @@ __ESBMC_HIDE:;
 /* vcvtq_s32_f32 and the rest round each float lane in their mode and convert
  * it to the integer lane type, saturating, with a NaN giving 0. vcvtq_f32_s32
  * and the rest convert integer lanes to float lanes. vrndq_f32 and the rest
- * round float lanes to integral float lanes. */
+ * round float lanes to integral float lanes. The vcvt_n forms treat the
+ * integer as fixed point with fbits fraction bits; scaling by a power of two
+ * is exact, so the conversion still rounds once. */
 enum
 {
   __ESBMC_NEON_TO_INT,
@@ -1309,10 +1311,10 @@ enum
   if ((j) < lanes)                                                             \
   {                                                                            \
     if (kind == __ESBMC_NEON_TO_FLOAT)                                         \
-      f[j] = (FT)i[j];                                                         \
+      f[j] = (FT)i[j] / scale;                                                 \
     else                                                                       \
     {                                                                          \
-      FT t = (FT)__ESBMC_neon_round(f[j], mode);                               \
+      FT t = (FT)__ESBMC_neon_round(f[j] * scale, mode);                       \
       if (kind == __ESBMC_NEON_TO_INTEGRAL)                                    \
         f[j] = t;                                                              \
       else                                                                     \
@@ -1333,6 +1335,8 @@ enum
     IT imax = (I)(is_signed ? umax >> 1 : umax),                               \
        imin = is_signed ? (I)half : 0;                                         \
     FT hi = is_signed ? (F)half : 2 * (F)half, lo = is_signed ? -(F)half : 0;  \
+    FT scale =                                                                 \
+      (FT) __builtin_bit_cast(double, (uint64_t)(1023 + fbits) << 52);         \
     VF f = __builtin_bit_cast(VF, *(Q *)a);                                    \
     VI i = __builtin_bit_cast(VI, *(Q *)a);                                    \
     __ESBMC_NEON_REP4(__ESBMC_NEON_CONVERT_LANE, 0)                            \
@@ -1357,7 +1361,13 @@ enum
 /* Write to r the conversion of the vector at a. The NeonTypeFlags code names
  * the integer lane type, the result's or the source's, or the float lane type
  * when rounding to integral values. */
-void __ESBMC_neon_convert(void *r, const void *a, int type, int kind, int mode)
+void __ESBMC_neon_convert(
+  void *r,
+  const void *a,
+  int type,
+  int kind,
+  int mode,
+  int fbits)
 {
 __ESBMC_HIDE:;
   int is_unsigned = type & 0x10, q = type & 0x20;
@@ -1381,7 +1391,16 @@ __ESBMC_HIDE:;
   {                                                                            \
   __ESBMC_HIDE:;                                                               \
     V r;                                                                       \
-    __ESBMC_neon_convert(&r, &a, type, kind, mode);                            \
+    __ESBMC_neon_convert(&r, &a, type, kind, mode, 0);                         \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_FIXED_FN(name, V, kind)                                   \
+  V __ESBMC_neon_##name(V a, int fbits, int type)                              \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_convert(&r, &a, type, kind, __ESBMC_NEON_RND_Z, fbits);       \
     return r;                                                                  \
   }
 
@@ -1425,6 +1444,66 @@ __ESBMC_NEON_CONVERT_FN(vcvt_f32_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
 __ESBMC_NEON_CONVERT_FN(vcvtq_f32_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
 __ESBMC_NEON_CONVERT_FN(vcvt_f64_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
 __ESBMC_NEON_CONVERT_FN(vcvtq_f64_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_FIXED_FN(vcvt_n_s32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_s32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_u32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_u32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_s64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_s64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_u64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_u64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_f32_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_f32_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_f64_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_f64_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT)
+
+/* The float width conversions round each lane once in the current rounding
+ * mode; widening is exact. Two f64 or four f32 lanes fill a Q vector. */
+#define __ESBMC_NEON_RESIZE_LANE(j)                                            \
+  if ((j) < n)                                                                 \
+    z[j] = x[j];
+
+#define __ESBMC_NEON_RESIZE_FN(name, VR, VA, TR, TA, lanes)                    \
+  VR __ESBMC_neon_##name(VA a, int type)                                       \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    typedef TA XA __attribute__((vector_size(lanes * sizeof(TA))));            \
+    typedef TR XR __attribute__((vector_size(lanes * sizeof(TR))));            \
+    XA x = __builtin_bit_cast(XA, a);                                          \
+    XR z;                                                                      \
+    const int n = lanes;                                                       \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_RESIZE_LANE, 0)                             \
+    return __builtin_bit_cast(VR, z);                                          \
+  }
+
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f32_f64,
+  __esbmc_neon_d,
+  __esbmc_neon_q,
+  float,
+  double,
+  2)
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f64_f32,
+  __esbmc_neon_q,
+  __esbmc_neon_d,
+  double,
+  float,
+  2)
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f16_f32,
+  __esbmc_neon_d,
+  __esbmc_neon_q,
+  _Float16,
+  float,
+  4)
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f32_f16,
+  __esbmc_neon_q,
+  __esbmc_neon_d,
+  float,
+  _Float16,
+  4)
 
 /* Byte j of the result is byte k = idx[j] of the tables laid end to end when
  * k is below their size, and otherwise 0 (vtbl, vqtbl) or byte j of fallback
