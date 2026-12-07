@@ -877,21 +877,11 @@ complex_eigen_system bounded_eigen_system(
   }
   return system;
 }
-} // namespace
 
-eigenvector_space eigenvector_space_of(
-  const matrix &m,
-  const eigenvalue_squares &squares,
-  std::size_t k)
+// (A - c)^T (A - c) over the real vectors (Re v, Im v).
+mat embedded_gram(const mat &a, std::complex<double> center)
 {
-  const std::complex<double> center = squares.centers[k];
-  const double half = squares.radius[k];
-  const std::size_t multiplicity =
-    std::count(squares.centers.begin(), squares.centers.end(), center);
-  const std::size_t n = m.size();
-  const mat a = widen(m);
-  const real norm = frobenius(a);
-  // b maps (Re v, Im v) to the parts of (A - c) v.
+  const std::size_t n = a.size();
   mat b(2 * n, vec(2 * n, 0));
   for (std::size_t i = 0; i < n; ++i)
   {
@@ -907,6 +897,41 @@ eigenvector_space eigenvector_space_of(
     for (std::size_t j = 0; j < 2 * n; ++j)
       for (std::size_t k = 0; k < 2 * n; ++k)
         gram[i][j] += b[k][i] * b[k][j];
+  return gram;
+}
+
+// Zeroes the basis entries far below the radius, which only cost the solver
+// multiplications, and widens the radius by what they held.
+void drop_tiny_entries(eigenvector_space &space)
+{
+  const real tiny = 1e-3L * space.radius;
+  std::vector<real> dropped(space.basis.empty() ? 1 : space.basis[0].size(), 0);
+  for (std::vector<double> &vector : space.basis)
+    for (std::size_t i = 0; i < vector.size(); ++i)
+      if (std::fabs(vector[i]) < tiny)
+      {
+        dropped[i] += std::fabs(vector[i]) * (1 + 1e-12L);
+        vector[i] = 0;
+      }
+  space.radius = static_cast<double>(
+    (space.radius + *std::max_element(dropped.begin(), dropped.end())) *
+    (1 + 1e-15L));
+}
+} // namespace
+
+eigenvector_space eigenvector_space_of(
+  const matrix &m,
+  const eigenvalue_squares &squares,
+  std::size_t k)
+{
+  const std::complex<double> center = squares.centers[k];
+  const double half = squares.radius[k];
+  const std::size_t multiplicity =
+    std::count(squares.centers.begin(), squares.centers.end(), center);
+  const std::size_t n = m.size();
+  const mat a = widen(m);
+  const real norm = frobenius(a);
+  const mat gram = embedded_gram(a, center);
   const symmetric_system s = jacobi_system(gram);
   // A unit pair (lambda, v) exact for A + E has ||(A - c) v|| <= ||E|| +
   // |lambda - c|, so v is within that over sigma of the right singular
@@ -930,19 +955,7 @@ eigenvector_space eigenvector_space_of(
     if (radius * radius <= residual / norm)
       break;
   }
-  // Components far below the radius only cost the solver multiplications.
-  const real tiny = 1e-3L * space.radius;
-  std::vector<real> dropped(2 * n, 0);
-  for (std::vector<double> &vector : space.basis)
-    for (std::size_t i = 0; i < 2 * n; ++i)
-      if (std::fabs(vector[i]) < tiny)
-      {
-        dropped[i] += std::fabs(vector[i]) * (1 + 1e-12L);
-        vector[i] = 0;
-      }
-  space.radius = static_cast<double>(
-    (space.radius + *std::max_element(dropped.begin(), dropped.end())) *
-    (1 + 1e-15L));
+  drop_tiny_entries(space);
   return space;
 }
 
