@@ -331,17 +331,24 @@ static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 /// invariants seed the transition system instead, so the flag stays unset.
 static bool select_loop_synthesiser(cmdlinet &cmdline, bool ts_strategy)
 {
-  if (!cmdline.isset("llm-invariants"))
+  if (cmdline.isset("llm-pdr-cti") && !cmdline.isset("ts-pdr"))
+  {
+    log_error("--llm-pdr-cti needs --ts-pdr");
+    return true;
+  }
+  const char *const llm_flag =
+    cmdline.isset("llm-invariants") ? "llm-invariants" : "llm-pdr-cti";
+  if (!cmdline.isset(llm_flag))
   {
     if (cmdline.isset("llm-command"))
     {
-      log_error("--llm-command needs --llm-invariants");
+      log_error("--llm-command needs --llm-invariants or --llm-pdr-cti");
       return true;
     }
     return false;
   }
 #ifndef ENABLE_LLM
-  log_error("--llm-invariants needs a build with -DENABLE_LLM=On");
+  log_error("--{} needs a build with -DENABLE_LLM=On", llm_flag);
   return true;
 #endif
   if (
@@ -349,7 +356,7 @@ static bool select_loop_synthesiser(cmdlinet &cmdline, bool ts_strategy)
     std::string(cmdline.getval("llm-command")).find_first_not_of(' ') ==
       std::string::npos)
   {
-    log_error("--llm-invariants needs --llm-command");
+    log_error("--{} needs --llm-command", llm_flag);
     return true;
   }
   for (const char *count : {"llm-timeout", "llm-max-rounds"})
@@ -358,7 +365,7 @@ static bool select_loop_synthesiser(cmdlinet &cmdline, bool ts_strategy)
       log_error("--{} must be at least 1", count);
       return true;
     }
-  if (!ts_strategy)
+  if (!ts_strategy && cmdline.isset("llm-invariants"))
     cmdline.set("synthesise-loop-invariants", std::string(), {""});
   return false;
 }

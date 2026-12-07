@@ -614,3 +614,73 @@ void llm_synthesise_loop_invariants(
       "--llm-invariants added no invariant: the model "
       "proposed none that is inductive; the run proceeds unchanged");
 }
+
+std::unique_ptr<llm::clientt> llm_cli_client(const cmdlinet &cmdline)
+{
+  llm::configt cfg;
+  cfg.backend = llm::backendt::cli;
+  std::istringstream command(cmdline.getval("llm-command"));
+  command >> cfg.executable;
+  for (std::string arg; command >> arg;)
+    cfg.extra_args.push_back(arg);
+  cfg.timeout_ms = 1000u * unsigned(atoi(cmdline.getval("llm-timeout")));
+  return llm::make_client(cfg);
+}
+
+std::string
+llm_render_program(const goto_functionst &goto_functions, const namespacet &ns)
+{
+  std::ostringstream s;
+  forall_goto_functions (it, goto_functions)
+  {
+    if (!it->second.body_available || it->second.body.hide)
+      continue;
+    if (id2string(ns.lookup(it->first)->name).rfind("__ESBMC", 0) == 0)
+      continue;
+    s << llm::render_function(it->first, it->second, ns).text << "\n";
+  }
+  return s.str();
+}
+
+std::vector<std::pair<std::string, expr2tc>> llm_propose_cti_lemmas(
+  llm::clientt &client,
+  const std::string &program,
+  const std::map<std::string, expr2tc> &scope,
+  const std::string &cti,
+  const std::string &feedback,
+  const namespacet &ns)
+{
+  std::ostringstream prompt;
+  prompt << "Program:\n```c\n" << program << "```\n";
+  if (!feedback.empty())
+    prompt << "Your last lemmas:\n" << feedback;
+  prompt << "A PDR model checker is stuck on this state at the head of the "
+            "loop, from which an assertion can fail: `"
+         << cti
+         << "`. It is unreachable, but nothing known rules it out. Propose 1 "
+            "to 3 lemmas over the variables";
+  for (const auto &[name, symbol] : scope)
+    prompt << " " << name;
+  prompt << " that are false in this state, hold when the loop is first "
+            "reached, and are preserved by every iteration. Prefer general "
+            "relations between variables over the numbers in the state.";
+
+  std::string answer;
+  try
+  {
+    answer = client.complete(
+      {{"system", llm::invariant_system_prompt}, {"user", prompt.str()}});
+  }
+  catch (const std::runtime_error &e)
+  {
+    log_warning("--llm-pdr-cti: no answer: {}", e.what());
+    return {};
+  }
+  log_debug("llm", "model answer:\n{}", answer);
+
+  std::vector<std::pair<std::string, expr2tc>> lemmas;
+  for (const llm::invariant_linet &line : llm::parse_invariant_answer(answer))
+    if (const auto e = llm::parse_expr(line.expression, scope, ns))
+      lemmas.emplace_back(line.expression, *e);
+  return lemmas;
+}
