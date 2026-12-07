@@ -2088,6 +2088,50 @@ std::string python_annotation<Json>::comprehension_alias_subscript_type(
   return is_slice ? "list[" + elem + "]" : elem;
 }
 
+/// The type of @p value stored into an item of the list @p name, whose
+/// elements are @p elem: for a method called on one of its elements, what the
+/// method returns, provided no class deriving from @p elem overrides it.
+template <class Json>
+std::string python_annotation<Json>::stored_element_type(
+  const Json &value,
+  const std::string &name,
+  const std::string &elem)
+{
+  const Json &func = value.value("func", Json());
+  const Json &receiver =
+    func.is_object() ? func.value("value", Json()) : Json();
+  if (
+    value.value("_type", "") != "Call" ||
+    func.value("_type", "") != "Attribute" ||
+    receiver.value("_type", "") != "Subscript" ||
+    receiver["value"].value("_type", "") != "Name" ||
+    receiver["value"].value("id", "") != name)
+    return get_argument_type(value);
+
+  const std::string method = func["attr"].template get<std::string>();
+  for (const Json &stmt : ast_["body"])
+  {
+    if (stmt.value("_type", "") != "ClassDef" || stmt["name"] == elem)
+      continue;
+    const std::vector<std::string> bases =
+      get_class_ancestors(stmt["name"].template get<std::string>());
+    if (
+      std::find(bases.begin(), bases.end(), elem) != bases.end() &&
+      !json_utils::try_find_function(stmt["body"], method).empty())
+      return "";
+  }
+  for (const std::string &cls : get_class_ancestors(elem))
+  {
+    const Json class_node = json_utils::find_class(ast_["body"], cls);
+    if (class_node.empty())
+      return "";
+    const Json def = json_utils::try_find_function(class_node["body"], method);
+    if (!def.empty())
+      return method_return_type(def, cls);
+  }
+  return "";
+}
+
 /// Whether every use of the list @p name under @p node reads an item, binds
 /// the name, or stores an item of type @p elem, so its elements stay @p elem.
 template <class Json>
@@ -2114,7 +2158,7 @@ bool python_annotation<Json>::keeps_element_type(
       if (target.value("_type", "") == "Name" && target["id"] == name)
         return keeps_element_type(node["value"], name, elem);
       if (indexes(target))
-        return get_argument_type(node["value"]) == elem &&
+        return stored_element_type(node["value"], name, elem) == elem &&
                keeps_element_type(target["slice"], name, elem) &&
                keeps_element_type(node["value"], name, elem);
     }

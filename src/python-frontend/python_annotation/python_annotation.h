@@ -211,6 +211,10 @@ private:
     const Json &var_node,
     const std::string &var_name,
     bool is_slice);
+  std::string stored_element_type(
+    const Json &value,
+    const std::string &name,
+    const std::string &elem);
   bool keeps_element_type(
     const Json &node,
     const std::string &name,
