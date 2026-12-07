@@ -644,9 +644,10 @@ symbolt *python_converter::contract_return_value_symbol(
   symbolt *func_symbol = find_symbol(ret_sid.to_string());
   // A None-returning function has no value to name, and an empty-typed symbol
   // crashes the encoder rather than failing here.
-  const typet ret_type = func_symbol && func_symbol->get_type().is_code()
-                           ? to_code_type(func_symbol->get_type()).return_type()
-                           : typet();
+  const typet ret_type =
+    func_symbol && is_code_type(migrate_symbol_type(*func_symbol))
+      ? to_code_type(func_symbol->get_type()).return_type()
+      : typet();
   if (returns_no_value(ret_type))
     return nullptr;
 
@@ -882,7 +883,7 @@ symbolt *python_converter::forward_function_global(
   const symbolt *def = symbol_table_.find_symbol(
     symbol_id(current_python_file, "", fn).to_string());
   if (
-    !def || !def->get_type().is_code() ||
+    !def || !is_code_type(migrate_symbol_type(*def)) ||
     json_utils::count_name_bindings(*ast_json, fn) != 1)
     return nullptr;
   symbol_id sid(current_python_file, "", "");
@@ -911,7 +912,7 @@ exprt python_converter::module_function_expr(
 {
   symbol_id sid(current_python_file, "", name);
   const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
-  if (symbol && symbol->get_type().is_code())
+  if (symbol && is_code_type(migrate_symbol_type(*symbol)))
     return symbol_expr(*symbol);
   const nlohmann::json *binding = sole_module_binding(
     *ast_json, name, [](const nlohmann::json &, const std::string &) {
@@ -4148,7 +4149,7 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
   const symbolt *callee_symbol = find_symbol(callee.to_string());
   if (!callee_symbol)
     callee_symbol = find_imported_symbol(callee.to_string());
-  if (!callee_symbol || !callee_symbol->get_type().is_code())
+  if (!callee_symbol || !is_code_type(migrate_symbol_type(*callee_symbol)))
     return "";
   const typet &returned = to_code_type(callee_symbol->get_type()).return_type();
   std::string number;

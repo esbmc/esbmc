@@ -1353,7 +1353,7 @@ python_converter::find_nested_function_symbol(const std::string &name) const
       symbolt *nested_func_symbol =
         symbol_table_.find_symbol(nested_func_sid.to_string()))
     {
-      if (nested_func_symbol->get_type().is_code())
+      if (is_code_type(migrate_symbol_type(*nested_func_symbol)))
         return nested_func_symbol;
     }
 
@@ -1418,7 +1418,7 @@ python_converter::find_symbol_through_module(const std::string &sym_id) const
   symbolt *imported = find_imported_symbol(sym_id);
   // `from m import x` followed by `x = 2` rebinds x in this module (#9725).
   if (
-    imported && !imported->get_type().is_code() && ast_json &&
+    imported && !is_code_type(migrate_symbol_type(*imported)) && ast_json &&
     module_level_binds(*ast_json, sym_id.substr(sym_id.rfind('@') + 1)))
     return nullptr;
   if (
