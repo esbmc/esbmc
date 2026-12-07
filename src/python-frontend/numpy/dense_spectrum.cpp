@@ -487,10 +487,7 @@ void jacobi_rotation(mat &a, mat &q, std::size_t p, std::size_t r)
     a[r][k] = s * pk + c * rk;
   }
 }
-} // namespace
 
-namespace
-{
 symmetric_system jacobi_system(mat a)
 {
   const std::size_t n = a.size();
