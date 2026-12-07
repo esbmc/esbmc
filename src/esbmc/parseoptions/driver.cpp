@@ -190,8 +190,9 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
-/// --k-induction is accepted: a spawn disables its inductive step, as in the
-/// default mode, and the base case and forward condition remain.
+/// --k-induction and --k-induction-parallel are accepted: a spawn disables
+/// their inductive step, as in the default mode, and the base case and forward
+/// condition remain.
 /// --slice-assumes would drop the memory model's constraints, which come first
 /// in the equation: the slicer's one reverse pass keeps an assumption only if
 /// a later step already reads one of its symbols.
@@ -204,7 +205,6 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
        {"schedule",
         "incremental-context-bound",
         "state-hashing",
-        "k-induction-parallel",
         "termination",
         "lock-order-check",
         "ltl",
@@ -590,7 +590,7 @@ void esbmc_parseoptionst::default_kani_strategy()
 //    - Perform a single run of Bounded Model Checking and rely
 //      on the simplifier to determine the sufficient verification bound
 //      (see "do_bmc")
-int esbmc_parseoptionst::do_partial_order(
+bool esbmc_parseoptionst::prepare_partial_order(
   optionst &options,
   goto_functionst &goto_functions)
 {
@@ -604,7 +604,7 @@ int esbmc_parseoptionst::do_partial_order(
         !options.get_bool_option("program-only"),
         options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
-    return 1;
+    return true;
   if (options.get_bool_option("spin-loop-reduction"))
     log_status(
       "--spin-loop-reduction replaced {} loops",
@@ -612,6 +612,15 @@ int esbmc_parseoptionst::do_partial_order(
   // Symex runs threads one after another, so the online interval domain
   // would hand one thread's writes to the next thread's loop guards.
   options.set_option("no-interval-symex-guard", true);
+  return false;
+}
+
+int esbmc_parseoptionst::do_partial_order(
+  optionst &options,
+  goto_functionst &goto_functions)
+{
+  if (prepare_partial_order(options, goto_functions))
+    return 1;
   if (
     options.get_bool_option("incremental-bmc") ||
     options.get_bool_option("falsification") ||

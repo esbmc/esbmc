@@ -244,6 +244,11 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
     if (set_claims(goto_functions))
       return 7;
+
+    if (
+      options.get_bool_option("partial-order") &&
+      prepare_partial_order(options, goto_functions))
+      return 1;
   }
 
   // Get max number of iterations
