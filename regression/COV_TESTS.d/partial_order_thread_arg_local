@@ -1,5 +1,4 @@
 regression/esbmc-unix/partial_order_reject_thread_arg_local_loop
-regression/esbmc-unix/partial_order_reject_thread_arg_local_races
 regression/esbmc-unix/partial_order_thread_arg_local
 regression/esbmc-unix/partial_order_thread_arg_local_aggregate
 regression/esbmc-unix/partial_order_thread_arg_local_aggregate_fail

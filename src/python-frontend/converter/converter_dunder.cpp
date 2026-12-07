@@ -4,6 +4,7 @@
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/function_call/builder.h>
 #include <python-frontend/model_path.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
@@ -834,17 +835,34 @@ std::optional<exprt> python_converter::dispatch_item_dunder_by_type(
     !is_user_class_struct_type(t))
     return std::nullopt;
   const std::string cls = class_name_of(t);
-  // The static type names the runtime class only when no subclass exists
-  // and an attribute holds a value on every path, or raises AttributeError
-  // where it holds none.
-  if (
-    json_utils::has_subclass(cls, *ast_json) ||
-    (receiver_node.value("_type", "") == "Attribute" &&
-     !holds_fixed_value(receiver_node, receiver)))
-    return std::nullopt;
-
   const std::runtime_error unsupported(
     "subscripting an instance of class '" + cls + "' is not supported here");
+  // The static type names the runtime class only when no subclass exists
+  // and an attribute holds a value on every path, or raises AttributeError
+  // where it holds none. An item of a list whose items are known to share
+  // one class has that class.
+  if (json_utils::has_subclass(cls, *ast_json))
+  {
+    if (receiver_node.value("_type", "") != "Subscript")
+      return std::nullopt;
+    std::string element_class;
+    try
+    {
+      element_class = function_call_builder(*this, receiver_node)
+                        .subscript_receiver_class(receiver_node);
+    }
+    catch (const std::runtime_error &)
+    {
+      throw unsupported;
+    }
+    if (element_class != cls)
+      throw unsupported;
+  }
+  else if (
+    receiver_node.value("_type", "") == "Attribute" &&
+    !holds_fixed_value(receiver_node, receiver))
+    return std::nullopt;
+
   const symbolt *method = find_dunder_method(cls, dunder);
   // Only the class body can give a plain class the method.
   if (!method && is_plain_user_class(cls))

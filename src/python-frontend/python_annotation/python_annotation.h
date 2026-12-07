@@ -1,5 +1,6 @@
 #pragma once
 
+#include <python-frontend/attribute_elements.h>
 #include <python-frontend/dynamic_type/literal_divergence.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/module/global_scope.h>
@@ -206,6 +207,18 @@ private:
 
   // Whether @p body appends to the list @p name an item whose type is known
   // and differs from @p element_type.
+  std::string comprehension_alias_subscript_type(
+    const Json &var_node,
+    const std::string &var_name,
+    bool is_slice);
+  std::string stored_element_type(
+    const Json &value,
+    const std::string &name,
+    const std::string &elem);
+  bool keeps_element_type(
+    const Json &node,
+    const std::string &name,
+    const std::string &elem);
   bool list_gains_other_type(
     const std::string &name,
     const std::string &element_type,

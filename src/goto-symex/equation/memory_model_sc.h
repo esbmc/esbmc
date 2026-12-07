@@ -33,6 +33,8 @@
 /// rwlock's read trylock, only if a write lock is held.
 /// Two read locks of a rwlock need no release between them, and a rwlock
 /// is released only by the thread that holds it.
+/// An unlock that carries a symbol in its rhs, as one the operational model
+/// of --lock-order-check checks does, defines it as whether its mutex is held.
 /// Without \p deadlocks, an execution in which a thread waits forever for a
 /// lock is not one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
@@ -45,8 +47,9 @@
 /// struct, as each event's footprint (its original_lhs) names them. With \p
 /// deadlocks, the events whose clock is below a free stop time form a prefix of
 /// the execution, and only the locks in it need a release before them. A claim
-/// states that no prefix leaves main, and every other thread that has events
-/// left, waiting on a held mutex or an unfinished thread; a trylock never
+/// states that no prefix leaves main, unless it called pthread_exit, and
+/// every other thread that has events left, waiting on a held mutex or an
+/// unfinished thread, with at least one thread waiting; a trylock never
 /// waits. Every other claim is
 /// checked on each prefix that reaches it, so a run in which some thread never
 /// finishes still counts. A prefix that reaches a HALT, a bound cut or a failed
@@ -126,6 +129,7 @@ protected:
   void thread_order();
   void atomic_sections();
   void mutexes();
+  void checked_unlocks();
   void constrain(const expr2tc &cond, const eventt &about);
 
 private:
@@ -147,6 +151,7 @@ private:
   void reached_claims_only(symex_target_equationt::SSA_stepst &steps) const;
   expr2tc cuts_not_reached() const;
   expr2tc finished(unsigned thread) const;
+  expr2tc main_exited(const std::vector<size_t> &ids) const;
   expr2tc waits(size_t id) const;
   expr2tc held(
     const irep_idt &mutex,

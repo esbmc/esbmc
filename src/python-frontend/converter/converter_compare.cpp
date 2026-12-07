@@ -954,7 +954,9 @@ sole_object_owner(const nlohmann::json &module, const nlohmann::json &node)
       return "";
     if (value->value("_type", "") != "Name")
     {
-      const std::string element = folded_list_element(module, *value);
+      std::string element = folded_list_element(module, *value);
+      if (element.empty())
+        element = list_element_read(module, *value);
       return element.empty() ? id : element;
     }
     name = value;

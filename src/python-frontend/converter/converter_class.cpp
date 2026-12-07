@@ -26,7 +26,7 @@ exprt python_converter::make_enum_member_struct_expr(
 {
   // Get the struct type for the enum class (e.g. tag-TrafficLight)
   const symbolt *type_sym = symbol_table_.find_symbol("tag-" + class_name);
-  if (!type_sym || !type_sym->get_type().is_struct())
+  if (!type_sym || !is_struct_type(migrate_symbol_type(*type_sym)))
   {
     log_error("Enum class '{}' has no struct type in symbol table", class_name);
     abort();
@@ -589,7 +589,8 @@ called_function(const code_function_callt &call, const contextt &symbols)
   const symbolt *callee = call.function().is_symbol()
                             ? symbols.find_symbol(call.function().identifier())
                             : nullptr;
-  return callee && callee->get_type().is_code() ? callee : nullptr;
+  return callee && is_code_type(migrate_symbol_type(*callee)) ? callee
+                                                              : nullptr;
 }
 
 /// The call's first argument with its casts stripped, or nil.
@@ -1827,6 +1828,40 @@ void python_converter::get_attributes_from_self(
         push_attr_component(attr_name, type);
     }
   }
+
+  // A store under a branch or loop otherwise takes its member type from the
+  // first store converted, which cannot hold a tagged value (#11148).
+  std::function<void(const nlohmann::json &)> tag_nested_stores =
+    [&](const nlohmann::json &node) {
+      const std::string kind = node.value("_type", "");
+      if (kind == "FunctionDef" || kind == "ClassDef" || kind == "Lambda")
+        return;
+      const bool untyped_store =
+        (kind == "Assign" && node["targets"].size() == 1) ||
+        (kind == "AnnAssign" && node["annotation"].value("id", "") == "Any");
+      if (untyped_store && node["value"].is_object())
+      {
+        const nlohmann::json &target =
+          kind == "Assign" ? node["targets"][0] : node["target"];
+        const std::string attr = target.value("attr", "");
+        if (
+          target.value("_type", "") == "Attribute" &&
+          target["value"].value("id", "") == "self" &&
+          !clazz.has_component(attr) &&
+          type_handler_.is_tagged_scalar_type(unannotated_attribute_type(
+            node["value"], func_node, clazz, any_type())))
+          push_attr_component(attr, type_handler_.get_tagged_object_type());
+      }
+      for (const auto &child : node)
+        if (child.is_object())
+          tag_nested_stores(child);
+        else if (child.is_array())
+          for (const auto &item : child)
+            if (item.is_object())
+              tag_nested_stores(item);
+    };
+  for (const auto &stmt : method_body)
+    tag_nested_stores(stmt);
 }
 
 // Process forward reference

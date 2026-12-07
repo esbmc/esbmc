@@ -1173,6 +1173,8 @@ static bool is_address_table_read(const expr2tc &e)
   if (!is_index2t(e) || e->type->get_width() != config.ansi_c.pointer_width())
     return false;
   const index2t &read = to_index2t(e);
+  if (!is_array_type(read.source_value->type))
+    return false;
   const std::optional<BigInt> elems =
     array_element_count(read.source_value->type);
   return elems && *elems <= pinned_array_bound &&

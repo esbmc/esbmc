@@ -12,6 +12,7 @@
 #include <python-frontend/json_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 
 using namespace python_expr;
@@ -48,7 +49,9 @@ void python_lambda::handle_lambda_assignment(
 
   const symbolt *lambda_func_symbol = context_.find_symbol(rhs.identifier());
 
-  if (!lambda_func_symbol || !lambda_func_symbol->get_type().is_code())
+  if (
+    !lambda_func_symbol ||
+    !is_code_type(migrate_symbol_type(*lambda_func_symbol)))
   {
     throw std::runtime_error("Lambda function symbol does not have code type");
   }

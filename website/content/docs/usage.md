@@ -471,11 +471,20 @@ the last bound without one ends `VERIFICATION UNKNOWN`. A solver that cannot
 decide the code before the loop or a bound stops the run with an error rather
 than a verdict
 ([#10947](https://github.com/esbmc/esbmc/pull/10947)). A program that is not a
-transition system falls back to the ordinary BMC strategy
-([#8655](https://github.com/esbmc/esbmc/pull/8655)). Related options:
+transition system ends `VERIFICATION UNKNOWN` unless `--ts-fallback` selects
+another engine ([#8655](https://github.com/esbmc/esbmc/pull/8655)). Related
+options:
 
-- `--ts-no-fallback` — report `VERIFICATION UNKNOWN` instead of falling back
-  when the program is not a transition system.
+- `--ts-fallback <none|bmc|bidirectional>` — what to run when the program is
+  not a transition system, or PDR is inconclusive. `none` (default) reports
+  `VERIFICATION UNKNOWN`, `bmc` runs BMC without the inductive step, and
+  `bidirectional` runs bidirectional k-induction. `--ts-bmc` falls back only
+  when extraction fails. Replaces `--ts-no-fallback`.
+- `--llm-pdr-cti` — when a PDR frame keeps finding counterexamples to
+  induction, ask the `--llm-command` model for lemmas that exclude one, at
+  most `--llm-max-rounds` times. A lemma is kept only if it holds when the
+  loop is first reached and is inductive; the invariant PDR reports is checked
+  again in a fresh solver. Needs a build with `-DENABLE_LLM=On`.
 - `--ts-no-live-filter` — keep every havocked variable as state rather than
   slicing the system to the properties' cone of influence.
 - `--ts-fresh-solver` — solve each bound as one formula in a new solver,

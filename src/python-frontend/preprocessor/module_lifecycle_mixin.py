@@ -1,5 +1,6 @@
 import ast
 
+from preprocessor.kwargs_forwarding import forward_init_kwargs
 from preprocessor.numpy_annotations import drop_ndarray_annotations
 from preprocessor.numpy_path_bindings import lower_numpy_path_bindings
 from preprocessor.numpy_returned_views import lower_numpy_returned_views
@@ -69,6 +70,8 @@ class ModuleLifecycleMixin:
         self._builtin_shadow_names = self._scan_builtin_shadow_names(node)
         self._unobservable_builtin_keys = self._scan_unobservable_builtin_keys(node)
         self._closed_lambda_bindings = self._scan_closed_lambda_bindings(node)
+        if self.is_entry_module:
+            forward_init_kwargs(node)
         self._fix_constructor_varargs(node)
         self._fixed_length_starred = self._scan_fixed_length_starred(node)
         self._vararg_alias_calls = self._scan_vararg_alias_calls(node)

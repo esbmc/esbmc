@@ -2217,7 +2217,8 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       // V.3: build the function-pointer reference (and the generic-pointer
       // cast the adjuster relies on) in IREP2; both are over a clean symbol.
       exprt func_ptr_expr = python_expr::build_symbol(*var_symbol);
-      if (!var_symbol->get_type().subtype().is_code())
+      if (!is_code_type(
+            to_pointer_type(migrate_symbol_type(*var_symbol)).subtype))
         func_ptr_expr = python_expr::build_typecast(
           func_ptr_expr, gen_pointer_type(code_typet()));
       else
@@ -2246,7 +2247,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       {
         const symbolt *target_func = symbol_table_.find_symbol(
           var_symbol->get_value().operands()[0].identifier());
-        if (target_func && target_func->get_type().is_code())
+        if (target_func && is_code_type(migrate_symbol_type(*target_func)))
         {
           resolved_func_type = &to_code_type(target_func->get_type());
           call.type() = resolved_func_type->return_type();
@@ -2258,7 +2259,9 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         call_lambda_copy(positional, *var_symbol, call, resolved_func_type);
 
       // Try to get return type from the pointer's subtype
-      if (!resolved && var_symbol->get_type().subtype().is_code())
+      if (
+        !resolved &&
+        is_code_type(to_pointer_type(migrate_symbol_type(*var_symbol)).subtype))
       {
         resolved_func_type = &to_code_type(var_symbol->get_type().subtype());
         call.type() = resolved_func_type->return_type();
@@ -2533,7 +2536,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       return;
 
     const symbolt *func_symbol = symbol_table_.find_symbol(func.identifier());
-    if (!func_symbol || !func_symbol->get_type().is_code())
+    if (!func_symbol || !is_code_type(migrate_symbol_type(*func_symbol)))
       return;
 
     const code_typet &func_type = to_code_type(func_symbol->get_type());
@@ -2703,7 +2706,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     if (func.is_symbol())
     {
       const symbolt *func_symbol = symbol_table_.find_symbol(func.identifier());
-      if (func_symbol && func_symbol->get_type().is_code())
+      if (func_symbol && is_code_type(migrate_symbol_type(*func_symbol)))
       {
         const code_typet &func_type = to_code_type(func_symbol->get_type());
         const code_typet::argumentst &params = func_type.arguments();
@@ -3173,7 +3176,7 @@ exprt python_converter::dispatch_mismatched_callees(
     side_effect_expr_function_callt filled = typed;
     if (
       call["keywords"].empty() && passed < params &&
-      function->get_type().is_code() &&
+      is_code_type(migrate_symbol_type(*function)) &&
       append_default_arguments(
         to_code_type(function->get_type()), filled.arguments()))
     {

@@ -166,6 +166,7 @@ public:
   std::optional<code_typet>
   shared_signature(const std::vector<std::string> &names);
   typet unannotated_return_type(const nlohmann::json &function_node);
+  bool imported_results_only_called(const std::string &name);
   typet named_return_type(
     const std::string &name,
     const nlohmann::json &return_node,
@@ -1201,6 +1202,9 @@ private:
   symbolt *find_class_attribute_symbol(
     const std::string &class_name,
     const std::string &attr_name);
+
+  /// The body of the function being converted, or the module's.
+  nlohmann::json current_scope_body() const;
 
   /// The number bindings of `name` in the scope being converted that are
   /// live at line `before`: the ones that reach it, or with `include_later`
