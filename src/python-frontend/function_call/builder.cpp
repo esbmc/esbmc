@@ -14,6 +14,7 @@
 #include <util/lang/c_types.h>
 #include <util/lang/python_types.h>
 #include <util/message/message.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <python-frontend/python_expr_builder.h>
 
@@ -148,7 +149,7 @@ typet function_call_builder::enclosing_return_type() const
     converter_.current_function_name());
 
   const symbolt *sym = converter_.symbol_table().find_symbol(sid.to_string());
-  if (!sym || !sym->get_type().is_code())
+  if (!sym || !is_code_type(migrate_symbol_type(*sym)))
     return typet();
 
   return to_code_type(sym->get_type()).return_type();
@@ -346,7 +347,7 @@ bool function_call_builder::names_enclosing_parameter(
     converter_.current_function_name());
 
   const symbolt *fn = converter_.symbol_table().find_symbol(sid.to_string());
-  if (!fn || !fn->get_type().is_code())
+  if (!fn || !is_code_type(migrate_symbol_type(*fn)))
     return false;
 
   sid.set_object(name);
@@ -1193,7 +1194,7 @@ function_call_builder::called_name_receiver(const std::string &name) const
   const symbolt *fn = converter_.find_symbol(
     symbol_id(converter_.python_file(), "", name).to_string());
   const bool returns_list =
-    fn && fn->get_type().is_code() &&
+    fn && is_code_type(migrate_symbol_type(*fn)) &&
     is_pylist_object_type(
       to_code_type(fn->get_type()).return_type(), converter_.ns);
   return returns_list ? "list" : name;
