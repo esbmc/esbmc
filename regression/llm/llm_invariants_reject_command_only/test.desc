@@ -1,4 +1,4 @@
 CORE
 main.c
 --llm-command model.py
-^ERROR: --llm-command needs --llm-invariants$
+^ERROR: --llm-command needs --llm-invariants or --llm-pdr-cti$

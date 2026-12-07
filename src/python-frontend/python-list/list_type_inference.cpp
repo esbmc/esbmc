@@ -253,7 +253,7 @@ static typet function_element_type(
     return fallback;
   const symbolt *func = converter.find_symbol(
     symbol_id(converter.python_file(), "", elem.value("id", "")).to_string());
-  if (!func || !func->get_type().is_code())
+  if (!func || !is_code_type(migrate_symbol_type(*func)))
     return fallback;
   return pointer_typet(func->get_type());
 }

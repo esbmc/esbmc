@@ -1,6 +1,6 @@
 CORE
 main.c
---ts-pdr --max-k-step 5 --llm-invariants --llm-command model.py
+--ts-pdr --ts-fallback bmc --max-k-step 5 --llm-invariants --llm-command model.py
 REQUIRES posix_host
 \A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z
 ^VERIFICATION FAILED$
