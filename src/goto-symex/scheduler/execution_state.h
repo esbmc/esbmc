@@ -580,9 +580,15 @@ public:
   std::set<expr2tc> shared_pointees(const expr2tc &ptr);
 
   /** --partial-order: the element or field \p part of a shared global, with
-   *  its indices renamed, or nil if \p part is the whole object or is not
-   *  reached by name. */
+   *  its indices renamed, or nil if \p part is the whole object. A part
+   *  reached through a pointer is named on \p pointee, the object the
+   *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
+
+  /** --partial-order: the element of the array \p pointee that \p root, a
+   *  dereference of the element type, names by its pointer's offset, or
+   *  nil. */
+  expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
 
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */

@@ -1090,6 +1090,14 @@ bool is_part_of(const expr2tc &e)
   return is_index2t(e) || is_member2t(e);
 }
 
+bool has_dereference(const expr2tc &e)
+{
+  bool found = is_dereference2t(e);
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || has_dereference(op); });
+  return found;
+}
+
 /// The array or struct that the element or field \p e is part of.
 expr2tc whole_object(expr2tc e)
 {
@@ -1143,14 +1151,14 @@ void chosen_objects(
 }
 
 /// The shared globals \p instruction reads by name, at L0, each with the
-/// elements and fields of it that it reads, and the pointers it reads
-/// through.
+/// elements and fields of it that it reads, and the accesses through a
+/// pointer it makes, each with the elements and fields it names.
 void partial_order_reads(
   const goto_programt::instructiont &instruction,
   const namespacet &ns,
   const std::set<irep_idt> &shared_locals,
   std::map<expr2tc, std::set<expr2tc>> &reads,
-  std::vector<expr2tc> &pointers)
+  std::vector<expr2tc> &dereferences)
 {
   std::function<void(const expr2tc &)> walk, walk_lvalue;
   walk = [&](const expr2tc &e) {
@@ -1158,8 +1166,11 @@ void partial_order_reads(
       return;
     if (is_address_of2t(e))
       return walk_lvalue(to_address_of2t(e).ptr_obj);
-    if (is_dereference2t(e))
-      pointers.push_back(to_dereference2t(e).value);
+    if (is_dereference2t(whole_object(e)))
+    {
+      dereferences.push_back(e);
+      return walk_lvalue(e);
+    }
     if (
       is_part_of(e) &&
       is_partial_order_event_symbol(whole_object(e), ns, shared_locals))
@@ -1227,21 +1238,39 @@ void execution_statet::record_shared_reads(
     return;
 
   std::map<expr2tc, std::set<expr2tc>> reads;
-  std::vector<expr2tc> pointers;
-  partial_order_reads(instruction, ns, shared_locals, reads, pointers);
+  std::vector<expr2tc> dereferences;
+  partial_order_reads(instruction, ns, shared_locals, reads, dereferences);
   for (const auto &[sym, parts] : reads)
     if (is_pointer_type(sym->type))
       widen_pointer_value_set(sym);
-  for (const expr2tc &ptr : pointers)
+  for (const expr2tc &access : dereferences)
+  {
+    const expr2tc &ptr = to_dereference2t(whole_object(access)).value;
     for (const expr2tc &sym : shared_pointees(ptr))
     {
-      reads[sym].insert(sym);
+      reads[sym].insert(access);
       claim_local_live(ptr, sym);
     }
+  }
 
   std::vector<expr2tc> values;
   for (const auto &[sym, parts] : reads)
+  {
+    // One read event has one footprint, and a whole one would race with a
+    // write to any other part.
+    if (
+      parts.size() > 1 && options.get_bool_option("data-races-check") &&
+      (is_array_type(sym->type) || is_struct_type(sym->type)))
+    {
+      log_error(
+        "--partial-order does not support checking data races on two parts "
+        "of {} read in one statement yet, at {}",
+        to_symbol2t(sym).thename,
+        cur_state->source.pc->location.as_string());
+      abort();
+    }
     values.push_back(fresh_shared_value(sym));
+  }
   // After the fresh names, so that an index reading a shared global names
   // the value this instruction reads.
   auto value = values.begin();
@@ -1252,18 +1281,40 @@ void execution_statet::record_shared_reads(
       *value++,
       cur_state->source,
       expr2tc(),
-      parts.size() == 1 ? footprint(*parts.begin()) : expr2tc());
+      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc());
+}
+
+expr2tc
+execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
+{
+  if (
+    is_nil_expr(pointee) || !is_dereference2t(root) ||
+    !is_array_type(pointee->type))
+    return expr2tc();
+  const type2tc &element = to_array_type(pointee->type).subtype;
+  if (element != root->type)
+    return expr2tc();
+  const BigInt size = type_byte_size(element);
+  if (size == 0)
+    return expr2tc();
+  const type2tc index = get_int64_type();
+  expr2tc offset = pointer_offset2tc(index, to_dereference2t(root).value);
+  cur_state->rename(offset);
+  return index2tc(
+    element, pointee, div2tc(index, offset, constant_int2tc(index, size)));
 }
 
 expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
 {
-  if (!is_part_of(part))
-    return expr2tc();
   const expr2tc root = whole_object(part);
   const bool through_pointee = !is_nil_expr(pointee) &&
                                is_dereference2t(root) &&
                                root->type == pointee->type;
-  if (!is_symbol2t(root) && !through_pointee)
+  const expr2tc element =
+    through_pointee ? expr2tc() : pointee_element(root, pointee);
+  if (
+    is_nil_expr(element) &&
+    !(is_part_of(part) && (is_symbol2t(root) || through_pointee)))
     return expr2tc();
   expr2tc renamed = part;
   expr2tc *e = &renamed;
@@ -1277,7 +1328,11 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
       e = &to_member2t(*e).source_value;
   if (through_pointee)
     *e = pointee;
-  return renamed;
+  else if (!is_nil_expr(element))
+    *e = element;
+  // Renaming does not dereference, and an access with no footprint is
+  // taken to touch the whole object.
+  return has_dereference(renamed) ? expr2tc() : renamed;
 }
 
 void execution_statet::widen_pointer_value_set(const expr2tc &sym)

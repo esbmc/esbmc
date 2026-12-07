@@ -3,8 +3,9 @@
 **Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, the leak check, `--k-induction`,
-`--k-induction-parallel` and item 4's call results in review. Phase 0 is
+decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
+and item 4's call results merged; the leak check and races on array and
+struct locals that threads point to in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -677,8 +678,13 @@ are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
 declared again in a loop and a local of another function are still rejected
 (`partial_order_thread_arg_local*`). `--data-races-check` claims races on a
-scalar local, but not on the hidden object that marks its lifetime; an array
-or struct local is still rejected under it (`partial_order_race_thread_arg_local*`).
+scalar local, but not on the hidden object that marks its lifetime
+(`partial_order_race_thread_arg_local*`). It claims them on an array or
+struct local too: an access through a pointer names the element its offset
+selects, or the field, so two accesses race only if those overlap. A
+statement that reads two parts of one is rejected
+(`partial_order_race_thread_arg_local_{array,struct}*`,
+`partial_order_reject_race_thread_arg_local_two_parts`).
 
 Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the
