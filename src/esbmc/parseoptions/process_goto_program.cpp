@@ -654,6 +654,10 @@ bool esbmc_parseoptionst::process_goto_program(
       flatten_loops(goto_functions, context);
       if (cmdline.isset("llm-invariants"))
         seed_ts_with_llm_invariants(goto_functions, options);
+#ifdef ENABLE_LLM
+      if (cmdline.isset("llm-pdr-cti"))
+        llm_pdr_program = llm_render_program(goto_functions, ns);
+#endif
     }
 
     // --termination reuses k-induction's havoc machinery via
@@ -1191,18 +1195,11 @@ void esbmc_parseoptionst::seed_ts_with_llm_invariants(
 {
 #ifdef ENABLE_LLM
   remove_no_op(goto_functions);
-  llm::configt cfg;
-  cfg.backend = llm::backendt::cli;
-  std::istringstream command(cmdline.getval("llm-command"));
-  command >> cfg.executable;
-  for (std::string arg; command >> arg;)
-    cfg.extra_args.push_back(arg);
-  cfg.timeout_ms = 1000u * unsigned(atoi(cmdline.getval("llm-timeout")));
   llm_synthesise_loop_invariants(
     goto_functions,
     context,
     options,
-    *llm::make_client(cfg),
+    *llm_cli_client(cmdline),
     atoi(cmdline.getval("llm-max-rounds")),
     cmdline.isset("loop-frame-rule"),
     true);
@@ -1273,18 +1270,11 @@ void esbmc_parseoptionst::apply_loop_invariants(
 #ifdef ENABLE_LLM
   else if (llm)
   {
-    llm::configt cfg;
-    cfg.backend = llm::backendt::cli;
-    std::istringstream command(cmdline.getval("llm-command"));
-    command >> cfg.executable;
-    for (std::string arg; command >> arg;)
-      cfg.extra_args.push_back(arg);
-    cfg.timeout_ms = 1000u * unsigned(atoi(cmdline.getval("llm-timeout")));
     llm_synthesise_loop_invariants(
       goto_functions,
       context,
       options,
-      *llm::make_client(cfg),
+      *llm_cli_client(cmdline),
       atoi(cmdline.getval("llm-max-rounds")),
       use_frame_rule);
   }

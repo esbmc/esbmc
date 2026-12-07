@@ -215,6 +215,8 @@ protected:
   /// --ts-fallback bidirectional: the program k-induction ran on with
   /// loop-entry flags, which the transition-system path drops (#10201).
   goto_functionst ts_fallback_program;
+  /// --llm-pdr-cti: the flattened program, as the model is shown it.
+  std::string llm_pdr_program;
   bool ts_fallback_inductive_step_unsound = false;
 
   // coverage mode

@@ -3,9 +3,10 @@
 **Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, the leak check, `--k-induction`,
-`--k-induction-parallel`, item 4's call results and thread arguments that
-point to any function's locals in review. Phase 0 is
+decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
+and item 4's call results merged; the leak check, races on array and struct
+locals that threads point to, and thread arguments that point to any
+function's locals in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -226,6 +227,16 @@ symex renames the operational model's state in thread order
 the memory model states that some lock of the mutex has no release between
 it and the unlock (`partial_order_lock_order*`,
 `partial_order_deadlock_unlock_unheld_fail`).
+
+`--memory-leak-check` checks for leaks once every thread has run in symex,
+where the operational model's valid bits hold every thread's frees, and
+counts only executions that reach no HALT, as the default checks only
+schedules in which every thread ends; before, `--partial-order` added no
+check at the end and missed every leak (`partial_order_leak*`). Rejected
+with it: a free that symex runs before the object's allocation, which would
+set the valid bit again; a leak check that `abort()` or `exit()` runs after a
+spawn; `--no-reachable-memory-leak`, which reads the globals' final values;
+and `--deadlock-check`, which counts prefixes (`partial_order_reject_leak_*`).
 
 ### Phase 3 — traces and witnesses (1–2 weeks)
 
@@ -681,8 +692,13 @@ rejected (`partial_order_thread_arg_local*`). A local of any function or
 thread may be passed, and a thread's access after the function returns
 fails, as after main's block ends (`partial_order_thread_arg_callee_local*`,
 `partial_order_thread_arg_nested_local*`). `--data-races-check` claims races on a
-scalar local, but not on the hidden object that marks its lifetime; an array
-or struct local is still rejected under it (`partial_order_race_thread_arg_local*`).
+scalar local, but not on the hidden object that marks its lifetime
+(`partial_order_race_thread_arg_local*`). It claims them on an array or
+struct local too: an access through a pointer names the element its offset
+selects, or the field, so two accesses race only if those overlap. A
+statement that reads two parts of one is rejected
+(`partial_order_race_thread_arg_local_{array,struct}*`,
+`partial_order_reject_race_thread_arg_local_two_parts`).
 
 Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the
@@ -704,8 +720,7 @@ Symex runs main, and so its free, before the threads, so the operational
 model's valid bit cannot say when the object is live. Its allocation and
 each free write a hidden liveness object as events instead, and the
 validity check of an access or a free reads it, so a use or a free after
-another thread's free fails. `--memory-leak-check`, which reads the valid
-bits at the end of main, still rejects it (`partial_order_free_heap*`).
+another thread's free fails (`partial_order_free_heap*`).
 A thread that accessed a shared local of main only on one branch crashed
 symex, which found no type for the liveness object where the paths merge
 (`partial_order_thread_arg_local_branch*`).
@@ -721,9 +736,7 @@ be shared, through a global pointer or a thread argument. The operational
 model's size of the object is in the allocating thread's state alone, so
 the allocation also writes a hidden size object, which main writes nondet at
 its start, and a bounds check that symex runs before the allocation reads
-it as an event. `--memory-leak-check` rejects any allocation by a thread
-other than main, since the leak check reads the valid bits at the end of
-main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
+it as an event (`partial_order_*_heap_thread*`).
 
 Done, item 4, seventh part: a global pointer may be assigned a call's
 result. Symex records the pointer's targets at the call's return as at any

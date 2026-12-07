@@ -1,5 +1,0 @@
-CORE
-main.c
---partial-order --data-races-check
-^ERROR: --partial-order does not support checking data races on an array or struct local to main that a thread argument points to yet, at file .*main\.c line 12 column 3 function main$
-\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

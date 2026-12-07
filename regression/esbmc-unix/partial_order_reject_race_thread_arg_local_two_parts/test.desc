@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check
+^ERROR: --partial-order does not support checking data races on two parts of .*main@a.* read in one statement yet, at file .*main\.c line 5 column 3 function t$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

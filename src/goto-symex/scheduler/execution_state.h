@@ -536,9 +536,17 @@ public:
 
   /** --partial-order: record each heap object past the first \p before of
    *  dynamic_memory and, if a pointer's targets name it, its nondet contents,
-   *  size and liveness as writes. Aborts under --memory-leak-check if a
-   *  thread other than main allocates it. */
+   *  size and liveness as writes. */
   void record_allocations(size_t before);
+
+  /** Under --partial-order symex runs the threads one after another, so a
+   *  leak check is exact only before the first spawn. Aborts after it. */
+  void add_memory_leak_checks() override;
+
+  /** --partial-order: once every thread has run, check for leaks in each
+   *  execution that reaches no HALT, as the default does once every thread
+   *  has ended. */
+  void add_end_memory_leak_checks();
 
   /** --partial-order: write each shared heap object, as nondet contents, a
    *  nondet size and not live, at the start of main, so that a read before
@@ -580,9 +588,15 @@ public:
   std::set<expr2tc> shared_pointees(const expr2tc &ptr);
 
   /** --partial-order: the element or field \p part of a shared global, with
-   *  its indices renamed, or nil if \p part is the whole object or is not
-   *  reached by name. */
+   *  its indices renamed, or nil if \p part is the whole object. A part
+   *  reached through a pointer is named on \p pointee, the object the
+   *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
+
+  /** --partial-order: the element of the array \p pointee that \p root, a
+   *  dereference of the element type, names by its pointer's offset, or
+   *  nil. */
+  expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
 
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */
