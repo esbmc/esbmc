@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-06; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-07; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14038,6 +14038,20 @@ in the engine changed. The remaining cost is still spread over node creation and
 `rename` of the size-M merged value (see the callgrind entries above), so only
 item 2, a store that never builds the size-M value, goes below Θ(M) per store.
 Not done: item 2, SV-COMP, Bitwuzla, the Mode C proof.
+
+**Item 2, baseline re-measured on a clean build (2026-12-07, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `dad7c5d8c`).** Probe from
+`scripts/perf/s9785_probe.py` (eight stores, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`),
+whole-process wall time, one run each. `int` M = 128 / 512 0.71 / 2.52 s;
+`arr` M = 128 / 512 3.02 / 15.9 s. The growth reproduces and matches the
+2026-12-06 entry, so Q5 stays open. Every item 2 prototype so far (byte
+stores, one word `byte_update`, the unguarded store, the `simplify` memo) is
+recorded above as not kept; none was retried. The build needs
+`-DENABLE_BUNDLE_LIBC_32BIT=Off` here, because `clib32.goto` fails on
+`_Float16` in `neon.c` under the i386 target. Nothing in the engine changed.
+Next: item 2 needs a design that never builds the size-M merged value and
+that the encoder splits per member; `altera_jtaguart` is not in the tree.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
