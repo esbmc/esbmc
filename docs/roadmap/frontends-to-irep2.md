@@ -5536,3 +5536,23 @@ Mutation check: negating the predicates fails `github_8408_later_base_unsupporte
 lookup is not pinned by a test of its own. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 123. Seven Python function-symbol lookups read the IREP2 type (2026-12-07)
+
+Seven `get_type().is_code()` tests on looked-up function symbols now read
+`is_code_type(migrate_symbol_type(*sym))`: two in `converter_funcdef.cpp` (the returned-function-pointer
+check and `shared_signature`), three in `function_call/builder.cpp`, one in `python_lambda.cpp` and one in
+`list_type_inference.cpp`. These run on the Python frontend's own context, never on a CBMC binary (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 500 `python/*` programs
+(function, lambda, list, call and module tests) after masking pointer-derived names and the astgen
+directory; one program (`github_5444_dictcomp_list_param_fail`) differs only in comprehension-variable
+numbering, which also differs between two runs of the unchanged binary. Unit tests 1049/1049; 187 of 188
+Python regressions matching `lambda|callback|higher|function_value|hasattr|github_8408` pass, none fail
+(the last, `github_10672_lambda_split`, was cut by the 10-minute cap).
+
+Mutation check: inverting all seven predicates fails 61 of 208 `lambda|higher|function_value|hasattr|
+github_8408|list_comp|callback` tests. Individual sites were not shown to be pinned separately. No new test.
+
+Not changed: `python2goto.cpp`'s two `is_code()` filters, which run over the whole context while writing a
+goto binary. Not run: SV-COMP, other solvers, the full suite.
