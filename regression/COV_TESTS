@@ -2482,6 +2482,12 @@ regression/esbmc-unix/partial_order_incremental_bmc
 regression/esbmc-unix/partial_order_incremental_bmc_fail
 regression/esbmc-unix/partial_order_incremental_join
 regression/esbmc-unix/partial_order_incremental_join_fail
+regression/esbmc-unix/partial_order_k_induction
+regression/esbmc-unix/partial_order_k_induction_fail
+regression/esbmc-unix/partial_order_k_induction_unknown
+regression/esbmc-unix/partial_order_k_induction_parallel
+regression/esbmc-unix/partial_order_k_induction_parallel_fail
+regression/esbmc-unix/partial_order_reject_k_induction_parallel_scope
 regression/esbmc-unix/partial_order_loop_guard
 regression/esbmc-unix/partial_order_loop_guard_fail
 regression/esbmc-unix/partial_order_reject_interval_assert
@@ -3358,3 +3364,6 @@ regression/esbmc-unix/partial_order_deadlock_mutex_array
 regression/esbmc-unix/partial_order_deadlock_mutex_array_fail
 regression/esbmc-unix/partial_order_atomicity
 regression/esbmc-unix/partial_order_atomicity_fail
+regression/esbmc-unix/partial_order_lock_order
+regression/esbmc-unix/partial_order_lock_order_fail
+regression/esbmc-unix/partial_order_deadlock_unlock_unheld_fail

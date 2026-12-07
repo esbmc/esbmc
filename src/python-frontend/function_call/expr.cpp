@@ -3735,7 +3735,7 @@ function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
   {
     const symbolt *symbol = cached_find_symbol(func_symbol_id);
     const bool module_global = symbol && !symbol->is_type &&
-                               !symbol->get_type().is_code() &&
+                               !is_code_type(migrate_symbol_type(*symbol)) &&
                                call_["func"]["_type"] == "Attribute";
     return module_global ? converter_.module_alias_target(*symbol) : symbol;
   }
@@ -3744,7 +3744,8 @@ function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
   // find_symbol falls back to a module global of the method's name, which is
   // not the method; an inherited one is then found in the bases (#9817).
   const symbolt *symbol = cached_find_symbol(func_symbol_id);
-  return symbol && symbol->get_type().is_code() ? symbol : nullptr;
+  return symbol && is_code_type(migrate_symbol_type(*symbol)) ? symbol
+                                                              : nullptr;
 }
 
 bool function_call_expr::receiver_class_defines_method(
@@ -7621,7 +7622,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
     symbol_id var_sid = converter_.create_symbol_id();
     var_sid.set_object(func_name);
     symbolt *var_symbol = symbol_table.find_symbol(var_sid.to_string());
-    if (var_symbol && !var_symbol->get_type().is_code())
+    if (var_symbol && !is_code_type(migrate_symbol_type(*var_symbol)))
     {
       const nlohmann::json positional =
         converter_.keywords_as_positional(call_);
@@ -7643,7 +7644,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       {
         const symbolt *target_symbol =
           symbol_table.find_symbol(var_symbol->get_value().op0().identifier());
-        if (target_symbol && target_symbol->get_type().is_code())
+        if (target_symbol && is_code_type(migrate_symbol_type(*target_symbol)))
         {
           call.type() = to_code_type(target_symbol->get_type()).return_type();
           resolved = true;
@@ -7791,7 +7792,7 @@ code_typet function_call_expr::held_signature(
   for (const std::string &id : held.ids)
   {
     const symbolt *fn = converter_.find_symbol(id);
-    if (!fn || !fn->get_type().is_code())
+    if (!fn || !is_code_type(migrate_symbol_type(*fn)))
       throw std::runtime_error(
         unsupported +
         " before the functions it holds are defined is not supported");
