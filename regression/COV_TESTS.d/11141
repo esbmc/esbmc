@@ -8,3 +8,5 @@ regression/esbmc-unix/partial_order_sv_comp
 regression/esbmc-unix/partial_order_sv_comp_fail
 regression/esbmc-unix/partial_order_sv_comp_abort
 regression/esbmc-unix/partial_order_sv_comp_abort_fail
+regression/esbmc-unix/partial_order_sv_comp_loop_cut
+regression/esbmc-unix/partial_order_sv_comp_loop_cut_fail

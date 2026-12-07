@@ -386,8 +386,10 @@ splices in. #11284 encodes them (#11196; `partial_order_smt_symex*`). The
 900 s run still gave wrong `false` verdicts in `weaver`: the questions
 `--smt-symex-guard`, `--smt-symex-assume` and `--smt-thread-guard` ask during
 symex see the guards before the memory model rewrites them, so a join on a
-thread that aborted returned. `--sv-comp` no longer turns `--smt-symex-guard`
-on under `--partial-order` (`partial_order_sv_comp_abort*`), and
+thread that aborted, or was cut at its loop bound under `--incremental-bmc`,
+returned. `--sv-comp` no longer turns `--smt-symex-guard` on under
+`--partial-order` (`partial_order_sv_comp_abort*`,
+`partial_order_sv_comp_loop_cut*`), and
 `--partial-order` rejects those three flags and `--smt-symex-assert`
 (`partial_order_reject_smt_*`); `--smt-during-symex` alone gives
 the right verdicts.
