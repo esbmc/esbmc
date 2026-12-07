@@ -644,6 +644,10 @@ bool esbmc_parseoptionst::process_goto_program(
     bool is_k_induction =
       needs_k_induction_havoc(cmdline, options, ts_strategy_requested());
 
+    const bool ts_fallback_wanted =
+      ts_strategy_requested() &&
+      cmdline.getval("ts-fallback") == std::string("bidirectional");
+
     // Before interval analysis and the havoc, which then see one loop.
     if (ts_strategy_requested())
     {
@@ -716,6 +720,12 @@ bool esbmc_parseoptionst::process_goto_program(
       {
         reachable_state_invariants =
           assume_reachable_loop_states(goto_functions, ns, 10000);
+        if (ts_fallback_wanted)
+        {
+          ts_fallback_program = goto_functions;
+          ts_fallback_inductive_step_unsound = goto_k_induction(
+            ts_fallback_program, &context, checks_past_violation);
+        }
         disable_is_if_unsound(goto_k_induction(
           goto_functions,
           loop_entry_flags(ts_strategy_requested(), context),
@@ -876,6 +886,16 @@ bool esbmc_parseoptionst::process_goto_program(
       remove_unreachable(goto_functions, false);
 
     goto_functions.update();
+
+    if (ts_fallback_wanted)
+    {
+      goto_check(ns, options, ts_fallback_program);
+      if (!cmdline.isset("no-remove-no-op"))
+        remove_no_op(ts_fallback_program);
+      if (!(cmdline.isset("no-remove-unreachable") || checks_past_violation))
+        remove_unreachable(ts_fallback_program, false);
+      ts_fallback_program.update();
+    }
 
     answer_static_race_check(cmdline, goto_functions, context);
 
