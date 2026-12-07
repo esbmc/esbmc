@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-06; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-07; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14039,6 +14039,20 @@ in the engine changed. The remaining cost is still spread over node creation and
 item 2, a store that never builds the size-M value, goes below Θ(M) per store.
 Not done: item 2, SV-COMP, Bitwuzla, the Mode C proof.
 
+**Item 2, baseline re-measured on a clean build (2026-12-07, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `dad7c5d8c`).** Probe from
+`scripts/perf/s9785_probe.py` (eight stores, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`),
+whole-process wall time, one run each. `int` M = 128 / 512 0.71 / 2.52 s;
+`arr` M = 128 / 512 3.02 / 15.9 s. The growth reproduces and matches the
+2026-12-06 entry, so Q5 stays open. Every item 2 prototype so far (byte
+stores, one word `byte_update`, the unguarded store, the `simplify` memo) is
+recorded above as not kept; none was retried. The build needs
+`-DENABLE_BUNDLE_LIBC_32BIT=Off` here, because `clib32.goto` fails on
+`_Float16` in `neon.c` under the i386 target. Nothing in the engine changed.
+Next: item 2 needs a design that never builds the size-M merged value and
+that the encoder splits per member; `altera_jtaguart` is not in the tree.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14397,6 +14411,24 @@ The 60 tests matching `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`,
 non-address element (a nondet integer, a symbol's value) still builds the chain.
 Not done: SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new
 branches.
+
+**The fold, widened to a symbol element (2026-12-07, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, master `dad7c5d8c`).** An address table may now also
+hold `(uintptr_t)v` for a symbol `v` of an integer type, so
+`(T *)tab[i]` becomes a read of a pointer table whose such elements are
+`(T *)(uintptr_t)v`. The cast chain is then built once per such element, not
+once per cast. Probe: N globals, even table slots `(uintptr_t)&g_k`, odd slots
+`(uintptr_t)nondet_uint()`, C blocks `a = tab[nondet % N]; p = (int *)a; s +=
+*p`, `s != 123456789 || nondet_int()` asserted, `--no-slice` and the three flags
+of section 16.6, wall time, one run each, master / change, N, C = 8, 4 / 8, 8 /
+16, 4 / 16, 8: 0.83 / 0.53 s, 1.86 / 0.97 s, 0.96 / 0.88 s, 3.52 / 2.52 s; all
+`VERIFICATION FAILED` both ways. The gain is small because the odd slots keep
+their chains. `q6_uintptr_table_value_formula` has 41 `int_to_ptr` lines on
+master and 14 with the change; `q6_uintptr_table_value{,_fail}` and
+`q6_uintptr_table_value_stale{,_fail}` (the source variable reassigned after the
+store) keep their verdicts on both. Not done: SV-COMP, Bitwuzla, the full
+corpus, the Mode C proof of the new branches. A table element that is an
+arbitrary expression (not a symbol under one cast) still builds the chain.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

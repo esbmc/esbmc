@@ -190,6 +190,8 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 /// --partial-order runs each thread once and lets the solver order the shared
 /// accesses (#10990), so the interleaving explorers, the strategies with an
 /// inductive step and the checks that need a scheduler are out of its scope.
+/// --k-induction is accepted: a spawn disables its inductive step, as in the
+/// default mode, and the base case and forward condition remain.
 /// --slice-assumes would drop the memory model's constraints, which come first
 /// in the equation: the slicer's one reverse pass keeps an assumption only if
 /// a later step already reads one of its symbols.
@@ -202,7 +204,6 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
        {"schedule",
         "incremental-context-bound",
         "state-hashing",
-        "k-induction",
         "k-induction-parallel",
         "termination",
         "lock-order-check",
@@ -626,7 +627,8 @@ int esbmc_parseoptionst::do_partial_order(
   options.set_option("no-interval-symex-guard", true);
   if (
     options.get_bool_option("incremental-bmc") ||
-    options.get_bool_option("falsification"))
+    options.get_bool_option("falsification") ||
+    options.get_bool_option("k-induction"))
     return do_bmc_strategy(options, goto_functions);
   bmct bmc(goto_functions, options, context);
   return do_bmc(bmc);
