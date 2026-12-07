@@ -5557,7 +5557,22 @@ github_8408|list_comp|callback` tests. Individual sites were not shown to be pin
 Not changed: `python2goto.cpp`'s two `is_code()` filters, which run over the whole context while writing a
 goto binary. Not run: SV-COMP, other solvers, the full suite.
 
-## 124. Two Python function-pointer symbol tests read the IREP2 type (2026-12-07)
+## 124. Two Python function-pointer call tests read the IREP2 type (2026-12-07)
+
+The two `var_symbol->get_type().subtype().is_code()` tests in the indirect-call path of
+`get_function_call` (`converter_funcall.cpp`) now read
+`is_code_type(to_pointer_type(migrate_symbol_type(*var_symbol)).subtype)`. Both sit under the enclosing
+`var_symbol->get_type().is_pointer()` guard, so the pointer cast is total and the result is unchanged.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 160 `python/*` programs
+(lambda, callback, higher-order, function-value, function-pointer, hasattr) after masking timings,
+pointer-derived names and the astgen directory. Unit tests 1050/1050; 72 of 73 Python regressions matching
+`function_value|func_ptr|lambda|callback|higher` pass, none fail (the last was cut by the 9-minute cap).
+
+Mutation check: inverting both predicates fails `function_values`, `function_values_fail`, `lambda11`,
+`lambda14`, `lambda15` among others; the restored file passes these four. No new test.
+
+## 125. Two Python function-pointer symbol tests read the IREP2 type (2026-12-07)
 
 `resolve_lambda_call_result_type` in `converter_stmt.cpp` and `try_indirect_variable_call` in
 `function_call/expr.cpp` tested `get_type().is_pointer()` and `subtype().is_code()` on a looked-up
