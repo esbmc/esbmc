@@ -49,8 +49,9 @@ void python_lambda::handle_lambda_assignment(
 
   const symbolt *lambda_func_symbol = context_.find_symbol(rhs.identifier());
 
-  if (!lambda_func_symbol ||
-      !is_code_type(migrate_symbol_type(*lambda_func_symbol)))
+  if (
+    !lambda_func_symbol ||
+    !is_code_type(migrate_symbol_type(*lambda_func_symbol)))
   {
     throw std::runtime_error("Lambda function symbol does not have code type");
   }
