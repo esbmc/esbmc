@@ -3302,6 +3302,17 @@ exprt string_handler::read_tagged_str_receiver(
     converter_.get_location_from_decl(call_json));
 }
 
+/// Whether @p e reads a member chain of a symbol, as `self.b` does: reading it
+/// twice reads the same value.
+static bool is_member_of_symbol(const exprt &e)
+{
+  if (e.is_symbol())
+    return true;
+  if (e.is_member() || e.id() == "dereference")
+    return is_member_of_symbol(e.op0());
+  return false;
+}
+
 exprt string_handler::held_tagged_receiver(
   const exprt &receiver,
   const nlohmann::json &call_json,
@@ -3310,7 +3321,7 @@ exprt string_handler::held_tagged_receiver(
   // The receiver is read twice, so one that is not a symbol, such as the
   // result of `f().strip()`, is first held in a temporary where the call is
   // evaluated. A type probe is discarded, so it only needs the type.
-  if (receiver.is_symbol() || converter_.in_type_probe())
+  if (is_member_of_symbol(receiver) || converter_.in_type_probe())
     return receiver;
   if (!converter_.can_emit_operand_statement())
     throw std::runtime_error(refusal);

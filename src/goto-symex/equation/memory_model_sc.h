@@ -33,6 +33,8 @@
 /// rwlock's read trylock, only if a write lock is held.
 /// Two read locks of a rwlock need no release between them, and a rwlock
 /// is released only by the thread that holds it.
+/// An unlock that carries a symbol in its rhs, as one the operational model
+/// of --lock-order-check checks does, defines it as whether its mutex is held.
 /// Without \p deadlocks, an execution in which a thread waits forever for a
 /// lock is not one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
@@ -127,6 +129,7 @@ protected:
   void thread_order();
   void atomic_sections();
   void mutexes();
+  void checked_unlocks();
   void constrain(const expr2tc &cond, const eventt &about);
 
 private:

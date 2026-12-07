@@ -161,6 +161,32 @@ static void report_base_case_end(
 }
 #endif
 
+/// Returns -1 when the child process can start its steps, otherwise the exit
+/// code it ends with.
+int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
+{
+  get_command_line_options(options);
+
+  if (get_goto_program(options, goto_functions))
+    return 6;
+
+  if (cmdline.isset("show-claims"))
+  {
+    const namespacet ns(context);
+    show_claims(ns, goto_functions);
+    return 0;
+  }
+
+  if (set_claims(goto_functions))
+    return 7;
+
+  if (
+    options.get_bool_option("partial-order") &&
+    prepare_partial_order(options, goto_functions))
+    return 1;
+  return -1;
+}
+
 // This is the parallel version of k-induction algorithm.
 // This is an old implementation and should be revisited sometime in the
 // future.
@@ -228,22 +254,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
   if (process_type != PARENT)
   {
-    // Get full set of options
-    get_command_line_options(options);
-
-    // Generate goto functions and set claims
-    if (get_goto_program(options, goto_functions))
-      return 6;
-
-    if (cmdline.isset("show-claims"))
-    {
-      const namespacet ns(context);
-      show_claims(ns, goto_functions);
-      return 0;
-    }
-
-    if (set_claims(goto_functions))
-      return 7;
+    const int status = build_k_induction_child_program(options);
+    if (status >= 0)
+      return status;
   }
 
   // Get max number of iterations
