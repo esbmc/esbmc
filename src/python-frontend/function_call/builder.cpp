@@ -14,6 +14,7 @@
 #include <util/lang/c_types.h>
 #include <util/lang/python_types.h>
 #include <util/message/message.h>
+#include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <python-frontend/python_expr_builder.h>
@@ -2039,7 +2040,8 @@ function_call_builder::instance_class_name(const nlohmann::json &node) const
     const symbolt *base_class = converter_.find_symbol("tag-" + base);
     const std::string attr = node["attr"].get<std::string>();
     if (
-      base.empty() || !base_class || !base_class->get_type().is_struct() ||
+      base.empty() || !base_class ||
+      !is_struct_type(migrate_symbol_type(*base_class)) ||
       !to_struct_type(base_class->get_type()).has_component(attr))
       return "";
     type = to_struct_type(base_class->get_type()).get_component(attr).type();

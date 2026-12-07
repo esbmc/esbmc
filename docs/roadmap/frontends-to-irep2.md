@@ -5594,3 +5594,24 @@ exactly) fails under that mutation, because the result variable becomes `double`
 not pinned by a test and was not shown to be reachable by the inputs tried.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 126. Four Python class-symbol struct tests read the IREP2 type (2026-12-07)
+
+Four `get_type().is_struct()` tests on a looked-up `tag-<class>` symbol now read
+`is_struct_type(migrate_symbol_type(*sym))`: `make_enum_member_struct_expr` (`converter_class.cpp`), the
+stored-attribute scan in `converter_funcdef.cpp`, the class lookup in `function_call/expr.cpp` and the
+attribute-type lookup in `function_call/builder.cpp`. The guards and short-circuit order are unchanged; the
+struct components are still read through the legacy type after the test. These run on the Python
+frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 352 of 400 `python/*`
+programs (class, enum, self, attribute, inherit, init) after masking the astgen directory and
+pointer-derived names; the other 48 (dataclass, deque, getitem and similar) differ between two runs of the
+unchanged binary, and none of them differs more under the change. Python regressions matching
+`enum|class[0-9]|inherit|self|dataclass_post` pass 146 of 148; `class10` and `class12` need `--bitwuzla` (§121).
+
+Mutation check: inverting the four predicates fails `harness_enum_eq`, `harness_enum_eq_fail`,
+`irep2_only_class_attr_append`, `irep2_only_class_attr_append_fail` and `tagged_attr_store_nested`, which
+pass on the real change. The `converter_funcdef.cpp` site was not shown to be pinned on its own. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.

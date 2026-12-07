@@ -26,7 +26,7 @@ exprt python_converter::make_enum_member_struct_expr(
 {
   // Get the struct type for the enum class (e.g. tag-TrafficLight)
   const symbolt *type_sym = symbol_table_.find_symbol("tag-" + class_name);
-  if (!type_sym || !type_sym->get_type().is_struct())
+  if (!type_sym || !is_struct_type(migrate_symbol_type(*type_sym)))
   {
     log_error("Enum class '{}' has no struct type in symbol table", class_name);
     abort();
