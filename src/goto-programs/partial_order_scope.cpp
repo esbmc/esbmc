@@ -45,11 +45,14 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_rwlock_tryrdlock",
     "pthread_rwlock_trywrlock",
     "pthread_rwlock_unlock",
-    // What the C frontend renames them to without --deadlock-check.
+    // What the C frontend renames them to by default ...
     "pthread_join_noswitch",
     "pthread_mutex_lock_noassert",
     "pthread_mutex_unlock_noassert",
-    // ... and with it.
+    // ... with --lock-order-check.
+    "pthread_mutex_lock_nocheck",
+    "pthread_mutex_unlock_nocheck",
+    // ... and with --deadlock-check.
     "pthread_join_switch",
     "pthread_mutex_lock_check",
     "pthread_mutex_unlock_check",

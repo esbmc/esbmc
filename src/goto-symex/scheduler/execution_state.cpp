@@ -188,6 +188,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   shared_locals = ex.shared_locals;
   lock_waits = ex.lock_waits;
   try_locks = ex.try_locks;
+  held_claims = ex.held_claims;
 
   CS_number = ex.CS_number;
 
@@ -2044,8 +2045,8 @@ bool execution_statet::partial_order_mutex(
   const code_function_call2t &call = to_code_function_call2t(instruction.code);
   if (!partial_order || !is_symbol2t(call.function))
     return false;
-  const lock_callt kind =
-    lock_call(to_symbol2t(call.function).thename.as_string());
+  const std::string &name = to_symbol2t(call.function).thename.as_string();
+  const lock_callt kind = lock_call(name);
   if (kind == lock_callt::none)
     return false;
 
@@ -2059,9 +2060,10 @@ bool execution_statet::partial_order_mutex(
     else
     {
       if (kind == lock_callt::unlock || wait)
-        for (const auto &[cond, mutex] : mutexes)
-          target->event(
-            and_guard(cond), symex_targett::UNLOCK, mutex, cur_state->source);
+        record_unlocks(
+          mutexes,
+          name == "c:@F@pthread_mutex_unlock_nocheck" ||
+            name == "c:@F@pthread_mutex_unlock_check");
       if (kind != lock_callt::unlock)
       {
         wait_forever_at_lock();
@@ -2078,6 +2080,31 @@ bool execution_statet::partial_order_mutex(
   }
   cur_state->source.pc++;
   return true;
+}
+
+void execution_statet::record_unlocks(
+  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  bool checked)
+{
+  for (const auto &[cond, mutex] : mutexes)
+    target->event(
+      and_guard(cond),
+      symex_targett::UNLOCK,
+      mutex,
+      cur_state->source,
+      checked ? claim_held(cond) : expr2tc());
+}
+
+expr2tc execution_statet::claim_held(const expr2tc &cond)
+{
+  expr2tc held = symbol2tc(
+    get_bool_type(), "__ESBMC_po_held$" + std::to_string(held_claims++));
+  // An L2 name, which claim() leaves as it is.
+  cur_state->rename(held);
+  claim(
+    is_true(cond) ? held : implies2tc(cond, held),
+    "must hold lock upon unlock");
+  return held;
 }
 
 expr2tc execution_statet::and_guard(const expr2tc &cond) const

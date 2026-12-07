@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --k-induction-parallel
+^ERROR: --partial-order does not support a mutex that is not a global yet, at file .*main\.c line 8 
+^VERIFICATION UNKNOWN$

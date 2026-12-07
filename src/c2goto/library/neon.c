@@ -4,6 +4,8 @@
  * - min/max and bitwise select: vmax(q), vmin(q) and vbsl(q);
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
+ * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
+ * - narrowing: vmovn, vqmovn, vqmovun and vshrn_n;
  * - extracts: vext(q).
  *
  * arm_neon.h lowers vld1q_u8, vst2_f32 and the rest to type-generic
@@ -487,6 +489,190 @@ __esbmc_neon_q __ESBMC_neon_vshll_n_v(__esbmc_neon_d a, int n, int type)
 __ESBMC_HIDE:;
   __esbmc_neon_q r;
   __ESBMC_neon_widen(&r, &a, &a, type, 0, n);
+  return r;
+}
+
+/* Lane j of the result is lane j of x shifted left by n, modulo the lane
+ * width, or right by n: logically for an unsigned lane, arithmetically for a
+ * signed one. clang has checked that n is from 0 to the width - 1 for a left
+ * shift and from 1 to the width for a right one, which leaves 0 or the sign
+ * bits. */
+#define __ESBMC_NEON_SHIFT_LANE(j)                                             \
+  if ((j) < lanes)                                                             \
+    z[j] = !right        ? (ET)((uint64_t)(EU)x[j] << n)                       \
+           : n < bits    ? (ET)(x[j] >> n)                                     \
+           : is_unsigned ? (ET)0                                               \
+                         : (ET)(x[j] >> (bits - 1));
+
+#define __ESBMC_NEON_SHIFT_W(T, U, W)                                          \
+  {                                                                            \
+    typedef T ET;                                                              \
+    typedef U EU;                                                              \
+    typedef T V __attribute__((vector_size(W)));                               \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(T), bits = 8 * sizeof(T);                           \
+    V x = __builtin_bit_cast(V, *(Q *)a);                                      \
+    V z;                                                                       \
+    __ESBMC_NEON_REP16(__ESBMC_NEON_SHIFT_LANE, 0)                             \
+    *(Q *)r = __builtin_bit_cast(Q, z);                                        \
+  }
+
+#define __ESBMC_NEON_SHIFT(S, U)                                               \
+  {                                                                            \
+    if (is_unsigned)                                                           \
+    {                                                                          \
+      if (type & 0x20)                                                         \
+        __ESBMC_NEON_SHIFT_W(U, U, 16)                                         \
+      else                                                                     \
+        __ESBMC_NEON_SHIFT_W(U, U, 8)                                          \
+    }                                                                          \
+    else if (type & 0x20)                                                      \
+      __ESBMC_NEON_SHIFT_W(S, U, 16)                                           \
+    else                                                                       \
+      __ESBMC_NEON_SHIFT_W(S, U, 8)                                            \
+  }
+
+/* Write to r the vector at a with each lane shifted left, or right, by n. */
+void __ESBMC_neon_shift(void *r, const void *a, int n, int type, int right)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10;
+  switch (type & 0xf)
+  {
+  case 0: /* Int8 */
+    __ESBMC_NEON_SHIFT(int8_t, uint8_t)
+    break;
+  case 1: /* Int16 */
+    __ESBMC_NEON_SHIFT(int16_t, uint16_t)
+    break;
+  case 2: /* Int32 */
+    __ESBMC_NEON_SHIFT(int32_t, uint32_t)
+    break;
+  case 3: /* Int64 */
+    __ESBMC_NEON_SHIFT(int64_t, uint64_t)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_SHIFT_FN(name, V, right)                                  \
+  V __ESBMC_neon_##name(V a, int n, int type)                                  \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_shift(&r, &a, n, type, right);                                \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_SHIFT_FN(vshl_n_v, __esbmc_neon_d, 0)
+__ESBMC_NEON_SHIFT_FN(vshlq_n_v, __esbmc_neon_q, 0)
+__ESBMC_NEON_SHIFT_FN(vshr_n_v, __esbmc_neon_d, 1)
+__ESBMC_NEON_SHIFT_FN(vshrq_n_v, __esbmc_neon_q, 1)
+
+/* Lane j of the D result is lane j of the Q vector x shifted right by n and
+ * truncated to the narrow type, or saturated to it. Truncation keeps the low
+ * bits, as a conversion to the unsigned narrow type does. */
+#define __ESBMC_NEON_NARROW_LANE(j)                                            \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    W w = x[j] >> n;                                                           \
+    z[j] = !saturate ? (N)(UN)w : w < lo ? (N)lo : w > hi ? (N)hi : (N)w;      \
+  }
+
+#define __ESBMC_NEON_NARROW(NT, UNT, WT)                                       \
+  {                                                                            \
+    typedef NT N;                                                              \
+    typedef UNT UN;                                                            \
+    typedef WT W;                                                              \
+    typedef NT VN __attribute__((vector_size(8)));                             \
+    typedef WT VW __attribute__((vector_size(16)));                            \
+    int lanes = 8 / sizeof(NT);                                                \
+    UN umax = ~(UN)0;                                                          \
+    int is_signed = (N)umax < 0;                                               \
+    W hi = is_signed ? (W)(umax >> 1) : (W)umax;                               \
+    W lo = is_signed ? -hi - 1 : 0;                                            \
+    VW x = __builtin_bit_cast(VW, *(__esbmc_neon_q *)a);                       \
+    VN z;                                                                      \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_NARROW_LANE, 0)                             \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_NARROW_LANE, 4)                             \
+    *(__esbmc_neon_d *)r = __builtin_bit_cast(__esbmc_neon_d, z);              \
+  }
+
+/* Write to r the Q vector at a narrowed after a right shift by n: truncated,
+ * or saturated to the narrow type, which the NeonTypeFlags code names. The
+ * wide lanes are signed when the narrow ones are, or when from_signed. */
+void __ESBMC_neon_narrow(
+  void *r,
+  const void *a,
+  int type,
+  int n,
+  int saturate,
+  int from_signed)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10;
+  switch (type & 0xf)
+  {
+  case 0: /* Int8 */
+    if (!is_unsigned)
+      __ESBMC_NEON_NARROW(int8_t, uint8_t, int16_t)
+    else if (from_signed)
+      __ESBMC_NEON_NARROW(uint8_t, uint8_t, int16_t)
+    else
+      __ESBMC_NEON_NARROW(uint8_t, uint8_t, uint16_t)
+    break;
+  case 1: /* Int16 */
+    if (!is_unsigned)
+      __ESBMC_NEON_NARROW(int16_t, uint16_t, int32_t)
+    else if (from_signed)
+      __ESBMC_NEON_NARROW(uint16_t, uint16_t, int32_t)
+    else
+      __ESBMC_NEON_NARROW(uint16_t, uint16_t, uint32_t)
+    break;
+  case 2: /* Int32 */
+    if (!is_unsigned)
+      __ESBMC_NEON_NARROW(int32_t, uint32_t, int64_t)
+    else if (from_signed)
+      __ESBMC_NEON_NARROW(uint32_t, uint32_t, int64_t)
+    else
+      __ESBMC_NEON_NARROW(uint32_t, uint32_t, uint64_t)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+__esbmc_neon_d __ESBMC_neon_vmovn_v(__esbmc_neon_q a, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_d r;
+  __ESBMC_neon_narrow(&r, &a, type, 0, 0, 0);
+  return r;
+}
+
+__esbmc_neon_d __ESBMC_neon_vshrn_n_v(__esbmc_neon_q a, int n, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_d r;
+  __ESBMC_neon_narrow(&r, &a, type, n, 0, 0);
+  return r;
+}
+
+__esbmc_neon_d __ESBMC_neon_vqmovn_v(__esbmc_neon_q a, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_d r;
+  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 0);
+  return r;
+}
+
+/* vqmovun_s16 and the rest saturate signed lanes to the unsigned type. */
+__esbmc_neon_d __ESBMC_neon_vqmovun_v(__esbmc_neon_q a, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_d r;
+  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 1);
   return r;
 }
 

@@ -13,12 +13,14 @@
 #include <limits>
 #include <sstream>
 
-/// Exit codes as for ts_enginet::bmc.
+/// Exit codes as for ts_enginet::bmc; -1 when PDR is inconclusive, with the
+/// reason in \p unknown_reason.
 static int run_pdr(
   const transition_systemt &ts,
   const namespacet &ns,
   optionst &options,
-  uint64_t max_k)
+  uint64_t max_k,
+  std::string &unknown_reason)
 {
   ts_pdrt pdr(ts, ns, options);
   unsigned depth = 0;
@@ -42,9 +44,8 @@ static int run_pdr(
   case ts_pdrt::resultt::unknown:
     break;
   }
-  log_status("PDR: {}", pdr.reason);
-  log_fail("\nVERIFICATION UNKNOWN");
-  return 0;
+  unknown_reason = pdr.reason;
+  return -1;
 }
 
 /// Exit codes as for ts_enginet::bmc.
@@ -124,6 +125,25 @@ bool esbmc_parseoptionst::ts_strategy_requested() const
          cmdline.isset("ts-bmc") || cmdline.isset("ts-pdr");
 }
 
+int esbmc_parseoptionst::do_ts_fallback(
+  optionst &options,
+  goto_functionst &goto_functions,
+  const std::string &reason)
+{
+  if (cmdline.getval("ts-fallback") == std::string("bidirectional"))
+  {
+    log_status("{}; falling back to bidirectional k-induction", reason);
+    options.set_option("bidirectional", true);
+    config.options.set_option("bidirectional", true);
+    options.set_option(
+      "disable-inductive-step", ts_fallback_inductive_step_unsound);
+    return do_bmc_strategy(options, ts_fallback_program);
+  }
+  log_status("{}; falling back to BMC", reason);
+  options.set_option("disable-inductive-step", true);
+  return do_bmc_strategy(options, goto_functions);
+}
+
 int esbmc_parseoptionst::do_ts_strategy(
   optionst &options,
   goto_functionst &goto_functions)
@@ -137,17 +157,14 @@ int esbmc_parseoptionst::do_ts_strategy(
   {
     if (cmdline.isset("ts-check"))
       log_result("TS-CHECK rejected");
-    else
+    const bool falls_back =
+      cmdline.getval("ts-fallback") != std::string("none");
+    if (falls_back)
+      return do_ts_fallback(options, goto_functions, "Not a transition system");
+    if (!cmdline.isset("ts-check"))
       log_status("Not a transition system");
-    if (
-      cmdline.isset("ts-check") || cmdline.isset("ts-no-fallback") ||
-      cmdline.isset("ts-btor2"))
-    {
-      log_result("VERIFICATION UNKNOWN");
-      return 0;
-    }
-    options.set_option("disable-inductive-step", true);
-    return do_bmc_strategy(options, goto_functions);
+    log_result("VERIFICATION UNKNOWN");
+    return 0;
   }
   if (!cmdline.isset("ts-no-live-filter"))
     slice_transition_system(ts);
@@ -201,7 +218,17 @@ int esbmc_parseoptionst::do_ts_strategy(
   namespacet ns(context);
 
   if (cmdline.isset("ts-pdr"))
-    return run_pdr(ts, ns, options, max_k);
+  {
+    std::string reason;
+    const int rc = run_pdr(ts, ns, options, max_k, reason);
+    if (rc >= 0)
+      return rc;
+    if (cmdline.getval("ts-fallback") != std::string("none"))
+      return do_ts_fallback(options, goto_functions, "PDR: " + reason);
+    log_status("PDR: {}", reason);
+    log_fail("\nVERIFICATION UNKNOWN");
+    return 0;
+  }
 
   if (cmdline.isset("ts-fresh-solver"))
     return run_fresh_solver(ts, ns, options, max_k);

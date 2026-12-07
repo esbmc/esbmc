@@ -3,7 +3,8 @@
 **Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, the leak check and `--k-induction` in review. Phase 0 is
+decision; `--lock-order-check`, the leak check, `--k-induction` and
+`--k-induction-parallel` in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -218,6 +219,13 @@ another thread's write between them. Only event objects are checked, since
 symex renames the operational model's state in thread order
 (`partial_order_atomicity*`).
 
+`--lock-order-check` is accepted. Its operational model asserts at each
+`pthread_mutex_unlock` that the mutex is held, and so does
+`--deadlock-check`'s; symex records that claim with the UNLOCK event, and
+the memory model states that some lock of the mutex has no release between
+it and the unlock (`partial_order_lock_order*`,
+`partial_order_deadlock_unlock_unheld_fail`).
+
 `--memory-leak-check` checks for leaks once every thread has run in symex,
 where the operational model's valid bits hold every thread's frees, and
 counts only executions that reach no HALT, as the default checks only
@@ -374,9 +382,11 @@ arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
 slicer now counts that read, where it had dropped the stores to the array
 (`partial_order_incremental_join*`). `--k-induction` runs too: the spawn
 turns its inductive step off, as in the default mode, so it runs the base case
-and the forward condition (`partial_order_k_induction*`);
-`--k-induction-parallel` is still rejected. The SV-COMP wrapper's concurrency
-path is the next step towards a benchexec run.
+and the forward condition (`partial_order_k_induction*`). So does
+`--k-induction-parallel`, whose forked processes each run the scope check on
+the program they build; a rejected program ends as `VERIFICATION UNKNOWN`, as
+a frontend error does there (`partial_order_k_induction_parallel*`). The
+SV-COMP wrapper's concurrency path is the next step towards a benchexec run.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints
