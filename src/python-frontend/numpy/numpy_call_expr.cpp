@@ -6858,9 +6858,9 @@ static void diagonal_eigen_pairs(
   }
 }
 
-// eig of a real matrix whose eigenvalues are real: the eigenvalues, and unit
-// eigenvectors as the columns of the second result. A diagonal matrix keeps
-// its entries and the identity, as LAPACK's dgeev leaves it.
+// eig of a real matrix: the eigenvalues, and unit eigenvectors as the columns
+// of the second result. A diagonal matrix keeps its entries and the identity,
+// as LAPACK's dgeev leaves it.
 exprt numpy_call_expr::eigen_decomposition(
   const std::vector<std::vector<double>> &m)
 {
@@ -7168,9 +7168,8 @@ exprt numpy_call_expr::clustered_eigen_pairs(
     constant_matrix_entries(m), values, columns, std::nullopt);
 }
 
-// eig of a real matrix too close to repeated for dense_eigen_pairs: the
-// eigenvalues as squared_eigenvalues bounds them, each with a vector that
-// squared_column bounds, which may depend on the others'.
+// eig of a real matrix too close to repeated for dense_eigen_pairs. The second
+// column of a conjugate pair is built from the first.
 exprt numpy_call_expr::squared_eigen_pairs(
   const std::vector<std::vector<double>> &m)
 {
