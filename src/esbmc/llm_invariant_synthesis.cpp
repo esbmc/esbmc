@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 
@@ -46,6 +47,38 @@ struct claim_ownert
 {
   size_t loop;
   expr2tc expr;
+};
+
+/// The check's BMC run, keeping each violated claim's counterexample by the
+/// claim's instruction so the feedback can show the states that refute it.
+class tracing_bmct : public bmct
+{
+public:
+  using bmct::bmct;
+  std::map<unsigned, goto_tracet> traces;
+
+protected:
+  void report_multi_property_trace(
+    const smt_resultt &res,
+    const std::vector<witness_recordt> &witnesses,
+    enumeration_stop_reasont,
+    const std::string &,
+    bool) override
+  {
+    if (res != P_SATISFIABLE || witnesses.empty())
+      return;
+    const goto_tracet &trace = witnesses.front().trace;
+    for (const goto_trace_stept &step : trace.steps)
+      if (step.is_assert() && !step.guard)
+      {
+        std::lock_guard lock(mutex);
+        traces.emplace(step.pc->location_number, trace);
+        return;
+      }
+  }
+
+private:
+  std::mutex mutex;
 };
 
 struct check_resultt
@@ -134,6 +167,9 @@ public:
       run_options.set_option(unwanted, false);
     run_options.set_option("multi-property", true);
     run_options.set_option("base-case", true);
+    // Slicing drops the body's writes from a step's counterexample, and the
+    // feedback shows the state that iteration reaches.
+    run_options.set_option("no-slice", true);
     // shortcut: every labelled loop is cut, but a loop the renderer does not
     // label (one in a hidden body, or recursion) runs one iteration here, so
     // a conjunct can pass the check and fail in the caller's run, which then
@@ -272,6 +308,7 @@ public:
   {
     goto_functionst copy = goto_functions;
     std::map<unsigned, std::vector<claim_ownert>> owners;
+    std::map<unsigned, goto_tracet> traces;
     std::string error;
     {
       const quiett quiet;
@@ -281,8 +318,9 @@ public:
       goto_functionst::property_verdicts.clear();
       try
       {
-        bmct bmc(copy, run_options, context);
+        tracing_bmct bmc(copy, run_options, context);
         bmc.start_bmc();
+        traces = std::move(bmc.traces);
       }
       catch (const std::exception &e)
       {
@@ -313,11 +351,15 @@ public:
         const auto owned = owners.find(row.loc.instruction);
         if (owned == owners.end())
           return refute_all(candidates);
+        const auto trace = traces.find(row.loc.instruction);
         for (const claim_ownert &o : owned->second)
           result.refuted.push_back(
             {o,
-             base ? "does not hold when the loop is first reached"
-                  : "is not preserved by one iteration of the loop body"});
+             (base ? "does not hold when the loop is first reached"
+                   : "is not preserved by one iteration of the loop body") +
+               (trace == traces.end()
+                  ? std::string()
+                  : refuting_states(o.loop, trace->second, base))});
         continue;
       }
       // A cut loop or recursion leaves the check incomplete.
@@ -335,6 +377,52 @@ public:
       result.unproved.push_back(s.str());
     }
     return result;
+  }
+
+  /// The program's values in @p trace at the loop head, then, for an
+  /// inductive step, after the iteration that broke the conjunct.
+  std::string
+  refuting_states(size_t loop, const goto_tracet &trace, bool base_case) const
+  {
+    const functiont &f = function_of(loops[loop]);
+    std::map<irep_idt, std::string> names;
+    for (const auto &[name, symbol] : f.rendered.scope)
+      names.emplace(to_symbol2t(symbol).thename, name);
+
+    // The step-case assumes follow the havoc, so what is written after them
+    // is the body's iteration.
+    std::map<std::string, std::string> head, body, *state = &head;
+    for (const goto_trace_stept &step : trace.steps)
+    {
+      if (
+        step.is_assume() &&
+        step.pc->location.comment() == "loop invariant step case")
+        state = &body;
+      if (
+        !step.is_assignment() || is_nil_expr(step.value) ||
+        !is_constant_expr(step.value) || !is_symbol2t(step.original_lhs))
+        continue;
+      const auto name = names.find(to_symbol2t(step.original_lhs).thename);
+      if (name != names.end())
+        (*state)[name->second] =
+          llm::render_expr(step.value, f.rendered.scope, ns);
+    }
+    if (head.empty())
+      return "";
+    if (base_case)
+      return ", e.g. with `" + join(head) + "`";
+    std::map<std::string, std::string> after = head;
+    for (const auto &[name, value] : body)
+      after[name] = value;
+    return ", e.g. from `" + join(head) + "` to `" + join(after) + "`";
+  }
+
+  static std::string join(const std::map<std::string, std::string> &state)
+  {
+    std::string out;
+    for (const auto &[name, value] : state)
+      out += (out.empty() ? "" : ", ") + name + " = " + value;
+    return out;
   }
 
   /// Check @p candidates, dropping refuted conjuncts until the rest are
@@ -431,13 +519,17 @@ public:
     program.update();
   }
 
-  std::string render(const loopt &loop, const expr2tc &e) const
+  const functiont &function_of(const loopt &loop) const
   {
-    const functiont &f = *std::find_if(
+    return *std::find_if(
       functions.begin(), functions.end(), [&](const functiont &g) {
         return g.id == loop.function;
       });
-    return llm::render_expr(e, f.rendered.scope, ns);
+  }
+
+  std::string render(const loopt &loop, const expr2tc &e) const
+  {
+    return llm::render_expr(e, function_of(loop).rendered.scope, ns);
   }
 
 private:
