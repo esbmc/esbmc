@@ -14430,6 +14430,25 @@ store) keep their verdicts on both. Not done: SV-COMP, Bitwuzla, the full
 corpus, the Mode C proof of the new branches. A table element that is an
 arbitrary expression (not a symbol under one cast) still builds the chain.
 
+**The fold, widened to an offset element (2026-12-07, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, master `2f69388c6`).** An address-table element may
+also be `(uintptr_t)&v + c` or `- c` for a constant `c`, so a table of
+interior addresses folds like a table of base addresses. The cast is applied to
+the sum once per element. Probe: N globals, `tab[k] = (uintptr_t)&g_k + 4 * (k %
+2)`, C blocks `a = tab[nondet % N]; p = (int *)a; s += (int)(uintptr_t)p`,
+`s != 123456789 || nondet_int()` asserted, `--no-slice` and the three flags of
+section 16.6, "Runtime decision procedure", one run each, master / change, N, C
+= 8, 4 / 16, 4 / 16, 8: 3.69 / 0.86 s, 45.6 / 4.09 s, 138.7 / 14.3 s; all
+`VERIFICATION SUCCESSFUL` both ways. `q6_uintptr_table_offset_formula` has 41
+`int_to_ptr` lines on master and 14 with the change, and fails its regex on
+master. `q6_uintptr_table_offset{,_fail}` and `q6_uintptr_table_offset_stale_fail`
+keep their verdicts on both. The 65 tests matching `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*`, `github_9221*`, `github_9785_{push,formula}*` and
+`github_2673*` pass. A base that is `&a[i]` or `&s.m` (an `address_of` of
+anything but a symbol) is not recognised, and an element that is any other
+expression still builds the chain. Not done: SV-COMP, Bitwuzla, the full
+corpus, the Mode C proof of the new branches.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
