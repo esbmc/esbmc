@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 
@@ -46,6 +47,38 @@ struct claim_ownert
 {
   size_t loop;
   expr2tc expr;
+};
+
+/// The check's BMC run, keeping each violated claim's counterexample by the
+/// claim's instruction so the feedback can show the states that refute it.
+class tracing_bmct : public bmct
+{
+public:
+  using bmct::bmct;
+  std::map<unsigned, goto_tracet> traces;
+
+protected:
+  void report_multi_property_trace(
+    const smt_resultt &res,
+    const std::vector<witness_recordt> &witnesses,
+    enumeration_stop_reasont,
+    const std::string &,
+    bool) override
+  {
+    if (res != P_SATISFIABLE || witnesses.empty())
+      return;
+    const goto_tracet &trace = witnesses.front().trace;
+    for (const goto_trace_stept &step : trace.steps)
+      if (step.is_assert() && !step.guard)
+      {
+        std::lock_guard lock(mutex);
+        traces.emplace(step.pc->location_number, trace);
+        return;
+      }
+  }
+
+private:
+  std::mutex mutex;
 };
 
 struct check_resultt
@@ -272,6 +305,7 @@ public:
   {
     goto_functionst copy = goto_functions;
     std::map<unsigned, std::vector<claim_ownert>> owners;
+    std::map<unsigned, goto_tracet> traces;
     std::string error;
     {
       const quiett quiet;
@@ -281,8 +315,9 @@ public:
       goto_functionst::property_verdicts.clear();
       try
       {
-        bmct bmc(copy, run_options, context);
+        tracing_bmct bmc(copy, run_options, context);
         bmc.start_bmc();
+        traces = std::move(bmc.traces);
       }
       catch (const std::exception &e)
       {
@@ -313,11 +348,15 @@ public:
         const auto owned = owners.find(row.loc.instruction);
         if (owned == owners.end())
           return refute_all(candidates);
+        const auto trace = traces.find(row.loc.instruction);
         for (const claim_ownert &o : owned->second)
           result.refuted.push_back(
             {o,
-             base ? "does not hold when the loop is first reached"
-                  : "is not preserved by one iteration of the loop body"});
+             (base ? "does not hold when the loop is first reached"
+                   : "is not preserved by one iteration of the loop body") +
+               (trace == traces.end()
+                  ? std::string()
+                  : refuting_state(o.loop, trace->second, base))});
         continue;
       }
       // A cut loop or recursion leaves the check incomplete.
@@ -335,6 +374,40 @@ public:
       result.unproved.push_back(s.str());
     }
     return result;
+  }
+
+  /// The program's values in @p trace at the loop head: for an inductive step,
+  /// the state the havoc picked, from which one iteration breaks the conjunct.
+  std::string
+  refuting_state(size_t loop, const goto_tracet &trace, bool base_case) const
+  {
+    const functiont &f = function_of(loops[loop]);
+    std::map<irep_idt, std::string> names;
+    for (const auto &[name, symbol] : f.rendered.scope)
+      names.emplace(to_symbol2t(symbol).thename, name);
+
+    std::map<std::string, std::string> head;
+    for (const goto_trace_stept &step : trace.steps)
+    {
+      // The step-case assumes follow the havoc; what comes after is the body.
+      if (
+        step.is_assume() &&
+        step.pc->location.comment() == "loop invariant step case")
+        break;
+      if (
+        !step.is_assignment() || is_nil_expr(step.value) ||
+        !is_constant_expr(step.value) || !is_symbol2t(step.original_lhs))
+        continue;
+      const auto name = names.find(to_symbol2t(step.original_lhs).thename);
+      if (name != names.end())
+        head[name->second] = llm::render_expr(step.value, f.rendered.scope, ns);
+    }
+    std::string out;
+    for (const auto &[name, value] : head)
+      out += (out.empty() ? "" : ", ") + name + " = " + value;
+    if (out.empty())
+      return "";
+    return (base_case ? ", e.g. with `" : ", e.g. from `") + out + "`";
   }
 
   /// Check @p candidates, dropping refuted conjuncts until the rest are
@@ -431,13 +504,17 @@ public:
     program.update();
   }
 
-  std::string render(const loopt &loop, const expr2tc &e) const
+  const functiont &function_of(const loopt &loop) const
   {
-    const functiont &f = *std::find_if(
+    return *std::find_if(
       functions.begin(), functions.end(), [&](const functiont &g) {
         return g.id == loop.function;
       });
-    return llm::render_expr(e, f.rendered.scope, ns);
+  }
+
+  std::string render(const loopt &loop, const expr2tc &e) const
+  {
+    return llm::render_expr(e, function_of(loop).rendered.scope, ns);
   }
 
 private:
@@ -536,4 +613,74 @@ void llm_synthesise_loop_invariants(
     log_warning(
       "--llm-invariants added no invariant: the model "
       "proposed none that is inductive; the run proceeds unchanged");
+}
+
+std::unique_ptr<llm::clientt> llm_cli_client(const cmdlinet &cmdline)
+{
+  llm::configt cfg;
+  cfg.backend = llm::backendt::cli;
+  std::istringstream command(cmdline.getval("llm-command"));
+  command >> cfg.executable;
+  for (std::string arg; command >> arg;)
+    cfg.extra_args.push_back(arg);
+  cfg.timeout_ms = 1000u * unsigned(atoi(cmdline.getval("llm-timeout")));
+  return llm::make_client(cfg);
+}
+
+std::string
+llm_render_program(const goto_functionst &goto_functions, const namespacet &ns)
+{
+  std::ostringstream s;
+  forall_goto_functions (it, goto_functions)
+  {
+    if (!it->second.body_available || it->second.body.hide)
+      continue;
+    if (id2string(ns.lookup(it->first)->name).rfind("__ESBMC", 0) == 0)
+      continue;
+    s << llm::render_function(it->first, it->second, ns).text << "\n";
+  }
+  return s.str();
+}
+
+std::vector<std::pair<std::string, expr2tc>> llm_propose_cti_lemmas(
+  llm::clientt &client,
+  const std::string &program,
+  const std::map<std::string, expr2tc> &scope,
+  const std::string &cti,
+  const std::string &feedback,
+  const namespacet &ns)
+{
+  std::ostringstream prompt;
+  prompt << "Program:\n```c\n" << program << "```\n";
+  if (!feedback.empty())
+    prompt << "Your last lemmas:\n" << feedback;
+  prompt << "A PDR model checker is stuck on this state at the head of the "
+            "loop, from which an assertion can fail: `"
+         << cti
+         << "`. It is unreachable, but nothing known rules it out. Propose 1 "
+            "to 3 lemmas over the variables";
+  for (const auto &[name, symbol] : scope)
+    prompt << " " << name;
+  prompt << " that are false in this state, hold when the loop is first "
+            "reached, and are preserved by every iteration. Prefer general "
+            "relations between variables over the numbers in the state.";
+
+  std::string answer;
+  try
+  {
+    answer = client.complete(
+      {{"system", llm::invariant_system_prompt}, {"user", prompt.str()}});
+  }
+  catch (const std::runtime_error &e)
+  {
+    log_warning("--llm-pdr-cti: no answer: {}", e.what());
+    return {};
+  }
+  log_debug("llm", "model answer:\n{}", answer);
+
+  std::vector<std::pair<std::string, expr2tc>> lemmas;
+  for (const llm::invariant_linet &line : llm::parse_invariant_answer(answer))
+    if (const auto e = llm::parse_expr(line.expression, scope, ns))
+      lemmas.emplace_back(line.expression, *e);
+  return lemmas;
 }
