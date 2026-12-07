@@ -4,8 +4,8 @@
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, the leak check, `--k-induction`,
-`--k-induction-parallel` and thread arguments that point to any function's
-locals in review. Phase 0 is
+`--k-induction-parallel`, item 4's call results and thread arguments that
+point to any function's locals in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -219,6 +219,13 @@ that the global still holds it are two read events, so the solver may place
 another thread's write between them. Only event objects are checked, since
 symex renames the operational model's state in thread order
 (`partial_order_atomicity*`).
+
+`--lock-order-check` is accepted. Its operational model asserts at each
+`pthread_mutex_unlock` that the mutex is held, and so does
+`--deadlock-check`'s; symex records that claim with the UNLOCK event, and
+the memory model states that some lock of the mutex has no release between
+it and the unlock (`partial_order_lock_order*`,
+`partial_order_deadlock_unlock_unheld_fail`).
 
 ### Phase 3 — traces and witnesses (1–2 weeks)
 
@@ -717,6 +724,13 @@ its start, and a bounds check that symex runs before the allocation reads
 it as an event. `--memory-leak-check` rejects any allocation by a thread
 other than main, since the leak check reads the valid bits at the end of
 main (`partial_order_*_heap_thread*`, `partial_order_reject_leak_thread_heap`).
+
+Done, item 4, seventh part: a global pointer may be assigned a call's
+result. Symex records the pointer's targets at the call's return as at any
+other write; a call without a body still stops the run, since its result
+points nowhere symex knows (`partial_order_pointer_call*`,
+`partial_order_pointer_initialiser*`,
+`partial_order_reject_pointer_call_external`).
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

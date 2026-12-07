@@ -143,6 +143,49 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       return true;
     }
 
+  const std::string fallback = cmdline.getval("ts-fallback");
+  if (fallback != "none" && fallback != "bmc" && fallback != "bidirectional")
+  {
+    log_error(
+      "--ts-fallback must be none, bmc or bidirectional; got '{}'", fallback);
+    return true;
+  }
+  // --ts-check and --ts-btor2 stop before any engine runs.
+  for (const char *stops : {"ts-check", "ts-btor2"})
+    if (fallback != "none" && cmdline.isset(stops))
+    {
+      log_error(
+        "--ts-fallback {} cannot be combined with --{}", fallback, stops);
+      return true;
+    }
+
+  // The bidirectional fallback runs on a copy taken before these passes add
+  // their claims or rewrites, so it would report SUCCESSFUL without them.
+  if (fallback == "bidirectional")
+    for (const char *late :
+         {"atomicity-check",
+          "enforce-contract",
+          "replace-call-with-contract",
+          "enforce-all-contracts",
+          "replace-all-contracts",
+          "data-races-check",
+          "data-races-check-only",
+          "restrict-check",
+          "restrict-assume",
+          "ltl",
+          "assertion-coverage",
+          "assertion-coverage-claims",
+          "condition-coverage",
+          "condition-coverage-claims",
+          "condition-coverage-rm",
+          "condition-coverage-claims-rm"})
+      if (cmdline.isset(late))
+      {
+        log_error(
+          "--ts-fallback bidirectional cannot be combined with --{}", late);
+        return true;
+      }
+
   // --ts-pdr runs instead of the BMC engine, which these flags configure.
   for (const char *bmc : {"ts-bmc", "ts-fresh-solver", "ts-push-pop"})
     if (cmdline.isset("ts-pdr") && cmdline.isset(bmc))
@@ -206,7 +249,6 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
         "incremental-context-bound",
         "state-hashing",
         "termination",
-        "lock-order-check",
         "ltl",
         "interactive-ileaves",
         "interval-symex-assert",
@@ -285,8 +327,9 @@ static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 
 /// --llm-invariants runs the --synthesise-loop-invariants pipeline with a
 /// model as the synthesiser, so it sets that flag and inherits every
-/// implication and conflict check made on it.
-static bool select_loop_synthesiser(cmdlinet &cmdline)
+/// implication and conflict check made on it. Under a TS strategy the
+/// invariants seed the transition system instead, so the flag stays unset.
+static bool select_loop_synthesiser(cmdlinet &cmdline, bool ts_strategy)
 {
   if (!cmdline.isset("llm-invariants"))
   {
@@ -315,7 +358,8 @@ static bool select_loop_synthesiser(cmdlinet &cmdline)
       log_error("--{} must be at least 1", count);
       return true;
     }
-  cmdline.set("synthesise-loop-invariants", std::string(), {""});
+  if (!ts_strategy)
+    cmdline.set("synthesise-loop-invariants", std::string(), {""});
   return false;
 }
 
@@ -709,9 +753,10 @@ static bool redirect_output(const cmdlinet &cmdline)
   return true;
 }
 
-static bool rejected_flags(cmdlinet &cmdline)
+static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
-  return select_loop_synthesiser(cmdline) || incompatible_flags(cmdline);
+  return select_loop_synthesiser(cmdline, ts_strategy) ||
+         incompatible_flags(cmdline);
 }
 
 int esbmc_parseoptionst::doit()
@@ -743,7 +788,7 @@ int esbmc_parseoptionst::doit()
   }
 
   default_kani_strategy();
-  if (rejected_flags(cmdline))
+  if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;
 
   // Preprocess the input program.

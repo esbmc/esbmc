@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_pointer_call
+regression/esbmc-unix/partial_order_pointer_call_fail
+regression/esbmc-unix/partial_order_pointer_call_heap
+regression/esbmc-unix/partial_order_pointer_call_heap_fail
+regression/esbmc-unix/partial_order_reject_pointer_call_external
+regression/esbmc-cpp/cpp/partial_order_pointer_initialiser_fail

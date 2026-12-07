@@ -4364,12 +4364,13 @@ void clang_c_convertert::rewrite_builtin_ref(
     }
     // arm_neon.h's contiguous and interleaved loads and stores, lane gets and
     // sets, min/max, bitwise selects, widening moves, shifts and multiplies,
-    // shifts by an immediate, narrowing moves and extracts, modelled in the C
-    // library's neon.c.
+    // shifts by an immediate, narrowing moves, reductions across the lanes and
+    // extracts, modelled in the C library's neon.c.
     static const llvm::Regex neon_modelled(
       "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
       "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
-      "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|shrn_n_v)$");
+      "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|shrn_n_v|"
+      "(add|max|min)vq?_([su](8|16|32|64)|f32|f64))$");
     if (builtin_id && neon_modelled.match(name))
     {
       boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");

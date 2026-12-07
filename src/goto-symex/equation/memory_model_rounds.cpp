@@ -20,6 +20,7 @@ bool memory_model_roundst::run(symex_target_equationt::SSA_stepst &steps)
   thread_order();
   atomic_sections();
   mutexes();
+  checked_unlocks();
   steps.splice(steps.begin(), constraints);
   return true;
 }
