@@ -3,13 +3,15 @@
 **Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, the leak check, `--k-induction`,
-`--k-induction-parallel` and item 4's call results in review. Phase 0 is
+decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
+and item 4's call results merged; the leak check, races on array and struct
+locals that threads point to, and thread arguments that point to any
+function's locals in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
-and through thread arguments that point to main's locals or heap objects, with threads created
+and through thread arguments that point to a function's locals or heap objects, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
@@ -685,10 +687,18 @@ Done, item 4, second part: a thread argument may
 point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
 has not ended yet, as the default does once main's frame is gone. A local
-declared again in a loop and a local of another function are still rejected
-(`partial_order_thread_arg_local*`). `--data-races-check` claims races on a
-scalar local, but not on the hidden object that marks its lifetime; an array
-or struct local is still rejected under it (`partial_order_race_thread_arg_local*`).
+declared again, in a loop or by a second call, and a parameter are still
+rejected (`partial_order_thread_arg_local*`). A local of any function or
+thread may be passed, and a thread's access after the function returns
+fails, as after main's block ends (`partial_order_thread_arg_callee_local*`,
+`partial_order_thread_arg_nested_local*`). `--data-races-check` claims races on a
+scalar local, but not on the hidden object that marks its lifetime
+(`partial_order_race_thread_arg_local*`). It claims them on an array or
+struct local too: an access through a pointer names the element its offset
+selects, or the field, so two accesses race only if those overlap. A
+statement that reads two parts of one is rejected
+(`partial_order_race_thread_arg_local_{array,struct}*`,
+`partial_order_reject_race_thread_arg_local_two_parts`).
 
 Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the

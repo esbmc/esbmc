@@ -7630,9 +7630,10 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       call.location() = converter_.get_location_from_decl(call_);
       call.type() = any_type();
       exprt func_expr = build_symbol(*var_symbol);
+      const type2tc var_type = migrate_symbol_type(*var_symbol);
       if (
-        !var_symbol->get_type().is_pointer() ||
-        !var_symbol->get_type().subtype().is_code())
+        !is_pointer_type(var_type) ||
+        !is_code_type(to_pointer_type(var_type).subtype))
         func_expr = build_typecast(func_expr, gen_pointer_type(code_typet()));
       call.function() = func_expr;
 

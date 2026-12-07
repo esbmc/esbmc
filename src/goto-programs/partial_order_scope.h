@@ -36,8 +36,9 @@ bool is_partial_order_user_function(
 /// as events. The operational model's own state is not one.
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name);
 
-/// The locals of main whose address main passes to pthread_create. Their
-/// accesses are events, named by the local, as a global's are.
+/// The locals, other than parameters, whose address their function passes to
+/// pthread_create. Their accesses are events, named by the local, as a
+/// global's are.
 std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
