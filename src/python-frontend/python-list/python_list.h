@@ -887,8 +887,11 @@ public:
    * @param element  AST node used for location info and temp naming
    * @return Symbol expression of the copied list
    */
-  exprt
-  build_shallow_copy_call(const exprt &src_list, const nlohmann::json &element);
+  /// With @p model "__ESBMC_list_reversed", the copy is reversed().
+  exprt build_shallow_copy_call(
+    const exprt &src_list,
+    const nlohmann::json &element,
+    const std::string &model = "__ESBMC_list_copy_shallow_sz");
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt

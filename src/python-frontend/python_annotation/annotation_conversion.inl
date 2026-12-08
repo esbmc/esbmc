@@ -896,9 +896,11 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string &func_name,
   const Json &call)
 {
+  // reversed() gives the elements of a list in reverse order.
+  const bool reverses = func_name == "reversed";
   if (
-    (func_name != "list" && func_name != "tuple") || !call.contains("args") ||
-    call["args"].size() != 1)
+    (func_name != "list" && func_name != "tuple" && !reverses) ||
+    !call.contains("args") || call["args"].size() != 1)
     return "";
   const Json &iterable = call["args"][0];
   const std::string source = get_argument_type(iterable);
@@ -906,7 +908,7 @@ std::string python_annotation<Json>::list_copy_type(
     return "list[int]";
   if (source.rfind("list[", 0) == 0)
     return source;
-  return dict_view_list_type(iterable);
+  return reverses ? "" : dict_view_list_type(iterable);
 }
 
 /// `list[K]` or `list[V]` for `d.keys()` or `d.values()` on a `dict[K, V]`,
