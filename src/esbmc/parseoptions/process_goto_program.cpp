@@ -18,6 +18,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <util/arith/ieee_float.h>
 #include <util/expr/expr_util.h>
@@ -442,6 +443,24 @@ static bool needs_k_induction_havoc(
           options.get_bool_option("incremental-bmc"));
 }
 
+// The Python modules a program imports, which coverage measures alongside
+// the entry file (#11176). Bundled models live under the VFS root.
+static std::set<std::string>
+imported_python_modules(const goto_functionst &goto_functions)
+{
+  std::set<std::string> modules;
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (it, f_it->second.body)
+    {
+      const std::string file = it->location.file().as_string();
+      if (
+        file.size() > 3 && file.compare(file.size() - 3, 3, ".py") == 0 &&
+        !has_prefix(file, file_operations::ESBMC_VFS_ROOT))
+        modules.insert(file);
+    }
+  return modules;
+}
+
 bool esbmc_parseoptionst::process_goto_program(
   optionst &options,
   goto_functionst &goto_functions)
@@ -489,6 +508,9 @@ bool esbmc_parseoptionst::process_goto_program(
     if (is_coverage && cmdline.args.size() > 1)
       for (size_t i = 1; i < cmdline.args.size(); i++)
         config.ansi_c.include_files.push_back(cmdline.args[i]);
+    if (is_coverage && config.language.lid == language_idt::PYTHON)
+      for (const std::string &module : imported_python_modules(goto_functions))
+        config.ansi_c.include_files.push_back(module);
 
     // For Solidity coverage mode: neutralize the multi-transaction harness
     // loop. The _ESBMC_Main_* functions contain a while(nondet_bool()) loop
@@ -622,9 +644,21 @@ bool esbmc_parseoptionst::process_goto_program(
     bool is_k_induction =
       needs_k_induction_havoc(cmdline, options, ts_strategy_requested());
 
+    const bool ts_fallback_wanted =
+      ts_strategy_requested() &&
+      cmdline.getval("ts-fallback") == std::string("bidirectional");
+
     // Before interval analysis and the havoc, which then see one loop.
     if (ts_strategy_requested())
+    {
       flatten_loops(goto_functions, context);
+      if (cmdline.isset("llm-invariants"))
+        seed_ts_with_llm_invariants(goto_functions, options);
+#ifdef ENABLE_LLM
+      if (cmdline.isset("llm-pdr-cti"))
+        llm_pdr_program = llm_render_program(goto_functions, ns);
+#endif
+    }
 
     // --termination reuses k-induction's havoc machinery via
     // goto_termination, so the post-havoc invariant injection applies
@@ -690,6 +724,12 @@ bool esbmc_parseoptionst::process_goto_program(
       {
         reachable_state_invariants =
           assume_reachable_loop_states(goto_functions, ns, 10000);
+        if (ts_fallback_wanted)
+        {
+          ts_fallback_program = goto_functions;
+          ts_fallback_inductive_step_unsound = goto_k_induction(
+            ts_fallback_program, &context, checks_past_violation);
+        }
         disable_is_if_unsound(goto_k_induction(
           goto_functions,
           loop_entry_flags(ts_strategy_requested(), context),
@@ -805,7 +845,8 @@ bool esbmc_parseoptionst::process_goto_program(
     goto_loop_simplify(goto_functions, options);
 
     if (options.get_bool_option("atomicity-check"))
-      goto_atomicity_check(goto_functions, ns, context);
+      goto_atomicity_check(
+        goto_functions, ns, context, options.get_bool_option("partial-order"));
 
     // Process function contracts if enabled
     bool has_enforce = cmdline.isset("enforce-contract");
@@ -849,6 +890,16 @@ bool esbmc_parseoptionst::process_goto_program(
       remove_unreachable(goto_functions, false);
 
     goto_functions.update();
+
+    if (ts_fallback_wanted)
+    {
+      goto_check(ns, options, ts_fallback_program);
+      if (!cmdline.isset("no-remove-no-op"))
+        remove_no_op(ts_fallback_program);
+      if (!(cmdline.isset("no-remove-unreachable") || checks_past_violation))
+        remove_unreachable(ts_fallback_program, false);
+      ts_fallback_program.update();
+    }
 
     answer_static_race_check(cmdline, goto_functions, context);
 
@@ -1135,6 +1186,63 @@ bool esbmc_parseoptionst::process_goto_program(
   return false;
 }
 
+/// Loop-head assumes in place of the markers llm_synthesise_loop_invariants
+/// attached, which a TS strategy cannot discharge. Only conjuncts its check
+/// proved are kept, so the assumes are facts about every visit to the head.
+void esbmc_parseoptionst::seed_ts_with_llm_invariants(
+  goto_functionst &goto_functions,
+  const optionst &options)
+{
+#ifdef ENABLE_LLM
+  remove_no_op(goto_functions);
+  llm_synthesise_loop_invariants(
+    goto_functions,
+    context,
+    options,
+    *llm_cli_client(cmdline),
+    atoi(cmdline.getval("llm-max-rounds")),
+    cmdline.isset("loop-frame-rule"),
+    true);
+
+  // A user's marker is unproven, so only synthesis markers become assumes.
+  const auto proven = [](const goto_programt::instructiont &i) {
+    return i.is_loop_invariant() &&
+           i.invariant_owner ==
+             goto_programt::instructiont::invariant_ownert::synthesis;
+  };
+  Forall_goto_functions (f, goto_functions)
+  {
+    auto &body = f->second.body;
+    for (auto it = body.instructions.begin(); it != body.instructions.end();)
+    {
+      if (!proven(*it))
+      {
+        ++it;
+        continue;
+      }
+      // The markers precede the head, which the back edge targets.
+      std::vector<expr2tc> kept;
+      const locationt location = it->location;
+      while (it != body.instructions.end() && proven(*it))
+      {
+        for (const expr2tc &e : it->get_loop_invariants())
+          kept.push_back(e);
+        it = body.instructions.erase(it);
+      }
+      for (const expr2tc &e : kept)
+      {
+        goto_programt::instructiont assumption;
+        assumption.make_assumption(e);
+        assumption.location = location;
+        assumption.function = f->first;
+        body.insert_swap(it, assumption);
+      }
+    }
+  }
+  goto_functions.update();
+#endif
+}
+
 /// Whether the run needs the loop-invariant machinery.
 /// --synthesise-loop-invariants supplies the invariants that
 /// --loop-invariant-check discharges, so it implies that mode.
@@ -1162,18 +1270,11 @@ void esbmc_parseoptionst::apply_loop_invariants(
 #ifdef ENABLE_LLM
   else if (llm)
   {
-    llm::configt cfg;
-    cfg.backend = llm::backendt::cli;
-    std::istringstream command(cmdline.getval("llm-command"));
-    command >> cfg.executable;
-    for (std::string arg; command >> arg;)
-      cfg.extra_args.push_back(arg);
-    cfg.timeout_ms = 1000u * unsigned(atoi(cmdline.getval("llm-timeout")));
     llm_synthesise_loop_invariants(
       goto_functions,
       context,
       options,
-      *llm::make_client(cfg),
+      *llm_cli_client(cmdline),
       atoi(cmdline.getval("llm-max-rounds")),
       use_frame_rule);
   }

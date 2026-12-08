@@ -200,7 +200,7 @@ std::vector<symbolt *> code_contractst::short_name_candidates(
   {
     symbolt *candidate = context.find_symbol(it->first);
     if (
-      candidate && candidate->get_type().is_code() &&
+      candidate && is_code_type(migrate_symbol_type(*candidate)) &&
       id2string(candidate->name) == short_name && accept(*candidate))
       found.push_back(candidate);
   }
@@ -365,21 +365,6 @@ static bool is_contract_intrinsic(const std::string &funcname)
     at == std::string::npos ? funcname : funcname.substr(at + 1);
   return base == "__ESBMC_old" || base == "__ESBMC_old_raw" ||
          base == "__ESBMC_forall" || base == "__ESBMC_exists";
-}
-
-static void collect_symbol_names(const expr2tc &e, std::set<irep_idt> &out)
-{
-  if (is_nil_expr(e))
-    return;
-
-  if (is_symbol2t(e))
-  {
-    out.insert(to_symbol2t(e).thename);
-    return;
-  }
-
-  e->foreach_operand(
-    [&out](const expr2tc &op) { collect_symbol_names(op, out); });
 }
 
 /// Calls in \p body whose results \p referenced depends on, transitively. A
@@ -1176,7 +1161,7 @@ void code_contractst::havoc_function_parameters(
   goto_programt &dest,
   const locationt &location)
 {
-  if (!original_func.get_type().is_code())
+  if (!is_code_type(migrate_symbol_type(original_func)))
     return;
 
   const code_typet &code_type = to_code_type(original_func.get_type());
@@ -1228,7 +1213,7 @@ void code_contractst::havoc_static_globals(
   // Iterate over all symbols in context to find static lifetime globals
   ns.get_context().foreach_operand([&dest, &location](const symbolt &s) {
     // Skip functions, types, and non-lvalue symbols
-    if (s.get_type().is_code() || s.is_type || !s.lvalue)
+    if (is_code_type(migrate_symbol_type(s)) || s.is_type || !s.lvalue)
       return;
 
     // Only process static lifetime variables (globals and static locals)
@@ -1614,7 +1599,7 @@ std::set<std::string> code_contractst::enforce_contracts(
     // Create new function entry
     goto_functiont new_func;
     new_func.body = wrapper;
-    if (func_sym->get_type().is_code())
+    if (is_code_type(migrate_symbol_type(*func_sym)))
       new_func.type = migrate_symbol_type(*func_sym);
     new_func.body_available = true;
     new_func.update_instructions_function(original_id);
@@ -6145,7 +6130,7 @@ void code_contractst::add_pointer_validity_assumptions(
   std::vector<expr2tc> &allocated_ptrs,
   std::map<irep_idt, param_extentt> &param_extents)
 {
-  if (!func.get_type().is_code())
+  if (!is_code_type(migrate_symbol_type(func)))
     return;
 
   // Parameters whose extent the contract leaves unstated, collected so the

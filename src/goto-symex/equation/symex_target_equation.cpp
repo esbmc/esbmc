@@ -557,6 +557,11 @@ void symex_target_equationt::convert(smt_convt &smt_conv, assertion_modet mode)
     }
   }
 
+  smt_conv.track_pointer_provenance();
+  for (const auto &step : SSA_steps)
+    if (!step.ignore && step.is_assignment())
+      smt_conv.note_pointer_provenance(step.lhs, step.rhs);
+
   equation_conversion_statet state;
   state.assumpt_expr = gen_true_expr();
   {
@@ -687,6 +692,9 @@ void symex_target_equationt::SSA_stept::output(
     break;
   case symex_targett::RDLOCK:
     out << "RDLOCK " << to_symbol2t(lhs).get_symbol_name() << "\n";
+    break;
+  case symex_targett::RDBUSY:
+    out << "RDBUSY " << to_symbol2t(lhs).get_symbol_name() << "\n";
     break;
   case symex_targett::HALT:
     out << "HALT\n";

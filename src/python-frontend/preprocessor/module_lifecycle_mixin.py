@@ -1,9 +1,12 @@
 import ast
 
+from preprocessor.kwargs_forwarding import forward_init_kwargs
 from preprocessor.numpy_annotations import drop_ndarray_annotations
 from preprocessor.numpy_path_bindings import lower_numpy_path_bindings
 from preprocessor.numpy_returned_views import lower_numpy_returned_views
 from preprocessor.path_dependent_attributes import lower_path_dependent_attributes
+from preprocessor.receiver_classes import refuse_path_dependent_receivers
+from preprocessor.receiver_split import split_path_dependent_receivers
 
 
 class ModuleLifecycleMixin:
@@ -53,6 +56,13 @@ class ModuleLifecycleMixin:
             if name in imported_names:
                 self._imported_vararg_specs.setdefault((name, arity), spec)
 
+    def _recheck_path_dependent_receivers(self, node):
+        """Split or refuse again once heirs have their own copies of a method:
+        a call the receiver check took to one shared definition may now reach
+        copies with different result types (#11149)."""
+        split_path_dependent_receivers(node, self.module_name)
+        refuse_path_dependent_receivers(node, self.module_name)
+
     def finalize_module(self, node):
         """Run generic_visit and inject helper nodes requested during traversal."""
         self._bind_classmethod_constructors(node)
@@ -65,10 +75,13 @@ class ModuleLifecycleMixin:
             lower_numpy_returned_views(node)
             lower_numpy_path_bindings(node)
             drop_ndarray_annotations(node)
-        self._copy_methods_into_heirs(node)
+        if self._copy_methods_into_heirs(node):
+            self._recheck_path_dependent_receivers(node)
         self._builtin_shadow_names = self._scan_builtin_shadow_names(node)
         self._unobservable_builtin_keys = self._scan_unobservable_builtin_keys(node)
         self._closed_lambda_bindings = self._scan_closed_lambda_bindings(node)
+        if self.is_entry_module:
+            forward_init_kwargs(node)
         self._fix_constructor_varargs(node)
         self._fixed_length_starred = self._scan_fixed_length_starred(node)
         self._vararg_alias_calls = self._scan_vararg_alias_calls(node)

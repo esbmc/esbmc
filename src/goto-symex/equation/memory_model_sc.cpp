@@ -144,6 +144,7 @@ bool memory_model_sct::run(symex_target_equationt::SSA_stepst &steps)
   thread_order();
   atomic_sections();
   mutexes();
+  checked_unlocks();
   if (races)
     data_races();
   if (deadlocks)
@@ -171,6 +172,7 @@ void memory_model_sct::start(symex_target_equationt::SSA_stepst &steps)
   unlocks.clear();
   busy.clear();
   rwlocks.clear();
+  trylocks.clear();
   in_atomic.clear();
   constraints.clear();
   claims.clear();
@@ -203,29 +205,45 @@ void memory_model_sct::collect(symex_target_equationt::SSA_stepst &steps)
     events.push_back({&step, step.cond});
     per_thread[step.source.thread_nr].push_back(id);
 
-    if (step.type == symex_targett::SHARED_READ)
-      reads[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::SHARED_WRITE)
+    switch (step.type)
     {
+    case symex_targett::SHARED_READ:
+      reads[object_of(step)].push_back(id);
+      break;
+    case symex_targett::SHARED_WRITE:
       writes[object_of(step)].push_back(id);
       if (!is_nil_expr(step.rhs))
         reads[object_of(step)].push_back(id);
-    }
-    else if (step.type == symex_targett::SPAWN)
+      break;
+    case symex_targett::SPAWN:
       spawns.push_back(id);
-    else if (step.type == symex_targett::JOIN)
+      break;
+    case symex_targett::JOIN:
       joins.push_back(id);
-    else if (step.type == symex_targett::LOCK)
-      locks[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::RDLOCK)
-    {
-      locks[object_of(step)].push_back(id);
+      break;
+    case symex_targett::RDLOCK:
       rwlocks.insert(object_of(step));
-    }
-    else if (step.type == symex_targett::UNLOCK)
+      [[fallthrough]];
+    case symex_targett::LOCK:
+      locks[object_of(step)].push_back(id);
+      break;
+    case symex_targett::UNLOCK:
       unlocks[object_of(step)].push_back(id);
-    else if (step.type == symex_targett::BUSY)
+      break;
+    case symex_targett::RDBUSY:
+      rwlocks.insert(object_of(step));
+      [[fallthrough]];
+    case symex_targett::BUSY:
+    {
       busy[object_of(step)].push_back(id);
+      // A trylock records its LOCK or RDLOCK right before its BUSY.
+      const std::vector<size_t> &mine = per_thread[step.source.thread_nr];
+      trylocks.insert(mine[mine.size() - 2]);
+      break;
+    }
+    default:
+      break;
+    }
   }
 }
 
@@ -605,8 +623,28 @@ void memory_model_sct::mutexes()
       constrain(
         implies2tc(
           events[b].step->guard,
-          held(mutex, [this, b](size_t e) { return before(e, b); })),
+          held(
+            mutex,
+            [this, b](size_t e) { return before(e, b); },
+            events[b].step->type == symex_targett::RDBUSY)),
         events[b]);
+}
+
+/// --lock-order-check: an unlock that carries a symbol in its rhs defines it
+/// as whether its mutex is held.
+void memory_model_sct::checked_unlocks()
+{
+  // With deadlocks, events past the stop time do not happen, wherever their
+  // clocks fall.
+  for (const auto &[mutex, unlock_ids] : unlocks)
+    for (size_t u : unlock_ids)
+      if (const expr2tc &is_held = events[u].step->rhs; !is_nil_expr(is_held))
+      {
+        const auto earlier = [this, u](size_t e) {
+          return deadlocks ? and2tc(done(e), before(e, u)) : before(e, u);
+        };
+        constrain(equality2tc(is_held, held(mutex, earlier, false)), events[u]);
+      }
 }
 
 void memory_model_sct::data_races()
@@ -674,7 +712,8 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
 
 /// A deadlock is a prefix after which main, and every other thread that has
 /// events left, waits at its first pending event. Returning from main ends
-/// the process, so main must be one of the waiting threads.
+/// the process, so main must be one of the waiting threads unless it called
+/// pthread_exit; then some other thread must wait.
 void memory_model_sct::claim_no_deadlock()
 {
   auto main_it = per_thread.find(0);
@@ -687,7 +726,7 @@ void memory_model_sct::claim_no_deadlock()
     unspawned[thread_of(*events[s].step)].push_back(
       and2tc(events[s].step->guard, not2tc(done(s))));
 
-  std::vector<expr2tc> all_wait;
+  std::vector<expr2tc> all_wait, some_waits{gen_false_expr()};
   for (const auto &[thread, ids] : per_thread)
   {
     std::vector<expr2tc> waiting{gen_false_expr()};
@@ -702,10 +741,11 @@ void memory_model_sct::claim_no_deadlock()
         conjunction({guard, not2tc(done(id)), earlier_done, waits(id)}));
       earlier_done = and2tc(earlier_done, implies2tc(guard, done(id)));
     }
-    all_wait.push_back(
-      thread == 0 ? disjunction(waiting)
-                  : or2tc(finished(thread), disjunction(waiting)));
+    some_waits.push_back(disjunction(waiting));
+    all_wait.push_back(or2tc(
+      thread == 0 ? main_exited(ids) : finished(thread), disjunction(waiting)));
   }
+  all_wait.push_back(disjunction(some_waits));
 
   claims.emplace_back();
   symex_target_equationt::SSA_stept &step = claims.back();
@@ -718,9 +758,26 @@ void memory_model_sct::claim_no_deadlock()
   step.comment = "Deadlocked state";
 }
 
+/// Whether main, whose events are \p ids, has called pthread_exit, which
+/// writes its end value and leaves the process to the other threads.
+expr2tc memory_model_sct::main_exited(const std::vector<size_t> &ids) const
+{
+  std::vector<expr2tc> exits{gen_false_expr()};
+  for (size_t id : ids)
+  {
+    const symex_target_equationt::SSA_stept &step = *events[id].step;
+    if (
+      step.type == symex_targett::SHARED_WRITE &&
+      object_of(step) == "__ESBMC_po_end$0")
+      exits.push_back(and2tc(step.guard, done(id)));
+  }
+  return disjunction(exits);
+}
+
 /// Whether \p id, pending at the stop time, cannot run: it locks a mutex
-/// whose last lock in the prefix has no release after it, or joins a thread
-/// with events left.
+/// whose last lock in the prefix has no release after it, read-locks a rwlock
+/// whose write lock has none, or joins a thread with events left. A trylock
+/// that would wait returns EBUSY instead, which its BUSY event covers.
 expr2tc memory_model_sct::waits(size_t id) const
 {
   const symex_target_equationt::SSA_stept &step = *events[id].step;
@@ -731,30 +788,40 @@ expr2tc memory_model_sct::waits(size_t id) const
       unfinished.push_back(and2tc(names, not2tc(finished(k))));
     return disjunction(unfinished);
   }
-  if (step.type != symex_targett::LOCK)
+  if (
+    (step.type != symex_targett::LOCK && step.type != symex_targett::RDLOCK) ||
+    trylocks.count(id))
     return gen_false_expr();
-  return held(object_of(step), [this](size_t e) { return done(e); });
+  return held(
+    object_of(step),
+    [this](size_t e) { return done(e); },
+    step.type == symex_targett::RDLOCK);
 }
 
 /// Whether a lock of \p mutex that \p happened has no release that also
 /// \p happened after it.
 expr2tc memory_model_sct::held(
   const irep_idt &mutex,
-  const std::function<expr2tc(size_t)> &happened) const
+  const std::function<expr2tc(size_t)> &happened,
+  bool write_locks_only) const
 {
   auto lock_it = locks.find(mutex);
   if (lock_it == locks.end())
     return gen_false_expr();
   auto unlock_it = unlocks.find(mutex);
+  const bool rwlock = rwlocks.count(mutex) != 0;
   // The false seeds: disjunction() of nothing is true.
   std::vector<expr2tc> held{gen_false_expr()};
   for (size_t taken : lock_it->second)
   {
+    if (write_locks_only && events[taken].step->type == symex_targett::RDLOCK)
+      continue;
     std::vector<expr2tc> released{gen_false_expr()};
     if (unlock_it != unlocks.end())
       for (size_t u : unlock_it->second)
-        released.push_back(
-          conjunction({events[u].step->guard, happened(u), before(taken, u)}));
+        if (!rwlock || same_thread(taken, u))
+          released.push_back(conjunction(
+            {events[u].step->guard, happened(u), before(taken, u)}));
     held.push_back(conjunction(
       {events[taken].step->guard,
        happened(taken),

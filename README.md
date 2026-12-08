@@ -338,7 +338,7 @@ Please review the [developer documentation](https://esbmc.github.io/blob/master/
 
 ## Differences from CBMC
 
-ESBMC is a fork of CBMC v2.9 (2008), the C Bounded Model Checker. The primary differences between the two are described [here](https://esbmc.github.io#cbmc-differences).
+ESBMC is a fork of CBMC v2.9 (2008), the C Bounded Model Checker. Little of that code remains: in ESBMC v8.7, 11,091 of the 361,641 lines of C/C++ code under `src/` (about 3%) still match CBMC's 2011 code, against 77,712 lines (about 60%) in ESBMC 1.15.1 (2011). Code renamed or restructured since is not counted, so these figures are a lower bound. [`scripts/cbmc_overlap.py`](scripts/cbmc_overlap.py) reproduces them. The primary differences between the two are described [here](https://esbmc.github.io#cbmc-differences).
 
 ## Acknowledgments
 

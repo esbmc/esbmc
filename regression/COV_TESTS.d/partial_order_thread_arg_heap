@@ -1,5 +1,3 @@
-regression/esbmc-unix/partial_order_reject_thread_arg_heap_free
-regression/esbmc-unix/partial_order_reject_thread_arg_heap_thread
 regression/esbmc-unix/partial_order_thread_arg_heap
 regression/esbmc-unix/partial_order_thread_arg_heap_fail
 regression/esbmc-unix/partial_order_thread_arg_heap_read

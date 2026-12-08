@@ -1605,7 +1605,7 @@ __ESBMC_HIDE:;
 // the UTF-8 that __python_chr produces. Byte-wise slicing can leave a lead
 // byte without its continuation bytes, so decoding stops at the first byte
 // that is not one; the NUL terminator never is, which keeps reads in bounds.
-int __python_ord(const char *s)
+long long __python_ord(const char *s)
 {
 __ESBMC_HIDE:;
   const unsigned char *u = (const unsigned char *)s;

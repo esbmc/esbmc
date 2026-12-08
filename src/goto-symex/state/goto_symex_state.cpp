@@ -295,11 +295,44 @@ static bool immutable_read_type(const expr2tc &e)
 /// Unlike constant_propagation's bare-symbol nondet$ exclusion, the value
 /// here sits inside a recorded aggregate, so the read folds to the free
 /// variable the trace shows anyway.
+/// `&v`, `&v.m` or `&v[i]`, nested, with every index a constant or a level2
+/// bitvector symbol under casts: the address of a fixed object at a fixed
+/// offset.
+static bool is_immutable_address(const expr2tc &e)
+{
+  if (!is_address_of2t(e))
+    return false;
+  const expr2tc *obj = &to_address_of2t(e).ptr_obj;
+  while (!is_symbol2t(*obj))
+  {
+    if (is_member2t(*obj))
+      obj = &to_member2t(*obj).source_value;
+    else if (is_index2t(*obj))
+    {
+      const expr2tc *idx = &to_index2t(*obj).index;
+      while (is_typecast2t(*idx))
+        idx = &to_typecast2t(*idx).from;
+      if (
+        !is_constant_int2t(*idx) &&
+        !(is_symbol2t(*idx) && is_bv_type(*idx) &&
+          to_symbol2t(*idx).rlevel == symbol_renaming_level::level2))
+        return false;
+      obj = &to_index2t(*obj).source_value;
+    }
+    else
+      return false;
+  }
+  return true;
+}
+
 static bool is_immutable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
   while (is_typecast2t(*b))
     b = &to_typecast2t(*b).from;
+
+  if (is_address_of2t(*b))
+    return is_immutable_address(*b);
 
   if (!immutable_read_type(*b))
     return false;
@@ -1116,12 +1149,16 @@ bool goto_symex_statet::constant_propagation_reference(
   return false;
 }
 
-/// Symbols and integer constants combined by casts, arithmetic and bitwise
-/// operators.
+static bool is_carried_pointer_read(const expr2tc &e);
+
+/// Symbols, integer constants and reads of them from a symbol or constant
+/// array, combined by casts, arithmetic and bitwise operators.
 static bool is_carried_index(const expr2tc &e)
 {
   if (is_symbol2t(e) || is_constant_int2t(e))
     return true;
+  if (is_index2t(e))
+    return is_carried_pointer_read(e);
   if (
     !is_typecast2t(e) && !is_arith_expr(e) && !is_bitand2t(e) &&
     !is_bitor2t(e) && !is_bitxor2t(e) && !is_bitnot2t(e) && !is_shl2t(e) &&
@@ -1161,6 +1198,22 @@ static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
          e->type->get_width() == config.ansi_c.pointer_width();
 }
 
+/// `table[i]` for a small address table, which level2t::rename carries so that
+/// `(T *)a` folds to a read of a pointer table. Everything in it is an address
+/// or null, so no generation can go stale.
+static bool is_address_table_read(const expr2tc &e)
+{
+  if (!is_index2t(e) || e->type->get_width() != config.ansi_c.pointer_width())
+    return false;
+  const index2t &read = to_index2t(e);
+  if (!is_array_type(read.source_value->type))
+    return false;
+  const std::optional<BigInt> elems =
+    array_element_count(read.source_value->type);
+  return elems && *elems <= pinned_array_bound &&
+         is_address_table(read.source_value) && is_carried_index(read.index);
+}
+
 /// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
 /// with the @p updates to carry over the name it defines instead.
 static expr2tc propagated_value(
@@ -1169,7 +1222,9 @@ static expr2tc propagated_value(
   const expr2tc &rhs,
   std::vector<const with2t *> &updates)
 {
-  if (is_pointer_width_int_of_pointer_read(rhs) && state.propagation_enabled())
+  if (
+    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs)) &&
+    state.propagation_enabled())
     return rhs;
   if (!state.constant_propagation(rhs))
     return expr2tc();

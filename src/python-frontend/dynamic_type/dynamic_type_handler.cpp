@@ -30,12 +30,6 @@ using dynamic_type_detail::single_assigned_value;
 
 using param_kinds_t = std::unordered_map<std::string, std::string>;
 
-// A bool, an int or a float, which the tagged numeric helpers take.
-bool is_number_type(const typet &t)
-{
-  return t.is_bool() || t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv();
-}
-
 // A three-way compare result is -1/0/1, or 2 when a NaN leaves the operands
 // unordered, so every ordered comparison is then false.
 exprt decode_three_way(const std::string &op, const exprt &cmp)
@@ -1172,6 +1166,21 @@ exprt dynamic_type_handler::is_number_arg(const exprt &tagged) const
     int_type());
 }
 
+exprt dynamic_type_handler::tagged_is_zero(const exprt &tagged) const
+{
+  const exprt payload =
+    build_member(tagged, "value", pointer_typet(empty_typet()));
+  auto read_as = [&](const typet &type) {
+    return build_dereference(
+      build_typecast(payload, pointer_typet(type)), type);
+  };
+  const typet ll = signedbv_typet(config.ansi_c.long_long_int_width);
+  return if_exprt(
+    build_equal(build_member(tagged, "type_id", size_type()), float_type_id()),
+    build_equal(read_as(double_type()), from_double(0.0, double_type())),
+    build_equal(read_as(ll), from_integer(BigInt(0), ll)));
+}
+
 exprt dynamic_type_handler::build_literal_compare_call(
   const std::string &num_func_name,
   const std::string &float_func_name,
@@ -1196,7 +1205,7 @@ exprt dynamic_type_handler::build_literal_compare_call(
       *str_func, int_type(), {tagged_addr, lit_type_id, lit_addr, lit_size});
   }
 
-  if (!is_number_type(literal.type()))
+  if (!type_utils::is_number_type(literal.type()))
     throw std::runtime_error(
       "comparing a dynamically-typed variable against this literal type is "
       "not yet supported");
@@ -1487,19 +1496,16 @@ exprt dynamic_type_handler::build_div_literal(
   exprt lit_value =
     build_typecast(literal, signedbv_typet(config.ansi_c.long_long_int_width));
 
-  // A catchable raise, not an assert, so it's guarded only when the type
-  // matches.
-  exprt tagged_type_id = build_member(tagged, "type_id", size_type());
-  exprt type_matches =
-    type_handler_.tagged_scalar_type_matches(tagged_type_id, literal.type());
-  exprt tagged_numeric_value = build_dereference(
-    build_typecast(
-      build_member(tagged, "value", pointer_typet(empty_typet())),
-      pointer_typet(signedbv_typet(config.ansi_c.long_long_int_width))),
-    signedbv_typet(config.ansi_c.long_long_int_width));
-  exprt divisor = tagged_is_left ? lit_value : tagged_numeric_value;
+  // A catchable raise, not an assert, so it's guarded only when the tag
+  // holds a number.
   if (op != "Mult")
-    guard_zero_division(divisor, type_matches, location);
+    guard_zero_division(
+      tagged_is_left
+        ? build_equal(lit_value, from_integer(BigInt(0), lit_value.type()))
+        : tagged_is_zero(tagged),
+      type_handler_.tagged_scalar_is_number(
+        build_member(tagged, "type_id", size_type())),
+      location);
 
   return build_call_expr(
     *div_func,
@@ -1519,7 +1525,9 @@ exprt dynamic_type_handler::handle_arithmetic(
 {
   const bool lhs_tagged = type_handler_.is_tagged_scalar_type(lhs.type());
   const bool rhs_tagged = type_handler_.is_tagged_scalar_type(rhs.type());
-  refuse_float_tag_operation(lhs, rhs, location);
+  // `/` always gives a float, so its helpers read a float payload.
+  if (op != "Div")
+    refuse_float_tag_operation(lhs, rhs, location);
   claim_numeric_operands(op, lhs, rhs, location);
 
   // Equality can settle a type_id mismatch without knowing either type;
@@ -1610,21 +1618,15 @@ exprt dynamic_type_handler::build_div_tagged(
   const symbolt *div_func = converter_.symbol_table().find_symbol(div_name);
   assert(div_func && "scalar division function not found in symbol table");
 
-  exprt lhs_type_id = build_member(lhs, "type_id", size_type());
-  exprt rhs_type_id = build_member(rhs, "type_id", size_type());
-  exprt lhs_is_num =
-    type_handler_.tagged_scalar_type_matches(lhs_type_id, long_long_int_type());
-  exprt rhs_is_num =
-    type_handler_.tagged_scalar_type_matches(rhs_type_id, long_long_int_type());
-
-  exprt rhs_numeric_value = build_dereference(
-    build_typecast(
-      build_member(rhs, "value", pointer_typet(empty_typet())),
-      pointer_typet(signedbv_typet(config.ansi_c.long_long_int_width))),
-    signedbv_typet(config.ansi_c.long_long_int_width));
   if (op != "Mult")
     guard_zero_division(
-      rhs_numeric_value, build_and(lhs_is_num, rhs_is_num), location);
+      tagged_is_zero(rhs),
+      build_and(
+        type_handler_.tagged_scalar_is_number(
+          build_member(lhs, "type_id", size_type())),
+        type_handler_.tagged_scalar_is_number(
+          build_member(rhs, "type_id", size_type()))),
+      location);
 
   return build_call_expr(
     *div_func,
@@ -1649,7 +1651,7 @@ exprt dynamic_type_handler::operands_type_ok(
     const typet &literal_type = (lhs_tagged ? rhs : lhs).type();
     exprt tagged_type_id = build_member(tagged, "type_id", size_type());
     return build_or(
-      is_number_type(literal_type)
+      type_utils::is_number_type(literal_type)
         ? type_handler_.tagged_scalar_is_number(tagged_type_id)
         : type_handler_.tagged_scalar_type_matches(
             tagged_type_id, literal_type),
@@ -1704,12 +1706,10 @@ void dynamic_type_handler::guard_type_error(
 }
 
 void dynamic_type_handler::guard_zero_division(
-  const exprt &divisor,
+  const exprt &is_zero,
   const exprt &type_ok,
   const locationt &location)
 {
-  exprt is_zero = build_equal(divisor, from_integer(BigInt(0), divisor.type()));
-
   exprt raise = converter_.get_exception_handler().gen_exception_raise(
     "ZeroDivisionError", "division by zero");
   code_expressiont throw_code(raise);

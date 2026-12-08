@@ -996,12 +996,16 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
   for (;;)
   {
     partial_order_pointers.read.clear();
+    partial_order_pointers.allocated.clear();
+    partial_order_pointers.free_before_allocation.clear();
     partial_order_pointers.stale = false;
     execution_statet &ex_state = get_cur_state();
     // A thread spawned along the way is appended, so the bound is re-read.
     for (unsigned int tid = 0; tid < ex_state.threads_state.size(); ++tid)
     {
       ex_state.switch_to_thread(tid);
+      if (tid == 0)
+        ex_state.record_heap_initial_writes();
       while (ex_state.can_execution_continue())
         ex_state.symex_step(*this);
     }
@@ -1019,7 +1023,18 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
     setup_for_new_explore();
   }
 
+  // The leak check reads the valid bits after the last thread, and the
+  // allocation set the bit that the free had cleared.
+  if (!partial_order_pointers.free_before_allocation.empty())
+  {
+    log_error(
+      "--partial-order does not support freeing a heap object before symex "
+      "runs its allocation under --memory-leak-check yet, at {}",
+      partial_order_pointers.free_before_allocation);
+    abort();
+  }
   execution_statet &ex_state = get_cur_state();
+  ex_state.add_end_memory_leak_checks();
   ++reduction_stats.schedules_explored;
   ex_state.release_symex_caches();
   return ex_state.get_symex_result();

@@ -29,9 +29,12 @@
 /// later event happens. One that halts inside an atomic section keeps every
 /// other event before it.
 /// A lock is taken only if every earlier lock of its mutex was released
-/// before it, and a trylock finds it busy only if a lock is held then.
+/// before it, and a trylock finds it busy only if a lock is held then; a
+/// rwlock's read trylock, only if a write lock is held.
 /// Two read locks of a rwlock need no release between them, and a rwlock
 /// is released only by the thread that holds it.
+/// An unlock that carries a symbol in its rhs, as one the operational model
+/// of --lock-order-check checks does, defines it as whether its mutex is held.
 /// Without \p deadlocks, an execution in which a thread waits forever for a
 /// lock is not one of these, so its violations are not reported.
 /// The constraints go first in the equation, so every claim depends on them.
@@ -44,8 +47,10 @@
 /// struct, as each event's footprint (its original_lhs) names them. With \p
 /// deadlocks, the events whose clock is below a free stop time form a prefix of
 /// the execution, and only the locks in it need a release before them. A claim
-/// states that no prefix leaves main, and every other thread that has events
-/// left, waiting on a held mutex or an unfinished thread. Every other claim is
+/// states that no prefix leaves main, unless it called pthread_exit, and
+/// every other thread that has events left, waiting on a held mutex or an
+/// unfinished thread, with at least one thread waiting; a trylock never
+/// waits. Every other claim is
 /// checked on each prefix that reaches it, so a run in which some thread never
 /// finishes still counts. A prefix that reaches a HALT, a bound cut or a failed
 /// assumption, counts for no claim.
@@ -90,6 +95,7 @@ protected:
   std::vector<size_t> spawns, joins;
   std::map<irep_idt, std::vector<size_t>> locks, unlocks, busy;
   std::set<irep_idt> rwlocks;
+  std::set<size_t> trylocks;
   std::set<size_t> in_atomic;
   symex_target_equationt::SSA_stepst constraints, claims;
   const bool races;
@@ -123,6 +129,7 @@ protected:
   void thread_order();
   void atomic_sections();
   void mutexes();
+  void checked_unlocks();
   void constrain(const expr2tc &cond, const eventt &about);
 
 private:
@@ -144,10 +151,12 @@ private:
   void reached_claims_only(symex_target_equationt::SSA_stepst &steps) const;
   expr2tc cuts_not_reached() const;
   expr2tc finished(unsigned thread) const;
+  expr2tc main_exited(const std::vector<size_t> &ids) const;
   expr2tc waits(size_t id) const;
   expr2tc held(
     const irep_idt &mutex,
-    const std::function<expr2tc(size_t)> &happened) const;
+    const std::function<expr2tc(size_t)> &happened,
+    bool write_locks_only = false) const;
   expr2tc done(size_t id) const;
   void halt_inside(size_t begin, size_t halt);
   expr2tc before(size_t a, size_t b) const;

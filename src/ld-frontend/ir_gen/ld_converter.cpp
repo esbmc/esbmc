@@ -9,6 +9,7 @@
 #include <util/config/config.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/symtab/symbol.h>
 #include <map>
@@ -68,11 +69,6 @@ static typet common_int_type(const typet &a, const typet &b)
 static exprt cast_to(const exprt &e, const typet &type)
 {
   return e.type() == type ? e : static_cast<exprt>(typecast_exprt(e, type));
-}
-
-static std::string ld_name(const std::string &var)
-{
-  return "ld::" + var;
 }
 
 // plus_exprt/mult_exprt set no result type (the C frontend fills it in during
@@ -508,7 +504,7 @@ ld_converter::wire_source(const std::string &source, const typet &type) const
   if (source.empty())
     return std::nullopt;
   const symbolt *sym = context_.find_symbol("ld::" + source);
-  if (sym && !sym->get_type().is_code())
+  if (sym && !is_code_type(migrate_symbol_type(*sym)))
   {
     exprt e = symbol_exprt("ld::" + source, sym->get_type());
     return e.type() == type ? e : typecast_exprt(e, type);
@@ -868,7 +864,9 @@ void ld_converter::prepend_static_init()
 
   code_blockt init_block;
   context_.foreach_operand_in_order([&init_block](const symbolt &s) {
-    if (s.static_lifetime && !s.get_value().is_nil() && !s.get_type().is_code())
+    if (
+      s.static_lifetime && !s.get_value().is_nil() &&
+      !is_code_type(migrate_symbol_type(s)))
     {
       code_assignt assign(symbol_expr(s), s.get_value());
       assign.location() = s.location;

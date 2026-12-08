@@ -262,6 +262,18 @@ main.c, function main
 VERIFICATION FAILED
 """
 
+# A violation inside a libc model names the caller's call site (#11264).
+MODEL_DEREF_WITH_CALL_SITE = """
+Violated property:
+  file /esbmc-vfs/libc/library/string.c line 397 column 5 function __memset_impl
+  called from file main.c line 7 column 3 function clear_state
+  dereference failure: array bounds violated: heap object
+  CWE: CWE-122, CWE-125, CWE-129, CWE-131, CWE-193, CWE-787
+
+
+VERIFICATION FAILED
+"""
+
 ESBMC_OUT_OF_MEMORY = """
 Starting Bounded Model Checking
 ERROR: Out of memory
@@ -692,6 +704,14 @@ class FailedSitesTest(unittest.TestCase):
     def test_an_unpadded_three_digit_line(self):
         failed = MULTI_FUNCTION_ROWS.replace("  PASSED       [memcpy.", "  FAILED       [memcpy.")
         self.assertIn(("string.c", "343"), wrapper.failed_sites(failed))
+
+    def test_a_model_violation_keeps_its_site_and_verdict(self):
+        self.assertEqual(wrapper.violation_site(MODEL_DEREF_WITH_CALL_SITE),
+                         ("string.c", "397"))
+        self.assertEqual(
+            wrapper.get_result_string(
+                wrapper.parse_result(MODEL_DEREF_WITH_CALL_SITE, wrapper.Property.memory)),
+            "FALSE_DEREF")
 
     def test_passed_rows_are_not_sites(self):
         sites = wrapper.failed_sites(MULTI_FUNCTION_ROWS) | wrapper.failed_sites(MULTI_MODULE_ROWS)
@@ -1437,6 +1457,19 @@ class TestCompRunTest(unittest.TestCase):
     def test_svcomp_properties_are_not_testcomp(self):
         self.assertFalse(wrapper.is_testcomp_run(None, UNREACH_CALL))
         self.assertFalse(wrapper.is_testcomp_run(None, "CHECK( init(main()), LTL(G valid-free) )\n"))
+
+    def test_error_call_cuts_invalid_paths(self):
+        """A test reproduces only paths that pass no invalid dereference and
+        no read of an uninitialised local (#10318, #10317)."""
+        for concurrency in (False, True):
+            with mock.patch.object(wrapper, "check_if_benchmark_contains_pthread",
+                                   return_value=concurrency):
+                args = shlex.split(
+                    wrapper.testcomp_command_line("kinduction", wrapper.TestGoal.error_call, 64,
+                                                  "main.c", None))
+            self.assertIn("--conv-assert-to-assume", args)
+            self.assertIn("--uninitialised-vars-check", args)
+            self.assertNotIn("--no-pointer-check", args)
 
     def test_goals(self):
         for content in (COVERAGE_BRANCHES, COVERAGE_CONDITIONS, COVERAGE_STATEMENTS):

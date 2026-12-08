@@ -9,6 +9,7 @@
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/message/format.h>
 #include <util/base/prefix.h>
@@ -365,16 +366,6 @@ static void collect_whole_reads(const expr2tc &e, std::set<irep_idt> &sources)
     [&sources](const expr2tc &op) { collect_whole_reads(op, sources); });
 }
 
-static bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
-{
-  if (e.id() == "symbol" && ids.count(e.identifier()))
-    return true;
-  forall_operands (it, e)
-    if (mentions_symbol(*it, ids))
-      return true;
-  return false;
-}
-
 /// Whether \p e reads a local whose `dead` entry sits on \p stack above
 /// \p from, i.e. one that unwinding to \p from ends.
 static bool reads_unwound_local(
@@ -428,7 +419,7 @@ static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
   const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
   const expr2tc &obj = to_address_of2t(call.operands[0]).ptr_obj;
   if (
-    !callee || !callee->get_type().is_code() ||
+    !callee || !is_code_type(migrate_symbol_type(*callee)) ||
     to_code_type(callee->get_type()).return_type().id() != "constructor" ||
     !is_symbol2t(obj))
     return irep_idt();
@@ -611,6 +602,24 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
 
     // add a goto to the end of the 'catch' block
     dest.add_instruction()->make_goto(end_target);
+  }
+
+  // An exception no handler takes leaves the try, and the objects between the
+  // enclosing try and this one are not on the throw's unwind
+  // ([except.ctor]/1). Destroy them and rethrow.
+  const destructor_stackt &stack = targets.destructor_stack;
+  if (
+    std::none_of(
+      exception_list.begin(),
+      exception_list.end(),
+      [](const irep_idt &id) { return id == "ellipsis"; }) &&
+    std::any_of(
+      stack.begin() + old_throw_stack_size, stack.end(), is_destructor_entry))
+  {
+    exception_list.push_back("ellipsis");
+    convert_throw(side_effect_exprt("cpp-throw", empty_typet()), tmp);
+    catch_push_instruction->targets.push_back(tmp.instructions.begin());
+    dest.destructive_append(tmp);
   }
 
   // add end-target
@@ -959,26 +968,6 @@ void goto_convertt::generate_dynamic_size_vla(
   goto_programt::targett t_s_s = dest.add_instruction(ASSIGN);
   t_s_s->code = code_assign2tc(dynamic_size, mult2);
   t_s_s->location = loc;
-}
-
-static const exprt *find_constructor_call(const exprt &e)
-{
-  if (
-    e.id() == "sideeffect" && e.statement() == "function_call" &&
-    e.get_bool("constructor"))
-    return &e;
-
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-    if (
-      const exprt *c =
-        find_constructor_call(static_cast<const exprt &>(e.initializer())))
-      return c;
-
-  forall_operands (it, e)
-    if (const exprt *c = find_constructor_call(*it))
-      return c;
-
-  return nullptr;
 }
 
 /// The frontend gives an array of a class one constructor call; every element
@@ -1331,7 +1320,7 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
 
   // A static variable will be declared in the global scope and
   // a code type means a function declaration, we ignore both
-  if (s->static_lifetime || s->get_type().is_code())
+  if (s->static_lifetime || is_code_type(migrate_symbol_type(*s)))
   {
     if (new_code.operands().size() == 2)
       if (

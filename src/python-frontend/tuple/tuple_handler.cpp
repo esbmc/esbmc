@@ -1,4 +1,5 @@
 #include <python-frontend/tuple/tuple_handler.h>
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
@@ -620,15 +621,7 @@ exprt tuple_handler::handle_tuple_subscript(
   return result;
 }
 
-static bool has_side_effect(const exprt &expr)
-{
-  if (expr.id() == "sideeffect")
-    return true;
-  for (const auto &op : expr.operands())
-    if (has_side_effect(op))
-      return true;
-  return false;
-}
+using python_frontend::has_side_effect;
 
 exprt tuple_handler::prepare_rhs_for_unpacking(
   const nlohmann::json &ast_node,

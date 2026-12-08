@@ -330,6 +330,15 @@ void mergeASTs(
 
   Importer.setODRHandling(clang::ASTImporter::ODRHandlingType::Liberal);
 
+  // Under Liberal handling a structural mismatch only makes the importer keep
+  // both decls, e.g. two overloads from one TU, so -Wodr reports nothing real.
+  // Printing it crashed on macOS (#11167).
+  for (clang::ASTUnit *Unit : {FromUnit.get(), ToUnit.get()})
+    Unit->getDiagnostics().setSeverityForGroup(
+      clang::diag::Flavor::WarningOrError,
+      "odr",
+      clang::diag::Severity::Ignored);
+
   for (auto decl : FromUnit->getASTContext().getTranslationUnitDecl()->decls())
     importDecl(Importer, decl);
 }

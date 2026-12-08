@@ -263,14 +263,12 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
       !options.get_bool_option("forward-condition") &&
       !options.get_bool_option("k-induction") &&
       !options.get_bool_option("ltl"))
-      // Store the set between runs. --multi-property and --check-vacuity
-      // decide each claim alone, and an implied claim can differ from the
-      // one implying it there.
+      // --multi-property and --check-vacuity decide each claim alone, and an
+      // implied claim can differ from the one implying it there.
       algorithms.emplace_back(
         std::make_unique<assertion_cache>(
-          get_ssa_caching_db(),
           !options.get_bool_option("multi-property") &&
-            !options.get_bool_option("check-vacuity")));
+          !options.get_bool_option("check-vacuity")));
 
     // A shared read may observe a write after the last assertion.
     if (opts.get_bool_option("no-slice"))
@@ -2700,14 +2698,6 @@ static void prepare_property_verdicts(const optionst &options)
     goto_functionst::property_verdicts.begin_round();
 }
 
-/// The assertion cache keys on SSA names, which another interleaving or
-/// another k reuses with different definitions (#10276).
-static void clear_assertion_cache(const optionst &options)
-{
-  if (!options.get_bool_option("no-cache-asserts"))
-    get_ssa_caching_db().clear();
-}
-
 smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
 {
   symex->options.set_option("unwind", options.get_option("unwind"));
@@ -2718,10 +2708,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   report_incomplete = false;
 
   if (options.get_bool_option("schedule"))
-  {
-    clear_assertion_cache(options);
     return run_thread(eq);
-  }
 
   // Under --multi-property a violation no longer ends the run: a property
   // after the violated one may only be reachable in a later interleaving, and
@@ -2739,8 +2726,6 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   {
     if (++interleaving_number > 1)
       log_status("Thread interleavings {}", interleaving_number);
-
-    clear_assertion_cache(options);
 
     fine_timet bmc_start = current_time();
     res = run_thread(eq);
@@ -3198,6 +3183,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
   catch (std::bad_alloc &)
   {
     log_error("Out of memory\n");
+    ran_out_of_memory = true;
     return P_ERROR;
   }
 }
@@ -3616,6 +3602,9 @@ smt_resultt bmct::multi_property_check(
   smt_convt &runtime_solver,
   unsigned int truncated_loops)
 {
+  if (options.get_bool_option("generate-pytest-testcase"))
+    pytest_gen.record_input_names(eq);
+
   // Initial values
   smt_resultt final_result = P_UNSATISFIABLE;
   std::mutex result_mutex;

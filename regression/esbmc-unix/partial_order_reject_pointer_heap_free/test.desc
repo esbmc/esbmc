@@ -1,5 +1,0 @@
-CORE
-main.c
---partial-order
-^ERROR: --partial-order does not support freeing a heap object that threads share yet, at file .*main\.c line 17 column 3 function main$
-\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

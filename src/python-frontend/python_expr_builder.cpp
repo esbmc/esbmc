@@ -84,6 +84,13 @@ exprt build_typecast(const exprt &from, const typet &t)
   return result;
 }
 
+exprt build_plain_typecast(const exprt &from, const typet &t)
+{
+  expr2tc from2;
+  migrate_expr(from, from2);
+  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
+}
+
 // address_of2t's sources here are lvalues (symbols/members/indices), so no
 // guard is needed beyond dyn-array.
 exprt build_address_of(const exprt &obj)

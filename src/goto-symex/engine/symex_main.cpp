@@ -1098,10 +1098,11 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  // Also __ESBMC_havoc_object_unchecked, which only the CBMC reader emits.
-  if (has_prefix(symname, "c:@F@__ESBMC_havoc_object"))
+  // Also __ESBMC_havoc_object_unchecked and __ESBMC_havoc_target, which only
+  // the CBMC reader emits.
+  if (has_prefix(symname, "c:@F@__ESBMC_havoc_"))
   {
-    intrinsic_havoc_object(func_call, symname == "c:@F@__ESBMC_havoc_object");
+    intrinsic_havoc(func_call, symname);
     return;
   }
 

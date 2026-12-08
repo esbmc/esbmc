@@ -5,5 +5,9 @@ regression/esbmc-unix/partial_order_rwlock_readers_fail
 regression/esbmc-unix/partial_order_rwlock_release
 regression/esbmc-unix/partial_order_rwlock_release_fail
 regression/esbmc-unix/partial_order_events_rwlock
-regression/esbmc-unix/partial_order_reject_deadlock_rwlock
-regression/esbmc-unix/partial_order_reject_rwlock_trylock
+regression/esbmc-unix/partial_order_rwlock_trylock
+regression/esbmc-unix/partial_order_rwlock_trylock_fail
+regression/esbmc-unix/partial_order_rwlock_tryrdlock_busy
+regression/esbmc-unix/partial_order_rwlock_tryrdlock_busy_fail
+regression/esbmc-unix/partial_order_rwlock_trylock_release
+regression/esbmc-unix/partial_order_rwlock_trylock_release_fail

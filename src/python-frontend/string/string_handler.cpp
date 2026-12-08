@@ -306,11 +306,8 @@ static int count_name_assignments_in_node(
   return count;
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &id)
-{
-  return node.is_object() && node.contains("_type") &&
-         node["_type"] == "Name" && node.contains("id") && node["id"] == id;
-}
+using json_utils::is_name;
+using json_utils::is_none_literal;
 
 struct list_use_scan
 {
@@ -323,7 +320,7 @@ struct list_use_scan
 
 static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
@@ -411,7 +408,7 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   if (!node.is_object() || !node.contains("_type"))
     return false;
 
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
@@ -440,17 +437,11 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
          (node["_type"] == "List" || node["_type"] == "Tuple");
 }
 
-bool is_none_constant(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 // A char-typed value is a 1-char str, and a value of unknown type may still
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_constant(elem) || type.is_bool() || type.is_floatbv() ||
+  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
          (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
 }
 
@@ -1008,7 +999,7 @@ BigInt string_handler::get_string_size(const exprt &expr)
     if (expr.is_symbol())
     {
       const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
-      if (symbol && symbol->get_type().is_array())
+      if (symbol && is_array_type(migrate_symbol_type(*symbol)))
       {
         const auto &arr_type = to_array_type(symbol->get_type());
         return binary2integer(arr_type.size().value().as_string(), false);
@@ -1710,7 +1701,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   if (symbol == nullptr)
     return nil_exprt();
   if (
-    symbol->get_type().is_array() &&
+    is_array_type(migrate_symbol_type(*symbol)) &&
     symbol->get_type().subtype() == char_type())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
@@ -2915,7 +2906,8 @@ exprt string_handler::handle_ord_conversion(
   if (!ord_symbol)
     throw std::runtime_error("__python_ord function not found in symbol table");
 
-  exprt ord_call = build_call_expr(*ord_symbol, int_type(), {str_addr});
+  exprt ord_call =
+    build_call_expr(*ord_symbol, long_long_int_type(), {str_addr});
   ord_call.location() = location;
   return ord_call;
 }
@@ -3301,6 +3293,17 @@ exprt string_handler::read_tagged_str_receiver(
     converter_.get_location_from_decl(call_json));
 }
 
+/// Whether @p e reads a member chain of a symbol, as `self.b` does: reading it
+/// twice reads the same value.
+static bool is_member_of_symbol(const exprt &e)
+{
+  if (e.is_symbol())
+    return true;
+  if (e.is_member() || e.id() == "dereference")
+    return is_member_of_symbol(e.op0());
+  return false;
+}
+
 exprt string_handler::held_tagged_receiver(
   const exprt &receiver,
   const nlohmann::json &call_json,
@@ -3309,7 +3312,7 @@ exprt string_handler::held_tagged_receiver(
   // The receiver is read twice, so one that is not a symbol, such as the
   // result of `f().strip()`, is first held in a temporary where the call is
   // evaluated. A type probe is discarded, so it only needs the type.
-  if (receiver.is_symbol() || converter_.in_type_probe())
+  if (is_member_of_symbol(receiver) || converter_.in_type_probe())
     return receiver;
   if (!converter_.can_emit_operand_statement())
     throw std::runtime_error(refusal);
@@ -4030,7 +4033,7 @@ exprt string_handler::convert_join_items(
         "TypeError",
         "sequence item " + std::to_string(elem_exprs.size()) +
           ": expected str instance, " +
-          (is_none_constant(elem)
+          (is_none_literal(elem)
              ? std::string("NoneType")
              : type_handler_.get_python_type_name(elem_expr.type())) +
           " found");

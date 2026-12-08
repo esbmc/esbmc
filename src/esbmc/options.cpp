@@ -617,10 +617,13 @@ const struct group_opt_templ all_cmd_options[] = {
      "Write the transition system to file as BTOR2 and stop"},
     {"ts-bmc", NULL, "Bounded model checking over the transition system"},
     {"ts-pdr", NULL, "IC3/PDR over the transition system"},
-    {"ts-no-fallback",
-     NULL,
-     "Report UNKNOWN instead of falling back when the program is not a "
-     "transition system"},
+    {"ts-fallback",
+     boost::program_options::value<std::string>()
+       ->default_value("none")
+       ->value_name("none|bmc|bidirectional"),
+     "When the program is not a transition system, or PDR is inconclusive: "
+     "report UNKNOWN (none), run BMC without the inductive step (bmc), or run "
+     "bidirectional k-induction (bidirectional)"},
     {"ts-no-live-filter",
      NULL,
      "Keep every havocked variable as state instead of slicing to the "
@@ -703,7 +706,11 @@ const struct group_opt_templ all_cmd_options[] = {
     {"llm-max-rounds",
      boost::program_options::value<int>()->default_value(3)->value_name("nr"),
      "Model queries --llm-invariants makes before the "
-     "invariants found so far are kept"},
+     "invariants found so far are kept, and --llm-pdr-cti makes in a run"},
+    {"llm-pdr-cti",
+     NULL,
+     "Under --ts-pdr, ask the --llm-command model for lemmas when PDR keeps "
+     "finding counterexamples to induction; only inductive ones are kept"},
     {"loop-frame-rule",
      NULL,
      "Enable frame rule for loop invariant checking "
@@ -1060,7 +1067,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "normal verification run rather than instead of one"},
     {"conv-assert-to-assume",
      NULL,
-     "Convert assertions for bounds and pointer checks into assumptions"},
+     "Convert assertions for bounds, pointer and uninitialised-variable checks "
+     "into assumptions"},
     {"unknown-method-args-check",
      NULL,
      "Check pointer type arguments passed to the unknown function call"}}},

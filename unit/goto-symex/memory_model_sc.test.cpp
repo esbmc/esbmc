@@ -634,6 +634,33 @@ TEST_CASE("a trylock finds its mutex busy only while it is held", "[po]")
   CHECK_FALSE(all_hold(eq, clocks(2, 3, 1)));
 }
 
+/// Events 0: LOCK m, 1: UNLOCK m (thread 0), 2: UNLOCK m (thread 1), which
+/// defines h as whether m is held.
+TEST_CASE("a checked unlock finds its mutex held only between", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  const expr2tc h = symbol2tc(get_bool_type(), "__ESBMC_po_held$0");
+  add_event(eq, 0, symex_targett::LOCK, m);
+  add_event(eq, 0, symex_targett::UNLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m, h);
+  memory_model_sct().run(eq.SSA_steps);
+
+  auto held = [&](unsigned a, unsigned b, unsigned c, bool value) {
+    valuation v = clocks(a, b, c);
+    v[h] = value ? gen_true_expr() : gen_false_expr();
+    return all_hold(eq, v);
+  };
+  CHECK(held(1, 3, 2, true));
+  CHECK_FALSE(held(1, 3, 2, false));
+  CHECK(held(1, 2, 3, false));
+  CHECK_FALSE(held(1, 2, 3, true));
+  CHECK(held(2, 3, 1, false));
+  CHECK_FALSE(held(2, 3, 1, true));
+}
+
 TEST_CASE("a trylock on a mutex nobody locks is never busy", "[po]")
 {
   contextt ctx;
@@ -704,6 +731,49 @@ TEST_CASE("only its holder releases a read lock", "[po]")
 
   CHECK(all_hold(eq, times({1, 4, 2, 3, 5})));
   CHECK_FALSE(all_hold(eq, times({1, 5, 2, 3, 4})));
+}
+
+/// Events 0: \p held m (thread 0), 1: \p busy m (thread 1).
+bool busy_while_held(
+  symex_targett::step_typet held,
+  symex_targett::step_typet busy)
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, held, m);
+  add_event(eq, 1, busy, m);
+  memory_model_sct().run(eq.SSA_steps);
+  return all_hold(eq, times({1, 2}));
+}
+
+TEST_CASE("a read trylock is busy only under a write lock", "[po]")
+{
+  CHECK(busy_while_held(symex_targett::LOCK, symex_targett::RDBUSY));
+  CHECK_FALSE(busy_while_held(symex_targett::RDLOCK, symex_targett::RDBUSY));
+}
+
+TEST_CASE("a write trylock is busy under a read lock", "[po]")
+{
+  CHECK(busy_while_held(symex_targett::RDLOCK, symex_targett::BUSY));
+}
+
+/// Events 0: RDLOCK m (thread 0), 1: RDLOCK m, 2: UNLOCK m (thread 1),
+/// 3: BUSY m (thread 2).
+TEST_CASE("another reader's unlock leaves a write trylock busy", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  const expr2tc m = symbol2tc(get_int32_type(), "c:@m");
+  add_event(eq, 0, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::RDLOCK, m);
+  add_event(eq, 1, symex_targett::UNLOCK, m);
+  add_event(eq, 2, symex_targett::BUSY, m);
+  memory_model_sct().run(eq.SSA_steps);
+
+  CHECK(all_hold(eq, times({1, 2, 3, 4})));
 }
 
 TEST_CASE("different mutexes do not exclude each other", "[po]")
@@ -1044,6 +1114,41 @@ TEST_CASE("a thread waiting on main is no deadlock once main ends", "[po]")
   CHECK_FALSE(deadlocked(eq, timed({1, 2}, 2)));
 }
 
+TEST_CASE("a thread waiting on main deadlocks once main exits", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::LOCK, mutex("c:@m"));
+  add_event(
+    eq,
+    0,
+    symex_targett::SHARED_WRITE,
+    symbol2tc(pointer_type2tc(get_empty_type()), "__ESBMC_po_end$0"));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  CHECK(deadlocked(eq, timed({1, 2, 3}, 3)));
+  // main has not called pthread_exit yet, nor does it wait.
+  CHECK_FALSE(deadlocked(eq, timed({1, 2, 3}, 2)));
+}
+
+TEST_CASE("no deadlock once main exits and the threads finish", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(
+    eq,
+    0,
+    symex_targett::SHARED_WRITE,
+    symbol2tc(pointer_type2tc(get_empty_type()), "__ESBMC_po_end$0"));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  CHECK_FALSE(deadlocked(eq, timed({1, 2}, 3)));
+}
+
 TEST_CASE("main joining a thread that waits on main deadlocks", "[po]")
 {
   contextt ctx;
@@ -1057,6 +1162,45 @@ TEST_CASE("main joining a thread that waits on main deadlocks", "[po]")
   CHECK(deadlocked(eq, timed({1, 3, 2}, 2)));
   // Before main takes the mutex, the thread can.
   CHECK_FALSE(deadlocked(eq, timed({1, 3, 2}, 1)));
+}
+
+/// Events 0: \p held m, 1: JOIN 1 (thread 0), 2: RDLOCK m (thread 1), with
+/// main holding m and its join pending at the stop time.
+bool read_lock_deadlocks(symex_targett::step_typet held)
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, held, mutex("c:@m"));
+  add_event(eq, 0, symex_targett::JOIN, thread_id(1));
+  add_event(eq, 1, symex_targett::RDLOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+  return deadlocked(eq, timed({1, 3, 2}, 2));
+}
+
+TEST_CASE("a read lock waits only for a write lock", "[po]")
+{
+  CHECK(read_lock_deadlocks(symex_targett::LOCK));
+  CHECK_FALSE(read_lock_deadlocks(symex_targett::RDLOCK));
+}
+
+/// Events 0: LOCK m, 1: JOIN 1 (thread 0), and a trylock of m, 2: LOCK m and
+/// 3: BUSY m, then 4: LOCK m (thread 1), with main holding m.
+TEST_CASE("a pending trylock does not wait", "[po]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+  symex_target_equationt eq(ns);
+  add_event(eq, 0, symex_targett::LOCK, mutex("c:@m"));
+  add_event(eq, 0, symex_targett::JOIN, thread_id(1));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  add_event(eq, 1, symex_targett::BUSY, mutex("c:@m"));
+  add_event(eq, 1, symex_targett::LOCK, mutex("c:@m"));
+  memory_model_sct(false, true).run(eq.SSA_steps);
+
+  CHECK_FALSE(deadlocked(eq, timed({1, 6, 3, 4, 5}, 2)));
+  // Past the trylock, the thread's lock waits.
+  CHECK(deadlocked(eq, timed({1, 6, 2, 3, 5}, 4)));
 }
 
 TEST_CASE("an event off the path does not wait", "[po]")

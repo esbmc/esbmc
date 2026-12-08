@@ -20,6 +20,7 @@ bool memory_model_roundst::run(symex_target_equationt::SSA_stepst &steps)
   thread_order();
   atomic_sections();
   mutexes();
+  checked_unlocks();
   steps.splice(steps.begin(), constraints);
   return true;
 }
@@ -29,7 +30,8 @@ namespace
 bool is_lock(symex_targett::step_typet type)
 {
   return type == symex_targett::LOCK || type == symex_targett::RDLOCK ||
-         type == symex_targett::UNLOCK || type == symex_targett::BUSY;
+         type == symex_targett::UNLOCK || type == symex_targett::BUSY ||
+         type == symex_targett::RDBUSY;
 }
 
 /// The latest thread that reads, writes, or locks or unlocks each object.

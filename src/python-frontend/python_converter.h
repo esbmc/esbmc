@@ -166,6 +166,7 @@ public:
   std::optional<code_typet>
   shared_signature(const std::vector<std::string> &names);
   typet unannotated_return_type(const nlohmann::json &function_node);
+  bool imported_results_only_called(const std::string &name);
   typet named_return_type(
     const std::string &name,
     const nlohmann::json &return_node,
@@ -173,6 +174,7 @@ public:
   typet named_callee_type(const std::string &name);
   bool is_foldable_function(const std::string &name);
   std::optional<code_typet> returned_function(const nlohmann::json &callee);
+  std::optional<code_typet> candidates_signature(const nlohmann::json &callee);
   /// `get()()`: a call through the function pointer that `get()` returns.
   /// `(lambda x: ...)(a)`: a call of the lambda, typed by its arguments.
   std::optional<exprt> call_returned_function(const nlohmann::json &element);
@@ -1202,6 +1204,9 @@ private:
     const std::string &class_name,
     const std::string &attr_name);
 
+  /// The body of the function being converted, or the module's.
+  nlohmann::json current_scope_body() const;
+
   /// The number bindings of `name` in the scope being converted that are
   /// live at line `before`: the ones that reach it, or with `include_later`
   /// also the ones that share its storage further on.
@@ -2137,7 +2142,18 @@ private:
   {
     bool bound;
     std::vector<std::string> ids;
+    /// For each of `ids`, the class and method whose body stores it; empty
+    /// outside a method.
+    std::vector<std::pair<std::string, std::string>> stores;
   };
+  /// The functions of @p held a receiver of class @p receiver, or of one of
+  /// its subclasses, may hold: those its class's methods store, or all of
+  /// them when that leaves none.
+  std::vector<std::string>
+  held_ids(const attribute_functions &held, const std::string &receiver) const;
+  /// The class whose definition of @p name @p cls resolves, if any.
+  std::optional<std::string>
+  resolve_in_mro(const std::string &cls, const std::string &name) const;
   /// What attribute @p attr holds, or null when some store in the file may
   /// assign it anything else.
   const attribute_functions *function_attribute(const std::string &attr);
@@ -2148,7 +2164,9 @@ private:
     const nlohmann::json *method);
   void record_function_store(
     const std::string &attr,
-    const std::pair<bool, std::string> &stored);
+    const std::pair<bool, std::string> &stored,
+    const std::string &owner,
+    const nlohmann::json *method);
   /// @p class_name and every class in the file that derives from it.
   std::set<std::string> subclasses(const std::string &class_name) const;
   /// The class that @p class_name and all its subclasses resolve @p m to: ""
@@ -2167,10 +2185,13 @@ private:
     const nlohmann::json &value,
     const std::string &owner,
     const nlohmann::json *method) const;
-  /// The method `self.m` names in a method of @p owner, when no subclass
-  /// resolves @p m elsewhere and it is a plain instance method.
-  std::optional<std::string>
-  bound_method_id(const std::string &owner, const std::string &m) const;
+  /// The method `self.m` names in the method @p reader of @p owner, when no
+  /// subclass that runs that @p reader resolves @p m elsewhere and it is a
+  /// plain instance method.
+  std::optional<std::string> bound_method_id(
+    const std::string &owner,
+    const std::string &m,
+    const std::string &reader) const;
   bool try_bound_method_store(const nlohmann::json &ast_node, codet &block);
   /// An assignment get_var_assign leaves to a dedicated lowering, which
   /// returns true once it has converted it.
@@ -2576,6 +2597,9 @@ private:
   once_bound_exponent(const nlohmann::json &right, const exprt &rhs) const;
   symbolt *find_enclosing_scope_symbol(symbol_id sid) const;
   symbolt *find_global_symbol(const symbol_id &sid);
+  symbolt *
+  forward_guarded_local(const symbol_id &sid, const nlohmann::json &element);
+  nlohmann::json binding_annotation(const nlohmann::json &binding);
   symbolt *find_callee_variable(const nlohmann::json &func);
   symbolt *forward_function_global(
     const std::string &name,
@@ -4026,12 +4050,28 @@ private:
     const std::string &class_name,
     const std::string &dunder,
     const nlohmann::json &key_node);
+  /// Whether the operational model of @p class_name defines method @p name.
+  bool is_model_dunder(const std::string &class_name, const std::string &name);
+  /// The bounds of a step-less slice @p key_node, 0 and the largest int when
+  /// omitted, as the leading arguments of @p variant (such as array's
+  /// `__getitem_slice__`) when the operational model of @p class_name
+  /// defines it.
+  std::optional<nlohmann::json> model_slice_bounds(
+    const std::string &class_name,
+    const std::string &variant,
+    const nlohmann::json &key_node);
 
   /// Class @p value_node is an instance of, or "" when it is not an instance.
   /// Resolves both a bound name and a constructor temporary.
   std::string instance_class_name(const nlohmann::json &value_node);
   nlohmann::json fixed_attribute_value(const nlohmann::json &attribute);
+  nlohmann::json fixed_attribute_value(
+    const nlohmann::json &attribute,
+    const std::string &owner);
   std::string attribute_class_name(const nlohmann::json &attribute);
+  std::string
+  attribute_owner_class(const nlohmann::json &attribute, const exprt &member);
+  bool holds_fixed_value(const nlohmann::json &attribute, const exprt &member);
 
   /// True when @p value_node denotes a user-defined class instance, as opposed
   /// to a model container that merely resolves to a class name.

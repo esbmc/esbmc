@@ -106,6 +106,64 @@ inline bool ast_contains_call(const nlohmann::json &n)
   return false;
 }
 
+inline bool is_name(const nlohmann::json &node)
+{
+  return node.is_object() && node.value("_type", "") == "Name" &&
+         node.contains("id");
+}
+
+inline bool is_name(const nlohmann::json &node, const std::string &name)
+{
+  return node.is_object() && node.value("_type", "") == "Name" &&
+         node.value("id", "") == name;
+}
+
+inline bool
+is_attribute_named(const nlohmann::json &node, const std::string &attr)
+{
+  return node.is_object() && node.value("_type", "") == "Attribute" &&
+         node.value("attr", "") == attr;
+}
+
+/// Whether any string in `node` is `name`: an identifier, attribute or
+/// import of it, or a string naming it.
+inline bool mentions(const nlohmann::json &node, const std::string &name)
+{
+  if (node.is_string())
+    return node.get_ref<const std::string &>() == name;
+  if (!node.is_structured())
+    return false;
+  for (const auto &child : node)
+    if (mentions(child, name))
+      return true;
+  return false;
+}
+
+// A call of a bare name, such as `f(x)`.
+inline bool is_named_call(const nlohmann::json &node)
+{
+  return node.is_object() && node.value("_type", "") == "Call" &&
+         node.contains("func") && is_name(node["func"]) &&
+         node.contains("args") && node["args"].is_array();
+}
+
+// A bare `:` slice: Slice(lower=None, upper=None, step=None).
+inline bool is_full_slice_node(const nlohmann::json &node)
+{
+  if (!(node.contains("_type") && node["_type"] == "Slice"))
+    return false;
+  auto is_absent = [&](const char *key) {
+    return !node.contains(key) || node[key].is_null();
+  };
+  return is_absent("lower") && is_absent("upper") && is_absent("step");
+}
+
+inline bool is_none_literal(const nlohmann::json &node)
+{
+  return node.value("_type", "") == "Constant" && node.contains("value") &&
+         node["value"].is_null();
+}
+
 inline bool is_name_alias(const nlohmann::json &stmt)
 {
   return stmt.value("_type", "") == "Assign" && stmt["targets"].size() == 1 &&

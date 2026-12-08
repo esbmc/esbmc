@@ -5324,4 +5324,395 @@ none: no test pins that type. No new test.
 Not changed: `havoc_function_parameters` has no caller, and a type mutation there fails nothing,
 so it keeps the legacy read.
 
+## 112. `--assign-param-nondet` reads the function's IREP2 code type (2026-12-05)
+
+`assign_params_as_non_det::runOnFunction` tested `get_type().is_code()` and walked the legacy
+`code_typet::arguments()` only to read each `#identifier`. It now takes
+`migrate_symbol_type(*fn_sym)` and iterates `argument_names` of the `code_type2t`, which
+`migrate_type` fills from the same identifiers.
+
+The `--goto-functions-only` output of the three tests that use `--assign-param-nondet`
+(`assign_param_nondet_ptr_int`, `assign_param_nondet_ptr_struct`, `github_2083_1`) is identical
+before and after. Run with Z3: those three pass, unit 1026/1026.
+
+Mutation check: skipping every parameter after the symbol lookup fails 2 of the 3 tests. No new
+test: the existing tests pin the behaviour.
+
+Not changed: `add_restrict_assertions.cpp` still reads the legacy type, because `#restricted` is
+kept only on the legacy pointer type.
+
+
+## 113. `recover_va_list_args` reads the function's IREP2 code type (2026-12-05)
+
+The formal-parameter exclusion in `goto_symext::recover_va_list_args` walked the legacy
+`code_typet::arguments()` to compare each `#identifier` with the va_list operand. It now takes
+`migrate_symbol_type(*fsym)` and compares `argument_names` of the `code_type2t`.
+
+Run with Z3: the 16 `github_10973*` and `github_9763*` tests pass, unit 1034/1034.
+
+Mutation check: no existing test pinned the parameter exclusion (never matching a parameter
+passed all 16). The new `github_10973_va_param` passes `va_list` as a parameter of a variadic
+function that has its own `bad` argument; with the exclusion disabled it fails with a
+non-NUL-terminated `%s` report, and it passes with the real code.
+
+## 114. "Is this symbol a function" tests read the IREP2 symbol type (2026-12-05)
+
+Six `symbol.get_type().is_code()` tests in goto-programs now read `is_code_type(migrate_symbol_type(sym))`:
+`partial_order_scope`, `static_race_check` (the shared-global filter), `frame_enforcer` (global
+collection), `goto_loop_invariant` (the same-named-local scan), and two in `builtin_functions`
+(`throws` over function symbols, the function-lookup type check). `typet::is_code()` is `id() == "code"`,
+and `migrate_type` turns exactly the legacy `code` type into `code_type2t`, so the predicates agree.
+
+Run with Z3: unit 1034/1034, `loop-invariants` 170/170, and the `partial_order`, race and frame tests
+pass except `partial_order_rounds_array_index{,_fail}`, which need `--bitwuzla` (not built here).
+
+Mutation check: inverting all six predicates fails `partial_order_github_10296_assert_join` and
+`partial_order_github_10296_counter`, so the `partial_order_scope`/`static_race_check` reads are pinned;
+the other four sites were not shown to be pinned individually. No new test.
+
+Not changed: the `#atomic` reads beside the `static_race_check` site stay legacy, since the flag is kept
+only on the legacy type.
+
 Not run: SV-COMP, other solvers, the full suite.
+
+## 115. Function-symbol tests in goto-convert and contracts read the IREP2 type (2026-12-05)
+
+Seven `symbol.get_type().is_code()` tests now read `is_code_type(migrate_symbol_type(sym))`:
+`goto_convert_functions` (the function list and the native-call lookup), `goto_convert` (the
+`code_decl` skip), `mark_decl_as_non_det` (an assertion), and three in `contracts.cpp` (the
+function-by-name lookup, the wrapper's `goto_functiont::type`, and the parameter-extent walk).
+`typet::is_code()` is `id() == "code"`, which `migrate_type` maps to `code_type2t` and nothing else.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after on
+550 programs (`esbmc/*`, `function_contract/*`, `python/*` main files); `function_contract` 480/480
+and unit tests 1034/1034 pass. In the `esbmc` label run, capped at 10 minutes, the only six failures
+need `--bitwuzla` or `--boolector`, which this build lacks.
+
+Mutation check: inverting the two `goto_convert_functions` and the `goto_convert` predicates stops
+the build at the Python library conversion; inverting the three `contracts.cpp` predicates fails
+`function_contract` tests. No new test.
+
+Not changed: `goto_convert.cpp`'s `return_type().id() != "constructor"` test and the `#`-flag
+reads, which exist only on the legacy type. Not run: SV-COMP, other solvers, the full suite.
+
+## 116. Four more function-symbol tests read the IREP2 type (2026-12-05)
+
+Four `get_type().is_code()` tests now read `is_code_type(migrate_symbol_type(sym))`:
+`add_restrict_assertions` (function-symbol filter), `goto_convert` (the constructor-call callee
+check), and two in `contracts.cpp` (the `original_func` guard and the static-global scan).
+
+Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after
+on 121 programs (`esbmc/restrict*`, `function_contract/*`); `function_contract` and `restrict`
+tests 489/489 and unit tests 1036/1036 pass.
+
+Mutation check: inverting the four predicates fails 9 of 489 `restrict`/`function_contract` tests
+and 1 of 39 `esbmc` C++ tests. No new test.
+
+Not changed: the `read_bin_goto_object` and `read_cbmc_goto_object` sites, which test symbols read
+from foreign goto binaries before an IREP2 form is guaranteed. Not run: SV-COMP, other solvers, the
+full suite.
+
+## 117. Two symex symbol-type tests read the IREP2 type (2026-12-05)
+
+`memory_alloc.cpp` (the `tag-` struct lookup) now reads `is_struct_type(migrate_symbol_type(*sym))`
+and `execution_state.cpp` (the pointer-symbol test in the race-target walk) reads
+`is_pointer_type(migrate_symbol_type(*symbol))`. `migrate_type` maps `"struct"` to `struct_type2t`
+and `"pointer"` to `pointer2t` and nothing else.
+
+Evidence, Z3: unit tests 1036/1036 and the 24 `esbmc` thread/malloc regressions pass.
+`--goto-functions-only` runs before symex and cannot see these sites; the verdicts are the evidence.
+
+Mutation check: inverting both predicates fails the `esbmc` thread tests (5 of the first 5 reported
+failures shown; the run was cut at 30 s per test). No new test.
+
+Not changed: the same `id() == "struct"` tests in `destructor.cpp` and `remove_exceptions.cpp`, and
+the `is_bool()` test in `ld-frontend/property_encoder.cpp`. Not run: SV-COMP, other solvers, the full
+suite.
+## 117. The Python `hasattr` method lookup reads the IREP2 type; three sites that must not (2026-12-05)
+
+`class_has_method` in `python_builtins.cpp` tests `method->get_type().is_code()` on a looked-up
+method symbol; it now reads `is_code_type(migrate_symbol_type(*method))`. Both test for the code
+type, so behaviour is unchanged.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 4788
+programs (`esbmc/*`, `function_contract/*`, `cbmc*/*`, `python/*` main files), apart from clang AST
+pointer addresses in error text; unit tests 1036/1036; the 47 `hasattr`-related Python tests pass.
+Negating the predicate fails `github_8457_hasattr_method` and `github_8457_hasattr_method_fail`.
+No new test: those two already pin both verdicts.
+
+Sites tried and dropped: `read_bin_goto_object.cpp` (`declare_empty_function`) and two in
+`esbmc/parseoptions/goto_program.cpp` (`cbmc_static_init_value`,
+`warn_undefined_external_symbols`) run on every symbol of a CBMC-produced binary before
+conversion. `migrate_symbol_type` aborts there with `Unexpected type: integer` on a CBMC-only type,
+which turned 87 more `goto-transcoder` tests into failures. These tests must keep the legacy
+`is_code()` until the binary reader has converted the types. The same applies to any
+`is_code()` test that runs on a symbol table read from a CBMC binary.
+
+## 118. Two more symbol-type tests read the IREP2 type (2026-12-05)
+
+`warn_undefined_external_symbols` (esbmc driver) and `class_has_method` (Python builtins in
+goto-symex) now test `is_code_type(migrate_symbol_type(sym))` instead of `get_type().is_code()`.
+
+Evidence, Z3: unit tests 1036/1036, `regression/cbmc` 307/307, `github_1424*`, `hasattr` and
+`github_6739*` Python tests 17/17. Inverting the two predicates fails `github_1424` and
+`github_1424_fail` (2/2) and `github_8457_hasattr_method{,_fail}` (2/15 of the hasattr set).
+
+Not changed: `cbmc_static_init_value`'s `is_code()`/`is_empty()` test, which no regression test
+pins (inverting it left `regression/cbmc` green), so a migration there would be unverified.
+
+§117 lists `warn_undefined_external_symbols` among the sites that abort on a CBMC binary. With this
+change alone, `regression/goto-transcoder` passes 486/489 locally; the 3 failures
+(`cbmc_deref_array`, `cbmc_fpclassify`, `cbmc_modf`) fail on master too.
+Not run: SV-COMP, other solvers, the full suite.
+
+## 119. Extern-variable and library-pruning tests read the IREP2 symbol type (2026-12-05)
+
+Two `get_type().is_code()` tests in `cprover_library.cpp` now read
+`is_code_type(migrate_symbol_type(sym))`: the doomed library-function scan and the extern-variable
+nondet initialisation. This change also covered `warn_undefined_external_symbols` in
+`goto_program.cpp`, which §118 migrated first. The library scan runs on contexts built by the
+frontends and the ESBMC-written C library binary, never on a CBMC goto binary.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines excluded) is identical before and after
+on 289 programs (`esbmc/*` main files); unit tests 1036/1036 pass; `esbmc` regressions
+`0*` and `github_1[0-9]*` pass except tests that need `--boolector` and `github_11421_fail`,
+`github_1172-3`, which fail identically without the change.
+
+Mutation check: negating the `warn_undefined_external_symbols` predicate fails `github_1424` and
+`github_1424_fail`; negating the extern-initialisation predicate fails many `esbmc` tests. Negating
+the doomed-function scan changed no test: it only decides which unreachable library functions are
+pruned, so it is not pinned by behaviour. No new test.
+
+Not changed: `goto_program.cpp`'s CBMC-additions test (`sym.get_type().is_code()` before the
+`code_typet` downcast), which can see CBMC-only types. Not run: SV-COMP, other solvers, the full suite.
+
+## 120. Main-symbol lookup reads the IREP2 symbol type (2026-12-06)
+
+The two `s->get_type().is_code()` tests in the main-symbol lookup of `clang_c_main.cpp` now read
+`is_code_type(migrate_symbol_type(*s))`. The lookup runs on contexts built by the clang frontend,
+never on a CBMC binary, so the `migrate_symbol_type` abort recorded in §119 does not apply.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines and addresses excluded) is identical
+before and after on 289 programs (`esbmc/*` main files); unit tests 1044/1044 pass; the 50
+`esbmc` regressions that pass `--function` or `--main` pass (`realloc20`, a THOROUGH test, not run).
+
+Mutation check: negating the predicate fails 43 of those 50 tests. No new test.
+
+Not changed: the `initialization()` test at `clang_c_main.cpp:50`, which needs the legacy type
+attribute. Not run: SV-COMP, other solvers, the full suite.
+
+## 121. The Python misaligned-self check reads the IREP2 symbol type (2026-12-06)
+
+`refuse_misaligned_self_calls` in `converter_class.cpp` selects function symbols with
+`is_code_type(migrate_symbol_type(s))` instead of `s.get_type().is_code()`. The symbol table is
+built by the Python frontend, never read from a CBMC binary (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 300 Python programs
+(`python/*/main.py`); unit tests 1044/1044; `regression/python` class, global, static, self, init,
+inherit, method and module tests pass 140/142 (the two failures, `class10` and `class12`, need
+`--bitwuzla`). Negating the predicate fails `github_8408_later_base_unsupported`. No new test.
+
+Not changed: the static-initialisation loops in `python_converter.cpp` and
+`ld-frontend/ir_gen/ld_converter.cpp`. Negating the Python one changed no verdict, so it is
+unpinned. The LD frontend was not built, so that site is unverified. Not run: SV-COMP, other
+solvers, the full suite.
+
+## 122. Two Python converter symbol-type tests read the IREP2 type (2026-12-06)
+
+`called_function` in `converter_class.cpp` and the module-function lookup in `converter_symbols.cpp`
+now test `is_code_type(migrate_symbol_type(sym))` instead of
+`get_type().is_code()`. These run on the Python frontend's own context, never on a CBMC binary.
+
+Evidence, Z3: `--goto-functions-only` output (timing lines, addresses and the random
+`esbmc-python-astgen-*` directory excluded) is identical before and after on 400 `python/*` programs
+matching class/self/method/func/import/module/attr; the one remaining difference
+(`function_value_lambda_caller_shadow_fail`) also differs between two runs of the unchanged binary.
+Unit tests 1044/1044; 392 of 394 Python regressions matching
+`self|method|alias|misalign|module_func|function_value` passed with none failing (the run hit its 500 s
+cap before the last two reported).
+
+Mutation check: negating the predicates fails `github_8408_later_base_unsupported`
+(1 of 63 `github_8408|7546|8492` tests), which pins the `called_function` site. The module-function
+lookup is not pinned by a test of its own. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 123. Seven Python function-symbol lookups read the IREP2 type (2026-12-07)
+
+Seven `get_type().is_code()` tests on looked-up function symbols now read
+`is_code_type(migrate_symbol_type(*sym))`: two in `converter_funcdef.cpp` (the returned-function-pointer
+check and `shared_signature`), three in `function_call/builder.cpp`, one in `python_lambda.cpp` and one in
+`list_type_inference.cpp`. These run on the Python frontend's own context, never on a CBMC binary (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 500 `python/*` programs
+(function, lambda, list, call and module tests) after masking pointer-derived names and the astgen
+directory; one program (`github_5444_dictcomp_list_param_fail`) differs only in comprehension-variable
+numbering, which also differs between two runs of the unchanged binary. Unit tests 1049/1049; 187 of 188
+Python regressions matching `lambda|callback|higher|function_value|hasattr|github_8408` pass, none fail
+(the last, `github_10672_lambda_split`, was cut by the 10-minute cap).
+
+Mutation check: inverting all seven predicates fails 61 of 208 `lambda|higher|function_value|hasattr|
+github_8408|list_comp|callback` tests. Individual sites were not shown to be pinned separately. No new test.
+
+Not changed: `python2goto.cpp`'s two `is_code()` filters, which run over the whole context while writing a
+goto binary. Not run: SV-COMP, other solvers, the full suite.
+
+## 124. Two Python function-pointer call tests read the IREP2 type (2026-12-07)
+
+The two `var_symbol->get_type().subtype().is_code()` tests in the indirect-call path of
+`get_function_call` (`converter_funcall.cpp`) now read
+`is_code_type(to_pointer_type(migrate_symbol_type(*var_symbol)).subtype)`. Both sit under the enclosing
+`var_symbol->get_type().is_pointer()` guard, so the pointer cast is total and the result is unchanged.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 160 `python/*` programs
+(lambda, callback, higher-order, function-value, function-pointer, hasattr) after masking timings,
+pointer-derived names and the astgen directory. Unit tests 1050/1050; 72 of 73 Python regressions matching
+`function_value|func_ptr|lambda|callback|higher` pass, none fail (the last was cut by the 9-minute cap).
+
+Mutation check: inverting both predicates fails `function_values`, `function_values_fail`, `lambda11`,
+`lambda14`, `lambda15` among others; the restored file passes these four. No new test.
+
+## 125. Two Python function-pointer symbol tests read the IREP2 type (2026-12-07)
+
+`resolve_lambda_call_result_type` in `converter_stmt.cpp` and `try_indirect_variable_call` in
+`function_call/expr.cpp` tested `get_type().is_pointer()` and `subtype().is_code()` on a looked-up
+variable symbol. Both now migrate the symbol type once and test `is_pointer_type` and
+`is_code_type(to_pointer_type(...).subtype)`. The guards are kept, so the short-circuit order is
+unchanged. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 224 `python/*` programs
+(lambda, callback, higher-order, function-value, hasattr, decorator, closure) after masking the random
+astgen directory in `__file__` and pointer-derived names; `function_value_lambda_caller_shadow_fail`
+differs only in a pointer-derived name, as it does between two runs of the unchanged binary. Unit tests
+1050/1050; 221 of 222 Python regressions matching `lambda|callback|higher|function_value|hasattr|
+decorator|closure` reported passed with none failing (the last was cut by the 9-minute cap).
+
+Mutation check: inverting the `converter_stmt.cpp` predicate changes the GOTO of 16 programs but no
+existing test verdict. New test `lambda_call_result_type_wide_int` (a lambda result above 2^53 compared
+exactly) fails under that mutation, because the result variable becomes `double`. Inverting the
+`expr.cpp` predicate changed neither GOTO output on those 224 programs nor any verdict, so that site is
+not pinned by a test and was not shown to be reachable by the inputs tried.
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 126. Four Python class-symbol struct tests read the IREP2 type (2026-12-07)
+
+Four `get_type().is_struct()` tests on a looked-up `tag-<class>` symbol now read
+`is_struct_type(migrate_symbol_type(*sym))`: `make_enum_member_struct_expr` (`converter_class.cpp`), the
+stored-attribute scan in `converter_funcdef.cpp`, the class lookup in `function_call/expr.cpp` and the
+attribute-type lookup in `function_call/builder.cpp`. The guards and short-circuit order are unchanged; the
+struct components are still read through the legacy type after the test. These run on the Python
+frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 352 of 400 `python/*`
+programs (class, enum, self, attribute, inherit, init) after masking the astgen directory and
+pointer-derived names; the other 48 (dataclass, deque, getitem and similar) differ between two runs of the
+unchanged binary, and none of them differs more under the change. Python regressions matching
+`enum|class[0-9]|inherit|self|dataclass_post` pass 146 of 148; `class10` and `class12` need `--bitwuzla` (§121).
+
+Mutation check: inverting the four predicates fails `harness_enum_eq`, `harness_enum_eq_fail`,
+`irep2_only_class_attr_append`, `irep2_only_class_attr_append_fail` and `tagged_attr_store_nested`, which
+pass on the real change. The `converter_funcdef.cpp` site was not shown to be pinned on its own. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
+
+Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
+presence-flag clear in `clear_presence_flags` and the two attribute-owner scans over every `tag-` symbol in
+`converter_expr.cpp`, and the struct resolution of a symbol-typed receiver in `converter_binop.cpp`. Guards
+and short-circuit order are unchanged; the struct components are still read through the legacy type.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 353 of 400 `python/*`
+programs (class, enum, self, attr, inherit, dataclass, getitem, binop) after masking timings, the astgen
+directory and pointer-derived names; the other 47 (dataclass, deque, getitem and similar) differ between two
+runs of the unchanged binary. Python regressions matching `enum|class[0-9]|inherit|dataclass_post|binop`
+pass 134 of 136; `class10` and `class12` need `--bitwuzla` (§121).
+
+Mutation check: inverting the predicates fails `github_3305` (scan in `converter_expr.cpp`) and
+`contains_dunder` (`converter_binop.cpp`). The `dataclass_*` tests reach the second scan but pass either way,
+and no test reached `clear_presence_flags` in a probe over `python/*` with `--goto-functions-only`, so those
+two sites are not pinned by a verdict. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 128. Five Python list-query pointer tests read the IREP2 type (2026-12-08)
+
+Five `get_type().is_pointer()` tests on looked-up symbols in `python-list/list_query.cpp` now read
+`is_pointer_type(migrate_symbol_type(*sym))`: the two operand tests in the `__ESBMC_list_set_eq` call of
+`python_list::compare`, and the element-argument test in the count, index and index-range builders. The
+`type_utils::is_char_storage(...subtype())` half of the element tests still reads the legacy type after the
+guard. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 371 of 400 `python/*`
+programs matching `list|set` after masking timings and the astgen directory; the other 29 differ in
+pointer-derived temporary names, and the same 29 differ between two runs of the unchanged binary. Unit tests
+1050/1050; 76 of 78 Python regressions matching `list_index|list_count|list_eq|list_remove|list_contains|
+list_find|set_eq|list_ne|list_cmp` pass. The two failures, `github_8090_list_eq_nested` and its `_fail`, need
+`--bitwuzla`, which this build lacks; they fail the same way without the change (§121).
+
+Mutation check: inverting all five predicates fails `set_equality_ops` (and the two Bitwuzla tests). The
+element-argument sites were not pinned by any existing test. New tests `list_index_str_arg` (string element
+searched by `index`, with and without a range) and `list_index_str_arg_fail` pass on the real change; under
+the mutation `list_index_str_arg` reports a spurious failure.
+
+## 129. Eight Python dict pointer-element tests read the IREP2 type (2026-12-07)
+
+Eight `elem_symbol->get_type().is_pointer()` tests in `python-dict/dict_access.cpp` and
+`python-dict/dict_methods.cpp` (key and value string-argument selection) now read
+`is_pointer_type(migrate_symbol_type(*sym))`. The `subtype() == char_type()` half of each guard still reads
+the legacy type, and guards and short-circuit order are unchanged.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on all 511 `python/*dict*`
+programs once timing lines are masked; 37 differ between two runs of the unchanged binary and the two
+that looked real (`github_5444_dictcomp_scope_fail`, `param_dict_tuple_comp_fail`) produce the same two
+outputs before and after. 505 of the 511 `python/.*dict` regressions pass; six were not run to completion
+(`dict23`, `nondet_dict_str_key_cap{,_fail}` are `THOROUGH`; `github_8947_nondet_dict_fn_fail`,
+`typed_dict_defaultdict_fail`, `nondet_collection_size_str_dict` exceed 45 s on the unchanged binary on this
+machine). Unit tests 1050/1050.
+
+Mutation check: inverting the eight predicates fails `dict1`, `dict2`, `dict5` and `dict10` with a
+`__ESBMC_list_try_find_index` argument type mismatch. No new test.
+
+## 130. Eleven Python list-mutation type tests read the IREP2 type (2026-12-08)
+
+Eleven `get_type().is_pointer()`, `is_struct()`, `is_array()` and `is_floatbv()` tests on looked-up symbols in
+`python-list/list_mutation.cpp` now read `is_*_type(migrate_symbol_type(...))`. Guards and short-circuit order
+are unchanged; the `subtype()` reads after the guards and the symbol-typed struct test (`follow`) still read
+the legacy type.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 52 of 60 `python/*` list and
+set programs after masking timings; the other 8 differ between two runs of the unchanged binary. Unit tests
+1050/1050. Of 67 Python regressions matching `list_(append|insert|remove|extend|index|count)`, 60 pass, six
+need `--bitwuzla` (not built here), and `list_extend_elem_size` does not finish within 280 s with or without
+the change.
+
+Mutation check: inverting all eleven predicates fails `list_index_str_arg{,_fail}`, `list_count_index`,
+`list_index_valueerror`, `list_remove4` and `list_index_assign_slice_read`. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
+
+## 131. Fourteen Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Fourteen `get_type().is_pointer()`, `is_array()`, `is_signedbv()` and `is_unsignedbv()` tests on looked-up
+symbols now read `is_*_type(migrate_symbol_type(*sym))`: `converter_funcall.cpp` (indirect-call guard),
+`converter_expr.cpp` (enum class attribute test, attribute-owner pointer test), `converter_stmt.cpp` (numpy
+storage-alias clear, numpy rebinding check, `del` attribute receiver), `string_handler.cpp` (two array
+tests), `function_call/expr.cpp` (constant-int element test, indirect-variable pointer test),
+`function_call/builder.cpp` (receiver class lookup, receiver pointer test), `numpy_nditer.cpp` and
+`type_handler.cpp` (numpy view source). Guards and short-circuit order are unchanged; `subtype()` reads after
+the guards still use the legacy type. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 394 of 400
+`python/*` programs (numpy, string, enum, class, lambda, callback, list, self) after masking timings,
+addresses and the astgen directory; six outputs were too short to be informative. Unit tests 1050/1050.
+Python and numpy regressions matching `nditer|numpy|enum|view|class[0-9]|_attr` pass in the 9-minute cap
+(459 of 1380 reached); the only failures are `class10`, `class12`, `irep2_only_class_attr_append{,_fail}`, which
+need `--bitwuzla` (not built here).
+
+Mutation check: inverting all fourteen predicates fails `class1`..`class13`, `class_copy_*`, `ctor_str_*`
+and `base_method_calls_child_attribute*` among others (38 failures in the first 159 reported tests); the
+restored change passes those. Individual sites were not shown to be pinned separately. No new test.
+
+Not changed: the `converter_stmt.cpp` array/pointer/nil guard at the `rhs.type().is_array()` test, because
+`is_nil()` has no IREP2 counterpart on a symbol type. Not run: SV-COMP, other solvers, the full suite.

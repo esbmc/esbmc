@@ -48,25 +48,10 @@
 #include <stdexcept>
 
 using namespace json_utils;
+using python_frontend::contains_cpp_throw;
 
 namespace
 {
-// True when `expr` (or any of its operands) is a `cpp-throw` marker, i.e. a
-// probe build hit an error path instead of producing a usable value.
-bool contains_cpp_throw(const exprt &expr)
-{
-  if (expr.statement() == "cpp-throw")
-    return true;
-
-  for (const auto &op : expr.operands())
-  {
-    if (contains_cpp_throw(op))
-      return true;
-  }
-
-  return false;
-}
-
 codet raise_statement(const exprt &raise, const locationt &location)
 {
   codet code("expression");
@@ -480,19 +465,6 @@ nlohmann::json numpy_subscript_node(
   return node;
 }
 
-// A bare `:` slice axis (no lower/upper/step), matching
-// converter_expr.cpp's own is_full_slice_node used to recognise the
-// column-select shape `a[:, j]`.
-bool is_full_slice_axis_node(const nlohmann::json &node)
-{
-  if (node.value("_type", "") != "Slice")
-    return false;
-  auto absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return absent("lower") && absent("upper") && absent("step");
-}
-
 // `a[:, j]` column-select shape specifically: axis 0 a full slice, axis 1
 // a literal int. converter_expr.cpp's SUBSCRIPT/Tuple dispatch only calls
 // build_column_select when is_full_slice_node(idx_nodes[0]) holds -- the
@@ -509,7 +481,7 @@ bool is_column_select_slice_node(const nlohmann::json &slice)
     slice["elts"].size() != 2)
     return false;
 
-  return is_full_slice_axis_node(slice["elts"][0]) &&
+  return is_full_slice_node(slice["elts"][0]) &&
          is_literal_int_node(slice["elts"][1]);
 }
 
@@ -4808,7 +4780,7 @@ std::string python_converter::infer_type_from_any_annotation(
     }
   }
 
-  if (func_symbol && func_symbol->get_type().is_code())
+  if (func_symbol && is_code_type(migrate_symbol_type(*func_symbol)))
   {
     const code_typet &func_type = to_code_type(func_symbol->get_type());
     const typet &ret_type = func_type.return_type();
@@ -5062,9 +5034,12 @@ typet python_converter::resolve_lambda_call_result_type(
 
   const std::string name = call["func"]["id"].get<std::string>();
   const symbolt *var = symbol_table_.find_symbol(resolve_name_symbol_id(name));
+  if (!var)
+    return current_type;
+  const type2tc var_type = migrate_symbol_type(*var);
   if (
-    !var || !var->get_type().is_pointer() ||
-    !var->get_type().subtype().is_code())
+    !is_pointer_type(var_type) ||
+    !is_code_type(to_pointer_type(var_type).subtype))
     return current_type;
 
   const code_typet *callee = lambda_call_callee(call, *var);
@@ -5174,7 +5149,7 @@ void python_converter::register_unpacked_linalg_results(
       continue;
     const symbolt *symbol =
       find_symbol(resolve_name_symbol_id(element["id"].get<std::string>()));
-    if (!symbol || !symbol->get_type().is_array())
+    if (!symbol || !is_array_type(migrate_symbol_type(*symbol)))
       continue;
     const std::string id = symbol->id.as_string();
     clear_numpy_array_storage_aliases_for(id);
@@ -6441,12 +6416,6 @@ bool python_converter::is_global_variable(const symbol_id &sid) const
   return false;
 }
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
-
 static bool any_child(
   const nlohmann::json &node,
   const std::string &name,
@@ -7137,7 +7106,7 @@ void python_converter::reject_numpy_array_retype(
   const typet &type) const
 {
   if (
-    symbol.get_type().is_array() &&
+    is_array_type(migrate_symbol_type(symbol)) &&
     numpy_array_symbols_.count(symbol.id.as_string()) != 0 &&
     migrate_type(symbol.get_type()) != migrate_type(type))
     throw std::runtime_error(
@@ -7872,9 +7841,11 @@ bool python_converter::try_bound_method_store(
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
-  const std::string id =
-    bound_method_id(current_class_name_, value["attr"].get<std::string>())
-      .value();
+  const std::string id = bound_method_id(
+                           current_class_name_,
+                           value["attr"].get<std::string>(),
+                           current_function_name())
+                           .value();
   const symbolt *method = find_symbol(id);
   const exprt function =
     method ? symbol_expr(*method) : symbol_exprt(id, code_typet());
@@ -8150,11 +8121,19 @@ bool python_converter::try_dispatch_dunder_setitem(
   args.push_back(target["slice"]);
   args.push_back(ast_node["value"]);
   std::optional<exprt> setitem_call;
-  if (has_dunder_method(target["value"], "__setitem__"))
+  const std::string class_name = instance_class_name(target["value"]);
+  std::optional<nlohmann::json> bounds =
+    model_slice_bounds(class_name, "__setitem_slice__", target["slice"]);
+  if (bounds)
+  {
+    bounds->push_back(ast_node["value"]);
+    setitem_call = get_function_call(build_dunder_call(
+      target["value"], "__setitem_slice__", *bounds, ast_node));
+  }
+  else if (has_dunder_method(target["value"], "__setitem__"))
     setitem_call = get_function_call(build_dunder_call(
       target["value"],
-      keyed_dunder_name(
-        instance_class_name(target["value"]), "__setitem__", target["slice"]),
+      keyed_dunder_name(class_name, "__setitem__", target["slice"]),
       args,
       ast_node));
   else
@@ -12033,7 +12012,7 @@ void python_converter::get_delete_statement(
       }
 
       // Determine the class struct type from the instance symbol type.
-      const typet &sym_type = inst_sym->get_type().is_pointer()
+      const typet &sym_type = is_pointer_type(migrate_symbol_type(*inst_sym))
                                 ? inst_sym->get_type().subtype()
                                 : inst_sym->get_type();
       typet resolved = sym_type;

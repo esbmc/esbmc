@@ -145,6 +145,15 @@ __ESBMC_HIDE:;
   __ESBMC_assume(!is_float);
 }
 
+static inline double
+__python_scalar_as_double(const PyObject *tagged, size_t float_type_id)
+{
+__ESBMC_HIDE:;
+  if (tagged->type_id == float_type_id)
+    return *(const double *)tagged->value;
+  return (double)*(const long long *)tagged->value;
+}
+
 static inline void __python_scalar_refuse_float_operand(
   const PyObject *lhs,
   const PyObject *rhs,
@@ -442,10 +451,9 @@ __ESBMC_HIDE:;
     tagged && is_number, "TypeError: unsupported operand type(s) for /");
   if (!tagged || !is_number)
     return 0.0;
-  __python_scalar_refuse_float(tagged->type_id == float_type_id);
-  long long tagged_val = *(const long long *)tagged->value;
-  return tagged_is_left ? (double)tagged_val / (double)value
-                        : (double)value / (double)tagged_val;
+  double tagged_val = __python_scalar_as_double(tagged, float_type_id);
+  return tagged_is_left ? tagged_val / (double)value
+                        : (double)value / tagged_val;
 }
 
 // Python's a // b on ints: the quotient rounded towards negative infinity.
@@ -472,13 +480,15 @@ long long __python_scalar_mul_num(
   const PyObject *tagged,
   int type_matches,
   long long value,
-  int tagged_is_left)
+  int tagged_is_left,
+  size_t float_type_id)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
     tagged && type_matches, "TypeError: unsupported operand type(s) for *");
   if (!tagged || !type_matches)
     return 0;
+  __python_scalar_refuse_float(tagged->type_id == float_type_id);
   return *(const long long *)tagged->value * value;
 }
 
@@ -486,13 +496,15 @@ long long __python_scalar_mod_num(
   const PyObject *tagged,
   int type_matches,
   long long value,
-  int tagged_is_left)
+  int tagged_is_left,
+  size_t float_type_id)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
     tagged && type_matches, "TypeError: unsupported operand type(s) for %");
   if (!tagged || !type_matches)
     return 0;
+  __python_scalar_refuse_float(tagged->type_id == float_type_id);
   long long tagged_val = *(const long long *)tagged->value;
   return tagged_is_left ? __python_mod_ll(tagged_val, value)
                         : __python_mod_ll(value, tagged_val);
@@ -502,13 +514,15 @@ long long __python_scalar_floordiv_num(
   const PyObject *tagged,
   int type_matches,
   long long value,
-  int tagged_is_left)
+  int tagged_is_left,
+  size_t float_type_id)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
     tagged && type_matches, "TypeError: unsupported operand type(s) for //");
   if (!tagged || !type_matches)
     return 0;
+  __python_scalar_refuse_float(tagged->type_id == float_type_id);
   long long tagged_val = *(const long long *)tagged->value;
   return tagged_is_left ? __python_floordiv_ll(tagged_val, value)
                         : __python_floordiv_ll(value, tagged_val);
@@ -545,16 +559,16 @@ __ESBMC_HIDE:;
     "TypeError: unsupported operand type(s) for /");
   if (!lhs || !rhs || !lhs_is_num || !rhs_is_num)
     return 0.0;
-  __python_scalar_refuse_float_operand(lhs, rhs, float_type_id);
-  return (double)(*(const long long *)lhs->value) /
-         (double)(*(const long long *)rhs->value);
+  return __python_scalar_as_double(lhs, float_type_id) /
+         __python_scalar_as_double(rhs, float_type_id);
 }
 
 long long __python_scalar_mul_num_dyn(
   const PyObject *lhs,
   int lhs_is_num,
   const PyObject *rhs,
-  int rhs_is_num)
+  int rhs_is_num,
+  size_t float_type_id)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
@@ -562,6 +576,7 @@ __ESBMC_HIDE:;
     "TypeError: unsupported operand type(s) for *");
   if (!lhs || !rhs || !lhs_is_num || !rhs_is_num)
     return 0;
+  __python_scalar_refuse_float_operand(lhs, rhs, float_type_id);
   return *(const long long *)lhs->value * *(const long long *)rhs->value;
 }
 
@@ -569,7 +584,8 @@ long long __python_scalar_mod_num_dyn(
   const PyObject *lhs,
   int lhs_is_num,
   const PyObject *rhs,
-  int rhs_is_num)
+  int rhs_is_num,
+  size_t float_type_id)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
@@ -577,6 +593,7 @@ __ESBMC_HIDE:;
     "TypeError: unsupported operand type(s) for %");
   if (!lhs || !rhs || !lhs_is_num || !rhs_is_num)
     return 0;
+  __python_scalar_refuse_float_operand(lhs, rhs, float_type_id);
   return __python_mod_ll(
     *(const long long *)lhs->value, *(const long long *)rhs->value);
 }
@@ -585,7 +602,8 @@ long long __python_scalar_floordiv_num_dyn(
   const PyObject *lhs,
   int lhs_is_num,
   const PyObject *rhs,
-  int rhs_is_num)
+  int rhs_is_num,
+  size_t float_type_id)
 {
 __ESBMC_HIDE:;
   __ESBMC_assert(
@@ -593,6 +611,7 @@ __ESBMC_HIDE:;
     "TypeError: unsupported operand type(s) for //");
   if (!lhs || !rhs || !lhs_is_num || !rhs_is_num)
     return 0;
+  __python_scalar_refuse_float_operand(lhs, rhs, float_type_id);
   return __python_floordiv_ll(
     *(const long long *)lhs->value, *(const long long *)rhs->value);
 }

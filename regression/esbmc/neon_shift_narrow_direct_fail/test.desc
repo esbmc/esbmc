@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion n\[7\]
+^VERIFICATION FAILED$

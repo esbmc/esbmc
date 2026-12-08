@@ -92,13 +92,25 @@ inline exprt complex_part(const exprt &value, const irep_idt &component)
   return member_exprt(value, component, cached_double_type());
 }
 
+/// Member @p name of the complex-typed value @p base (a member2t source); a
+/// complex64 component is widened to double, as complex_part does.
+inline exprt
+complex_member(const exprt &base, const irep_idt &name, const typet &t)
+{
+  expr2tc base2;
+  migrate_expr(base, base2);
+  if (is_complex64_type(base.type()))
+    return migrate_expr_back(complex_part(base2, name));
+  return migrate_expr_back(member2tc(migrate_type(t), base2, name));
+}
+
 inline exprt make_complex(const exprt &real, const exprt &imag)
 {
   // V.3: build the complex struct literal in IREP2, back-migrating once. Each
   // non-double operand's int/bool/float -> double conversion is exactly the
   // typecast2t migrate_expr builds for the legacy typecast_exprt (ieee cast,
   // rounding mode implicit), so the back-migrated struct is byte-identical to
-  // the old struct_exprt. Mirrors complex_typecast / complex_to_bool_expr.
+  // the old struct_exprt. Mirrors build_plain_typecast / complex_to_bool_expr.
   const typet &dt = cached_double_type();
   const type2tc dt2 = migrate_type(dt);
 
