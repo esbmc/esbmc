@@ -1754,6 +1754,8 @@ protected:
    *  destination buffer, when the format bounds that output's length.
    *  Returns the output's length, nil when nothing is stored. */
   expr2tc symex_sprintf_store(const code_printf2t &call);
+  /** Make every byte of the object a sprintf-family call writes nondet. */
+  void havoc_sprintf_destination(const expr2tc &dst);
   /** The output of an unrenamed sprintf or snprintf call: its characters
    *  before the NUL in `chars`, and its length, nil when unknown. */
   expr2tc sprintf_output(

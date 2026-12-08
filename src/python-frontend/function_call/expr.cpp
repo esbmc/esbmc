@@ -4983,11 +4983,6 @@ bool function_call_expr::is_math_function_dispatch_call() const
          bounded_math_import().has_value();
 }
 
-static bool is_math_number(const typet &t)
-{
-  return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
-}
-
 static bool overflows(const std::string &f)
 {
   return f == "exp" || f == "exp2" || f == "expm1" || f == "sinh" ||
@@ -5096,7 +5091,7 @@ function_call_expr::try_bounded_math_call(const std::string &func_name)
   const exprt x = converter_.get_expr(arg);
   if (is_cpp_throw_expr(x))
     return x;
-  if (!is_math_number(x.type()))
+  if (!type_utils::is_number_type(x.type()))
   {
     if (!json_utils::ast_contains_call(arg))
       return std::nullopt;
@@ -5117,7 +5112,7 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
     if (is_cpp_throw_expr(x))
       return x;
     // The arguments are converted, so falling back would convert them again.
-    if (!is_math_number(x.type()))
+    if (!type_utils::is_number_type(x.type()))
       throw std::runtime_error("TypeError: must be real number");
     args.push_back(model.capture(x));
   }
@@ -5168,7 +5163,7 @@ bool function_call_expr::calls_overflow_model(const std::string &f) const
   // argument must be a number, as the models compare it with floats.
   return std::all_of(args.begin(), args.end(), [&](const nlohmann::json &a) {
     return json_utils::ast_contains_call(a) ||
-           is_math_number(converter_.get_expr(a).type());
+           type_utils::is_number_type(converter_.get_expr(a).type());
   });
 }
 
@@ -5191,7 +5186,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   if (is_complex_type(arg_expr.type()))
     return complex_utils::raise_math_real_type_error_expr(converter_);
   if (
-    !is_number_literal(arg) && is_math_number(arg_expr.type()) &&
+    !is_number_literal(arg) && type_utils::is_number_type(arg_expr.type()) &&
     !converter_.is_model_file(call_))
     return bounded_math(converter_, call_)
       .runtime("log", arg_expr, math_module::math);
@@ -6682,8 +6677,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     const symbolt *elem_sym = converter_.find_symbol(elem_id);
     if (
       !elem_sym || !elem_sym->get_value().is_constant() ||
-      !(elem_sym->get_type().is_signedbv() ||
-        elem_sym->get_type().is_unsignedbv()))
+      !(is_signedbv_type(migrate_symbol_type(*elem_sym)) ||
+        is_unsignedbv_type(migrate_symbol_type(*elem_sym))))
     {
       all_constant_ints = false;
       break;
@@ -7652,7 +7647,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
         }
       }
       if (
-        !resolved && var_symbol->get_type().is_pointer() &&
+        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
         var_symbol->get_type().subtype().is_code())
       {
         call.type() =

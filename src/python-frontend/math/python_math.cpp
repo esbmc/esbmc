@@ -108,15 +108,6 @@ exprt math_member(const exprt &base, const irep_idt &name, const typet &t)
   return migrate_expr_back(member2tc(migrate_type(t), base2, name));
 }
 
-// V.3: IREP2 typecast (exact round-trip of typecast_exprt). The single caller
-// targets float_type, which carries no #cpp_type, so no type-restore is needed.
-exprt math_typecast(const exprt &from, const typet &t)
-{
-  expr2tc from2;
-  migrate_expr(from, from2);
-  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
-}
-
 std::string make_math_dispatch_cache_key(
   const std::string &caller,
   const std::string &func_name)
@@ -510,14 +501,6 @@ const symbolt &python_math::get_c_math_symbol_cached(
   return *symbol;
 }
 
-static bool has_side_effect(const expr2tc &e)
-{
-  bool found = is_sideeffect2t(e);
-  e->foreach_operand(
-    [&found](const expr2tc &op) { found = found || has_side_effect(op); });
-  return found;
-}
-
 /// pow(x, 0.5) as sqrt(x), which the solver decides far faster (#10552).
 /// They differ only where pow takes -0.0 to +0.0 and -inf to +inf (C11
 /// F.10.4.4), so those two inputs are guarded.
@@ -545,7 +528,7 @@ exprt python_math::handle_power_symbolic(exprt base, exprt exp)
   // The guards read the base three times, so a call or nondet keeps pow().
   expr2tc x;
   migrate_expr(double_base, x);
-  if (try_resolve_constant_double(double_exp) == 0.5 && !has_side_effect(x))
+  if (try_resolve_constant_double(double_exp) == 0.5 && !contains_sideeffect(x))
     return sqrt_for_half_power(x);
 
   // Create the function call.
@@ -953,7 +936,7 @@ void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
     {
       // For non-constant operands (like function parameters), create explicit
       // typecast expression
-      e = math_typecast(e, float_type);
+      e = python_expr::build_plain_typecast(e, float_type);
     }
   };
 
