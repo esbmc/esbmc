@@ -456,8 +456,8 @@ numpy_nditer_operand numpy_nditer::operand(const json &node, std::size_t index)
   const symbolt *symbol =
     id.empty() ? nullptr : converter_.symbol_table_.find_symbol(id);
   if (
-    !array && symbol && !symbol->get_type().is_array() &&
-    !symbol->get_type().is_pointer())
+    !array && symbol && !is_array_type(migrate_symbol_type(*symbol)) &&
+    !is_pointer_type(migrate_symbol_type(*symbol)))
     return result;
   if (!array)
     throw std::runtime_error(

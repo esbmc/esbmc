@@ -6677,8 +6677,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     const symbolt *elem_sym = converter_.find_symbol(elem_id);
     if (
       !elem_sym || !elem_sym->get_value().is_constant() ||
-      !(elem_sym->get_type().is_signedbv() ||
-        elem_sym->get_type().is_unsignedbv()))
+      !(is_signedbv_type(migrate_symbol_type(*elem_sym)) ||
+        is_unsignedbv_type(migrate_symbol_type(*elem_sym))))
     {
       all_constant_ints = false;
       break;
@@ -7647,7 +7647,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
         }
       }
       if (
-        !resolved && var_symbol->get_type().is_pointer() &&
+        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
         var_symbol->get_type().subtype().is_code())
       {
         call.type() =
