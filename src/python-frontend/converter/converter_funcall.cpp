@@ -1,3 +1,4 @@
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/function_call/builder.h>
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/exception/python_exception_handler.h>
@@ -1309,13 +1310,6 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
   if (type.is_array() && !ns.follow(type.subtype()).is_array())
     elements = build_numpy_descriptor_materialized_list(arg, true);
   return elements ? *elements : get_expr(arg);
-}
-
-// Whether `node` is the name `name`.
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
 }
 
 // Append every value of a dict literal, or `value` itself when it is not one.
@@ -2934,19 +2928,6 @@ static bool used_as_value(const nlohmann::json &node, const std::string &name)
   return false;
 }
 
-/// Whether any string in @p node is @p name.
-static bool mentions(const nlohmann::json &node, const std::string &name)
-{
-  if (node.is_string())
-    return node.get_ref<const std::string &>() == name;
-  if (!node.is_structured())
-    return false;
-  for (const auto &child : node)
-    if (mentions(child, name))
-      return true;
-  return false;
-}
-
 /// The modules of @p pool and @p entry other than @p module that name it, so
 /// may bind or call what it holds.
 static std::vector<const nlohmann::json *> modules_naming(
@@ -3037,15 +3018,7 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
 
-static bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
+using python_frontend::has_side_effect;
 
 void python_converter::guard_tagged_callee(
   const exprt &call,

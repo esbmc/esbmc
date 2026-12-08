@@ -35,19 +35,7 @@
 
 using namespace json_utils;
 
-static bool contains_cpp_throw(const exprt &expr)
-{
-  if (expr.statement() == "cpp-throw")
-    return true;
-
-  for (const auto &op : expr.operands())
-  {
-    if (contains_cpp_throw(op))
-      return true;
-  }
-
-  return false;
-}
+using python_frontend::contains_cpp_throw;
 
 static exprt build_shape_tuple_expr(
   python_converter &converter,
@@ -168,20 +156,6 @@ static typet stored_member_type(const typet &value_type)
     type_utils::is_char_type(value_type))
     return gen_pointer_type(char_type());
   return value_type;
-}
-
-// True for a bare `:` slice, i.e. Slice(lower=None, upper=None, step=None).
-// Used to recognize the two 2-D slicing patterns this frontend supports,
-// `a[:, j]` and `a[i, :]`; any other slice (bounded or stepped) inside a
-// tuple subscript is still rejected by throw_numpy_multidim_index_error.
-static bool is_full_slice_node(const nlohmann::json &node)
-{
-  if (!(node.contains("_type") && node["_type"] == "Slice"))
-    return false;
-  auto is_absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return is_absent("lower") && is_absent("upper") && is_absent("step");
 }
 
 static void throw_numpy_too_many_indices_error(

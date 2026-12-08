@@ -604,15 +604,7 @@ std::optional<nlohmann::json> percent_format_as_fstring(
 }
 } // namespace
 
-static bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
+using python_frontend::has_side_effect;
 
 /// Whether the int of an int/float pair is \p lhs, or nullopt when the
 /// operands are no such pair or one has a side effect, which the exact
@@ -2170,14 +2162,7 @@ exprt python_converter::fold_tagged_identity(
     same == (op == "Is") ? gen_true_expr() : gen_false_expr());
 }
 
-/// A tagged-scalar operand needs runtime dispatch instead of any of the
-/// static-type-driven paths, none of which know how to handle a PyObject-shaped
-/// operand.
-static bool is_none_literal(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 /// Whether operand @p node, with None flag @p flag or nil, is None.
 static exprt operand_is_none(const exprt &flag, const nlohmann::json &node)
