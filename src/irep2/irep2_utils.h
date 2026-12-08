@@ -514,6 +514,28 @@ void get_address_taken(
   const expr2tc &expr,
   std::unordered_set<irep_idt, irep_id_hash> &out);
 
+/// The symbol under the members, indices and casts of @p e, or nil if
+/// something else, e.g. a dereference, is under them.
+expr2tc root_symbol(const expr2tc &e);
+
+/// @p e without the typecasts around it.
+expr2tc strip_typecasts(const expr2tc &e);
+
+/// Add to @p out the name of every symbol in @p e.
+template <class Set>
+void collect_symbol_names(const expr2tc &e, Set &out)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e))
+  {
+    out.insert(to_symbol2t(e).thename);
+    return;
+  }
+  e->foreach_operand(
+    [&out](const expr2tc &op) { collect_symbol_names(op, out); });
+}
+
 /** Insert a zero operand at each reserved padding-member position so a struct
  *  literal's operand list matches its type's component list, exactly as
  *  clang_c_adjust::adjust_struct's insertion loop does. IREP2 carries no

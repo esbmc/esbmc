@@ -340,16 +340,22 @@ void get_address_taken(
     return;
   if (is_address_of2t(expr))
   {
-    expr2tc obj = to_address_of2t(expr).ptr_obj;
-    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
-      obj = is_member2t(obj)  ? to_member2t(obj).source_value
-            : is_index2t(obj) ? to_index2t(obj).source_value
-                              : to_typecast2t(obj).from;
-    if (is_symbol2t(obj))
-      out.insert(to_symbol2t(obj).thename);
+    const expr2tc root = root_symbol(to_address_of2t(expr).ptr_obj);
+    if (!is_nil_expr(root))
+      out.insert(to_symbol2t(root).thename);
   }
   expr->foreach_operand(
     [&out](const expr2tc &op) { get_address_taken(op, out); });
+}
+
+expr2tc root_symbol(const expr2tc &e)
+{
+  expr2tc obj = e;
+  while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
+    obj = is_member2t(obj)  ? to_member2t(obj).source_value
+          : is_index2t(obj) ? to_index2t(obj).source_value
+                            : to_typecast2t(obj).from;
+  return is_symbol2t(obj) ? obj : expr2tc();
 }
 
 void get_symbols(
@@ -731,7 +737,7 @@ pad_struct_operands(const struct_type2t &st, std::vector<expr2tc> ops)
   return ops;
 }
 
-static expr2tc strip_typecasts(const expr2tc &e)
+expr2tc strip_typecasts(const expr2tc &e)
 {
   expr2tc r = e;
   while (is_typecast2t(r))

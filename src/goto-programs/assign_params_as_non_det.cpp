@@ -21,12 +21,6 @@ symbolt *assign_params_as_non_det::get_default_symbol(
   return new_sym;
 }
 
-/// Build an irep2 symbol expression referring to @p sym.
-static expr2tc sym_to_expr2tc(const symbolt &sym)
-{
-  return symbol2tc(migrate_symbol_type(sym), sym.id);
-}
-
 /// Append @p instr (with location and function copied from @p it) before @p it
 /// in @p program, leaving @p it pointing at the same original instruction.
 static void insert_before(
@@ -78,7 +72,7 @@ bool assign_params_as_non_det::runOnFunction(
     const symbolt *lhs_sym = context.find_symbol(_id);
     if (lhs_sym == nullptr)
       return false; // Not expected
-    expr2tc lhs = sym_to_expr2tc(*lhs_sym);
+    expr2tc lhs = symbol_expr2tc(*lhs_sym);
     type2tc l_t = lhs->type;
 
     insert_before(
@@ -138,7 +132,7 @@ bool assign_params_as_non_det::runOnFunction(
       l);
 
     // lhs#temp_bool = nondet();
-    expr2tc flag = sym_to_expr2tc(*flag_sym);
+    expr2tc flag = symbol_expr2tc(*flag_sym);
     insert_before(
       goto_program,
       it,
@@ -155,7 +149,7 @@ bool assign_params_as_non_det::runOnFunction(
       l);
 
     // lhs#temp = nondet();
-    expr2tc obj = sym_to_expr2tc(*obj_sym);
+    expr2tc obj = symbol_expr2tc(*obj_sym);
     insert_before(
       goto_program, it, code_assign2tc(obj, gen_nondet(obj->type)), ASSIGN, l);
 
