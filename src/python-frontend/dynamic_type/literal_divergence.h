@@ -174,6 +174,8 @@ inline std::string binop_kind(
 {
   static const std::unordered_set<std::string> integer_ops = {
     "Add", "Sub", "Mult", "Mod", "FloorDiv"};
+  if (left == "str" && right == "str" && op == "Add")
+    return "str";
   return left == "num" && right == "num" && integer_ops.count(op) ? "num" : "";
 }
 
@@ -342,8 +344,75 @@ parameter_kind(const nlohmann::json &def, const nlohmann::json &value)
   return std::nullopt;
 }
 
-// The kind of an unannotated module-level def whose body is one `return`.
+// `value` with each read of a parameter of `def` replaced by the argument
+// `call` passes for it, or by a constant of the parameter's annotated kind
+// when the argument's kind is not known. Null when `call` or `def` is not
+// plain positional or `value` opens a scope that could rebind a parameter.
+inline nlohmann::json substitute_arguments(
+  const nlohmann::json &def,
+  const nlohmann::json &call,
+  const nlohmann::json &value,
+  const nlohmann::json &module_body,
+  unsigned depth)
+{
+  const nlohmann::json &args = def["args"];
+  const nlohmann::json &params = args.value("args", nlohmann::json::array());
+  const nlohmann::json &passed = call.value("args", nlohmann::json::array());
+  for (const char *field : {"posonlyargs", "kwonlyargs", "defaults"})
+    if (!args.value(field, nlohmann::json::array()).empty())
+      return nullptr;
+  if (
+    !args.value("vararg", nlohmann::json()).is_null() ||
+    !args.value("kwarg", nlohmann::json()).is_null() ||
+    !call.value("keywords", nlohmann::json::array()).empty() ||
+    params.size() != passed.size())
+    return nullptr;
+  static const std::unordered_map<std::string, nlohmann::json> samples = {
+    {"num", 0}, {"float", 0.0}, {"str", ""}};
+  std::unordered_map<std::string, nlohmann::json> argument;
+  for (size_t i = 0; i < params.size(); ++i)
+  {
+    if (passed[i].value("_type", "") == "Starred")
+      return nullptr;
+    nlohmann::json replacement = passed[i];
+    const auto annotated = parameter_kind(
+      def, {{"_type", "Name"}, {"id", params[i].value("arg", "")}});
+    const auto sample = samples.find(annotated.value_or(""));
+    if (
+      classify_literal_value_kind(passed[i], module_body, depth + 1).empty() &&
+      sample != samples.end())
+      replacement = {{"_type", "Constant"}, {"value", sample->second}};
+    argument[params[i].value("arg", "")] = replacement;
+  }
+  static const std::unordered_set<std::string> scopes = {
+    "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp", "NamedExpr"};
+  bool opens_scope = false;
+  std::function<void(nlohmann::json &)> substitute = [&](nlohmann::json &node) {
+    if (node.is_object())
+    {
+      opens_scope |= scopes.count(node.value("_type", "")) > 0;
+      const auto it = node.value("_type", "") == "Name"
+                        ? argument.find(node.value("id", ""))
+                        : argument.end();
+      if (it != argument.end())
+      {
+        node = it->second;
+        return;
+      }
+    }
+    if (node.is_structured())
+      for (auto &child : node)
+        substitute(child);
+  };
+  nlohmann::json copy = value;
+  substitute(copy);
+  return opens_scope ? nlohmann::json() : copy;
+}
+
+// The kind of an unannotated module-level def whose body is one `return`,
+// called as `call`.
 inline std::string forwarded_return_kind(
+  const nlohmann::json &call,
   const std::string &callee,
   const nlohmann::json &module_body,
   unsigned depth)
@@ -365,6 +434,10 @@ inline std::string forwarded_return_kind(
       !ret.contains("value") || !ret["value"].is_object())
       return "";
     const nlohmann::json &value = ret["value"];
+    const nlohmann::json substituted =
+      substitute_arguments(stmt, call, value, module_body, depth);
+    if (!substituted.is_null())
+      return classify_literal_value_kind(substituted, module_body, depth + 1);
     if (const auto kind = parameter_kind(stmt, value))
       return *kind;
     return classify_literal_value_kind(value, module_body, depth + 1);
@@ -401,8 +474,9 @@ inline std::string classify_call_kind(
   const std::string method_kind = is_instance_call(callee, leaf, module_body)
                                     ? method_return_kind(leaf, module_body)
                                     : "";
-  return method_kind.empty() ? forwarded_return_kind(callee, module_body, depth)
-                             : method_kind;
+  return method_kind.empty()
+           ? forwarded_return_kind(call, callee, module_body, depth)
+           : method_kind;
 }
 
 inline std::string classify_literal_value_kind(
