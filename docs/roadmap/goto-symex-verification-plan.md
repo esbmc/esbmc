@@ -14344,6 +14344,26 @@ non-address element (a nondet integer, a symbol's value) still builds the chain.
 Not done: SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new
 branches.
 
+**An address table inside a struct array is not reached (2026-12-08, Linux
+x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master `bd7d54252`).** Probes
+of the shapes the fold may still miss, `--no-pointer-check --no-bounds-check
+--no-align-check --smt-formula-only`, counting `int_to_ptr` symbols: a pointer
+member `s.p` read from `arr[nondet & 3]` and cast through `uintptr_t` has 0,
+and a pointer returned by a helper and cast has 0, so both fold. `struct S {
+uintptr_t a; } t[N]` with `t[k].a = (uintptr_t)&g_k`, read as
+`(int *)t[(unsigned)nondet_int() % N].a`, has 17 at N = 4: `is_address_table`
+accepts only an array whose elements are themselves addresses, so a member of an
+element is not a table read. Probe as `obj_N_C.c` with the table moved into the
+struct array, flags of section 16.6 with `--no-slice`, wall time, one run each,
+N, C = 16, 4 / 16, 8 / 32, 8: 2.8 / 12.1 / 47.4 s, all `VERIFICATION FAILED`,
+the cost the plain table had before its fold. A fix would let
+`is_address_table_read` take `member(index(t, i), f)` over an array of structs
+whose member `f` is an address in every element, and fold `(T *)` through the
+member. Nothing in the engine changed; Bitwuzla, SV-COMP and the corpus were not
+run. The layout half of Q6 was also re-read: `finalize_pointer_chain` defers its
+pairs to `assert_overlapping_layouts` once `lazy` is set, so the Batcher network
+is not the next step.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
