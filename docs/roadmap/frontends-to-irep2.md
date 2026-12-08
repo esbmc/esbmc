@@ -5690,4 +5690,19 @@ the change.
 Mutation check: inverting all eleven predicates fails `list_index_str_arg{,_fail}`, `list_count_index`,
 `list_index_valueerror`, `list_remove4` and `list_index_assign_slice_read`. No new test.
 
+## 131. Six Python set, dict and list symbol-type tests read the IREP2 type (2026-12-08)
+
+Six `get_type().is_*()` tests on looked-up symbols now read `is_*_type(migrate_symbol_type(...))`: two
+`is_pointer` in `set/python_set.cpp`, one `is_pointer` in `python-list/list_set_ops.cpp`, one `is_floatbv` in
+`python-dict/dict_access.cpp`, and the leading `is_struct` of the struct-or-symbol-typed test in
+`python-list/list_mutation.cpp`. Guards and short-circuit order are unchanged.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 200 `python/*set*` and
+`python/*dict*` programs once timings, temp-directory names and `__file__` literals are masked. Unit tests
+1050/1050. Of 188 Python set and dict regressions, 187 pass; `set_intersection_fail` needs `--bitwuzla`
+(not built here).
+
+Mutation check: inverting the six predicates fails 33 of 60 dict and set regressions, including `dict1`,
+`dict10` and `set_intersection`. No new test.
+
 Not run: SV-COMP, other solvers, the full suite.
