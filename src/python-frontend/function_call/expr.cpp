@@ -8793,6 +8793,20 @@ exprt function_call_expr::size_of_aggregate(
     function_id_.get_function() == "strlen" &&
     converter_.is_user_class_pointer(arg.type()))
     return len_of_instance(arg, location);
+  // strlen's scan has no bound when the NUL position is symbolic, as in
+  // str(n) for a symbolic n; this one stops at the object's end (#10395).
+  const symbolt *str_len_sym = converter_.find_symbol("c:@F@__python_str_len");
+  if (
+    function_id_.get_function() == "strlen" && str_len_sym && !arg.is_code() &&
+    arg.type().is_pointer() && arg.type().subtype() == char_type())
+  {
+    code_function_callt str_len_call;
+    str_len_call.function() = build_symbol(*str_len_sym);
+    str_len_call.arguments().push_back(arg);
+    str_len_call.type() = long_long_int_type();
+    str_len_call.location() = location;
+    return str_len_call;
+  }
   return nil_exprt();
 }
 
@@ -9134,23 +9148,6 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
 
     if (exprt size = size_of_aggregate(arg, location); size.is_not_nil())
       return size;
-
-    // strlen's scan has no bound when the NUL position is symbolic, as in
-    // str(n) for a symbolic n; this one stops at the object's end (#10395).
-    const symbolt *str_len_sym =
-      converter_.find_symbol("c:@F@__python_str_len");
-    if (
-      function_id_.get_function() == "strlen" && str_len_sym &&
-      !arg.is_code() && arg.type().is_pointer() &&
-      arg.type().subtype() == char_type())
-    {
-      code_function_callt str_len_call;
-      str_len_call.function() = build_symbol(*str_len_sym);
-      str_len_call.arguments().push_back(arg);
-      str_len_call.type() = long_long_int_type();
-      str_len_call.location() = location;
-      return str_len_call;
-    }
 
     // Handle function calls used as arguments
     if (arg.is_code() && arg.is_function_call())
