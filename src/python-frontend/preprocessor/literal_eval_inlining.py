@@ -18,12 +18,16 @@ choosing between them (#10230, #11151). Each string's code runs
 under a test that `name` holds it, so the read of `name` stays in place, and
 the call itself is kept for any other value. `compile(name, file, "exec")`
 of such a `name`, run by `exec` at once or through a name only `exec` reads,
-is taken as `name` itself (#10329).
+is taken as `name` itself (#10329). `name = eval(code)`, where the module
+binds `code` only by module-level assignments of string literals, becomes a
+choice of `name = <expression>` by the string `code` holds (#10429). Each arm
+is a statement of its own, so the arms may give values of different types.
 
 Code that does not compile is left alone: CPython raises SyntaxError for it.
 """
 
 import ast
+import copy
 from collections import Counter, defaultdict
 
 from preprocessor.binding_sites import binding_sites
@@ -153,6 +157,22 @@ def _held_strings(module, sites):
     return dict(held)
 
 
+def _held_eval_strings(module, sites):
+    """For each name `eval(name)` reads, the code of each string literal a
+    module-level assignment binds it to, in order."""
+    evaluated = {
+        n.args[0].id
+        for n in ast.walk(module)
+        if _builtin_call(n, "eval", 1, sites) and isinstance(n.args[0], ast.Name)
+    }
+    held = defaultdict(list)
+    for stmt in _module_statements(module.body):
+        name = _assigned_name(stmt)
+        if name in evaluated and _str_constant(stmt.value):
+            held[name].append(_code_source(stmt.value, "eval", sites))
+    return dict(held)
+
+
 def _compiled_names(module, sites, assigns, executed):
     """The names `compile` compiles for `exec`, run at once or through a name
     in `executed`."""
@@ -170,9 +190,10 @@ def _add_compiled_strings(held, assigns, executed, sites):
             held[name] += [(s, stmt) for s, _ in held[code]]
 
 
-def _inlined_sources(module, sites, held):
+def _inlined_sources(module, sites, held, held_eval):
     """The code, as (source, mode) pairs, that inlining may place in `module`."""
     sources = [(s, "exec") for assigns in held.values() for s, _ in assigns]
+    sources += [(s, "eval") for strings in held_eval.values() for s in strings]
     for func in ("exec", "eval"):
         sources += [(s, func) for s in (_literal_source(n, func, sites) for n in ast.walk(module))
                     if s is not None]
@@ -233,9 +254,10 @@ def _sees_enclosing_function(expr):
 
 class _Inliner(ast.NodeTransformer):
 
-    def __init__(self, sites, held):
+    def __init__(self, sites, held, held_eval):
         self.sites = sites
         self.held = held
+        self.held_eval = held_eval
         self.scopes = []
 
     def _visit_scope(self, node):
@@ -267,6 +289,37 @@ class _Inliner(ast.NodeTransformer):
         if expr is None or not self._eval_allowed(expr):
             return node
         return expr
+
+    def visit_Assign(self, node):  # pylint: disable=invalid-name,missing-function-docstring
+        held = self._eval_held(node)
+        return self.generic_visit(node) if held is None else held
+
+    def _eval_held(self, node):
+        """`target = eval(name)` as a choice of `target = <expression>` by
+        each string `name` holds, else None."""
+        call = node.value
+        if not (len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and _builtin_call(
+                call, "eval", 1, self.sites) and isinstance(call.args[0], ast.Name)):
+            return None
+        name = call.args[0].id
+        sources = self.held_eval.get(name)
+        exprs = [_parse(s, "eval", node) for s in sources or []]
+        if not sources or None in exprs or not all(map(self._eval_allowed, exprs)):
+            return None
+
+        def assign(expr):
+            return ast.Assign(targets=[copy.deepcopy(node.targets[0])], value=expr)
+
+        # `name` holds one of `sources`, so the last needs no test; reading it
+        # first still raises NameError when it is unbound.
+        chain = [assign(exprs[-1])]
+        for source, expr in reversed(list(zip(sources[:-1], exprs[:-1]))):
+            test = ast.Compare(left=ast.Name(id=name, ctx=ast.Load()),
+                               ops=[ast.Eq()],
+                               comparators=[ast.Constant(value=source)])
+            chain = [ast.If(test=test, body=[assign(expr)], orelse=chain)]
+        read = ast.Expr(value=ast.Name(id=name, ctx=ast.Load()))
+        return [ast.fix_missing_locations(ast.copy_location(n, node)) for n in (read, chain[0])]
 
     def _exec_held(self, node):
         """`exec(name)` as a test of each string `name` may hold, else None."""
@@ -306,7 +359,13 @@ def inline_literal_eval(module):
     """Replace each eval/exec of a string literal in `module` by its code."""
     sites = binding_sites(module)
     held = _held_strings(module, sites)
-    binds, seen = _code_names(_inlined_sources(module, sites, held))
+    held_eval = _held_eval_strings(module, sites)
+    binds, seen = _code_names(_inlined_sources(module, sites, held, held_eval))
+    held_eval = {
+        name: list(dict.fromkeys(sources))
+        for name, sources in held_eval.items()
+        if len(sources) == sites[name] and not seen[name] and not sites["*"]
+    }
     # Inlined code that rebinds a builtin would change what a later call runs.
     if any(binds[f] for f in ("exec", "eval", "compile")):
         return
@@ -319,4 +378,4 @@ def inline_literal_eval(module):
         # `compile(code, file, "exec")` becomes `code`, a literal or a name.
         for stmt in _statements(assigns):
             stmt.value = ast.copy_location(stmt.value.args[0], stmt.value)
-    _Inliner(sites, held).visit(module)
+    _Inliner(sites, held, held_eval).visit(module)
