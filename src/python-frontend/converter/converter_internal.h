@@ -44,16 +44,6 @@ inline bool contains_cpp_throw(const exprt &expr)
   return false;
 }
 
-inline bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
-
 // Python AST statement-id (e.g. "If", "Return") -> internal StatementType.
 inline StatementType get_statement_type(const nlohmann::json &element)
 {

@@ -604,8 +604,6 @@ std::optional<nlohmann::json> percent_format_as_fstring(
 }
 } // namespace
 
-using python_frontend::has_side_effect;
-
 /// Whether the int of an int/float pair is \p lhs, or nullopt when the
 /// operands are no such pair or one has a side effect, which the exact
 /// comparison would evaluate twice; \p pure_reads says the side effects are
