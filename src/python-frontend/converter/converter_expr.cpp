@@ -868,6 +868,107 @@ symbolt *python_converter::find_global_symbol(const symbol_id &sid)
   return symbol;
 }
 
+/// The first statement binding \p name alone in \p body, an annotated or a
+/// plain assignment, outside nested scopes.
+static const nlohmann::json *
+first_binding(const nlohmann::json &body, const std::string &name)
+{
+  const auto binds = [&name](const nlohmann::json &target) {
+    return target.value("_type", "") == "Name" &&
+           target.value("id", "") == name;
+  };
+  for (const auto &stmt : body)
+  {
+    const std::string kind = stmt.value("_type", "");
+    if (
+      (kind == "AnnAssign" && binds(stmt["target"])) ||
+      (kind == "Assign" && stmt["targets"].size() == 1 &&
+       binds(stmt["targets"][0])))
+      return &stmt;
+    if (
+      kind == "FunctionDef" || kind == "AsyncFunctionDef" || kind == "ClassDef")
+      continue;
+    for (const char *field : {"body", "orelse", "finalbody", "handlers"})
+      if (stmt.contains(field) && stmt[field].is_array())
+        if (const nlohmann::json *found = first_binding(stmt[field], name))
+          return found;
+  }
+  return nullptr;
+}
+
+/// The annotation \p binding gives its name: its own, or for a plain
+/// assignment of a constant or of a name already typed, that value's scalar
+/// type; else null.
+nlohmann::json
+python_converter::binding_annotation(const nlohmann::json &binding)
+{
+  if (binding.contains("annotation"))
+    return binding["annotation"];
+  const nlohmann::json &value = binding["value"];
+  const std::string kind = value.value("_type", "");
+  if (kind == "Name")
+  {
+    symbol_id sid = create_symbol_id();
+    sid.set_object(value["id"].get<std::string>());
+    if (!find_symbol(sid.to_string()))
+      return nullptr;
+  }
+  else if (kind != "Constant" || value["value"].is_null())
+    return nullptr;
+  const std::string type =
+    type_handler_.get_python_type_name(get_expr(value).type());
+  if (type != "int" && type != "float" && type != "bool" && type != "str")
+    return nullptr;
+  return {{"_type", "Name"}, {"id", type}, {"ctx", {{"_type", "Load"}}}};
+}
+
+/// The local \p sid names, declared from its first binding when a read is
+/// converted before that binding, as `a += i` in a `try` whose handler binds
+/// `a` (#8958). Only a local the preprocessor guards with a bound flag
+/// qualifies: the guard raises before the read runs unbound.
+symbolt *python_converter::forward_guarded_local(
+  const symbol_id &sid,
+  const nlohmann::json &element)
+{
+  if (!enclosing_function_node_ || !current_block)
+    return nullptr;
+  symbol_id flag = sid;
+  flag.set_object("__ESBMC_bound_" + sid.get_object());
+  if (!find_symbol(flag.to_string()))
+    return nullptr;
+  const nlohmann::json *binding =
+    first_binding((*enclosing_function_node_)["body"], sid.get_object());
+  if (!binding)
+    return nullptr;
+  nlohmann::json annotation = binding_annotation(*binding);
+  if (annotation.is_null())
+    return nullptr;
+  nlohmann::json decl = {
+    {"_type", "AnnAssign"},
+    {"target",
+     {{"_type", "Name"},
+      {"id", sid.get_object()},
+      {"ctx", {{"_type", "Store"}}}}},
+    {"annotation", annotation},
+    {"value", nullptr},
+    {"simple", 1}};
+  copy_location_fields_from_decl(element, decl);
+  copy_location_fields_from_decl(element, decl["target"]);
+
+  exprt *saved_lhs = current_lhs;
+  const bool saved_rhs = is_converting_rhs;
+  const bool saved_lhs_flag = is_converting_lhs;
+  const nlohmann::json *saved_store_target = lhs_store_target_;
+  const typet saved_elem_type = current_element_type;
+  get_var_assign(decl, *current_block);
+  current_lhs = saved_lhs;
+  is_converting_rhs = saved_rhs;
+  is_converting_lhs = saved_lhs_flag;
+  lhs_store_target_ = saved_store_target;
+  current_element_type = saved_elem_type;
+  return find_symbol(sid.to_string());
+}
+
 /// The global \p name of the module binding \p binding, `name = f` with `f`
 /// a module function bound once and already converted, registered as a
 /// pointer to `f` for a read converted before the binding (#10635); else
@@ -2677,7 +2778,7 @@ void python_converter::clear_presence_flags(const code_typet &type, exprt &body)
   if (type.return_type().id() != "constructor" || type.arguments().empty())
     return;
   const symbolt *cls = symbol_table_.find_symbol("tag-" + current_class_name_);
-  if (!cls || !cls->get_type().is_struct())
+  if (!cls || !is_struct_type(migrate_symbol_type(*cls)))
     return;
   const struct_typet &clazz = to_struct_type(cls->get_type());
   const exprt self = symbol_exprt(
@@ -3313,6 +3414,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // methods
       if (!is_class_attr && element["_type"] == "Name")
         symbol = find_global_symbol(sid);
+      if (!symbol && !is_class_attr && element["_type"] == "Name")
+        symbol = forward_guarded_local(sid, element);
       if (!symbol)
       {
         // Check if this Name refers to a function
@@ -3604,7 +3707,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (target_class_symbol)
             return; // Already found
 
-          if (s.id.as_string().find("tag-") == 0 && s.get_type().is_struct())
+          if (
+            s.id.as_string().find("tag-") == 0 &&
+            is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &struct_type = to_struct_type(s.get_type());
             if (struct_type.has_component(attr_name))
@@ -3670,7 +3775,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         symbol_table_.foreach_operand_in_order([&](const symbolt &s) {
           if (!fallback_class_id.empty())
             return;
-          if (s.id.as_string().find("tag-") == 0 && s.get_type().is_struct())
+          if (
+            s.id.as_string().find("tag-") == 0 &&
+            is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &st = to_struct_type(s.get_type());
             if (st.has_component(attr_name))

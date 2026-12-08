@@ -1028,9 +1028,31 @@ python_converter::returned_function(const nlohmann::json &callee)
   }
   else if (std::optional<code_typet> outer = returned_function(func))
     returned = outer->return_type();
-  if (!returned.is_pointer() || !returned.subtype().is_code())
+  if (returned.is_pointer() && returned.subtype().is_code())
+    return to_code_type(returned.subtype());
+  return candidates_signature(callee);
+}
+
+/// The signature every function `callee` may evaluate to shares, when they
+/// are all of this module: `get()(h)` with `get` returning a function that
+/// returns its argument (#8961).
+std::optional<code_typet>
+python_converter::candidates_signature(const nlohmann::json &callee)
+{
+  const auto candidates = function_values(*ast_json, {}).of(callee);
+  if (!candidates || candidates->empty())
     return std::nullopt;
-  return to_code_type(returned.subtype());
+  std::optional<code_typet> shared;
+  for (const function_values::candidate &c : *candidates)
+  {
+    if (c.module != ast_json)
+      return std::nullopt;
+    const typet fn = named_callee_type((*c.def)["name"].get<std::string>());
+    if (!fn.is_code() || (shared && !same_signature(*shared, to_code_type(fn))))
+      return std::nullopt;
+    shared = to_code_type(fn);
+  }
+  return shared;
 }
 
 /// Keyword, starred and default arguments of a call of an expression's result
@@ -1260,6 +1282,9 @@ python_converter::call_returned_function(const nlohmann::json &element)
   else
   {
     call.function() = call_as_value(get_expr(inner));
+    const typet callee_pointer = pointer_typet(*callee_type);
+    if (call.function().type() != callee_pointer)
+      call.function() = typecast_exprt(call.function(), callee_pointer);
     for (const auto &arg : element["args"])
       call.arguments().push_back(call_as_value(get_expr(arg)));
   }
@@ -2217,7 +2242,8 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       // V.3: build the function-pointer reference (and the generic-pointer
       // cast the adjuster relies on) in IREP2; both are over a clean symbol.
       exprt func_ptr_expr = python_expr::build_symbol(*var_symbol);
-      if (!var_symbol->get_type().subtype().is_code())
+      if (!is_code_type(
+            to_pointer_type(migrate_symbol_type(*var_symbol)).subtype))
         func_ptr_expr = python_expr::build_typecast(
           func_ptr_expr, gen_pointer_type(code_typet()));
       else
@@ -2258,7 +2284,9 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         call_lambda_copy(positional, *var_symbol, call, resolved_func_type);
 
       // Try to get return type from the pointer's subtype
-      if (!resolved && var_symbol->get_type().subtype().is_code())
+      if (
+        !resolved &&
+        is_code_type(to_pointer_type(migrate_symbol_type(*var_symbol)).subtype))
       {
         resolved_func_type = &to_code_type(var_symbol->get_type().subtype());
         call.type() = resolved_func_type->return_type();

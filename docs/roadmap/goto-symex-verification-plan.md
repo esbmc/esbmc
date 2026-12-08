@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-07; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-08; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -9449,6 +9449,19 @@ constructs: `flatten_to_bitvector` has no vector case (a union holding
 vector `+` with a non-constant operand (`mk_bvadd` width), and an array of
 structs holding a vector trips `mk_fresh` on Bitwuzla.
 
+**Residuals re-probed (2026-12-07, Linux x86-64, Release, Z3 4.8.12, Ubuntu
+24.04, LLVM 18, master `3c8333f1f`).** None of the three reproduces with Z3, so
+nothing here is a Z3 defect to fix. A union holding `v4i a[2]` written through
+`a[0][0]` and read back as `char c[0]`; a vector `+` between `a[0]` (an array
+element copied from four nondet lanes) and a constant vector, read at a nondet
+lane `c[i]`, asserted against `b[i] + i + 1`; and `struct S { int x; v4i v; }
+a[3]` written and read at `a[i].v[1]` with nondet `i`: all three report
+`VERIFICATION SUCCESSFUL`, with and without `--no-slice --no-simplify`. The
+first two are R75 and R74's fixes. The struct shape is the one the row records
+as failing on Bitwuzla only (`mk_fresh`); this sandbox has no Bitwuzla, so that
+part is neither confirmed nor closed. Nothing in the engine changed and no test
+was added. Not done: Bitwuzla, Boolector, `--array-flattener` support.
+
 ### M9 (R68) — 2026-09-28, the C++ H-C1 census, and a pointer difference's width
 
 H-C1 (default slicing against `--no-slice`) had been measured on
@@ -14053,6 +14066,31 @@ recorded above as not kept; none was retried. The build needs
 Next: item 2 needs a design that never builds the size-M merged value and
 that the encoder splits per member; `altera_jtaguart` is not in the tree.
 
+**Constant factor: `feed_bigint` hashed 256 bytes per constant (2026-12-08,
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `6c74b3cd7`).**
+Callgrind of the `arr` probe at M = 128 (eight stores, `--no-slice --unwind 1
+--smt-formula-only`) put 4.96% of 12.05 G instructions in `feed_bigint` under
+`compute_crc_from_cached_children`: `BigInt::dump` zero-pads on the left, and
+the hash combined all 256 bytes of the stack buffer for every integer constant.
+The hash now skips the padding. Instructions 12.05 G before, 11.70 G after
+(-2.9%); the emitted SMT formula is byte-identical on that input. Wall time is
+inside noise (`arr` M = 128 / 256 / 512, "Symex completed": 0.93 / 2.67 / 6.46 s
+before, 1.13 / 2.73 / 6.00 s after, one run each), so this does not change
+Q5's growth, and item 2 is still the open step. Not done: Bitwuzla, SV-COMP,
+the broad corpus.
+
+**Item 1, a growth gate that does not read the clock (2026-12-07, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `9acebb68a`).**
+§16.5 gate 1 had no test for item 1: `struct_arm_guards{,_fail}` pass with the
+negations left in. `q5_arm_guard_literals` runs an eight-member store at a
+nondet index with `--ssa-trace` and requires that no `.mK=` arm line of the
+printed store contains `||`, which is where a kept negation
+(`off % W < a || off % W >= b`) shows. With `arm_ranges_disjoint` forced to
+keep every negation, the probe's ` || ` count is 13 and the test fails;
+without that, the count is 0 and the test passes. `ctest -R
+'q5_|struct_arm_guards|intptr_struct|github_9221|byte_update'`: 31 of 31 pass.
+Not done: a gate for item 2, Bitwuzla, the Mode C proof of item 1's branches.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14429,6 +14467,57 @@ master and 14 with the change; `q6_uintptr_table_value{,_fail}` and
 store) keep their verdicts on both. Not done: SV-COMP, Bitwuzla, the full
 corpus, the Mode C proof of the new branches. A table element that is an
 arbitrary expression (not a symbol under one cast) still builds the chain.
+
+**The fold, widened to an offset element (2026-12-07, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, master `2f69388c6`).** An address-table element may
+also be `(uintptr_t)&v + c` or `- c` for a constant `c`, so a table of
+interior addresses folds like a table of base addresses. The cast is applied to
+the sum once per element. Probe: N globals, `tab[k] = (uintptr_t)&g_k + 4 * (k %
+2)`, C blocks `a = tab[nondet % N]; p = (int *)a; s += (int)(uintptr_t)p`,
+`s != 123456789 || nondet_int()` asserted, `--no-slice` and the three flags of
+section 16.6, "Runtime decision procedure", one run each, master / change, N, C
+= 8, 4 / 16, 4 / 16, 8: 3.69 / 0.86 s, 45.6 / 4.09 s, 138.7 / 14.3 s; all
+`VERIFICATION SUCCESSFUL` both ways. `q6_uintptr_table_offset_formula` has 41
+`int_to_ptr` lines on master and 14 with the change, and fails its regex on
+master. `q6_uintptr_table_offset{,_fail}` and `q6_uintptr_table_offset_stale_fail`
+keep their verdicts on both. The 65 tests matching `q6_*`, `ptr_roundtrip*`,
+`ptr_int*`, `*intptr*`, `github_9221*`, `github_9785_{push,formula}*` and
+`github_2673*` pass. A base that is `&a[i]` or `&s.m` (an `address_of` of
+anything but a symbol) is not recognised, and an element that is any other
+expression still builds the chain. Not done: SV-COMP, Bitwuzla, the full
+corpus, the Mode C proof of the new branches.
+
+**The fold, widened to a member or constant-index base (2026-12-07, Linux
+x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, master `8f50e2bc5`).** An
+address-table element may now be `(uintptr_t)&v.m` or `&v[c]` for a symbol `v`
+and constant indices `c`, nested, alone or under the `+ c` of the offset case.
+Formula count, not wall time: `q6_uintptr_table_member_formula` (a two-element
+table of `&g.b` and `&arr[2]`, four reads and casts) has 49 `int_to_ptr` lines
+on master and 0 with the change, and fails its regex on master.
+`q6_uintptr_table_member{,_fail}` keep their verdicts on both;
+`q6_uintptr_table_member_stale_fail` (`&arr[i]` with a symbolic `i`, reassigned
+after the store) pins that a symbolic index is still not folded. The 73 tests
+matching `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*`,
+`github_9785_{push,formula}*` and `github_2673*` pass. Not done: run times,
+SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new branches. A
+base with a symbolic index, or any other expression, still builds the chain.
+
+**A symbolic-index base, tried and not kept (2026-12-08, Linux x86-64, Release,
+Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `6c74b3cd7`).** The recogniser stops at
+`&arr[i]` for a symbol `i` (`is_constant_address_of`, `irep2_utils.cpp`).
+Allowing an index that is a bitvector symbol under typecasts, the cast being
+`(signed long)i`, changed nothing: `tab[1] = (uintptr_t)&arr[i]` with the
+`q6_uintptr_table_member_formula` shape still has 41 `int_to_ptr` lines, the same
+as master, and verdicts agree on `q6_uintptr_table_member_stale_fail`. The cause
+is upstream of the recogniser. `--program-only` shows `tab#3` assigned
+`{ &arr[0], &arr[(signed long)i#1] }`, but the read `a = tab[n]` is carried as
+`{ &arr[0], tab#3[1] }[n]`: the symbol-dependent element is rebuilt as a read of
+`tab#3`, so `is_address_table` sees an `index2t` element and rejects the table.
+A fold for this base needs the carry decision (`level2t::rename` and
+`propagated_value`) to keep `&arr[i#1]` in the element, with the currency check
+the symbol element already has, and a stale pair for a reassigned `i` (the
+existing `q6_uintptr_table_member_stale_fail` is that pair). Nothing was kept;
+the engine is unchanged. Not done: that change, Bitwuzla, SV-COMP.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

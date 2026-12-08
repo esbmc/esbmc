@@ -184,6 +184,8 @@ private:
    * the type get_operand_type infers.
    */
   std::string call_receiver_class(const nlohmann::json &inner_call) const;
+  /// Whether a class of some module of the program defines @p method.
+  bool program_defines_method(const std::string &method) const;
   std::string self_method_result_class(const nlohmann::json &inner_call) const;
   std::string called_name_receiver(const std::string &name) const;
   bool overridden_below(
@@ -191,6 +193,13 @@ private:
     const std::string &definer,
     const std::string &method) const;
   std::string sole_constructed_class(const nlohmann::json &def) const;
+  std::string
+  method_result_class(const std::string &cls, const std::string &method) const;
+  bool list_holds_only(const std::string &name, const std::string &cls) const;
+  std::string stored_item_class(
+    const nlohmann::json &value,
+    const std::string &name,
+    const std::string &cls) const;
 
   python_converter &converter_;
   const nlohmann::json &call_;

@@ -1987,6 +1987,10 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
   for (size_t i = 1; i < list_arg["elts"].size(); ++i)
   {
     std::string current_type = get_argument_type(list_arg["elts"][i]);
+    // An element of unknown type, such as a function, beside an inner list
+    // need not be a list (#10691).
+    if (current_type.empty() && element_type.rfind("list", 0) == 0)
+      return "";
     if (current_type.empty())
       continue;
     if (current_type == "float")
@@ -3797,6 +3801,20 @@ python_annotation<Json>::get_type_from_literal_method(const Json &call)
 }
 
 template <class Json>
+std::string python_annotation<Json>::random_choice_type(const Json &call)
+{
+  if (!call.contains("args") || call["args"].size() != 1)
+    return "Any";
+  const std::string seq = get_argument_type(call["args"][0]);
+  if (seq.rfind("list[", 0) != 0 || seq.back() != ']')
+    return "Any";
+  const std::string elem = seq.substr(5, seq.size() - 6);
+  return elem == "int" || elem == "float" || elem == "bool" || elem == "str"
+           ? elem
+           : "Any";
+}
+
+template <class Json>
 std::string python_annotation<Json>::get_type_from_method(const Json &call)
 {
   std::string type("");
@@ -3804,7 +3822,8 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   // random.choice / random.sample resolve to the models/random.py variant
   // matching the argument's element type, so the base model's `-> int` is not
   // this call's return type. Defer to the argument, as min/max/sum do by being
-  // "Any" in builtin_functions() (issue #7673).
+  // "Any" in builtin_functions() (issue #7673). A choice from a list of one
+  // scalar type is an element of that type (#10373).
   if (
     call["func"].contains("value") && call["func"]["value"].is_object() &&
     call["func"]["value"].value("_type", std::string()) == "Name" &&
@@ -3813,7 +3832,7 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   {
     const std::string &method = call["func"]["attr"];
     if (method == "choice")
-      return "Any";
+      return random_choice_type(call);
     if (method == "sample")
       return "list";
   }

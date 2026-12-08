@@ -2,10 +2,18 @@
  * - loads and stores: vld1-4 and vst1-4, with the vld1/vst1 _x2-_x4 forms;
  * - lane gets and sets: vget(q)_lane and vset(q)_lane;
  * - min/max and bitwise select: vmax(q), vmin(q) and vbsl(q);
+ * - reductions across the lanes: vaddv(q), vmaxv(q) and vminv(q);
+ * - pairwise sums: vpadd(q), vpaddl(q), vpadal(q) and vpaddd;
+ * - conversions between float and integer lanes, vcvt(q) in each rounding
+ *   mode, and rounding to integral float lanes, vrnd(q);
+ * - table lookups: vtbl1-4, vqtbl1-4(q) and vqtbx1-4(q);
  * - widening: vmull, vmovl and vshll_n, which vmlal, vmlsl, the _high forms
  *   and vmovl_high are written around;
  * - shifts by an immediate: vshl(q)_n and vshr(q)_n;
- * - narrowing: vmovn, vqmovn, vqmovun and vshrn_n;
+ * - narrowing: vmovn, vqmovn, vqmovun, and vshrn_n with its rounding and
+ *   saturating forms;
+ * - lane-wise: vabs(q), vqabs(q), vabd(q), vqadd(q), vqsub(q), vceqz(q),
+ *   vcgtz(q), vcltz(q) and vtst(q);
  * - extracts: vext(q).
  *
  * arm_neon.h lowers vld1q_u8, vst2_f32 and the rest to type-generic
@@ -24,6 +32,8 @@
  * (see #11135). Registers are accessed as whole vectors of that type. The moves
  * are unrolled, not looped, so they need no --unwind. */
 
+#include <fenv.h>
+#include <math.h>
 #include <stdint.h>
 
 typedef signed char __esbmc_neon_d __attribute__((vector_size(8)));
@@ -276,19 +286,18 @@ __ESBMC_NEON_LANE_GET_SET(q, f64, double, double, 16)
  * float lane follows FMAX and FMIN: a NaN in either lane gives a NaN, and of
  * two equal lanes, which differ at most in the sign of zero, max takes the
  * one with a clear sign bit and min the one with a set sign bit. */
+#define __ESBMC_NEON_INT_PICK(a, b, max)                                       \
+  (((max) ? (a) > (b) : (a) < (b)) ? (a) : (b))
+#define __ESBMC_NEON_FLOAT_PICK(a, b, max)                                     \
+  ((a) != (a) || (b) != (b) ? ((a) != (a) ? (a) : (b))                         \
+   : (a) == (b)             ? ((max) == !!__builtin_signbit(a) ? (b) : (a))    \
+                            : __ESBMC_NEON_INT_PICK(a, b, max))
 #define __ESBMC_NEON_MINMAX_LANE(j)                                            \
   if ((j) < lanes)                                                             \
-  {                                                                            \
-    if (x[j] != x[j] || y[j] != y[j])                                          \
-      z[j] = x[j] != x[j] ? x[j] : y[j];                                       \
-    else if (x[j] == y[j])                                                     \
-      z[j] = (max == !!__builtin_signbit(x[j])) ? y[j] : x[j];                 \
-    else                                                                       \
-      z[j] = (max ? x[j] > y[j] : x[j] < y[j]) ? x[j] : y[j];                  \
-  }
+    z[j] = __ESBMC_NEON_FLOAT_PICK(x[j], y[j], max);
 #define __ESBMC_NEON_INT_MINMAX_LANE(j)                                        \
   if ((j) < lanes)                                                             \
-    z[j] = (max ? x[j] > y[j] : x[j] < y[j]) ? x[j] : y[j];
+    z[j] = __ESBMC_NEON_INT_PICK(x[j], y[j], max);
 
 #define __ESBMC_NEON_MINMAX_W(T, W, LANE)                                      \
   {                                                                            \
@@ -363,6 +372,255 @@ __ESBMC_NEON_MINMAX_FN(vmax_v, __esbmc_neon_d, 1)
 __ESBMC_NEON_MINMAX_FN(vmaxq_v, __esbmc_neon_q, 1)
 __ESBMC_NEON_MINMAX_FN(vmin_v, __esbmc_neon_d, 0)
 __ESBMC_NEON_MINMAX_FN(vminq_v, __esbmc_neon_q, 0)
+
+/* vaddvq_u8, vmaxv_s16 and the rest reduce the N lanes of a vector to one
+ * scalar, combining them in order with __ESBMC_NEON_COMBINE: an integer sum
+ * wraps to the lane width, and max and min pick as vmax and vmin do. */
+#define __ESBMC_NEON_ACROSS_LANE(j)                                            \
+  if ((j) > 0 && (j) < lanes)                                                  \
+    r = __ESBMC_NEON_COMBINE(r, v[j]);
+
+#define __ESBMC_NEON_ACROSS(name, T, N)                                        \
+  typedef T __esbmc_neon_##name##_t                                            \
+    __attribute__((vector_size(N * sizeof(T))));                               \
+  T __ESBMC_neon_##name(__esbmc_neon_##name##_t v)                             \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    int lanes = N;                                                             \
+    T r = v[0];                                                                \
+    __ESBMC_NEON_REP16(__ESBMC_NEON_ACROSS_LANE, 0)                            \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_ACROSS_INT(op)                                            \
+  __ESBMC_NEON_ACROSS(op##v_s8, int8_t, 8)                                     \
+  __ESBMC_NEON_ACROSS(op##vq_s8, int8_t, 16)                                   \
+  __ESBMC_NEON_ACROSS(op##v_u8, uint8_t, 8)                                    \
+  __ESBMC_NEON_ACROSS(op##vq_u8, uint8_t, 16)                                  \
+  __ESBMC_NEON_ACROSS(op##v_s16, int16_t, 4)                                   \
+  __ESBMC_NEON_ACROSS(op##vq_s16, int16_t, 8)                                  \
+  __ESBMC_NEON_ACROSS(op##v_u16, uint16_t, 4)                                  \
+  __ESBMC_NEON_ACROSS(op##vq_u16, uint16_t, 8)                                 \
+  __ESBMC_NEON_ACROSS(op##v_s32, int32_t, 2)                                   \
+  __ESBMC_NEON_ACROSS(op##vq_s32, int32_t, 4)                                  \
+  __ESBMC_NEON_ACROSS(op##v_u32, uint32_t, 2)                                  \
+  __ESBMC_NEON_ACROSS(op##vq_u32, uint32_t, 4)
+
+#define __ESBMC_NEON_ACROSS_FLOAT(op)                                          \
+  __ESBMC_NEON_ACROSS(op##v_f32, float, 2)                                     \
+  __ESBMC_NEON_ACROSS(op##vq_f32, float, 4)                                    \
+  __ESBMC_NEON_ACROSS(op##vq_f64, double, 2)
+
+#define __ESBMC_NEON_COMBINE(a, b) ((uint64_t)(a) + (uint64_t)(b))
+__ESBMC_NEON_ACROSS_INT(vadd)
+__ESBMC_NEON_ACROSS(vaddvq_s64, int64_t, 2)
+__ESBMC_NEON_ACROSS(vaddvq_u64, uint64_t, 2)
+__ESBMC_NEON_ACROSS(vpaddd_s64, int64_t, 2)
+__ESBMC_NEON_ACROSS(vpaddd_u64, uint64_t, 2)
+#undef __ESBMC_NEON_COMBINE
+
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_INT_PICK(a, b, 1)
+__ESBMC_NEON_ACROSS_INT(vmax)
+#undef __ESBMC_NEON_COMBINE
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_INT_PICK(a, b, 0)
+__ESBMC_NEON_ACROSS_INT(vmin)
+#undef __ESBMC_NEON_COMBINE
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_FLOAT_PICK(a, b, 1)
+__ESBMC_NEON_ACROSS_FLOAT(vmax)
+#undef __ESBMC_NEON_COMBINE
+#define __ESBMC_NEON_COMBINE(a, b) __ESBMC_NEON_FLOAT_PICK(a, b, 0)
+__ESBMC_NEON_ACROSS_FLOAT(vmin)
+#undef __ESBMC_NEON_COMBINE
+
+/* A float sum adds neighbouring lanes pairwise, as FADDP does, so rounding
+ * follows (v0 + v1) + (v2 + v3). */
+float __ESBMC_neon_vaddv_f32(__esbmc_neon_vmaxv_f32_t v)
+{
+__ESBMC_HIDE:;
+  return v[0] + v[1];
+}
+
+float __ESBMC_neon_vaddvq_f32(__esbmc_neon_vmaxvq_f32_t v)
+{
+__ESBMC_HIDE:;
+  return (v[0] + v[1]) + (v[2] + v[3]);
+}
+
+double __ESBMC_neon_vaddvq_f64(__esbmc_neon_vmaxvq_f64_t v)
+{
+__ESBMC_HIDE:;
+  return v[0] + v[1];
+}
+
+double __ESBMC_neon_vpaddd_f64(__esbmc_neon_vmaxvq_f64_t v)
+{
+__ESBMC_HIDE:;
+  return v[0] + v[1];
+}
+
+/* vpadd(a, b) puts the sums of neighbouring lanes of a, then of b, in the
+ * lanes of the result, in the lane type: an integer sum wraps. vpaddl sums
+ * each pair of lanes of a in the type twice as wide, which the NeonTypeFlags
+ * code names, and vpadal adds those sums to the lanes of acc, wrapping. */
+#define __ESBMC_NEON_PADD_LANE(j)                                              \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    int k = (j) < lanes / 2 ? 2 * (j) : 2 * (j) - lanes;                       \
+    V s = (j) < lanes / 2 ? x : y;                                             \
+    z[j] = __ESBMC_NEON_SUM(s[k], s[k + 1]);                                   \
+  }
+
+#define __ESBMC_NEON_PADD_W(T, U, W)                                           \
+  {                                                                            \
+    typedef U EU;                                                              \
+    typedef T V __attribute__((vector_size(W)));                               \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(T);                                                 \
+    V x = __builtin_bit_cast(V, *(Q *)a), y = __builtin_bit_cast(V, *(Q *)b);  \
+    V z;                                                                       \
+    __ESBMC_NEON_REP16(__ESBMC_NEON_PADD_LANE, 0)                              \
+    *(Q *)r = __builtin_bit_cast(Q, z);                                        \
+  }
+
+#define __ESBMC_NEON_PADDL_LANE(j)                                             \
+  if ((j) < lanes)                                                             \
+    z[j] = (WU)(accumulate ? (WU)c[j] : 0) + (WU)(WT)x[2 * (j)] +              \
+           (WU)(WT)x[2 * (j) + 1];
+
+#define __ESBMC_NEON_PADDL_W(N, WS, WUS, W)                                    \
+  {                                                                            \
+    typedef WS WT;                                                             \
+    typedef WUS WU;                                                            \
+    typedef N VN __attribute__((vector_size(W)));                              \
+    typedef WS VW __attribute__((vector_size(W)));                             \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(WS);                                                \
+    VN x = __builtin_bit_cast(VN, *(Q *)a);                                    \
+    VW c = __builtin_bit_cast(VW, *(Q *)acc);                                  \
+    VW z;                                                                      \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_PADDL_LANE, 0)                              \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_PADDL_LANE, 4)                              \
+    *(Q *)r = __builtin_bit_cast(Q, z);                                        \
+  }
+
+#define __ESBMC_NEON_PADD(S, U)                                                \
+  {                                                                            \
+    if (is_unsigned && q)                                                      \
+      __ESBMC_NEON_PADD_W(U, U, 16)                                            \
+    else if (is_unsigned)                                                      \
+      __ESBMC_NEON_PADD_W(U, U, 8)                                             \
+    else if (q)                                                                \
+      __ESBMC_NEON_PADD_W(S, U, 16)                                            \
+    else                                                                       \
+      __ESBMC_NEON_PADD_W(S, U, 8)                                             \
+  }
+
+#define __ESBMC_NEON_PADDL(NS, NU, WS, WUS)                                    \
+  {                                                                            \
+    if (is_unsigned && q)                                                      \
+      __ESBMC_NEON_PADDL_W(NU, WUS, WUS, 16)                                   \
+    else if (is_unsigned)                                                      \
+      __ESBMC_NEON_PADDL_W(NU, WUS, WUS, 8)                                    \
+    else if (q)                                                                \
+      __ESBMC_NEON_PADDL_W(NS, WS, WUS, 16)                                    \
+    else                                                                       \
+      __ESBMC_NEON_PADDL_W(NS, WS, WUS, 8)                                     \
+  }
+
+/* Write to r the pairwise sums of the vectors at a and b (vpadd) or, when
+ * widen, those of the vector at a in the wide type, added to the vector at
+ * acc when accumulate (vpaddl, vpadal). */
+void __ESBMC_neon_pairwise(
+  void *r,
+  const void *acc,
+  const void *a,
+  const void *b,
+  int type,
+  int widen,
+  int accumulate)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10, q = type & 0x20;
+  if (widen)
+  {
+    switch (type & 0xf)
+    {
+    case 1: /* Int16 */
+      __ESBMC_NEON_PADDL(int8_t, uint8_t, int16_t, uint16_t)
+      break;
+    case 2: /* Int32 */
+      __ESBMC_NEON_PADDL(int16_t, uint16_t, int32_t, uint32_t)
+      break;
+    case 3: /* Int64 */
+      __ESBMC_NEON_PADDL(int32_t, uint32_t, int64_t, uint64_t)
+      break;
+    default:
+      __ESBMC_assert(0, "unsupported NEON element type");
+    }
+    return;
+  }
+#define __ESBMC_NEON_SUM(p, s) (EU)((EU)(p) + (EU)(s))
+  switch (type & 0xf)
+  {
+  case 0: /* Int8 */
+    __ESBMC_NEON_PADD(int8_t, uint8_t)
+    break;
+  case 1: /* Int16 */
+    __ESBMC_NEON_PADD(int16_t, uint16_t)
+    break;
+  case 2: /* Int32 */
+    __ESBMC_NEON_PADD(int32_t, uint32_t)
+    break;
+  case 3: /* Int64 */
+    __ESBMC_NEON_PADD(int64_t, uint64_t)
+    break;
+#undef __ESBMC_NEON_SUM
+#define __ESBMC_NEON_SUM(p, s) ((p) + (s))
+  case 9: /* Float32 */
+    __ESBMC_NEON_PADD(float, float)
+    break;
+  case 10: /* Float64 */
+    __ESBMC_NEON_PADD(double, double)
+    break;
+#undef __ESBMC_NEON_SUM
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_PADD_FN(name, V)                                          \
+  V __ESBMC_neon_##name(V a, V b, int type)                                    \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_pairwise(&r, &a, &a, &b, type, 0, 0);                         \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_PADDL_FN(name, V)                                         \
+  V __ESBMC_neon_##name(V a, int type)                                         \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_pairwise(&r, &a, &a, &a, type, 1, 0);                         \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_PADAL_FN(name, V)                                         \
+  V __ESBMC_neon_##name(V acc, V a, int type)                                  \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_pairwise(&r, &acc, &a, &a, type, 1, 1);                       \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_PADD_FN(vpadd_v, __esbmc_neon_d)
+__ESBMC_NEON_PADD_FN(vpaddq_v, __esbmc_neon_q)
+__ESBMC_NEON_PADDL_FN(vpaddl_v, __esbmc_neon_d)
+__ESBMC_NEON_PADDL_FN(vpaddlq_v, __esbmc_neon_q)
+__ESBMC_NEON_PADAL_FN(vpadal_v, __esbmc_neon_d)
+__ESBMC_NEON_PADAL_FN(vpadalq_v, __esbmc_neon_q)
 
 /* vbslq_u8 and the rest pick each bit from a where the mask m is set and from
  * b where it is clear, whatever the element type. */
@@ -570,13 +828,320 @@ __ESBMC_NEON_SHIFT_FN(vshlq_n_v, __esbmc_neon_q, 0)
 __ESBMC_NEON_SHIFT_FN(vshr_n_v, __esbmc_neon_d, 1)
 __ESBMC_NEON_SHIFT_FN(vshrq_n_v, __esbmc_neon_q, 1)
 
-/* Lane j of the D result is lane j of the Q vector x shifted right by n and
- * truncated to the narrow type, or saturated to it. Truncation keeps the low
- * bits, as a conversion to the unsigned narrow type does. */
+/* Lane-wise operations: lane j of the result comes from lane j of x (and y).
+ * vabs wraps the most negative integer to itself and vqabs saturates it;
+ * vabd is the exact difference modulo the lane width; vqadd and vqsub
+ * saturate. vqdmulh is the high half of the doubled product, rounded to the
+ * nearest with halves up for vqrdmulh, and saturates only when both lanes
+ * are the most negative integer. A compare gives a lane of all ones or all
+ * zeros of the lane's width; an absolute compare of a NaN is false. A float
+ * vabs or vabd clears the sign bit, NaN included. */
+enum
+{
+  __ESBMC_NEON_ABS,
+  __ESBMC_NEON_QABS,
+  __ESBMC_NEON_ABD,
+  __ESBMC_NEON_QADD,
+  __ESBMC_NEON_QSUB,
+  __ESBMC_NEON_QDMULH,
+  __ESBMC_NEON_QRDMULH,
+  __ESBMC_NEON_CEQZ,
+  __ESBMC_NEON_CGTZ,
+  __ESBMC_NEON_CLTZ,
+  __ESBMC_NEON_TST,
+  __ESBMC_NEON_CAGT,
+  __ESBMC_NEON_CAGE
+};
+
+#define __ESBMC_NEON_INT_LANEWISE_LANE(j)                                      \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    ET t = x[j] < 0 ? (ET)(0 - (EU)x[j]) : x[j];                               \
+    switch (op)                                                                \
+    {                                                                          \
+    case __ESBMC_NEON_ABS:                                                     \
+      z[j] = t;                                                                \
+      break;                                                                   \
+    case __ESBMC_NEON_QABS:                                                    \
+      z[j] = t < 0 ? smax : t;                                                 \
+      break;                                                                   \
+    case __ESBMC_NEON_ABD:                                                     \
+      z[j] = (ET)(x[j] > y[j] ? (EU)x[j] - (EU)y[j] : (EU)y[j] - (EU)x[j]);    \
+      break;                                                                   \
+    case __ESBMC_NEON_QADD:                                                    \
+      if (__builtin_add_overflow(x[j], y[j], &t))                              \
+        t = is_unsigned ? (ET)umax : x[j] < 0 ? smin : smax;                   \
+      z[j] = t;                                                                \
+      break;                                                                   \
+    case __ESBMC_NEON_QSUB:                                                    \
+      if (__builtin_sub_overflow(x[j], y[j], &t))                              \
+        t = is_unsigned ? 0 : x[j] < 0 ? smin : smax;                          \
+      z[j] = t;                                                                \
+      break;                                                                   \
+    case __ESBMC_NEON_QDMULH:                                                  \
+    case __ESBMC_NEON_QRDMULH:                                                 \
+    {                                                                          \
+      int64_t h = (int64_t)x[j] * y[j];                                        \
+      if (op == __ESBMC_NEON_QRDMULH)                                          \
+        h += (int64_t)1 << (esize - 2);                                        \
+      h >>= esize - 1;                                                         \
+      z[j] = h > (int64_t)smax ? smax : (ET)h;                                 \
+      break;                                                                   \
+    }                                                                          \
+    case __ESBMC_NEON_CEQZ:                                                    \
+      m[j] = x[j] == 0 ? umax : 0;                                             \
+      break;                                                                   \
+    case __ESBMC_NEON_CGTZ:                                                    \
+      m[j] = x[j] > 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_CLTZ:                                                    \
+      m[j] = x[j] < 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_TST:                                                     \
+      m[j] = (x[j] & y[j]) != 0 ? umax : 0;                                    \
+      break;                                                                   \
+    }                                                                          \
+  }
+
+#define __ESBMC_NEON_FLOAT_LANEWISE_LANE(j)                                    \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    ET d = op == __ESBMC_NEON_ABD ? x[j] - y[j] : x[j];                        \
+    switch (op)                                                                \
+    {                                                                          \
+    case __ESBMC_NEON_ABS:                                                     \
+    case __ESBMC_NEON_ABD:                                                     \
+      z[j] =                                                                   \
+        __builtin_bit_cast(ET, (EU)(__builtin_bit_cast(EU, d) & umax >> 1));   \
+      break;                                                                   \
+    case __ESBMC_NEON_CEQZ:                                                    \
+      m[j] = x[j] == 0 ? umax : 0;                                             \
+      break;                                                                   \
+    case __ESBMC_NEON_CGTZ:                                                    \
+      m[j] = x[j] > 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_CLTZ:                                                    \
+      m[j] = x[j] < 0 ? umax : 0;                                              \
+      break;                                                                   \
+    case __ESBMC_NEON_CAGT:                                                    \
+      m[j] = __builtin_fabs(x[j]) > __builtin_fabs(y[j]) ? umax : 0;           \
+      break;                                                                   \
+    case __ESBMC_NEON_CAGE:                                                    \
+      m[j] = __builtin_fabs(x[j]) >= __builtin_fabs(y[j]) ? umax : 0;          \
+      break;                                                                   \
+    default:                                                                   \
+      __ESBMC_assert(0, "unsupported NEON operation on float lanes");          \
+    }                                                                          \
+  }
+
+/* T is the lane type and U the unsigned integer type of its width. */
+#define __ESBMC_NEON_LANEWISE_W(T, U, W, LANE)                                 \
+  {                                                                            \
+    typedef T ET;                                                              \
+    typedef U EU;                                                              \
+    typedef T V __attribute__((vector_size(W)));                               \
+    typedef U UV __attribute__((vector_size(W)));                              \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(T), esize = 8 * sizeof(T);                          \
+    EU umax = ~(EU)0;                                                          \
+    ET smax = (ET)(umax >> 1), smin = (ET)(umax - (umax >> 1));                \
+    V x = __builtin_bit_cast(V, *(Q *)a), y = __builtin_bit_cast(V, *(Q *)b);  \
+    V z;                                                                       \
+    UV m;                                                                      \
+    __ESBMC_NEON_REP16(LANE, 0)                                                \
+    if (op >= __ESBMC_NEON_CEQZ)                                               \
+      *(Q *)r = __builtin_bit_cast(Q, m);                                      \
+    else                                                                       \
+      *(Q *)r = __builtin_bit_cast(Q, z);                                      \
+  }
+
+#define __ESBMC_NEON_LANEWISE(T, U, LANE)                                      \
+  {                                                                            \
+    if (type & 0x20)                                                           \
+      __ESBMC_NEON_LANEWISE_W(T, U, 16, LANE)                                  \
+    else                                                                       \
+      __ESBMC_NEON_LANEWISE_W(T, U, 8, LANE)                                   \
+  }
+
+#define __ESBMC_NEON_INT_LANEWISE(S, U)                                        \
+  {                                                                            \
+    if (is_unsigned)                                                           \
+      __ESBMC_NEON_LANEWISE(U, U, __ESBMC_NEON_INT_LANEWISE_LANE)              \
+    else                                                                       \
+      __ESBMC_NEON_LANEWISE(S, U, __ESBMC_NEON_INT_LANEWISE_LANE)              \
+  }
+
+/* Write to r operation op on the vector at a, or on those at a and b, whose
+ * lane type the NeonTypeFlags code names. */
+void __ESBMC_neon_lanewise(
+  void *r,
+  const void *a,
+  const void *b,
+  int type,
+  int op)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10;
+  switch (type & 0xf)
+  {
+  case 4: /* Poly8 */
+    is_unsigned = 1;
+  case 0: /* Int8 */
+    __ESBMC_NEON_INT_LANEWISE(int8_t, uint8_t)
+    break;
+  case 1: /* Int16 */
+    __ESBMC_NEON_INT_LANEWISE(int16_t, uint16_t)
+    break;
+  case 2: /* Int32 */
+    __ESBMC_NEON_INT_LANEWISE(int32_t, uint32_t)
+    break;
+  case 6: /* Poly64 */
+    is_unsigned = 1;
+  case 3: /* Int64 */
+    __ESBMC_NEON_INT_LANEWISE(int64_t, uint64_t)
+    break;
+  case 9: /* Float32 */
+    __ESBMC_NEON_LANEWISE(float, uint32_t, __ESBMC_NEON_FLOAT_LANEWISE_LANE)
+    break;
+  case 10: /* Float64 */
+    __ESBMC_NEON_LANEWISE(double, uint64_t, __ESBMC_NEON_FLOAT_LANEWISE_LANE)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_UNARY_FN(name, V, op)                                     \
+  V __ESBMC_neon_##name(V a, int type)                                         \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_lanewise(&r, &a, &a, type, op);                               \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_BINARY_FN(name, V, op)                                    \
+  V __ESBMC_neon_##name(V a, V b, int type)                                    \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_lanewise(&r, &a, &b, type, op);                               \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_UNARY_FN(vabs_v, __esbmc_neon_d, __ESBMC_NEON_ABS)
+__ESBMC_NEON_UNARY_FN(vabsq_v, __esbmc_neon_q, __ESBMC_NEON_ABS)
+__ESBMC_NEON_UNARY_FN(vqabs_v, __esbmc_neon_d, __ESBMC_NEON_QABS)
+__ESBMC_NEON_UNARY_FN(vqabsq_v, __esbmc_neon_q, __ESBMC_NEON_QABS)
+__ESBMC_NEON_BINARY_FN(vabd_v, __esbmc_neon_d, __ESBMC_NEON_ABD)
+__ESBMC_NEON_BINARY_FN(vabdq_v, __esbmc_neon_q, __ESBMC_NEON_ABD)
+__ESBMC_NEON_BINARY_FN(vqadd_v, __esbmc_neon_d, __ESBMC_NEON_QADD)
+__ESBMC_NEON_BINARY_FN(vqaddq_v, __esbmc_neon_q, __ESBMC_NEON_QADD)
+__ESBMC_NEON_BINARY_FN(vqsub_v, __esbmc_neon_d, __ESBMC_NEON_QSUB)
+__ESBMC_NEON_BINARY_FN(vqsubq_v, __esbmc_neon_q, __ESBMC_NEON_QSUB)
+__ESBMC_NEON_UNARY_FN(vceqz_v, __esbmc_neon_d, __ESBMC_NEON_CEQZ)
+__ESBMC_NEON_UNARY_FN(vceqzq_v, __esbmc_neon_q, __ESBMC_NEON_CEQZ)
+__ESBMC_NEON_UNARY_FN(vcgtz_v, __esbmc_neon_d, __ESBMC_NEON_CGTZ)
+__ESBMC_NEON_UNARY_FN(vcgtzq_v, __esbmc_neon_q, __ESBMC_NEON_CGTZ)
+__ESBMC_NEON_UNARY_FN(vcltz_v, __esbmc_neon_d, __ESBMC_NEON_CLTZ)
+__ESBMC_NEON_UNARY_FN(vcltzq_v, __esbmc_neon_q, __ESBMC_NEON_CLTZ)
+__ESBMC_NEON_BINARY_FN(vtst_v, __esbmc_neon_d, __ESBMC_NEON_TST)
+__ESBMC_NEON_BINARY_FN(vtstq_v, __esbmc_neon_q, __ESBMC_NEON_TST)
+__ESBMC_NEON_BINARY_FN(vqdmulh_v, __esbmc_neon_d, __ESBMC_NEON_QDMULH)
+__ESBMC_NEON_BINARY_FN(vqdmulhq_v, __esbmc_neon_q, __ESBMC_NEON_QDMULH)
+__ESBMC_NEON_BINARY_FN(vqrdmulh_v, __esbmc_neon_d, __ESBMC_NEON_QRDMULH)
+__ESBMC_NEON_BINARY_FN(vqrdmulhq_v, __esbmc_neon_q, __ESBMC_NEON_QRDMULH)
+
+/* The code of an absolute compare names the unsigned Int32 or Int64 mask;
+ * the operands are the Float32 or Float64 lanes of the same width. vcalt and
+ * vcale are vcagt and vcage with the operands swapped. */
+#define __ESBMC_NEON_ABS_COMPARE_FN(name, V, op, swap)                         \
+  V __ESBMC_neon_##name(V a, V b, int type)                                    \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    int ftype = (type & 0x20) | ((type & 0xf) == 2 ? 9 : 10);                  \
+    if (swap)                                                                  \
+      __ESBMC_neon_lanewise(&r, &b, &a, ftype, op);                            \
+    else                                                                       \
+      __ESBMC_neon_lanewise(&r, &a, &b, ftype, op);                            \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_ABS_COMPARE_FN(vcagt_v, __esbmc_neon_d, __ESBMC_NEON_CAGT, 0)
+__ESBMC_NEON_ABS_COMPARE_FN(vcagtq_v, __esbmc_neon_q, __ESBMC_NEON_CAGT, 0)
+__ESBMC_NEON_ABS_COMPARE_FN(vcage_v, __esbmc_neon_d, __ESBMC_NEON_CAGE, 0)
+__ESBMC_NEON_ABS_COMPARE_FN(vcageq_v, __esbmc_neon_q, __ESBMC_NEON_CAGE, 0)
+__ESBMC_NEON_ABS_COMPARE_FN(vcalt_v, __esbmc_neon_d, __ESBMC_NEON_CAGT, 1)
+__ESBMC_NEON_ABS_COMPARE_FN(vcaltq_v, __esbmc_neon_q, __ESBMC_NEON_CAGT, 1)
+__ESBMC_NEON_ABS_COMPARE_FN(vcale_v, __esbmc_neon_d, __ESBMC_NEON_CAGE, 1)
+__ESBMC_NEON_ABS_COMPARE_FN(vcaleq_v, __esbmc_neon_q, __ESBMC_NEON_CAGE, 1)
+
+/* Lane j of the result is a[j] + b[j] * c[j] rounded once. */
+#define __ESBMC_NEON_FMA_LANE(j)                                               \
+  if ((j) < lanes)                                                             \
+    z[j] = sizeof(ET) == 4 ? fmaf(x[j], y[j], w[j]) : fma(x[j], y[j], w[j]);
+
+#define __ESBMC_NEON_FMA_W(T, W)                                               \
+  {                                                                            \
+    typedef T ET;                                                              \
+    typedef T V __attribute__((vector_size(W)));                               \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(T);                                                 \
+    V w = __builtin_bit_cast(V, *(Q *)a), x = __builtin_bit_cast(V, *(Q *)b),  \
+      y = __builtin_bit_cast(V, *(Q *)c), z;                                   \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_FMA_LANE, 0)                                \
+    *(Q *)r = __builtin_bit_cast(Q, z);                                        \
+  }
+
+void __ESBMC_neon_fma(
+  void *r,
+  const void *a,
+  const void *b,
+  const void *c,
+  int type)
+{
+__ESBMC_HIDE:;
+  switch (type & 0x2f)
+  {
+  case 9: /* Float32 */
+    __ESBMC_NEON_FMA_W(float, 8)
+    break;
+  case 10: /* Float64 */
+    __ESBMC_NEON_FMA_W(double, 8)
+    break;
+  case 0x29:
+    __ESBMC_NEON_FMA_W(float, 16)
+    break;
+  case 0x2a:
+    __ESBMC_NEON_FMA_W(double, 16)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_FMA_FN(name, V)                                           \
+  V __ESBMC_neon_##name(V a, V b, V c, int type)                               \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_fma(&r, &a, &b, &c, type);                                    \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_FMA_FN(vfma_v, __esbmc_neon_d)
+__ESBMC_NEON_FMA_FN(vfmaq_v, __esbmc_neon_q)
+
+/* Lane j of the D result is lane j of the Q vector x shifted right by n,
+ * rounded to the nearest with halves up when round (adding bit n - 1 of x,
+ * which cannot overflow), then truncated to the narrow type or saturated to
+ * it. Truncation keeps the low bits, as a conversion to the unsigned narrow
+ * type does. */
 #define __ESBMC_NEON_NARROW_LANE(j)                                            \
   if ((j) < lanes)                                                             \
   {                                                                            \
-    W w = x[j] >> n;                                                           \
+    W w = round ? (x[j] >> n) + ((x[j] >> (n - 1)) & 1) : x[j] >> n;           \
     z[j] = !saturate ? (N)(UN)w : w < lo ? (N)lo : w > hi ? (N)hi : (N)w;      \
   }
 
@@ -599,16 +1164,18 @@ __ESBMC_NEON_SHIFT_FN(vshrq_n_v, __esbmc_neon_q, 1)
     *(__esbmc_neon_d *)r = __builtin_bit_cast(__esbmc_neon_d, z);              \
   }
 
-/* Write to r the Q vector at a narrowed after a right shift by n: truncated,
- * or saturated to the narrow type, which the NeonTypeFlags code names. The
- * wide lanes are signed when the narrow ones are, or when from_signed. */
+/* Write to r the Q vector at a narrowed after a right shift by n, rounded or
+ * not: truncated, or saturated to the narrow type, which the NeonTypeFlags
+ * code names. The wide lanes are signed when the narrow ones are, or when
+ * from_signed. */
 void __ESBMC_neon_narrow(
   void *r,
   const void *a,
   int type,
   int n,
   int saturate,
-  int from_signed)
+  int from_signed,
+  int round)
 {
 __ESBMC_HIDE:;
   int is_unsigned = type & 0x10;
@@ -647,15 +1214,7 @@ __esbmc_neon_d __ESBMC_neon_vmovn_v(__esbmc_neon_q a, int type)
 {
 __ESBMC_HIDE:;
   __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, 0, 0, 0);
-  return r;
-}
-
-__esbmc_neon_d __ESBMC_neon_vshrn_n_v(__esbmc_neon_q a, int n, int type)
-{
-__ESBMC_HIDE:;
-  __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, n, 0, 0);
+  __ESBMC_neon_narrow(&r, &a, type, 0, 0, 0, 0);
   return r;
 }
 
@@ -663,7 +1222,7 @@ __esbmc_neon_d __ESBMC_neon_vqmovn_v(__esbmc_neon_q a, int type)
 {
 __ESBMC_HIDE:;
   __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 0);
+  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 0, 0);
   return r;
 }
 
@@ -672,9 +1231,345 @@ __esbmc_neon_d __ESBMC_neon_vqmovun_v(__esbmc_neon_q a, int type)
 {
 __ESBMC_HIDE:;
   __esbmc_neon_d r;
-  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 1);
+  __ESBMC_neon_narrow(&r, &a, type, 0, 1, 1, 0);
   return r;
 }
+
+/* vshrn_n_s16 and the rest shift right by n from 1 to the narrow width; the
+ * q forms saturate, the r forms round, and the un forms saturate a signed lane
+ * to the unsigned type. */
+#define __ESBMC_NEON_NARROW_N_FN(name, saturate, from_signed, round)           \
+  __esbmc_neon_d __ESBMC_neon_##name(__esbmc_neon_q a, int n, int type)        \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    __esbmc_neon_d r;                                                          \
+    __ESBMC_neon_narrow(&r, &a, type, n, saturate, from_signed, round);        \
+    return r;                                                                  \
+  }
+
+__ESBMC_NEON_NARROW_N_FN(vshrn_n_v, 0, 0, 0)
+__ESBMC_NEON_NARROW_N_FN(vrshrn_n_v, 0, 0, 1)
+__ESBMC_NEON_NARROW_N_FN(vqshrn_n_v, 1, 0, 0)
+__ESBMC_NEON_NARROW_N_FN(vqrshrn_n_v, 1, 0, 1)
+__ESBMC_NEON_NARROW_N_FN(vqshrun_n_v, 1, 1, 0)
+__ESBMC_NEON_NARROW_N_FN(vqrshrun_n_v, 1, 1, 1)
+
+/* Rounding of a float or double lane to an integral value: toward zero, to
+ * nearest with ties away from zero, down, to nearest with ties to even, up,
+ * or in the current rounding mode. A float lane is rounded as a double, which
+ * is exact. */
+enum
+{
+  __ESBMC_NEON_RND_Z,
+  __ESBMC_NEON_RND_A,
+  __ESBMC_NEON_RND_M,
+  __ESBMC_NEON_RND_N,
+  __ESBMC_NEON_RND_P,
+  __ESBMC_NEON_RND_I
+};
+
+double __ESBMC_neon_round(double x, int mode)
+{
+__ESBMC_HIDE:;
+  switch (mode)
+  {
+  case __ESBMC_NEON_RND_Z:
+    return trunc(x);
+  case __ESBMC_NEON_RND_A:
+    return round(x);
+  case __ESBMC_NEON_RND_M:
+    return floor(x);
+  case __ESBMC_NEON_RND_P:
+    return ceil(x);
+  case __ESBMC_NEON_RND_N:
+  {
+    int save = fegetround();
+    fesetround(FE_TONEAREST);
+    double r = nearbyint(x);
+    fesetround(save);
+    return r;
+  }
+  default:
+    return nearbyint(x);
+  }
+}
+
+/* vcvtq_s32_f32 and the rest round each float lane in their mode and convert
+ * it to the integer lane type, saturating, with a NaN giving 0. vcvtq_f32_s32
+ * and the rest convert integer lanes to float lanes. vrndq_f32 and the rest
+ * round float lanes to integral float lanes. The vcvt_n forms treat the
+ * integer as fixed point with fbits fraction bits; scaling by a power of two
+ * is exact, so the conversion still rounds once. */
+enum
+{
+  __ESBMC_NEON_TO_INT,
+  __ESBMC_NEON_TO_FLOAT,
+  __ESBMC_NEON_TO_INTEGRAL
+};
+
+#define __ESBMC_NEON_CONVERT_LANE(j)                                           \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    if (kind == __ESBMC_NEON_TO_FLOAT)                                         \
+      f[j] = (FT)i[j] / scale;                                                 \
+    else                                                                       \
+    {                                                                          \
+      FT t = (FT)__ESBMC_neon_round(f[j] * scale, mode);                       \
+      if (kind == __ESBMC_NEON_TO_INTEGRAL)                                    \
+        f[j] = t;                                                              \
+      else                                                                     \
+        i[j] = t != t ? 0 : t >= hi ? imax : t < lo ? imin : (IT)t;            \
+    }                                                                          \
+  }
+
+#define __ESBMC_NEON_CONVERT_W(F, I, U, W)                                     \
+  {                                                                            \
+    typedef F FT;                                                              \
+    typedef I IT;                                                              \
+    typedef F VF __attribute__((vector_size(W)));                              \
+    typedef I VI __attribute__((vector_size(W)));                              \
+    typedef signed char Q __attribute__((vector_size(W)));                     \
+    int lanes = W / sizeof(F);                                                 \
+    U umax = ~(U)0, half = umax - (umax >> 1);                                 \
+    int is_signed = (I)umax < 0;                                               \
+    IT imax = (I)(is_signed ? umax >> 1 : umax),                               \
+       imin = is_signed ? (I)half : 0;                                         \
+    FT hi = is_signed ? (F)half : 2 * (F)half, lo = is_signed ? -(F)half : 0;  \
+    FT scale =                                                                 \
+      (FT) __builtin_bit_cast(double, (uint64_t)(1023 + fbits) << 52);         \
+    VF f = __builtin_bit_cast(VF, *(Q *)a);                                    \
+    VI i = __builtin_bit_cast(VI, *(Q *)a);                                    \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_CONVERT_LANE, 0)                            \
+    if (kind == __ESBMC_NEON_TO_INT)                                           \
+      *(Q *)r = __builtin_bit_cast(Q, i);                                      \
+    else                                                                       \
+      *(Q *)r = __builtin_bit_cast(Q, f);                                      \
+  }
+
+#define __ESBMC_NEON_CONVERT(F, S, U)                                          \
+  {                                                                            \
+    if (is_unsigned && q)                                                      \
+      __ESBMC_NEON_CONVERT_W(F, U, U, 16)                                      \
+    else if (is_unsigned)                                                      \
+      __ESBMC_NEON_CONVERT_W(F, U, U, 8)                                       \
+    else if (q)                                                                \
+      __ESBMC_NEON_CONVERT_W(F, S, U, 16)                                      \
+    else                                                                       \
+      __ESBMC_NEON_CONVERT_W(F, S, U, 8)                                       \
+  }
+
+/* Write to r the conversion of the vector at a. The NeonTypeFlags code names
+ * the integer lane type, the result's or the source's, or the float lane type
+ * when rounding to integral values. */
+void __ESBMC_neon_convert(
+  void *r,
+  const void *a,
+  int type,
+  int kind,
+  int mode,
+  int fbits)
+{
+__ESBMC_HIDE:;
+  int is_unsigned = type & 0x10, q = type & 0x20;
+  switch (type & 0xf)
+  {
+  case 2: /* Int32 */
+  case 9: /* Float32 */
+    __ESBMC_NEON_CONVERT(float, int32_t, uint32_t)
+    break;
+  case 3:  /* Int64 */
+  case 10: /* Float64 */
+    __ESBMC_NEON_CONVERT(double, int64_t, uint64_t)
+    break;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+  }
+}
+
+#define __ESBMC_NEON_CONVERT_FN(name, V, kind, mode)                           \
+  V __ESBMC_neon_##name(V a, int type)                                         \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_convert(&r, &a, type, kind, mode, 0);                         \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_FIXED_FN(name, V, kind)                                   \
+  V __ESBMC_neon_##name(V a, int fbits, int type)                              \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    V r;                                                                       \
+    __ESBMC_neon_convert(&r, &a, type, kind, __ESBMC_NEON_RND_Z, fbits);       \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_TO_INT_FNS(m, mode)                                       \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_s32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_s32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_u32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_u32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_s64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_s64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##_u64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT, mode)                \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vcvt##m##q_u64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT, mode)
+
+#define __ESBMC_NEON_TO_INTEGRAL_FNS(m, mode)                                  \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vrnd##m##_v, __esbmc_neon_d, __ESBMC_NEON_TO_INTEGRAL, mode)               \
+  __ESBMC_NEON_CONVERT_FN(                                                     \
+    vrnd##m##q_v, __esbmc_neon_q, __ESBMC_NEON_TO_INTEGRAL, mode)
+
+__ESBMC_NEON_TO_INT_FNS(, __ESBMC_NEON_RND_Z)
+__ESBMC_NEON_TO_INT_FNS(a, __ESBMC_NEON_RND_A)
+__ESBMC_NEON_TO_INT_FNS(m, __ESBMC_NEON_RND_M)
+__ESBMC_NEON_TO_INT_FNS(n, __ESBMC_NEON_RND_N)
+__ESBMC_NEON_TO_INT_FNS(p, __ESBMC_NEON_RND_P)
+__ESBMC_NEON_TO_INTEGRAL_FNS(, __ESBMC_NEON_RND_Z)
+__ESBMC_NEON_TO_INTEGRAL_FNS(a, __ESBMC_NEON_RND_A)
+__ESBMC_NEON_TO_INTEGRAL_FNS(m, __ESBMC_NEON_RND_M)
+__ESBMC_NEON_TO_INTEGRAL_FNS(n, __ESBMC_NEON_RND_N)
+__ESBMC_NEON_TO_INTEGRAL_FNS(p, __ESBMC_NEON_RND_P)
+__ESBMC_NEON_TO_INTEGRAL_FNS(i, __ESBMC_NEON_RND_I)
+__ESBMC_NEON_TO_INTEGRAL_FNS(x, __ESBMC_NEON_RND_I)
+__ESBMC_NEON_CONVERT_FN(vcvt_f32_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_CONVERT_FN(vcvtq_f32_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_CONVERT_FN(vcvt_f64_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_CONVERT_FN(vcvtq_f64_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT, 0)
+__ESBMC_NEON_FIXED_FN(vcvt_n_s32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_s32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_u32_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_u32_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_s64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_s64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_u64_v, __esbmc_neon_d, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_u64_v, __esbmc_neon_q, __ESBMC_NEON_TO_INT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_f32_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_f32_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT)
+__ESBMC_NEON_FIXED_FN(vcvt_n_f64_v, __esbmc_neon_d, __ESBMC_NEON_TO_FLOAT)
+__ESBMC_NEON_FIXED_FN(vcvtq_n_f64_v, __esbmc_neon_q, __ESBMC_NEON_TO_FLOAT)
+
+/* The float width conversions round each lane once in the current rounding
+ * mode; widening is exact. Two f64 or four f32 lanes fill a Q vector. */
+#define __ESBMC_NEON_RESIZE_LANE(j)                                            \
+  if ((j) < n)                                                                 \
+    z[j] = x[j];
+
+#define __ESBMC_NEON_RESIZE_FN(name, VR, VA, TR, TA, lanes)                    \
+  VR __ESBMC_neon_##name(VA a, int type)                                       \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    typedef TA XA __attribute__((vector_size(lanes * sizeof(TA))));            \
+    typedef TR XR __attribute__((vector_size(lanes * sizeof(TR))));            \
+    XA x = __builtin_bit_cast(XA, a);                                          \
+    XR z;                                                                      \
+    const int n = lanes;                                                       \
+    __ESBMC_NEON_REP4(__ESBMC_NEON_RESIZE_LANE, 0)                             \
+    return __builtin_bit_cast(VR, z);                                          \
+  }
+
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f32_f64,
+  __esbmc_neon_d,
+  __esbmc_neon_q,
+  float,
+  double,
+  2)
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f64_f32,
+  __esbmc_neon_q,
+  __esbmc_neon_d,
+  double,
+  float,
+  2)
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f16_f32,
+  __esbmc_neon_d,
+  __esbmc_neon_q,
+  _Float16,
+  float,
+  4)
+__ESBMC_NEON_RESIZE_FN(
+  vcvt_f32_f16,
+  __esbmc_neon_q,
+  __esbmc_neon_d,
+  float,
+  _Float16,
+  4)
+
+/* Byte j of the result is byte k = idx[j] of the tables laid end to end when
+ * k is below their size, and otherwise 0 (vtbl, vqtbl) or byte j of fallback
+ * (vqtbx). The NeonTypeFlags code only names the byte type. */
+#define __ESBMC_NEON_TABLE_LANE(j)                                             \
+  if ((j) < lanes)                                                             \
+  {                                                                            \
+    uint8_t k = ((const uint8_t *)idx)[j];                                     \
+    ((uint8_t *)r)[j] = k < size   ? ((const uint8_t *)table)[k]               \
+                        : fallback ? ((const uint8_t *)fallback)[j]            \
+                                   : 0;                                        \
+  }
+
+void __ESBMC_neon_table(
+  void *r,
+  const void *fallback,
+  const void *table,
+  int size,
+  const void *idx,
+  int lanes)
+{
+__ESBMC_HIDE:;
+  __ESBMC_NEON_REP16(__ESBMC_NEON_TABLE_LANE, 0)
+}
+
+#define __ESBMC_NEON_TABLES1(T) T t0
+#define __ESBMC_NEON_TABLES2(T) T t0, T t1
+#define __ESBMC_NEON_TABLES3(T) T t0, T t1, T t2
+#define __ESBMC_NEON_TABLES4(T) T t0, T t1, T t2, T t3
+#define __ESBMC_NEON_TABLE_ARGS1 t0
+#define __ESBMC_NEON_TABLE_ARGS2 t0, t1
+#define __ESBMC_NEON_TABLE_ARGS3 t0, t1, t2
+#define __ESBMC_NEON_TABLE_ARGS4 t0, t1, t2, t3
+
+/* N tables of type TT, indices and result of type R. */
+#define __ESBMC_NEON_TBL_FN(name, N, TT, R)                                    \
+  R __ESBMC_neon_##name(__ESBMC_NEON_TABLES##N(TT), R idx, int type)           \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    TT t[N] = {__ESBMC_NEON_TABLE_ARGS##N};                                    \
+    R r;                                                                       \
+    __ESBMC_neon_table(&r, 0, t, sizeof(t), &idx, sizeof(R));                  \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_TBX_FN(name, N, TT, R)                                    \
+  R __ESBMC_neon_##name(R a, __ESBMC_NEON_TABLES##N(TT), R idx, int type)      \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    TT t[N] = {__ESBMC_NEON_TABLE_ARGS##N};                                    \
+    R r;                                                                       \
+    __ESBMC_neon_table(&r, &a, t, sizeof(t), &idx, sizeof(R));                 \
+    return r;                                                                  \
+  }
+
+#define __ESBMC_NEON_TABLE_FNS(N)                                              \
+  __ESBMC_NEON_TBL_FN(vtbl##N##_v, N, __esbmc_neon_d, __esbmc_neon_d)          \
+  __ESBMC_NEON_TBL_FN(vqtbl##N##_v, N, __esbmc_neon_q, __esbmc_neon_d)         \
+  __ESBMC_NEON_TBL_FN(vqtbl##N##q_v, N, __esbmc_neon_q, __esbmc_neon_q)        \
+  __ESBMC_NEON_TBX_FN(vqtbx##N##_v, N, __esbmc_neon_q, __esbmc_neon_d)         \
+  __ESBMC_NEON_TBX_FN(vqtbx##N##q_v, N, __esbmc_neon_q, __esbmc_neon_q)
+
+__ESBMC_NEON_TABLE_FNS(1)
+__ESBMC_NEON_TABLE_FNS(2)
+__ESBMC_NEON_TABLE_FNS(3)
+__ESBMC_NEON_TABLE_FNS(4)
 
 /* vextq_u8(a, b, n) and the rest take the lanes from n on of a followed by
  * b. Lanes are moved whole, so only their size matters. */
@@ -721,3 +1616,117 @@ __ESBMC_HIDE:;
 
 __ESBMC_NEON_EXT(vext_v, __esbmc_neon_d, 8)
 __ESBMC_NEON_EXT(vextq_v, __esbmc_neon_q, 16)
+
+/* Bytes in one lane of the type a NeonTypeFlags code names. */
+static int __ESBMC_neon_esize(int type)
+{
+__ESBMC_HIDE:;
+  switch (type & 0xf)
+  {
+  case 0:  /* Int8 */
+  case 4:  /* Poly8 */
+  case 12: /* MFloat8 */
+    return 1;
+  case 1: /* Int16 */
+  case 5: /* Poly16 */
+  case 8: /* Float16 */
+    return 2;
+  case 2: /* Int32 */
+  case 9: /* Float32 */
+    return 4;
+  case 3:  /* Int64 */
+  case 6:  /* Poly64 */
+  case 10: /* Float64 */
+    return 8;
+  default:
+    __ESBMC_assert(0, "unsupported NEON element type");
+    return 1;
+  }
+}
+
+/* vld1_dup reads one lane at p into every lane of the result. */
+#define __ESBMC_NEON_DUP_BYTE(k)                                               \
+  if ((k) < w)                                                                 \
+    d[k] = s[(k) % es];
+
+void __ESBMC_neon_dup(void *r, const void *p, int type)
+{
+__ESBMC_HIDE:;
+  const int es = __ESBMC_neon_esize(type), w = type & 0x20 ? 16 : 8;
+  signed char *d = r;
+  const signed char *s = p;
+  __ESBMC_NEON_REP16(__ESBMC_NEON_DUP_BYTE, 0)
+}
+
+__esbmc_neon_d __ESBMC_neon_vld1_dup_v(const void *p, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_d r;
+  __ESBMC_neon_dup(&r, p, type);
+  return r;
+}
+
+__esbmc_neon_q __ESBMC_neon_vld1q_dup_v(const void *p, int type)
+{
+__ESBMC_HIDE:;
+  __esbmc_neon_q r;
+  __ESBMC_neon_dup(&r, p, type);
+  return r;
+}
+
+/* vzip, vuzp and vtrn write two vectors at ret. Lane o of that pair is lane
+ * src of a followed by b:
+ * - vzip interleaves a and b;
+ * - vuzp takes the even lanes, then the odd ones;
+ * - vtrn transposes each 2x2 block: lanes 2i and 2i + 1 of the first vector
+ *   are a[2i] and b[2i], those of the second a[2i + 1] and b[2i + 1]. */
+enum
+{
+  __ESBMC_NEON_ZIP,
+  __ESBMC_NEON_UZP,
+  __ESBMC_NEON_TRN
+};
+
+#define __ESBMC_NEON_PERMUTE_BYTE(k)                                           \
+  if ((k) < 2 * w)                                                             \
+  {                                                                            \
+    int o = (k) / es, l = o % lanes, src;                                      \
+    if (op == __ESBMC_NEON_ZIP)                                                \
+      src = o % 2 ? lanes + o / 2 : o / 2;                                     \
+    else if (op == __ESBMC_NEON_UZP)                                           \
+      src = o < lanes ? 2 * o : 2 * (o - lanes) + 1;                           \
+    else                                                                       \
+      src = l % 2 ? lanes + l - 1 + o / lanes : l + o / lanes;                 \
+    d[k] =                                                                     \
+      src < lanes ? x[src * es + (k) % es] : y[(src - lanes) * es + (k) % es]; \
+  }
+
+void __ESBMC_neon_permute(
+  void *ret,
+  const void *a,
+  const void *b,
+  int type,
+  int op)
+{
+__ESBMC_HIDE:;
+  const int es = __ESBMC_neon_esize(type), w = type & 0x20 ? 16 : 8;
+  const int lanes = w / es;
+  signed char *d = ret;
+  const signed char *x = a, *y = b;
+  __ESBMC_NEON_REP16(__ESBMC_NEON_PERMUTE_BYTE, 0)
+  __ESBMC_NEON_REP16(__ESBMC_NEON_PERMUTE_BYTE, 16)
+}
+
+#define __ESBMC_NEON_PERMUTE_FN(name, V, op)                                   \
+  void __ESBMC_neon_##name(void *ret, V a, V b, int type)                      \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    __ESBMC_neon_permute(ret, &a, &b, type, op);                               \
+  }
+
+__ESBMC_NEON_PERMUTE_FN(vzip_v, __esbmc_neon_d, __ESBMC_NEON_ZIP)
+__ESBMC_NEON_PERMUTE_FN(vzipq_v, __esbmc_neon_q, __ESBMC_NEON_ZIP)
+__ESBMC_NEON_PERMUTE_FN(vuzp_v, __esbmc_neon_d, __ESBMC_NEON_UZP)
+__ESBMC_NEON_PERMUTE_FN(vuzpq_v, __esbmc_neon_q, __ESBMC_NEON_UZP)
+__ESBMC_NEON_PERMUTE_FN(vtrn_v, __esbmc_neon_d, __ESBMC_NEON_TRN)
+__ESBMC_NEON_PERMUTE_FN(vtrnq_v, __esbmc_neon_q, __ESBMC_NEON_TRN)

@@ -44,6 +44,7 @@ _PREFIX = "_esbmc_fv"
 _HOISTED = "_esbmc_hc"
 _INLINED = "_esbmc_in"
 _LAMBDA_PARAM = "_esbmc_lp_"
+_LAMBDA_ARG = "_esbmc_lambda_"
 # Marks left on nodes between checking a use and rewriting it.
 _SITE = "esbmc_fv_site"
 _CODE = "esbmc_fv_code"
@@ -274,6 +275,69 @@ def _lambdas_as_defs(module):
                              returns=None,
                              type_params=[])
         module.body[i] = ast.fix_missing_locations(ast.copy_location(fn, stmt))
+
+
+def _lambda_args_as_defs(module, analysis, roots):
+    """Rewrite each lambda of `roots`' groups passed directly as an argument at module scope to
+    a module-level def of a fresh name (#10336). The defs bind only their own names, so all go
+    before the first statement holding such a call, ahead of every call site.
+    A lambda nested in another scope may capture its locals, so it is left alone."""
+    lambdas = {
+        id(member[0])
+        for root in roots
+        for member in analysis.members[root].values() if isinstance(member[0], ast.Lambda)
+    }
+    parents, taken = _parents(module), _bound_names([module])
+    defs, first = [], None
+    for i, stmt in enumerate(module.body):
+        if isinstance(stmt, _NESTED):
+            continue
+        for node in ast.walk(stmt):
+            if not (isinstance(node, ast.Call) and _module_scope(node, stmt, parents)):
+                continue
+            for index, lam in enumerate(node.args + [k.value for k in node.keywords]):
+                if id(lam) not in lambdas or not _liftable_lambda(lam):
+                    continue
+                name = f"{_LAMBDA_ARG}{lam.lineno}_{lam.col_offset}"
+                if name not in taken:
+                    defs.append(_lambda_to_def(node, index, name))
+                    first = i if first is None else first
+    if defs:
+        module.body[first:first] = defs
+
+
+def _lambda_to_def(call, index, name):
+    """The def `name` of the lambda that is argument `index` of `call`, which now reads `name`."""
+    lam = (call.args + [k.value for k in call.keywords])[index]
+    fn = ast.FunctionDef(name=name,
+                         args=lam.args,
+                         body=[ast.Return(lam.body)],
+                         decorator_list=[],
+                         returns=None,
+                         type_params=[])
+    ref = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), lam)
+    if index < len(call.args):
+        call.args[index] = ref
+    else:
+        call.keywords[index - len(call.args)].value = ref
+    return ast.fix_missing_locations(ast.copy_location(fn, lam))
+
+
+def _module_scope(node, stmt, parents):
+    """Whether `node`, within the module-level statement `stmt`, is in the module's scope."""
+    while node is not stmt:
+        node = parents[id(node)]
+        if isinstance(node, _NESTED):
+            return False
+    return True
+
+
+def _liftable_lambda(lam):
+    """A lambda without defaults whose body binds nothing and does not suspend."""
+    args = lam.args
+    return not (args.defaults or any(d is not None for d in args.kw_defaults)) and not any(
+        isinstance(n, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, *_NESTED))
+        for n in ast.walk(lam.body))
 
 
 def _unshadowed(lam, name, module):
@@ -703,17 +767,41 @@ def _starred_unpacked(target, value):
     return pairs is not None and all(_starred_unpacked(sub, elt) for sub, elt in pairs)
 
 
-def _reads_off(chain, value):
-    """Whether the display `value` gives the name `chain[0]` of the target `chain[-1]` its own
-    expression, or its own list of expressions; `chain` runs from the name to the target."""
+def _reads_off(chain, value, holders):
+    """Whether `value` gives the name `chain[0]` of the target `chain[-1]` its own expression,
+    or its own list of expressions; `chain` runs from the name to the target."""
     for target, sub in zip(reversed(chain), reversed(chain[:-1])):
         if isinstance(target, ast.Starred):
             continue
-        pairs = _unpacked(target, value)
-        if pairs is None:
+        pairs = _unpacked_or_elements(target, value, holders)
+        if not pairs:
             return False
         value = next(elt for s, elt in pairs if s is sub)
     return True
+
+
+def _is_element(expr):
+    """`xs[i]`, possibly nested, with a name or literal index, whose evaluation has no effects."""
+    if not isinstance(expr, ast.Subscript):
+        return False
+    if not (isinstance(expr.value, ast.Name) or _is_element(expr.value)):
+        return False
+    return _is_pure_index(expr.slice)
+
+
+def _unpacked_or_elements(target, value, holders):
+    """`_unpacked(target, value)`, or, when `value` is a holder in `holders` or an element of one,
+    each element of `target` paired with the read of its position in `value` (#10337); the
+    unpacking still checks the length. Empty when neither applies."""
+    pairs = _unpacked(target, value)
+    if pairs is not None:
+        return pairs
+    holder = isinstance(value, ast.Name) and value.id in holders
+    if not (holder or _is_element(value)) or any(
+            isinstance(sub, ast.Starred) for sub in target.elts):
+        return []
+    return [(sub, ast.Subscript(value, ast.Constant(index), ast.Load()))
+            for index, sub in enumerate(target.elts)]
 
 
 def _without_starred(target, value):
@@ -828,7 +916,7 @@ class _Plan:
             if target.id in self.holders:
                 self.values[target.id].append(value)
         elif isinstance(target, (ast.Tuple, ast.List)):
-            for sub, elt in _unpacked(target, value) or []:
+            for sub, elt in _unpacked_or_elements(target, value, self.holders):
                 if isinstance(sub, ast.Starred):
                     self._bind(sub.value, ast.List(elt, ast.Load()))
                 else:
@@ -856,7 +944,7 @@ class _Plan:
             return _merge(self._value_kind(expr.body, seen), self._value_kind(expr.orelse, seen))
         elif isinstance(expr, (ast.List, ast.Tuple, ast.Dict)):
             return self._literal_kind(expr, seen)
-        elif self._is_element(expr):
+        elif _is_element(expr):
             return _element_shape(self._value_kind(expr.value, seen), expr.slice)
         elif self._is_returner_call(expr):
             return 0
@@ -895,15 +983,6 @@ class _Plan:
 
     def _is_returner_call(self, expr):
         return self._call_result_group(expr) is not None
-
-    @classmethod
-    def _is_element(cls, expr):
-        """`xs[i]`, possibly nested, with a name or literal index, whose evaluation has no effects."""
-        if not isinstance(expr, ast.Subscript):
-            return False
-        if not (isinstance(expr.value, ast.Name) or cls._is_element(expr.value)):
-            return False
-        return _is_pure_index(expr.slice)
 
     def _element_kind(self, expr):
         """The shape of the holder or element `expr`, or None."""
@@ -1068,7 +1147,7 @@ class _Plan:
     def _is_returned_callee(self, top, call, node):
         ret = self.parents[id(call)]
         return _is_callee(call, top) and isinstance(ret, ast.Return) and ret.value is call and \
-            (top is node or self._is_element(top)) and self._element_kind(top) == 0 and \
+            (top is node or _is_element(top)) and self._element_kind(top) == 0 and \
             isinstance(top.ctx, ast.Load)
 
     def _enclosing_def(self, node):
@@ -1188,7 +1267,7 @@ class _Plan:
         while isinstance(self.parents[id(element)], ast.Subscript) and \
                 self.parents[id(element)].value is element:
             element = self.parents[id(element)]
-        if not self._is_element(element):
+        if not _is_element(element):
             raise _Refused
         outer = self.parents[id(element)]
         if isinstance(element.ctx, ast.Store):
@@ -1238,9 +1317,10 @@ class _Plan:
         while isinstance(self.parents[id(chain[-1])], (ast.Tuple, ast.List, ast.Starred)):
             chain.append(self.parents[id(chain[-1])])
         assign = self.parents[id(chain[-1])]
-        return isinstance(assign, ast.Assign) and _reads_off(chain, assign.value) and (
-            _starred_unpacked(assign.targets[0], assign.value) if len(assign.targets) == 1 else
-            not any(isinstance(n, ast.Starred) for t in assign.targets for n in ast.walk(t)))
+        return isinstance(assign, ast.Assign) and _reads_off(
+            chain, assign.value, self.holders) and (_starred_unpacked(
+                assign.targets[0], assign.value) if len(assign.targets) == 1 else not any(
+                    isinstance(n, ast.Starred) for t in assign.targets for n in ast.walk(t)))
 
     def _plain_targets(self, assign):
         """Whether every target of `assign` is a name, an element or a tuple of them."""
@@ -1251,7 +1331,7 @@ class _Plan:
             return all(self._plain_target(t) for t in target.elts)
         if isinstance(target, ast.Starred):
             return self._plain_target(target.value)
-        return isinstance(target, ast.Name) or self._is_element(target)
+        return isinstance(target, ast.Name) or _is_element(target)
 
     def _check_value(self, expr):
         """`expr`, a function or an element, flows only where a code can stand for it."""
@@ -1340,7 +1420,7 @@ class _Plan:
             return expr.id in self.functions or self.kinds.get(expr.id) == 0
         if self._is_returner_call(expr):
             return True
-        return self._is_element(expr) and self._element_kind(expr) == 0
+        return _is_element(expr) and self._element_kind(expr) == 0
 
     def _check_element_call(self, call):
         """A call through an element: of a fixed function when its position always holds one."""
@@ -1672,6 +1752,8 @@ def dispatch_mixed_function_values(module, path):
         return
     try:
         _lambdas_as_defs(candidate)
+        lambdas = _propagated(candidate, path)
+        _lambda_args_as_defs(candidate, lambdas, _dispatch_groups(lambdas))
         _inline_once_defs(candidate)
         original = _propagated(candidate, path)
         lifted = lift_nested_defs(candidate,

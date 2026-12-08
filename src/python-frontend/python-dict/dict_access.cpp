@@ -234,7 +234,7 @@ exprt python_dict_handler::handle_dict_subscript(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
@@ -700,7 +700,7 @@ void python_dict_handler::handle_dict_subscript_assign(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
@@ -723,7 +723,7 @@ void python_dict_handler::handle_dict_subscript_assign(
 
   exprt value_arg;
   if (
-    value_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*value_info.elem_symbol)) &&
     value_info.elem_symbol->get_type().subtype() == char_type())
     value_arg = build_symbol(*value_info.elem_symbol);
   else
@@ -928,7 +928,7 @@ void python_dict_handler::handle_dict_delete(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else

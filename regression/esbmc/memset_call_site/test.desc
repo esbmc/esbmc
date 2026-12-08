@@ -3,4 +3,4 @@ main.c
 --unwind 10
 ^VERIFICATION FAILED$
 ^  called from file .*main\.c line 7 column 3 function clear_state$
-array bounds violated: heap object
+dereference failure: memset length exceeds object bounds$

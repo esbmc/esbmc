@@ -4956,7 +4956,7 @@ bool python_converter::is_foldable_function(const std::string &name)
     return false;
   const symbolt *fn =
     find_symbol(symbol_id(current_python_file, "", name).to_string());
-  if (!fn || !fn->get_type().is_code())
+  if (!fn || !is_code_type(migrate_symbol_type(*fn)))
     return true;
   const typet &returned = to_code_type(fn->get_type()).return_type();
   return !returned.is_pointer() || !returned.subtype().is_code() ||
@@ -4972,7 +4972,7 @@ python_converter::shared_signature(const std::vector<std::string> &names)
   {
     const symbolt *fn =
       find_symbol(symbol_id(current_python_file, "", name).to_string());
-    if (!fn || !fn->get_type().is_code())
+    if (!fn || !is_code_type(migrate_symbol_type(*fn)))
       return std::nullopt;
     const code_typet &fn_type = to_code_type(fn->get_type());
     if (!signature)
@@ -6383,7 +6383,7 @@ void python_converter::process_function_arguments(
       {
         const symbolt *cls_sym =
           symbol_table_.find_symbol("tag-" + current_class_name_);
-        if (cls_sym && cls_sym->get_type().is_struct())
+        if (cls_sym && is_struct_type(migrate_symbol_type(*cls_sym)))
         {
           const struct_typet &cs = to_struct_type(cls_sym->get_type());
           for (const std::string &a : stored_attrs)
