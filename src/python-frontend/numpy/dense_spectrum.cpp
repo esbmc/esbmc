@@ -939,7 +939,7 @@ eigenvector_space eigenvector_space_of(
   const real residual =
     (2 * backward_error * norm + 1.5L * half) * (1 + 1e-12L);
   const real err = 1e-12L * frobenius(gram);
-  eigenvector_space space{{}, 1 + 1e-12};
+  eigenvector_space space{{}, 1 + 1e-12, 0};
   for (std::size_t d = 2; d <= 2 * multiplicity && d < 2 * n; d += 2)
   {
     const real lower = s.values[d] - err;
@@ -951,6 +951,9 @@ eigenvector_space eigenvector_space_of(
       continue;
     space.basis.assign(s.vectors.begin(), s.vectors.begin() + d);
     space.radius = static_cast<double>(radius);
+    // The coefficients are v's projections on the basis, whose norm is
+    // within radius of ||v|| = 1.
+    space.coefficient_norm = static_cast<double>(1 - radius - 3e-12L);
     // Small enough: a larger space would only free more coefficients.
     if (radius * radius <= residual / norm)
       break;

@@ -7198,6 +7198,23 @@ exprt numpy_call_expr::squared_eigen_pairs(
     constant_matrix_entries(m), values, columns, std::nullopt);
 }
 
+// The sum of the squares of the first `count` coefficients between low^2
+// and 1, each side widened past its rounding.
+static exprt coefficient_norm(
+  const std::vector<exprt> &coefficients,
+  std::size_t count,
+  double low)
+{
+  exprt sum = ieee_op("ieee_mul", coefficients[0], coefficients[0]);
+  for (std::size_t l = 1; l < count; ++l)
+    sum = ieee_op(
+      "ieee_add", sum, ieee_op("ieee_mul", coefficients[l], coefficients[l]));
+  return and_exprt(
+    binary_relation_exprt(
+      sum, ">=", from_double(low * low * (1 - 1e-12), double_type())),
+    binary_relation_exprt(sum, "<=", from_double(1 + 4e-12, double_type())));
+}
+
 // A unit vector LAPACK may return for lambda, the eigenvalue in the square
 // `slot` selects: in that square's space (`spaces`, keyed by the first
 // eigenvalue of each square), with any coefficients. dgeev makes a real
@@ -7242,6 +7259,9 @@ std::vector<exprt> numpy_call_expr::squared_column(
               coefficients[l]));
       within.push_back(binary_relation_exprt(abs_double(offset), "<=", radius));
     }
+    if (!space.basis.empty())
+      within.push_back(coefficient_norm(
+        coefficients, space.basis.size(), space.coefficient_norm));
     relations.push_back(
       or_exprt(not_exprt(or_exprt(selected)), and_exprt(within)));
   }

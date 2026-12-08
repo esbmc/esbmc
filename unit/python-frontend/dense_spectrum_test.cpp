@@ -476,6 +476,7 @@ void require_in_space(
   REQUIRE(space.basis.size() == 2);
   REQUIRE(space.radius < max_radius);
   std::vector<double> rest = x;
+  double beta_squares = 0;
   for (const std::vector<double> &y : space.basis)
   {
     double beta = 0;
@@ -483,9 +484,12 @@ void require_in_space(
       beta += y[i] * x[i];
     for (std::size_t i = 0; i < x.size(); ++i)
       rest[i] -= beta * y[i];
+    beta_squares += beta * beta;
   }
   for (double part : rest)
     REQUIRE(std::abs(part) <= space.radius);
+  REQUIRE(std::sqrt(beta_squares) >= space.coefficient_norm);
+  REQUIRE(space.coefficient_norm > 0.99);
 }
 } // namespace
 

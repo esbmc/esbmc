@@ -102,12 +102,14 @@ eigenvalue_squares_of(const std::string &function, const matrix &m);
 // The unit eigenvectors LAPACK may return for the eigenvalue of m in the k-th
 // of `squares`, as real vectors of their parts (the real parts, then the
 // imaginary ones): each part within `radius` of a combination of `basis`,
-// whose coefficients are within 1 + 1e-12. The basis spans a subspace with
-// room for every vector of a cluster, however dependent.
+// whose coefficients are within 1 + 1e-12 and have a 2-norm between
+// `coefficient_norm` and 1 + 1e-12. The basis spans a subspace with room for
+// every vector of a cluster, however dependent.
 struct eigenvector_space
 {
   matrix basis;
   double radius;
+  double coefficient_norm;
 };
 
 eigenvector_space eigenvector_space_of(
