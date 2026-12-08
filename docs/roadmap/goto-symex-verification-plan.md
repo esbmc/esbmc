@@ -12802,8 +12802,8 @@ symbolic offset, and everything past `snprintf`'s `n`, and cost 18.7 s and
 `format_string` reads a format in a byte array from its current renamed value
 (a constant array, a zero fill, or a string constant, truncated at its first
 NUL) when the pointer, through casts, is the address of the array or of a
-constant index in it. A non-constant character, a missing NUL and a nonzero
-fill leave the format unknown.
+constant index in it. A non-constant character, a missing NUL, a nonzero
+fill and a symbolic index leave the format unknown.
 
 Ten tests: the issue program and five `_fail` shapes pin the havoc;
 `github_11698_object_fail` pins the fallback; `github_11698_literal_fail`
@@ -12811,8 +12811,8 @@ the read-only claim on a string-literal destination; `github_11698_tail` that
 bytes before the destination, members after it, a sibling array element,
 bytes past `n` and the array a two-target pointer did not reach keep their
 values; `github_11698` the precise reads and `github_11698_unknown_array_fail`
-the three cases that stay unknown. Ten mutations, one per guard or branch,
-each fail a test. The 421 regression tests whose programs call the printf
+the four cases that stay unknown, a symbolic index among them. Eleven
+mutations, one per guard or branch, each fail a test. The 421 regression tests whose programs call the printf
 family pass. Not run: SV-COMP, the Solidity suite (its `string_concat` model
 calls `snprintf` with `"%s"`; under the suite's `--no-standard-checks` a C
 emulation is unchanged).

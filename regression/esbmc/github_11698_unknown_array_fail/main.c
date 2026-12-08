@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 char nondet_char(void);
+unsigned nondet_uint(void);
 int main(void)
 {
   char c = nondet_char();
@@ -18,4 +19,11 @@ int main(void)
   char k[8] = "zzzzzzz";
   sprintf(k, h);
   assert(k[0] == '\0');
+  char p[3] = "%d";
+  unsigned i = nondet_uint();
+  if (i > 1)
+    return 0;
+  char q[8] = "zzzzzzz";
+  sprintf(q, &p[i], 5);
+  assert(q[0] == '5');
 }
