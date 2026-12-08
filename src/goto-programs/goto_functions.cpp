@@ -1,5 +1,23 @@
 #include <functional>
+#include <unordered_set>
 #include <goto-programs/goto_functions.h>
+
+bool is_terminating_call(const irep_idt &identifier)
+{
+  static const std::unordered_set<std::string> terminators = {
+    "exit",
+    "_Exit",
+    "quick_exit",
+    "abort",
+    "__assert_fail",
+    "__assert_rtn",
+    "__assert",
+    "_wassert",
+    "__builtin_unreachable"};
+  const std::string &s = identifier.as_string();
+  const std::string::size_type at = s.rfind('@');
+  return terminators.count(at == std::string::npos ? s : s.substr(at + 1)) != 0;
+}
 
 std::unordered_set<irep_idt, irep_id_hash>
 reachable_functions(const goto_functionst &goto_functions)

@@ -1068,6 +1068,9 @@ bool changes_only_tracked_variables(
           call.operands.begin(), call.operands.end(), only_nondet_effects))
         return false;
       const irep_idt &name = to_symbol2t(call.function).thename;
+      // The path ends in the callee, so its writes reach no later state.
+      if (is_terminating_call(name))
+        break;
       const auto callee = goto_functions.function_map.find(name);
       if (
         callee == goto_functions.function_map.end() ||

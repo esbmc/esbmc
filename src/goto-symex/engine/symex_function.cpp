@@ -36,38 +36,6 @@ bool goto_symex_utils::is_alloca_return_value_name(const std::string &name)
 
 namespace
 {
-// The trailing symbol name of a mangled identifier (`c:@F@exit` -> `exit`,
-// `c:main.c@F@foo` -> `foo`). Used to spot library terminators by base name
-// regardless of the file/scope prefix the frontend attaches.
-std::string trailing_symbol_name(const irep_idt &identifier)
-{
-  const std::string &s = identifier.as_string();
-  const std::string::size_type at = s.rfind('@');
-  return at == std::string::npos ? s : s.substr(at + 1);
-}
-
-// A call to one of these ends the current path without returning normally and
-// without recursing further: exit()/abort()/_Exit() and the __assert_fail
-// family model this with a trailing `__ESBMC_assume(0)` in their bodies
-// (src/c2goto/library/stdlib.c), which the caller-local CFG walk below cannot
-// see. Treating such a call as a terminating path keeps a recursion whose base
-// case is `exit()`/`abort()` (rather than a normal `return`) from being
-// misreported as CWE-674 — the structural dual of reaching END_FUNCTION.
-bool is_terminating_call(const irep_idt &identifier)
-{
-  static const std::unordered_set<std::string> terminators = {
-    "exit",
-    "_Exit",
-    "quick_exit",
-    "abort",
-    "__assert_fail",
-    "__assert_rtn",
-    "__assert",
-    "_wassert",
-    "__builtin_unreachable"};
-  return terminators.count(trailing_symbol_name(identifier)) != 0;
-}
-
 // The interval domain never sees a callee's parameter bindings (#8055).
 void havoc_parameters(
   std::optional<interval_domaint> &domain,
