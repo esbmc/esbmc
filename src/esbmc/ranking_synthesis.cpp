@@ -330,28 +330,6 @@ bool touches_memory(const expr2tc &e, const std::set<expr2tc> &exempt_derefs)
   return found;
 }
 
-/// True if @p e contains any `sideeffect2t` subexpression (e.g. a NONDET
-/// call result, a malloc, a function-call result). Such expressions are
-/// opaque to our solver layer — bv-encoding a free sideeffect either
-/// stalls or behaves nondeterministically depending on the backend — so
-/// callers that need to feed expressions to the solver must reject them.
-/// Used by the path-condition builder after apply_body substitution may
-/// have inlined a `temp = NONDET(...)` prefix assignment into the IF
-/// guard.
-bool contains_sideeffect(const expr2tc &e)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_sideeffect2t(e))
-    return true;
-  bool found = false;
-  e->foreach_operand([&](const expr2tc &op) {
-    if (!found)
-      found = contains_sideeffect(op);
-  });
-  return found;
-}
-
 /// Collect every `dereference2t` subexpression appearing in @p e into
 /// @p out (keyed structurally). Other memory operations (index, member,
 /// byte ops) are not collected — the caller separately rejects loops

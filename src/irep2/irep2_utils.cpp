@@ -62,6 +62,39 @@ expr2tc gen_nondet(const type2tc &type)
     sideeffect2t::allockind::nondet);
 }
 
+bool mentions_symbol(const expr2tc &e, const irep_idt &id)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_symbol_named(e, id))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&](const expr2tc &op) { found = found || mentions_symbol(op, id); });
+  return found;
+}
+
+bool contains_sideeffect(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_sideeffect2t(e))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_sideeffect(op); });
+  return found;
+}
+
+bool layable(const type2tc &t)
+{
+  if (!is_array_type(t))
+    return true;
+  const array_type2t &a = to_array_type(t);
+  return !a.size_is_infinite && is_constant_int2t(a.array_size) &&
+         !to_constant_int2t(a.array_size).value.is_zero();
+}
+
 expr2tc gen_zero(const type2tc &type, bool array_as_array_of)
 {
   switch (type->type_id)

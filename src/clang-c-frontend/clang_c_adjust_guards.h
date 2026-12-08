@@ -63,15 +63,6 @@ inline bool is_short_circuit(const expr2tc &expr)
   return is_and2t(expr) || is_or2t(expr) || is_not2t(expr);
 }
 
-/// A C++ reference: IREP2 spells one as a pointer carrying a reference kind
-/// (scope-clang-cpp-irep2.md §2.5), so a value of this type has to be read
-/// through before it is used as one.
-inline bool is_reference_type(const type2tc &type)
-{
-  return is_pointer_type(type) &&
-         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
-}
-
 /// `x++`, `++x`, `x--`, `--x`. Its operand is updated in place, so a
 /// reference-typed one has to be read through first -- clang_c_adjust adjusts
 /// references here for the same reason (scope-clang-cpp-irep2.md §3.16).

@@ -510,14 +510,6 @@ const symbolt &python_math::get_c_math_symbol_cached(
   return *symbol;
 }
 
-static bool has_side_effect(const expr2tc &e)
-{
-  bool found = is_sideeffect2t(e);
-  e->foreach_operand(
-    [&found](const expr2tc &op) { found = found || has_side_effect(op); });
-  return found;
-}
-
 /// pow(x, 0.5) as sqrt(x), which the solver decides far faster (#10552).
 /// They differ only where pow takes -0.0 to +0.0 and -inf to +inf (C11
 /// F.10.4.4), so those two inputs are guarded.
@@ -545,7 +537,7 @@ exprt python_math::handle_power_symbolic(exprt base, exprt exp)
   // The guards read the base three times, so a call or nondet keeps pow().
   expr2tc x;
   migrate_expr(double_base, x);
-  if (try_resolve_constant_double(double_exp) == 0.5 && !has_side_effect(x))
+  if (try_resolve_constant_double(double_exp) == 0.5 && !contains_sideeffect(x))
     return sqrt_for_half_power(x);
 
   // Create the function call.

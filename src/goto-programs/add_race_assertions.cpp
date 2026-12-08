@@ -208,22 +208,6 @@ static void collect_thread_escaped_locals(
   }
 }
 
-// Does `e` mention symbol `name` as a value (not merely as the object of an
-// address-of)? Used to see a pointer parameter being stored somewhere.
-static bool mentions_symbol(const expr2tc &e, const irep_idt &name)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_symbol2t(e) && to_symbol2t(e).thename == name)
-    return true;
-  bool found = false;
-  e->foreach_operand([&](const expr2tc &op) {
-    if (!found)
-      found = mentions_symbol(op, name);
-  });
-  return found;
-}
-
 // Parameter positions whose incoming pointer a function parks somewhere a
 // thread may reach: stored into a global, through a dereference, or handed on
 // to another function that does the same. `void set_ptr(int *q) { g = q; }`
