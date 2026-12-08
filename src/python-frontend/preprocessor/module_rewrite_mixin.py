@@ -11,6 +11,7 @@ from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
 from preprocessor.dotted_imports import alias_dotted_imports
 from preprocessor.decorator_lowering import lower_user_decorators
+from preprocessor.dict_function_reads import lower_dict_function_reads
 from preprocessor.dict_splat import spell_out_dict_splats
 from preprocessor.itertools_lowering import lower_itertools
 from preprocessor.literal_eval_inlining import inline_literal_eval
@@ -655,6 +656,7 @@ class ModuleRewriteMixin:
         self._scan_fixed_receivers(node)
         lower_method_values(node, self.fixed_receivers)
         if entry:
+            lower_dict_function_reads(node)
             wrap_never_callable_values(node)
             dispatch_mixed_function_values(node, self.module_name)
         reject_mixed_function_values(node, self.module_name)
