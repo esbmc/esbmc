@@ -174,6 +174,7 @@ public:
   typet named_callee_type(const std::string &name);
   bool is_foldable_function(const std::string &name);
   std::optional<code_typet> returned_function(const nlohmann::json &callee);
+  std::optional<code_typet> candidates_signature(const nlohmann::json &callee);
   /// `get()()`: a call through the function pointer that `get()` returns.
   /// `(lambda x: ...)(a)`: a call of the lambda, typed by its arguments.
   std::optional<exprt> call_returned_function(const nlohmann::json &element);

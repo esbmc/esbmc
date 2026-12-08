@@ -1826,23 +1826,16 @@ class LoopMixin:
             self.ensure_all_locations(tuple_assign, node)
             body.append(tuple_assign)
 
+        self._mark_reads_in_bounds(body, (keys_var, vals_var), index_var)
         body.append(self._create_index_increment(node, index_var))
         body.extend(node.body)
-        # Detect modification of the dict during iteration (Python raises RuntimeError).
-        # Since ESBMC_keys_N is a pointer alias to d.keys, list_size(ESBMC_keys_N)
-        # reflects any list_push/list_pop done by dict assignment in the loop body.
-        body.append(self._create_dict_size_assertion(node, keys_var, length_var))
-
-        while_stmt = ast.While(test=while_cond, body=body, orelse=[])
-        self.ensure_all_locations(while_stmt, node)
-
+        # ESBMC_keys_N aliases d.keys, so its size reflects the body's changes to d.
         result = setup_stmts + [
             keys_assign,
             vals_assign,
             index_assign,
             length_assign,
-            while_stmt,
-        ]
+        ] + self._iteration_while(node, while_cond, body, (keys_var, length_var))
         for stmt in result:
             self.ensure_all_locations(stmt, node)
             ast.fix_missing_locations(stmt)
@@ -2180,6 +2173,30 @@ class LoopMixin:
         self.ensure_all_locations(unpack, node)
         body.append(unpack)
 
+    def _iteration_while(self, node, while_cond, body, dict_size=None):
+        """Return the while loop over @p body, preceded and followed by what a
+        lowered else arm needs. With @p dict_size, (keys_var, length_var), it
+        raises RuntimeError as CPython's dict iterator does on every next(),
+        the one that ends the loop included, once the dict's size has changed."""
+        orelse = []
+        if dict_size:
+            body.insert(0, self._create_dict_size_assertion(node, *dict_size))
+            orelse.append(self._create_dict_size_assertion(node, *dict_size))
+        while_stmt = ast.While(test=while_cond, body=body, orelse=orelse)
+        self.ensure_all_locations(while_stmt, node)
+        exit_pre, exit_post = self._lower_for_else(while_stmt)
+        return exit_pre + [while_stmt] + exit_post
+
+    @staticmethod
+    def _mark_reads_in_bounds(stmts, list_names, index_var):
+        """Mark each `name[index_var]` read in @p stmts, for a name in
+        @p list_names, as needing no bounds check (#10259)."""
+        for read in (n for stmt in stmts for n in ast.walk(stmt)):
+            if (isinstance(read, ast.Subscript) and isinstance(read.value, ast.Name)
+                    and read.value.id in list_names and isinstance(read.slice, ast.Name)
+                    and read.slice.id == index_var):
+                read.esbmc_in_bounds = True
+
     def _create_dict_size_assertion(self, node, keys_var, length_var):
         """Create dict-size check to detect mutation during iteration."""
         size_call = ast.Call(
@@ -2216,12 +2233,13 @@ class LoopMixin:
         return (isinstance(it, ast.Call) and isinstance(it.func, ast.Name)
                 and it.func.id == "reversed" and len(it.args) == 1 and not it.keywords)
 
-    def _materialize_for_iter(self, node, seq, loop_id, suffix=""):
+    def _materialize_for_iter(self, node, seq, loop_id, suffix="", alias_name=False):
         """Bind `seq` to an iterable variable usable by index-based iteration.
 
-        A bare Name is used directly (preserving its type annotation); any other
-        expression is copied into a fresh annotated ESBMC_iter variable. Returns
-        (iter_var_name, setup_statements, element_type).
+        A bare Name is used directly (preserving its type annotation) unless
+        @p alias_name; any other expression is copied into a fresh annotated
+        ESBMC_iter variable. Returns (iter_var_name, setup_statements,
+        element_type).
         """
         # A key'd sorted() has to be lowered here: this assignment is built
         # after the pass that lowers one, so the call would otherwise reach the
@@ -2233,7 +2251,7 @@ class LoopMixin:
 
         annotation_id = self._get_iterable_type_annotation(seq)
         element_type = self._get_element_type_from_container(annotation_id, seq)
-        if isinstance(seq, ast.Name):
+        if isinstance(seq, ast.Name) and not alias_name:
             return seq.id, setup, element_type
         iter_var_name = f"ESBMC_iter_{loop_id}{suffix}"
         saved = node.iter
@@ -2368,6 +2386,37 @@ class LoopMixin:
             ast.fix_missing_locations(stmt)
         return result
 
+    def _zip_while_condition(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+            self, node, iter_names, index_var, loop_id, holds_lists, setup):
+        """Return the condition bounding a zip loop's index by its shortest
+        sequence: each list's current length, else a length cached in @p setup."""
+        if holds_lists:
+            bounds = [
+                ast.Compare(left=self.create_name_node(index_var, ast.Load(), node),
+                            ops=[ast.Lt()],
+                            comparators=[self._create_len_call(node, nm)]) for nm in iter_names
+            ]
+            while_cond = ast.BoolOp(op=ast.And(), values=bounds)
+            self.ensure_all_locations(while_cond, node)
+            return while_cond
+
+        length_var = f"ESBMC_length_{loop_id}"
+        length_expr = self._create_len_call(node, iter_names[0])
+        for nm in iter_names[1:]:
+            length_expr = ast.Call(func=self.create_name_node("min", ast.Load(), node),
+                                   args=[length_expr, self._create_len_call(node, nm)],
+                                   keywords=[])
+            self.ensure_all_locations(length_expr, node)
+        length_assign = ast.AnnAssign(
+            target=self.create_name_node(length_var, ast.Store(), node),
+            annotation=self.create_name_node("int", ast.Load(), node),
+            value=length_expr,
+            simple=1,
+        )
+        self.ensure_all_locations(length_assign, node)
+        setup.append(length_assign)
+        return self._create_while_condition(node, index_var, length_var)
+
     def _transform_zip_for(self, node):  # pylint: disable=too-many-locals
         """for a, b, ... in zip(s0, s1, ...): -> parallel index-based while loop.
 
@@ -2377,43 +2426,29 @@ class LoopMixin:
         self.iterable_loop_counter += 1
         seqs = node.iter.args
         index_var = f"ESBMC_index_{loop_id}"
-        length_var = f"ESBMC_length_{loop_id}"
 
+        # Over lists, each of zip's list iterators re-reads the length of the
+        # list it holds on every step, so the element reads that follow need no
+        # bounds check (#10259).
+        holds_lists = all(
+            isinstance(seq, ast.Name) and self.known_variable_types.get(seq.id) in ("list", "List")
+            for seq in seqs)
         iter_names = []
         elem_types = []
         setup = []
         for i, seq in enumerate(seqs):
-            nm, st, et = self._materialize_for_iter(node, seq, loop_id, suffix=f"_{i}")
+            nm, st, et = self._materialize_for_iter(node,
+                                                    seq,
+                                                    loop_id,
+                                                    suffix=f"_{i}",
+                                                    alias_name=holds_lists)
             iter_names.append(nm)
             elem_types.append(et)
             setup.extend(st)
 
-        # ESBMC_length = min(len(iter0), len(iter1), ...)
-        def len_call(nm):
-            call = ast.Call(func=self.create_name_node("len", ast.Load(), node),
-                            args=[self.create_name_node(nm, ast.Load(), node)],
-                            keywords=[])
-            self.ensure_all_locations(call, node)
-            return call
-
-        length_expr = len_call(iter_names[0])
-        for nm in iter_names[1:]:
-            length_expr = ast.Call(func=self.create_name_node("min", ast.Load(), node),
-                                   args=[length_expr, len_call(nm)],
-                                   keywords=[])
-            self.ensure_all_locations(length_expr, node)
-
-        length_assign = ast.AnnAssign(
-            target=self.create_name_node(length_var, ast.Store(), node),
-            annotation=self.create_name_node("int", ast.Load(), node),
-            value=length_expr,
-            simple=1,
-        )
-        self.ensure_all_locations(length_assign, node)
         setup.append(self._create_index_assignment(node, index_var))
-        setup.append(length_assign)
-
-        while_cond = self._create_while_condition(node, index_var, length_var)
+        while_cond = self._zip_while_condition(node, iter_names, index_var, loop_id, holds_lists,
+                                               setup)
 
         body = []
         target = node.target
@@ -2448,6 +2483,10 @@ class LoopMixin:
             self.ensure_all_locations(assign, node)
             body.append(assign)
 
+        if holds_lists:
+            for read in (n for stmt in body for n in ast.walk(stmt)):
+                if isinstance(read, ast.Subscript) and isinstance(read.slice, ast.Name):
+                    read.esbmc_in_bounds = True
         body.append(self._make_index_step(node, index_var, 1))
         body.extend(node.body)
 
@@ -2541,6 +2580,8 @@ class LoopMixin:
                     inner = [inner]
                 return [keys_assign] + inner
 
+        iterates_dict = self._iterates_dict_view(node.iter, annotation_id)
+
         # Handle dict iteration
         if annotation_id in ["dict", "Dict"]:
             # Transform: for k in d: into for k in d.keys():
@@ -2570,21 +2611,23 @@ class LoopMixin:
 
         index_assign = self._create_index_assignment(node, index_var)
         setup_statements.append(index_assign)
+        # A list copied into a fresh ESBMC_iter is never rebound, so its
+        # current length bounds the index as well as a held list's does.
+        fresh_list = (not iterates_dict and not isinstance(node.iter, ast.Name)
+                      and annotation_id in ("list", "List"))
         bound_setup, while_cond = self._create_iteration_bound(node, loop_id, iter_var_name,
                                                                index_var, length_var, element_type,
-                                                               full_element_ann)
+                                                               full_element_ann, fresh_list)
         setup_statements.extend(bound_setup)
 
         # Create loop body with unique variable names
         transformed_body = self._create_loop_body(node, target_var_name, iter_var_name, index_var,
                                                   element_type, full_element_ann)
-        self._mark_element_read_in_bounds(node, iter_var_name, transformed_body[0].value)
-
-        # Create the while statement
-        while_stmt = ast.While(test=while_cond, body=transformed_body, orelse=[])
-        self.ensure_all_locations(while_stmt, node)
-
-        result = setup_statements + [while_stmt]
+        self._mark_element_read_in_bounds(node, iter_var_name, transformed_body[0].value, fresh_list
+                                          or iterates_dict)
+        result = setup_statements + self._iteration_while(
+            node, while_cond, transformed_body,
+            (iter_var_name, length_var) if iterates_dict else None)
 
         # Ensure all nodes have proper location info
         for stmt in result:
@@ -2593,17 +2636,27 @@ class LoopMixin:
 
         return result
 
+    def _iterates_dict_view(self, iterable, annotation_id):
+        """Whether @p iterable is a dict variable, or its keys() or values(),
+        which iterate the dict's own storage."""
+        if isinstance(iterable, ast.Name):
+            return annotation_id in ("dict", "Dict")
+        return (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Attribute)
+                and iterable.func.attr in ("keys", "values") and not iterable.args
+                and isinstance(iterable.func.value, ast.Name)
+                and self._get_iterable_type_annotation(iterable.func.value) in ("dict", "Dict"))
+
     def _holds_iterated_list(self, node, iter_var_name):
         """Whether the loop over @p node holds the list it iterates and re-reads
         its length on every step."""
         return (isinstance(node.iter, ast.Name)
                 and self.known_variable_types.get(iter_var_name) in ("list", "List"))
 
-    def _mark_element_read_in_bounds(self, node, iter_var_name, read):
+    def _mark_element_read_in_bounds(self, node, iter_var_name, read, bounded):
         """Mark @p read as needing no bounds check when the loop condition has
         just re-read the length of the list the name still holds (#10259)."""
-        if self._holds_iterated_list(node, iter_var_name) and self._loop_keeps_name(
-                node, iter_var_name):
+        if bounded or (self._holds_iterated_list(node, iter_var_name)
+                       and self._loop_keeps_name(node, iter_var_name)):
             read.esbmc_in_bounds = True
 
     def _loop_keeps_name(self, node, name):
@@ -2629,8 +2682,14 @@ class LoopMixin:
 
     def _create_iteration_bound(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self, node, loop_id, iter_var_name, index_var, length_var, element_type,
-            full_element_ann):
+            full_element_ann, fresh_list):
         """Return the setup statements and while condition bounding the index."""
+        if fresh_list:
+            while_cond = ast.Compare(left=self.create_name_node(index_var, ast.Load(), node),
+                                     ops=[ast.Lt()],
+                                     comparators=[self._create_len_call(node, iter_var_name)])
+            self.ensure_all_locations(while_cond, node)
+            return [], while_cond
         # CPython's list iterator re-reads the length of the list object on every
         # step, so it sees the body resize the list but not rebind the name.
         if self._holds_iterated_list(node, iter_var_name):
