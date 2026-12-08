@@ -5615,3 +5615,25 @@ Mutation check: inverting the four predicates fails `harness_enum_eq`, `harness_
 pass on the real change. The `converter_funcdef.cpp` site was not shown to be pinned on its own. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 128. Five Python list-query pointer tests read the IREP2 type (2026-12-08)
+
+Five `get_type().is_pointer()` tests on looked-up symbols in `python-list/list_query.cpp` now read
+`is_pointer_type(migrate_symbol_type(*sym))`: the two operand tests in the `__ESBMC_list_set_eq` call of
+`python_list::compare`, and the element-argument test in the count, index and index-range builders. The
+`type_utils::is_char_storage(...subtype())` half of the element tests still reads the legacy type after the
+guard. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 371 of 400 `python/*`
+programs matching `list|set` after masking timings and the astgen directory; the other 29 differ in
+pointer-derived temporary names, and the same 29 differ between two runs of the unchanged binary. Unit tests
+1050/1050; 76 of 78 Python regressions matching `list_index|list_count|list_eq|list_remove|list_contains|
+list_find|set_eq|list_ne|list_cmp` pass. The two failures, `github_8090_list_eq_nested` and its `_fail`, need
+`--bitwuzla`, which this build lacks; they fail the same way without the change (§121).
+
+Mutation check: inverting all five predicates fails `set_equality_ops` (and the two Bitwuzla tests). The
+element-argument sites were not pinned by any existing test. New tests `list_index_str_arg` (string element
+searched by `index`, with and without a range) and `list_index_str_arg_fail` pass on the real change; under
+the mutation `list_index_str_arg` reports a spurious failure.
+
+Not run: SV-COMP, other solvers, the full suite.
