@@ -2654,8 +2654,12 @@ class LoopMixin:
 
     def _mark_element_read_in_bounds(self, node, iter_var_name, read, bounded):
         """Mark @p read as needing no bounds check when the loop condition has
-        just re-read the length of the list the name still holds (#10259)."""
-        if bounded or (self._holds_iterated_list(node, iter_var_name)
+        just re-read the length of the list the name still holds, or read the
+        code-point length, at most its byte length, of the str it holds
+        (#10259)."""
+        holds_str = (isinstance(node.iter, ast.Name)
+                     and self.known_variable_types.get(iter_var_name) == "str")
+        if bounded or ((self._holds_iterated_list(node, iter_var_name) or holds_str)
                        and self._loop_keeps_name(node, iter_var_name)):
             read.esbmc_in_bounds = True
 

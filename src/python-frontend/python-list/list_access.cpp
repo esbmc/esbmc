@@ -5815,7 +5815,8 @@ exprt python_list::handle_index_access(
     code_ifthenelset guard;
     guard.cond() = build_or(is_negative, build_greater_equal(idx, str_len));
     guard.then_case() = throw_code;
-    converter_.add_instruction(guard);
+    if (!list_value_.value("esbmc_in_bounds", false))
+      converter_.add_instruction(guard);
 
     // Tag with #cpp_type==char so downstream consumers (notably
     // python_converter::get_python_type_category) can distinguish a 1-char
@@ -5907,7 +5908,10 @@ exprt python_list::handle_index_access(
     oob_guard.then_case() = throw_code;
     oob_guard.location() = loc;
     oob_guard.location().property("skipped");
-    converter_.add_instruction(oob_guard);
+    // A lowered for-loop over a str reads below its code-point length, which
+    // never exceeds its byte length (#10259).
+    if (!list_value_.value("esbmc_in_bounds", false))
+      converter_.add_instruction(oob_guard);
 
     // --- 5. __python_str_slice(array, idx, idx+1, 1) ---
     // idx is now a normalized, in-bounds positive index; the slice helper
