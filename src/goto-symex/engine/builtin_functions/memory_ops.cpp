@@ -1042,6 +1042,12 @@ fits_object(const expr2tc &offset, uint64_t size, const expr2tc &n)
   return fits;
 }
 
+// Past this the ite chain costs more than the C loop it replaces; a 4 KiB
+// copy into an int array solves in about a second (#11005). A symbolic
+// offset gets memset_symbolic's lower cap (#10991).
+static const uint64_t MAX_MEMCPY_UNROLL = 4096;
+static const uint64_t MAX_MEMCPY_UNROLL_SYMBOLIC_OFFSET = 1024;
+
 /** The bytes a symbolic-length copy from @p src_off of an object of
  *  @p src_size into @p dst_obj at @p dst_off can reach, or 0 when it cannot
  *  be modelled without the C loop. */
@@ -1053,12 +1059,6 @@ static uint64_t symbolic_copy_width(
   uint64_t src_size,
   const type2tc &n_t)
 {
-  // Past this the ite chain costs more than the C loop it replaces; a 4 KiB
-  // copy into an int array solves in about a second (#11005). A symbolic
-  // offset gets memset_symbolic's lower cap (#10991).
-  static const uint64_t MAX_MEMCPY_UNROLL = 4096;
-  static const uint64_t MAX_MEMCPY_UNROLL_SYMBOLIC_OFFSET = 1024;
-
   if (
     !fits_constant_offset(src_off, src_size) ||
     !fits_constant_offset(dst_off, dst_size))
@@ -1081,6 +1081,47 @@ static uint64_t symbolic_copy_width(
   return is_unsignedbv_type(n_t) && nbytes <= MAX_MEMCPY_UNROLL_SYMBOLIC_OFFSET
            ? nbytes
            : 0;
+}
+
+/** @p dst_obj, an array of bytes, after storing the first @p n of @p nbytes
+ *  bytes read from @p src_obj at @p src_off, one store per byte from
+ *  @p dst_off. */
+static expr2tc store_bytes(
+  const expr2tc &dst_obj,
+  const expr2tc &dst_off,
+  const expr2tc &src_obj,
+  const expr2tc &src_off,
+  const expr2tc &n,
+  uint64_t nbytes)
+{
+  const bool be = target_is_big_endian();
+  const type2tc byte_t = get_uint8_type();
+  const type2tc &elem_t = to_array_type(dst_obj->type).subtype;
+  expr2tc res = dst_obj;
+  for (uint64_t i = 0; i < nbytes; ++i)
+  {
+    expr2tc pos =
+      add2tc(dst_off->type, dst_off, constant_int2tc(dst_off->type, BigInt(i)));
+    simplify(pos);
+    expr2tc src_pos =
+      add2tc(src_off->type, src_off, constant_int2tc(src_off->type, BigInt(i)));
+    simplify(src_pos);
+    expr2tc byte = object_byte_at(src_obj, src_pos, be);
+    if (elem_t != byte_t)
+      byte = typecast2tc(elem_t, byte);
+    // Past n the old byte is stored back; a position the index domain wraps
+    // lands below dst_off, so it cannot undo a copied byte.
+    res = with2tc(
+      dst_obj->type,
+      res,
+      pos,
+      if2tc(
+        elem_t,
+        lessthan2tc(constant_int2tc(n->type, BigInt(i)), n),
+        byte,
+        index2tc(elem_t, dst_obj, pos)));
+  }
+  return res;
 }
 
 /** @p dst_obj after copying the first @p n of @p nbytes bytes from
@@ -1120,23 +1161,7 @@ static expr2tc copy_symbolic_length(
     return update_object_bytes(dst_obj, first, new_bytes.data(), nbytes, be);
   }
 
-  const type2tc &elem_t = to_array_type(dst_obj->type).subtype;
-  expr2tc res = dst_obj;
-  for (uint64_t i = 0; i < nbytes; ++i)
-  {
-    const expr2tc pos = at(dst_off, i);
-    expr2tc byte = object_byte_at(src_obj, at(src_off, i), be);
-    if (elem_t != byte_t)
-      byte = typecast2tc(elem_t, byte);
-    // Past n the old byte is stored back; a position the index domain wraps
-    // lands below dst_off, so it cannot undo a copied byte.
-    res = with2tc(
-      dst_obj->type,
-      res,
-      pos,
-      if2tc(elem_t, copies(i), byte, index2tc(elem_t, dst_obj, pos)));
-  }
-  return res;
+  return store_bytes(dst_obj, dst_off, src_obj, src_off, n, nbytes);
 }
 
 bool goto_symext::memcpy_symbolic_length(
@@ -1149,13 +1174,13 @@ bool goto_symext::memcpy_symbolic_length(
   if (
     !resolve_byte_object(src_arg, src_obj, src_off, src_size) ||
     !resolve_byte_object(dst_arg, dst_obj, dst_off, dst_size, false))
-    return false;
+    return memcpy_dynamic(dst_arg, src_arg, n_arg);
 
   const type2tc n_t = n_arg->type;
   const uint64_t nbytes =
     symbolic_copy_width(dst_obj, dst_off, dst_size, src_off, src_size, n_t);
   if (nbytes == 0)
-    return false;
+    return memcpy_dynamic(dst_arg, src_arg, n_arg);
 
   // Soundness: only bytes inside both objects are modelled, so if n could
   // exceed what is left of either the real memcpy would run past an object.
@@ -1185,6 +1210,133 @@ bool goto_symext::memcpy_symbolic_length(
       same_object2tc(
         dst_arg, address_of2tc(pointer_type2tc(dst_obj->type), dst_obj))));
   symex_assign(code_assign2tc(dst_obj, res), false, cur_state->guard);
+  return true;
+}
+
+/** Whether @p object is an array of bytes with a finite size, constant or
+ *  not, that symex can write whole. */
+static bool is_sized_byte_array(const expr2tc &object)
+{
+  if (!is_symbol2t(object) || !is_array_type(object->type))
+    return false;
+  const array_type2t &arr = to_array_type(object->type);
+  return !arr.size_is_infinite && !is_nil_expr(arr.array_size) &&
+         is_bv_type(arr.subtype) && arr.subtype->get_width() == 8;
+}
+
+/** Bytes [off, off + n) lie within an object of @p size bytes, with the
+ *  comparisons in @p n's unsigned type. */
+static expr2tc
+range_fits(const expr2tc &off, const expr2tc &size, const expr2tc &n)
+{
+  const type2tc &n_t = n->type;
+  const expr2tc off_n = typecast2tc(n_t, off);
+  const expr2tc size_n = typecast2tc(n_t, size);
+  return and2tc(
+    and2tc(
+      greaterthanequal2tc(off, gen_zero(off->type)),
+      lessthanequal2tc(off_n, size_n)),
+    lessthanequal2tc(n, sub2tc(n_t, size_n, off_n)));
+}
+
+bool goto_symext::memcpy_dynamic(
+  const expr2tc &dst_arg,
+  const expr2tc &src_arg,
+  const expr2tc &n)
+{
+  dereference_callbackt::internal_item items[2];
+  const expr2tc *ptrs[2] = {&dst_arg, &src_arg};
+  for (int i = 0; i < 2; ++i)
+  {
+    internal_deref_items.clear();
+    expr2tc deref = dereference2tc(get_empty_type(), *ptrs[i]);
+    dereference(deref, dereferencet::INTERNAL);
+    if (
+      internal_deref_items.size() != 1 ||
+      !is_sized_byte_array(internal_deref_items.front().object))
+      return false;
+    items[i] = internal_deref_items.front();
+    cur_state->rename(items[i].offset);
+    cur_state->rename(items[i].guard);
+    simplify(items[i].offset);
+  }
+  const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
+  if (dereferencet::is_read_only(dst.object, ns))
+    return false;
+
+  const array_type2t &dst_arr = to_array_type(dst.object->type);
+  const array_type2t &src_arr = to_array_type(src.object->type);
+  const type2tc &n_t = n->type;
+  if (
+    !options.get_bool_option("no-bounds-check") &&
+    !options.get_bool_option("no-pointer-check"))
+    claim(
+      implies2tc(
+        cur_state->guard.as_expr(),
+        or2tc(
+          equality2tc(n, gen_zero(n_t)),
+          and2tc(
+            range_fits(src.offset, src_arr.array_size, n),
+            range_fits(dst.offset, dst_arr.array_size, n)))),
+      "dereference failure: memcpy length exceeds object bounds");
+
+  // A source of constant size bounds the copy, and that many stores solve
+  // far faster than the lambda below (github_5444_dictcomp_return).
+  const expr2tc &src_size = src_arr.array_size;
+  if (
+    is_unsignedbv_type(n_t) && is_constant_int2t(src_size) &&
+    to_constant_int2t(src_size).value.to_uint64() <=
+      MAX_MEMCPY_UNROLL_SYMBOLIC_OFFSET)
+  {
+    guard2tc guard = cur_state->guard;
+    guard.add(dst.guard);
+    symex_assign(
+      code_assign2tc(
+        dst.object,
+        store_bytes(
+          dst.object,
+          dst.offset,
+          src.object,
+          src.offset,
+          n,
+          to_constant_int2t(src_size).value.to_uint64())),
+      false,
+      guard);
+    return true;
+  }
+
+  // As in memset_dynamic, the item's guard goes inside the lambda so the
+  // value stays a lambda that later reads reduce. Both objects are read before
+  // the assignment, so an overlapping copy keeps memmove semantics.
+  static unsigned lambdas = 0;
+  const type2tc idx_t = size_type2();
+  const expr2tc k =
+    symbol2tc(idx_t, fmt::format("__ESBMC_memcpy_dyn_index${}", lambdas++));
+  const expr2tc k_n = typecast2tc(n_t, k);
+  const expr2tc dst_off = typecast2tc(n_t, dst.offset);
+  const expr2tc src_off = typecast2tc(n_t, src.offset);
+  const expr2tc within = and2tc(
+    dst.guard,
+    and2tc(
+      lessthanequal2tc(dst_off, k_n),
+      lessthan2tc(sub2tc(n_t, k_n, dst_off), n)));
+  const expr2tc src_k =
+    typecast2tc(idx_t, add2tc(n_t, src_off, sub2tc(n_t, k_n, dst_off)));
+  const expr2tc byte =
+    typecast2tc(dst_arr.subtype, index2tc(src_arr.subtype, src.object, src_k));
+  symex_assign(
+    code_assign2tc(
+      dst.object,
+      array_lambda2tc(
+        dst.object->type,
+        k,
+        if2tc(
+          dst_arr.subtype,
+          within,
+          byte,
+          index2tc(dst_arr.subtype, dst.object, k)))),
+    false,
+    cur_state->guard);
   return true;
 }
 
@@ -2189,15 +2341,9 @@ bool goto_symext::memset_dynamic(
   const expr2tc &n)
 {
   const expr2tc &object = item.object;
-  if (
-    !is_symbol2t(object) || !is_array_type(object->type) ||
-    dereferencet::is_read_only(object, ns))
+  if (!is_sized_byte_array(object) || dereferencet::is_read_only(object, ns))
     return false;
   const array_type2t &arr = to_array_type(object->type);
-  if (
-    arr.size_is_infinite || is_nil_expr(arr.array_size) ||
-    !is_bv_type(arr.subtype) || arr.subtype->get_width() != 8)
-    return false;
 
   expr2tc off = item.offset;
   cur_state->rename(off);
@@ -2219,13 +2365,8 @@ bool goto_symext::memset_dynamic(
     !options.get_bool_option("no-pointer-check") &&
     !options.get_bool_option("no-bounds-check"))
   {
-    expr2tc in_bounds = lessthanequal2tc(n, size_n);
-    if (!whole)
-      in_bounds = and2tc(
-        and2tc(
-          greaterthanequal2tc(off, gen_zero(off->type)),
-          lessthanequal2tc(off_n, size_n)),
-        lessthanequal2tc(n, sub2tc(n_t, size_n, off_n)));
+    const expr2tc in_bounds =
+      whole ? lessthanequal2tc(n, size_n) : range_fits(off, size, n);
     claim(
       implies2tc(
         guard.as_expr(), or2tc(equality2tc(n, gen_zero(n_t)), in_bounds)),

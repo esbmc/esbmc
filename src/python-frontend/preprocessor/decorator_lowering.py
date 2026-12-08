@@ -461,12 +461,59 @@ def _decorated_class(cls, defined):
     return statements
 
 
+def _subclass_decorator(decorator):
+    """The parameter and the class of a decorator whose body only defines a
+    class deriving from its parameter and returns that class, or None. Neither
+    name may be bound inside the class, so each read of them is free there."""
+    params = decorator.args.args
+    if len(params) != 1 or decorator.args.defaults or not _has_plain_params(decorator):
+        return None
+    param = params[0].arg
+    body = decorator.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]
+    if len(body) != 2 or not isinstance(body[0], ast.ClassDef):
+        return None
+    inner, ret = body
+    derives = not inner.decorator_list and not inner.keywords and len(inner.bases) == 1 and \
+        isinstance(inner.bases[0], ast.Name) and inner.bases[0].id == param
+    returns_inner = isinstance(ret, ast.Return) and isinstance(
+        ret.value, ast.Name) and ret.value.id == inner.name
+    rebinds = any(
+        {param, inner.name} & set(_bound_names(n)) or isinstance(n, (ast.Global, ast.Nonlocal))
+        for n in ast.walk(inner) if n is not inner)
+    return (param, inner) if derives and returns_inner and not rebinds else None
+
+
+def _subclassed_class(cls, defined):
+    """`@d class C`, where `d` returns a subclass of its argument, as the class
+    renamed to `ESBMC_undecorated_C`, then a copy of `d`'s class named `C`
+    that derives from it (#10369); or None."""
+    if len(cls.decorator_list) != 1 or not isinstance(cls.decorator_list[0], ast.Name):
+        return None
+    name = cls.decorator_list[0].id
+    definition = defined.get(name)
+    found = definition and definition.name == name and _subclass_decorator(definition)
+    if not found:
+        return None
+    param, inner = found
+    base = UNDECORATED_PREFIX + cls.name
+    subclass = copy.deepcopy(inner)
+    subclass.name = cls.name
+    for node in ast.walk(subclass):
+        if isinstance(node, ast.Name) and node.id in (param, inner.name):
+            node.id = base if node.id == param else cls.name
+    cls.name = base
+    cls.decorator_list = []
+    return [ast.fix_missing_locations(ast.copy_location(subclass, cls))]
+
+
 def _lowered_class_decorators(cls, user_functions, defined):
-    """The statements `_decorated_class` adds after `cls`, when every decorator
-    of `cls` is one this program defines."""
+    """The statements `_subclassed_class` or `_decorated_class` adds after
+    `cls`, when every decorator of `cls` is one this program defines."""
     if cls.decorator_list and all(
             _is_user_decorator(d, user_functions) for d in cls.decorator_list):
-        return _decorated_class(cls, defined) or []
+        return _subclassed_class(cls, defined) or _decorated_class(cls, defined) or []
     return []
 
 

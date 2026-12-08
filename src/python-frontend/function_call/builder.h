@@ -184,6 +184,8 @@ private:
    * the type get_operand_type infers.
    */
   std::string call_receiver_class(const nlohmann::json &inner_call) const;
+  /// Whether a class of some module of the program defines @p method.
+  bool program_defines_method(const std::string &method) const;
   std::string self_method_result_class(const nlohmann::json &inner_call) const;
   std::string called_name_receiver(const std::string &name) const;
   bool overridden_below(
