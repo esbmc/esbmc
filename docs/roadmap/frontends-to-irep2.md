@@ -5733,3 +5733,22 @@ timings, addresses and temporary paths. Unit tests 1050/1050. 47 of 49 Python re
 
 Mutation check: inverting the predicates fails `tuple4`, which the restored change passes. Not every site is
 pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 133. Six more Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Six legacy type tests on looked-up symbols now read `is_*_type(migrate_symbol_type(*sym))`:
+`python_converter.cpp` (static-lifetime initialiser, `!is_code()`), `python2goto.cpp` (the two `is_code()` tests
+that clear and restore function bodies), `python_adjust.cpp` (exception-base `tag` struct test),
+`python-list/list_type_inference.cpp` (bound-name `is_code()` test) and `type/type_handler.cpp`
+(`names_class_type`, `id() == "struct"`). Guards and short-circuit order are unchanged. The
+`list_mutation.cpp` test that follows a `symbol` type through the namespace stays legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 398 of 400 `python/*`
+programs (two outputs too short to be informative) after masking timings, addresses and temporary paths. Unit
+tests 1052/1052. 71 of 73 Python regressions matching `exception_base|class[0-9]+|tuple[0-9]|list_index|global|raise`
+pass; `class10` and `class12` need `--bitwuzla` (not built here).
+
+Mutation check: inverting the four predicates in `python_converter.cpp`, `python_adjust.cpp`,
+`list_type_inference.cpp` and `type_handler.cpp` fails `raise_lookup_error_instance_fail`; the restored change
+passes it. The two `python2goto.cpp` sites were not mutated, and the sites are not pinned individually. No new
+test. Not run: SV-COMP, other solvers, the full suite.
