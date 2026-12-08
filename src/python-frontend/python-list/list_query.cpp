@@ -274,11 +274,11 @@ exprt python_list::compare(
     set_eq_call.function() = build_symbol(*set_eq_func);
     set_eq_call.lhs() = build_symbol(eq_ret);
     set_eq_call.arguments().push_back(
-      lhs_symbol->get_type().is_pointer()
+      is_pointer_type(migrate_symbol_type(*lhs_symbol))
         ? build_symbol(*lhs_symbol)
         : build_address_of(build_symbol(*lhs_symbol)));
     set_eq_call.arguments().push_back(
-      rhs_symbol->get_type().is_pointer()
+      is_pointer_type(migrate_symbol_type(*rhs_symbol))
         ? build_symbol(*rhs_symbol)
         : build_address_of(build_symbol(*rhs_symbol)));
     set_eq_call.type() = bool_type();
@@ -1047,7 +1047,7 @@ exprt python_list::build_count_index_list_call(
 
   exprt element_arg;
   if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
@@ -1096,7 +1096,7 @@ exprt python_list::build_index_list_call(
 
   exprt element_arg;
   if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
@@ -1161,7 +1161,7 @@ exprt python_list::build_index_range_list_call(
 
   exprt element_arg;
   if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
