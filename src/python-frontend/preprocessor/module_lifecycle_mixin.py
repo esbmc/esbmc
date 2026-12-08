@@ -60,9 +60,8 @@ class ModuleLifecycleMixin:
         """Split or refuse again once heirs have their own copies of a method:
         a call the receiver check took to one shared definition may now reach
         copies with different result types (#11149)."""
-        if self.is_entry_module:
-            split_path_dependent_receivers(node, self.module_name)
-            refuse_path_dependent_receivers(node, self.module_name)
+        split_path_dependent_receivers(node, self.module_name)
+        refuse_path_dependent_receivers(node, self.module_name)
 
     def finalize_module(self, node):
         """Run generic_visit and inject helper nodes requested during traversal."""
@@ -76,8 +75,8 @@ class ModuleLifecycleMixin:
             lower_numpy_returned_views(node)
             lower_numpy_path_bindings(node)
             drop_ndarray_annotations(node)
-        self._copy_methods_into_heirs(node)
-        self._recheck_path_dependent_receivers(node)
+        if self._copy_methods_into_heirs(node):
+            self._recheck_path_dependent_receivers(node)
         self._builtin_shadow_names = self._scan_builtin_shadow_names(node)
         self._unobservable_builtin_keys = self._scan_unobservable_builtin_keys(node)
         self._closed_lambda_bindings = self._scan_closed_lambda_bindings(node)

@@ -586,11 +586,13 @@ class ClassContextMixin:
         The copy types its receiver as the subclass, which may give `x`. Only
         in the entry module, for a class that no other class's object reaches
         (see _bind_nested_classes_via_self). The original is dropped when it
-        can run on no object; otherwise the converter refuses its call."""
+        can run on no object; otherwise the converter refuses its call.
+        Returns whether any method was copied."""
         classes = self._top_level_classes(module)
         if not self.is_entry_module or classes is None:
-            return
+            return False
         escaped = self._escaped_classes(module, classes) | self._unbindable_classes(classes)
+        copied = False
         for owner in classes.values():
             if self._inherits_from(classes, owner, escaped):
                 continue
@@ -598,10 +600,12 @@ class ClassContextMixin:
                 heirs = self._heirs_needing_copy(classes, owner, member)
                 for heir in heirs:
                     heir.body.append(copy.deepcopy(member))
+                copied = copied or bool(heirs)
                 if heirs and self._runs_only_on_subclasses(module, classes, owner, member):
                     owner.body.remove(member)
             if not owner.body:
                 owner.body.append(ast.Pass())
+        return copied
 
     @staticmethod
     def _is_name_copy(node):
