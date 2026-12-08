@@ -359,7 +359,6 @@ protected:
   std::string get_filename_from_path(std::string path);
   std::string get_modulename_from_path(std::string path);
 
-  void convert_expression_to_code(exprt &expr);
 
   bool convert_character_literal(
     const clang::CharacterLiteral &char_literal,

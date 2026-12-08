@@ -217,18 +217,6 @@ symbolt *solidity_convertert::move_symbol_to_context(symbolt &symbol)
   return context.move_symbol_to_context(symbol);
 }
 
-void solidity_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
-
 bool solidity_convertert::check_intrinsic_function(
   const nlohmann::json &ast_node)
 {

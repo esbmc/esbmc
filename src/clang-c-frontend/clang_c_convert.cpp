@@ -6064,18 +6064,6 @@ std::string clang_c_convertert::get_filename_from_path(std::string path)
   return path;
 }
 
-void clang_c_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
-
 const clang::Decl *
 clang_c_convertert::get_DeclContext_from_Stmt(const clang::Stmt &stmt)
 {
