@@ -3476,7 +3476,7 @@ void restate_exit_claims(
         return;
       const expr2tc source = strip_integral_casts(assign.source);
       const bool is_nondet =
-        is_integral(source->type) && is_sideeffect2t(source) &&
+        is_sideeffect2t(source) &&
         to_sideeffect2t(source).kind == sideeffect2t::allockind::nondet;
       if (is_nondet)
         nondet.insert(to_symbol2t(assign.target).thename);
