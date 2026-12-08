@@ -410,8 +410,8 @@ std::string py_percent_format(
         a.value("_type", "") == "Constant" && a.contains("value") &&
         a["value"].is_string() && a["value"].get<std::string>().size() == 1)
         body = a["value"].get<std::string>();
-      else if (const std::optional<size_t> n = const_str_length(a);
-               n && *n != 1)
+      else if (
+        const std::optional<size_t> n = const_str_length(a); n && *n != 1)
         throw percent_type_error(
           "%c requires an int or a unicode character, not a string of length " +
           std::to_string(*n));
