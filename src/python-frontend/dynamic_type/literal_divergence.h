@@ -526,7 +526,12 @@ inline std::string instance_method_kind(
       return "";
   }
   bool unknown = false;
-  std::function<void(nlohmann::json &)> read = [&](nlohmann::json &node) {
+  nlohmann::json value = (*method)["body"][0]["value"];
+  std::vector<nlohmann::json *> pending{&value};
+  while (!pending.empty())
+  {
+    nlohmann::json &node = *pending.back();
+    pending.pop_back();
     if (is_self_attribute(node))
     {
       const auto it = stored.find(node.value("attr", ""));
@@ -534,16 +539,14 @@ inline std::string instance_method_kind(
         unknown = true;
       else
         node = it->second;
-      return;
+      continue;
     }
     if (node.is_object() && node.value("_type", "") == "Name")
       unknown |= node.value("id", "") == "self";
     if (node.is_structured())
       for (auto &child : node)
-        read(child);
-  };
-  nlohmann::json value = (*method)["body"][0]["value"];
-  read(value);
+        pending.push_back(&child);
+  }
   return unknown ? ""
                  : classify_literal_value_kind(value, module_body, depth + 1);
 }
