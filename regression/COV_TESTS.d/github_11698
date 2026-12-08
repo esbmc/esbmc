@@ -6,4 +6,5 @@ regression/esbmc/github_11698_nondet_format_fail
 regression/esbmc/github_11698_object_fail
 regression/esbmc/github_11698_snprintf_fail
 regression/esbmc/github_11698_tail
+regression/esbmc/github_11698_unknown_array_fail
 regression/esbmc/github_11698_vsprintf_fail

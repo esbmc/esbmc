@@ -223,10 +223,17 @@ goto_symext::printf_args(const code_printf2t &call, size_t fmt_idx)
   return {call.operands.begin() + fmt_idx + 1, call.operands.end()};
 }
 
-// The characters of a char array value before its first NUL, when they are
-// all constant.
-static std::optional<std::string> constant_c_string(const expr2tc &value)
+// The characters of a char array value from `start` to the first NUL, when
+// they are all constant.
+static std::optional<std::string>
+constant_c_string(const expr2tc &value, uint64_t start)
 {
+  if (is_constant_string2t(value))
+  {
+    const std::string s = to_constant_string2t(value).value.as_string();
+    return start < s.size() ? s.substr(start, s.find('\0', start) - start)
+                            : std::string();
+  }
   if (is_constant_array_of2t(value))
   {
     const expr2tc &init = to_constant_array_of2t(value).initializer;
@@ -236,14 +243,16 @@ static std::optional<std::string> constant_c_string(const expr2tc &value)
   }
   if (!is_constant_array2t(value))
     return std::nullopt;
+  const std::vector<expr2tc> &members =
+    to_constant_array2t(value).datatype_members;
   std::string chars;
-  for (const expr2tc &c : to_constant_array2t(value).datatype_members)
+  for (uint64_t i = start; i < members.size(); i++)
   {
-    if (!is_constant_int2t(c))
+    if (!is_constant_int2t(members[i]))
       return std::nullopt;
-    if (to_constant_int2t(c).value.is_zero())
+    if (to_constant_int2t(members[i]).value.is_zero())
       return chars;
-    chars.push_back((char)to_constant_int2t(c).value.to_int64());
+    chars.push_back((char)to_constant_int2t(members[i]).value.to_int64());
   }
   return std::nullopt;
 }
@@ -251,31 +260,27 @@ static std::optional<std::string> constant_c_string(const expr2tc &value)
 expr2tc goto_symext::format_string(const expr2tc &fmt)
 {
   const expr2tc &base = get_base_object(fmt);
-  if (!is_symbol2t(base) || !is_array_type(base))
-    return base;
-  const type2tc &elem = to_array_type(base->type).subtype;
-  if (!is_bv_type(elem) || elem->get_width() != config.ansi_c.char_width)
-    return base;
-  // Only a pointer to the array's first element reads all of it.
-  if (!is_address_of2t(fmt))
-    return base;
-  const expr2tc &pointee = to_address_of2t(fmt).ptr_obj;
+  expr2tc ptr = fmt;
+  while (is_typecast2t(ptr))
+    ptr = to_typecast2t(ptr).from;
   if (
-    pointee != base &&
-    !(is_index2t(pointee) && to_index2t(pointee).source_value == base &&
-      is_constant_int2t(to_index2t(pointee).index) &&
-      to_constant_int2t(to_index2t(pointee).index).value.is_zero()))
+    !is_address_of2t(ptr) || !is_symbol2t(base) || !is_array_type(base) ||
+    !is_byte_type(to_array_type(base->type).subtype))
+    return base;
+  const expr2tc &pointee = to_address_of2t(ptr).ptr_obj;
+  expr2tc start = pointee == base ? gen_ulong(0) : expr2tc();
+  if (is_index2t(pointee) && to_index2t(pointee).source_value == base)
+    start = to_index2t(pointee).index;
+  if (is_nil_expr(start) || !is_constant_int2t(start))
     return base;
 
   expr2tc value = base;
   cur_state->rename(value);
-  if (is_constant_string2t(value))
-    return value;
-  const std::optional<std::string> chars = constant_c_string(value);
-  if (!chars)
-    return base;
-  return constant_string2tc(
-    base->type, irep_idt(*chars), constant_string_kindt::DEFAULT);
+  const std::optional<std::string> chars =
+    constant_c_string(value, to_constant_int2t(start).value.to_uint64());
+  return chars ? constant_string2tc(
+                   base->type, irep_idt(*chars), constant_string_kindt::DEFAULT)
+               : base;
 }
 
 bool goto_symext::format_printf_output(
