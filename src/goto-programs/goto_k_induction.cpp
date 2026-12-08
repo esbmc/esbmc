@@ -3263,6 +3263,260 @@ bool covers_pointer_writes(
           cover_field_writes(goto_functions, goto_function, w, lists));
 }
 
+const irep_idt *direct_callee(const instructiont &i)
+{
+  if (!i.is_function_call())
+    return nullptr;
+  const expr2tc &f = to_code_function_call2t(i.code).function;
+  return is_symbol2t(f) ? &to_symbol2t(f).thename : nullptr;
+}
+
+constexpr unsigned max_checker_depth = 8;
+
+/// Whether a call to @p name fails on every path: it opens with ASSERT(false),
+/// or with a call that does.
+bool always_fails(
+  const goto_functionst &functions,
+  const irep_idt &name,
+  unsigned depth = 0)
+{
+  const auto f = functions.function_map.find(name);
+  if (
+    depth > max_checker_depth || f == functions.function_map.end() ||
+    !f->second.body_available)
+    return false;
+  // A switch opens a body with a LOCATION; END_FUNCTION ends the walk.
+  auto first = f->second.body.instructions.begin();
+  while (first->is_skip() || first->is_location())
+    ++first;
+  if (first->is_assert())
+    return is_false(first->guard);
+  const irep_idt *callee = direct_callee(*first);
+  return callee && always_fails(functions, *callee, depth + 1);
+}
+
+/// Whether a call to @p name only checks: it asserts on some path, writes only
+/// its own locals, and ends a path (an ASSUME, or a call into code not vetted
+/// here) only right after a claim that always fails, so it removes no path on
+/// which its claims hold. The SV-COMP `if (!c) { reach_error(); abort(); }`
+/// wrapper is one.
+bool only_checks(
+  const goto_functionst &functions,
+  const irep_idt &name,
+  unsigned depth = 0)
+{
+  const auto f = functions.function_map.find(name);
+  if (
+    depth > max_checker_depth || f == functions.function_map.end() ||
+    !f->second.body_available)
+    return false;
+  const goto_programt &body = f->second.body;
+
+  std::unordered_set<irep_idt, irep_id_hash> locals;
+  for (const irep_idt &arg : to_code_type(f->second.type).argument_names)
+    locals.insert(arg);
+  std::unordered_set<const instructiont *> targets;
+  for (const instructiont &i : body.instructions)
+  {
+    if (i.is_decl())
+      locals.insert(to_code_decl2t(i.code).value);
+    for (const auto &t : i.targets)
+      targets.insert(&*t);
+  }
+  const auto is_local = [&locals](const expr2tc &e) {
+    return is_symbol2t(e) && locals.count(to_symbol2t(e).thename);
+  };
+
+  bool asserts = false;
+  bool failed = false; // the instruction before this one always fails
+  for (const instructiont &i : body.instructions)
+  {
+    if (i.is_skip() || i.is_location())
+      continue;
+    const bool after_failure = failed && !targets.count(&i);
+    failed = false;
+    if (i.is_assert())
+    {
+      asserts = true;
+      failed = is_false(i.guard);
+    }
+    else if (i.is_function_call())
+    {
+      const code_function_call2t &call = to_code_function_call2t(i.code);
+      const irep_idt *callee = direct_callee(i);
+      if (callee && always_fails(functions, *callee, depth + 1))
+        asserts = failed = true;
+      else if (after_failure && (is_nil_expr(call.ret) || is_local(call.ret)))
+        continue;
+      else if (
+        !callee || (!is_nil_expr(call.ret) && !is_local(call.ret)) ||
+        !only_checks(functions, *callee, depth + 1))
+        return false;
+      else
+        asserts = true;
+    }
+    else if (i.is_assume())
+    {
+      if (!after_failure && !is_true(i.guard))
+        return false;
+    }
+    else if (i.is_assign())
+    {
+      if (!is_local(to_code_assign2t(i.code).target))
+        return false;
+    }
+    else if (
+      (!i.is_goto() && !i.is_decl() && i.type != DEAD &&
+       !i.is_end_function()) ||
+      i.is_backwards_goto())
+      return false;
+  }
+  return asserts;
+}
+
+/// Calls @p f with each symbol whose value @p e reads; a typecast's rounding
+/// mode is not one of them.
+void for_each_read(
+  const expr2tc &e,
+  const std::function<void(const irep_idt &)> &f)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e))
+    f(to_symbol2t(e).thename);
+  else if (is_typecast2t(e))
+    for_each_read(to_typecast2t(e).from, f);
+  else
+    e->foreach_operand([&f](const expr2tc &op) { for_each_read(op, f); });
+}
+
+bool is_integral(const type2tc &t)
+{
+  return is_bool_type(t) || is_signedbv_type(t) || is_unsignedbv_type(t);
+}
+
+/// Strips casts between integral types, which keep 0 zero and 1 nonzero.
+expr2tc strip_integral_casts(expr2tc e)
+{
+  while (is_typecast2t(e) && is_integral(e->type) &&
+         is_integral(to_typecast2t(e).from->type))
+    e = to_typecast2t(e).from;
+  return e;
+}
+
+/// Whether @p guard is true for one value of a nondet temporary and false for
+/// another, whatever the state: it tests such a temporary, which may be 0 or 1,
+/// against zero.
+bool decided_by_nondet(
+  expr2tc guard,
+  const std::unordered_set<irep_idt, irep_id_hash> &nondet)
+{
+  const auto is_nondet = [&nondet](const expr2tc &e) {
+    const expr2tc v = strip_integral_casts(e);
+    return is_symbol2t(v) && is_integral(v->type) &&
+           nondet.count(to_symbol2t(v).thename);
+  };
+  const auto is_zero = [](const expr2tc &e) {
+    return is_constant_int2t(e) && to_constant_int2t(e).value.is_zero();
+  };
+  while (is_not2t(guard))
+    guard = to_not2t(guard).value;
+  guard = strip_integral_casts(guard);
+  if (is_equality2t(guard) || is_notequal2t(guard))
+  {
+    const expr2tc &a = is_equality2t(guard) ? to_equality2t(guard).side_1
+                                            : to_notequal2t(guard).side_1;
+    const expr2tc &b = is_equality2t(guard) ? to_equality2t(guard).side_2
+                                            : to_notequal2t(guard).side_2;
+    return (is_nondet(a) && is_zero(b)) || (is_zero(a) && is_nondet(b));
+  }
+  return is_nondet(guard);
+}
+
+bool reads_any(
+  const expr2tc &e,
+  const std::unordered_set<irep_idt, irep_id_hash> &names)
+{
+  bool reads = false;
+  for_each_read(e, [&](const irep_idt &name) { reads |= names.count(name); });
+  return reads;
+}
+
+/// Restates the claims after a loop at its head, for the inductive step, when
+/// a nondet value decides the exit test: every head state may then leave the
+/// loop and reach the claims unchanged, so the base case, checking them there,
+/// also checks them at every head, and the step may take them as hypotheses.
+/// This folds the exit obligation into the head candidate, as the
+/// characteristic function of Yang et al., POPL 2026, Def. 4.3
+/// (doi:10.1145/3776709) does. The copies are unconditional, so an exit test
+/// a state can fail to pass, deterministic or never true, must not restate
+/// them.
+void restate_exit_claims(
+  const goto_functionst &functions,
+  goto_programt &body,
+  goto_programt::targett back_edge)
+{
+  const goto_programt::targett head = back_edge->targets.front();
+  const goto_programt::targett exit = std::next(back_edge);
+
+  // The head may reach its exit test through temporaries it declares, such as
+  // the result of a __VERIFIER_nondet_*() loop condition.
+  std::unordered_set<irep_idt, irep_id_hash> declared, nondet;
+  goto_programt::targett test = head;
+  for (; !test->is_goto(); ++test)
+  {
+    if (test->is_decl())
+      declared.insert(to_code_decl2t(test->code).value);
+    else if (test->is_assign())
+    {
+      const code_assign2t &assign = to_code_assign2t(test->code);
+      if (
+        !is_symbol2t(assign.target) ||
+        !declared.count(to_symbol2t(assign.target).thename))
+        return;
+      const expr2tc source = strip_integral_casts(assign.source);
+      const bool is_nondet =
+        is_integral(source->type) && is_sideeffect2t(source) &&
+        to_sideeffect2t(source).kind == sideeffect2t::allockind::nondet;
+      if (is_nondet)
+        nondet.insert(to_symbol2t(assign.target).thename);
+      else
+        nondet.erase(to_symbol2t(assign.target).thename);
+    }
+    else if (!test->is_skip() && !test->is_location() && test->type != DEAD)
+      return;
+  }
+  if (test->targets.front() != exit || !decided_by_nondet(test->guard, nondet))
+    return;
+
+  goto_programt restated;
+  for (goto_programt::targett it = exit; it != body.instructions.end(); ++it)
+  {
+    if (it->is_skip() || it->is_location() || it->type == DEAD)
+      continue;
+    const irep_idt *callee = direct_callee(*it);
+    const bool claim =
+      it->is_assert() ||
+      (callee && is_nil_expr(to_code_function_call2t(it->code).ret) &&
+       only_checks(functions, *callee));
+    if (!claim || reads_any(it->is_assert() ? it->guard : it->code, declared))
+      break;
+    goto_programt::targett copy = restated.add_instruction();
+    *copy = *it;
+    copy->inductive_step_instruction = true;
+    copy->labels.clear();
+    if (copy->is_assert() && !copy->restates)
+      copy->restates = &*it;
+  }
+  if (restated.instructions.empty())
+    return;
+
+  const goto_programt::targett first = restated.instructions.begin();
+  body.destructive_insert(head, restated);
+  for (goto_programt::targett it = head; it != exit; ++it)
+    std::replace(it->targets.begin(), it->targets.end(), head, first);
+}
+
 bool havoc_loop(
   entry_flagst &entry_flags,
   goto_functionst &goto_functions,
@@ -3334,6 +3588,9 @@ bool havoc_loop(
     havocs,
     w.address_taken,
     continue_past_failed_assertions);
+  if (w.decides)
+    restate_exit_claims(
+      goto_functions, goto_function.body, loop.get_original_loop_exit());
   return covered;
 }
 
