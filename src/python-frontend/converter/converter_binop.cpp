@@ -190,6 +190,29 @@ std::optional<size_t> const_str_length(const nlohmann::json &a)
   });
 }
 
+// Throws percent_type_error when the operand the next conversion `c` would
+// take is a str that conversion rejects. Consumes nothing.
+void reject_str_operand(
+  char c,
+  const nlohmann::json *forced,
+  const std::vector<nlohmann::json> &args,
+  size_t argi)
+{
+  const nlohmann::json *operand =
+    forced != nullptr ? forced : (argi < args.size() ? &args[argi] : nullptr);
+  const std::optional<size_t> n =
+    operand != nullptr ? const_str_length(*operand) : std::nullopt;
+  if (!n)
+    return;
+  if (c == 'c' && *n != 1)
+    throw percent_type_error(
+      "%c requires an int or a unicode character, not a string of length " +
+      std::to_string(*n));
+  if (std::string("diuxXofFeEgG").find(c) != std::string::npos)
+    throw percent_type_error(
+      std::string("%") + c + " format: a real number is required, not str");
+}
+
 // Constant-fold a printf-style ``str % args`` formatting, matching CPython for
 // the supported conversions. Throws std::runtime_error for any unsupported
 // conversion, flag/width/precision, or non-constant argument, so the caller
@@ -205,13 +228,13 @@ std::string py_percent_format(
   // When a `%(name)` mapping key was just parsed, `forced` points at its value
   // node and next_arg() returns it (without consuming a positional argument).
   const nlohmann::json *forced = nullptr;
-  auto next_arg = [&](bool consume = true) -> const nlohmann::json & {
+  auto next_arg = [&]() -> const nlohmann::json & {
     if (forced != nullptr)
       return *forced;
     if (argi >= args.size())
       throw std::runtime_error(
         "TypeError: not enough arguments for format string");
-    return consume ? args[argi++] : args[argi];
+    return args[argi++];
   };
 
   for (size_t i = 0; i < fmt.size(); ++i)
@@ -331,11 +354,7 @@ std::string py_percent_format(
       return mag;
     };
 
-    const bool numeric_conversion =
-      std::string("diuxXofFeEgG").find(c) != std::string::npos;
-    if (numeric_conversion && const_str_length(next_arg(false)))
-      throw percent_type_error(
-        std::string("%") + c + " format: a real number is required, not str");
+    reject_str_operand(c, forced, args, argi);
 
     if (c == 'd' || c == 'i' || c == 'u')
     {
@@ -410,11 +429,6 @@ std::string py_percent_format(
         a.value("_type", "") == "Constant" && a.contains("value") &&
         a["value"].is_string() && a["value"].get<std::string>().size() == 1)
         body = a["value"].get<std::string>();
-      else if (const std::optional<size_t> n = const_str_length(a);
-               n && *n != 1)
-        throw percent_type_error(
-          "%c requires an int or a unicode character, not a string of length " +
-          std::to_string(*n));
       else
         throw std::runtime_error(
           "unsupported: %c argument in str % formatting");
