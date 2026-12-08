@@ -5716,3 +5716,20 @@ restored change passes those. Individual sites were not shown to be pinned separ
 
 Not changed: the `converter_stmt.cpp` array/pointer/nil guard at the `rhs.type().is_array()` test, because
 `is_nil()` has no IREP2 counterpart on a symbol type. Not run: SV-COMP, other solvers, the full suite.
+
+## 132. Six more Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Six legacy type tests on looked-up symbols now read `is_*_type(migrate_symbol_type(*sym))`:
+`converter_stmt.cpp` (the `id() == "empty"` tuple-assignment guard, and the `is_array()`, `is_pointer()` and
+`id() != "empty"` tests in the scalar-to-array incompatibility guard), `function_call/builder.cpp` (the
+`id() == "struct"` tuple-variable test) and `class/python_class_builder.cpp` (the model-stub `id() == "struct"`
+test). Guards and short-circuit order are unchanged; the `id().empty()` and `is_nil()` tests stay legacy because
+a nil type has no IREP2 counterpart check to substitute. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 250 of 250
+`python/*` programs matching `tuple|class[0-9]|lambda|unpack|array|struct|dataclass|list_of` after masking
+timings, addresses and temporary paths. Unit tests 1050/1050. 47 of 49 Python regressions matching
+`tuple[0-9]|class[0-9]+|unpack` pass; `class10` and `class12` need `--bitwuzla` (not built here).
+
+Mutation check: inverting the predicates fails `tuple4`, which the restored change passes. Not every site is
+pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
