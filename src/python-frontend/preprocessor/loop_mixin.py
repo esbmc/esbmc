@@ -615,8 +615,9 @@ class LoopMixin:
         if self._is_filter_call(node.iter):
             self.is_range_loop = False
             return self._transform_filter_for(node)
+        # The body's own binding of the name would be tracked as its literal by now.
         list_literal = self.list_literal_values.get(node.iter.id) if isinstance(
-            node.iter, ast.Name) else None
+            node.iter, ast.Name) and not self._loop_rebinds(node, node.iter.id) else None
         if (list_literal is not None
                 and self._can_safely_unroll_list_literal_for(node, list_literal)):
             # For direct iteration over a known list literal variable, unroll the loop
@@ -2597,7 +2598,9 @@ class LoopMixin:
                 annotation_id = "list"  # d.keys() returns list
 
         # Determine iterator variable name and whether to create ESBMC_iter
-        if isinstance(node.iter, ast.Name):
+        # A loop that rebinds the name still iterates the object bound when it
+        # started, so it reads a copy of the name (#11691).
+        if isinstance(node.iter, ast.Name) and not self._loop_rebinds(node, node.iter.id):
             # For any Name reference (parameter or variable), use it directly
             # This preserves type information for the converter
             iter_var_name = node.iter.id
@@ -2613,7 +2616,7 @@ class LoopMixin:
         setup_statements.append(index_assign)
         # A list copied into a fresh ESBMC_iter is never rebound, so its
         # current length bounds the index as well as a held list's does.
-        fresh_list = (not iterates_dict and not isinstance(node.iter, ast.Name)
+        fresh_list = (not iterates_dict and iter_var_name != getattr(node.iter, "id", None)
                       and annotation_id in ("list", "List"))
         bound_setup, while_cond = self._create_iteration_bound(node, loop_id, iter_var_name,
                                                                index_var, length_var, element_type,
@@ -2658,6 +2661,13 @@ class LoopMixin:
         if bounded or (self._holds_iterated_list(node, iter_var_name)
                        and self._loop_keeps_name(node, iter_var_name)):
             read.esbmc_in_bounds = True
+
+    @staticmethod
+    def _loop_rebinds(node, name):
+        """Whether the target or body of the loop @p node binds @p name."""
+        return any(
+            isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+            for part in [node.target] + node.body for n in ast.walk(part))
 
     def _loop_keeps_name(self, node, name):
         """Whether the loop @p node cannot rebind @p name: its target and body
