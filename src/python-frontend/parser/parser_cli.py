@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import glob
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
@@ -105,17 +106,28 @@ def _read_ast_from_file(filename: str) -> ast.Module:
         return ast.parse(source.read())
 
 
-_FLAGS = ("--deadlock-check", "--typecheck")
+_FLAGS = ("--deadlock-check", "--typecheck", "--typed-lists")
+_SIZE_FLAG = "--nondet-collection-size="
+
+
+def apply_nondet_collection_size(preprocessor_cls: Any) -> None:
+    """Set the default nondet collection bound from --nondet-collection-size=N.
+
+    Called before any Preprocessor exists, so imported modules get it too.
+    """
+    for flag in sys.argv[3:]:
+        if flag.startswith(_SIZE_FLAG):
+            preprocessor_cls.nondet_collection_size = int(flag[len(_SIZE_FLAG):])
 
 
 def check_usage() -> None:
     """Validate CLI args and fail with usage message when invalid."""
     if len(sys.argv) < 3:
         print("Usage: python parser/__main__.py <file path> <output directory> "
-              f"[{'] ['.join(_FLAGS)}]")
+              f"[{'] ['.join(_FLAGS)}] [{_SIZE_FLAG}N]")
         sys.exit(2)
     for flag in sys.argv[3:]:
-        if flag not in _FLAGS:
+        if flag not in _FLAGS and not re.fullmatch(rf"{_SIZE_FLAG}\d+", flag):
             print(f"Unknown flag: {flag}")
             sys.exit(2)
 
@@ -178,6 +190,7 @@ def main(*, deps: CliDeps) -> int | None:
     filename = sys.argv[1]
     output_dir = sys.argv[2]
     deadlock_check = "--deadlock-check" in sys.argv[3:]
+    apply_nondet_collection_size(deps.preprocessor_cls)
 
     # Opt-in: the report is advisory -- it never reaches the AST or the
     # verdict -- and a cold mypy cache costs about half the run.
@@ -204,7 +217,7 @@ def main(*, deps: CliDeps) -> int | None:
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            import_resolver.process_imports(node, output_dir)
+            import_resolver.process_imports(node, output_dir, node in tree.body)
 
     callbacks_deps = _ResolverCallbacksDeps(
         parse_file_canonicalised=deps.parse_file_canonicalised,
@@ -256,6 +269,14 @@ def main(*, deps: CliDeps) -> int | None:
     deps.threading_lowering.lower_threading_thread_usage(tree, filename)
 
     deps.rewrite_re_match_attribute_calls(tree)
+
+    if "--typed-lists" in sys.argv[3:]:
+        # pylint: disable-next=import-outside-toplevel
+        from preprocessor.typed_lists import mark_typed_lists
+        # pylint: disable-next=import-outside-toplevel
+        from preprocessor.char_strings import type_char_strings
+        type_char_strings(tree)
+        mark_typed_lists(tree)
 
     deps.generate_ast_json_fn(tree, filename, None, output_dir)
     _emit_model_jsons(output_dir,

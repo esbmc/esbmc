@@ -10,7 +10,7 @@ void symex_dereference_statet::dereference_failure(
   const std::string &msg,
   const guard2tc &guard)
 {
-  expr2tc g = guard.as_expr();
+  expr2tc g = goto_symex.split_rewrite(guard.as_expr());
   goto_symex.replace_dynamic_allocation(g);
   goto_symex.simplify_python_builtins(g);
   goto_symex.claim(not2tc(g), "dereference failure: " + msg);
@@ -18,7 +18,7 @@ void symex_dereference_statet::dereference_failure(
 
 void symex_dereference_statet::dereference_assume(const guard2tc &guard)
 {
-  expr2tc g = guard.as_expr();
+  expr2tc g = goto_symex.split_rewrite(guard.as_expr());
   goto_symex.replace_dynamic_allocation(g);
   goto_symex.simplify_python_builtins(g);
   goto_symex.assume(not2tc(g));
@@ -54,12 +54,92 @@ bool symex_dereference_statet::has_failed_symbol(
   return false;
 }
 
-void symex_dereference_statet::get_value_set(
+static bool is_pure_integer(const expr2tc &e)
+{
+  if (!is_bv_type(e) || is_dereference2t(e))
+    return false;
+  bool pure = true;
+  e->foreach_operand([&pure](const expr2tc &op) {
+    if (pure && !is_pure_integer(op))
+      pure = false;
+  });
+  return pure;
+}
+
+/* The value set is keyed by level1 names, so `p + i` has an unknown offset
+ * even where `i` has a propagated constant value; the reference is then built
+ * at POINTER_OFFSET(p) + i and folds no read (#2256). */
+static void fold_propagated_integers(goto_symex_statet &state, expr2tc &e)
+{
+  if (is_nil_expr(e) || is_constant_expr(e))
+    return;
+  if (is_pure_integer(e))
+  {
+    expr2tc value = e;
+    state.rename(value);
+    simplify(value);
+    if (is_constant_int2t(value))
+      e = value;
+    return;
+  }
+  e->Foreach_operand(
+    [&state](expr2tc &op) { fold_propagated_integers(state, op); });
+}
+
+static bool is_scalar(const type2tc &t)
+{
+  return is_bv_type(t) || is_fixedbv_type(t) || is_floatbv_type(t) ||
+         is_pointer_type(t);
+}
+
+/* Whether @p descriptor is NULL or an array whose elements are read whole by
+ * an access of @p type. */
+static bool is_element_access(const type2tc &type, const expr2tc &descriptor)
+{
+  if (!is_object_descriptor2t(descriptor))
+    return true;
+  const expr2tc &root = to_object_descriptor2t(descriptor).get_root_object();
+  if (is_null_object2t(root))
+    return true;
+  if (!is_array_type(root))
+    return false;
+  const type2tc &sub = to_array_type(root->type).subtype;
+  return is_scalar(sub) && sub->get_width() == type->get_width();
+}
+
+void symex_dereference_statet::points_to(
   const expr2tc &expr,
   value_setst::valuest &value_set)
 {
+  const expr2tc pointer = goto_symex.split_rewrite(expr);
+  state.value_set.get_value_set(pointer, value_set, true);
+
+  // Only for whole-element reads of arrays: a known offset into an aggregate,
+  // or one cutting across elements, takes dereference paths that the symbolic
+  // offset has kept out of reach, and the latter slows the solver.
+  if (!is_pointer_type(pointer))
+    return;
+  const type2tc &type = to_pointer_type(pointer->type).subtype;
+  if (
+    !is_scalar(type) ||
+    !std::all_of(value_set.begin(), value_set.end(), [&type](const expr2tc &d) {
+      return is_element_access(type, d);
+    }))
+    return;
+  expr2tc folded = pointer;
+  fold_propagated_integers(state, folded);
+  if (folded == pointer)
+    return;
+  value_set.clear();
+  state.value_set.get_value_set(folded, value_set, true);
+}
+
+void symex_dereference_statet::get_value_set(
+  const expr2tc &pointer,
+  value_setst::valuest &value_set)
+{
   // Here we obtain the set of objects via value set analysis.
-  state.value_set.get_value_set(expr, value_set, true);
+  points_to(pointer, value_set);
 
   // add value set objects during the symbolic execution.
   if (
@@ -68,6 +148,7 @@ void symex_dereference_statet::get_value_set(
   {
     if (value_set.empty())
       return;
+    const expr2tc expr = goto_symex.split_rewrite(pointer);
 
     if (is_pointer_type(expr))
     {
@@ -142,6 +223,7 @@ void symex_dereference_statet::get_value_set(
 
 void symex_dereference_statet::rename(expr2tc &expr)
 {
+  expr = goto_symex.split_rewrite(expr);
   goto_symex.cur_state->rename(expr);
 }
 
@@ -192,6 +274,8 @@ bool symex_dereference_statet::is_live_variable(const expr2tc &symbol)
 
   // Symbol is renamed to at least level 1, fetch the relevant thread data
   const execution_statet &ex_state = goto_symex.art1->get_cur_state();
+  if (ex_state.is_foreign_shared_local(sym))
+    return true;
   const goto_symex_statet &state =
     ex_state.threads_state[to_symbol2t(sym).thread_num];
 
@@ -247,5 +331,57 @@ void goto_symext::dereference(
     expr = tmp;
   }
   else
+  {
+    // split_read may leave a split object whole on purpose; only what a
+    // dereference resolves to is rewritten here.
+    const bool derefs = dereference.has_dereference(expr);
     dereference.dereference_expr(expr, guard, mode);
+    if (derefs)
+      expr = split_rewrite(expr);
+  }
+}
+
+void goto_symext::check_read_only_write(
+  const expr2tc &object,
+  const expr2tc &cond)
+{
+  guard2tc guard;
+  guard.add(cond);
+  symex_dereference_statet symex_dereference_state(*this, *cur_state);
+  dereferencet(ns, new_context, options, symex_dereference_state)
+    .read_only_write_check(object, guard);
+}
+
+void goto_symext::collect_write_targets(
+  const guard2tc &base,
+  std::vector<write_targett> &targets)
+{
+  for (const auto &item : internal_deref_items)
+  {
+    expr2tc pointer_guard = item.guard;
+    cur_state->rename(pointer_guard);
+    guard2tc guard = base;
+    guard.add(pointer_guard);
+    targets.push_back({item.object, guard});
+  }
+}
+
+void goto_symext::write_nondet_targets(
+  const std::vector<write_targett> &targets)
+{
+  for (const write_targett &target : targets)
+  {
+    check_read_only_write(target.object, target.guard.as_expr());
+    if (is_constant_string2t(target.object))
+      continue;
+    assert(is_symbol2t(target.object) && "Only variables can be written");
+    expr2tc val = sideeffect2tc(
+      target.object->type,
+      expr2tc(),
+      expr2tc(),
+      std::vector<expr2tc>(),
+      type2tc(),
+      sideeffect2t::allockind::nondet);
+    symex_assign(code_assign2tc(target.object, val), false, target.guard);
+  }
 }

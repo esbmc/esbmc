@@ -28,6 +28,32 @@ inline const exprt *raised_condition(const exprt &cond)
   return nullptr;
 }
 
+// True when `expr` (or any of its operands) is a `cpp-throw` marker, i.e. a
+// probe build hit an error path instead of producing a usable value.
+inline bool contains_cpp_throw(const exprt &expr)
+{
+  if (expr.statement() == "cpp-throw")
+    return true;
+
+  for (const auto &op : expr.operands())
+  {
+    if (contains_cpp_throw(op))
+      return true;
+  }
+
+  return false;
+}
+
+inline bool has_side_effect(const exprt &e)
+{
+  if (e.id() == "sideeffect")
+    return true;
+  for (const exprt &sub : e.operands())
+    if (has_side_effect(sub))
+      return true;
+  return false;
+}
+
 // Python AST statement-id (e.g. "If", "Return") -> internal StatementType.
 inline StatementType get_statement_type(const nlohmann::json &element)
 {
@@ -89,6 +115,10 @@ inline std::string map_operator(const std::string &op, const typet &type)
     lower_op.begin(), lower_op.end(), lower_op.begin(), [](unsigned char c) {
       return std::tolower(c);
     });
+
+  // A right shift of an unsigned value fills with zeros, not the sign bit.
+  if (type.is_unsignedbv() && lower_op == "rshift")
+    return "lshr";
 
   // If the type is floating-point, use IEEE-specific operators.
   if (type.is_floatbv())

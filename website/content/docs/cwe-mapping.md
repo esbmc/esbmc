@@ -9,7 +9,7 @@ Weakness Enumeration (CWE) identifiers. The mapping is pinned to **MITRE CWE
 retains ids whose Vulnerability Mapping Usage is `ALLOWED` or
 `ALLOWED-WITH-REVIEW`.
 
-ESBMC currently distinguishes **36 unique CWE identifiers** across **30
+ESBMC currently distinguishes **36 unique CWE identifiers** across **32
 violation kinds**: CWE-120, 121, 122, 125, 129, 131, 190, 191, 193, 252, 362,
 366, 369, 401, 415, 416, 457, 469, 476, 562, 563, 590, 617, 674, 681, 761, 787,
 789, 822, 823, 824, 825, 833, 835, 908, 1335. One of these — CWE-563 — is an
@@ -25,7 +25,8 @@ The CWE ids appear in:
 
 - the textual counterexample, on a `CWE: CWE-476, CWE-125` line immediately
   after the violated-property comment;
-- the JSON trace (`--output-json`), as an `assertion.cwe` array of integers;
+- the JSON report (`--generate-json-report`), as an `assertion.cwe` array of
+  integers;
 - the GraphML violation witness, as a `<data key="cwe">` node on the violation
   node;
 - the SARIF report (`--sarif-output <path|->`), as `result.taxa[]` references
@@ -51,6 +52,7 @@ substring table ordered longest-substring-first.
 | `dereference failure: forgotten memory`                      | 401                                         |
 | `array bounds violated: heap object`                         | 122, 125, 129, 131, 193, 787                |
 | `array bounds violated`                                      | 121, 125, 129, 131, 193, 787                |
+| `pointer arithmetic out of bounds`                           | 823                                         |
 | `Access to object out of bounds: heap object`                | 122, 125, 787, 823                          |
 | `Access to object out of bounds`                             | 125, 787, 823                               |
 | `dereference failure: memset of memory segment`              | 120, 125, 787                               |
@@ -112,11 +114,13 @@ from writes — the CWE list keeps both CWE-125 (Out-of-bounds Read) and CWE-787
 ### Non-termination (CWE-835)
 
 The `--termination` strategy refutes the termination property by proving a
-loop's exit condition unreachable (via k-induction or a recurrent set). This
+loop's exit condition unreachable (via k-induction or a recurrent set), or by
+finding a loop state that recurs
+([#10865](https://github.com/esbmc/esbmc/pull/10865)). This
 is [CWE-835](https://cwe.mitre.org/data/definitions/835.html), "Loop with
 Unreachable Exit Condition ('Infinite Loop')". Unlike the property violations
-above, a non-termination verdict is proven by UNSAT and therefore has **no
-counterexample trace**, so ESBMC anchors the CWE annotation to the loop's exit
+above, a non-termination verdict prints **no counterexample trace**, so ESBMC
+anchors the CWE annotation to the loop's exit
 marker. Markers inside ESBMC's own library helpers — such as the
 `while (atexit_count > 0)` loop in `__ESBMC_atexit_handler`, which is linked
 into every program — rank below markers in user code, so the reported location
@@ -319,6 +323,12 @@ schema reference is
 ```
 https://docs.oasis-open.org/sarif/sarif/v2.1.0/cs01/schemas/sarif-schema-2.1.0.json
 ```
+
+Under `--multi-property`, and the options that imply it such as
+`--parallel-solving` and `--all-witnesses`, ESBMC writes one document at the end
+of the run with a result for every violated claim; a violation that several
+witnesses share (same message, file and line) appears once
+([#11142](https://github.com/esbmc/esbmc/pull/11142)).
 
 A minimal example for a NULL-pointer dereference:
 

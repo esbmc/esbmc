@@ -14,6 +14,7 @@
 #include <sstream>
 #include <map>
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 
 // The entry Python file: the first positional file on the command line.
@@ -94,9 +95,11 @@ nondet_model_scopet classify_nondet_model(const std::string &function_name)
     scope.size = true;
     scope.dict = true;
   }
-  else if (base == "_nondet_size")
+  else if (base == "_nondet_size" || base == "__ESBMC_tlist_nondet_size")
     scope.size = true;
-  else if (base.rfind("_nondet_list_", 0) == 0 || base == "nondet_list")
+  else if (
+    base.rfind("_nondet_list_", 0) == 0 || base == "nondet_list" ||
+    base == "__ESBMC_tlist_nondet_push")
     scope.list = true;
   else if (base.rfind("_nondet_dict_", 0) == 0 || base == "nondet_dict")
   {
@@ -129,7 +132,7 @@ static bool begin_pytest_generation(const std::filesystem::path &file_path)
   return can_write_all({file_path}, "--pytest-output-dir");
 }
 
-std::string pytest_generator::clean_variable_name(const std::string &name) const
+std::string pytest_generator::clean_variable_name(const std::string &name)
 {
   std::string var_name = name;
 
@@ -155,17 +158,11 @@ std::string pytest_generator::clean_variable_name(const std::string &name) const
   if (at_pos != std::string::npos)
     var_name = var_name.substr(at_pos + 1);
 
-  // Remove everything after '!' (SSA suffix)
-  size_t exclaim_pos = var_name.find('!');
-  if (exclaim_pos != std::string::npos)
-    if (exclaim_pos < var_name.size())
-      var_name.resize(exclaim_pos);
-
-  // Remove everything after '?' (other suffix)
-  size_t question_pos = var_name.find('?');
-  if (question_pos != std::string::npos)
-    if (question_pos < var_name.size())
-      var_name.resize(question_pos);
+  // Drop the renaming suffixes: `!` level 0, `&` level 1, `#` level 2 and
+  // `?`. Under --ir a global's name has no `!` part (#11175).
+  const size_t suffix_pos = var_name.find_first_of("!?&#");
+  if (suffix_pos != std::string::npos)
+    var_name.resize(suffix_pos);
 
   // Remove "c::main::" prefix if present
   if (has_prefix(var_name, "c::main::"))
@@ -693,6 +690,40 @@ void pytest_generator::write_test_body(
   write_test_function(file, func_name, param_names);
 }
 
+void pytest_generator::write_replay_test(
+  std::ofstream &file,
+  const std::string &module_name,
+  const std::vector<std::string> &param_names,
+  const std::vector<std::vector<std::string>> &test_data) const
+{
+  file << "from collections import deque\n";
+  file << "import builtins\n";
+  file << "import runpy\n";
+  file << "import pytest\n\n";
+  file << "NONDET = (\"nondet_int\", \"nondet_float\", \"nondet_bool\", "
+          "\"nondet_str\",\n";
+  file << "          \"nondet_bytes\", \"nondet_list\", \"nondet_dict\")\n\n";
+  file << "def assume(cond):\n";
+  file << "    if not cond:\n";
+  file << "        pytest.skip(\"the replay leaves the verified path\")\n\n";
+  write_test_data(file, param_names, test_data);
+
+  const std::string param_list = build_param_list(param_names);
+  file << "def test_" << module_name << "(monkeypatch, " << param_list
+       << "):\n";
+  file << "    \"\"\"Replays " << module_name
+       << " with the counterexample's nondet values\"\"\"\n";
+  file << "    values = deque([" << param_list << "])\n";
+  file << "    for name in NONDET:\n";
+  file << "        monkeypatch.setattr(builtins, name, "
+          "lambda *args: values.popleft(),\n";
+  file << "                            raising=False)\n";
+  file << "    monkeypatch.setattr(builtins, \"__ESBMC_assume\", assume, "
+          "raising=False)\n";
+  file << "    runpy.run_module(\"" << module_name
+       << "\", run_name=\"__main__\")\n";
+}
+
 void pytest_generator::write_test_function(
   std::ofstream &file,
   const std::string &func_name,
@@ -722,6 +753,64 @@ void pytest_generator::clear()
   test_cases.clear();
   param_names.clear();
   function_name.clear();
+  input_names.clear();
+}
+
+void pytest_generator::record_input_names(const symex_target_equationt &eq)
+{
+  const auto names = input_source_names(eq);
+  std::lock_guard<std::mutex> lock(data_mutex);
+  input_names.insert(names.begin(), names.end());
+}
+
+/// Whether @p name says nothing of the input: empty, or the temporary a
+/// nondet_T() call fills.
+static bool is_generic_input_name(const std::string &name)
+{
+  static const std::unordered_set<std::string> generic = {
+    "",
+    "nondet_str",
+    "nondet_list",
+    "nondet_dict",
+    "nondet_int",
+    "nondet_float",
+    "nondet_bool"};
+  return generic.count(name) != 0;
+}
+
+/// The name of the first variable or parameter each nondet symbol is copied
+/// into. nondet_int() fills a `$nondet_int$` temporary first (#9923), so the
+/// step that draws the value names only the temporary (#10009).
+std::unordered_map<std::string, std::string>
+pytest_generator::input_source_names(const symex_target_equationt &target)
+{
+  // The nondet symbol each symbol was last assigned, by its unrenamed name.
+  std::unordered_map<std::string, std::string> origin;
+  std::unordered_map<std::string, std::string> names;
+  for (const auto &step : target.SSA_steps)
+  {
+    // A step sliced away from this path still names the input.
+    if (!step.is_assignment() || !is_symbol2t(step.lhs))
+      continue;
+    const expr2tc source = symex_slicet::get_nondet_symbol(step.rhs);
+    if (!source || !is_symbol2t(source))
+      continue;
+    const std::string source_name = to_symbol2t(source).thename.as_string();
+    std::string nondet = source_name;
+    if (!has_prefix(source_name, "nondet$"))
+    {
+      const auto it = origin.find(source_name);
+      if (it == origin.end())
+        continue;
+      nondet = it->second;
+    }
+    const symbol2t &lhs = to_symbol2t(step.lhs);
+    origin[lhs.thename.as_string()] = nondet;
+    const std::string name = clean_variable_name(lhs.get_symbol_name());
+    if (!is_generic_input_name(name))
+      names.emplace(nondet, name);
+  }
+  return names;
 }
 
 void pytest_generator::collect(
@@ -756,6 +845,14 @@ void pytest_generator::collect(
   // Extract nondet values from counterexample
   int checked_assignments = 0;
   int found_nondets = 0;
+  std::unordered_map<std::string, std::string> source_names =
+    input_source_names(target);
+  {
+    // Slicing for one goal may drop the step that copies an input, so the
+    // whole equation's names fill the gaps.
+    std::lock_guard<std::mutex> lock(data_mutex);
+    source_names.insert(input_names.begin(), input_names.end());
+  }
 
   for (auto const &SSA_step : target.SSA_steps)
   {
@@ -933,13 +1030,16 @@ void pytest_generator::collect(
         continue;
       }
 
+      if (is_generic_input_name(var_name))
+      {
+        const auto named = source_names.find(sym.thename.as_string());
+        if (named != source_names.end())
+          var_name = named->second;
+      }
+
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
-      if (
-        var_name.empty() || var_name == "nondet_str" ||
-        var_name == "nondet_list" || var_name == "nondet_dict" ||
-        var_name == "nondet_int" || var_name == "nondet_float" ||
-        var_name == "nondet_bool")
+      if (is_generic_input_name(var_name))
       {
         // Generic nondet name - use argN format
         final_var_name = "arg" + std::to_string(current_param_names.size());
@@ -1236,6 +1336,18 @@ bool pytest_generator::has_tests() const
 {
   std::lock_guard<std::mutex> lock(data_mutex);
   return !test_cases.empty();
+}
+
+/// The function holding the assertion that the counterexample violates.
+static std::string
+violated_function(const symex_target_equationt &target, smt_convt &smt_conv)
+{
+  for (const auto &step : target.SSA_steps)
+    if (
+      step.is_assert() && smt_conv.l_get(step.guard).is_true() &&
+      smt_conv.l_get(step.cond).is_false())
+      return step.source.pc->location.function().as_string();
+  return "";
 }
 
 void pytest_generator::generate_single(
@@ -1619,8 +1731,17 @@ void pytest_generator::generate_single(
   write_file_header(pytest_file, original_file);
 
   std::vector<std::vector<std::string>> test_data = {current_params};
-  write_test_body(
-    pytest_file, module_name, func_name, current_param_names, test_data);
+  // A call to func_name cannot fail when the violated assertion lies outside
+  // it (#11175). The replay takes the values in the order they were drawn,
+  // which the composite inputs, appended last, do not keep.
+  const bool replay = !values_only && list_sizes.empty() &&
+                      dict_sizes.empty() &&
+                      violated_function(target, smt_conv) != func_name;
+  if (replay)
+    write_replay_test(pytest_file, module_name, current_param_names, test_data);
+  else
+    write_test_body(
+      pytest_file, module_name, func_name, current_param_names, test_data);
 
   pytest_file.close();
   log_status("Wrote generated files to {}", output_dir);

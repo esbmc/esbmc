@@ -250,9 +250,16 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   const expr2tc &ptr,
   const type2tc &to_type)
 {
-  smt_astt address = convert_ast(typecast2tc(to_type, ptr));
   /* The pointer a byte update overwrites: once a byte changes, its bits name
-   * no pointer, and recording each partial value swamps the solver. */
+   * no pointer, and recording each partial value swamps the solver. Bits an
+   * earlier byte update stored are its representation (C17 6.2.6.1p4);
+   * rebuilding a pointer from them and taking its address again nests one
+   * address-space search per byte copied (#9227). */
+  if (ptr == step_overwritten)
+    if (
+      auto it = stored_pointer_bits.find(ptr); it != stored_pointer_bits.end())
+      return it->second.first;
+  smt_astt address = convert_ast(typecast2tc(to_type, ptr));
   if (ptr == step_overwritten)
     return address;
   smt_astt pointer = convert_ast(ptr);
@@ -338,9 +345,27 @@ void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
 void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
 {
   step_assigned = to_symbol2t(lhs).get_symbol_name();
-  step_overwritten = is_pointer_type(rhs) && is_byte_update2t(rhs)
-                       ? to_byte_update2t(rhs).source_value
-                       : expr2tc();
+  // A byte store into a pointer held in an array or struct is a WITH around
+  // the byte update.
+  expr2tc stored = rhs, at = lhs;
+  while (is_with2t(stored))
+  {
+    const with2t &with = to_with2t(stored);
+    at = is_array_or_vector_type(with.type)
+           ? expr2tc(index2tc(
+               array_or_vector_subtype(with.type), at, with.update_field))
+           : expr2tc(member2tc(
+               with.update_value->type,
+               at,
+               to_constant_string2t(with.update_field).value));
+    stored = with.update_value;
+  }
+  const bool pointer_store =
+    is_pointer_type(stored) && is_byte_update2t(stored);
+  step_overwritten =
+    pointer_store ? to_byte_update2t(stored).source_value : expr2tc();
+  step_stored = pointer_store ? stored : expr2tc();
+  step_stored_at = pointer_store ? at : expr2tc();
 }
 
 void smt_solver_baset::end_step()
@@ -353,6 +378,8 @@ void smt_solver_baset::end_step()
   step_flattens.clear();
   step_assigned.clear();
   step_overwritten = expr2tc();
+  step_stored = expr2tc();
+  step_stored_at = expr2tc();
 }
 
 /** The pointer whose flattened representation is bits [lo, lo + width) of
@@ -590,6 +617,9 @@ smt_astt smt_solver_baset::convert_pointer_bitcast(
     pointer_repr_applies(to_type, from->type))
     return decode_pointer_repr(from, to_type);
 
+  if (is_pointer_type(to_type) && (is_struct_type(from) || is_array_type(from)))
+    return convert_ast(bitcast2tc(to_type, flatten_to_bitvector(from)));
+
   return nullptr;
 }
 
@@ -624,10 +654,25 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
 
   // from bitvectors should go through the fp api
   if (is_bv_type(new_from) || is_union_type(new_from))
-    return fp_api->mk_from_bv_to_fp(
-      convert_ast(new_from), convert_sort(to_type));
+  {
+    smt_astt bits = convert_ast(new_from);
+    smt_astt fp = fp_api->mk_from_bv_to_fp(bits, convert_sort(to_type));
+    fp_bits.insert({fp, {bits, ctx_level}});
+    return fp;
+  }
 
   return nullptr;
+}
+
+/** The bits of the float @p from: those it was built from when it came from
+ *  a bitcast of a bit-vector, see fp_bits. */
+smt_astt smt_solver_baset::convert_fp_to_bits(const expr2tc &from)
+{
+  smt_astt fp = convert_ast(from);
+  auto it = fp_bits.find(fp);
+  if (it != fp_bits.end())
+    return it->second.first;
+  return fp_api->mk_from_fp_to_bv(fp);
 }
 
 /** Rebuild a struct from the bits of @p from, member by member. Null when
@@ -643,9 +688,9 @@ smt_astt smt_solver_baset::convert_bitcast_to_struct(
   if (is_floatbv_type(new_from))
     new_from = bitcast2tc(get_uint_type(new_from->type->get_width()), new_from);
 
-  // Converting from array to struct, we convert it to bv and use the bv to
-  // struct method to do the job for us
-  if (is_array_type(new_from))
+  // Converting from an array or another struct, we convert it to bv and use
+  // the bv to struct method to do the job for us
+  if (is_array_type(new_from) || is_struct_type(new_from))
     new_from = flatten_to_bitvector(new_from);
 
   if (!is_bv_type(new_from) && !is_union_type(new_from))
@@ -764,6 +809,37 @@ static bool is_vector_bitcast(const type2tc &from, const type2tc &to)
          !is_structure_type(from) && !is_structure_type(to);
 }
 
+/** The --ir leg of convert_bitcast to an integer type. Null when bits need
+ *  no reinterpreting in integer mode. */
+smt_astt smt_solver_baset::convert_int_mode_bitcast_to_bv(
+  const expr2tc &from,
+  const type2tc &to_type)
+{
+  if (!int_encoding)
+    return nullptr;
+
+  // Fixed- and floating-point values are real-encoded: cast by value.
+  if (is_fixedbv_type(from) || is_floatbv_type(from))
+    return convert_ast(typecast2tc(to_type, from));
+
+  const unsigned width = to_type->get_width();
+  if (
+    !is_bv_type(from) || from->type->get_width() != width ||
+    is_signedbv_type(from) == is_signedbv_type(to_type))
+    return nullptr;
+
+  // A typecast would keep the value; a bitcast reads the low bits, which
+  // SMT-LIB's Euclidean mod gives as an unsigned value.
+  smt_astt modulus = mk_smt_int(BigInt::power2(width));
+  smt_astt low_bits = mk_mod(convert_ast(from), modulus);
+  if (!is_signedbv_type(to_type))
+    return low_bits;
+  return mk_ite(
+    mk_ge(low_bits, mk_smt_int(BigInt::power2(width - 1))),
+    mk_sub(low_bits, modulus),
+    low_bits);
+}
+
 smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
 {
   assert(is_bitcast2t(expr));
@@ -801,13 +877,11 @@ smt_astt smt_solver_baset::convert_bitcast(const expr2tc &expr)
   }
   else if (is_bv_type(to_type))
   {
-    // Under integer encoding (--ir/--ir-ieee), fixed- and floating-point values
-    // are real-encoded; fall back to value-based typecast.
-    if (int_encoding && (is_fixedbv_type(from) || is_floatbv_type(from)))
-      return convert_ast(typecast2tc(to_type, from));
+    if (smt_astt int_mode = convert_int_mode_bitcast_to_bv(from, to_type))
+      return int_mode;
 
     if (is_floatbv_type(from))
-      return fp_api->mk_from_fp_to_bv(convert_ast(from));
+      return convert_fp_to_bits(from);
 
     if (is_fixedbv_type(from))
       return convert_ast(from);

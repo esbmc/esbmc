@@ -5,6 +5,7 @@ import itertools
 from collections import Counter, defaultdict
 
 from preprocessor.bound_method_dispatch import _scope_nodes
+from preprocessor.bound_method_values import constructions_in
 # pylint: disable=too-many-boolean-expressions
 
 
@@ -392,9 +393,10 @@ class ClassContextMixin:
                     heir.body.append(method)
 
     def _self_called_methods(self, member):
-        """The names `member` calls on its receiver, when a copy of `member` is
-        exact: it is undecorated, never rebinds its receiver, does not use
-        `super` or `__class__`, and has constant defaults."""
+        """The names `member` reads on its receiver, to call or to hold as a
+        bound method, when a copy of `member` is exact: it is undecorated, never
+        rebinds its receiver, does not use `super` or `__class__`, and has
+        constant defaults."""
         receiver = self._receiver(member)
         if receiver is None or member.name.startswith("__"):
             return set()
@@ -404,17 +406,17 @@ class ClassContextMixin:
                 for n in ast.walk(member))):
             return set()
         return {
-            n.func.attr
+            n.attr
             for n in ast.walk(member)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and isinstance(n.func.value, ast.Name) and n.func.value.id == receiver
+            if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)
+            and isinstance(n.value, ast.Name) and n.value.id == receiver
         }
 
     def _bind_overridden_method_calls(self, module):
-        """Give a subclass its own copy of an inherited method that calls
-        `self.m()` where the subclass resolves `m` to another definition than
-        the method's class does, so the copy types `self` as the subclass and
-        the call reaches the override (#9035).
+        """Give a subclass its own copy of an inherited method that calls or
+        reads `self.m` where the subclass resolves `m` to another definition
+        than the method's class does, so the copy types `self` as the subclass
+        and the call or bound method reaches the override (#9035, #10366).
 
         Only in the entry module, with single inheritance and no metaclass."""
         classes = self._top_level_classes(module)
@@ -584,11 +586,13 @@ class ClassContextMixin:
         The copy types its receiver as the subclass, which may give `x`. Only
         in the entry module, for a class that no other class's object reaches
         (see _bind_nested_classes_via_self). The original is dropped when it
-        can run on no object; otherwise the converter refuses its call."""
+        can run on no object; otherwise the converter refuses its call.
+        Returns whether any method was copied."""
         classes = self._top_level_classes(module)
         if not self.is_entry_module or classes is None:
-            return
+            return False
         escaped = self._escaped_classes(module, classes) | self._unbindable_classes(classes)
+        copied = False
         for owner in classes.values():
             if self._inherits_from(classes, owner, escaped):
                 continue
@@ -596,10 +600,12 @@ class ClassContextMixin:
                 heirs = self._heirs_needing_copy(classes, owner, member)
                 for heir in heirs:
                     heir.body.append(copy.deepcopy(member))
+                copied = copied or bool(heirs)
                 if heirs and self._runs_only_on_subclasses(module, classes, owner, member):
                     owner.body.remove(member)
             if not owner.body:
                 owner.body.append(ast.Pass())
+        return copied
 
     @staticmethod
     def _is_name_copy(node):
@@ -1085,6 +1091,12 @@ class ClassContextMixin:
         spec.name = name
         for param, cls in bindings:
             self._replace_reads(spec.body, param, cls)
+        # A call through a parameter that now names a def is a direct call,
+        # which needs no check that it reaches a def returning a tagged value.
+        bound = {cls for _, cls in bindings}
+        for node in ast.walk(spec):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in bound:
+                node.__dict__.pop("esbmc_tagged_call", None)
         return spec
 
     def _specialise_type_parameters(self, module, func, known, calls, taken):
@@ -1128,15 +1140,6 @@ class ClassContextMixin:
             for keyword in call.keywords:
                 if keyword.arg == params[index]:
                     keyword.value = ast.copy_location(ast.Constant(value=None), keyword.value)
-
-    @staticmethod
-    def _construction(stmt):
-        """`(o, C)` for a statement `o = C(...)`, else None."""
-        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Call)
-                and isinstance(stmt.value.func, ast.Name)):
-            return stmt.targets[0].id, stmt.value.func.id
-        return None
 
     @staticmethod
     def _assigned_attributes(module):
@@ -1215,8 +1218,7 @@ class ClassContextMixin:
         }
         self.fixed_receivers = {
             name: methods[cls]
-            for name, cls in filter(None, map(self._construction, module.body))
-            if counts[name] == 1 and cls in methods
+            for name, cls in constructions_in(module.body) if counts[name] == 1 and cls in methods
         }
         self.once_bound_names = {name for name, count in counts.items() if count == 1}
         # Holding the nodes keeps their ids from being reused.

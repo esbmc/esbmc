@@ -9,9 +9,11 @@
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/element_type_registry.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/json_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 
 using namespace python_expr;
@@ -48,7 +50,9 @@ void python_lambda::handle_lambda_assignment(
 
   const symbolt *lambda_func_symbol = context_.find_symbol(rhs.identifier());
 
-  if (!lambda_func_symbol || !lambda_func_symbol->get_type().is_code())
+  if (
+    !lambda_func_symbol ||
+    !is_code_type(migrate_symbol_type(*lambda_func_symbol)))
   {
     throw std::runtime_error("Lambda function symbol does not have code type");
   }
@@ -64,7 +68,8 @@ void python_lambda::handle_lambda_assignment(
 
 static bool is_param_used_as_string(
   const nlohmann::json &body_node,
-  const std::string &param_name)
+  const std::string &param_name,
+  const std::function<bool(const nlohmann::json &)> &names_str)
 {
   if (!body_node.contains("_type"))
     return false;
@@ -77,9 +82,10 @@ static bool is_param_used_as_string(
     body_type == "BinOp" && body_node.contains("op") &&
     body_node["op"].contains("_type") && body_node["op"]["_type"] == "Add")
   {
-    auto is_string_literal = [](const nlohmann::json &node) {
-      return node.contains("_type") && node["_type"] == "Constant" &&
-             node.contains("value") && node["value"].is_string();
+    auto is_string_literal = [&](const nlohmann::json &node) {
+      return (node.contains("_type") && node["_type"] == "Constant" &&
+              node.contains("value") && node["value"].is_string()) ||
+             names_str(node);
     };
 
     auto is_param = [&](const nlohmann::json &node) {
@@ -102,11 +108,11 @@ static bool is_param_used_as_string(
   {
     if (
       body_node.contains("body") &&
-      is_param_used_as_string(body_node["body"], param_name))
+      is_param_used_as_string(body_node["body"], param_name, names_str))
       return true;
     if (
       body_node.contains("orelse") &&
-      is_param_used_as_string(body_node["orelse"], param_name))
+      is_param_used_as_string(body_node["orelse"], param_name, names_str))
       return true;
   }
 
@@ -239,7 +245,7 @@ static bool declares_body_return_type(const typet &actual)
     actual.get("tag").as_string().find("Optional_") != std::string::npos;
   return (actual.is_pointer() && actual.subtype().is_code()) ||
          is_optional_struct || actual.is_signedbv() || actual.is_unsignedbv() ||
-         actual.is_bool();
+         actual.is_bool() || type_utils::is_string_type(actual);
 }
 
 symbolt python_lambda::create_symbol(
@@ -620,17 +626,20 @@ bool binds_by_field(const nlohmann::json &node, const std::string &name)
            : field == name;
 }
 
+bool binds_here(const nlohmann::json &node, const std::string &name)
+{
+  return node.value("_type", "") == "Name"
+           ? node.value("id", "") == name &&
+               node["ctx"].value("_type", "") != "Load"
+           : binds_by_field(node, name);
+}
+
 } // namespace
 
 /// Every construct under @p node that binds @p name, in any nested scope too.
 size_t count_bindings(const nlohmann::json &node, const std::string &name)
 {
-  size_t n = 0;
-  if (node.is_object())
-    n += node.value("_type", "") == "Name"
-           ? node.value("id", "") == name &&
-               node["ctx"].value("_type", "") != "Load"
-           : binds_by_field(node, name);
+  size_t n = node.is_object() ? binds_here(node, name) : 0;
   for (const auto &child : node)
     if (child.is_structured())
       n += count_bindings(child, name);
@@ -702,6 +711,32 @@ assigned_scalar_type(const nlohmann::json &stmt, type_handler &types)
   return annotated;
 }
 
+/// count_bindings, except that a parameter of a function or lambda nested in
+/// @p scope is left out: it binds a local of that nested scope, never @p name
+/// in @p scope.
+size_t count_scope_bindings(
+  const nlohmann::json &node,
+  const std::string &name,
+  const nlohmann::json &scope,
+  bool nested = false)
+{
+  size_t n = 0;
+  bool opens = false;
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    if (nested && kind == "arg")
+      return 0;
+    n += binds_here(node, name);
+    opens = &node != &scope && (kind == "FunctionDef" ||
+                                kind == "AsyncFunctionDef" || kind == "Lambda");
+  }
+  for (const auto &child : node)
+    if (child.is_structured())
+      n += count_scope_bindings(child, name, scope, nested || opens);
+  return n;
+}
+
 /// The scalar type of a call argument: a literal, or a name every binding of
 /// which, in the scope the lambda resolves names in, is a top-level
 /// assignment agreeing on one scalar type. Any other binding -- a parameter,
@@ -733,7 +768,7 @@ std::optional<typet> scalar_argument_type(
     agreed = one;
     ++bindings;
   }
-  if (bindings != count_bindings(scope, name))
+  if (bindings != count_scope_bindings(scope, name, scope))
     return std::nullopt;
   return agreed;
 }
@@ -785,19 +820,23 @@ std::optional<typet> subscript_element_type(
 namespace
 {
 /// Argument @p index of every call through a module-level name bound to a
-/// call of the function that returns @p lambda, as in `f = make()` then
+/// call of @p function, which returns @p lambda, as in `f = make()` then
 /// `f(3)`. False when such a name is bound some other way too, or called
-/// from a nested scope.
+/// from a nested scope. Per-type copies of @p function return a lambda at the
+/// same position, so only calls of @p function itself count.
 bool arguments_through_return(
   const nlohmann::json &ast,
   const nlohmann::json &lambda,
+  const std::string &function,
   size_t index,
   std::vector<const nlohmann::json *> &out)
 {
   for (const auto &def : ast["body"])
   {
     bool returns_lambda = false;
-    if (def.value("_type", "") == "FunctionDef")
+    if (
+      def.value("_type", "") == "FunctionDef" &&
+      def.value("name", "") == function)
       for (const auto &stmt : def["body"])
         returns_lambda |= stmt.value("_type", "") == "Return" &&
                           stmt["value"].is_object() &&
@@ -826,6 +865,7 @@ bool arguments_through_return(
 std::vector<std::optional<typet>> returned_lambda_argument_types(
   const nlohmann::json &ast,
   const nlohmann::json &lambda,
+  const std::string &function,
   type_handler &types)
 {
   std::vector<std::optional<typet>> result;
@@ -833,7 +873,7 @@ std::vector<std::optional<typet>> returned_lambda_argument_types(
   {
     std::vector<const nlohmann::json *> args;
     std::optional<typet> agreed;
-    bool known = arguments_through_return(ast, lambda, i, args);
+    bool known = arguments_through_return(ast, lambda, function, i, args);
     for (const nlohmann::json *arg : args)
     {
       const std::optional<typet> one = scalar_argument_type(*arg, ast, types);
@@ -863,7 +903,10 @@ std::vector<std::optional<typet>> python_lambda::call_site_argument_types(
     find_binding_scope(converter_.ast(), element, bound_name);
   if (scope == nullptr || bound_name.empty())
     return returned_lambda_argument_types(
-      converter_.ast(), element, type_handler_);
+      converter_.ast(),
+      element,
+      converter_.get_current_func_name(),
+      type_handler_);
 
   const nlohmann::json *name_scope =
     enclosing_scope(converter_.ast(), element, &converter_.ast());
@@ -923,8 +966,13 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
   bool narrowed = false;
   for (size_t i = 0; i < params.size(); ++i)
   {
-    const std::optional<typet> arg =
-      scalar_argument_type(call["args"][i], scope, type_handler_);
+    const nlohmann::json &passed = call["args"][i];
+    std::optional<typet> arg =
+      scalar_argument_type(passed, scope, type_handler_);
+    // A name bound other than once at the top of the scope, such as in a
+    // branch, still has the type of its variable.
+    if (!arg && passed.value("_type", "") == "Name")
+      arg = converter_.get_expr(passed).type();
     const bool narrows =
       arg && arg->is_signedbv() && params[i].type().is_floatbv();
     narrowed |= narrows;
@@ -940,14 +988,15 @@ static typet lambda_parameter_type(
   const nlohmann::json &arg,
   const nlohmann::json &body_node,
   const std::string &arg_name,
-  const std::optional<typet> &from_call_site)
+  const std::optional<typet> &from_call_site,
+  const std::function<bool(const nlohmann::json &)> &names_str)
 {
   if (arg.contains("annotation") && !arg["annotation"].is_null())
     return arg["annotation"].get<std::string>() == "str"
              ? gen_pointer_type(signed_char_type())
              : double_type();
 
-  if (is_param_used_as_string(body_node, arg_name))
+  if (is_param_used_as_string(body_node, arg_name, names_str))
     return gen_pointer_type(signed_char_type());
 
   if (from_call_site)
@@ -963,7 +1012,8 @@ void python_lambda::process_lambda_parameters(
   const std::string &param_scope_id,
   const locationt &location,
   const nlohmann::json &body_node,
-  const std::vector<std::optional<typet>> &call_site_types)
+  const std::vector<std::optional<typet>> &call_site_types,
+  const std::function<bool(const nlohmann::json &)> &names_str)
 {
   if (!args_node.contains("args") || !args_node["args"].is_array())
     return;
@@ -983,7 +1033,8 @@ void python_lambda::process_lambda_parameters(
       body_node,
       arg_name,
       this_index < call_site_types.size() ? call_site_types[this_index]
-                                          : std::nullopt);
+                                          : std::nullopt,
+      names_str);
 
     // Each lambda parameter is modelled as two symbols:
     //
@@ -1166,7 +1217,20 @@ exprt python_lambda::get_lambda_expr(
       param_scope_id,
       location,
       element.contains("body") ? element["body"] : nlohmann::json(),
-      call_site_types);
+      call_site_types,
+      [&](const nlohmann::json &node) {
+        // A free name of the body, resolved where the lambda is written.
+        if (node.value("_type", "") != "Name")
+          return false;
+        for (const std::string &scope : {old_func, std::string()})
+        {
+          symbol_id sid(module_name, converter_.current_classname(), scope);
+          sid.set_object(node.value("id", ""));
+          if (const symbolt *found = converter_.find_symbol(sid.to_string()))
+            return type_utils::is_string_type(found->get_type());
+        }
+        return false;
+      });
 
   // Create lambda function symbol
   symbolt lambda_symbol = create_symbol(

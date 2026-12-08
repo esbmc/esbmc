@@ -5,7 +5,9 @@
 #include <goto-programs/k_path_spanning.h>
 #include <goto-programs/remove_no_op.h>
 #include <irep2/irep2_utils.h>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
+#include <util/base/prefix.h>
 #include <util/config/options.h>
 #include <util/irep/std_types.h>
 
@@ -587,6 +589,10 @@ void goto_coveraget::branch_coverage()
 
         if (it->location.property().as_string() == "skipped")
           // this stands for the auxiliary condition/branch we added.
+          continue;
+
+        // The inductive step's havoc block is not program logic.
+        if (it->inductive_step_instruction)
           continue;
 
         instrument_branch_instruction(goto_program, it);
@@ -1233,8 +1239,7 @@ goto_coveraget::get_total_cond_assert() const
           std::pair<std::string, std::string> claim_pair = std::make_pair(
             it->location.comment().as_string(), it->location.as_string());
           total_cond_assert.insert(claim_pair);
-          claim_negation[claim_pair] =
-            from_expr(ns, "", gen_not_expr(it->guard));
+          claim_negation[claim_pair] = from_expr(ns, "", dead_guard(it->guard));
         }
       }
     }
@@ -1307,6 +1312,10 @@ void goto_coveraget::condition_coverage()
         // express path constraints, not program logic, so their guards
         // must not contribute to condition-coverage claims (issue #4291).
         if (it->is_assume())
+          continue;
+
+        // The inductive step's havoc block is not program logic.
+        if (it->inductive_step_instruction)
           continue;
 
         // Skip the uncaught-exception and exception-specification checks that
@@ -1531,6 +1540,18 @@ expr2tc goto_coveraget::gen_and_expr(const expr2tc &lhs, const expr2tc &rhs)
   expr2tc _lhs = is_bool_type(lhs->type) ? lhs : typecast2tc(bt, lhs);
   expr2tc _rhs = is_bool_type(rhs->type) ? rhs : typecast2tc(bt, rhs);
   return and2tc(_lhs, _rhs);
+}
+
+// The direction a probe `assert(guard)` that is never violated proves dead.
+// A k-path probe's guard is a simplified negation, `!a || !b` for the goal
+// `a && b`, which a bare not2t would print as `!(!a || !b)` (#7302).
+expr2tc goto_coveraget::dead_guard(const expr2tc &guard) const
+{
+  if (is_not2t(guard))
+    return to_not2t(guard).value;
+  expr2tc dead = not2tc(guard);
+  simplify(dead);
+  return dead;
 }
 
 expr2tc goto_coveraget::gen_not_expr(const expr2tc &guard) const
@@ -1895,6 +1916,15 @@ void goto_coveraget::negating_asserts(const std::string &tgt_spec)
   target_function = old;
 }
 
+// A Python function named after a user source file, not after a bundled
+// model under the VFS root.
+static bool is_user_python_function(const irep_idt &func_name)
+{
+  const std::string prefix = "py:";
+  return has_prefix(func_name, prefix) &&
+         !has_prefix(func_name, prefix + file_operations::ESBMC_VFS_ROOT);
+}
+
 // return true if this function is skipped
 bool goto_coveraget::filter(
   const irep_idt &func_name,
@@ -1906,9 +1936,12 @@ bool goto_coveraget::filter(
 
   // Skip the function that is labelled with "__ESBMC_HIDE"
   // Extended to support Python in addition to Solidity
-  if (
-    goto_program.hide && (config.language.lid == language_idt::SOLIDITY ||
-                          config.language.lid == language_idt::PYTHON))
+  if (!goto_program.hide)
+    return false;
+  if (config.language.lid == language_idt::SOLIDITY)
     return true;
-  return false;
+  // A function of an imported user module is hidden like a model, but the
+  // program's own code is measured (#11176).
+  return config.language.lid == language_idt::PYTHON &&
+         !is_user_python_function(func_name);
 }

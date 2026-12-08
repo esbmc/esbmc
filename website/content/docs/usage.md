@@ -183,6 +183,23 @@ BMC program time: 0.040s
 VERIFICATION SUCCESSFUL
 ```
 
+`--sv-comp`, which the SV-COMP wrapper sets, chooses the configuration for
+concurrent programs itself. After building the GOTO program, ESBMC checks
+whether `main` can start a thread. If it can, and `--termination` is not set,
+ESBMC prints `The program can start a thread: verifying its schedules`, drops
+`--interval-analysis` and `--goto-unwind`, and replaces `--k-induction` with
+`--incremental-bmc` (except when validating a correctness witness). It first
+looks for a violation with the context bound raised from 1 to 3
+(`--falsify-context-bound 3`, unless you give a value or `--multi-property`); a
+violation found there is genuine. The run that follows sets no context bound of
+its own, so its `VERIFICATION SUCCESSFUL` is not limited to schedules with few
+context switches ([#10279](https://github.com/esbmc/esbmc/pull/10279)).
+On a `no-data-race` task, unless it is validating a witness, the wrapper first
+runs [`--static-race-check`](/docs/theory/concurrency#concurrency-properties)
+with a 120-second limit and answers `TRUE` only on its `Static race check: no
+data race` line; any other outcome goes on to the run above
+([#11328](https://github.com/esbmc/esbmc/pull/11328)).
+
 ## Verifying Python Programs
 
 ESBMC has a dedicated Python frontend. See the [Python](/docs/python) section for
@@ -205,10 +222,10 @@ int main() {
 }
 ```
 
-If we call ESBMC as `esbmc main.c --witness-output main.graphml`, where `main.c` is the C program we want to verify, while `main.graphml` stores the counterexample in graphml format, then ESBMC will produce the following output:
+If we call ESBMC as `esbmc main.c --witness-output-graphml main.graphml`, where `main.c` is the C program we want to verify, while `main.graphml` stores the counterexample in graphml format, then ESBMC will produce the following output:
 
 ```sh
-esbmc main.c --witness-output main.graphml
+esbmc main.c --witness-output-graphml main.graphml
 ```
 
 ```xml
@@ -293,6 +310,30 @@ esbmc main.c --witness-output main.graphml
 ```
     
 We recommend reading [Exchange Format for Violation Witnesses and Correctness Witnesses](https://github.com/sosy-lab/sv-witnesses) to obtain further information about violation and correctness witnesses in graphml format.
+
+`--witness-output-yaml PATH` writes the witness in the YAML format instead, and
+`--witness-output NAME` writes both, to `NAME.graphml` and `NAME.yml`. YAML
+witnesses declare `format_version: "2.1"`, except violation witnesses that need
+a `thread_id`, which 2.1 lacks; those declare `"2.4"`. In a violation witness
+for a program that starts threads, each `pthread_create` on the path
+gets a `function_enter` waypoint that registers the new thread, and the
+waypoints of a spawned thread carry its `thread_id`
+([#10766](https://github.com/esbmc/esbmc/pull/10766)). A data-race witness
+marks both racing targets `thread_id: any`
+([#10755](https://github.com/esbmc/esbmc/pull/10755)). In a violation witness, each
+`__VERIFIER_nondet_*()` call on the path gets a `function_return` waypoint at
+the call's closing `)`, with a constraint such as `\result == 2147483647` in
+`ext_c_expression` format.
+
+A correctness witness from a run that proves `__ESBMC_loop_invariant`
+annotations, for example under `--loop-invariant-check`, lists each proved
+invariant as a `loop_invariant` at its loop head. An invariant is left out when
+its base case or inductive step was not discharged, when the run is bounded
+(`--depth`, `--context-bound`, `--partial-loops`, `--no-unwinding-assertions`),
+starts outside `main`, is not C or uses `--ir`, or when the invariant is not
+plain C over unshadowed variables
+([#10874](https://github.com/esbmc/esbmc/pull/10874); see
+[Loop Invariants](/docs/loop-invariants#invariants-in-correctness-witnesses)).
 
 A GraphML trace step that comes from a header or from one of ESBMC's operational
 models is emitted with an `originfile` naming the file it came from, and keeps
@@ -391,7 +432,9 @@ algorithm works, see
 | `--k-induction` | Base case + forward condition + inductive step | Yes |
 
 `--max-k-step N` caps the unwind bound (default 50); `--k-step N` changes the
-increment granularity.
+increment granularity. ESBMC stops with an error if `--k-step` or
+`--base-k-step` is not smaller than `--max-k-step`, or if `--base-k-step` is
+below 1.
 
 ### Extracting a transition system (experimental)
 
@@ -401,9 +444,17 @@ esbmc file.c --ts-check --ts-dump
 ```
 
 `--ts-check` applies the k-induction transformation, recognises a single
-unbounded loop in `main`, and extracts it as a transition system: the initial
-state, a one-iteration step relation, the loop's inputs and the bad-state
-conditions, sliced to what the properties depend on. It prints one `TS-CHECK`
+unbounded loop in `main` (in `ld::scan_loop` for a Ladder Diagram program, which
+has no C `main` ([#10968](https://github.com/esbmc/esbmc/pull/10968))), and
+extracts it as a transition system: the initial state, a one-iteration step
+relation, the loop's inputs and the bad-state conditions, sliced to what the
+properties depend on. Code after the loop is checked in the step that leaves it
+([#11057](https://github.com/esbmc/esbmc/pull/11057)). Under `--ts-check`,
+`--ts-bmc`, `--ts-pdr` or `--ts-btor2`, a C `main` with several loops, or with a
+jump into a loop past its head, is first rewritten into one loop where it can
+be, and ESBMC prints
+`Flattened main into one loop over N cut points`
+([#11115](https://github.com/esbmc/esbmc/pull/11115)). It prints one `TS-CHECK`
 line saying whether extraction succeeded (`TS-CHECK accepted ...` or
 `TS-CHECK rejected`) and stops with `VERIFICATION UNKNOWN`; it proves nothing
 ([#8081](https://github.com/esbmc/esbmc/pull/8081)).
@@ -416,12 +467,24 @@ esbmc file.c --ts-bmc --max-k-step 20
 the step relation one bound at a time, up to `--max-k-step` (or without limit
 under `--unlimited-k-steps`), and reports `VERIFICATION FAILED` with a
 counterexample at the first bound that reaches a bad state. A run that passes
-the last bound without one ends `VERIFICATION UNKNOWN`. A program that is not a
-transition system falls back to the ordinary BMC strategy
-([#8655](https://github.com/esbmc/esbmc/pull/8655)). Related options:
+the last bound without one ends `VERIFICATION UNKNOWN`. A solver that cannot
+decide the code before the loop or a bound stops the run with an error rather
+than a verdict
+([#10947](https://github.com/esbmc/esbmc/pull/10947)). A program that is not a
+transition system ends `VERIFICATION UNKNOWN` unless `--ts-fallback` selects
+another engine ([#8655](https://github.com/esbmc/esbmc/pull/8655)). Related
+options:
 
-- `--ts-no-fallback` — report `VERIFICATION UNKNOWN` instead of falling back
-  when the program is not a transition system.
+- `--ts-fallback <none|bmc|bidirectional>` — what to run when the program is
+  not a transition system, or PDR is inconclusive. `none` (default) reports
+  `VERIFICATION UNKNOWN`, `bmc` runs BMC without the inductive step, and
+  `bidirectional` runs bidirectional k-induction. `--ts-bmc` falls back only
+  when extraction fails. Replaces `--ts-no-fallback`.
+- `--llm-pdr-cti` — when a PDR frame keeps finding counterexamples to
+  induction, ask the `--llm-command` model for lemmas that exclude one, at
+  most `--llm-max-rounds` times. A lemma is kept only if it holds when the
+  loop is first reached and is inductive; the invariant PDR reports is checked
+  again in a fresh solver. Needs a build with `-DENABLE_LLM=On`.
 - `--ts-no-live-filter` — keep every havocked variable as state rather than
   slicing the system to the properties' cone of influence.
 - `--ts-fresh-solver` — solve each bound as one formula in a new solver,
@@ -429,6 +492,42 @@ transition system falls back to the ordinary BMC strategy
 - `--ts-push-pop` — query the incremental solver with push/pop instead of
   assumptions; meant as a cross-check.
 - `--ts-dump` — with any other `--ts` option, also print the extracted system.
+
+```sh
+esbmc file.c --ts-pdr --max-k-step 20
+```
+
+`--ts-pdr` runs IC3/PDR over the extracted system, with `--max-k-step` as the
+limit on the number of frames. It needs every state variable to be a
+bit-vector of at most 64 bits, and bit-vector encoding. A `VERIFICATION
+SUCCESSFUL` verdict is given only after the inductive invariant PDR found passes
+a check in a separate solver; a violation is replayed with BMC before
+`VERIFICATION FAILED` is reported. Anything else ends `VERIFICATION UNKNOWN`. A
+program that is not a transition system falls back to the ordinary BMC
+strategy. `--ts-pdr` cannot be combined with `--ts-bmc`, `--ts-fresh-solver` or
+`--ts-push-pop`.
+
+```sh
+esbmc file.c --ts-btor2 model.btor2
+```
+
+`--ts-btor2` writes the extracted system to a file as a BTOR2 safety problem
+with one `bad` property, for hardware model checkers such as rIC3 or btormc, and
+stops with `VERIFICATION UNKNOWN`. It uses a validity latch rather than a BTOR2
+`constraint`, since a constraint would also have to hold in the violating step
+and would hide a violation followed by a loop exit. Only scalar bit-vector and
+boolean terms are exported: floats, pointers and arrays that remain after
+slicing are rejected with an error. With `--ts-check`, a failed export prints
+`TS-CHECK rejected: BTOR2 export: ...`. A program that is not a transition
+system writes no file and ends `VERIFICATION UNKNOWN` without falling back to
+BMC.
+
+ESBMC stops with an error when `--ts-check`, `--ts-bmc`, `--ts-pdr` or
+`--ts-btor2` is combined with `--termination`
+([#10814](https://github.com/esbmc/esbmc/pull/10814)), or with
+`--k-induction-parallel` or `--incremental-context-bound`, whose drivers run
+before the transition-system strategy and would never reach it
+([#10427](https://github.com/esbmc/esbmc/pull/10427)).
 
 ## Reusing common subexpressions
 
@@ -445,6 +544,59 @@ The available-expressions analysis is sequential, so `--gcse` is skipped with a
 warning on a program that may create threads: another thread can write a
 variable between two reads that the analysis treats as equal
 ([#8072](https://github.com/esbmc/esbmc/pull/8072)).
+
+## Interval-based pruning during symbolic execution
+
+Symbolic execution tracks variable intervals as it runs and stops unwinding a
+loop once the intervals prove the loop exits, which keeps the SMT formula
+smaller. This is on by default; `--no-interval-symex-guard` turns it off. ESBMC
+also turns it off under `--k-induction`, `--k-induction-parallel`,
+`--incremental-bmc`, `--termination`, `--base-case`, `--forward-condition`,
+`--inductive-step` and the function-contract options `--enforce-contract`,
+`--enforce-all-contracts`, `--replace-call-with-contract` and
+`--replace-all-contracts`, whose transformations a single shared interval
+state cannot follow. `--interval-symex-assert`, off by default, also skips
+assertions that the tracked intervals prove true.
+
+## Summarising array loops
+
+Before loops are unwound, ESBMC replaces a counting loop such as
+`for (; i < hi; i++)` whose body only writes `a[i]` (a constant, affine or
+nondet value, possibly under a condition) by its effect: one iteration at a
+nondet index in `[i, hi)`, so every check in the body still applies to each
+index, followed by a single update of the whole array. The loop then needs no
+unwinding, and ESBMC prints `Summarised N array loop(s)`. This is on by default
+([#10563](https://github.com/esbmc/esbmc/pull/10563)):
+
+- `--no-summarize-array-loops` turns it off.
+- `--summarize-array-loops` also summarises counting loops that write no array,
+  such as a loop whose body only asserts, directly or through
+  `__VERIFIER_assert`.
+
+The pass is skipped for programs that may create threads, for coverage runs,
+and under `--uninitialised-vars-check`, `--goto2c`, `--loop-invariant`,
+`--loop-invariant-check`, `--generate-testcase`, `--generate-ctest-testcase` and
+`--generate-pytest-testcase`. A summarised loop leaves no per-iteration steps in
+the counterexample, so test generation skips it to keep the nondet inputs the
+loop reads ([#10825](https://github.com/esbmc/esbmc/pull/10825)).
+
+## Splitting struct variables into fields
+
+Writing one field of a struct normally makes a new value of the whole struct.
+Two opt-in options avoid that for structs whose address is never taken
+([#7521](https://github.com/esbmc/esbmc/issues/7521)):
+
+- `--scalarize-structs` is a GOTO pass that gives each field of such a struct
+  variable a variable of its own, shown as `s.f` in traces. A parameter, an
+  extern, a call result, or a variable assigned an expression that reads it or
+  has another type keeps its struct. The pass does nothing on a program that
+  may create threads ([#10527](https://github.com/esbmc/esbmc/pull/10527)).
+- `--field-sensitive-ssa` (experimental) does the same inside symbolic
+  execution, giving each field of a local, parameter or return slot its own SSA
+  name. It is ignored, with a warning, for programs that may create threads and
+  under `--all-witnesses` and the test-generation options, and it has no effect
+  under `--stack-limit` or `--total-stack-limit`
+  ([#10778](https://github.com/esbmc/esbmc/pull/10778)).
 
 ## Selecting the floating-point rounding mode
 
@@ -482,15 +634,48 @@ long long x = (long long)d;      /* undefined */
 VERIFICATION FAILED
 ```
 
-The existing cast check was gated on `--int-encoding`, so the default bitvector
+The existing cast check was gated on the integer encoding (`--ir`), so the default bitvector
 mode had no check at all and reported `VERIFICATION SUCCESSFUL` here
 ([#7622](https://github.com/esbmc/esbmc/pull/7622)). Truncation is toward zero,
 so the representable operands are exactly `[MIN, MAX + 1)`; a NaN operand fails
 both comparisons, which is correct — that conversion is equally undefined.
 
 `--no-fp-conversion-check` turns just this check off and leaves the rest of
-`--overflow-check` in place. The check is disabled under `--sv-comp`, whose
-no-overflow property covers signed-integer arithmetic only.
+`--overflow-check` in place.
+
+`--overflow-check` also checks that floating-point `+`, `-`, `*` and `/` on
+finite operands do not produce an infinity
+(`arithmetic overflow on floating-point ieee_mul`).
+`--no-fp-overflow-check` turns just that check off; integer overflow is still
+checked. The SV-COMP wrapper passes both `--no-fp-conversion-check` and
+`--no-fp-overflow-check` for the no-overflow property, which covers
+signed-integer arithmetic only; `--sv-comp` on its own disables neither check.
+
+## Taking the address of an array element
+
+C11 6.5.6p8 allows a pointer into an array to point at most one past its last
+element. ESBMC checks this when `&a[i]` is formed, even if the pointer is never
+dereferenced: it claims `0 <= i <= size` for `&a[i]`, and `i < size` when the
+element itself is named, as in `&a[i].f`
+([#10803](https://github.com/esbmc/esbmc/pull/10803)):
+
+```c
+struct { int a[1]; int end; } b;
+int main()
+{
+  int c = 2;
+  int *p = &b.a[c];   /* two past the start of b.a: undefined */
+  return 0;
+}
+```
+
+```
+  FAILED       [main.pointer-arithmetic-out-of-bounds.2]  line 5  pointer arithmetic out of bounds: array upper bound
+```
+
+`--no-pointer-arith-check` turns just this check off, and `--no-bounds-check`
+also disables it. The SV-COMP wrapper turns it off for the memory-safety
+properties. `b.a + 2` is not checked.
 
 ## Function-pointer calls with no target
 
@@ -506,6 +691,37 @@ Use it when the program under verification is the whole program — no dynamic
 loading, no linker-supplied implementations — so a pointer with no compatible
 target genuinely cannot be called. It is off by default because assuming the
 world is closed can prune real behaviour when it is not.
+
+## Arguments of `main`
+
+For `main(int argc, char **argv)`, ESBMC gives `argc` a nondeterministic value
+of at least 1 and backs `argv[0]` to `argv[4]` with separate nondeterministic
+strings of up to 256 bytes, including the null terminator. For
+`main(int argc, char **argv, char **envp)`, the first five `envp` entries are
+backed the same way, and `envp[0]` may be NULL, as it is for an empty
+environment. Two options change the bounds:
+
+- `--argv-max-args N`: number of `argv` (and `envp`) entries backed with
+  strings (default 5).
+- `--argv-max-strlen N`: maximum length of each backed string, including the
+  null terminator (default 256).
+
+Reading an `argv` entry past the bound is reported as an invalid-pointer dereference
+even when the real program would read a valid string, so raise
+`--argv-max-args` if the program reads more arguments. Higher values make the
+SMT formula larger.
+
+```c
+int main(int argc, char **argv)
+{
+  if (argc == 6)
+    return argv[4][0] + argv[5][0];
+  return 0;
+}
+```
+
+`esbmc file.c` reports `dereference failure: invalid pointer` on `argv[5]`;
+`esbmc file.c --argv-max-args 6` reports `VERIFICATION SUCCESSFUL`.
 
 ## Verifying modules that span multiple files
 
@@ -570,7 +786,11 @@ VERIFICATION FAILED
 
 `--binary` reads a goto-binary instead of source code, including one written by
 CBMC or by a tool built on it, such as Kani. ESBMC's own additions are linked in
-unless `--no-cprover-additions` is given.
+unless `--no-cprover-additions` is given. With the additions linked, the
+binary needs an entry point: `__CPROVER__start`, which goto-cc writes, or a
+harness named with `--function`. Without either, ESBMC stops with `CBMC
+goto-binary has no entry point`
+([#11366](https://github.com/esbmc/esbmc/pull/11366)).
 
 Kani tags its informational assertions with the `reachability_check` and
 `cover` property classes; CBMC reports them as failures and Kani's driver
@@ -583,11 +803,66 @@ esbmc harness.goto --binary --function <harness> \
   --ignore-property-class reachability_check --ignore-property-class cover
 ```
 
+`--report-property-class CLASS` (`reachability_check` or `cover`, repeatable)
+checks those assertions instead and lists them after the property table, apart
+from the verdict: a reachability check as `REACHABLE` or `UNREACHABLE`, a cover
+as `SATISFIED` or `UNSATISFIABLE`, and either as `UNDECIDED` when the run could
+not settle it. An `UNREACHABLE` or `UNSATISFIABLE` answer becomes `UNDECIDED`
+when not every path was explored, for example when a loop was cut at the
+unwinding bound. The flag implies `--multi-property` and needs a single BMC
+run: it is refused with k-induction and the other verification strategies,
+with the coverage modes, `--ltl` and `--dead-code-check`, and for a class that
+is also given to `--ignore-property-class`
+([#10877](https://github.com/esbmc/esbmc/pull/10877)):
+
+```sh
+esbmc harness.goto --binary --function <harness> --unwind 10 \
+  --report-property-class reachability_check --report-property-class cover
+```
+
+ESBMC changes two defaults for a CBMC goto-binary that comes from Kani:
+
+- If a symbol in the binary is named with Kani's `__KANI_` prefix, ESBMC
+  assumes that `malloc` and `realloc` succeed, as Kani's own CBMC run does, under
+  every strategy. Paths on which an allocation of a feasible size returns NULL
+  are therefore not explored ([#10975](https://github.com/esbmc/esbmc/pull/10975)).
+- If the binary contains the text `__KANI_` and the command line chooses no
+  strategy, unwinding bound (`--unwind`, `--unwindset`), `--multi-property`,
+  `--report-property-class`, `--loop-invariant`, `--synthesise-loop-invariants`,
+  `--llm-invariants`, `--incremental-context-bound`, `--dead-code-check`,
+  coverage mode, print-only mode or witness validation, ESBMC verifies by
+  `--k-induction --unlimited-k-steps
+  --max-inductive-step 3`. `--max-k-step` and `--max-inductive-step` override
+  their part; without `--max-k-step` the run is bounded only by `--timeout`
+  ([#10942](https://github.com/esbmc/esbmc/pull/10942)). If the binary also
+  carries a loop contract, ESBMC uses `--loop-invariant-check --incremental-bmc`
+  instead, which cuts each contracted loop at its invariant and unwinds the
+  other loops ([#11077](https://github.com/esbmc/esbmc/pull/11077)). ESBMC logs
+  which default it chose, e.g. `Kani goto-binary: verifying by k-induction`.
+
+goto-cc and Kani store a loop contract's invariant on the loop's back edge.
+Under `--loop-invariant`, `--loop-invariant-check` or
+`--synthesise-loop-invariants`, ESBMC applies it as it would an
+`__ESBMC_loop_invariant` (see [Loop Invariants](/docs/loop-invariants)); without
+those flags the loop is unwound as before. An invariant that uses
+`__CPROVER_loop_entry` or `__CPROVER_old`, that ESBMC cannot convert, or whose
+side effect not every evaluation reaches, is dropped with a warning, and its
+loop is handled as if it had none
+([#11017](https://github.com/esbmc/esbmc/pull/11017),
+[#11055](https://github.com/esbmc/esbmc/pull/11055)).
+
 `--reserve-first-page` places no object below address 4096, as CBMC does, so a
-pointer made from a small integer never aliases a real object. It is off by
-default, because some SV-COMP harnesses accept an allocation only at a low
-address; a Kani or verify-rust-std run needs it
-([#8288](https://github.com/esbmc/esbmc/pull/8288)).
+pointer made from a small integer never aliases a real object
+([#8288](https://github.com/esbmc/esbmc/pull/8288)). ESBMC turns it on for every
+CBMC goto-binary ([#10910](https://github.com/esbmc/esbmc/pull/10910)); for
+other input it is off by default, because some SV-COMP harnesses accept an
+allocation only at a low address.
+
+CBMC adds no implicit alignment check on a dereference; a producer that needs
+one asserts it in the binary, as Kani does. On a CBMC goto-binary ESBMC
+therefore leaves out most of its own implicit alignment claims, while keeping
+the assertions the binary carries
+([#10902](https://github.com/esbmc/esbmc/pull/10902)).
 
 ## Checking `restrict` pointer aliasing
 
@@ -717,6 +992,49 @@ under the bound is not mistaken for a proved one
 ** 0 of 2 properties failed, 2 passed (1 never reached)
 ```
 
+Each id has the form `<function>.<class>.<n>`, numbered per function and
+property class in source order. `--claim N` checks only the claim that
+`--show-claims` lists as `Claim N`, and the table names it by the id it has in
+a full run ([#11278](https://github.com/esbmc/esbmc/pull/11278)). The two
+numberings differ, since `--show-claims` counts every claim: `--claim 3` can
+report `[main.division-by-zero.1]`.
+
+## Showing the calls behind a violation
+
+`--show-stacktrace` prints the call stack at the violated property.
+`--show-funccall-trace` instead prints every function call on the
+counterexample path, in the order the calls were made, including calls that had
+already returned:
+
+```c
+#include <assert.h>
+int nondet_int(void);
+int g;
+void setup(int v) { g = v; }
+void check(void) { assert(g != 3); }
+int main(void)
+{
+  setup(nondet_int());
+  check();
+  return 0;
+}
+```
+
+```sh
+esbmc file.c --show-funccall-trace
+```
+
+```
+Violated property:
+  file file.c line 5 column 20 function check
+  assertion g != 3
+  g != 3
+Function call trace:
+  main at file file.c line 6 column 1
+  setup at file file.c line 8 column 3 function main
+  check at file file.c line 9 column 3 function main
+```
+
 ## Bounding the stack
 
 ```sh
@@ -755,6 +1073,8 @@ continues until all bugs are found. Relevant options:
 - `--all-witnesses` — after a property is violated, enumerate further inputs that also violate it (implies `--multi-property`; see below).
 - `--max-witnesses N` — cap witnesses per property (default 16; 0 = unlimited).
 - `--full-traces` — print every trace state per witness instead of the 50 nearest the failure (only meaningful with `--all-witnesses`).
+- `--parallel-solving`: solve the VCCs in parallel on a bounded pool of worker threads (implies `--multi-property`). It cannot be combined with `--smt-during-symex` or the flags that imply it (`--smt-thread-guard`, `--smt-symex-guard`, `--smt-symex-assert`, `--smt-symex-assume`); ESBMC stops with an error instead.
+- `--parallel-solving-threads N` — solve at most `N` VCCs at once under `--parallel-solving`. The default is one per CPU the process may run on, which on Linux follows its CPU affinity mask (as set by `taskset` or BenchExec) but not a cgroup CPU quota; a value below 1 means 1. Each worker holds its own solver, so fewer threads use less memory ([#11047](https://github.com/esbmc/esbmc/pull/11047), [#11064](https://github.com/esbmc/esbmc/pull/11064)).
 
 A claim the solver never decided — an error, or a formula handed off without an
 answer under `--smt-formula-only` — is no longer folded into
@@ -852,16 +1172,36 @@ equivalence class is excluded as a whole; other values use bit-pattern equality,
 so `+0` and `-0` are distinct). The footer states why enumeration stopped; only
 *UNSAT after N* means the witness set is complete.
 
+The inputs include a nondet value that reaches the claim only through an
+assumption, assertion or branch guard on the trace outside library code, such as
+an array element or
+struct member whose store symbolic execution sliced away
+([#10927](https://github.com/esbmc/esbmc/pull/10927)). An array or struct input
+is blocked element by element, and a multi-dimensional array is printed by rows,
+e.g. `[0] = { { 0, 1, 2 }, { 10, 11, 12 } }`. Where the solver cannot return
+the whole value, ESBMC warns that the model value is incomplete and shows the
+rest as zero; witnesses that differ only there may repeat
+([#11267](https://github.com/esbmc/esbmc/pull/11267)).
+
 **Implementation notes.** Blocking clauses are scoped to a single SMT context
 frame (`push_ctx`/`pop_ctx`) per claim, so the feature is safe under
-`--smt-during-symex` and does not leak between claims. Machine-readable artifacts
-(`--cex-output`, `--generate-testcase`, `--generate-html-report`,
-`--generate-json-report`, `--witness-output-graphml`, `--witness-output-yaml`)
-fan out per witness using the `<phase>-k<K>-<N>-<file>` prefix scheme —
-`<phase>` is the verification phase (`base`/`fwd`/`indstep`/`bmc`), `<K>` the
-unwind bound, and `<N>` a decimal increasing from zero — one file per witness,
-so it is also safe under `--parallel-solving`, and counterexamples found in
-different k-induction phases or k-steps do not overwrite each other. Enumeration is skipped during the
+`--smt-during-symex` and does not leak between claims. Under `--multi-property`
+each counterexample gets a witness id `<phase>-k<K>-<N>` — `<phase>` is the
+verification phase (`base`/`fwd`/`bmc`), `<K>` the unwind bound, and `<N>` a
+decimal increasing from zero — and the machine-readable artifacts are named
+after it, one file per witness: `--cex-output`, `--witness-output-graphml` and
+`--witness-output-yaml` prefix the file name with `<id>-`,
+`--generate-testcase` writes `testcase-<id>.xml` and `--generate-html-report`
+writes `report-<id>.html`. `--generate-json-report` instead appends one entry
+per witness to `report.json` in the current directory, with the witness id in
+its `id` field (`"1"` outside `--multi-property`)
+([#11299](https://github.com/esbmc/esbmc/pull/11299)); an existing,
+well-formed `report.json` is appended to, not replaced. The append is
+serialised, so no
+entry is lost under `--parallel-solving`, although entries then appear in the
+order the claims finish ([#11155](https://github.com/esbmc/esbmc/pull/11155)).
+Counterexamples found in different k-induction phases or k-steps do not
+overwrite each other. Enumeration is skipped during the
 inductive step of k-induction (a SAT result there means UNKNOWN, not a real
 counterexample).
 
@@ -901,6 +1241,14 @@ It hides genuine API misuse the models report, so it is off by default. It also
 leaves the checks ESBMC *generates* inside model code (those are controlled by
 `--no-standard-checks`), renumbers `--claim` indices, and is unsupported for
 Python.
+
+## Writing the output to a file
+
+`--file-output FILE` writes ESBMC's messages to `FILE` instead of the terminal.
+This includes what the clang frontend prints, such as compiler warnings and the
+`-v` output shown under `--verbosity clang:9`. A path that cannot be opened is
+reported as `ERROR: Cannot open FILE` and the run stops
+([#10781](https://github.com/esbmc/esbmc/pull/10781)).
 
 ## When an option value swallows another option
 
@@ -943,7 +1291,8 @@ one-shot batch mode:
 | Boolector | `--boolector` |
 | Z3 | `--z3` |
 | MathSAT | `--mathsat` |
-| CVC4 | `--cvc` |
+| CVC4 | `--cvc4` (or `--cvc`) |
+| CVC5 | `--cvc5` |
 | Yices | `--yices` |
 | SMTLIB | `--smtlib --smtlib-solver-prog CMD` |
 | Bitwuzllob | `--bitwuzllob` |
@@ -973,7 +1322,14 @@ bit-vector lowering on any backend, which is the encoding to reach for when a
 property depends on the sign of a NaN: the theory cannot represent it
 ([#7021](https://github.com/esbmc/esbmc/issues/7021)). `fmod`, `remainder` and
 `remquo` are always lowered through a bit-vector round-trip, since the theory's
-`fp.rem` is far slower to solve.
+`fp.rem` is far slower to solve. When reachable code uses a floating-point
+format the selected solver cannot build natively, such as the 96-bit
+`long double` of `--32 --i386-linux` under Bitwuzla, ESBMC switches that run to
+the bit-vector lowering and says so:
+
+```
+The program uses a floating-point format bitwuzla does not support natively; encoding floating-point as bit-vectors
+```
 
 An alternative default solver can be set with `--default-solver SOLVER` (the
 name without the `--`), which suits a shell alias or the `ESBMC_OPTS`

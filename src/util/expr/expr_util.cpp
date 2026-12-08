@@ -10,6 +10,22 @@ exprt gen_zero(const typet &type)
   return gen_zero(type, false);
 }
 
+static exprt gen_zero_array(const typet &type, bool array_as_array_of)
+{
+  // A VLA (C23 `int a[n] = {}`) has no constant size to enumerate.
+  const exprt &size = to_array_type(type).size();
+  if (
+    array_as_array_of || size.id() == "infinity" ||
+    (size.is_not_nil() && !size.is_constant()))
+    return array_of_exprt(gen_zero(type.subtype(), true), type);
+
+  exprt result("constant", type);
+  const BigInt n = string2integer(size.value().as_string(), 2);
+  for (uint64_t i = 0; i < n.to_uint64(); i++)
+    result.copy_to_operands(gen_zero(type.subtype(), array_as_array_of));
+  return result;
+}
+
 exprt gen_zero(const typet &type, bool array_as_array_of)
 {
   exprt result;
@@ -52,20 +68,7 @@ exprt gen_zero(const typet &type, bool array_as_array_of)
       result.copy_to_operands(gen_zero(comp.type(), array_as_array_of));
   }
   else if (type_id == "array")
-  {
-    if (array_as_array_of || to_array_type(type).size().id() == "infinity")
-    {
-      result = array_of_exprt(gen_zero(type.subtype(), true), type);
-    }
-    else
-    {
-      array_typet arr_type = to_array_type(type);
-
-      BigInt size = string2integer(arr_type.size().value().as_string(), 2);
-      for (uint64_t i = 0; i < size.to_uint64(); i++)
-        result.copy_to_operands(gen_zero(type.subtype(), array_as_array_of));
-    }
-  }
+    result = gen_zero_array(type, array_as_array_of);
   else if (type_id == "vector")
   {
     vector_typet vec = to_vector_type(type);
@@ -275,4 +278,34 @@ bool expr_has_floatbv(const exprt &src)
   auto t = src.type();
   return t.is_vector() ? to_vector_type(t).subtype().is_floatbv()
                        : t.is_floatbv();
+}
+
+bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
+{
+  if (e.is_symbol())
+    return ids.count(e.identifier()) != 0;
+  forall_operands (it, e)
+    if (mentions_symbol(*it, ids))
+      return true;
+  return false;
+}
+
+const exprt *find_constructor_call(const exprt &e)
+{
+  if (
+    e.id() == "sideeffect" && e.statement() == "function_call" &&
+    e.get_bool("constructor"))
+    return &e;
+
+  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
+    if (
+      const exprt *c =
+        find_constructor_call(static_cast<const exprt &>(e.initializer())))
+      return c;
+
+  forall_operands (it, e)
+    if (const exprt *c = find_constructor_call(*it))
+      return c;
+
+  return nullptr;
 }

@@ -1,0 +1,2 @@
+regression/esbmc-unix/partial_order_reject_pointer_address_init
+regression/esbmc-unix/partial_order_reject_pointer_address_static

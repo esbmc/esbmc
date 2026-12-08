@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a thread result that is a pointer other than NULL yet, at file .*main\.c line 7 column 3 function worker$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

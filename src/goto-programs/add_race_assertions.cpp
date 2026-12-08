@@ -7,6 +7,7 @@
 #include <util/expr/expr_util.h>
 #include <util/irep/migrate.h>
 #include <irep2/irep2_guard.h>
+#include <irep2/irep2_utils.h>
 #include <util/base/prefix.h>
 #include <util/irep/std_expr.h>
 #include <util/symtab/symbol_generator.h>
@@ -59,7 +60,7 @@ void w_guardst::add_initialization(goto_programt &goto_program)
   new_symbol.name = new_symbol.id;
   set_symbol_type(new_symbol, flag_type);
   new_symbol.static_lifetime = true;
-  new_symbol.set_value(migrate_expr_back(all_false));
+  new_symbol.set_value(all_false);
   const symbolt &flag = *context.move_symbol_to_context(new_symbol);
 
   expr2tc flag_symbol;
@@ -71,53 +72,24 @@ void w_guardst::add_initialization(goto_programt &goto_program)
   t->code = code_assign2tc(flag_symbol, all_false);
 }
 
-// Collect the root symbol of every object whose address is taken in `expr`,
-// recording it in `out`. The root is obtained by walking through member, index
-// and typecast selectors (`&s.f` -> s, `&a[k]` -> a, `&(T)x` -> x); a
-// dereference under address-of (`&*p`) yields no new escapee because it just
-// re-forms an existing pointer.
-static void
-collect_address_taken(const expr2tc &expr, rw_sett::shared_localst &out)
+// The operational models' own bookkeeping (thread counters, join waiters, end
+// values). The program cannot name these objects, so a flag set on one is only
+// observed through a pointer the solver aims at it. pthread_trampoline writes
+// them in an atomic region that ends the thread, so the deferred reset never
+// runs and the flag would stay set for the rest of the run.
+static bool is_model_internal(const expr2tc &access, const namespacet &ns)
 {
-  if (is_nil_expr(expr))
-    return;
-
-  if (is_address_of2t(expr))
-  {
-    expr2tc obj = to_address_of2t(expr).ptr_obj;
-    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
-    {
-      if (is_member2t(obj))
-        obj = to_member2t(obj).source_value;
-      else if (is_index2t(obj))
-        obj = to_index2t(obj).source_value;
-      else
-        obj = to_typecast2t(obj).from;
-    }
-    if (is_symbol2t(obj))
-      out.insert(to_symbol2t(obj).thename);
-  }
-
-  expr->foreach_operand(
-    [&out](const expr2tc &op) { collect_address_taken(op, out); });
+  const expr2tc root = root_symbol(access);
+  if (is_nil_expr(root))
+    return false;
+  const symbolt *s = ns.lookup(to_symbol2t(root).thename);
+  return s && has_prefix(id2string(s->name), "__ESBMC_");
 }
 
-// Root symbol an lvalue denotes, looking through the selectors that do not
-// change which object is written (`s.f` -> s, `a[k]` -> a, `(T)x` -> x). A
-// dereference yields nil: `*p = &x` names no statically-known destination.
-static expr2tc lvalue_root(const expr2tc &e)
+static bool
+flags_atomic_write(const rw_sett::entryt &entry, const namespacet &ns)
 {
-  expr2tc obj = e;
-  while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
-  {
-    if (is_member2t(obj))
-      obj = to_member2t(obj).source_value;
-    else if (is_index2t(obj))
-      obj = to_index2t(obj).source_value;
-    else
-      obj = to_typecast2t(obj).from;
-  }
-  return is_symbol2t(obj) ? obj : expr2tc();
+  return entry.w && !is_model_internal(entry.original_expr, ns);
 }
 
 // A stack local becomes shared between threads when its address reaches a newly
@@ -150,7 +122,7 @@ static void collect_thread_escaped_locals(
       std::string::npos)
       continue;
     for (const expr2tc &arg : call.operands)
-      collect_address_taken(arg, out);
+      get_address_taken(arg, out);
   }
 
   /* Propagate through stores until nothing new escapes. Bounded by the number
@@ -165,7 +137,7 @@ static void collect_thread_escaped_locals(
         continue;
       const code_assign2t &a = to_code_assign2t(i_it->code);
 
-      const expr2tc dest = lvalue_root(a.target);
+      const expr2tc dest = root_symbol(a.target);
       if (!is_nil_expr(dest))
       {
         const irep_idt &dname = to_symbol2t(dest).thename;
@@ -180,28 +152,12 @@ static void collect_thread_escaped_locals(
        * the alternative is to drop the store, which loses the race outright. */
 
       rw_sett::shared_localst taken;
-      collect_address_taken(a.source, taken);
+      get_address_taken(a.source, taken);
       for (const irep_idt &n : taken)
         if (out.insert(n).second)
           changed = true;
     }
   }
-}
-
-// Does `e` mention symbol `name` as a value (not merely as the object of an
-// address-of)? Used to see a pointer parameter being stored somewhere.
-static bool mentions_symbol(const expr2tc &e, const irep_idt &name)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_symbol2t(e) && to_symbol2t(e).thename == name)
-    return true;
-  bool found = false;
-  e->foreach_operand([&](const expr2tc &op) {
-    if (!found)
-      found = mentions_symbol(op, name);
-  });
-  return found;
 }
 
 // Parameter positions whose incoming pointer a function parks somewhere a
@@ -248,7 +204,7 @@ static escaping_paramst compute_escaping_params(
             if (!mentions_symbol(a.source, pnames[i]))
               continue;
             /* A nil root is a store through a pointer: destination unknown. */
-            const expr2tc dest = lvalue_root(a.target);
+            const expr2tc dest = root_symbol(a.target);
             if (is_nil_expr(dest))
               escapes = true;
             else
@@ -307,7 +263,7 @@ static void collect_escapes_through_calls(
         continue;
       for (unsigned j = 0; j < c.operands.size(); j++)
         if (cit->second.count(j))
-          collect_address_taken(c.operands[j], out);
+          get_address_taken(c.operands[j], out);
     }
   }
 }
@@ -783,7 +739,8 @@ void add_race_assertions(
         i_it++;
 
         // set the write flag(s) immediately before the original write -- set
-        forall_rw_set_entries(e_it, rw_set) if (e_it->second.w)
+        forall_rw_set_entries(
+          e_it, rw_set) if (flags_atomic_write(e_it->second, ns))
         {
           const expr2tc guard_expr = w_guards.get_w_guard_expr(e_it->second);
 

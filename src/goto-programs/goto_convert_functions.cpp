@@ -27,7 +27,7 @@ void goto_convert_functionst::goto_convert()
 
   symbol_listt symbol_list;
   context.Foreach_operand_in_order([&symbol_list](symbolt &s) {
-    if (!s.is_type && s.get_type().is_code())
+    if (!s.is_type && is_code_type(migrate_symbol_type(s)))
       symbol_list.push_back(&s);
   });
 
@@ -100,6 +100,16 @@ void goto_convert_functionst::add_return(
 
 // Stamp `loc` onto every value-level sub-expression of `expr` that lacks a
 // source location (used by restore_value_locations below).
+/// Whether convert_decl must handle a declaration of type \p t: code, an
+/// array, or a pointer to an array (#11094).
+static bool decl_needs_legacy_type(const typet &t)
+{
+  const typet *pointee = &t;
+  while (pointee->is_pointer())
+    pointee = &pointee->subtype();
+  return t.is_code() || pointee->is_array();
+}
+
 static void stamp_value_locations(exprt &expr, const locationt &loc)
 {
   // Read this node's OWN location (const overload, non-recursive); the mutable
@@ -457,6 +467,18 @@ static const locationt &statement_location(const expr2tc &code2)
     return to_code_cpp_throw2t(code2).location;
   case expr2t::code_cpp_catch_id:
     return to_code_cpp_catch2t(code2).location;
+  case expr2t::code_dead_id:
+    return to_code_dead2t(code2).location;
+  case expr2t::code_printf_id:
+    return to_code_printf2t(code2).location;
+  case expr2t::code_free_id:
+    return to_code_free2t(code2).location;
+  case expr2t::code_asm_id:
+    return to_code_asm2t(code2).location;
+  case expr2t::code_cpp_delete_id:
+    return to_code_cpp_delete2t(code2).location;
+  case expr2t::code_cpp_del_array_id:
+    return to_code_cpp_del_array2t(code2).location;
   default:
     return static_cast<const locationt &>(get_nil_irep());
   }
@@ -494,9 +516,9 @@ static const locationt &statement_location(const expr2tc &code2)
 // arguments (a single FUNCTION_CALL; the return-unused requirement means
 // do_function_call's temp-symbol machinery is never entered, so this kind
 // carries no shared-counter byte-identity risk), an expression statement whose
-// operand is a code cpp-throw (a `throw ...;`), which is delegated to the
-// legacy convert() exactly as convert_expression's is_code branch does so a
-// throw no longer forces a whole-function fallback, a throw in statement
+// operand is code (in practice a cpp-throw, `throw ...;`), which is delegated
+// to the legacy convert() exactly as convert_expression's is_code branch does
+// so it no longer forces a whole-function fallback, a throw in statement
 // position (code_cpp_throw2t), delegated the same way, and a source-level
 // try/catch (code_cpp_catch2t), delegated to the legacy convert()/convert_catch
 // so the statements around it convert natively. Each reads its own code_*2t
@@ -528,6 +550,25 @@ bool goto_convert_functionst::convert_native_full_expression(
     destroy_full_expression_temporaries(
       stack_size, to_code_expression2t(code2).location, dest);
   return true;
+}
+
+// Statements convert_native_rec has no arm for and hands to convert(), which
+// copies as DEAD/OTHER. A cpp delete statement is already in its post-convert
+// form here: convert_cpp_delete re-emits it as the same OTHER instruction.
+static bool is_delegated_code(const expr2tc &code2)
+{
+  switch (code2->expr_id)
+  {
+  case expr2t::code_dead_id:
+  case expr2t::code_printf_id:
+  case expr2t::code_free_id:
+  case expr2t::code_asm_id:
+  case expr2t::code_cpp_delete_id:
+  case expr2t::code_cpp_del_array_id:
+    return true;
+  default:
+    return false;
+  }
 }
 
 bool goto_convert_functionst::convert_native_rec(
@@ -611,8 +652,7 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     };
 
-    exprt lhs = migrate_expr_back(assign.target);
-    if (has_sideeffect(lhs) || lhs.id() == "if")
+    if (has_sideeffect(assign.target) || is_if2t(assign.target))
       return delegate_to_legacy();
 
     // convert_assign()'s function-call special case (goto_convert.cpp)
@@ -651,6 +691,7 @@ bool goto_convert_functionst::convert_native_rec(
       for (const expr2tc &arg : se.arguments)
         args_legacy.push_back(migrate_expr_back(arg));
 
+      exprt lhs = migrate_expr_back(assign.target);
       do_function_call(
         lhs, function_legacy, args_legacy, assign.location, dest);
       return true;
@@ -663,7 +704,7 @@ bool goto_convert_functionst::convert_native_rec(
     // migrate_expr anyway), the source is not a code-typed statement, and
     // neither side touches a C11 _Atomic object (which would take the
     // convert_assign_atomic path). Decide with the exact predicates
-    // convert_assign uses, on a throwaway legacy view of the two operands; any
+    // convert_assign uses, applied to the IREP2 operands; any
     // richer shape falls back so flag-on stays byte-identical to flag-off.
     //
     // A top-level ternary is the one non-side-effect shape remove_sideeffects
@@ -672,10 +713,10 @@ bool goto_convert_functionst::convert_native_rec(
     // --validate-violation-witness it lowers `c ? a : b` to a DECL/IF/GOTO
     // branch, which a single ASSIGN would not reproduce. Mirror that exact
     // entry condition so we fall back on it.
-    exprt rhs = migrate_expr_back(assign.source);
     if (
-      has_sideeffect(rhs) || rhs.id() == "if" || rhs.type().is_code() ||
-      is_atomic_symbol(lhs, ns) || has_atomic_read(rhs, ns))
+      has_sideeffect(assign.source) || is_if2t(assign.source) ||
+      is_code_type(assign.source->type) ||
+      is_atomic_symbol(assign.target, ns) || has_atomic_read(assign.source, ns))
       return delegate_to_legacy();
 
     // For side-effect-free operands the instruction convert_assign emits is
@@ -710,24 +751,18 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     }
 
-    // convert_expression re-dispatches a code-typed operand straight through
-    // the legacy convert(): the --irep2-bodies round-trip lowers an
-    // expression-position side_effect_exprt("cpp-throw") to its code form
-    // codet("cpp-throw"), the only code shape that reaches here (migrate.cpp).
-    // Reproduce that delegation for cpp-throw so a throw statement no longer
-    // forces a whole-function fallback -- convert()'s convert_throw owns the
-    // C++ stack unwind and the throw-object side-effect lowering. The codet's
-    // own location already comes from migrate_expr_back (code_cpp_throw2t
-    // .location); what the round-trip drops is the location on its thrown-value
-    // operands, which convert_throw reads when lowering a thrown temporary.
-    // Run the same restore_value_locations pass the legacy path applies to the
-    // round-tripped body -- it pushes the enclosing statement location down
-    // onto those operands without touching the codet's own location. Any other
-    // code operand is unexpected here; fall back.
+    // convert_expression re-dispatches a code-typed operand, of any statement
+    // kind, straight through the legacy convert(); do the same. The common
+    // case is the --irep2-bodies round-trip lowering an expression-position
+    // side_effect_exprt("cpp-throw") to its code form codet("cpp-throw")
+    // (migrate.cpp), where convert()'s convert_throw owns the C++ stack unwind
+    // and the throw-object side-effect lowering. The codet's own location
+    // comes from migrate_expr_back; what the round-trip drops is the location
+    // on its value operands. Run the same restore_value_locations pass the
+    // legacy path applies to the round-tripped body: on that path the pass
+    // reaches this operand with this statement's effective location.
     if (op.is_code())
     {
-      if (op.statement() != "cpp-throw")
-        return false;
       restore_value_locations(
         op, effective_location(expr_stmt.location, inherited));
       convert(to_code(op), dest);
@@ -793,7 +828,10 @@ bool goto_convert_functionst::convert_native_rec(
 
     symbolt *s = context.find_symbol(decl.value);
     if (s == nullptr)
-      return false;
+    {
+      log_error("decl of `{}' has no symbol", id2string(decl.value));
+      abort();
+    }
 
     auto delegate_to_legacy = [&]() {
       exprt op = migrate_expr_back(code2);
@@ -802,17 +840,18 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     };
 
-    // Delegate the two convert_decl shapes this handler does not reproduce
+    // Delegate the convert_decl shapes this handler does not reproduce
     // natively:
     //  - a static-lifetime or code-typed symbol is a no-op SKIP,
     //  - an array type may be a VLA needing rewrite_vla_decl / a dynamic-size
-    //    generator — exclude all arrays conservatively.
+    //    generator — exclude all arrays conservatively,
+    //  - a pointer to an array may point to a VLA, whose bounds convert_decl
+    //    checks.
     // A destructible type or an initializer needing lowering is delegated the
     // same way just below; everything else is convert_decl's plain path
     // (a DECL, an optional side-effect-free ASSIGN, and one scope-exit
     // code_dead) reproduced natively after that.
-    if (
-      s->static_lifetime || s->get_type().is_code() || s->get_type().is_array())
+    if (s->static_lifetime || decl_needs_legacy_type(s->get_type()))
       return delegate_to_legacy();
 
     exprt initializer = is_nil_expr(decl.init) ? static_cast<exprt>(nil_exprt())
@@ -861,9 +900,8 @@ bool goto_convert_functionst::convert_native_rec(
     if (initializer.is_not_nil())
     {
       code_assignt assign(var, initializer);
-      // The DECL above keeps its nil location: convert_decl emits it before the
-      // mutable access emitted_location reproduces.
-      assign.location() = emitted_location(decl.location);
+      // Nil stays nil: convert_decl_initializer reads it via a const codet.
+      assign.location() = decl.location;
       copy(assign, ASSIGN, dest);
     }
 
@@ -1158,7 +1196,9 @@ bool goto_convert_functionst::convert_native_rec(
       t->location = location;
     }
     goto_programt::targett v = tmp_branch.instructions.begin();
+    const bool operand = v->location.is_short_circuit_operand();
     v->location = location;
+    v->location.set_short_circuit_operand(operand);
 
     goto_programt tmp_y;
     goto_programt::targett y = tmp_y.add_instruction();
@@ -1212,6 +1252,12 @@ bool goto_convert_functionst::convert_native_rec(
 
     const locationt &here = effective_location(dw.location, inherited);
 
+    // A body that does not convert natively, or an empty or scope-leaking one,
+    // delegates the loop to convert_dowhile, as the while arm does.
+    unsigned tmp_before = tmp_symbol.counter;
+    irep_idt ctx_before = context.mark();
+    targetst targets_before = targets;
+
     // convert_dowhile lowers the condition with remove_sideeffects before it
     // saves the break/continue targets, and makes the first instruction that
     // emits the continue target. Keep both: the lowering may allocate from the
@@ -1262,8 +1308,13 @@ bool goto_convert_functionst::convert_native_rec(
       !body_ok || tmp_w.instructions.empty() ||
       targets.destructor_stack.size() != stack_before_body.size())
     {
-      targets.destructor_stack = stack_before_body;
-      return false;
+      tmp_symbol.counter = tmp_before;
+      context.erase_since(ctx_before);
+      targets = targets_before;
+      exprt op = migrate_expr_back(code2);
+      restore_value_locations(op, here);
+      convert(to_code(op), dest);
+      return true;
     }
 
     y->make_goto(tmp_w.instructions.begin());
@@ -1297,10 +1348,14 @@ bool goto_convert_functionst::convert_native_rec(
   {
     const code_for2t &f = to_code_for2t(code2);
 
-    // A condition-less `for(;;)` is excluded: legacy migrates the nil operand
-    // straight into the guard.
+    // Every frontend gives `for(;;)` a true condition. convert_for would
+    // migrate a nil one into an `IF !nil` guard that later passes dereference
+    // (docs/roadmap/frontends-to-irep2.md §85).
     if (is_nil_expr(f.cond))
-      return false;
+    {
+      log_error("for without condition");
+      abort();
+    }
 
     const locationt &here = effective_location(f.location, inherited);
     // As for the while body: any sub-conversion that fails delegates the whole
@@ -1454,7 +1509,11 @@ bool goto_convert_functionst::convert_native_rec(
     // d: Pd;
     // z: ;                   <-- break target, and default when there is none
 
-    dest.add_instruction()->make_location(sw.location);
+    // A body that does not convert natively, or leaks a scope-exit entry,
+    // delegates the switch to convert_switch, as the do-while arm does.
+    unsigned tmp_before = tmp_symbol.counter;
+    irep_idt ctx_before = context.mark();
+    targetst targets_before = targets;
 
     // convert_switch lowers the value with remove_sideeffects before it saves
     // the break/default/case targets, and the guards then compare against the
@@ -1489,9 +1548,13 @@ bool goto_convert_functionst::convert_native_rec(
 
     if (!body_ok || targets.destructor_stack.size() != stack_before.size())
     {
-      old_targets.restore(targets);
-      targets.destructor_stack = stack_before;
-      return false;
+      tmp_symbol.counter = tmp_before;
+      context.erase_since(ctx_before);
+      targets = targets_before;
+      exprt op = migrate_expr_back(code2);
+      restore_value_locations(op, here);
+      convert(to_code(op), dest);
+      return true;
     }
 
     goto_programt tmp_cases, stubs;
@@ -1516,11 +1579,14 @@ bool goto_convert_functionst::convert_native_rec(
         }
     }
 
+    evaluate_unguarded_switch_value(argument, sw.location, tmp_cases);
+
     goto_programt::targett d_jump = tmp_cases.add_instruction();
     d_jump->make_goto(case_entry(
       targets.default_target, stack_before.size(), sw.location, stubs));
     d_jump->location = targets.default_target->location;
 
+    dest.add_instruction()->make_location(sw.location);
     dest.destructive_append(sideeffects);
     dest.destructive_append(tmp_cases);
     dest.destructive_append(stubs);
@@ -1574,10 +1640,11 @@ bool goto_convert_functionst::convert_native_rec(
   {
     const code_break2t &b = to_code_break2t(code2);
 
-    // A break outside a loop or switch shouldn't reach here, but stay defensive
-    // rather than trust the invariant.
     if (!targets.break_set)
-      return false;
+    {
+      log_error("break without target");
+      abort();
+    }
 
     // unwind_destructor_stack emits the exit DEADs into `dest` then restores
     // targets.destructor_stack to its pre-call state — a break is one exit
@@ -1597,7 +1664,10 @@ bool goto_convert_functionst::convert_native_rec(
     const code_continue2t &c = to_code_continue2t(code2);
 
     if (!targets.continue_set)
-      return false;
+    {
+      log_error("continue without target");
+      abort();
+    }
 
     unwind_destructor_stack(c.location, targets.continue_stack_size, dest);
 
@@ -1696,7 +1766,7 @@ bool goto_convert_functionst::convert_native_rec(
 
     const symbol2t &fsym = to_symbol2t(f.function);
     symbolt *s = context.find_symbol(fsym.thename);
-    if (!s || !s->get_type().is_code())
+    if (!s || !is_code_type(migrate_symbol_type(*s)))
       return delegate_to_legacy();
 
     bool skip_body =
@@ -1813,7 +1883,24 @@ bool goto_convert_functionst::convert_native_rec(
     return true;
   }
 
-  return false; // unsupported kind: whole body falls back to goto_convert_rec
+  // convert() copies these kinds as DEAD/OTHER, so delegate the statement as
+  // the cpp-throw arm does instead of declining the whole body.
+  if (is_delegated_code(code2))
+  {
+    exprt op = migrate_expr_back(code2);
+    restore_value_locations(
+      op, effective_location(statement_location(code2), inherited));
+    convert(to_code(op), dest);
+    return true;
+  }
+
+  // Only a non-code expression in a statement slot reaches here. convert_block
+  // aborts on it and the other slots pass it to to_code, so no legacy path
+  // gives it a meaning to fall back to.
+  log_error(
+    "goto_convert: non-code expression in a statement position:\n{}\n",
+    is_nil_expr(code2) ? std::string("nil") : code2->pretty());
+  abort();
 }
 
 bool goto_convert_functionst::try_convert_body_native(
@@ -1870,29 +1957,15 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
     abort();
   }
 
-  // V.4.4 (esbmc/esbmc#4715): the function body is always lowered through the
-  // IREP2 round-trip. get_value2() returns the IREP2 body directly when a
-  // frontend stored it (e.g. the Python frontend post-adjust), or lazily
-  // forward-migrates the legacy body for other frontends; migrate_expr_back
-  // then yields the codet goto_convert_rec consumes. The pre-V.4.4 legacy
-  // bypass (to_code(symbol.get_value())) and the --no-irep2-bodies escape hatch
-  // are gone — this is the only body path.
-  exprt roundtrip_body_storage = migrate_expr_back(symbol.get_value2());
-  // Re-attach the per-statement source locations the round-trip dropped from
-  // value operands, so goto_convert-generated instructions stay located.
-  restore_value_locations(roundtrip_body_storage, locationt());
-  const codet &code = to_code(roundtrip_body_storage);
-
   // The closing-brace location is the END_FUNCTION instruction's location; for
   // an empty function body it is the *only* located instruction, so losing it
   // leaves the whole function unlocated and passes keyed on instruction
   // location skip it (e.g. --branch-function-coverage stops counting the
-  // function entry point). code_block2t now carries #end_location through the
-  // round-trip (W1, esbmc/esbmc#4715), so read it straight off the body block.
+  // function entry point). code_block2t carries it (W1, esbmc/esbmc#4715).
+  const expr2tc &body2 = symbol.get_value2();
   locationt end_location;
-  if (code.get_statement() == "block")
-    end_location =
-      static_cast<const locationt &>(to_code_block(code).end_location());
+  if (is_code_block2t(body2))
+    end_location = to_code_block2t(body2).end_location;
   else
     end_location.make_nil();
 
@@ -1910,46 +1983,16 @@ void goto_convert_functionst::convert_function(symbolt &symbol)
     to_code_type(f.type).ret_type->type_id != type2t::empty_id;
 
   // W1-loc keystone (esbmc/esbmc#4715): the body goes through the IREP2-native
-  // dispatcher, which consumes code_*2t directly (no whole-body legacy
-  // round-trip) and inherits statement locations onto value operands. Until
-  // every kind in this body is supported it returns false and we fall back to
-  // goto_convert_rec on the round-tripped `code`, so the native path is
-  // byte-identical to the round-trip. `code`/`end_location` above are still
-  // computed from the round-trip; the native path only replaces the
-  // body-instruction dispatch. --no-irep2-native-body forces the round-trip
-  // for diagnosis.
-  //
-  // A native attempt that reaches a side-effecting code_while2t condition or
-  // a code_assign2t with a function-call rhs (below) calls the shared
-  // remove_sideeffects()/do_function_call() helpers, which allocate temp
-  // symbols from the per-function tmp_symbol counter and add them to
-  // context. If a *later* statement in the same body is still unsupported,
-  // the whole attempt is discarded and dest falls back to goto_convert_rec —
-  // but tmp_symbol.counter and context aren't part of that discarded dest,
-  // so without an explicit rollback the fallback's own temp numbering would
-  // start from wherever the abandoned attempt left off, instead of from
-  // scratch like flag-off mode. Snapshot both before the attempt and roll
-  // back on failure so the fallback is byte-identical regardless of what the
-  // discarded attempt touched — and regardless of which future native kind
-  // ends up being the one that allocates a temp before failing.
-  unsigned tmp_counter_before = tmp_symbol.counter;
-  irep_idt context_mark_before = context.mark();
-  targetst targets_before = targets;
-  if (!(!options.get_bool_option("no-irep2-native-body") &&
-        try_convert_body_native(symbol.get_value2(), f.body)))
+  // dispatcher, which consumes code_*2t directly and inherits statement
+  // locations onto value operands. The dispatcher aborts on a construct it
+  // cannot convert (docs/roadmap/frontends-to-irep2.md §93), so
+  // there is no whole-body fallback to goto_convert_rec.
+  if (!try_convert_body_native(body2, f.body))
   {
-    tmp_symbol.counter = tmp_counter_before;
-    context.erase_since(context_mark_before);
-    // targets.labels/gotos/cases hold goto_programt::targett iterators into the
-    // native program the failed attempt just discarded, so leaving them in
-    // place makes finish_gotos dereference dangling iterators once the fallback
-    // has rebuilt the body. Restore the whole struct rather than clearing the
-    // fields this dispatcher populates directly: remove_sideeffects can
-    // re-enter the legacy convert() (a GCC statement expression lowers that
-    // way), which registers labels and switch cases the native layer never
-    // sees.
-    targets = targets_before;
-    goto_convert_rec(code, f.body);
+    log_error(
+      "goto_convert: native body conversion declined `{}'",
+      id2string(identifier));
+    abort();
   }
 
   // add non-det return value, if needed

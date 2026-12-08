@@ -105,6 +105,23 @@ the next, by assigning non-deterministic values to all variables written in a
 loop body, assuming *k-1* invariants and checking the invariant at the *k*th
 iteration.
 
+In ESBMC, sequential `--k-induction` assumes a program claim on the first *k-1*
+unwindings of a loop and asserts it only on the last when the base case at the
+same *k* has already checked those iterations: the loop is the outermost one
+around the claim in a function that runs once per execution, and the base case
+cut no other loop at the bound. Elsewhere, and under `--k-induction-parallel`,
+`--termination` or a depth limit, the claim is asserted on every unwinding, so a
+property that is only *k*-inductive can stay `UNKNOWN`
+([#11191](https://github.com/esbmc/esbmc/pull/11191)).
+
+When the havoc cannot soundly stand for what earlier iterations did, ESBMC
+prints a warning ending `Disabling inductive step`, and only the base case and
+forward condition run: a violation is still found, but a correct program whose
+loops cannot be fully unwound ends `VERIFICATION UNKNOWN` at the last k-step.
+One such case is a loop that may `free`, `delete` or
+`realloc` heap memory, unless `--no-pointer-check` is given
+([#11400](https://github.com/esbmc/esbmc/pull/11400)).
+
 The algorithm starts at *k = 1* and increases it, incrementally analysing the
 program until it finds a bug (base case satisfiable), proves correctness (base
 case unsatisfiable and either the forward condition or inductive step
@@ -128,7 +145,7 @@ ESBMC recovers the lost precision without giving up soundness. The key
 observation is that any *sound over-approximation* of the states reachable at the
 loop head may be re-asserted as an inductive hypothesis immediately after the
 havoc: doing so can only prune spurious havoc-induced states, never a real
-inductive counterexample [6]. ESBMC supplies two such hypotheses:
+inductive counterexample [6]. ESBMC supplies three such hypotheses:
 
 - **Numeric bounds.** After the havoc is in place, the
   [interval analysis](/docs/theory/interval-analysis) is recomputed on the
@@ -140,8 +157,17 @@ inductive counterexample [6]. ESBMC supplies two such hypotheses:
   of candidate objects the analysis already proved it may reference, recovering
   enough shape information to discharge traversal-style loops over linked
   structures.
+- **Reachable states of an input loop.** For a `while (1)` loop in `main` that
+  reads an input from a finite set of valid values and passes it to an update
+  function over scalar globals, ESBMC runs the loop from the initial state on
+  concrete values for every valid input and collects every global state the
+  loop head can see. The disjunction of those states is assumed after the
+  havoc, and it is also written as the `loop_invariant` of the correctness
+  witness. ESBMC skips the loop when it finds more than 10,000 states, a global
+  with more than 256 values, or code it does not model, and logs
+  `assuming its N reachable states in the inductive step` when it applies.
 
-Both hypotheses are tagged so that **only the inductive step sees them** — the
+All three hypotheses are tagged so that **only the inductive step sees them**: the
 base case and forward condition are untouched, so bug-finding and the bounded
 proof are unaffected. Each hypothesis is applied only where it provably
 over-approximates the reachable loop-head states; where that cannot be

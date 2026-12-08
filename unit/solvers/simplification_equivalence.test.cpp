@@ -70,6 +70,18 @@ SCENARIO(
       // disagree, so the model must actually come back.
       REQUIRE(witness.find("x") != std::string::npos);
     }
+    THEN("asking again gives the same verdict and witness (#7326)")
+    {
+      std::string first, second;
+      simplification_equivalence_checkert checker(ns, options);
+      REQUIRE(
+        checker.check(before, x, &first) ==
+        simplification_equivalencet::differs);
+      REQUIRE(
+        checker.check(before, x, &second) ==
+        simplification_equivalencet::differs);
+      REQUIRE(second == first);
+    }
   }
 
   GIVEN("a rewrite that is wrong only on a corner value")

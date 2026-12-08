@@ -330,28 +330,6 @@ bool touches_memory(const expr2tc &e, const std::set<expr2tc> &exempt_derefs)
   return found;
 }
 
-/// True if @p e contains any `sideeffect2t` subexpression (e.g. a NONDET
-/// call result, a malloc, a function-call result). Such expressions are
-/// opaque to our solver layer — bv-encoding a free sideeffect either
-/// stalls or behaves nondeterministically depending on the backend — so
-/// callers that need to feed expressions to the solver must reject them.
-/// Used by the path-condition builder after apply_body substitution may
-/// have inlined a `temp = NONDET(...)` prefix assignment into the IF
-/// guard.
-bool contains_sideeffect(const expr2tc &e)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_sideeffect2t(e))
-    return true;
-  bool found = false;
-  e->foreach_operand([&](const expr2tc &op) {
-    if (!found)
-      found = contains_sideeffect(op);
-  });
-  return found;
-}
-
 /// Collect every `dereference2t` subexpression appearing in @p e into
 /// @p out (keyed structurally). Other memory operations (index, member,
 /// byte ops) are not collected — the caller separately rejects loops
@@ -453,19 +431,23 @@ prefix_defst scan_prefix_defs(
     if (skip)
     {
       auto skip_it = skip->by_head_locnum.find(it->location_number);
-      if (
-        skip_it != skip->by_head_locnum.end() &&
-        skip_it->second.back->location_number < head->location_number)
+      // A containing loop's modified symbols are dropped too: its
+      // back-edge re-enters its head after the body has run, so a def
+      // made before that head need not hold there.
+      if (skip_it != skip->by_head_locnum.end())
       {
         for (const irep_idt &n : skip_it->second.modified)
           out.defs.erase(n);
-        // The loop's exit-target label is the natural landing point
-        // after the loop exits; mark it as justified so the walker
-        // doesn't bail when it lands there.
-        if (skip_it->second.exit_target_locnum != 0)
-          justified_targets.insert(skip_it->second.exit_target_locnum);
-        it = std::next(skip_it->second.back);
-        continue;
+        if (skip_it->second.back->location_number < head->location_number)
+        {
+          // The loop's exit-target label is the natural landing point
+          // after the loop exits; mark it as justified so the walker
+          // doesn't bail when it lands there.
+          if (skip_it->second.exit_target_locnum != 0)
+            justified_targets.insert(skip_it->second.exit_target_locnum);
+          it = std::next(skip_it->second.back);
+          continue;
+        }
       }
     }
     if (it->is_target() && !justified_targets.count(it->location_number))
@@ -2235,30 +2217,6 @@ bool measure_candidates_from_guard(
   return !out.empty();
 }
 
-/// Conjoin a list of atoms into a single expression (true if empty).
-expr2tc conjoin(const std::vector<expr2tc> &atoms)
-{
-  if (atoms.empty())
-    return gen_true_expr();
-  expr2tc r = atoms.front();
-  for (size_t i = 1; i < atoms.size(); ++i)
-    r = and2tc(r, atoms[i]);
-  return r;
-}
-
-/// Collect the symbol names referenced (free) in @p e.
-void collect_symbols(const expr2tc &e, std::set<irep_idt> &out)
-{
-  if (is_nil_expr(e))
-    return;
-  if (is_symbol2t(e))
-  {
-    out.insert(to_symbol2t(e).thename);
-    return;
-  }
-  e->foreach_operand([&](const expr2tc &op) { collect_symbols(op, out); });
-}
-
 /// Flatten a conjunction `a && b && ...` into its individual atoms,
 /// dropping `true` operands. Anything not an `and` is returned as a single
 /// atom (the caller decides whether it's usable).
@@ -2484,13 +2442,17 @@ prefix_seedst collect_seeds(
     if (loop_skip)
     {
       auto skip_it = loop_skip->by_head_locnum.find(it->location_number);
-      if (
-        skip_it != loop_skip->by_head_locnum.end() &&
-        skip_it->second.back->location_number < head->location_number)
+      // A containing loop's modified symbols are dropped too: its
+      // back-edge re-enters its head after the body has run, so a fact
+      // established before that head need not hold there.
+      if (skip_it != loop_skip->by_head_locnum.end())
       {
         invalidate_pending_by(skip_it->second.modified);
-        it = std::next(skip_it->second.back);
-        continue;
+        if (skip_it->second.back->location_number < head->location_number)
+        {
+          it = std::next(skip_it->second.back);
+          continue;
+        }
       }
     }
     if (it->is_target() && !justified_targets.count(it->location_number))
@@ -2521,7 +2483,7 @@ prefix_seedst collect_seeds(
           for (const expr2tc &a : atoms)
           {
             std::set<irep_idt> fv;
-            collect_symbols(a, fv);
+            collect_symbol_names(a, fv);
             if (fv.empty())
               continue;
             pending.push_back({a, std::move(fv)});
@@ -2626,7 +2588,7 @@ prefix_seedst collect_seeds(
         for (const expr2tc &a : atoms)
         {
           std::set<irep_idt> fv;
-          collect_symbols(a, fv);
+          collect_symbol_names(a, fv);
           if (fv.empty())
             continue;
           pending.push_back({a, std::move(fv)});
@@ -2863,7 +2825,7 @@ expr2tc synthesize_invariant(
     std::vector<expr2tc> cur;
     for (const auto &a : atoms)
       cur.push_back(a.atom);
-    expr2tc inv = conjoin(cur);
+    expr2tc inv = conjunction(cur);
     for (size_t i = 0; i < atoms.size(); ++i)
     {
       bool preserved = true;
@@ -2901,7 +2863,7 @@ expr2tc synthesize_invariant(
   std::vector<expr2tc> survivors;
   for (const auto &a : atoms)
     survivors.push_back(a.atom);
-  return conjoin(survivors);
+  return conjunction(survivors);
 }
 
 bool prove_loop_terminates(

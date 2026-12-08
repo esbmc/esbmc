@@ -17,6 +17,7 @@
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
 #include <util/base/prefix.h>
+#include <util/base/filesystem.h>
 #include <util/symtab/pretty.h>
 #include <util/irep/std_expr.h>
 #include <util/base/time_stopping.h>
@@ -65,7 +66,10 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   return false;
 }
 
-void goto_symext::claim(const expr2tc &claim_expr, const std::string &msg)
+void goto_symext::claim(
+  const expr2tc &claim_expr,
+  const std::string &msg,
+  bool user_assertion)
 {
   // Can happen when evaluating certain special intrinsics. Gulp.
   if (cur_state->guard.is_false())
@@ -85,13 +89,16 @@ void goto_symext::claim(const expr2tc &claim_expr, const std::string &msg)
     // --multi-property, so record it either way (discussion #7023).
     record_property_verdict(msg, property_verdictt::Passed);
 
-    if (options.get_bool_option("multi-property"))
-      // Track trivially verified claims
-      ++simplified_claims;
+    if (!claim_probes_vacuity)
+    {
+      if (options.get_bool_option("multi-property"))
+        // Track trivially verified claims
+        ++simplified_claims;
 
-    // Strengthen the claim by assuming it when trivially true
-    assume(claim_expr);
-    return;
+      // Strengthen the claim by assuming it when trivially true
+      assume(claim_expr);
+      return;
+    }
   }
 
   // Interval-based assertion pruning (--interval-symex-assert). Evaluate the
@@ -100,7 +107,8 @@ void goto_symext::claim(const expr2tc &claim_expr, const std::string &msg)
   // let every query succeed. Only prune on TRUE: a FALSE verdict still needs
   // the solver to produce a counterexample.
   if (
-    options.get_bool_option("interval-symex-assert") && interval_domain_state &&
+    options.get_bool_option("interval-symex-assert") &&
+    !(claim_probes_vacuity && is_true(new_expr)) && interval_domain_state &&
     !interval_domain_state->is_bottom() &&
     interval_domaint::eval_boolean_expression(
       claim_expr, *interval_domain_state)
@@ -123,26 +131,19 @@ void goto_symext::claim(const expr2tc &claim_expr, const std::string &msg)
     check_incremental(new_expr, msg))
     return; // claim fully resolved by incremental solving
 
-  symex_witness_assert(new_expr, msg);
+  if (claim_is_induction_hypothesis())
+  {
+    assume(claim_expr);
+    return;
+  }
+
+  symex_witness_assert(new_expr, msg, user_assertion);
 
   // add assertion to the target equation
   assertion(new_expr, msg);
 
-  // Convert asserts in assumes, if it's not the last loop iteration
-  // This is a common technique in k-induction to strengthen the induction
-  // hypothesis. also, don't convert assertions added by the bidirectional
-  // search
-  if (
-    inductive_step && first_loop && !cur_state->source.pc->inductive_assertion)
-  {
-    // Fetch the current loop iteration count
-    BigInt unwind = cur_state->loop_iterations[first_loop];
-    if (unwind < max_unwind - 1)
-    {
-      assume(claim_expr);
-      return;
-    }
-  }
+  if (claim_strengthens_inductive_step())
+    assume(claim_expr);
 }
 
 void goto_symext::record_property_verdict(
@@ -161,10 +162,11 @@ void goto_symext::record_property_verdict(
   // position.
   const bool coverage = options.get_bool_option("coverage-measurement") ||
                         options.get_bool_option("dead-code-check");
-  goto_functionst::property_verdicts.record(
+  const property_locationt loc = classified_location(options, pc, msg);
+  verdict_table(loc).record(
     coverage ? msg + " at " + pc.location.as_string() : property_key(pc, msg),
     verdict,
-    property_location(pc, msg),
+    loc,
     note);
 }
 
@@ -175,9 +177,15 @@ void goto_symext::assertion(
   expr2tc expr = the_assertion;
   cur_state->guard.guard_expr(expr);
   cur_state->global_guard.guard_expr(expr);
-  expr2tc expr_neg = not2tc(the_assertion);
+  guard_by_interleaving(expr);
+  // Negate after the path guard but before the execution guard: the probe
+  // must leave the path free to be untaken, yet keep the execution guard (a
+  // free symbol) forced (issue #10642).
+  expr2tc expr_neg = the_assertion;
   cur_state->guard.guard_expr(expr_neg);
+  expr_neg = not2tc(expr_neg);
   cur_state->global_guard.guard_expr(expr_neg);
+  guard_by_interleaving(expr_neg);
   remaining_claims++;
   target->assertion(
     cur_state->guard.as_expr(),
@@ -186,7 +194,10 @@ void goto_symext::assertion(
     msg,
     cur_state->gen_stack_trace(),
     cur_state->source,
-    first_loop);
+    first_loop,
+    // A claim kept on a dead path has no instance: no execution reaches it.
+    check_vacuity && !cur_state->guard.is_false() ? cur_state->instance_key()
+                                                  : "");
 }
 
 bool goto_symext::is_assume_false(const expr2tc &assumption)
@@ -306,7 +317,19 @@ void goto_symext::assume(const expr2tc &the_assumption)
   if (is_true(assumption))
     return;
 
+  expr2tc fails = assumption;
+  make_not(fails);
+  if (halt_thread_at_bound(fails))
+  {
+    if (assume_is_false)
+      cur_state->guard.make_false();
+    else
+      cur_state->guard.add(assumption);
+    return;
+  }
+
   cur_state->guard.guard_expr(assumption);
+  guard_by_interleaving(assumption);
 
   expr2tc tmp_guard = cur_state->guard.as_expr();
   target->assumption(tmp_guard, assumption, cur_state->source, first_loop);
@@ -333,6 +356,7 @@ void goto_symext::defer_assumption(const expr2tc &the_assumption)
   }
 
   cur_state->guard.guard_expr(assumption);
+  guard_by_interleaving(assumption);
   deferred_assumptions.push_back(
     {cur_state->guard.as_expr(), assumption, cur_state->source, first_loop});
 }
@@ -393,6 +417,9 @@ void goto_symext::symex_step(reachability_treet &art)
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
 
+  if (!cur_state->guard.is_false())
+    cur_state->guard_assumed_false = false;
+
   // depth exceeded?
   {
     if (depth_limit != 0 && cur_state->num_instructions > depth_limit)
@@ -423,7 +450,7 @@ void goto_symext::symex_step(reachability_treet &art)
 
   case GOTO:
   {
-    expr2tc tmp(instruction.guard);
+    expr2tc tmp = split_rewrite(instruction.guard);
     replace_nondet(tmp);
     volatile_check(tmp);
 
@@ -487,7 +514,14 @@ void goto_symext::symex_step(reachability_treet &art)
     replace_nondet(deref_code);
 
     code_function_call2t &call = to_code_function_call2t(deref_code);
+    // The result slot stays whole here: symex_assign splits it, and the trace
+    // names it as written.
+    split_rewrite_operands(call.operands);
 
+    // A body's result slot is dereferenced by the return's assignment, so the
+    // callee's writes to the slot's pointers count (C++17 [expr.ass]p1, and
+    // clang's order in C) (#11447).
+    const expr2tc slot = call.ret;
     if (!is_nil_expr(call.ret))
     {
       dereference(call.ret, dereferencet::WRITE);
@@ -556,6 +590,7 @@ void goto_symext::symex_step(reachability_treet &art)
         return;
     }
 
+    call.ret = slot;
     symex_function_call(deref_code);
   }
   break;
@@ -603,7 +638,7 @@ void goto_symext::symex_assume()
   if (cur_state->guard.is_false())
     return;
 
-  expr2tc cond = cur_state->source.pc->guard;
+  expr2tc cond = split_rewrite(cur_state->source.pc->guard);
   const bool ends_path = cur_state->source.pc->location.get_bool("ends_path");
 
   replace_nondet(cond);
@@ -619,6 +654,11 @@ void goto_symext::symex_assume()
   else
     assume(cond);
   propagate_assume_equality(cond);
+  // An operational model's assumption is not one the user stated.
+  cur_state->guard_assumed_false =
+    check_vacuity && cur_state->guard.is_false() &&
+    !file_operations::is_model_source(
+      cur_state->source.pc->location.get_file().as_string());
 }
 
 std::string goto_symext::assertion_message(
@@ -633,9 +673,6 @@ std::string goto_symext::assertion_message(
 
 void goto_symext::symex_assert()
 {
-  if (cur_state->guard.is_false())
-    return;
-
   // Don't convert if it's a user-provided assertion and we're running in
   // no assertion mode. Exception: coverage instrumentation asserts inherit
   // user_provided(true) so they show up in counterexample traces — they
@@ -650,9 +687,32 @@ void goto_symext::symex_assert()
 
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
 
+  // A --bidirectional block asserts, before the loop's back-edge, that an
+  // inductive-step start state is unreachable. It is not a program property,
+  // so a violation of it outside the inductive step is no bug (#10128).
+  if (instruction.inductive_assertion && !inductive_step)
+    return;
+
+  // --check-vacuity can only report a user claim that reaches the equation,
+  // so keep one that symex knows is dead or true (#11368).
+  const bool probed =
+    check_vacuity &&
+    is_vacuity_probe_candidate(instruction.location.property().as_string());
+
+  if (cur_state->guard.is_false())
+  {
+    // Only a path the user's own assumption killed.
+    if (probed && cur_state->guard_assumed_false)
+    {
+      ++total_claims;
+      assertion(gen_true_expr(), assertion_message(ns, instruction));
+    }
+    return;
+  }
+
   const std::string msg = assertion_message(ns, instruction);
 
-  expr2tc tmp = instruction.guard;
+  expr2tc tmp = split_rewrite(instruction.guard);
   replace_nondet(tmp);
 
   dereference(tmp, dereferencet::READ);
@@ -662,8 +722,16 @@ void goto_symext::symex_assert()
   simplify_python_builtins(tmp);
 
   claim_skips_deferred = instruction.location.get_bool("ends_path");
-  claim(tmp, msg);
+  // A k-step base case's unwind bound cuts the paths past it, so a claim it
+  // would otherwise discharge says nothing there.
+  claim_probes_vacuity = probed && !(k_step && base_case);
+  claim(
+    tmp,
+    msg,
+    instruction.location.user_provided() &&
+      instruction.location.property() == "assertion");
   claim_skips_deferred = false;
+  claim_probes_vacuity = false;
 }
 
 /* The frontend must bind __ESBMC_new_object's result to a pointer; a
@@ -685,6 +753,12 @@ require_new_object_pointer_lvalue(const code_function_call2t &func_call)
     get_type_id(func_call.ret->type),
     loc.empty() ? "" : (" at " + loc));
   abort();
+}
+
+/// The type @p ptr points to; nil when @p ptr is nil.
+static type2tc pointee_type_or_nil(const expr2tc &ptr)
+{
+  return is_nil_expr(ptr) ? type2tc() : to_pointer_type(ptr->type).subtype;
 }
 
 void goto_symext::run_intrinsic(
@@ -883,11 +957,12 @@ void goto_symext::run_intrinsic(
     ex_state.get_active_state().level2.rename(v2);
 
     // V1 and V2 should have the same type
-    assert(
-      v1->type == v2->type &&
-      v1->expr_id == expr2t::expr_ids::constant_vector_id);
-    auto v1_size = (long int)to_constant_vector2t(v1).datatype_members.size();
+    assert(v1->type == v2->type);
+    const vector_type2t &vec_type = to_vector_type(v1->type);
+    auto v1_size = to_constant_int2t(vec_type.array_size).value.to_int64();
 
+    // Index the lanes rather than read them off a constant_vector2t: a
+    // bit-cast or lane-assigned vector operand is not one.
     std::vector<expr2tc> members;
     for (long unsigned int i = 2; i < func_call.operands.size(); i++)
     {
@@ -895,15 +970,13 @@ void goto_symext::run_intrinsic(
       ex_state.get_active_state().level2.rename(e);
 
       auto index = to_constant_int2t(e).value.to_int64();
+      // TODO: nondet_value
       if (index == -1)
-      {
-        // TODO: nondet_value
-        members.push_back(to_constant_vector2t(v1).datatype_members[0]);
-      }
-      auto vec =
-        index < v1_size ? to_constant_vector2t(v1) : to_constant_vector2t(v2);
-      index = index % v1_size;
-      members.push_back(vec.datatype_members[index]);
+        index = 0;
+      members.push_back(index2tc(
+        vec_type.subtype,
+        index < v1_size ? v1 : v2,
+        gen_ulong(index % v1_size)));
     }
     expr2tc result =
       constant_vector2tc(func_call.ret->type, std::move(members));
@@ -1025,9 +1098,11 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  if (symname == "c:@F@__ESBMC_havoc_object")
+  // Also __ESBMC_havoc_object_unchecked and __ESBMC_havoc_target, which only
+  // the CBMC reader emits.
+  if (has_prefix(symname, "c:@F@__ESBMC_havoc_"))
   {
-    intrinsic_havoc_object(func_call);
+    intrinsic_havoc(func_call, symname);
     return;
   }
 
@@ -1046,10 +1121,6 @@ void goto_symext::run_intrinsic(
 
     for (const auto &item : internal_deref_items)
     {
-      assert(
-        is_symbol2t(item.object) &&
-        "__ESBMC_init_object only works for variables");
-
       // Get the length of the type. This will propagate an exception for
       // dynamic/infinite sized arrays (as expected)
       try
@@ -1067,16 +1138,10 @@ void goto_symext::run_intrinsic(
           "__ESBMC_init_object does not support infinite-length arrays");
         abort();
       }
-      expr2tc val = sideeffect2tc(
-        item.object->type,
-        expr2tc(),
-        expr2tc(),
-        std::vector<expr2tc>(),
-        type2tc(),
-        sideeffect2t::allockind::nondet);
-
-      symex_assign(code_assign2tc(item.object, val), false, cur_state->guard);
     }
+    std::vector<write_targett> targets;
+    collect_write_targets(guard2tc(), targets);
+    write_nondet_targets(targets);
 
     return;
   }
@@ -1297,19 +1362,13 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  if (has_prefix(symname, "c:@F@__ESBMC_create_inf_obj"))
+  // __ESBMC_create_inf_obj and __ESBMC_create_inf_slots (python/list.c): a
+  // fresh infinite array of what the result points to.
+  if (has_prefix(symname, "c:@F@__ESBMC_create_inf_"))
   {
     assert(func_call.operands.size() == 0 && "Wrong signature");
-
-    const symbolt *list_object_symbol =
-      new_context.find_symbol("tag-struct __ESBMC_PyObj");
-    assert(list_object_symbol);
-
     symex_mem_inf(
-      func_call.ret,
-      migrate_symbol_type(*list_object_symbol),
-      cur_state->guard);
-
+      func_call.ret, pointee_type_or_nil(func_call.ret), cur_state->guard);
     return;
   }
 
@@ -1325,7 +1384,7 @@ void goto_symext::run_intrinsic(
     if (func_call.operands.size() < 2)
       return;
     size_t seg_idx = to_constant_int2t(func_call.operands[0]).value.to_uint64();
-    if (seg_idx != cur_state->cur_seg)
+    if (seg_idx >= cur_state->witness_segs.size())
       return;
 
     // pc has already been incremented past this intrinsic call; step back one
@@ -1350,13 +1409,14 @@ void goto_symext::run_intrinsic(
     expr2tc arg = func_call.operands[1];
     cur_state->rename(arg);
 
+    const expr2tc position = witness_position();
+    const expr2tc active = witness_segment_guard(seg_idx, position);
     if (matched->action == waypoint::avoid)
-      assume(not2tc(arg));
-    else
-      assume(arg);
+      arg = not2tc(arg);
+    assume(implies2tc(active, arg));
 
     if (matched->action != waypoint::avoid)
-      cur_state->advance_witness_position();
+      advance_witness_position(seg_idx, position);
     return;
   }
 

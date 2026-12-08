@@ -1,11 +1,12 @@
-"""Refuse a read of an attribute only a skipped base `__init__` sets (#8844).
+"""Flag an attribute only a skipped base `__init__` sets (#8844, #11152).
 
 When a class defines `__init__` without calling its base's on every path, an
 attribute that only the base `__init__` sets is missing on its instances, and
 reading it raises AttributeError. The converter lays out one struct per class
-with every inherited attribute, so the read gets a value instead. Such a
-program is refused at the class's instantiation when the attribute is read
-anywhere.
+with every inherited attribute, so the read would get a value instead. The
+base that stores such an attribute is annotated with `esbmc_presence_flagged`,
+which gives the attribute a presence flag: every constructor clears it, the
+store sets it, and a read where it is clear raises AttributeError.
 """
 
 import ast
@@ -102,24 +103,18 @@ def _attribute_uses(module, classes):
     return outside_stores, reads
 
 
-def refuse_skipped_base_init(module, module_name):
-    """Raise NotImplementedError at the instantiation of such a class."""
+def flag_skipped_base_init(module):
+    """Annotate each base whose `__init__` stores an attribute that a
+    subclass skipping it leaves missing and that is read."""
     classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
     if len(classes) < 2:
         return
     outside_stores, reads = _attribute_uses(module, classes)
-    for name, cls in classes.items():
+    for cls in classes.values():
         missing = _missing_attributes(cls, classes, outside_stores) & reads
-        calls = [
-            n for n in ast.walk(module)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name
-        ]
-        if not missing or not calls:
-            continue
-        attr = sorted(missing)[0]
-        exc = NotImplementedError(
-            f"unsupported: '{name}.__init__' does not call the base __init__ that sets "
-            f"'{attr}' on every path, so reading '{attr}' on a '{name}' instance raises "
-            "AttributeError, which is not modelled")
-        exc.esbmc_location = (module_name, calls[0].lineno, calls[0].col_offset)
-        raise exc
+        for parent in _ancestors(cls, classes) if missing else ():
+            init = _init(parent)
+            stored = missing & _self_stores(init) if init else set()
+            if stored:
+                parent.esbmc_presence_flagged = sorted(
+                    stored | set(getattr(parent, "esbmc_presence_flagged", ())))

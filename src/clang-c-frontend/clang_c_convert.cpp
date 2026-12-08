@@ -16,6 +16,7 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Basic/Builtins.h>
 #include <clang/Index/USRGeneration.h>
 #include <clang/Frontend/ASTUnit.h>
+#include <llvm/Support/Regex.h>
 #include <llvm/Support/raw_os_ostream.h>
 #include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
@@ -279,6 +280,9 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
   // C++20 concept definitions: clang evaluates the constraint at template
   // instantiation time, so the ConceptDecl itself has no runtime form.
   case clang::Decl::Concept:
+
+  // #pragma comment only passes directives to the linker (#2320).
+  case clang::Decl::PragmaComment:
     break;
 
   // We pretty much ignore this information, clang does the expansion for us.
@@ -502,13 +506,11 @@ bool clang_c_convertert::get_struct_union_class_methods_decls(
 
 /// A C++ function-local static whose initializer is not a constant runs it
 /// on the first pass through the declaration ([stmt.dcl]/3), so it must not be
-/// hoisted into static_lifetime_init. The IREP2 adjuster, which drops the
-/// declaration's marker, keeps the hoisted form.
+/// hoisted into static_lifetime_init.
 bool clang_c_convertert::has_dynamic_local_init(const clang::VarDecl &vd) const
 {
   return ASTContext->getLangOpts().CPlusPlus && vd.isStaticLocal() &&
-         vd.hasInit() && !vd.hasConstantInitialization() &&
-         !config.options.get_bool_option("clang-cpp-irep2-adjust-only");
+         vd.hasInit() && !vd.hasConstantInitialization();
 }
 
 /// The static-storage arm of get_var: converts @p vd's initializer and adds
@@ -1723,6 +1725,12 @@ bool clang_c_convertert::get_builtin_type(
   const clang::BuiltinType &bt,
   typet &new_type)
 {
+  if (auto it = builtin_types.find(bt.getKind()); it != builtin_types.end())
+  {
+    new_type = it->second;
+    return false;
+  }
+
   std::string c_type;
 
   switch (bt.getKind())
@@ -2151,6 +2159,7 @@ bool clang_c_convertert::get_builtin_type(
   }
 
   new_type.cpp_type(c_type);
+  builtin_types.emplace(bt.getKind(), new_type);
   return false;
 }
 
@@ -3109,6 +3118,18 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     // `char a[4] = {"ab"}` initialises the whole array from the literal
     // (C11 6.7.9p14), which clang has already typed as `char[4]`.
     if (init_stmt.isStringLiteralInit())
+    {
+      if (get_expr(*init_stmt.getInit(0), new_expr))
+        return true;
+      break;
+    }
+
+    // `T x{y}` with y of class type T copy-initialises x from y rather than
+    // initialising its first member (CWG 1467, CWG 2137).
+    if (
+      init_stmt.getType()->isRecordType() && init_stmt.getNumInits() == 1 &&
+      ASTContext->hasSameUnqualifiedType(
+        init_stmt.getType(), init_stmt.getInit(0)->getType()))
     {
       if (get_expr(*init_stmt.getInit(0), new_expr))
         return true;
@@ -4160,8 +4181,19 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (get_type(cast.getType(), t))
       return true;
 
-    if (get_expr(*cast.getSubExpr(), new_expr))
+    // C++ materialises a prvalue operand, which converts to a reference to
+    // the temporary; the bits to reinterpret are the prvalue's.
+    const clang::Expr *src = cast.getSubExpr();
+    if (const auto *mt = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(src))
+      src = mt->getSubExpr();
+
+    if (get_expr(*src, new_expr))
       return true;
+
+    // A call returning T& or T&& converts to a pointer flagged as a
+    // reference; the bits to reinterpret are those of the referenced object.
+    if (is_lvalue_or_rvalue_reference(new_expr.type()))
+      new_expr = dereference_exprt(new_expr, new_expr.type());
 
     // __builtin_bit_cast / std::bit_cast must reinterpret the value's
     // byte-level representation, NOT perform an arithmetic conversion.  Using
@@ -4296,10 +4328,11 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
   return true;
 }
 
-/// `__builtin_copysign` and the other `__builtin_` spellings of a <math.h>
-/// function have no body; the plain name has an operational model. Those
-/// that clang_c_adjust lowers by their own spelling keep it.
-bool clang_c_convertert::is_unlowered_math_builtin(
+/// `__builtin_copysign`, `__builtin_strchr` and the other `__builtin_`
+/// spellings of a <math.h> or <string.h> function have no body; the plain
+/// name has an operational model. Those that clang_c_adjust lowers by their
+/// own spelling keep it.
+bool clang_c_convertert::is_unlowered_libc_builtin(
   const std::string &name) const
 {
   llvm::StringRef lib_name(name);
@@ -4309,8 +4342,10 @@ bool clang_c_convertert::is_unlowered_math_builtin(
     return false;
 
   unsigned lib_id = ASTContext->Idents.get(lib_name).getBuiltinID();
-  return lib_id && llvm::StringRef(
-                     ASTContext->BuiltinInfo.getHeaderName(lib_id)) == "math.h";
+  if (!lib_id)
+    return false;
+  llvm::StringRef header(ASTContext->BuiltinInfo.getHeaderName(lib_id));
+  return header == "math.h" || header == "string.h";
 }
 
 void clang_c_convertert::rewrite_builtin_ref(
@@ -4334,17 +4369,155 @@ void clang_c_convertert::rewrite_builtin_ref(
   if (const auto *fd = llvm::dyn_cast<clang::FunctionDecl>(&d))
   {
     unsigned builtin_id = fd->getBuiltinID();
+    // A libc that defines `strchr` by calling `__builtin_strchr` must keep
+    // calling the builtin, or the rewrite turns the call into recursion.
+    llvm::StringRef plain = llvm::StringRef(name).drop_front(
+      llvm::StringRef(name).starts_with("__builtin_") ? 10 : 0);
+    bool in_own_definition = current_functionDecl &&
+                             current_functionDecl->getIdentifier() &&
+                             current_functionDecl->getName() == plain;
     if (
-      builtin_id && ASTContext->BuiltinInfo.isLibFunction(builtin_id) &&
+      builtin_id && !in_own_definition &&
+      ASTContext->BuiltinInfo.isLibFunction(builtin_id) &&
       (std::find(
          builtins_to_rewrite.begin(), builtins_to_rewrite.end(), name) !=
          builtins_to_rewrite.end() ||
-       is_unlowered_math_builtin(name)))
+       is_unlowered_libc_builtin(name)))
     {
       boost::replace_all(name, "__builtin_", "");
       boost::replace_all(id, "__builtin_", "");
     }
+    // arm_neon.h's contiguous and interleaved loads and stores, lane gets and
+    // sets, min/max, bitwise selects, widening moves, shifts and multiplies,
+    // shifts by an immediate, narrowing moves, reductions across the lanes,
+    // absolute values, saturating arithmetic, compares against zero, bit tests,
+    // pairwise sums, conversions, rounding, table lookups and extracts,
+    // modelled in the C library's neon.c.
+    static const llvm::Regex neon_modelled(
+      "^__builtin_neon_v((ld|st)(1q?(_x[234])?|[234]q?)_v|"
+      "(get|set)q?_lane_(i8|i16|i32|i64|f32|f64)|(max|min|bsl|ext)q?_v|"
+      "mull_v|movl_v|shll_n_v|sh[lr]q?_n_v|q?movn_v|qmovun_v|q?r?shru?n_n_v|"
+      "(add|max|min)vq?_([su](8|16|32|64)|f32|f64)|"
+      "(q?abs|abd|q(add|sub)|c(eq|gt|lt)z|tst)q?_v|"
+      "p(add(q|lq?)?|adalq?)_v|paddd_([su]64|f64)|"
+      "cvt[amnp]?q?_([su](32|64)|f32|f64)_v|rnd[amnpix]?q?_v|"
+      "tbl[1-4]_v|qtb[lx][1-4]q?_v|fmaq?_v|ca[gl][te]q?_v|qr?dmulhq?_v|"
+      "ld1q?_dup_v|(zip|uzp|trn)q?_v|cvtq?_n_([su](32|64)|f32|f64)_v|"
+      "cvt_(f32_f64|f64_f32|f16_f32|f32_f16))$");
+    if (builtin_id && neon_modelled.match(name))
+    {
+      boost::replace_all(name, "__builtin_neon_", "__ESBMC_neon_");
+      boost::replace_all(id, "__builtin_neon_", "__ESBMC_neon_");
+    }
   }
+}
+
+void clang_c_convertert::convert_derived_to_base(
+  exprt &expr,
+  const typet &type,
+  const clang::CXXBaseSpecifier *const *path_begin,
+  const clang::CXXBaseSpecifier *const *path_end,
+  bool checked,
+  bool operand_is_pure)
+{
+  // Route the derived->base conversion structurally through the nested
+  // base-subobject components ("@base@<id>") added by
+  // get_base_components_methods, rather than adjusting a byte offset. For a
+  // pointer we take the address of the subobject member; for an lvalue we
+  // select the subobject member directly. Multi-level bases chain one hop
+  // per CXXBaseSpecifier on the cast path. This is sound in ESBMC's
+  // dereference model (no char* arithmetic). See #1866, #3894.
+  bool routed = true;
+  exprt cur = expr;
+  const bool ptr_mode = cur.type().is_pointer();
+  for (auto it = path_begin; it != path_end; ++it)
+  {
+    const clang::CXXBaseSpecifier *spec = *it;
+    const clang::CXXRecordDecl *base_decl =
+      spec->getType()->getAsCXXRecordDecl();
+    // Virtual bases have a dynamic offset and no static @base@ subobject
+    // yet; fall back to the plain typecast (handled below).
+    if (spec->isVirtual() || !base_decl)
+    {
+      routed = false;
+      break;
+    }
+    std::string base_name, base_id;
+    get_decl_name(*base_decl, base_name, base_id);
+    const symbolt *base_sym = context.find_symbol(base_id);
+    if (!base_sym)
+    {
+      routed = false;
+      break;
+    }
+    const typet base_t = symbol_typet(base_sym->id);
+    const irep_idt comp = base_subobject_name(base_id);
+    // Only route structurally when the current class actually carries the
+    // nested subobject: a hierarchy containing a virtual base keeps the
+    // legacy flattened layout, so fall back to the plain typecast there.
+    const typet cur_struct =
+      ns.follow(ptr_mode ? cur.type().subtype() : cur.type());
+    if (
+      !cur_struct.is_struct() ||
+      !to_struct_type(cur_struct).has_component(comp))
+    {
+      routed = false;
+      break;
+    }
+    if (ptr_mode)
+    {
+      // dereference_exprt(op, tp) types the node tp.subtype(): tp is the
+      // pointer, not the pointee.
+      dereference_exprt deref(cur, cur.type());
+      member_exprt m(deref, comp, base_t);
+      cur = address_of_exprt(m);
+    }
+    else
+      cur = member_exprt(cur, comp, base_t);
+  }
+
+  if (routed)
+  {
+    // [conv.ptr]/3: a null pointer converts to a null pointer, not to the
+    // base subobject's offset from null. CK_UncheckedDerivedToBase only
+    // feeds member access, which is UB on null. A side-effecting operand is
+    // left unguarded rather than evaluated twice, as in
+    // clang_c_adjust::adjust_derived_to_base.
+    if (ptr_mode && checked && operand_is_pure)
+      cur = if_exprt(
+        equality_exprt(expr, gen_zero(expr.type())), gen_zero(cur.type()), cur);
+    expr = cur;
+    return;
+  }
+
+  // No @base@ path: the hierarchy kept the legacy flattened layout, where a
+  // non-primary base's members sit at a non-zero displacement inside the
+  // derived object. Left unadjusted, `this` in a base method addresses the
+  // derived object's leading storage instead (#7025). Padding is not in
+  // place until the adjust pass, so only mark the conversion here;
+  // clang_c_adjust::adjust_derived_to_base resolves the displacement and
+  // leaves the expression untouched when there is none.
+  // A chain of unchecked casts overwrites the marker on the same node rather
+  // than nesting, which is what we want: the unchecked fallback leaves the
+  // expression's type alone, so the surviving outermost marker names the
+  // final base and the displacement is computed in one hop.
+  const typet &base_t = type.is_pointer() ? type.subtype() : type;
+  if (base_t.id() == "symbol")
+    expr.set("#derived_to_base", base_t.identifier());
+
+  if (checked)
+    // Preserve prior fallback: CK_DerivedToBase always typecast;
+    // CK_UncheckedDerivedToBase was a no-op.
+    gen_typecast(ns, expr, type);
+}
+
+bool clang_c_convertert::get_base_to_derived_member_pointer(
+  const clang::CastExpr &,
+  exprt &expr,
+  const typet &type)
+{
+  expr = typecast_exprt(expr, type);
+  return false;
 }
 
 bool clang_c_convertert::get_cast_expr(
@@ -4408,103 +4581,14 @@ bool clang_c_convertert::get_cast_expr(
 
   case clang::CK_UncheckedDerivedToBase:
   case clang::CK_DerivedToBase:
-  {
-    // Route the derived->base conversion structurally through the nested
-    // base-subobject components ("@base@<id>") added by
-    // get_base_components_methods, rather than adjusting a byte offset. For a
-    // pointer we take the address of the subobject member; for an lvalue we
-    // select the subobject member directly. Multi-level bases chain one hop
-    // per CXXBaseSpecifier on the cast path. This is sound in ESBMC's
-    // dereference model (no char* arithmetic). See #1866, #3894.
-    bool routed = true;
-    exprt cur = expr;
-    const bool ptr_mode = cur.type().is_pointer();
-    for (auto it = cast.path_begin(); it != cast.path_end(); ++it)
-    {
-      const clang::CXXBaseSpecifier *spec = *it;
-      const clang::CXXRecordDecl *base_decl =
-        spec->getType()->getAsCXXRecordDecl();
-      // Virtual bases have a dynamic offset and no static @base@ subobject
-      // yet; fall back to the plain typecast (handled below).
-      if (spec->isVirtual() || !base_decl)
-      {
-        routed = false;
-        break;
-      }
-      std::string base_name, base_id;
-      get_decl_name(*base_decl, base_name, base_id);
-      const symbolt *base_sym = context.find_symbol(base_id);
-      if (!base_sym)
-      {
-        routed = false;
-        break;
-      }
-      const typet base_t = symbol_typet(base_sym->id);
-      const irep_idt comp = base_subobject_name(base_id);
-      // Only route structurally when the current class actually carries the
-      // nested subobject: a hierarchy containing a virtual base keeps the
-      // legacy flattened layout, so fall back to the plain typecast there.
-      const typet cur_struct =
-        ns.follow(ptr_mode ? cur.type().subtype() : cur.type());
-      if (
-        !cur_struct.is_struct() ||
-        !to_struct_type(cur_struct).has_component(comp))
-      {
-        routed = false;
-        break;
-      }
-      if (ptr_mode)
-      {
-        // dereference_exprt(op, tp) types the node tp.subtype(): tp is the
-        // pointer, not the pointee.
-        dereference_exprt deref(cur, cur.type());
-        member_exprt m(deref, comp, base_t);
-        cur = address_of_exprt(m);
-      }
-      else
-        cur = member_exprt(cur, comp, base_t);
-    }
-
-    if (routed)
-    {
-      // [conv.ptr]/3: a null pointer converts to a null pointer, not to the
-      // base subobject's offset from null. CK_UncheckedDerivedToBase only
-      // feeds member access, which is UB on null. A side-effecting operand is
-      // left unguarded rather than evaluated twice, as in
-      // clang_c_adjust::adjust_derived_to_base.
-      if (
-        ptr_mode && cast.getCastKind() == clang::CK_DerivedToBase &&
-        !cast.getSubExpr()->HasSideEffects(*ASTContext))
-        cur = if_exprt(
-          equality_exprt(expr, gen_zero(expr.type())),
-          gen_zero(cur.type()),
-          cur);
-      expr = cur;
-      break;
-    }
-
-    // No @base@ path: the hierarchy kept the legacy flattened layout, where a
-    // non-primary base's members sit at a non-zero displacement inside the
-    // derived object. Left unadjusted, `this` in a base method addresses the
-    // derived object's leading storage instead (#7025). Padding is not in
-    // place until the adjust pass, so only mark the conversion here;
-    // clang_c_adjust::adjust_derived_to_base resolves the displacement and
-    // leaves the expression untouched when there is none.
-    // A chain of unchecked casts overwrites the marker on the same node rather
-    // than nesting, which is what we want: the unchecked fallback leaves the
-    // expression's type alone, so the surviving outermost marker names the
-    // final base and the displacement is computed in one hop.
-    const typet &base_t = type.is_pointer() ? type.subtype() : type;
-    if (base_t.id() == "symbol")
-      expr.set("#derived_to_base", base_t.identifier());
-
-    if (cast.getCastKind() == clang::CK_DerivedToBase)
-      // Preserve prior fallback: CK_DerivedToBase always typecast;
-      // CK_UncheckedDerivedToBase was a no-op.
-      gen_typecast(ns, expr, type);
-
+    convert_derived_to_base(
+      expr,
+      type,
+      cast.path_begin(),
+      cast.path_end(),
+      cast.getCastKind() == clang::CK_DerivedToBase,
+      !cast.getSubExpr()->HasSideEffects(*ASTContext));
     break;
-  }
 
   case clang::CK_BaseToDerived:
   {
@@ -4556,7 +4640,13 @@ bool clang_c_convertert::get_cast_expr(
 
   case clang::CK_BitCast:
   case clang::CK_LValueBitCast:
-    convert_bit_cast(ns, expr, type);
+    // A decayed function designator still has code type until the adjust pass
+    // takes its address, and gen_typecast silently drops a cast from it
+    // (#10820).
+    if (expr.type().is_code())
+      expr = typecast_exprt(expr, type);
+    else
+      convert_bit_cast(ns, expr, type);
     break;
 
   // Member-pointer casts. ESBMC stores data-member pointers as plain pointers
@@ -4568,6 +4658,10 @@ bool clang_c_convertert::get_cast_expr(
   // dereferences expr.op0() assuming a literal &Class::member operand, which
   // segfaults when the operand is a variable of member-pointer type.
   case clang::CK_BaseToDerivedMemberPointer:
+    if (get_base_to_derived_member_pointer(cast, expr, type))
+      return true;
+    break;
+
   case clang::CK_ReinterpretMemberPointer:
     expr = typecast_exprt(expr, type);
     break;
@@ -5949,10 +6043,24 @@ void clang_c_convertert::set_location(
     return;
   }
 
-  location.set_line(line);
-  location.set_file(filename);
-  location.set_column(column);
-  if (!function_name.empty())
+  // Share each field equal to the previous location's rather than build a
+  // fresh node per AST node (#10190).
+  auto reuse = [&](const char *field, bool same) {
+    if (same)
+      location.set(field, last_loc.find(field));
+    return same;
+  };
+  if (!reuse("line", last_loc_valid && line == last_loc_line))
+    location.set_line(line);
+  if (!reuse("file", last_loc_valid && last_loc_filename == filename))
+    location.set_file(filename);
+  auto [col, inserted] = column_nodes.try_emplace(column);
+  if (inserted)
+    col->second.id(std::to_string(column));
+  location.set("column", col->second);
+  if (
+    !function_name.empty() &&
+    !reuse("function", last_loc_valid && last_loc_function == function_name))
     location.set_function(function_name);
 
   last_loc = location;

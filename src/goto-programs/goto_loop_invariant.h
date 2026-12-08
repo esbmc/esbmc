@@ -10,15 +10,6 @@
 #include <unordered_set>
 #include <vector>
 
-/// Property tag that goto_synthesise_loop_invariants stamps on the
-/// LOOP_INVARIANT markers it emits. The extractor here accepts a tagged marker
-/// only when it sits immediately before the loop head it is being extracted
-/// for; a user-written __ESBMC_loop_invariant carries no tag and keeps the
-/// looser proximity rule. Without the tag the two passes share nothing but a
-/// 10-instruction window, and a synthesised invariant silently attaches itself
-/// to whichever loop happens to be nearby.
-extern const char *const kSynthesisedInvariantProperty;
-
 namespace loop_invariant
 {
 /// Instructions with no effect a caller needs to account for: no write to a
@@ -54,7 +45,17 @@ void goto_loop_invariant(
  * goto_k_induction (Branch 2), which adds ASSUME(invariant) after its
  * nondet-assign step to tighten the inductive-step search space.
  */
-void goto_loop_invariant_combined(goto_functionst &goto_functions);
+void goto_loop_invariant_combined(
+  goto_functionst &goto_functions,
+  contextt &context);
+
+/// The loop invariants whose base case and inductive step are both still
+/// claims of @p goto_functions, each as its loop's location and C text. A run
+/// that discharges every claim has proved them, so a correctness witness may
+/// state them (#10853); one that is not plain C is left out.
+std::vector<std::pair<locationt, std::string>> checked_loop_invariants(
+  const goto_functionst &goto_functions,
+  const namespacet &ns);
 
 class goto_loop_invariantt : public goto_loopst
 {
@@ -76,7 +77,11 @@ public:
     goto_functiont &_goto_function,
     contextt &_context,
     bool _use_frame_rule)
-    : goto_loopst(_function_name, _goto_functions, _goto_function),
+    : goto_loopst(
+        _function_name,
+        _goto_functions,
+        _goto_function,
+        loop_walkt::cycling),
       context(_context),
       use_frame_rule(_use_frame_rule)
   {
@@ -87,12 +92,16 @@ public:
 protected:
   contextt &context;
   bool use_frame_rule;
+  /// The claim number of the current loop's first invariant.
+  unsigned first_claim = 0;
 
   /// Frame enforcer shared between the havoc step (ASSUME) and the inductive
   /// step (ASSERT compliance check) for the currently-processed loop.
   /// Allocated in insert_havoc_and_assume_before_condition, freed in
   /// convert_loop_with_invariant after insert_inductive_step_and_termination.
   frame_enforcert *active_frame_enforcer = nullptr;
+  /// Back edges an enclosing loop's contract already checks and cuts.
+  std::set<const goto_programt::instructiont *> absorbed_back_edges;
   /// Assigns targets for the current loop (mirrors loop_assigns passed to
   /// insert_havoc_and_assume_before_condition, kept for use in the ASSERT
   /// step).
@@ -127,10 +136,12 @@ protected:
     const std::vector<expr2tc> &invariants,
     goto_programt &side_effects_out);
 
-  // Insert ASSERT invariant before loop (prepends side_effects if non-empty)
+  // Insert ASSERT invariant before loop, preceded by the __ESBMC_old captures
+  // and the side_effects
   void insert_assert_before_loop(
     goto_programt::targett &loop_head,
     const std::vector<expr2tc> &invariants,
+    const goto_programt &old_captures,
     const goto_programt &side_effects);
 
   static type2tc havoc_pointee_type(const expr2tc &ptr, const namespacet &ns);
@@ -142,9 +153,6 @@ protected:
   // Insert HAVOC and ASSUME at \p loop_head, which must be the loop head's own
   // instruction, so that everything the guard evaluates runs after the havoc
   // (inserts side_effects between the HAVOC block and the ASSUME).
-  // side_effects is non-const: if frame rule is active, old_snapshot assigns
-  // are patched in-place so insert_inductive_step_and_termination (called
-  // after this) sees the patched version too.
   /// Havoc the objects the loop writes through a pointer.
   void havoc_pointees(
     const loopst &loop,
@@ -156,12 +164,13 @@ protected:
     const loopst &loop,
     const std::vector<expr2tc> &invariants,
     const std::vector<expr2tc> &loop_assigns,
-    goto_programt &side_effects);
+    const goto_programt &side_effects);
 
   // Insert inductive step verification and loop termination
   // (prepends side_effects before the ASSERT)
   void insert_inductive_step_and_termination(
     const loopst &loop,
+    goto_programt::targett loop_exit,
     const std::vector<expr2tc> &invariants,
     const goto_programt &side_effects);
 };
@@ -198,14 +207,18 @@ public:
   goto_loop_invariant_combinedt(
     const irep_idt &_function_name,
     goto_functionst &_goto_functions,
-    goto_functiont &_goto_function)
-    : goto_loopst(_function_name, _goto_functions, _goto_function)
+    goto_functiont &_goto_function,
+    contextt &_context)
+    : goto_loopst(_function_name, _goto_functions, _goto_function),
+      context(_context)
   {
     if (!function_loops.empty())
       process_loops_combined();
   }
 
 private:
+  contextt &context;
+
   void process_loops_combined();
 
   /// Insert the Branch 1 verification block before @p loop.
@@ -214,12 +227,15 @@ private:
   /**
    * Copy the loop body instructions (from @p body_begin up to, but not
    * including, @p loop_exit) into @p out. Intra-loop jump targets are remapped
-   * to the copied instructions; targets outside the loop are left unchanged.
+   * to the copied instructions. A jump to @p loop_head ends the copied
+   * iteration, falling through or jumping to @p loop_exit ends it under the
+   * back edge's continue condition, and a jump out of the loop ends the branch.
    * @p body_begin is the instruction after the loop head when the head is the
    * loop's guard, which ASSUME(entry_cond) models instead, and the head itself
    * otherwise -- a do-while head is a body instruction (issue #7494).
    */
   void copy_loop_body(
+    goto_programt::targett loop_head,
     goto_programt::targett body_begin,
     goto_programt::targett loop_exit,
     goto_programt &out) const;

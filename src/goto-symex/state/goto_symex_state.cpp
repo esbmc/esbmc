@@ -13,17 +13,22 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
+#include <goto-symex/engine/split_structs.h>
 
 goto_symex_statet::goto_symex_statet(
   renaming::level2t &l2,
   value_sett &vs,
   const namespacet &_ns,
-  bool no_propagation)
-  : no_propagation(no_propagation), level2(l2), value_set(vs), ns(_ns)
+  bool no_propagation,
+  split_structst &split)
+  : no_propagation(no_propagation),
+    split_structs(&split),
+    level2(l2),
+    value_set(vs),
+    ns(_ns)
 {
   use_value_set = true;
   num_instructions = 0;
-  cur_seg = 0;
   thread_ended = false;
   guard.make_true();
 }
@@ -41,19 +46,20 @@ goto_symex_statet &goto_symex_statet::operator=(const goto_symex_statet &state)
 {
   num_instructions = state.num_instructions;
   thread_ended = state.thread_ended;
+  guard_assumed_false = state.guard_assumed_false;
   guard = state.guard;
   global_guard = state.global_guard;
   source = state.source;
   variable_instance_nums = state.variable_instance_nums;
   loop_iterations = state.loop_iterations;
+  spawn_site = state.spawn_site;
   function_unwind = state.function_unwind;
   use_value_set = state.use_value_set;
   no_propagation = state.no_propagation;
+  split_structs = state.split_structs;
   call_stack = state.call_stack;
   witness_segs = state.witness_segs;
-  cur_seg = state.cur_seg;
-  witness_guard = state.witness_guard;
-  cycle_branch_map = state.cycle_branch_map;
+  witness_locations = state.witness_locations;
   return *this;
 }
 
@@ -177,6 +183,84 @@ static bool is_const_foldable_arith(const expr2tc &e)
          is_modulus2t(e);
 }
 
+/// Whether a value of this type may hold a pointer. A carried value is read
+/// back through the value set of the object it names, which has moved on by
+/// the time a copy is read (#10965).
+static bool type_may_hold_pointer(const type2tc &type)
+{
+  if (is_pointer_type(type))
+    return true;
+  if (is_array_type(type))
+    return type_may_hold_pointer(to_array_type(type).subtype);
+  if (is_struct_type(type))
+    for (const type2tc &m : to_struct_type(type).members)
+      if (type_may_hold_pointer(m))
+        return true;
+  if (is_union_type(type))
+    for (const type2tc &m : to_union_type(type).members)
+      if (type_may_hold_pointer(m))
+        return true;
+  return false;
+}
+
+static bool same_l1_object(const symbol2t &a, const symbol2t &b)
+{
+  return a.thename == b.thename && a.level1_num == b.level1_num &&
+         a.thread_num == b.thread_num;
+}
+
+/// Whether carrying @p value into @p lhs would let a read of one of its pointer
+/// members reach an older generation of another object through a struct `with`
+/// chain that leaves the member unwritten. value_sett resolves that read
+/// against the other object's current points-to set, which has moved on
+/// (#10965). A chain over @p lhs itself is safe: only the current generation of
+/// an object is ever read, so its own earlier one is never read stale.
+static bool exposes_foreign_pointer(const expr2tc &value, const symbol2t &lhs)
+{
+  if (is_nil_expr(value) || !type_may_hold_pointer(value->type))
+    return false;
+
+  if (is_with2t(value) && is_struct_type(value->type))
+  {
+    std::vector<irep_idt> written;
+    expr2tc base = value;
+    for (; is_with2t(base); base = to_with2t(base).source_value)
+    {
+      const with2t &w = to_with2t(base);
+      if (exposes_foreign_pointer(w.update_value, lhs))
+        return true;
+      written.push_back(to_constant_string2t(w.update_field).value);
+    }
+
+    if (is_constant_expr(base))
+      return false;
+    if (exposes_foreign_pointer(base, lhs))
+      return true;
+
+    expr2tc root = base;
+    while (is_member2t(root) || is_index2t(root))
+      root = is_member2t(root) ? to_member2t(root).source_value
+                               : to_index2t(root).source_value;
+    if (is_symbol2t(root) && same_l1_object(to_symbol2t(root), lhs))
+      return false;
+
+    const struct_type2t &type = to_struct_type(value->type);
+    for (size_t i = 0; i < type.members.size(); ++i)
+      if (
+        type_may_hold_pointer(type.members[i]) &&
+        std::find(written.begin(), written.end(), type.member_names[i]) ==
+          written.end())
+        return true;
+    return false;
+  }
+
+  bool found = false;
+  value->foreach_operand([&](const expr2tc &op) {
+    found = found || exposes_foreign_pointer(op, lhs);
+  });
+  return found;
+}
+
 /// The types a read may be carried at. Scalars, and fixed-size struct, union or
 /// array aggregates: a read of a whole member denotes it exactly and folds a
 /// sibling the same way, which is what a write into an array member needs
@@ -201,7 +285,8 @@ static bool immutable_read_type(const expr2tc &e)
   // projects out of a constant_union2t only, so a read folds no cross-member
   // access and the aliasing a carried union literal would expose does not
   // arise. It is the enclosing object's other members this keeps foldable.
-  return is_struct_type(e->type) || is_union_type(e->type);
+  return (is_struct_type(e->type) || is_union_type(e->type)) &&
+         !type_may_hold_pointer(e->type);
 }
 
 /// A value that can never change once recorded: a level2 SSA generation
@@ -210,11 +295,44 @@ static bool immutable_read_type(const expr2tc &e)
 /// Unlike constant_propagation's bare-symbol nondet$ exclusion, the value
 /// here sits inside a recorded aggregate, so the read folds to the free
 /// variable the trace shows anyway.
+/// `&v`, `&v.m` or `&v[i]`, nested, with every index a constant or a level2
+/// bitvector symbol under casts: the address of a fixed object at a fixed
+/// offset.
+static bool is_immutable_address(const expr2tc &e)
+{
+  if (!is_address_of2t(e))
+    return false;
+  const expr2tc *obj = &to_address_of2t(e).ptr_obj;
+  while (!is_symbol2t(*obj))
+  {
+    if (is_member2t(*obj))
+      obj = &to_member2t(*obj).source_value;
+    else if (is_index2t(*obj))
+    {
+      const expr2tc *idx = &to_index2t(*obj).index;
+      while (is_typecast2t(*idx))
+        idx = &to_typecast2t(*idx).from;
+      if (
+        !is_constant_int2t(*idx) &&
+        !(is_symbol2t(*idx) && is_bv_type(*idx) &&
+          to_symbol2t(*idx).rlevel == symbol_renaming_level::level2))
+        return false;
+      obj = &to_index2t(*obj).source_value;
+    }
+    else
+      return false;
+  }
+  return true;
+}
+
 static bool is_immutable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
   while (is_typecast2t(*b))
     b = &to_typecast2t(*b).from;
+
+  if (is_address_of2t(*b))
+    return is_immutable_address(*b);
 
   if (!immutable_read_type(*b))
     return false;
@@ -249,6 +367,19 @@ static bool is_immutable_value(const expr2tc &expr)
  * pre-#7597 folding is unchanged. */
 static constexpr unsigned symbolic_chain_bound = 1024;
 
+/// A read out of another object's member or element, as wide as a pointer: it
+/// may hold an address round-tripped through an integer, and value_sett
+/// resolves it against that object's current points-to set, which has moved on
+/// by the time a copy is read (#10981).
+static bool is_pointer_width_member_read(const expr2tc &e)
+{
+  const expr2tc *b = &e;
+  while (is_typecast2t(*b))
+    b = &to_typecast2t(*b).from;
+  return (is_member2t(*b) || is_index2t(*b)) && is_bv_type((*b)->type) &&
+         (*b)->type->get_width() >= config.ansi_c.pointer_width();
+}
+
 /// Whether a `with` update value may be carried, counting in @p symbolic the
 /// ones only is_immutable_value accepts -- the class #7597 admits, and the one
 /// symbolic_chain_bound caps.
@@ -257,6 +388,8 @@ static bool update_may_propagate(
   const expr2tc &value,
   unsigned &symbolic)
 {
+  if (is_pointer_width_member_read(value))
+    return false;
   if (state.constant_propagation(value))
     return true;
   if (!is_immutable_value(value))
@@ -327,6 +460,17 @@ static expr2tc read_of_field(const expr2tc &l2_lhs, const expr2tc &field)
   return expr2tc();
 }
 
+/// Whether @p e may stand in a carried aggregate literal. A whole read of a
+/// split object keeps a field's L2 name where its value was refused; an opaque
+/// one would carry an object that, unsplit, is read as a symbol (#7521).
+static bool
+literal_element_may_propagate(const goto_symex_statet &state, const expr2tc &e)
+{
+  if (is_symbol2t(e) && state.split_structs->is_opaque(e))
+    return false;
+  return is_immutable_value(e) || state.constant_propagation(e);
+}
+
 /// Whether a constant aggregate literal may propagate: every element must
 /// itself propagate, or be immutable (#7597).
 static bool aggregate_literal_may_propagate(
@@ -336,7 +480,7 @@ static bool aggregate_literal_may_propagate(
   bool noconst = true;
 
   expr->foreach_operand([&](const expr2tc &e) {
-    if (noconst && !is_immutable_value(e) && !state.constant_propagation(e))
+    if (noconst && !literal_element_may_propagate(state, e))
       noconst = false;
   });
   return noconst;
@@ -385,6 +529,10 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 
   if (is_array_type(expr) && !array_may_propagate(expr))
     return false;
+
+  // One node however many elements it defines, so carrying it costs nothing.
+  if (is_array_lambda2t(expr))
+    return true;
 
   if (is_vector_type(expr))
     return true;
@@ -527,8 +675,13 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
            current = &to_with2t(*current).source_value)
       {
         const expr2tc &update = to_with2t(*current).update_value;
+        // A literal's own elements are checked: `{p}` with p a local pointer
+        // carries p's L2 name past the frame that owns its value set (#10940).
+        const bool literal = is_constant_struct2t(update) ||
+                             is_constant_union2t(update) ||
+                             is_constant_array2t(update);
         if (
-          !is_constant_expr(update) &&
+          (literal || !is_constant_expr(update)) &&
           !update_may_propagate(*this, update, symbolic_updates))
           return false;
       }
@@ -571,7 +724,7 @@ static bool pin_refused_elements(
   bool pinned_any = false;
   for (size_t i = 0; i < elems.size(); i++)
   {
-    if (state.constant_propagation(elems[i]) || is_immutable_value(elems[i]))
+    if (literal_element_may_propagate(state, elems[i]))
       continue;
     pinned_any = true;
     elems[i] = read_of(i);
@@ -642,6 +795,99 @@ static expr2tc pin_literal_elements(
 {
   return is_constant_struct2t(rhs) ? pin_struct_literal(state, rhs, l2_lhs)
                                    : pin_array_literal(state, rhs, l2_lhs);
+}
+
+/// A whole read of a split object, assigned to the object's own symbol, as
+/// `l2_lhs WITH [f := v]` over the members that propagate. A refused pointer
+/// member then stays a read of @p l2_lhs inside the base, as an unsplit
+/// object's `with` chain keeps it, where pinning it to `l2_lhs.f` is refused
+/// (github_5868) and drops its constant siblings with it (#7521).
+static expr2tc split_literal_chain(
+  const goto_symex_statet &state,
+  const expr2tc &rhs,
+  const expr2tc &l2_lhs)
+{
+  if (
+    !is_constant_struct2t(rhs) ||
+    !state.split_structs->fields(to_symbol2t(l2_lhs).thename))
+    return expr2tc();
+
+  const std::vector<expr2tc> &elems =
+    to_constant_struct2t(rhs).datatype_members;
+  const std::vector<irep_idt> names = struct_union_member_names(l2_lhs->type);
+  expr2tc chain = l2_lhs;
+  for (size_t i = 0; i < elems.size(); i++)
+  {
+    if (!literal_element_may_propagate(state, elems[i]))
+      continue;
+    const type2tc str_type =
+      array_type2tc(get_uint8_type(), gen_ulong(names[i].size() + 1), false);
+    chain = with2tc(
+      l2_lhs->type,
+      chain,
+      constant_string2tc(str_type, names[i], constant_string_kindt::DEFAULT),
+      elems[i]);
+  }
+  return state.constant_propagation(chain) ? chain : expr2tc();
+}
+
+/// The `with` nodes of @p value, outermost first.
+static std::vector<const with2t *> chain_updates(const expr2tc &value)
+{
+  std::vector<const with2t *> updates;
+  for (const expr2tc *cur = &value; is_with2t(*cur);
+       cur = &updates.back()->source_value)
+    updates.push_back(&to_with2t(*cur));
+  return updates;
+}
+
+/// The updates of the struct chain @p value, to carry over the name @p lhs
+/// defines instead of the base exposes_foreign_pointer rejects, or none when an
+/// update value itself exposes one.
+static std::vector<const with2t *>
+rebased_updates(const expr2tc &value, const symbol2t &lhs)
+{
+  if (!is_with2t(value) || !is_struct_type(value->type))
+    return {};
+  std::vector<const with2t *> updates = chain_updates(value);
+  for (const with2t *w : updates)
+    if (exposes_foreign_pointer(w->update_value, lhs))
+      return {};
+  return updates;
+}
+
+/// The updates of @p value, outermost first, when it is a split_literal_chain
+/// over the L2 name of a split object other than @p lhs; otherwise none.
+/// Carried over that name, readers of @p lhs stop reading it and the slicer
+/// drops the step that prints it, which the run without the flag keeps (#7521).
+static std::vector<const with2t *> split_chain_updates(
+  const goto_symex_statet &state,
+  const expr2tc &value,
+  const expr2tc &lhs)
+{
+  if (
+    state.split_structs->empty() || !is_with2t(value) || !is_struct_type(value))
+    return {};
+
+  std::vector<const with2t *> updates = chain_updates(value);
+  const expr2tc *base = &updates.back()->source_value;
+  if (
+    !is_symbol2t(*base) || (*base)->type != lhs->type ||
+    to_symbol2t(*base).thename == to_symbol2t(lhs).thename ||
+    !state.split_structs->fields(to_symbol2t(*base).thename))
+    updates.clear();
+  return updates;
+}
+
+/// @p updates, outermost first, applied over @p base.
+static expr2tc
+apply_updates(const std::vector<const with2t *> &updates, const expr2tc &base)
+{
+  expr2tc chain = base;
+  for (auto it = updates.rbegin(); it != updates.rend(); ++it)
+    chain =
+      with2tc(chain->type, chain, (*it)->update_field, (*it)->update_value);
+  return chain;
 }
 
 /// The value @p arm holds for member @p name, number @p i of @p arm's type, or
@@ -817,9 +1063,17 @@ static expr2tc pin_chain_updates(
       // rebuilt's type; only equal types make the two agree.
       if (rebuilt->type != l2_lhs->type)
         return expr2tc();
-      value = read_of_field(l2_lhs, w.update_field);
-      if (is_nil_expr(value))
+      const expr2tc read = read_of_field(l2_lhs, w.update_field);
+      if (is_nil_expr(read))
         return expr2tc();
+      // A struct literal refused for some elements keeps its other elements:
+      // pinning only those to reads out of `read` lets a constant sibling
+      // still fold (#7521, a split struct copied into an unsplit member).
+      const expr2tc nested =
+        is_constant_struct2t(value) && value->type == read->type
+          ? pin_struct_literal(state, value, read)
+          : expr2tc();
+      value = is_nil_expr(nested) ? read : nested;
       pinned_any = true;
     }
     // A kept value need not match the slot: symex renames a `with`'s operands
@@ -868,8 +1122,10 @@ expr2tc goto_symex_statet::pin_symbolic_updates(
   // index -- leaves the object unpropagated, exactly as before.
   if (is_if2t(rhs))
     return pin_phi_members(*this, rhs, l2_lhs);
-  return is_literal ? pin_literal_elements(*this, rhs, l2_lhs)
-                    : pin_chain_updates(*this, rhs, l2_lhs);
+  if (!is_literal)
+    return pin_chain_updates(*this, rhs, l2_lhs);
+  expr2tc pinned = pin_literal_elements(*this, rhs, l2_lhs);
+  return is_nil_expr(pinned) ? split_literal_chain(*this, rhs, l2_lhs) : pinned;
 }
 
 bool goto_symex_statet::constant_propagation_reference(
@@ -893,7 +1149,100 @@ bool goto_symex_statet::constant_propagation_reference(
   return false;
 }
 
-void goto_symex_statet::assignment(expr2tc &lhs, const expr2tc &rhs)
+static bool is_carried_pointer_read(const expr2tc &e);
+
+/// Symbols, integer constants and reads of them from a symbol or constant
+/// array, combined by casts, arithmetic and bitwise operators.
+static bool is_carried_index(const expr2tc &e)
+{
+  if (is_symbol2t(e) || is_constant_int2t(e))
+    return true;
+  if (is_index2t(e))
+    return is_carried_pointer_read(e);
+  if (
+    !is_typecast2t(e) && !is_arith_expr(e) && !is_bitand2t(e) &&
+    !is_bitor2t(e) && !is_bitxor2t(e) && !is_bitnot2t(e) && !is_shl2t(e) &&
+    !is_lshr2t(e) && !is_ashr2t(e))
+    return false;
+  bool carried = true;
+  e->foreach_operand([&carried](const expr2tc &op) {
+    carried = carried && is_carried_index(op);
+  });
+  return carried;
+}
+
+/// A symbol, a constant aggregate, or an index or member of one, with an
+/// index that is_carried_index accepts.
+static bool is_carried_pointer_read(const expr2tc &e)
+{
+  if (is_symbol2t(e) || is_constant_array2t(e) || is_constant_struct2t(e))
+    return true;
+  if (is_index2t(e))
+    return is_carried_pointer_read(to_index2t(e).source_value) &&
+           is_carried_index(to_index2t(e).index);
+  if (is_member2t(e))
+    return is_carried_pointer_read(to_member2t(e).source_value);
+  return false;
+}
+
+/// `(uintptr_t)r` for a pointer read `r`, which level2t::rename carries only
+/// while every symbol in `r` stays at its generation, so that `(T *)a` folds
+/// back to `r`.
+static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
+{
+  if (!is_typecast2t(e) || !is_scalar_type(e) || is_pointer_type(e))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  return is_pointer_type(from) && is_carried_pointer_read(from) &&
+         config.ansi_c.cheri == configt::ansi_ct::CHERI_OFF &&
+         e->type->get_width() == config.ansi_c.pointer_width();
+}
+
+/// `table[i]` for a small address table, which level2t::rename carries so that
+/// `(T *)a` folds to a read of a pointer table. Everything in it is an address
+/// or null, so no generation can go stale.
+static bool is_address_table_read(const expr2tc &e)
+{
+  if (!is_index2t(e) || e->type->get_width() != config.ansi_c.pointer_width())
+    return false;
+  const index2t &read = to_index2t(e);
+  if (!is_array_type(read.source_value->type))
+    return false;
+  const std::optional<BigInt> elems =
+    array_element_count(read.source_value->type);
+  return elems && *elems <= pinned_array_bound &&
+         is_address_table(read.source_value) && is_carried_index(read.index);
+}
+
+/// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
+/// with the @p updates to carry over the name it defines instead.
+static expr2tc propagated_value(
+  const goto_symex_statet &state,
+  const expr2tc &lhs,
+  const expr2tc &rhs,
+  std::vector<const with2t *> &updates)
+{
+  if (
+    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs)) &&
+    state.propagation_enabled())
+    return rhs;
+  if (!state.constant_propagation(rhs))
+    return expr2tc();
+  updates = split_chain_updates(state, rhs, lhs);
+  if (updates.empty() && exposes_foreign_pointer(rhs, to_symbol2t(lhs)))
+  {
+    updates = rebased_updates(rhs, to_symbol2t(lhs));
+    if (updates.empty())
+      return expr2tc();
+  }
+  return rhs;
+}
+
+void goto_symex_statet::assignment(
+  expr2tc &lhs,
+  const expr2tc &rhs,
+  bool update_value_set,
+  bool propagate)
 {
   assert(is_symbol2t(lhs));
   symbol2t &lhs_sym = to_symbol2t(lhs);
@@ -909,8 +1258,20 @@ void goto_symex_statet::assignment(expr2tc &lhs, const expr2tc &rhs)
 
   expr2tc l1_lhs = lhs;
 
-  expr2tc const_value = constant_propagation(rhs) ? rhs : expr2tc();
-  level2.make_assignment(lhs, const_value, rhs);
+  std::vector<const with2t *> updates;
+  expr2tc const_value =
+    propagate ? propagated_value(*this, lhs, rhs, updates) : expr2tc();
+  level2.make_assignment(lhs, updates.empty() ? const_value : expr2tc(), rhs);
+  // The same updates over the name just defined, which they hold on.
+  if (!updates.empty())
+    level2.set_constant(
+      renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))),
+      apply_updates(updates, lhs));
+  if (
+    is_nil_expr(const_value) &&
+    split_structs->is_field(to_symbol2t(lhs).thename) &&
+    !is_immutable_value(rhs))
+    split_structs->mark_opaque(lhs);
 
   // #7597: propagation is a whole-object decision, so one member written a
   // value it will not carry drops the object and with it a sibling loop
@@ -925,11 +1286,19 @@ void goto_symex_statet::assignment(expr2tc &lhs, const expr2tc &rhs)
         renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))),
         pinned);
 
-  if (use_value_set)
+  if (use_value_set && update_value_set)
   {
     // update value sets
     expr2tc l1_rhs = shallow_array_update(rhs, l1_lhs);
-    level2.get_original_name(l1_rhs);
+    // value_sett::assign reads only the arms of an if, never its condition.
+    if (is_if2t(l1_rhs))
+    {
+      if2t &ite = to_if2t(l1_rhs);
+      level2.get_original_name(ite.true_value);
+      level2.get_original_name(ite.false_value);
+    }
+    else
+      level2.get_original_name(l1_rhs);
 
     value_set.assign(l1_lhs, l1_rhs);
   }
@@ -1126,6 +1495,13 @@ void goto_symex_statet::rename(expr2tc &expr, renamed_exprst &renamed)
     rename_type(expr);
     rename_quantified(expr, {});
   }
+  else if (is_array_lambda2t(expr))
+  {
+    rename_type(expr);
+    array_lambda2t &lambda = to_array_lambda2t(expr);
+    rename_quantified(lambda.body, {to_symbol2t(lambda.binder).thename});
+    top().level1.rename(lambda.binder);
+  }
   else
   {
     // Operands first, as in rename_type.
@@ -1297,8 +1673,7 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
   {
     if (it->function_identifier == "")
     { // Top level call
-      os << spaces << "init"
-         << "\n";
+      os << spaces << "init" << "\n";
     }
     else
     {
@@ -1313,10 +1688,26 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
 
   if (!thread_ended)
   {
-    os << spaces << "Next instruction to be executed:"
-       << "\n";
+    os << spaces << "Next instruction to be executed:" << "\n";
     source.pc->output_instruction(ns, "", os);
   }
+}
+
+std::string goto_symex_statet::instance_key() const
+{
+  // Addresses, not location numbers: --bidirectional renumbers mid-run.
+  std::ostringstream key;
+  key << spawn_site;
+  for (const framet &frame : call_stack)
+  {
+    // The top-level frame has no call site (see gen_stack_trace()).
+    if (!frame.function_identifier.empty() && frame.calling_location.is_set)
+      key << '/' << &*frame.calling_location.pc;
+    for (const auto &[loop, count] : frame.unwinds)
+      key << ' ' << loop << '=' << integer2string(count);
+  }
+  key << '/' << &*source.pc;
+  return key.str();
 }
 
 std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const
@@ -1346,11 +1737,4 @@ std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const
   }
 
   return trace;
-}
-
-void goto_symex_statet::advance_witness_position()
-{
-  if (cur_seg < witness_segs.size())
-    ++cur_seg;
-  witness_guard = guard;
 }

@@ -10,6 +10,73 @@
          LIST_DIRECTORIES FALSE
   )
 
+# The canonical form of every operational model, computed once with the
+# build's Python and bundled beside the sources above. A run whose interpreter
+# and bundled sources are those it was built from takes it instead of parsing
+# the models again (parser/model_cache.py); any other run parses them.
+# The first python3 on PATH, which is the one a run looks for.
+set(Python3_FIND_STRATEGY LOCATION)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+file(GLOB_RECURSE python_frontend_sources CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/*.py")
+# The cache is keyed by the set of sources too, and a removed one is no
+# dependency that changed. Written only when the list differs.
+string(REPLACE ";" "\n" python_frontend_source_list "${python_frontend_sources}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/python_frontend_sources.txt
+     CONTENT "${python_frontend_source_list}\n" @ONLY)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/model_cache.pickle
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/parser/model_cache.py
+          ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/model_cache.pickle
+  DEPENDS ${python_frontend_sources}
+          ${CMAKE_CURRENT_BINARY_DIR}/python_frontend_sources.txt
+  COMMENT "Canonicalising the Python operational models"
+  VERBATIM)
+mangle(${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.c
+       ${CMAKE_CURRENT_BINARY_DIR}
+       model_cache.pickle
+       SINGLE
+       PREFIX esbmc_pythonmodelcache_
+       MACRO ESBMC_FLAIL
+       ACC_HEADERS_INTO ${CMAKE_CURRENT_BINARY_DIR}/pythonmodelcache.h
+  )
+
+# The parser's bytecode, bundled beside its sources so that a run imports it
+# instead of compiling them again (scripts/parser_bytecode.py). The models and
+# stubs are the parser's input and __main__.py is run, not imported.
+set(parser_modules "")
+set(parser_bytecode "")
+execute_process(
+  COMMAND ${Python3_EXECUTABLE} -c "import sys; print(sys.implementation.cache_tag)"
+  OUTPUT_VARIABLE python_cache_tag
+  OUTPUT_STRIP_TRAILING_WHITESPACE)
+foreach(source IN LISTS python_frontend_sources)
+  file(RELATIVE_PATH module ${CMAKE_CURRENT_SOURCE_DIR} ${source})
+  if(NOT module MATCHES "^(models|stubs)/|(^|/)__main__\\.py$")
+    list(APPEND parser_modules ${module})
+    string(REGEX REPLACE "([^/]+)\\.py$" "__pycache__/\\1.${python_cache_tag}.pyc"
+           bytecode ${module})
+    list(APPEND parser_bytecode ${bytecode})
+  endif()
+endforeach()
+set(parser_bytecode_dir ${CMAKE_CURRENT_BINARY_DIR}/parser_bytecode)
+file(MAKE_DIRECTORY ${parser_bytecode_dir})
+list(TRANSFORM parser_bytecode PREPEND ${parser_bytecode_dir}/
+     OUTPUT_VARIABLE parser_bytecode_files)
+add_custom_command(OUTPUT ${parser_bytecode_files}
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/scripts/parser_bytecode.py
+          ${CMAKE_CURRENT_SOURCE_DIR} ${parser_bytecode_dir} ${parser_modules}
+  DEPENDS ${python_frontend_sources} ${CMAKE_SOURCE_DIR}/scripts/parser_bytecode.py
+  COMMENT "Compiling the Python parser"
+  VERBATIM)
+mangle(${CMAKE_CURRENT_BINARY_DIR}/pythonbytecode.c
+       ${parser_bytecode_dir}
+       ${parser_bytecode}
+       SINGLE
+       PREFIX esbmc_pythonbytecode_
+       MACRO ESBMC_FLAIL
+       ACC_HEADERS_INTO ${CMAKE_CURRENT_BINARY_DIR}/pythonbytecode.h
+  )
+
 add_library(pythonfrontend STATIC
             python_language.cpp
             python_converter.cpp
@@ -56,18 +123,24 @@ add_library(pythonfrontend STATIC
             python-list/list_string_ops.cpp
             python-list/list_comprehension.cpp
             python-list/list_set_ops.cpp
+            python-list/typed_list.cpp
             math/python_math.cpp
             math/bounded_math.cpp
             set/python_set.cpp
             type/python_typechecking.cpp
             pythonastgen.c
+            pythonmodelcache.c
+            pythonbytecode.c
             module/module_manager.cpp
             module/module_locator.cpp
+            module/model_reach.cpp
+            converter/converter_model_reach.cpp
             python_annotation/annotation_intrinsics.cpp
             python_annotation/annotation_parser.cpp
             python_annotation/annotation_utils.cpp
             python_annotation/function_values.cpp
             symbol_id.cpp
+            attribute_elements.cpp
             type/element_type_registry.cpp
             type/type_handler.cpp
             math/cmath_lowering_policy.cpp
@@ -80,6 +153,7 @@ add_library(pythonfrontend STATIC
             numpy/numpy_dtype.cpp
             numpy/numpy_random.cpp
             numpy/numpy_nditer.cpp
+            numpy/dense_spectrum.cpp
             numpy/ndarray_shape.cpp
             function_call/builder.cpp
             string/string_builder.cpp
@@ -90,6 +164,7 @@ add_library(pythonfrontend STATIC
             string/char_utils.cpp
             math/math_guard_utils.cpp
             math/parse_float.cpp
+            math/python_round.cpp
             tuple/tuple_handler.cpp
             math/convert_float_literal.cpp
             dynamic_type/dynamic_type_handler.cpp)

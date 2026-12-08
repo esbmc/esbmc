@@ -424,6 +424,13 @@ public:
     return type.is_signedbv() || type.is_unsignedbv();
   }
 
+  /// A bool, an int or a float.
+  static bool is_number_type(const typet &t)
+  {
+    return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() ||
+           t.is_bool();
+  }
+
   /// A numpy array of fixed-width strings: arrays of char arrays.
   static bool is_numpy_string_array(const typet &type)
   {
@@ -445,6 +452,13 @@ public:
   static bool is_numpy_numeric_element(const typet &type)
   {
     return type.cpp_type() == "numpy_numeric";
+  }
+
+  /// A declared fixed-width unsigned type (uint64, Gwei, ...), which wraps
+  /// rather than reading as a Python int.
+  static bool is_fixed_width_unsigned(const typet &type)
+  {
+    return type.cpp_type() == "fixed_width_unsigned";
   }
 
   /// A scalar a NumPy operation reads at its dtype: a tagged integer, or a

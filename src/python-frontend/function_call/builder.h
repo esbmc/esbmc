@@ -10,6 +10,15 @@ class symbolt;
 class function_call_builder
 {
 public:
+  /*
+   * The class of a method call's receiver that is not a plain name. For an
+   * item of a list of class instances (`xs[i].m()`) it is their class, so
+   * the call dispatches as `x = xs[i]; x.m()` does; otherwise "str". Throws
+   * when the list's items are not known to share one class, since no single
+   * method can then be chosen statically.
+   */
+  std::string subscript_receiver_class(const nlohmann::json &receiver) const;
+
   function_call_builder(
     python_converter &converter,
     const nlohmann::json &call);
@@ -55,6 +64,14 @@ public:
     const nlohmann::json &arg,
     const typet &lowered_type) const;
 
+  /// A bitvector or a tagged value, whose len() has no container to measure.
+  bool is_scalar_len_operand(const typet &type) const;
+
+  /// len() of an is_scalar_len_operand: a tagged value's str length or
+  /// TypeError, else as len_of_bitvector_operand.
+  exprt
+  len_of_scalar_operand(const nlohmann::json &arg, const exprt &operand) const;
+
   /*
    * Checks if a NumPy function is being invoked.
    */
@@ -90,7 +107,13 @@ private:
 
   /// For `recv.method(...)`: the AttributeError of a None receiver or the
   /// str-method lowering, or nil when neither applies.
+  bool receiver_is_untyped_name() const;
   exprt build_method_call_on_receiver() const;
+  exprt build_attribute_call() const;
+
+  /// The call to the C intrinsic for __ESBMC_unreachable() or
+  /// __ESBMC_unroll(n), or nil for any other callee.
+  exprt build_c_intrinsic_call(const symbol_id &function_id) const;
 
   /// AttributeError for a str-only method called on an int, float or bool,
   /// which would otherwise lower as a 1-char str (#8379); nil otherwise.
@@ -152,14 +175,6 @@ private:
    */
   typet enclosing_return_type() const;
 
-  /*
-   * The class of a method call's receiver that is not a plain name. For an
-   * item of a list of class instances (`xs[i].m()`) it is their class, so
-   * the call dispatches as `x = xs[i]; x.m()` does; otherwise "str". Throws
-   * when the list's items are not known to share one class, since no single
-   * method can then be chosen statically.
-   */
-  std::string subscript_receiver_class(const nlohmann::json &receiver) const;
 
   /**
    * The type of a method call's receiver that is the call @p inner_call. For
@@ -169,12 +184,22 @@ private:
    * the type get_operand_type infers.
    */
   std::string call_receiver_class(const nlohmann::json &inner_call) const;
+  /// Whether a class of some module of the program defines @p method.
+  bool program_defines_method(const std::string &method) const;
   std::string self_method_result_class(const nlohmann::json &inner_call) const;
+  std::string called_name_receiver(const std::string &name) const;
   bool overridden_below(
     const std::string &current,
     const std::string &definer,
     const std::string &method) const;
   std::string sole_constructed_class(const nlohmann::json &def) const;
+  std::string
+  method_result_class(const std::string &cls, const std::string &method) const;
+  bool list_holds_only(const std::string &name, const std::string &cls) const;
+  std::string stored_item_class(
+    const nlohmann::json &value,
+    const std::string &name,
+    const std::string &cls) const;
 
   python_converter &converter_;
   const nlohmann::json &call_;

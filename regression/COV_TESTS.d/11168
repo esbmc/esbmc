@@ -1,0 +1,4 @@
+regression/esbmc-cpp17/cpp/github_11168_move_only
+regression/esbmc-cpp17/cpp/github_11168_move_only_fail
+regression/esbmc-cpp17/cpp/github_11168_no_default
+regression/esbmc-cpp17/cpp/github_11168_no_default_fail

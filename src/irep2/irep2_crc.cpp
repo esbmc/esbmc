@@ -27,6 +27,19 @@ size_t do_type_crc(const T &field)
     return std::hash<T>{}(field);
 }
 
+// The dump is big-endian and zero-padded on the left; feeding the padding
+// would cost one hash_combine per spare byte of the buffer for every constant.
+template <typename Sink>
+void feed_magnitude(const unsigned char *buf, size_t len, Sink &&sink)
+{
+  while (len > 1 && *buf == 0)
+  {
+    ++buf;
+    --len;
+  }
+  sink(buf, len);
+}
+
 template <typename Sink>
 void feed_bigint(const BigInt &value, Sink &&sink)
 {
@@ -39,14 +52,14 @@ void feed_bigint(const BigInt &value, Sink &&sink)
   std::array<unsigned char, 256> stack_buf;
   if (value.dump(stack_buf.data(), stack_buf.size()))
   {
-    sink(stack_buf.data(), stack_buf.size());
+    feed_magnitude(stack_buf.data(), stack_buf.size(), sink);
     return;
   }
 
   std::vector<unsigned char> heap_buf(stack_buf.size() * 2);
   while (!value.dump(heap_buf.data(), heap_buf.size()))
     heap_buf.resize(heap_buf.size() * 2);
-  sink(heap_buf.data(), heap_buf.size());
+  feed_magnitude(heap_buf.data(), heap_buf.size(), sink);
 }
 
 size_t do_type_crc(const BigInt &value)

@@ -1,0 +1,2 @@
+regression/goto-transcoder/cbmc_array_set_heap
+regression/goto-transcoder/cbmc_array_set_heap_fail

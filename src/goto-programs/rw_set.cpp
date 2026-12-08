@@ -197,6 +197,19 @@ static std::vector<expr2tc> ieee_value_operands(const expr2tc &expr)
   return {};
 }
 
+static expr2tc
+replace_subexpr(const expr2tc &e, const expr2tc &from, const expr2tc &to)
+{
+  if (is_nil_expr(e))
+    return e;
+  if (e == from)
+    return to;
+  expr2tc copy = e;
+  copy->Foreach_operand(
+    [&](expr2tc &op) { op = replace_subexpr(op, from, to); });
+  return copy;
+}
+
 void rw_sett::read_write_rec(
   const expr2tc &expr,
   bool r,
@@ -298,13 +311,31 @@ void rw_sett::read_write_rec(
   }
   else if (is_address_of2t(expr))
   {
-    // Taking an address neither reads nor writes the pointee.
+    // Taking an address neither reads nor writes the pointee, but forming
+    // `&p->m` or `&a[i]` still reads `p` and `i` (C11 6.5.3.2p3).
+    expr2tc obj = to_address_of2t(expr).ptr_obj;
+    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
+    {
+      if (is_member2t(obj))
+        obj = to_member2t(obj).source_value;
+      else if (is_index2t(obj))
+      {
+        read_rec(to_index2t(obj).index, guard, original_expr);
+        obj = to_index2t(obj).source_value;
+      }
+      else
+        obj = to_typecast2t(obj).from;
+    }
+    if (is_dereference2t(obj))
+      read_rec(to_dereference2t(obj).value, guard, original_expr);
   }
   else if (is_if2t(expr))
   {
     const if2t &if_expr = to_if2t(expr);
-    read_rec(if_expr.cond, guard, original_expr);
+    read_rec(if_expr.cond, guard, expr2tc());
 
+    // Each branch is accessed through the enclosing selectors, so the
+    // accessed object is original_expr with the conditional replaced by it.
     guard2tc true_guard(guard);
     true_guard.add(if_expr.cond);
     read_write_rec(
@@ -313,7 +344,7 @@ void rw_sett::read_write_rec(
       w,
       suffix,
       true_guard,
-      original_expr,
+      replace_subexpr(original_expr, expr, if_expr.true_value),
       dereferenced);
 
     guard2tc false_guard(guard);
@@ -324,7 +355,7 @@ void rw_sett::read_write_rec(
       w,
       suffix,
       false_guard,
-      original_expr,
+      replace_subexpr(original_expr, expr, if_expr.false_value),
       dereferenced);
   }
   else if (is_typecast2t(expr) || is_nearbyint2t(expr))

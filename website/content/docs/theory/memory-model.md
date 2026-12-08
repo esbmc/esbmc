@@ -56,7 +56,8 @@ would sort below the base. A constant request past the cap is *reported*; a
 symbolic one is bounded by assumption where the path has no failure outcome to
 report, and `realloc` joins the cap to its failure condition so C17 7.22.3.5
 still holds. Two flags opt out: `--force-realloc-success` skips the `realloc`
-cap and `--no-vla-size-check` the VLA bound.
+cap and `--no-vla-size-check` the VLA bound. `calloc` returns `NULL` when
+`nmemb * size` wraps `size_t`.
 
 ## Properties checked
 
@@ -91,7 +92,10 @@ the base carries the access width, so a pointer laundered out of a packed struct
 no longer reads as aligned ([#7707](https://github.com/esbmc/esbmc/issues/7707)).
 Where the base is below the access width the claim is decided on the whole
 address instead of the offset, so a program that constrains its own object still
-discharges it.
+discharges it. A load or store of a whole struct or union is checked against the
+record's own alignment rather than its width; records aligned to one byte are
+not checked ([#11040](https://github.com/esbmc/esbmc/pull/11040)). A struct or
+union stored into, or loaded from, a packed object is not yet checked.
 
 A flexible array member has size zero, as C17 6.7.2.1p18 requires. It was typed
 as a one-element array, which gave the struct storage it does not have: assigning

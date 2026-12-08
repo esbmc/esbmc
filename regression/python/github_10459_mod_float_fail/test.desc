@@ -1,0 +1,5 @@
+CORE
+main.py
+
+Unsupported: arithmetic on a dynamically-typed value holding a float
+^VERIFICATION FAILED$

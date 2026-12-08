@@ -79,8 +79,6 @@ void goto_symext::intrinsic_set_thread_data(
   expr2tc threadid = call.operands[0];
   expr2tc startdata = call.operands[1];
 
-  // TODO: remove this global guard
-  state.global_guard.add(cur_state->guard.as_expr());
   state.rename(threadid);
   state.rename(startdata);
 
@@ -94,7 +92,25 @@ void goto_symext::intrinsic_set_thread_data(
     abort();
   }
   unsigned int tid = to_constant_int2t(threadid).value.to_uint64();
-  art.get_cur_state().set_thread_start_data(tid, startdata);
+
+  // The data is the creating frame's local, whose member value sets pop_frame
+  // erases when that frame returns (#9060), before the thread reads it: copy it
+  // now into storage of its own, which keeps them.
+  const irep_idt id = "symex::thread_start_data$" + std::to_string(tid);
+  if (new_context.find_symbol(id) == nullptr)
+  {
+    symbolt symbol;
+    symbol.id = id;
+    symbol.name = id;
+    symbol.lvalue = true;
+    symbol.mode = "C";
+    symbol.set_type(ns.follow(startdata->type));
+    new_context.add(symbol);
+  }
+  expr2tc copy = symbol2tc(startdata->type, id);
+  symex_assign(code_assign2tc(copy, call.operands[1]), true);
+  state.rename(copy);
+  art.get_cur_state().set_thread_start_data(tid, copy);
 }
 
 void goto_symext::intrinsic_get_thread_data(
@@ -174,6 +190,9 @@ void goto_symext::intrinsic_spawn_thread(
 
   // Invalidates current state reference!
   unsigned int thread_id = art.get_cur_state().add_thread(&prog);
+  art.get_cur_state().record_thread_event(
+    symex_targett::SPAWN,
+    constant_int2tc(get_uint32_type(), BigInt(thread_id)));
 
   statet &state = art.get_cur_state().get_active_state();
 
@@ -207,7 +226,7 @@ void goto_symext::intrinsic_init_thread_local(reachability_treet &)
   new_context.foreach_operand([this](const symbolt &sym) {
     if (!sym.is_thread_local || !sym.static_lifetime)
       return;
-    expr2tc lhs = symbol2tc(migrate_type(sym.get_type()), sym.id);
+    expr2tc lhs = symbol2tc(migrate_symbol_type(sym), sym.id);
     const exprt &init = sym.get_value();
     expr2tc rhs;
     migrate_expr(init.is_nil() ? gen_zero(sym.get_type()) : init, rhs);

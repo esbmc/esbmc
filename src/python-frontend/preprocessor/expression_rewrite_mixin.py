@@ -28,6 +28,26 @@ class ExpressionRewriteMixin:
         node.args[0] = listcomp
 
     @staticmethod
+    def wrap_range_arg_in_list(node):
+        """Pass `list(range(...))` to a builtin that reads a range's elements.
+
+        A bare range() records its length but leaves its elements unwritten, so
+        `sum(range(n, m))` summed unconstrained values (#11088).
+        """
+        if not (isinstance(node.func, ast.Name)
+                and node.func.id in ("sum", "min", "max", "sorted", "any", "all") and node.args
+                and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
+                and node.args[0].func.id == "range"):
+            return
+        if node.func.id in ("min", "max") and len(node.args) != 1:
+            return
+        rng = node.args[0]
+        wrapped = ast.Call(func=ast.Name(id="list", ctx=ast.Load()), args=[rng], keywords=[])
+        ast.copy_location(wrapped, rng)
+        ast.fix_missing_locations(wrapped)
+        node.args[0] = wrapped
+
+    @staticmethod
     def _is_map_call(node):
         return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == "map" and len(node.args) == 2 and not node.keywords
@@ -279,6 +299,8 @@ for {i} in range(0, len({seq})):
         for node in ast.walk(tree):
             if isinstance(node, (ast.stmt, ast.expr)):
                 ast.copy_location(node, call)
+            if isinstance(node, ast.Subscript) and getattr(node.value, "id", "") == names["seq"]:
+                node.esbmc_in_bounds = True  # seq is a private copy of fixed length (#10259)
         prefix = []
         for stmt in _Fill().visit(tree).body:
             visited = self.visit(stmt)
@@ -553,6 +575,7 @@ for {i} in range(0, len({seq})):
                 ast.fix_missing_locations(formula)
                 return self.visit(formula)
 
+            self.preprocessor.wrap_range_arg_in_list(node)
             node = self.preprocessor._pack_min_max_key_args(node)
             # Ordered: each constant fold gets first refusal, then the scan
             # that handles what it could not fold.
@@ -801,7 +824,19 @@ for {i} in range(0, len({seq})):
             if obj_node.id in self._subscript_inferred_vars:
                 return node
             return ast.Constant(value=True)
+        # Annotations are not enforced: `a: A` may hold a subclass instance.
+        if self._is_subclass_of(type_node.id, ann.id):
+            return node
         return ast.Constant(value=False)
+
+    def _is_subclass_of(self, name, base, seen=None):
+        """Whether user class `name` derives from `base`, at any depth."""
+        seen = seen if seen is not None else set()
+        if name in seen:
+            return False
+        seen.add(name)
+        parents = getattr(self, "class_bases", {}).get(name, [])
+        return base in parents or any(self._is_subclass_of(p, base, seen) for p in parents)
 
     # Symmetric equality-shape rewrites attempted on `assert L == R`. Each
     # returns the rewritten test or None; the cascade stops at the first hit.
@@ -892,7 +927,42 @@ for {i} in range(0, len({seq})):
 
     def visit_Compare(self, node):
         node = self.generic_visit(node)
+        return self._distribute_over_conditional(node)
+
+    @staticmethod
+    def _distribute_over_conditional(node):
+        """`x == (a if c else b)` as `(x == a) if c else (x == b)`, and likewise for `!=` and a
+        conditional on the left, when one of the constants `a` and `b` is a str and the other a
+        number. A conditional takes one type, so the other arm would be compared as that type.
+        `x` and `c` are names or constants, so evaluating `c` before `x` changes nothing."""
+        if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            return node
+        sides = (node.left, node.comparators[0])
+        for i, cond in enumerate(sides):
+            other = sides[1 - i]
+            if ExpressionRewriteMixin._mixes_str_and_number(cond) and isinstance(
+                    other, (ast.Name, ast.Constant)):
+                arms = [[arm, other] if i == 0 else [other, arm]
+                        for arm in (cond.body, cond.orelse)]
+                compares = [
+                    ast.Compare(copy.deepcopy(a), node.ops, [copy.deepcopy(b)]) for a, b in arms
+                ]
+                return ast.fix_missing_locations(
+                    ast.copy_location(ast.IfExp(cond.test, *compares), node))
         return node
+
+    @staticmethod
+    def _mixes_str_and_number(node):
+        """`a if c else b` with a name or constant `c`, and constants `a` and `b` of which one is
+        a str and the other an int, a float or a bool."""
+        if not (isinstance(node, ast.IfExp) and isinstance(node.test, (ast.Name, ast.Constant))):
+            return False
+        arms = (node.body, node.orelse)
+        if not all(
+                isinstance(a, ast.Constant) and type(a.value) in (str, int, float, bool)
+                for a in arms):
+            return False
+        return isinstance(arms[0].value, str) != isinstance(arms[1].value, str)
 
     @staticmethod
     def _literal_list_truth(node):

@@ -109,7 +109,7 @@ exprt python_dict_handler::handle_dict_get(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
@@ -339,7 +339,7 @@ exprt python_dict_handler::handle_dict_setdefault(
   // Build key arg
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
@@ -516,7 +516,7 @@ exprt python_dict_handler::handle_dict_setdefault(
         list_handler.get_list_element_info(call_node, effective_default);
 
       if (
-        value_info.elem_symbol->get_type().is_pointer() &&
+        is_pointer_type(migrate_symbol_type(*value_info.elem_symbol)) &&
         value_info.elem_symbol->get_type().subtype() == char_type())
         value_arg = build_symbol(*value_info.elem_symbol);
       else
@@ -747,7 +747,7 @@ exprt python_dict_handler::handle_dict_pop(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else

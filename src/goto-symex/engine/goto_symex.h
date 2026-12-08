@@ -9,6 +9,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <unordered_map>
 #include <pointer-analysis/dereference.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -224,7 +225,7 @@ public:
    *  This should contain anything that must happen at the end of a program run,
    *  for example assertions about dynamic memory being freed.
    */
-  void add_memory_leak_checks();
+  virtual void add_memory_leak_checks();
 
 protected:
   /**
@@ -253,8 +254,7 @@ protected:
    *  @param expr Expression to eliminate dereferences from.
    *  @param mode The dereference mode.
    *  @param block_assertions Suppress the pointer-safety claims this
-   *         dereference would otherwise record. Only for probing what a
-   *         pointer may designate before deciding whether the access happens.
+   *         dereference would otherwise record.
    */
   void dereference(
     expr2tc &expr,
@@ -296,6 +296,7 @@ protected:
   void
   symex_witness_function_return(expr2tc ret_val, const irep_idt &call_line);
   bool symex_witness_function_enter(const irep_idt &call_line);
+  void symex_witness_main_return();
   void symex_witness_branching(
     const expr2tc &old_guard,
     const expr2tc &new_guard,
@@ -303,7 +304,23 @@ protected:
     bool &new_guard_true,
     bool &new_guard_false,
     const goto_programt::instructiont &instruction);
-  void symex_witness_assert(expr2tc &new_expr, const std::string &msg);
+  void symex_witness_assert(
+    expr2tc &new_expr,
+    const std::string &msg,
+    bool user_assertion);
+  const std::vector<size_t> &
+  witness_segments_at(waypoint::Type type, const irep_idt &line) const;
+  expr2tc witness_segment_guard(size_t segment, const expr2tc &position);
+  expr2tc witness_position() const;
+  expr2tc witness_target_guard(
+    const locationt &loc,
+    const expr2tc &position,
+    bool return_statement = false);
+  expr2tc witness_assert_target_guard(
+    const std::string &msg,
+    bool application_assertion,
+    const expr2tc &position);
+  void advance_witness_position(size_t segment, const expr2tc &position);
 
   /**
    *  Interpret an OTHER instruction.
@@ -387,7 +404,10 @@ protected:
    *  @param expr Expression that must always be true.
    *  @param msg Textual message explaining assertion.
    */
-  virtual void claim(const expr2tc &expr, const std::string &msg);
+  virtual void claim(
+    const expr2tc &expr,
+    const std::string &msg,
+    bool user_assertion = false);
 
   /**
    *  Record a verdict for the claim being symbolically executed.
@@ -507,6 +527,19 @@ protected:
    */
   bool get_unwind(const symex_targett::sourcet &source, const BigInt &unwind);
 
+  /// The unwinding bound of \p loop: --unwindset, else the per-function
+  /// bound, else max_unwind. 0 means unbounded.
+  BigInt loop_unwind_bound(unsigned loop);
+
+  /// Whether the inductive step may assume, rather than assert, the claim at
+  /// the current pc. See inductive_claims.cpp.
+  bool claim_is_induction_hypothesis();
+  /// Whether the inductive step assumes the claim at the current pc after
+  /// asserting it.
+  bool claim_strengthens_inductive_step();
+  void setup_inductive_claims();
+  void record_base_case_cut(unsigned loop);
+
   /**
    *  Encode unwinding assertions and assumption.
    *  If unwinding assertions are on, assert that the unwinding bound is not
@@ -618,6 +651,12 @@ protected:
    */
   bool get_unwind_recursion(const irep_idt &identifier, BigInt unwind);
 
+  /** Claim, assume or halt at a call to \p identifier past its recursion
+   *  bound. */
+  void recursion_bound(
+    const goto_functiont &goto_function,
+    const irep_idt &identifier);
+
   /** Convert an actual argument to its parameter's type, claiming the call
    *  undefined when the two are incompatible. */
   expr2tc argument_value(
@@ -671,6 +710,10 @@ protected:
   bool
   run_builtin(const code_function_call2t &call, const std::string &symname);
 
+  /** __builtin_bounded_<function>(a, b) of a binary bounded function. */
+  void symex_bounded_binary_math(
+    const code_function_call2t &call,
+    const std::string &function);
   /** __builtin_bounded_<function>(x, exact): the bounded result of a
    *  transcendental function, from util/arith/transcendental.h. */
   void symex_bounded_math(
@@ -704,8 +747,18 @@ protected:
   void intrinsic_terminate_thread(reachability_treet &art);
   /** Perform havoc_object; assign nondet to every object the argument may
    *  point to, whole and of any size. k-induction emits it at a loop head for
-   *  a pointer the loop writes through at offsets it cannot bound. */
-  void intrinsic_havoc_object(const code_function_call2t &call);
+   *  a pointer the loop writes through at offsets it cannot bound. Unless
+   *  @p checked, claim nothing about the objects, as CBMC's havoc_object. */
+  void
+  intrinsic_havoc_object(const code_function_call2t &call, bool checked = true);
+
+  /** Assign nondet to what the argument points to, a contract's havoc of a
+   *  target it may assign: checked as a write, except that a const target is
+   *  not a violation (#11475). Only the CBMC reader emits it. */
+  void intrinsic_havoc_target(const code_function_call2t &call);
+
+  /** Run the __ESBMC_havoc_* intrinsic @p name. */
+  void intrinsic_havoc(const code_function_call2t &call, const irep_idt &name);
   /** Perform init_thread_local; seeds each `__thread`-qualified global
    *  to its static initializer in the active thread's renaming scope. */
   void intrinsic_init_thread_local(reachability_treet &art);
@@ -735,6 +788,37 @@ protected:
   void intrinsic_memset(
     reachability_treet &art,
     const code_function_call2t &func_call);
+
+  /** Models a memset into @p item whose offset or length @p n is not a
+   *  constant, the case __memset_impl unwinds --unwind times (#10991): each
+   *  byte j of the object becomes ite(off <= j && j - off < n, value, old),
+   *  and off + n is claimed to stay within the object. Returns false, changing
+   *  nothing, when off and n are both constant, n is signed, or the object is
+   *  read-only or not an integer or integer array of at most 4 KiB (1 KiB
+   *  when off is symbolic). An object of no fixed size goes to
+   *  memset_dynamic. */
+  bool memset_symbolic(
+    const dereference_callbackt::internal_item &item,
+    const expr2tc &value,
+    const expr2tc &n);
+
+  /** Fills bytes [off, off + n) of a byte array of symbolic size with one
+   *  assignment plus a bounds claim against that size: array_of(value) when
+   *  the fill covers the array from offset 0 with @p n its size expression (or
+   *  the request symex_mem wraps as ite(fits, n, 0)), as calloc does (#10991),
+   *  and otherwise an array lambda over the range (#11265). Returns false,
+   *  changing nothing, for an object that is not such an array. */
+  bool memset_dynamic(
+    const dereference_callbackt::internal_item &item,
+    const expr2tc &value,
+    const expr2tc &n);
+
+  /** The pointer checks and return-value assignment shared by both of
+   *  intrinsic_memset's paths. */
+  void memset_finish(
+    const code_function_call2t &func_call,
+    const expr2tc &ptr,
+    const expr2tc &n);
 
   /**
    * @brief Intrinsic call for C memcpy function call
@@ -778,8 +862,10 @@ protected:
    *  unwinds --unwind times per call). Mirrors intrinsic_memcmp's symbolic-n
    *  path: bound the copy by the objects' own widths, guard each byte position
    *  with i < n, and claim n <= that bound so an over-long copy is still
-   *  reported. Returns false when the operands cannot be resolved, leaving the
-   *  caller to bump. */
+   *  reported. A source at a symbolic offset is read through the offset; a
+   *  byte-array destination at a symbolic offset gets one store per byte.
+   *  When the operands are not fixed-size, defers to memcpy_dynamic and
+   *  returns its result; false leaves the caller to bump. */
   bool memcpy_symbolic_length(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
@@ -805,6 +891,27 @@ protected:
    *  not a code object; nothing under --no-pointer-check. */
   void claim_not_code(const expr2tc &guard);
 
+  /** Models a symbolic-length memcpy/memmove between byte arrays when one of
+   *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
+   *  destination becomes an array lambda reading the source over the range,
+   *  and the range is claimed to fit both objects (#11265). Returns false,
+   *  changing nothing, unless each pointer resolves to one byte array and the
+   *  destination is writable. */
+  bool memcpy_dynamic(
+    const expr2tc &dst_arg,
+    const expr2tc &src_arg,
+    const expr2tc &n);
+
+  /** Resolve @p ptr to a single fixed-size scalar or array object, giving
+   *  the renamed, simplified byte @p offset into it (constant or not) and the
+   *  object's byte @p size. Returns false on any miss. */
+  bool resolve_byte_object(
+    const expr2tc &ptr,
+    expr2tc &object,
+    expr2tc &offset,
+    uint64_t &size,
+    bool rename_object = true);
+
   /** Helper for intrinsic_memcmp: resolve @p ptr to a single concrete
    *  primitive object with a constant offset, validating that an
    *  @p number_of_bytes read stays in bounds. Returns false (bump to the C
@@ -814,8 +921,7 @@ protected:
     unsigned long number_of_bytes,
     expr2tc &object,
     uint64_t &offset,
-    uint64_t &avail_bytes,
-    bool rename_object = true);
+    uint64_t &avail_bytes);
 
   /** Claims @p ptr is not NULL unless @p n is zero. */
   void claim_nonnull_operand(
@@ -873,12 +979,22 @@ protected:
     const code_function_call2t &func_call,
     reachability_treet &art);
 
+  /** The __builtin_object_size of `ptr` for one constant `type_value`, given
+   * `deref`, the INTERNAL dereference of `ptr` that filled
+   * internal_deref_items. */
+  expr2tc
+  object_size_of_type(const expr2tc &ptr, const expr2tc &deref, int type_value);
+
   /* Handles dereferencing between threads and is used only in data race checks.
    * **/
   void replace_races_check(expr2tc &expr);
 
   void simplify_python_builtins(expr2tc &expr);
   void reject_untyped_isinstance(const expr2tc &value);
+  expr2tc
+  isinstance_subject_of(const isinstance2t &obj, bool *beside_null = nullptr);
+  void guard_isinstance_beside_null(expr2tc &expr);
+  void split_isinstance_over_objects(expr2tc &expr);
 
   void volatile_check(expr2tc &expr);
 
@@ -1215,7 +1331,8 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    const bool hidden,
+    const bool full_rhs_after_write = false);
 
   /**
    *  Perform assignment to a structure.
@@ -1240,6 +1357,63 @@ protected:
     const expr2tc &full_lhs,
     expr2tc &rhs,
     expr2tc &full_rhs,
+    guard2tc &guard,
+    const bool hidden);
+
+  /** Give every local of @p goto_function, and each field of a split one, a
+   *  fresh L1 instance in @p frame. */
+  void give_locals_fresh_instances(
+    const goto_functiont &goto_function,
+    goto_symex_statet::framet &frame) const;
+
+  /** Make the L1 local @p l1_sym of @p type live in the current frame, with
+   *  a fresh L2 value if it had one before. */
+  void declare_l1(expr2tc l1_sym, const type2tc &type, bool reused);
+
+  /** The field symbols of @p name under --field-sensitive-ssa, or null when
+   *  symex keeps it whole. */
+  const std::vector<expr2tc> *split_fields(const irep_idt &name) const;
+
+  /** @p e with each split struct object replaced by its fields. */
+  expr2tc split_rewrite(const expr2tc &e) const;
+
+  void split_rewrite_operands(std::vector<expr2tc> &operands) const;
+
+  /** split_rewrite(@p e), except that a whole read of a split object one of
+   *  whose fields holds an opaque L2 name, into a @p dest that is not split,
+   *  is first assigned to the object's own symbol and read through it, as it
+   *  is without the flag (#7521). A return passes no @p dest. */
+  expr2tc split_read(const expr2tc &e, const expr2tc &dest = expr2tc());
+
+  /** The base object of @p lhs, or of @p target, the source form of
+   *  @p lhs, when that names a split object as a whole. */
+  expr2tc assigned_object(const expr2tc &lhs, const expr2tc &target) const;
+
+  /** Whether @p target names a split object as a whole. */
+  bool is_split_whole(const expr2tc &target) const;
+
+  /** Assign @p rhs to @p original_lhs through @p lhs, its split form. */
+  void symex_assign_target(
+    const expr2tc &lhs,
+    const expr2tc &original_lhs,
+    expr2tc &rhs,
+    guard2tc &guard,
+    const bool hidden);
+
+  /** The scalar field symbols of the split struct @p lhs, each with the
+   *  member of @p rhs it takes. */
+  static void split_leaves(
+    const expr2tc &lhs,
+    const expr2tc &rhs,
+    std::vector<std::pair<expr2tc, expr2tc>> &leaves);
+
+  /** Assign @p rhs to the split object @p full_lhs, whose fields @p lhs
+   *  holds, as one field step per member. Every step but the last is hidden;
+   *  the last prints the whole struct, as an unsplit assignment would. */
+  void symex_assign_split(
+    const expr2tc &lhs,
+    const expr2tc &full_lhs,
+    expr2tc &rhs,
     guard2tc &guard,
     const bool hidden);
 
@@ -1395,14 +1569,57 @@ protected:
     expr2tc value;
   };
 
+  /** The values of an arm subject (an index into arm_subjects) that satisfy a
+   *  condition lie in [lo, hi). */
+  struct arm_range
+  {
+    size_t subject;
+    std::optional<BigInt> lo;
+    std::optional<BigInt> hi;
+  };
+
+  struct negated_arm
+  {
+    expr2tc negation;
+    std::shared_ptr<const std::vector<arm_range>> ranges;
+  };
+
   struct member_store_collector
   {
     expr2tc base;
     std::vector<member_store> stores;
+    /** not2t of the enclosing arms' conditions, applied at the leaves. */
+    std::vector<negated_arm> negated_arms;
+    /** The distinct expressions the arm conditions bound by constants, each
+     *  with its index. */
+    std::unordered_map<expr2tc, size_t, irep2_hash> arm_subjects;
   };
+
+  static void narrow_arm_range(
+    std::vector<arm_range> &ranges,
+    size_t subject,
+    const std::optional<BigInt> &lo,
+    const std::optional<BigInt> &hi);
+  static void collect_arm_ranges(
+    const expr2tc &cond,
+    std::unordered_map<expr2tc, size_t, irep2_hash> &subjects,
+    std::vector<arm_range> &ranges);
+  static bool arm_ranges_disjoint(
+    const std::vector<arm_range> &a,
+    const std::vector<arm_range> &b);
 
   /** Non-null while symex_assign_member_arms collects stores. */
   member_store_collector *member_stores = nullptr;
+
+  /** symex_assign_if for the arms of a struct merged by
+   *  symex_assign_member_arms. */
+  void symex_assign_exclusive_if(
+    const expr2tc &lhs,
+    const expr2tc &full_lhs,
+    expr2tc &rhs,
+    expr2tc &full_rhs,
+    guard2tc &guard,
+    const bool hidden);
 
   /** Record the store of \p rhs to \p lhs under \p guard if \p lhs is reached
    *  from the struct being merged through struct members only; otherwise
@@ -1523,7 +1740,7 @@ protected:
   /** Symbolic implementation of free */
   void symex_free(const expr2tc &expr);
   /** Clear the valid bit of the object \p ptr points to, with no free checks */
-  void invalidate_object(const expr2tc &ptr);
+  virtual void invalidate_object(const expr2tc &ptr);
   /** Symbolic implementation of c++'s delete. */
   void symex_cpp_delete(const expr2tc &code);
   /** Symbolic implementation of c++'s new. */
@@ -1537,6 +1754,8 @@ protected:
    *  destination buffer, when the format bounds that output's length.
    *  Returns the output's length, nil when nothing is stored. */
   expr2tc symex_sprintf_store(const code_printf2t &call);
+  /** Make every byte of the object a sprintf-family call writes nondet. */
+  void havoc_sprintf_destination(const expr2tc &dst);
   /** The output of an unrenamed sprintf or snprintf call: its characters
    *  before the NUL in `chars`, and its length, nil when unknown. */
   expr2tc sprintf_output(
@@ -1581,11 +1800,11 @@ protected:
   /** Check the original operand `arg` of a %s or %p conversion: the read of
    *  a %s string, plus the --printf-check claims; `reads_to_nul` is false
    *  when a precision or length modifier changes what %s reads. */
-  void check_printf_pointer_arg(
-    printf_kindt kind,
-    char spec,
-    bool reads_to_nul,
-    const expr2tc &arg);
+  void
+  check_printf_pointer_arg(char spec, bool reads_to_nul, const expr2tc &arg);
+  /** Check the read of a non-constant format string, the unrenamed operand
+   *  `fmt` (C11 7.21.6.1p2). */
+  void check_printf_format(const expr2tc &fmt);
   /** Store an unrenamed sprintf-family call's output and return the length
    *  that call returns: the stored length, or for printf, fprintf and dprintf
    *  with a used result, printf_output_length. Nil when unknown. */
@@ -1631,7 +1850,7 @@ protected:
    *  exact: the call must sit in the variadic function's own frame, the
    *  va_list operand must be one of that function's own non-parameter
    *  locals, and no va_arg may have been consumed in the activation yet. On
-   *  success fills `out` with the activation's L2-renamed va_arg values (in
+   *  success fills `out` with the activation's unrenamed va_arg symbols (in
    *  declaration order) and returns true; otherwise returns false and the
    *  caller must keep treating the arguments as unreliable (sound fallback).
    *  @param call The original (unrenamed) printf side effect.
@@ -1643,6 +1862,13 @@ protected:
     std::list<expr2tc> &out);
   /** Symbolic implementation of scanf and fscanf */
   void symex_input(const code_function_call2t &expr);
+  /** Havoc the bytes one scanf conversion writes through `operand`;
+   *  `store_bytes` is 0 for %s and %[. */
+  void symex_scanf_store(
+    const dereference_callbackt::internal_item &item,
+    const expr2tc &operand,
+    uint64_t store_bytes,
+    const guard2tc &stored);
   /** Symbolic implementation of va_arg */
   void symex_va_arg(
     const expr2tc &lhs,
@@ -1663,7 +1889,8 @@ protected:
   bool va_list_is_started(const expr2tc &va_list_expr) const;
   /** Record the started-by-va_start state of the va_list denoted by this
    *  expression, and the va_arg index it reads next, if known (nil if not).
-   *  No-op if the base cannot be resolved to a local variable's symbol. */
+   *  No-op if the base cannot be resolved to a local variable's symbol. A
+   *  pointer va_list is also made to point at itself in the value set. */
   void va_list_mark_started(
     const expr2tc &va_list_expr,
     bool started,
@@ -1682,7 +1909,13 @@ protected:
   std::vector<renaming::level2t::name_record>
   va_list_owner_records(const expr2tc &va_list_expr) const;
   /** va_copy: start dst as src is, reading where src reads next. */
-  void va_list_copy(const expr2tc &dst, const expr2tc &src);
+  void va_list_copy(const expr2tc &dst, const expr2tc &marker_src);
+  /** The va_arg index a va_list reads next; nil when it is not known. */
+  expr2tc va_list_next_index(const expr2tc &va_list_expr);
+  /** A pointer va_list parameter is a copy of the caller's va_list (C11
+   *  7.16p3), so on first use it gets a cursor of its own, starting where
+   *  that va_list reads next. */
+  void va_list_adopt_parameter(const expr2tc &va_list_expr);
   /** The frame whose variadic arguments a va_list reads: the activation that
    *  declared it, which is a caller's when the va_list was passed down.
    *  Falls back to the current frame when that cannot be pinned down. */
@@ -1710,6 +1943,36 @@ protected:
    *  Incrementally check the assumption.
    */
   bool is_assume_false(const expr2tc &assumption);
+
+  /** Restrict an assumption or claim to the interleaving that emitted it.
+   *  --schedule puts every interleaving in one formula, so a step that is not
+   *  guarded this way constrains the claims of all of them (#10296). */
+  virtual void guard_by_interleaving(expr2tc &) const
+  {
+  }
+
+  /** Stop only the current thread where \p cond holds: a loop or recursion
+   *  needs one more iteration or call past its bound, or an assumption fails.
+   *  Returns false when this must be an assumption on the whole equation
+   *  instead. */
+  virtual bool halt_thread_at_bound(const expr2tc &)
+  {
+    return false;
+  }
+
+  /** Whether the heap object \p object is allocated, or nil to read the
+   *  operational model's valid bit. */
+  virtual expr2tc shared_heap_live(const expr2tc &)
+  {
+    return expr2tc();
+  }
+
+  /** The size of the heap object \p object, or nil to read the operational
+   *  model's size. */
+  virtual expr2tc shared_heap_size(const expr2tc &)
+  {
+    return expr2tc();
+  }
 
   // Members
 
@@ -1779,6 +2042,8 @@ protected:
   /** Set while claim() handles a Python assert's own condition, which needs
    *  no deferred assumption. */
   bool claim_skips_deferred = false;
+  /** Set while claim() handles a user claim --check-vacuity probes. */
+  bool claim_probes_vacuity = false;
 
   /** The renamed byte size each heap object was allocated with, by symbol.
    *  __ESBMC_alloc_size holds it too, but symex cannot read that array back,
@@ -1787,6 +2052,18 @@ protected:
 
   /** Loop numbers. */
   unsigned first_loop;
+  /** Base case: loops cut at the unwinding bound, already recorded.
+   *  Inductive step: the loops the base case at the same k cut, read from
+   *  the option "kind-base-cut-loops"; nullopt when no base case at this k
+   *  ran. */
+  std::set<unsigned> cut_loops;
+  std::optional<std::set<unsigned>> base_case_cut_loops;
+  /** Per instruction, the outermost loop enclosing it in its function, keyed
+   *  by instruction address. Built for the inductive step only. */
+  std::shared_ptr<const std::unordered_map<const void *, unsigned>>
+    outermost_loop;
+  /** Outermost loops that run as one instance per execution. */
+  std::shared_ptr<const std::set<unsigned>> single_instance_loops;
   /** Number of assertions executed. */
   unsigned total_claims;
   /** Number of assertions remaining to be discharged. */
@@ -1899,6 +2176,8 @@ protected:
   /** Flag as to whether we're checking user assertions. Corresponds to
    *  the option --no-assertions */
   bool no_assertions;
+  /** Corresponds to the option --check-vacuity */
+  bool check_vacuity;
   /** Flag as to whether we're not simplifying exprs. Corresponds to
    *  the option --no-simplify */
   bool no_simplify;
@@ -1911,6 +2190,9 @@ protected:
   /** Flag as to whether we're doing a k-induction. Corresponds to
    *  the options --k-induction and --k-induction-parallel */
   bool k_induction;
+  /** Whether a strategy runs k steps: k-induction, incremental BMC,
+   *  falsification or termination. */
+  bool k_step;
   /** Flag as to whether we're doing a k-induction base case. Corresponds to
    *  the option --base-case */
   bool base_case;
@@ -1923,11 +2205,34 @@ protected:
   /** Cached from --validate-violation-witness; checked on every
    * branch/intrinsic. */
   bool validate_witness;
+  expr2tc witness_cursor;
 
   /** Set of dereference state records; this field is used as a mailbox between
    *  the dereference code and the caller, who will inspect the contents after
    *  a call to dereference (in INTERNAL mode) completes. */
   std::list<dereference_callbackt::internal_item> internal_deref_items;
+
+  /** Fail an intrinsic's write to @p object, made when @p cond holds, if the
+   *  object is read-only, as valid_check does for a WRITE-mode dereference. */
+  void check_read_only_write(const expr2tc &object, const expr2tc &cond);
+
+  /** An object an intrinsic writes, and the condition under which it does. */
+  struct write_targett
+  {
+    expr2tc object;
+    guard2tc guard;
+  };
+
+  /** Append internal_deref_items to @p targets, each guarded by @p base and
+   *  its pointer guard, renamed now: a later write may change the pointer. */
+  void collect_write_targets(
+    const guard2tc &base,
+    std::vector<write_targett> &targets);
+
+  /** Assign each target a nondet value; a string literal is reported by
+   *  check_read_only_write and left unchanged. */
+  void write_nondet_targets(const std::vector<write_targett> &targets);
+
   /** Analyze the shared varables in a function call, this is because an
    * argumemt may be renamed to constant bool in symex_function_call_code(),
    * while we need to get the information for context switch.*/
@@ -1963,6 +2268,8 @@ protected:
 
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
+
+  void points_to(const expr2tc &expr, value_setst::valuest &value_set) override;
 
   bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
 

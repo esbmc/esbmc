@@ -306,11 +306,8 @@ static int count_name_assignments_in_node(
   return count;
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &id)
-{
-  return node.is_object() && node.contains("_type") &&
-         node["_type"] == "Name" && node.contains("id") && node["id"] == id;
-}
+using json_utils::is_name;
+using json_utils::is_none_literal;
 
 struct list_use_scan
 {
@@ -323,7 +320,7 @@ struct list_use_scan
 
 static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
@@ -411,7 +408,7 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   if (!node.is_object() || !node.contains("_type"))
     return false;
 
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
@@ -440,17 +437,11 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
          (node["_type"] == "List" || node["_type"] == "Tuple");
 }
 
-bool is_none_constant(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 // A char-typed value is a 1-char str, and a value of unknown type may still
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_constant(elem) || type.is_bool() || type.is_floatbv() ||
+  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
          (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
 }
 
@@ -680,25 +671,29 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
 
   exprt string_copy = value;
   exprt str = ensure_null_terminated_string(string_copy);
-  // Symex bounds the model's loops only over a named object: a literal's
-  // address does not constant-propagate into the callee (#7559).
   if (str.type().is_array() && !str.is_symbol())
-  {
-    symbolt &tmp =
-      converter_.create_tmp_symbol(location, "$repr_arg$", str.type(), exprt());
-    code_declt decl(symbol_expr(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(symbol_expr(tmp), str);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    str = symbol_expr(tmp);
-  }
+    str = bind_string_to_tmp(str, "$repr_arg$", location);
   exprt str_addr = get_array_base_address(str);
   exprt repr_call =
     build_call_expr(*repr_symbol, pointer_typet(char_type()), {str_addr});
   repr_call.location() = location;
   return repr_call;
+}
+
+exprt string_handler::bind_string_to_tmp(
+  const exprt &str,
+  const std::string &name,
+  const locationt &location)
+{
+  symbolt &tmp =
+    converter_.create_tmp_symbol(location, name, str.type(), exprt());
+  code_declt decl(symbol_expr(tmp));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  code_assignt assign(symbol_expr(tmp), str);
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  return symbol_expr(tmp);
 }
 
 exprt string_handler::build_fstring_conversion(
@@ -1004,7 +999,7 @@ BigInt string_handler::get_string_size(const exprt &expr)
     if (expr.is_symbol())
     {
       const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
-      if (symbol && symbol->get_type().is_array())
+      if (symbol && is_array_type(migrate_symbol_type(*symbol)))
       {
         const auto &arr_type = to_array_type(symbol->get_type());
         return binary2integer(arr_type.size().value().as_string(), false);
@@ -1706,7 +1701,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   if (symbol == nullptr)
     return nil_exprt();
   if (
-    symbol->get_type().is_array() &&
+    is_array_type(migrate_symbol_type(*symbol)) &&
     symbol->get_type().subtype() == char_type())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
@@ -2911,7 +2906,8 @@ exprt string_handler::handle_ord_conversion(
   if (!ord_symbol)
     throw std::runtime_error("__python_ord function not found in symbol table");
 
-  exprt ord_call = build_call_expr(*ord_symbol, int_type(), {str_addr});
+  exprt ord_call =
+    build_call_expr(*ord_symbol, long_long_int_type(), {str_addr});
   ord_call.location() = location;
   return ord_call;
 }
@@ -2971,7 +2967,35 @@ exprt string_handler::try_handle_len_string_fast_path(
   if (exprt length = recorded_length(arg_json, arg_expr); !length.is_nil())
     return length;
 
-  return char_array_type_length(arg_expr);
+  return type_or_parameter_length(call_json, arg_expr);
+}
+
+/// The length a char array's type gives @p arg_expr or, for a str parameter,
+/// its code points counted at run time rather than the UTF-8 bytes strlen
+/// counts (#7552); nil otherwise. A parameter's binding is not in the body, so
+/// the folds above never apply to it.
+exprt string_handler::type_or_parameter_length(
+  const nlohmann::json &call_json,
+  const exprt &arg_expr)
+{
+  if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
+    return length;
+  if (
+    !arg_expr.is_symbol() || !arg_expr.type().is_pointer() ||
+    !type_utils::is_char_storage(arg_expr.type().subtype()))
+    return nil_exprt();
+  const symbolt *param = converter_.find_symbol(
+    to_symbol_expr(arg_expr).get_identifier().as_string());
+  if (!param || !param->is_parameter)
+    return nil_exprt();
+  symbolt *count_symbol =
+    find_cached_c_function_symbol("c:@F@__python_str_codepoint_len");
+  if (!count_symbol)
+    throw std::runtime_error(
+      "__python_str_codepoint_len function not found in symbol table");
+  exprt call = build_call_expr(*count_symbol, size_type(), {arg_expr});
+  call.location() = converter_.get_location_from_decl(call_json);
+  return call;
 }
 
 /// The length symbol recorded for the string @p arg_expr names, or nil. The
@@ -3088,14 +3112,30 @@ bool string_handler::is_single_binding(const std::string &var_name)
   return assign_count == 1 && !has_augassign;
 }
 
+// Whether @p var_name's only binding in @p ast is a call to the builtin chr(),
+// which returns one code point or raises, whatever bytes hold it (#7552). The
+// binding is read directly: get_var_value follows `b = a` to a's first
+// binding, which need not be its only one. `*` counts a star import, which may
+// rebind chr.
+static bool binds_only_builtin_chr(
+  const nlohmann::json &ast,
+  const std::string &function,
+  const std::string &var_name)
+{
+  const nlohmann::json decl =
+    json_utils::find_var_decl(var_name, function, ast);
+  return decl.contains("value") && decl["value"].value("_type", "") == "Call" &&
+         decl["value"]["func"].value("_type", "") == "Name" &&
+         decl["value"]["func"].value("id", "") == "chr" &&
+         json_utils::count_name_bindings(ast, var_name) == 1 &&
+         json_utils::count_name_bindings(ast, "chr") == 0 &&
+         json_utils::count_name_bindings(ast, "*") == 0;
+}
+
 exprt string_handler::try_len_fast_path_from_name_arg(
   const nlohmann::json &arg_json)
 {
-  const std::string arg_type =
-    (arg_json.contains("_type") && arg_json["_type"].is_string())
-      ? arg_json["_type"].get<std::string>()
-      : "";
-  if (!(arg_type == "Name" && arg_json.contains("id")))
+  if (arg_json.value("_type", "") != "Name" || !arg_json.contains("id"))
     return nil_exprt();
 
   const std::string var_name = arg_json["id"].get<std::string>();
@@ -3210,6 +3250,11 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     }
   }
 
+  if (
+    binds_only_builtin_chr(
+      converter_.get_ast_json(), converter_.get_current_func_name(), var_name))
+    return from_integer(1, size_type());
+
   return nil_exprt();
 }
 
@@ -3235,33 +3280,93 @@ exprt string_handler::read_tagged_str_receiver(
   if (!converter_.get_type_handler().is_tagged_scalar_type(receiver.type()))
     return receiver;
 
-  // The receiver is read twice, so only a symbol qualifies, and the guard
-  // must run exactly where the call is evaluated. A type probe is discarded,
-  // so it only needs the type of the str the real conversion reads.
-  if (!receiver.is_symbol() || !type_utils::is_str_only_method(method))
-    throw std::runtime_error(
-      "calling '" + method +
-      "' on a dynamically-typed variable is not yet supported");
-  if (converter_.in_type_probe())
-    return build_typecast(
-      build_member(receiver, "value", pointer_typet(empty_typet())),
-      pointer_typet(char_type()));
-  if (!converter_.can_emit_runtime_guard())
-    throw std::runtime_error(
-      "calling '" + method +
-      "' on a dynamically-typed variable is not yet supported");
-
-  const exprt is_str = converter_.dynamic_type_handler_.build_isinstance_check(
-    receiver, "str", false);
-  converter_.emit_guarded_raise(
-    build_not(is_str),
+  const std::string refusal =
+    "calling '" + method +
+    "' on a dynamically-typed variable is not yet supported";
+  if (!type_utils::is_str_only_method(method))
+    throw std::runtime_error(refusal);
+  return read_tagged_str(
+    held_tagged_receiver(receiver, call_json, refusal),
     "AttributeError",
     "object has no attribute '" + method + "'",
+    refusal,
     converter_.get_location_from_decl(call_json));
+}
 
-  return build_typecast(
-    build_member(receiver, "value", pointer_typet(empty_typet())),
+/// Whether @p e reads a member chain of a symbol, as `self.b` does: reading it
+/// twice reads the same value.
+static bool is_member_of_symbol(const exprt &e)
+{
+  if (e.is_symbol())
+    return true;
+  if (e.is_member() || e.id() == "dereference")
+    return is_member_of_symbol(e.op0());
+  return false;
+}
+
+exprt string_handler::held_tagged_receiver(
+  const exprt &receiver,
+  const nlohmann::json &call_json,
+  const std::string &refusal)
+{
+  // The receiver is read twice, so one that is not a symbol, such as the
+  // result of `f().strip()`, is first held in a temporary where the call is
+  // evaluated. A type probe is discarded, so it only needs the type.
+  if (is_member_of_symbol(receiver) || converter_.in_type_probe())
+    return receiver;
+  if (!converter_.can_emit_operand_statement())
+    throw std::runtime_error(refusal);
+  exprt held = converter_.store_call_result(
+    receiver, converter_.get_location_from_decl(call_json), "tagged_recv");
+  held = converter_.hoist_side_effecting_operand(
+    held, call_json, "$tagged_recv$");
+  if (!held.is_symbol())
+    throw std::runtime_error(refusal);
+  return held;
+}
+
+exprt string_handler::read_tagged_str_argument(
+  const exprt &argument,
+  const std::string &method,
+  const locationt &location)
+{
+  if (!converter_.get_type_handler().is_tagged_scalar_type(argument.type()))
+    return argument;
+
+  const std::string refusal = "passing a dynamically-typed variable to '" +
+                              method + "' is not yet supported";
+  if (!argument.is_symbol())
+    throw std::runtime_error(refusal);
+  return read_tagged_str(
+    argument,
+    "TypeError",
+    method + "() argument must be str",
+    refusal,
+    location);
+}
+
+exprt string_handler::read_tagged_str(
+  const exprt &tagged,
+  const std::string &exception,
+  const std::string &message,
+  const std::string &refusal,
+  const locationt &location)
+{
+  const exprt str = build_typecast(
+    build_member(tagged, "value", pointer_typet(empty_typet())),
     pointer_typet(char_type()));
+  if (converter_.in_type_probe())
+    return str;
+  // In an and/or tail the guard goes to the operand's own block, which runs
+  // only where the operand is evaluated, as for len().
+  if (!converter_.can_emit_operand_statement())
+    throw std::runtime_error(refusal);
+
+  const exprt is_str = converter_.dynamic_type_handler_.build_isinstance_check(
+    tagged, "str", false);
+  converter_.emit_guarded_raise(
+    build_not(is_str), exception, message, location);
+  return str;
 }
 
 exprt string_handler::handle_string_attribute_call(
@@ -3928,7 +4033,7 @@ exprt string_handler::convert_join_items(
         "TypeError",
         "sequence item " + std::to_string(elem_exprs.size()) +
           ": expected str instance, " +
-          (is_none_constant(elem)
+          (is_none_literal(elem)
              ? std::string("NoneType")
              : type_handler_.get_python_type_name(elem_expr.type())) +
           " found");

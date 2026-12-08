@@ -74,11 +74,8 @@ const char *const escaped_write_error =
   "TypeError: writing to a numpy view after it escaped to an unknown call is "
   "not supported";
 
-bool is_name(const nlohmann::json &node)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.contains("id");
-}
+using json_utils::is_name;
+using json_utils::is_named_call;
 
 // Calls `visit` on every Name node under `node`.
 void for_each_name(
@@ -201,13 +198,6 @@ bool is_value_builtin(const std::string &name)
   return builtins.count(name) != 0;
 }
 
-bool is_named_call(const nlohmann::json &node)
-{
-  return node.is_object() && node.value("_type", "") == "Call" &&
-         node.contains("func") && is_name(node["func"]) &&
-         node.contains("args") && node["args"].is_array();
-}
-
 // `v.shape`, `v.ndim`, `v.size` and `len(v)` over a bare name: metadata
 // only, never the storage's content.
 bool is_tolist_call(const nlohmann::json &node)
@@ -264,18 +254,6 @@ subscript_chain(const nlohmann::json &node, std::vector<nlohmann::json> &out)
 bool is_slice(const nlohmann::json &index)
 {
   return index.value("_type", "") == "Slice";
-}
-
-bool contains_call(const nlohmann::json &node)
-{
-  if (!node.is_object() && !node.is_array())
-    return false;
-  if (node.is_object() && node.value("_type", "") == "Call")
-    return true;
-  for (const auto &child : node)
-    if (contains_call(child))
-      return true;
-  return false;
 }
 
 using module_aliasest = std::unordered_map<std::string, std::string>;
@@ -338,7 +316,7 @@ struct alias_inliner
     for (const auto &[name, value] : aliases)
     {
       const auto used = uses.find(name);
-      if (!contains_call(value))
+      if (!json_utils::ast_contains_call(value))
         continue;
       if (used == uses.end() || used->second != 1)
         return true;

@@ -312,9 +312,9 @@ c_typecastt::c_typet c_typecastt::rank_integer(unsigned width, bool is_signed)
   // implicit_typecast_arithmetic widen it, moving the overflow boundary
   // --overflow-check tests (#7363). The #extint marker cannot gate this
   // instead: migrate_type rebuilds signedbv from width alone (migrate.cpp), so
-  // the expr2tc overload cannot see it and the two copies would diverge. That
-  // is also why a _BitInt narrower than int, indistinguishable from a
-  // bit-field, still promotes.
+  // the expr2tc overload cannot see it and the two copies would diverge. A
+  // _BitInt narrower than int is indistinguishable from a bit-field here, so
+  // clang_c_adjust keeps it unpromoted instead.
   if (width == config.ansi_c.long_int_width)
     return is_signed ? LONG : ULONG;
   if (width == config.ansi_c.long_long_int_width)
@@ -601,6 +601,33 @@ static void take_reference_address(exprt &expr)
   expr.swap(addr);
 }
 
+/// Array arms of the irept implicit_typecast_followed; true when the
+/// conversion is complete.
+static bool
+convert_to_array(exprt &expr, const typet &src_type, const typet &dest_type)
+{
+  if (expr.id() == "string-constant")
+  {
+    expr.type() = dest_type;
+
+    exprt dest;
+    string2array(expr, dest);
+    expr.swap(dest);
+
+    return true;
+  }
+
+  // An aligned array initialised from its unaligned initializer: alignment
+  // does not change the value, so retype rather than decay it to a pointer.
+  typet unaligned_dest = dest_type;
+  unaligned_dest.remove("alignment");
+  if (src_type != unaligned_dest)
+    return false;
+
+  expr.type() = dest_type;
+  return true;
+}
+
 void c_typecastt::implicit_typecast_followed(
   exprt &expr,
   const typet &src_type,
@@ -745,32 +772,14 @@ void c_typecastt::implicit_typecast_followed(
       expr.swap(base_ptr);
     }
   }
-  else if (dest_type.id() == "array")
-  {
-    if (expr.id() == "string-constant")
-    {
-      expr.type() = dest_type;
-
-      exprt dest;
-      string2array(expr, dest);
-      expr.swap(dest);
-
-      return;
-    }
-  }
+  else if (
+    dest_type.id() == "array" && convert_to_array(expr, src_type, dest_type))
+    return;
 
   if (check_c_implicit_typecast(src_type, dest_type))
     errors.emplace_back("implicit conversion not permitted");
   else if (src_type != dest_type)
     do_typecast(expr, dest_type);
-}
-
-/// IREP2 form of is_lvalue_or_rvalue_reference (std_types.cpp), kept local
-/// until a second caller wants it.
-static bool is_reference_type(const type2tc &type)
-{
-  return is_pointer_type(type) &&
-         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
 }
 
 /// IREP2 form of take_reference_address; see the irept copy for why a
@@ -1004,6 +1013,13 @@ void c_typecastt::implicit_typecast_arithmetic(expr2tc &expr1, expr2tc &expr2)
   }
 }
 
+/// Array types that differ only in attributes such as alignment (#10171).
+static bool same_array_shape(const typet &a, const typet &b)
+{
+  return a.is_array() && b.is_array() && a.subtype() == b.subtype() &&
+         to_array_type(a).size() == to_array_type(b).size();
+}
+
 void c_typecastt::do_typecast(exprt &dest, const typet &type)
 {
   // special case: array -> pointer is actually
@@ -1013,6 +1029,12 @@ void c_typecastt::do_typecast(exprt &dest, const typet &type)
 
   if (dest_type.is_array() || dest_type.is_incomplete_array())
   {
+    if (same_array_shape(dest_type, ns.follow(type)))
+    {
+      dest.type() = type;
+      return;
+    }
+
     if (dest.id() == "if")
     {
       // Special case: if expression

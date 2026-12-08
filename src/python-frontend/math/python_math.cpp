@@ -108,15 +108,6 @@ exprt math_member(const exprt &base, const irep_idt &name, const typet &t)
   return migrate_expr_back(member2tc(migrate_type(t), base2, name));
 }
 
-// V.3: IREP2 typecast (exact round-trip of typecast_exprt). The single caller
-// targets float_type, which carries no #cpp_type, so no type-restore is needed.
-exprt math_typecast(const exprt &from, const typet &t)
-{
-  expr2tc from2;
-  migrate_expr(from, from2);
-  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
-}
-
 std::string make_math_dispatch_cache_key(
   const std::string &caller,
   const std::string &func_name)
@@ -510,11 +501,35 @@ const symbolt &python_math::get_c_math_symbol_cached(
   return *symbol;
 }
 
+/// pow(x, 0.5) as sqrt(x), which the solver decides far faster (#10552).
+/// They differ only where pow takes -0.0 to +0.0 and -inf to +inf (C11
+/// F.10.4.4), so those two inputs are guarded.
+static exprt sqrt_for_half_power(const expr2tc &x)
+{
+  const type2tc &type = x->type;
+  const expr2tc zero = gen_zero(type);
+  expr2tc inf;
+  migrate_expr(from_double(INFINITY, migrate_type_back(type)), inf);
+  const expr2tc root = ieee_sqrt2tc(
+    type, x, symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode"));
+  return migrate_expr_back(if2tc(
+    type,
+    and2tc(isinf2tc(x), lessthan2tc(x, zero)),
+    inf,
+    if2tc(type, equality2tc(x, zero), zero, root)));
+}
+
 exprt python_math::handle_power_symbolic(exprt base, exprt exp)
 {
   // Convert arguments to double type if needed
   exprt double_base = promote_to_double_if_needed(std::move(base));
   exprt double_exp = promote_to_double_if_needed(std::move(exp));
+
+  // The guards read the base three times, so a call or nondet keeps pow().
+  expr2tc x;
+  migrate_expr(double_base, x);
+  if (try_resolve_constant_double(double_exp) == 0.5 && !contains_sideeffect(x))
+    return sqrt_for_half_power(x);
 
   // Create the function call.
   // Always return double result: Python power with float operands returns float
@@ -921,7 +936,7 @@ void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
     {
       // For non-constant operands (like function parameters), create explicit
       // typecast expression
-      e = math_typecast(e, float_type);
+      e = python_expr::build_plain_typecast(e, float_type);
     }
   };
 
@@ -1057,6 +1072,11 @@ exprt python_math::handle_divmod(
   if (is_any_ptr(dividend))
     dividend = typecast_exprt(dividend, int_like(divisor));
   if (is_any_ptr(divisor))
+    divisor = typecast_exprt(divisor, int_like(dividend));
+  // A bool operand is an int in arithmetic: divmod(7, True) == (7, 0).
+  if (dividend.type().is_bool())
+    dividend = typecast_exprt(dividend, int_like(divisor));
+  if (divisor.type().is_bool())
     divisor = typecast_exprt(divisor, int_like(dividend));
 
   // A zero divisor raises a catchable ZeroDivisionError, as `//` and `%` do.
@@ -1329,12 +1349,7 @@ exprt python_math::handle_pow(
     return from_double(std::pow(*base_const, *exp_const), double_type());
   }
 
-  base = promote_to_double_if_needed(std::move(base));
-  exp = promote_to_double_if_needed(std::move(exp));
-
-  // Create the function call expression
-  exprt pow_call = build_c_math_call_expr(
-    get_c_math_symbol_cached("c:@F@pow", "pow"), double_type(), {base, exp});
+  exprt pow_call = handle_power_symbolic(std::move(base), std::move(exp));
   pow_call.location() = converter.get_location_from_decl(element);
 
   return pow_call;
