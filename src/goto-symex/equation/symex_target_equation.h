@@ -471,6 +471,8 @@ public:
   std::unique_ptr<solver_statet> solver_state;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
+  /// First step flushed; a step spliced in front of it is never encoded.
+  SSA_stepst::iterator cvt_first;
 };
 
 extern inline bool operator<(
