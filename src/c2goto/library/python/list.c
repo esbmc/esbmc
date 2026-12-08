@@ -1825,9 +1825,12 @@ size_t __ESBMC_list_try_find_index(
   {
     const PyObject *elem = &l->items[i];
 
+    // The sizes are equal here, but a key that is a str on one path and an
+    // int on another has a symbolic item_size, which would leave memcmp's
+    // byte loop unbounded; the stored key's size is fixed (#10339).
     if (elem->type_id == item_type_id && elem->size == item_size)
     {
-      if (__ESBMC_key_equal(elem->value, item, item_size))
+      if (__ESBMC_key_equal(elem->value, item, elem->size))
         return i;
     }
 
