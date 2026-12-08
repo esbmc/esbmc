@@ -1952,7 +1952,7 @@ exprt python_converter::handle_membership_operator(
     {
       const symbolt *s =
         symbol_table_.find_symbol(to_symbol_type(struct_t).get_identifier());
-      if (s && s->get_type().is_struct())
+      if (s && is_struct_type(migrate_symbol_type(*s)))
         struct_t = s->get_type();
     }
     symbolt *method = struct_t.is_struct()
