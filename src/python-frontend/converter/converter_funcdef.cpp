@@ -260,7 +260,8 @@ bool is_cell_type(const typet &type)
   return type.is_bool() || type.is_signedbv() || type.is_unsignedbv() ||
          type.is_floatbv() || type.is_fixedbv() ||
          (type.is_pointer() &&
-          (type.subtype().is_code() || type.subtype().is_empty()));
+          (type.subtype().is_code() || type.subtype().is_empty())) ||
+         type_utils::is_string_type(type);
 }
 
 /// Whether @p node, outside any nested scope, holds `return <lambda>`.

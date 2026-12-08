@@ -2225,7 +2225,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     // Try to find as a variable first
     symbolt *var_symbol = find_callee_variable(element["func"]);
 
-    if (var_symbol && var_symbol->get_type().is_pointer())
+    if (var_symbol && is_pointer_type(migrate_symbol_type(*var_symbol)))
     {
       const nlohmann::json positional = keywords_as_positional(element);
       // This is an indirect call through function pointer
@@ -2253,8 +2253,12 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         const exprt not_callable =
           python_expr::decay_function_to_pointer(not_callable_function(
             var_symbol->get_type().subtype(), none_type(), call.location()));
+        // The cast keeps the test well typed when a later binding retypes
+        // the name, e.g. to an int on another path (#11679).
         func_ptr_expr = if_exprt(
-          equality_exprt(func_ptr_expr, gen_zero(func_ptr_expr.type())),
+          equality_exprt(
+            typecast_exprt(func_ptr_expr, func_ptr_expr.type()),
+            gen_zero(func_ptr_expr.type())),
           not_callable,
           func_ptr_expr);
       }

@@ -868,19 +868,26 @@ std::optional<std::string> python_converter::family_method_owner(
   return owner;
 }
 
+std::optional<std::string> python_converter::resolve_in_mro(
+  const std::string &cls,
+  const std::string &name) const
+{
+  if (const auto mro = class_mro(cls))
+    for (const std::string &c : *mro)
+      if (class_binds_name(c, name))
+        return c;
+  return std::nullopt;
+}
+
 std::optional<std::string> python_converter::bound_method_id(
   const std::string &owner,
-  const std::string &m) const
+  const std::string &m,
+  const std::string &reader) const
 {
-  const auto resolve = [&](const std::string &cls) {
-    std::optional<std::string> found;
-    if (const auto mro = class_mro(cls))
-      for (auto c = mro->begin(); c != mro->end() && !found; ++c)
-        if (class_binds_name(*c, m))
-          found = *c;
-    return found;
+  const auto resolve = [&](const std::string &cls, const std::string &name) {
+    return resolve_in_mro(cls, name);
   };
-  const std::optional<std::string> defining = resolve(owner);
+  const std::optional<std::string> defining = resolve(owner, m);
   if (!defining)
     return std::nullopt;
 
@@ -896,10 +903,12 @@ std::optional<std::string> python_converter::bound_method_id(
     return std::nullopt;
 
   // `self.m` binds the method the object's own class resolves, so every
-  // subclass must resolve it to the same one.
+  // subclass that runs @p reader must resolve it to the same one. One with
+  // its own copy of @p reader (#10366) does not run this one.
   const std::set<std::string> family = subclasses(owner);
+  const std::optional<std::string> runs = resolve(owner, reader);
   if (std::any_of(family.begin(), family.end(), [&](const std::string &cls) {
-        return resolve(cls) != defining;
+        return resolve(cls, reader) == runs && resolve(cls, m) != defining;
       }))
     return std::nullopt;
 
@@ -932,7 +941,9 @@ std::optional<std::pair<bool, std::string>> python_converter::stored_function(
     target["value"].value("id", "") != self ||
     may_bind_name((*method)["body"], self, true))
     return std::nullopt;
-  if (const auto id = bound_method_id(owner, name))
+  if (
+    const auto id =
+      bound_method_id(owner, name, (*method)["name"].get<std::string>()))
     return std::make_pair(true, *id);
   return std::nullopt;
 }
@@ -981,15 +992,40 @@ attribute_store_target(const nlohmann::json &node, const std::string &type)
 
 void python_converter::record_function_store(
   const std::string &attr,
-  const std::pair<bool, std::string> &stored)
+  const std::pair<bool, std::string> &stored,
+  const std::string &owner,
+  const nlohmann::json *method)
 {
   auto &held = attribute_functions_[ast_json]
-                 ->try_emplace(attr, attribute_functions{stored.first, {}})
+                 ->try_emplace(attr, attribute_functions{stored.first, {}, {}})
                  .first->second;
   if (held && held->bound == stored.first)
+  {
     held->ids.push_back(stored.second);
+    held->stores.emplace_back(
+      owner, method ? (*method)["name"].get<std::string>() : "");
+  }
   else
     held.reset();
+}
+
+std::vector<std::string> python_converter::held_ids(
+  const attribute_functions &held,
+  const std::string &receiver) const
+{
+  const std::set<std::string> family = subclasses(receiver);
+  std::vector<std::string> ids;
+  for (std::size_t i = 0; i < held.ids.size(); ++i)
+  {
+    const auto &[owner, method] = held.stores[i];
+    if (
+      method.empty() ||
+      std::any_of(family.begin(), family.end(), [&](const std::string &cls) {
+        return resolve_in_mro(cls, method) == owner;
+      }))
+      ids.push_back(held.ids[i]);
+  }
+  return ids.empty() ? held.ids : ids;
 }
 
 void python_converter::collect_attribute_stores(
@@ -1016,7 +1052,7 @@ void python_converter::collect_attribute_stores(
       const auto stored =
         stored_function(*target, node["value"], owner, method))
       return record_function_store(
-        (*target)["attr"].get<std::string>(), *stored);
+        (*target)["attr"].get<std::string>(), *stored, owner, method);
 
   if (node.is_structured())
     for (const auto &child : node)

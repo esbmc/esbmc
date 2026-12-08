@@ -372,6 +372,22 @@ def _split_module_holders(module, module_name, classes):
     module.body = candidate.body
 
 
+def _binop_kinds(value, left, right):
+    """The kinds of `left op right` on single int or float kinds, or None.
+    `**` keeps an int only for a non-negative constant exponent."""
+    if not (left and right and len(left) == len(right) == 1 and left | right <= {"int", "float"}):
+        return None
+    op = value.op
+    if isinstance(op, ast.Div):
+        return {"float"}
+    if isinstance(op, ast.Pow) and not (isinstance(value.right, ast.Constant) and isinstance(
+            value.right.value, int) and value.right.value >= 0):
+        return None
+    if not isinstance(op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod, ast.Pow)):
+        return None
+    return {"float"} if "float" in left | right else {"int"}
+
+
 def _kinds(value, known, returns):
     """The builtin types `value` may evaluate to, or None when not known here.
     `known` holds the types of names bound only to values of known types, and
@@ -383,11 +399,21 @@ def _kinds(value, known, returns):
     if isinstance(value, ast.IfExp):
         body, orelse = _kinds(value.body, known, returns), _kinds(value.orelse, known, returns)
         return None if body is None or orelse is None else body | orelse
-    if not isinstance(value, ast.Call):
-        return None
+    if isinstance(value, ast.BinOp):
+        return _binop_kinds(value, _kinds(value.left, known, returns),
+                            _kinds(value.right, known, returns))
+    return _call_kinds(value, returns) if isinstance(value, ast.Call) else None
+
+
+def _call_kinds(value, returns):
+    """The builtin types the call `value` returns, or None when not known."""
     name = getattr(value.func, "id", None) or getattr(value.func, "attr", "")
     if isinstance(value.func, ast.Name) and name in returns:
         return returns[name]
+    if isinstance(value.func, ast.Attribute) and isinstance(value.func.value, ast.Name):
+        qualified = f"{value.func.value.id}.{name}"
+        if qualified in returns:
+            return returns[qualified]
     if isinstance(value.func, ast.Name) and name in ("int", "float"):
         return {name}
     if name in ("nondet_int", "nondet_float"):
@@ -412,6 +438,27 @@ def _return_kinds(module):
     return returns
 
 
+# What the `random` functions that the operational model types return.
+_RANDOM_KINDS = {
+    "randint": {"int"},
+    "randrange": {"int"},
+    "getrandbits": {"int"},
+    "random": {"float"},
+    "uniform": {"float"},
+}
+
+
+def _random_kinds(module):
+    """The kinds `random.f()` returns, by qualified name, when only an
+    `import random` binds `random`."""
+    imported = any(
+        isinstance(s, ast.Import) and any(a.name == "random" and a.asname is None for a in s.names)
+        for s in module.body)
+    if not imported or binding_sites(module)["random"] != 1:
+        return {}
+    return {f"random.{name}": kinds for name, kinds in _RANDOM_KINDS.items()}
+
+
 def _number_kinds(module):
     """The builtin types of each module-level name bound only to values of
     known types, through at most one copy to another name."""
@@ -422,7 +469,7 @@ def _number_kinds(module):
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)):
             bindings.setdefault(node.targets[0].id, []).append(node.value)
-    returns = _return_kinds(module)
+    returns = _return_kinds(module) | _random_kinds(module)
     known = {}
     for _ in range(2):
         known = {
@@ -434,10 +481,10 @@ def _number_kinds(module):
     return known
 
 
-def _int_or_float_names(module):
-    """The module-level names bound to an int on some paths and a float on
-    others, all by one top-level statement. A binding outside it would stay
-    on the module's own path, where the converter gives each binding its own
+def _names_of_kinds(module, kinds):
+    """The module-level names bound to values of each of `kinds` on some
+    paths, all by one top-level statement. A binding outside it would stay on
+    the module's own path, where the converter gives each binding its own
     symbol."""
     statements = {}
     for stmt in module.body:
@@ -446,9 +493,21 @@ def _int_or_float_names(module):
                 statements.setdefault(node.id, set()).add(id(stmt))
     return {
         name
-        for name, kinds in _number_kinds(module).items()
-        if kinds == {"int", "float"} and len(statements[name]) == 1
+        for name, found in _number_kinds(module).items()
+        if found == kinds and len(statements[name]) == 1
     }
+
+
+def _int_or_str_receivers(module):
+    """The names of `_names_of_kinds` bound to an int or a str that a method
+    is called on. The str model a method runs on the tagged payload cannot
+    tell the paths apart after the join, so it is not bounded (#10344)."""
+    called = {
+        n.func.value.id
+        for n in ast.walk(module) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and isinstance(n.func.value, ast.Name)
+    }
+    return _names_of_kinds(module, {"int", "str"}) & called
 
 
 def _reads_only_own_names(fn):
@@ -509,12 +568,15 @@ def _numeric_lambdas(module, bound):
     return found
 
 
-def _calls_nothing_split(call, bound, closed, lambdas):
-    """Whether `call` calls a builtin, `_sv_verifier`, a function of `closed`
-    with no arguments or a lambda of `lambdas` with positional arguments, so
-    that it sees no copy of a split name but those it is passed."""
+def _calls_nothing_split(call, bound, closed, lambdas, randoms):
+    """Whether `call` calls a builtin, `_sv_verifier`, a `random` function of
+    `randoms`, a function of `closed` with no arguments or a lambda of
+    `lambdas` with positional arguments, so that it sees no copy of a split
+    name but those it is passed."""
     if _is_builtin_call(call, bound):
         return True
+    if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+        return f"{call.func.value.id}.{call.func.attr}" in randoms
     if not isinstance(call.func, ast.Name) or call.keywords:
         return False
     if call.func.id in lambdas:
@@ -522,17 +584,23 @@ def _calls_nothing_split(call, bound, closed, lambdas):
     return call.func.id in closed and not call.args
 
 
-def _numbers_only(module):
+def _numbers_only(module, receivers):
     """Whether the split statement of `module` calls only builtins,
-    `_sv_verifier`, lambdas of `_numeric_lambdas` and, with no arguments,
-    plain functions that read only their own names, stores only into names
-    and tests identity only between `type()` results. Anything else may see the int and the float copies as
-    one value or one parameter."""
+    `_sv_verifier`, the typed `random` functions, lambdas of
+    `_numeric_lambdas` and, with no arguments, plain functions that read only
+    their own names, besides methods of the copies of `receivers`, stores
+    only into names and tests identity only between `type()` results.
+    Anything else may see the copies as one value or one parameter."""
     bound = binding_sites(module)
     closed = _closed_functions(module, bound)
     lambdas = _numeric_lambdas(module, bound)
+    randoms = _random_kinds(module)
     for node in _own_nodes(module.body[-1:]):
-        if isinstance(node, ast.Call) and not _calls_nothing_split(node, bound, closed, lambdas):
+        receiver = getattr(getattr(node, "func", None), "value", None)
+        if isinstance(receiver, ast.Name) and _base(receiver.id) in receivers:
+            continue
+        if isinstance(node,
+                      ast.Call) and not _calls_nothing_split(node, bound, closed, lambdas, randoms):
             return False
         if isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
             return False
@@ -564,10 +632,11 @@ def split_path_dependent_receivers(module, module_name):
         receivers = set(_scope_receivers(module, module, classes, returns))
     if not receivers:
         _split_module_holders(module, module_name, classes)
-    names = receivers or _int_or_float_names(module)
+    methods = set() if receivers else _int_or_str_receivers(module)
+    names = receivers or _names_of_kinds(module, {"int", "float"}) | methods
     candidate = names and _split(module, names)
     if not candidate or _refused(candidate, module_name):
         return
     if (_calls_known(candidate, classes, receivers) and not _passes_receiver(candidate, receivers)
-            if receivers else _numbers_only(candidate)):
+            if receivers else _numbers_only(candidate, methods)):
         module.body = candidate.body

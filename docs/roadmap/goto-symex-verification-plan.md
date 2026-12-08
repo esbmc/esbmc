@@ -14091,6 +14091,25 @@ without that, the count is 0 and the test passes. `ctest -R
 'q5_|struct_arm_guards|intptr_struct|github_9221|byte_update'`: 31 of 31 pass.
 Not done: a gate for item 2, Bitwuzla, the Mode C proof of item 1's branches.
 
+**Item 2, the stores alone against the read (2026-12-08, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `20fbfea12`).** The 2026-12-06 entry's
+next step, in a cheaper form. `scripts/perf/s9785_probe.py` with the final read
+and its assert deleted (eight stores, 29 assignments), `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+"Symex completed", the last two or three runs listed. `int` M = 128 / 256 / 512 /
+1024 / 2048: 0.14 to 0.18 / 0.41 to 0.53 / 1.12 to 1.47 / 2.8 to 4.3 / 6.9 to 7.0
+s. `arr` M = 128 / 256 / 512 / 1024 / 2048: 0.98 to 1.99 / 3.6 to 4.0 / 7.3 to 7.9
+/ 16.1 to 17.7 / 38.7 to 41.0 s. Growth per doubling is x2.0 to x2.6 for both,
+against x2.5 to x3.2 with the read (`int` 0.172 / 0.344 / 1.059 s, `arr` 1.41 /
+3.50 / 8.40 s at M = 128 / 256 / 512, 40 assignments). With the read at a
+constant member (39 assignments) the times match the nondet read within noise
+(`arr` M = 512 10.5 s). So the stores sit near the Θ(M)-per-store floor, with a
+large constant (`arr` costs 5 to 7 times `int`), and what is left above linear
+is the read of the merged value, as the 2026-12-06 entry found. The next
+reduction in constant is a store that does not build the size-M value, which is
+item 2's design and is not started. Nothing in the engine changed. Not done:
+item 2, `altera_jtaguart`, Bitwuzla, SV-COMP, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14518,6 +14537,47 @@ A fold for this base needs the carry decision (`level2t::rename` and
 the symbol element already has, and a stale pair for a reassigned `i` (the
 existing `q6_uintptr_table_member_stale_fail` is that pair). Nothing was kept;
 the engine is unchanged. Not done: that change, Bitwuzla, SV-COMP.
+
+**The fold, widened to a symbolic-index base (2026-12-08, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `96c97ec74`).** The previous
+entry put the cause in the carry decision: `tab#3 = { &arr[0], &arr[i#1] }`
+was pinned as a read of `tab#3` because the literal element is neither
+constant-propagatable nor `is_immutable_value`. `is_immutable_value` now accepts
+`&v`, `&v.m` and `&v[i]`, nested, whose every index is a constant or a level2
+bitvector symbol under casts, and `is_constant_address_of` accepts a bitvector
+symbol index. An L2 symbol denotes one value for ever, so the carried table
+cannot go stale: a later `i = ...` makes `i#2` and the table keeps `i#1`.
+Formula count, not wall time: `q6_uintptr_table_symidx_formula` (two-element
+table of `&arr[0]` and `&arr[i]`, four reads and casts) has 41 `int_to_ptr`
+lines on master and 0 with the change, and fails its regex on master.
+`q6_uintptr_table_symidx{,_fail}` keep their verdicts on both;
+`q6_uintptr_table_symidx_stale_fail` (`i` reassigned after the store) keeps
+FAILED. The 86 tests matching `q6_|q5_|ptr_roundtrip|ptr_int|intptr|github_9221|
+github_9785_(push|formula)|github_2673` pass; `ctest -L 'esbmc/'`, cut at the
+10-minute cap after 847 passes, fails only `02_eureka23` and `gcc_popcount_01`,
+which need Boolector. Not done: run times, Bitwuzla, SV-COMP, the full corpus,
+the Mode C proof of the new branches. A table element that is any other
+expression still builds the chain.
+
+**An address table inside a struct array is not reached (2026-12-08, Linux
+x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master `bd7d54252`).** Probes
+of the shapes the fold may still miss, `--no-pointer-check --no-bounds-check
+--no-align-check --smt-formula-only`, counting `int_to_ptr` symbols: a pointer
+member `s.p` read from `arr[nondet & 3]` and cast through `uintptr_t` has 0,
+and a pointer returned by a helper and cast has 0, so both fold. `struct S {
+uintptr_t a; } t[N]` with `t[k].a = (uintptr_t)&g_k`, read as
+`(int *)t[(unsigned)nondet_int() % N].a`, has 17 at N = 4: `is_address_table`
+accepts only an array whose elements are themselves addresses, so a member of an
+element is not a table read. Probe as `obj_N_C.c` with the table moved into the
+struct array, flags of section 16.6 with `--no-slice`, wall time, one run each,
+N, C = 16, 4 / 16, 8 / 32, 8: 2.8 / 12.1 / 47.4 s, all `VERIFICATION FAILED`,
+the cost the plain table had before its fold. A fix would let
+`is_address_table_read` take `member(index(t, i), f)` over an array of structs
+whose member `f` is an address in every element, and fold `(T *)` through the
+member. Nothing in the engine changed; Bitwuzla, SV-COMP and the corpus were not
+run. The layout half of Q6 was also re-read: `finalize_pointer_chain` defers its
+pairs to `assert_overlapping_layouts` once `lazy` is set, so the Batcher network
+is not the next step.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

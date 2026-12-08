@@ -4838,13 +4838,22 @@ InferResult python_annotation<Json>::infer_type(
   else if (value_type == "Name" || value_type == "Subscript")
   {
     // If RHS is a function name (e.g. g = f), skip annotation so the
-    // converter can infer the function-pointer type directly.
-    if (
-      value_type == "Name" && stmt["value"].contains("id") &&
-      !json_utils::try_find_function(
-         ast_["body"], stmt["value"]["id"].template get<std::string>())
-         .empty())
-      return InferResult::UNKNOWN;
+    // converter can infer the function-pointer type directly. The def may
+    // also be nested in this function or the enclosing one.
+    if (value_type == "Name" && stmt["value"].contains("id"))
+    {
+      const std::string id = stmt["value"]["id"].template get<std::string>();
+      const auto defines = [&](const Json *scope) {
+        return scope && (*scope).contains("body") &&
+               !json_utils::try_find_function((*scope)["body"], id).empty();
+      };
+      const Json function =
+        json_utils::try_find_function(ast_["body"], get_current_func_name());
+      if (
+        defines(&ast_) || defines(&function) || defines(current_func) ||
+        defines(parent_func))
+        return InferResult::UNKNOWN;
+    }
 
     inferred_type = get_type_from_rhs_variable(stmt, body);
     if (inferred_type.empty() && value_type == "Name")

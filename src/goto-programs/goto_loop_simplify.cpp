@@ -11,17 +11,6 @@ namespace
 using inst_iter = goto_programt::instructionst::iterator;
 using name_set = std::unordered_set<irep_idt, irep_id_hash>;
 
-/// Collect names of every plain symbol2t reachable in @p expr.
-void collect_symbol_names(const expr2tc &expr, name_set &out)
-{
-  if (is_nil_expr(expr))
-    return;
-  if (is_symbol2t(expr))
-    out.insert(to_symbol2t(expr).thename);
-  expr->foreach_operand(
-    [&out](const expr2tc &e) { collect_symbol_names(e, out); });
-}
-
 /// Body-shape predicate. @p body_first is the first instruction inside
 /// the loop body; @p body_last is the back-edge instruction. Returns
 /// true and fills @p modified with the names of every variable assigned

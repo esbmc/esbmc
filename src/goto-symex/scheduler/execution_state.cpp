@@ -1595,21 +1595,10 @@ void execution_statet::add_end_memory_leak_checks()
   goto_symext::add_memory_leak_checks();
 }
 
-static expr2tc nondet_value(const type2tc &type)
-{
-  return sideeffect2tc(
-    type,
-    expr2tc(),
-    expr2tc(),
-    std::vector<expr2tc>(),
-    type2tc(),
-    sideeffect2t::allockind::nondet);
-}
-
 void execution_statet::write_nondet(const expr2tc &object)
 {
   symex_assign(
-    code_assign2tc(object, nondet_value(object->type)), true, guard2tc());
+    code_assign2tc(object, gen_nondet(object->type)), true, guard2tc());
 }
 
 void execution_statet::record_heap_initial_writes()
@@ -1619,7 +1608,7 @@ void execution_statet::record_heap_initial_writes()
   {
     write_nondet(pointers.heap_objects.at(id));
     record_flag_write(live_object(id), gen_false_expr());
-    record_flag_write(size_object(id), nondet_value(size_type2()));
+    record_flag_write(size_object(id), gen_nondet(size_type2()));
   }
 }
 
