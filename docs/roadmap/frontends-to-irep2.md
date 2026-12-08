@@ -5674,4 +5674,20 @@ machine). Unit tests 1050/1050.
 Mutation check: inverting the eight predicates fails `dict1`, `dict2`, `dict5` and `dict10` with a
 `__ESBMC_list_try_find_index` argument type mismatch. No new test.
 
+## 130. Eleven Python list-mutation type tests read the IREP2 type (2026-12-08)
+
+Eleven `get_type().is_pointer()`, `is_struct()`, `is_array()` and `is_floatbv()` tests on looked-up symbols in
+`python-list/list_mutation.cpp` now read `is_*_type(migrate_symbol_type(...))`. Guards and short-circuit order
+are unchanged; the `subtype()` reads after the guards and the symbol-typed struct test (`follow`) still read
+the legacy type.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 52 of 60 `python/*` list and
+set programs after masking timings; the other 8 differ between two runs of the unchanged binary. Unit tests
+1050/1050. Of 67 Python regressions matching `list_(append|insert|remove|extend|index|count)`, 60 pass, six
+need `--bitwuzla` (not built here), and `list_extend_elem_size` does not finish within 280 s with or without
+the change.
+
+Mutation check: inverting all eleven predicates fails `list_index_str_arg{,_fail}`, `list_count_index`,
+`list_index_valueerror`, `list_remove4` and `list_index_assign_slice_read`. No new test.
+
 Not run: SV-COMP, other solvers, the full suite.
