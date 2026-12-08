@@ -1205,9 +1205,41 @@ std::string python_converter::user_class_of(const typet &type)
   return json_utils::is_class(name, *ast_json) ? name : "";
 }
 
+/// A method of @p derived, or of a class between it and @p base, that @p base
+/// also defines, or "". `__init__` is left out: a constructor call runs its own
+/// class's.
+static std::string overridden_method(
+  const nlohmann::json &body,
+  const std::string &derived,
+  const std::string &base)
+{
+  if (derived == base)
+    return "";
+  const nlohmann::json cls = json_utils::find_class(body, derived);
+  if (cls.empty())
+    return "";
+  for (const auto &stmt : cls["body"])
+  {
+    const std::string name = stmt.value("name", "");
+    if (
+      stmt.value("_type", "") == "FunctionDef" && name != "__init__" &&
+      json_utils::class_defines_method(body, base, name))
+      return name;
+  }
+  for (const auto &parent : cls["bases"])
+  {
+    const std::string found =
+      overridden_method(body, parent.value("id", ""), base);
+    if (!found.empty())
+      return found;
+  }
+  return "";
+}
+
 /// An attribute is typed by the class of the instance it first holds, so
 /// storing an instance of an unrelated class would read one class's storage
-/// as the other's (#8461).
+/// as the other's (#8461). A method call through it resolves against that
+/// class, so a subclass that overrides one is refused too (#10352).
 void python_converter::reject_attribute_class_change(
   const exprt &lhs,
   const exprt &rhs,
@@ -1221,10 +1253,21 @@ void python_converter::reject_attribute_class_change(
     is_ctor_call
       ? get_typechecker().get_constructor_name(ast_node["value"]["func"])
       : user_class_of(rhs.type());
-  if (
-    held.empty() || !json_utils::is_class(assigned, *ast_json) ||
-    type_handler_.class_derives_from(assigned, held))
+  if (held.empty() || !json_utils::is_class(assigned, *ast_json))
     return;
+  if (type_handler_.class_derives_from(assigned, held))
+  {
+    const std::string method =
+      overridden_method((*ast_json)["body"], assigned, held);
+    if (method.empty())
+      return;
+    throw std::runtime_error(
+      "unsupported: attribute '" + lhs.component_name().as_string() +
+      "' holds a '" + held + "' and is assigned a '" + assigned +
+      "', which overrides '" + method +
+      "'; a method call through the attribute would run the '" + held +
+      "' one");
+  }
   throw std::runtime_error(
     "unsupported: attribute '" + lhs.component_name().as_string() +
     "' holds a '" + held + "' and is assigned a '" + assigned +
