@@ -6403,16 +6403,18 @@ static bool is_symmetric(const std::vector<std::vector<double>> &m)
   return true;
 }
 
-// Whether dense_spectrum bounds each eigenvalue of m on its own, which it
-// does while they are well separated.
-static bool has_separated_spectrum(const std::vector<std::vector<double>> &m)
+// Whether dense_spectrum bounds each eigenvalue of m on its own (and, for
+// eig, each eigenvector), which it does while they are well separated.
+static bool has_separated_spectrum(
+  const std::string &function,
+  const std::vector<std::vector<double>> &m)
 {
   try
   {
     if (dense_spectrum::has_real_spectrum(m))
-      dense_spectrum::real_eigen_system("eigvals", m);
+      dense_spectrum::real_eigen_system(function, m);
     else
-      dense_spectrum::complex_eigen_system_of("eigvals", m);
+      dense_spectrum::complex_eigen_system_of(function, m);
     return true;
   }
   catch (const std::runtime_error &)
@@ -6449,7 +6451,7 @@ exprt numpy_call_expr::eigenvalues(const std::vector<std::vector<double>> &m)
   }
   else if (is_symmetric(m))
     values = symmetric_eigenvalues(m);
-  else if (!has_separated_spectrum(m))
+  else if (!has_separated_spectrum("eigvals", m))
     values = squared_eigenvalues(
       dense_spectrum::eigenvalue_squares_of("eigvals", m),
       permutation_slots(n));
@@ -6869,7 +6871,7 @@ exprt numpy_call_expr::eigen_decomposition(
     return clustered_eigen_pairs(m);
   if (
     n > 2 && n <= max_linalg_order && !is_diagonal(m) &&
-    !has_separated_spectrum(m))
+    !has_separated_spectrum("eig", m))
     return squared_eigen_pairs(m);
   if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, true);
