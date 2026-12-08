@@ -2141,7 +2141,18 @@ private:
   {
     bool bound;
     std::vector<std::string> ids;
+    /// For each of `ids`, the class and method whose body stores it; empty
+    /// outside a method.
+    std::vector<std::pair<std::string, std::string>> stores;
   };
+  /// The functions of @p held a receiver of class @p receiver, or of one of
+  /// its subclasses, may hold: those its class's methods store, or all of
+  /// them when that leaves none.
+  std::vector<std::string>
+  held_ids(const attribute_functions &held, const std::string &receiver) const;
+  /// The class whose definition of @p name @p cls resolves, if any.
+  std::optional<std::string>
+  resolve_in_mro(const std::string &cls, const std::string &name) const;
   /// What attribute @p attr holds, or null when some store in the file may
   /// assign it anything else.
   const attribute_functions *function_attribute(const std::string &attr);
@@ -2152,7 +2163,9 @@ private:
     const nlohmann::json *method);
   void record_function_store(
     const std::string &attr,
-    const std::pair<bool, std::string> &stored);
+    const std::pair<bool, std::string> &stored,
+    const std::string &owner,
+    const nlohmann::json *method);
   /// @p class_name and every class in the file that derives from it.
   std::set<std::string> subclasses(const std::string &class_name) const;
   /// The class that @p class_name and all its subclasses resolve @p m to: ""
@@ -2171,10 +2184,13 @@ private:
     const nlohmann::json &value,
     const std::string &owner,
     const nlohmann::json *method) const;
-  /// The method `self.m` names in a method of @p owner, when no subclass
-  /// resolves @p m elsewhere and it is a plain instance method.
-  std::optional<std::string>
-  bound_method_id(const std::string &owner, const std::string &m) const;
+  /// The method `self.m` names in the method @p reader of @p owner, when no
+  /// subclass that runs that @p reader resolves @p m elsewhere and it is a
+  /// plain instance method.
+  std::optional<std::string> bound_method_id(
+    const std::string &owner,
+    const std::string &m,
+    const std::string &reader) const;
   bool try_bound_method_store(const nlohmann::json &ast_node, codet &block);
   /// An assignment get_var_assign leaves to a dedicated lowering, which
   /// returns true once it has converted it.

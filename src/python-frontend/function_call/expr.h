@@ -1111,13 +1111,16 @@ private:
     const std::string &class_name,
     const std::string &attr,
     const typet &field_type) const;
-  /// The one signature of the functions @p held, which this call must match.
-  code_typet
-  held_signature(const python_converter::attribute_functions &held) const;
-  /// A call through field @p member of @p recv, which holds @p held when not
-  /// typed as a function pointer.
+  /// The one signature of the functions @p held may give a receiver of class
+  /// @p class_name, which this call must match.
+  code_typet held_signature(
+    const python_converter::attribute_functions &held,
+    const std::string &class_name) const;
+  /// A call through field @p member of @p recv, of class @p class_name, which
+  /// holds @p held when not typed as a function pointer.
   exprt call_field(
     const python_converter::attribute_functions *held,
+    const std::string &class_name,
     const exprt &recv,
     const exprt &member) const;
 
