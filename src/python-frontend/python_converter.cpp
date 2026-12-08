@@ -34,6 +34,7 @@
 #include <util/irep/std_code.h>
 #include <util/expr/string_constant.h>
 #include <util/expr/symbolic_types.h>
+#include <util/irep/migrate.h>
 #include <util/expr/type_byte_size.h>
 
 #include <algorithm>
@@ -1221,7 +1222,9 @@ void python_converter::convert()
 
   // 1. Initialize static lifetime variables
   symbol_table_.foreach_operand_in_order([&main_body](const symbolt &s) {
-    if (s.static_lifetime && !s.get_value().is_nil() && !s.get_type().is_code())
+    if (
+      s.static_lifetime && !s.get_value().is_nil() &&
+      !is_code_type(migrate_symbol_type(s)))
     {
       code_assignt assign(symbol_expr(s), s.get_value());
       assign.location() = s.location;
