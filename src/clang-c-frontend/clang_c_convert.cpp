@@ -6046,24 +6046,6 @@ void clang_c_convertert::set_location(
   last_loc_valid = true;
 }
 
-std::string clang_c_convertert::get_modulename_from_path(std::string path)
-{
-  std::string filename = get_filename_from_path(path);
-
-  if (filename.find_last_of('.') != std::string::npos)
-    return filename.substr(0, filename.find_last_of('.'));
-
-  return filename;
-}
-
-std::string clang_c_convertert::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
-}
-
 const clang::Decl *
 clang_c_convertert::get_DeclContext_from_Stmt(const clang::Stmt &stmt)
 {
