@@ -366,16 +366,6 @@ static void collect_whole_reads(const expr2tc &e, std::set<irep_idt> &sources)
     [&sources](const expr2tc &op) { collect_whole_reads(op, sources); });
 }
 
-static bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
-{
-  if (e.id() == "symbol" && ids.count(e.identifier()))
-    return true;
-  forall_operands (it, e)
-    if (mentions_symbol(*it, ids))
-      return true;
-  return false;
-}
-
 /// Whether \p e reads a local whose `dead` entry sits on \p stack above
 /// \p from, i.e. one that unwinding to \p from ends.
 static bool reads_unwound_local(
@@ -978,26 +968,6 @@ void goto_convertt::generate_dynamic_size_vla(
   goto_programt::targett t_s_s = dest.add_instruction(ASSIGN);
   t_s_s->code = code_assign2tc(dynamic_size, mult2);
   t_s_s->location = loc;
-}
-
-static const exprt *find_constructor_call(const exprt &e)
-{
-  if (
-    e.id() == "sideeffect" && e.statement() == "function_call" &&
-    e.get_bool("constructor"))
-    return &e;
-
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-    if (
-      const exprt *c =
-        find_constructor_call(static_cast<const exprt &>(e.initializer())))
-      return c;
-
-  forall_operands (it, e)
-    if (const exprt *c = find_constructor_call(*it))
-      return c;
-
-  return nullptr;
 }
 
 /// The frontend gives an array of a class one constructor call; every element

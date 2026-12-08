@@ -47,6 +47,10 @@ exprt build_symbol(const symbolt &sym);
 // Typecast `from` to type `t`.
 exprt build_typecast(const exprt &from, const typet &t);
 
+// build_typecast without its dyn-array fallback and type restore: only for a
+// target type that survives migrate_type unchanged.
+exprt build_plain_typecast(const exprt &from, const typet &t);
+
 // Address-of an lvalue `obj` (symbol/member/index source).
 exprt build_address_of(const exprt &obj);
 

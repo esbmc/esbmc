@@ -2225,7 +2225,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     // Try to find as a variable first
     symbolt *var_symbol = find_callee_variable(element["func"]);
 
-    if (var_symbol && var_symbol->get_type().is_pointer())
+    if (var_symbol && is_pointer_type(migrate_symbol_type(*var_symbol)))
     {
       const nlohmann::json positional = keywords_as_positional(element);
       // This is an indirect call through function pointer

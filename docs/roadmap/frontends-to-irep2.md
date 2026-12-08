@@ -5691,3 +5691,28 @@ Mutation check: inverting all eleven predicates fails `list_index_str_arg{,_fail
 `list_index_valueerror`, `list_remove4` and `list_index_assign_slice_read`. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 131. Fourteen Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Fourteen `get_type().is_pointer()`, `is_array()`, `is_signedbv()` and `is_unsignedbv()` tests on looked-up
+symbols now read `is_*_type(migrate_symbol_type(*sym))`: `converter_funcall.cpp` (indirect-call guard),
+`converter_expr.cpp` (enum class attribute test, attribute-owner pointer test), `converter_stmt.cpp` (numpy
+storage-alias clear, numpy rebinding check, `del` attribute receiver), `string_handler.cpp` (two array
+tests), `function_call/expr.cpp` (constant-int element test, indirect-variable pointer test),
+`function_call/builder.cpp` (receiver class lookup, receiver pointer test), `numpy_nditer.cpp` and
+`type_handler.cpp` (numpy view source). Guards and short-circuit order are unchanged; `subtype()` reads after
+the guards still use the legacy type. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 394 of 400
+`python/*` programs (numpy, string, enum, class, lambda, callback, list, self) after masking timings,
+addresses and the astgen directory; six outputs were too short to be informative. Unit tests 1050/1050.
+Python and numpy regressions matching `nditer|numpy|enum|view|class[0-9]|_attr` pass in the 9-minute cap
+(459 of 1380 reached); the only failures are `class10`, `class12`, `irep2_only_class_attr_append{,_fail}`, which
+need `--bitwuzla` (not built here).
+
+Mutation check: inverting all fourteen predicates fails `class1`..`class13`, `class_copy_*`, `ctor_str_*`
+and `base_method_calls_child_attribute*` among others (38 failures in the first 159 reported tests); the
+restored change passes those. Individual sites were not shown to be pinned separately. No new test.
+
+Not changed: the `converter_stmt.cpp` array/pointer/nil guard at the `rhs.type().is_array()` test, because
+`is_nil()` has no IREP2 counterpart on a symbol type. Not run: SV-COMP, other solvers, the full suite.

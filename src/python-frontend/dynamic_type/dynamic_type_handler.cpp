@@ -30,12 +30,6 @@ using dynamic_type_detail::single_assigned_value;
 
 using param_kinds_t = std::unordered_map<std::string, std::string>;
 
-// A bool, an int or a float, which the tagged numeric helpers take.
-bool is_number_type(const typet &t)
-{
-  return t.is_bool() || t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv();
-}
-
 // A three-way compare result is -1/0/1, or 2 when a NaN leaves the operands
 // unordered, so every ordered comparison is then false.
 exprt decode_three_way(const std::string &op, const exprt &cmp)
@@ -1211,7 +1205,7 @@ exprt dynamic_type_handler::build_literal_compare_call(
       *str_func, int_type(), {tagged_addr, lit_type_id, lit_addr, lit_size});
   }
 
-  if (!is_number_type(literal.type()))
+  if (!type_utils::is_number_type(literal.type()))
     throw std::runtime_error(
       "comparing a dynamically-typed variable against this literal type is "
       "not yet supported");
@@ -1657,7 +1651,7 @@ exprt dynamic_type_handler::operands_type_ok(
     const typet &literal_type = (lhs_tagged ? rhs : lhs).type();
     exprt tagged_type_id = build_member(tagged, "type_id", size_type());
     return build_or(
-      is_number_type(literal_type)
+      type_utils::is_number_type(literal_type)
         ? type_handler_.tagged_scalar_is_number(tagged_type_id)
         : type_handler_.tagged_scalar_type_matches(
             tagged_type_id, literal_type),

@@ -80,16 +80,6 @@ static irep_idt quantifier_bound_var_id(const exprt &arg)
   return sym ? sym->identifier() : irep_idt();
 }
 
-static bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
-{
-  if (e.is_symbol())
-    return ids.count(e.identifier()) != 0;
-  forall_operands (it, e)
-    if (mentions_symbol(*it, ids))
-      return true;
-  return false;
-}
-
 /// `__ESBMC_old(base[j])` with `j` bound by the enclosing quantifier takes the
 /// address of one element, which has no value outside the quantifier and so
 /// cannot be hoisted. Snapshot the array instead — `__ESBMC_old(base)[j]` —
