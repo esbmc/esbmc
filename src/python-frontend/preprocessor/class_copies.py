@@ -232,7 +232,7 @@ def _copy_class(module, cls, typer, sites):
     names = {signatures[0]: cls.name}
     for signature in dict.fromkeys(signatures):
         if signature not in names:
-            names[signature] = "%s__esbmc_poly_%s" % (cls.name, "_".join(signature))
+            names[signature] = f"{cls.name}__esbmc_poly_{'_'.join(signature)}"
     if any(sites[name] for name in list(names.values())[1:]):
         return []
     for call, signature in zip(calls, signatures):
