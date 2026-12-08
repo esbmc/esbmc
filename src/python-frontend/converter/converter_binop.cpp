@@ -369,6 +369,15 @@ std::string py_percent_format(
       if (prec >= 0 && static_cast<int>(body.size()) > prec)
         body.resize(static_cast<size_t>(prec));
     }
+    else if (c == 'r')
+    {
+      body = string_handler::fstring_repr_of_constant(next_arg());
+      if (body.empty())
+        throw std::runtime_error(
+          "unsupported conversion '%r' in str % formatting");
+      if (prec >= 0 && static_cast<int>(body.size()) > prec)
+        body.resize(static_cast<size_t>(prec));
+    }
     else if (c == 'c')
     {
       const nlohmann::json &a = next_arg();
@@ -448,13 +457,15 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
   return std::nullopt;
 }
 
-// The f-string part for one %s/%d/%i/%f/%c conversion of `value`; `precision`
-// is that of a `%.<digits>f`, or -1 when the spec has none.
+// The f-string part for one %s/%d/%i/%f/%c/%r conversion of `value`;
+// `precision` is that of a `%.<digits>f`, or -1 when the spec has none.
+// `list_type` is the type of a list, whose %r is its repr.
 std::optional<nlohmann::json> formatted_part(
   char conversion,
   nlohmann::json value,
   const typet &type,
-  int precision)
+  int precision,
+  const typet &list_type)
 {
   if (precision >= 0 && conversion != 'f')
     return std::nullopt;
@@ -479,11 +490,19 @@ std::optional<nlohmann::json> formatted_part(
       return std::nullopt;
     value = builtin_call("chr", value);
   }
+  else if (conversion == 'r')
+  {
+    // repr() of a char is not modelled.
+    if (
+      type != list_type &&
+      (!percent_s_accepts(type) || type_utils::is_char_type(type)))
+      return std::nullopt;
+  }
   else if (conversion != 's' || !percent_s_accepts(type))
     return std::nullopt;
   nlohmann::json part = ast_node("FormattedValue", value);
   part["value"] = value;
-  part["conversion"] = -1;
+  part["conversion"] = conversion == 'r' ? 'r' : -1;
   if (conversion == 'f')
   {
     part["format_spec"] = ast_node("Constant", value);
@@ -554,7 +573,8 @@ int percent_precision(const std::string &fmt, size_t &i)
 std::optional<nlohmann::json> percent_format_as_fstring(
   const nlohmann::json &left,
   const std::vector<nlohmann::json> &args,
-  const std::vector<typet> &arg_types)
+  const std::vector<typet> &arg_types,
+  const typet &list_type)
 {
   if (args.size() != arg_types.size() || !names_and_constants(args))
     return std::nullopt;
@@ -589,7 +609,7 @@ std::optional<nlohmann::json> percent_format_as_fstring(
     if (argi >= args.size())
       return std::nullopt;
     std::optional<nlohmann::json> part =
-      formatted_part(c, args[argi], arg_types[argi], precision);
+      formatted_part(c, args[argi], arg_types[argi], precision, list_type);
     if (!part)
       return std::nullopt;
     ++argi;
@@ -2412,8 +2432,8 @@ exprt python_converter::get_percent_format_expr(
   const std::map<std::string, nlohmann::json> &mapping,
   const std::vector<typet> &arg_types)
 {
-  std::optional<nlohmann::json> joined =
-    percent_format_as_fstring(left, args, arg_types);
+  std::optional<nlohmann::json> joined = percent_format_as_fstring(
+    left, args, arg_types, type_handler_.get_list_type());
   // A name runs no code, and a discarded type probe only needs the type.
   if (joined && (!may_run_code(args) || in_rhs_type_probe_))
     return get_expr(*joined);
@@ -2467,11 +2487,14 @@ exprt python_converter::get_fstring_in_order(const nlohmann::json &joined)
         create_tmp_symbol(joined, "$str_mod$", part.type(), exprt());
       add_instruction(code_declt(symbol_expr(tmp)));
       add_instruction(code_assignt(symbol_expr(tmp), part));
-      part = string_handler_.apply_format_specification(
-        symbol_expr(tmp),
-        value.contains("format_spec")
-          ? string_handler_.process_format_spec(value["format_spec"])
-          : std::string());
+      part = value.value("conversion", -1) == 'r'
+               ? string_handler_.build_fstring_conversion(
+                   value, 'r', symbol_expr(tmp), symbol_expr(tmp).location())
+               : string_handler_.apply_format_specification(
+                   symbol_expr(tmp),
+                   value.contains("format_spec")
+                     ? string_handler_.process_format_spec(value["format_spec"])
+                     : std::string());
     }
     result = result.is_nil()
                ? part

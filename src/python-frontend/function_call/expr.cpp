@@ -1818,7 +1818,8 @@ exprt function_call_expr::build_constant_from_arg() const
       if (
         vt.is_bool() || type_utils::is_integer_type(vt) || vt.is_floatbv() ||
         type_utils::is_string_type(vt) ||
-        type_handler_.is_tagged_scalar_type(vt))
+        type_handler_.is_tagged_scalar_type(vt) ||
+        vt == type_handler_.get_list_type())
         return converter_.get_string_handler().convert_to_string(value_expr);
     }
 

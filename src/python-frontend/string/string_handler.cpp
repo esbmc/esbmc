@@ -640,6 +640,8 @@ string_handler::fstring_repr_of_constant(const nlohmann::json &operand)
     return {};
 
   const nlohmann::json &literal = operand["value"];
+  if (literal.is_boolean())
+    return literal.get<bool>() ? "True" : "False";
   if (literal.is_number_integer())
     return std::to_string(literal.get<long long>());
 
@@ -667,7 +669,9 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
-  if (type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv())
+  if (
+    type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv() ||
+    type == type_handler_.get_list_type())
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
     return nil_exprt();
@@ -1723,6 +1727,8 @@ exprt string_handler::symbol_to_string(const exprt &expr)
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
+  if (expr.type() == type_handler_.get_list_type())
+    return converter_.get_string_builder().build_runtime_list_repr_call(expr);
   if (expr.type().subtype().id() == typet::t_symbol)
     return build_nondet_string_fallback(expr.location());
 
