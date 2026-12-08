@@ -140,6 +140,17 @@ inline bool array_or_vector_size_is_infinite(const type2tc &t)
   irep2_bad_family_cast(t->type_id, "array_or_vector_size_is_infinite");
 }
 
+/// A C++ reference: IREP2 spells one as a pointer carrying a reference kind.
+inline bool is_reference_type(const type2tc &type)
+{
+  return is_pointer_type(type) &&
+         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
+}
+
+/// False for an array of infinite, non-constant or zero size: a flexible,
+/// zero-length or variable-length array member stays in its struct.
+bool layable(const type2tc &t);
+
 inline bool is_byte_type(const type2tc &t)
 {
   return is_bv_type(t) && t->get_width() == 8;
@@ -335,6 +346,17 @@ expr2tc disjunction(std::vector<expr2tc> cs);
  *  expression whose value is left to the SMT solver. Used at frontend
  *  / migration boundaries to seed unspecified inputs. */
 expr2tc gen_nondet(const type2tc &type);
+
+inline bool is_symbol_named(const expr2tc &e, const irep_idt &id)
+{
+  return is_symbol2t(e) && to_symbol2t(e).thename == id;
+}
+
+/// Whether the symbol named @p id occurs in @p e.
+bool mentions_symbol(const expr2tc &e, const irep_idt &id);
+
+/// Whether @p e contains a sideeffect2t.
+bool contains_sideeffect(const expr2tc &e);
 
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,

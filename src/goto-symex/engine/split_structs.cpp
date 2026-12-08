@@ -306,17 +306,6 @@ std::unordered_map<irep_idt, type2tc, irep_id_hash> pointer_accessible(
   return std::move(pointers.candidates);
 }
 
-/* A flexible, zero-length or variable-length array member stays in its
- * struct. */
-bool layable(const type2tc &t)
-{
-  if (!is_array_type(t))
-    return true;
-  const array_type2t &a = to_array_type(t);
-  return !a.size_is_infinite && is_constant_int2t(a.array_size) &&
-         !to_constant_int2t(a.array_size).value.is_zero();
-}
-
 /* Mirrors multidim_propagation_bound: the most leaves one object may split
  * into when its nested structs are split too. */
 constexpr size_t max_leaves = 4096;
