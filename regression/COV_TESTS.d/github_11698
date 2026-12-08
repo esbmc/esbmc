@@ -1,0 +1,6 @@
+regression/esbmc/github_11698_fail
+regression/esbmc/github_11698_float_fail
+regression/esbmc/github_11698_nondet_format_fail
+regression/esbmc/github_11698_snprintf_fail
+regression/esbmc/github_11698_tail
+regression/esbmc/github_11698_vsprintf_fail

@@ -1751,9 +1751,14 @@ protected:
   /** Symbolic implementation of printf */
   virtual void symex_printf(const expr2tc &lhs, expr2tc &code);
   /** Store an unrenamed sprintf or snprintf call's output in its
-   *  destination buffer, when the format bounds that output's length.
-   *  Returns the output's length, nil when nothing is stored. */
+   *  destination buffer, when the format bounds that output's length, and
+   *  havoc the buffer from the destination on otherwise.
+   *  Returns the output's length, nil when it is unknown. */
   expr2tc symex_sprintf_store(const code_printf2t &call);
+  /** Havoc every object `ptr` may point to from `ptr` to the object's end,
+   *  for a sprintf call whose output is unknown; `n` is snprintf's renamed
+   *  size, nil for sprintf. */
+  void havoc_sprintf_output(const expr2tc &ptr, const expr2tc &n);
   /** The output of an unrenamed sprintf or snprintf call: its characters
    *  before the NUL in `chars`, and its length, nil when unknown. */
   expr2tc sprintf_output(
@@ -1860,9 +1865,10 @@ protected:
     std::list<expr2tc> &out);
   /** Symbolic implementation of scanf and fscanf */
   void symex_input(const code_function_call2t &expr);
-  /** Havoc the bytes one scanf conversion writes through `operand`;
-   *  `store_bytes` is 0 for %s and %[. */
-  void symex_scanf_store(
+  /** Havoc the bytes a store writes through `operand` into `item`;
+   *  `store_bytes` is 0 for a store from `operand` to the object's end, as
+   *  scanf's %s and %[. */
+  void symex_havoc_store(
     const dereference_callbackt::internal_item &item,
     const expr2tc &operand,
     uint64_t store_bytes,

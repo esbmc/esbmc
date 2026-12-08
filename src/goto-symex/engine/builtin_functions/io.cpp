@@ -779,17 +779,20 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
   if (!is_pointer_type(dst) || !is_bv_type(to_pointer_type(dst->type).subtype))
     return expr2tc();
   const type2tc char_type = to_pointer_type(dst->type).subtype;
-  // An output whose length is not soundly bounded leaves the destination
-  // unchanged.
   std::vector<expr2tc> chars;
   const expr2tc len =
     sprintf_output(call, bounded_size ? 2 : 1, char_type, chars);
-  if (is_nil_expr(len))
-    return len;
 
   expr2tc n = bounded_size ? call.operands[1] : expr2tc();
   if (bounded_size)
     cur_state->rename(n);
+  if (is_nil_expr(len))
+  {
+    // An output whose length is not soundly bounded may write anything from
+    // dst on (#11698).
+    havoc_sprintf_output(dst, n);
+    return len;
+  }
   // Each write's guard joins the state guard, so the dereference checks are
   // scoped as well. C11 7.21.6.5p2: snprintf writes at most n - 1
   // characters, then a NUL.
@@ -1472,7 +1475,34 @@ static byte_positions scanf_scalar_positions(
   return positions;
 }
 
-void goto_symext::symex_scanf_store(
+void goto_symext::havoc_sprintf_output(const expr2tc &ptr, const expr2tc &n)
+{
+  // C11 7.21.6.5p2: snprintf with n == 0 writes nothing.
+  guard2tc written;
+  if (!is_nil_expr(n))
+    written.add(greaterthan2tc(n, gen_zero(n->type)));
+  internal_deref_items.clear();
+  expr2tc deref = dereference2tc(get_empty_type(), ptr);
+  dereference(deref, dereferencet::INTERNAL);
+  // The stores below dereference too, which refills internal_deref_items.
+  const std::list<dereference_callbackt::internal_item> items =
+    internal_deref_items;
+  for (dereference_callbackt::internal_item item : items)
+  {
+    expr2tc guard_expr = item.guard;
+    cur_state->rename(guard_expr);
+    guard2tc guard = written;
+    guard.add(guard_expr);
+    cur_state->rename(item.offset);
+    check_read_only_write(item.object, guard.as_expr());
+    if (is_constant_string2t(item.object))
+      continue;
+    assert(is_symbol2t(item.object) && "This only works for variables");
+    symex_havoc_store(item, ptr, 0, guard);
+  }
+}
+
+void goto_symext::symex_havoc_store(
   const dereference_callbackt::internal_item &item,
   const expr2tc &operand,
   uint64_t store_bytes,
@@ -1602,7 +1632,7 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
     if (is_constant_string2t(target.item.object))
       continue;
     assert(is_symbol2t(target.item.object) && "This only works for variables");
-    symex_scanf_store(target.item, target.operand, target.bytes, target.guard);
+    symex_havoc_store(target.item, target.operand, target.bytes, target.guard);
   }
 
   cur_state->source.pc++;
