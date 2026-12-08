@@ -1068,6 +1068,12 @@ bool changes_only_tracked_variables(
           call.operands.begin(), call.operands.end(), only_nondet_effects))
         return false;
       const irep_idt &name = to_symbol2t(call.function).thename;
+      // abort() and exit() reach these two intrinsics, which have no body: the
+      // first only yields a flag, the second only adds claims.
+      if (
+        name == "c:@F@__ESBMC_no_abnormal_memory_leak" ||
+        name == "c:@F@__ESBMC_memory_leak_checks")
+        break;
       const auto callee = goto_functions.function_map.find(name);
       if (
         callee == goto_functions.function_map.end() ||
