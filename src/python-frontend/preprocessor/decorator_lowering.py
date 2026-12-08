@@ -490,6 +490,22 @@ def _declare_new_attributes(cls, stores):
     cls.body[:0] = declarations
 
 
+def _guarded_return(stmt):
+    """(test, value) of `if test: return value` with no else; else None."""
+    if (isinstance(stmt, ast.If) and not stmt.orelse and len(stmt.body) == 1
+            and isinstance(stmt.body[0], ast.Return)):
+        return stmt.test, stmt.body[0].value
+    return None
+
+
+def _has_nested_scope(arms):
+    """Whether a test or value of `arms` holds a lambda, comprehension or
+    assignment expression."""
+    scopes = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr)
+    parts = [part for arm in arms for part in arm if part]
+    return any(isinstance(n, scopes) for part in parts for n in ast.walk(part))
+
+
 def _choice_arms(decorator):
     """The (test, value) arms of a one-parameter `decorator` whose body only
     returns a value chosen by `if test: return value` statements, the last arm
@@ -498,15 +514,10 @@ def _choice_arms(decorator):
     body = decorator.body[1:] if ast.get_docstring(decorator) else decorator.body
     if len(args.args) != 1 or args.defaults or not _has_plain_params(decorator) or not body:
         return None
-    arms = [(stmt.test, stmt.body[0].value) for stmt in body[:-1] if isinstance(stmt, ast.If)
-            and not stmt.orelse and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Return)]
-    arms.append((None, getattr(body[-1], "value", None)))
-    if len(arms) != len(body) or not isinstance(body[-1], ast.Return):
+    if not isinstance(body[-1], ast.Return):
         return None
-    scopes = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr)
-    parts = [part for arm in arms for part in arm if part]
-    if (any(value is None for _, value in arms)
-            or any(isinstance(n, scopes) for part in parts for n in ast.walk(part))):
+    arms = [_guarded_return(stmt) for stmt in body[:-1]] + [(None, body[-1].value)]
+    if any(arm is None or arm[1] is None for arm in arms) or _has_nested_scope(arms):
         return None
     return arms
 
@@ -552,6 +563,21 @@ def _inlined_choice(function, decorator, defined):
     return [ast.fix_missing_locations(ast.copy_location(stmt, function)) for stmt in stubs + chain]
 
 
+def _lowered_local_def(stmt, defined, original, module_name, inlined):
+    """The statements lowering the decorators of the local def `stmt`, adding
+    to `inlined` a decorator inlined at it; [] when they do not lower."""
+    if not stmt.decorator_list or not all(
+            _is_user_decorator(d, defined) for d in stmt.decorator_list):
+        return []
+    lowered = _rebind(stmt, defined, original, module_name, lift_only=True)
+    decorator = stmt.decorator_list[0] if len(stmt.decorator_list) == 1 else None
+    if lowered is None and isinstance(decorator, ast.Name):
+        lowered = _inlined_choice(stmt, defined[decorator.id], defined)
+        if lowered:
+            inlined.add(decorator.id)
+    return lowered or []
+
+
 def _lower_body_decorators(function, module_name):
     """Lower each def of the body of `function` decorated only by defs that
     body binds once before it, when every wrapper lifts. The lifted def reads
@@ -566,14 +592,7 @@ def _lower_body_decorators(function, module_name):
         if not isinstance(stmt, ast.FunctionDef):
             continue
         original[id(stmt)] = list(stmt.decorator_list)
-        if stmt.decorator_list and all(_is_user_decorator(d, defined) for d in stmt.decorator_list):
-            lowered = _rebind(stmt, defined, original, module_name, lift_only=True)
-            decorator = stmt.decorator_list[0] if len(stmt.decorator_list) == 1 else None
-            if lowered is None and isinstance(decorator, ast.Name):
-                lowered = _inlined_choice(stmt, defined[decorator.id], defined)
-                if lowered:
-                    inlined.add(decorator.id)
-            body.extend(lowered or [])
+        body.extend(_lowered_local_def(stmt, defined, original, module_name, inlined))
         if bind_counts[stmt.name] == 1:
             defined[stmt.name] = stmt
     # A decorator inlined at each use is left unread; its returns would still
