@@ -225,7 +225,7 @@ public:
    *  This should contain anything that must happen at the end of a program run,
    *  for example assertions about dynamic memory being freed.
    */
-  void add_memory_leak_checks();
+  virtual void add_memory_leak_checks();
 
 protected:
   /**
@@ -796,18 +796,19 @@ protected:
    *  nothing, when off and n are both constant, n is signed, or the object is
    *  read-only or not an integer or integer array of at most 4 KiB (1 KiB
    *  when off is symbolic). An object of no fixed size goes to
-   *  memset_whole_dynamic. */
+   *  memset_dynamic. */
   bool memset_symbolic(
     const dereference_callbackt::internal_item &item,
     const expr2tc &value,
     const expr2tc &n);
 
-  /** Fills a byte array of symbolic size whole, as calloc does, with one
-   *  assignment of array_of(value) plus a bounds claim. Applies only from
-   *  offset 0 when @p n is the array's size expression, or the request that
-   *  symex_mem wraps as ite(fits, n, 0). Returns false, changing nothing,
-   *  otherwise (#10991). */
-  bool memset_whole_dynamic(
+  /** Fills bytes [off, off + n) of a byte array of symbolic size with one
+   *  assignment plus a bounds claim against that size: array_of(value) when
+   *  the fill covers the array from offset 0 with @p n its size expression (or
+   *  the request symex_mem wraps as ite(fits, n, 0)), as calloc does (#10991),
+   *  and otherwise an array lambda over the range (#11265). Returns false,
+   *  changing nothing, for an object that is not such an array. */
+  bool memset_dynamic(
     const dereference_callbackt::internal_item &item,
     const expr2tc &value,
     const expr2tc &n);
@@ -863,8 +864,8 @@ protected:
    *  with i < n, and claim n <= that bound so an over-long copy is still
    *  reported. A source at a symbolic offset is read through the offset; a
    *  byte-array destination at a symbolic offset gets one store per byte.
-   *  Returns false when the operands cannot be resolved, leaving the caller
-   *  to bump. */
+   *  When the operands are not fixed-size, defers to memcpy_dynamic and
+   *  returns its result; false leaves the caller to bump. */
   bool memcpy_symbolic_length(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
@@ -889,6 +890,17 @@ protected:
   /** Claim that a memory builtin's operand, on the path @p guard selects, is
    *  not a code object; nothing under --no-pointer-check. */
   void claim_not_code(const expr2tc &guard);
+
+  /** Models a symbolic-length memcpy/memmove between byte arrays when one of
+   *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
+   *  destination becomes an array lambda reading the source over the range,
+   *  and the range is claimed to fit both objects (#11265). Returns false,
+   *  changing nothing, unless each pointer resolves to one byte array and the
+   *  destination is writable. */
+  bool memcpy_dynamic(
+    const expr2tc &dst_arg,
+    const expr2tc &src_arg,
+    const expr2tc &n);
 
   /** Resolve @p ptr to a single fixed-size scalar or array object, giving
    *  the renamed, simplified byte @p offset into it (constant or not) and the

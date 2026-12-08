@@ -38,6 +38,30 @@ expr2tc try_overflow_shortcut(const expr2t &node)
 }
 } // namespace
 
+/** The result of a rewrite of \p node to \p top, with the new subterms
+ *  simplified. An index into a constant array yields one of its elements, or
+ *  an array of one value yields that value. The operand walk has already
+ *  simplified those, and doing so again walks all of it, which is Theta(size)
+ *  for a struct of many members. */
+static expr2tc resimplify_rewrite(
+  const expr2t &node,
+  const expr2tc &top,
+  bool suppress_reassoc)
+{
+  if (node.expr_id == expr2t::index_id)
+  {
+    const index2t &idx = static_cast<const index2t &>(node);
+    if (
+      is_constant_array_of2t(idx.source_value) ||
+      ((is_constant_array2t(idx.source_value) ||
+        is_constant_vector2t(idx.source_value)) &&
+       is_constant_int2t(idx.index)))
+      return top;
+  }
+  expr2tc resimplified = top->simplify(suppress_reassoc);
+  return is_nil_expr(resimplified) ? top : resimplified;
+}
+
 expr2tc expr2t::simplify() const
 {
   return simplify(/*suppress_reassoc=*/false);
@@ -170,8 +194,8 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
       // Pass our own suppress_reassoc through: if a peephole rewrote an
       // add into a sub (or vice versa), that result is still subject to
       // whatever suppression we were given.
-      expr2tc top2 = top->simplify(suppress_reassoc);
-      result = is_nil_expr(top2) ? top : top2;
+      result =
+        resimplify_rewrite(changed ? *current : *this, top, suppress_reassoc);
     }
     else if (changed)
     {

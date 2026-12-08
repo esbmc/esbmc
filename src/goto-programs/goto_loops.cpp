@@ -572,14 +572,27 @@ void goto_loopst::merge_summary(
 
 /// The caller havocs what a call's pointer arguments point to, which covers a
 /// write through a parameter the callee never reassigns, and nothing else: not
-/// a global pointer, nor a pointer loaded through the parameter.
+/// a global pointer, nor a pointer loaded through the parameter. The havoc
+/// covers the whole object, so an offset from the parameter (`p[1]`) is
+/// covered too.
 static bool is_unassigned_parameter(
   expr2tc ptr,
   const std::vector<irep_idt> &params,
   const loopst::loop_varst &modified)
 {
-  while (!is_nil_expr(ptr) && is_typecast2t(ptr))
-    ptr = to_typecast2t(ptr).from;
+  while (!is_nil_expr(ptr))
+  {
+    if (is_typecast2t(ptr))
+      ptr = to_typecast2t(ptr).from;
+    else if (is_add2t(ptr) && is_pointer_type(to_add2t(ptr).side_1->type))
+      ptr = to_add2t(ptr).side_1;
+    else if (is_add2t(ptr) && is_pointer_type(to_add2t(ptr).side_2->type))
+      ptr = to_add2t(ptr).side_2;
+    else if (is_sub2t(ptr) && is_pointer_type(to_sub2t(ptr).side_1->type))
+      ptr = to_sub2t(ptr).side_1;
+    else
+      break;
+  }
   return !is_nil_expr(ptr) && is_symbol2t(ptr) &&
          std::find(params.begin(), params.end(), to_symbol2t(ptr).thename) !=
            params.end() &&

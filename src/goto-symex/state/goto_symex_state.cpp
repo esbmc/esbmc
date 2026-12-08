@@ -295,11 +295,44 @@ static bool immutable_read_type(const expr2tc &e)
 /// Unlike constant_propagation's bare-symbol nondet$ exclusion, the value
 /// here sits inside a recorded aggregate, so the read folds to the free
 /// variable the trace shows anyway.
+/// `&v`, `&v.m` or `&v[i]`, nested, with every index a constant or a level2
+/// bitvector symbol under casts: the address of a fixed object at a fixed
+/// offset.
+static bool is_immutable_address(const expr2tc &e)
+{
+  if (!is_address_of2t(e))
+    return false;
+  const expr2tc *obj = &to_address_of2t(e).ptr_obj;
+  while (!is_symbol2t(*obj))
+  {
+    if (is_member2t(*obj))
+      obj = &to_member2t(*obj).source_value;
+    else if (is_index2t(*obj))
+    {
+      const expr2tc *idx = &to_index2t(*obj).index;
+      while (is_typecast2t(*idx))
+        idx = &to_typecast2t(*idx).from;
+      if (
+        !is_constant_int2t(*idx) &&
+        !(is_symbol2t(*idx) && is_bv_type(*idx) &&
+          to_symbol2t(*idx).rlevel == symbol_renaming_level::level2))
+        return false;
+      obj = &to_index2t(*obj).source_value;
+    }
+    else
+      return false;
+  }
+  return true;
+}
+
 static bool is_immutable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
   while (is_typecast2t(*b))
     b = &to_typecast2t(*b).from;
+
+  if (is_address_of2t(*b))
+    return is_immutable_address(*b);
 
   if (!immutable_read_type(*b))
     return false;
@@ -1173,6 +1206,8 @@ static bool is_address_table_read(const expr2tc &e)
   if (!is_index2t(e) || e->type->get_width() != config.ansi_c.pointer_width())
     return false;
   const index2t &read = to_index2t(e);
+  if (!is_array_type(read.source_value->type))
+    return false;
   const std::optional<BigInt> elems =
     array_element_count(read.source_value->type);
   return elems && *elems <= pinned_array_bound &&

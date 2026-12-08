@@ -599,6 +599,11 @@ int esbmc_parseoptionst::do_bmc_strategy(
       if (
         base_case.is_true() && ends_at_violation(options, any_violation_found))
         return 1;
+      if (options.get_bool_option("base-case-out-of-memory"))
+      {
+        log_status("The base case ran out of memory at k = {}", k_step);
+        break;
+      }
       const bool may_prove = may_follow_base_case(options, base_case);
 
       // if the property is proven violated in the bs, it's unnecessary to
@@ -789,6 +794,11 @@ int esbmc_parseoptionst::do_bmc_strategy(
       if (
         base_case.is_true() && ends_at_violation(options, any_violation_found))
         return 1;
+      if (options.get_bool_option("base-case-out-of-memory"))
+      {
+        log_status("The base case ran out of memory at k = {}", k_step);
+        break;
+      }
       const bool may_prove = may_follow_base_case(options, base_case);
 
       if (

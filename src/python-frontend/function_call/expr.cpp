@@ -3735,7 +3735,7 @@ function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
   {
     const symbolt *symbol = cached_find_symbol(func_symbol_id);
     const bool module_global = symbol && !symbol->is_type &&
-                               !symbol->get_type().is_code() &&
+                               !is_code_type(migrate_symbol_type(*symbol)) &&
                                call_["func"]["_type"] == "Attribute";
     return module_global ? converter_.module_alias_target(*symbol) : symbol;
   }
@@ -3744,7 +3744,8 @@ function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
   // find_symbol falls back to a module global of the method's name, which is
   // not the method; an inherited one is then found in the bases (#9817).
   const symbolt *symbol = cached_find_symbol(func_symbol_id);
-  return symbol && symbol->get_type().is_code() ? symbol : nullptr;
+  return symbol && is_code_type(migrate_symbol_type(*symbol)) ? symbol
+                                                              : nullptr;
 }
 
 bool function_call_expr::receiver_class_defines_method(
@@ -3780,6 +3781,31 @@ bool function_call_expr::receiver_is_literal() const
     "SetComp",
     "DictComp"};
   return literal_kinds.count(call_["func"]["value"].value("_type", "")) != 0;
+}
+
+/// Whether the function being converted is a method of one of @p classes.
+bool function_call_expr::caller_is_method_of(
+  const std::vector<std::string> &classes) const
+{
+  const std::string &current_func = converter_.current_function_name();
+  const symbolt *current_func_sym =
+    converter_.find_symbol(converter_.create_symbol_id().to_string());
+  for (const auto &check_class : classes)
+  {
+    // An unknown class is the fallback "", which a module-level caller's
+    // empty function name would otherwise match (#8915).
+    if (check_class.empty())
+      continue;
+    if (current_func == check_class || current_func == "__init__")
+      return true;
+    const std::string class_marker =
+      std::string(CLASS_MARKER) + check_class + std::string(FUNCTION_MARKER);
+    if (
+      current_func_sym &&
+      current_func_sym->id.as_string().find(class_marker) != std::string::npos)
+      return true;
+  }
+  return false;
 }
 
 /// Refuse a call whose receiver class is not known when some module of the
@@ -7596,7 +7622,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
     symbol_id var_sid = converter_.create_symbol_id();
     var_sid.set_object(func_name);
     symbolt *var_symbol = symbol_table.find_symbol(var_sid.to_string());
-    if (var_symbol && !var_symbol->get_type().is_code())
+    if (var_symbol && !is_code_type(migrate_symbol_type(*var_symbol)))
     {
       const nlohmann::json positional =
         converter_.keywords_as_positional(call_);
@@ -7604,9 +7630,10 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       call.location() = converter_.get_location_from_decl(call_);
       call.type() = any_type();
       exprt func_expr = build_symbol(*var_symbol);
+      const type2tc var_type = migrate_symbol_type(*var_symbol);
       if (
-        !var_symbol->get_type().is_pointer() ||
-        !var_symbol->get_type().subtype().is_code())
+        !is_pointer_type(var_type) ||
+        !is_code_type(to_pointer_type(var_type).subtype))
         func_expr = build_typecast(func_expr, gen_pointer_type(code_typet()));
       call.function() = func_expr;
 
@@ -7618,7 +7645,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       {
         const symbolt *target_symbol =
           symbol_table.find_symbol(var_symbol->get_value().op0().identifier());
-        if (target_symbol && target_symbol->get_type().is_code())
+        if (target_symbol && is_code_type(migrate_symbol_type(*target_symbol)))
         {
           call.type() = to_code_type(target_symbol->get_type()).return_type();
           resolved = true;
@@ -7672,7 +7699,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
     return std::nullopt;
 
   const symbolt *class_sym = converter_.find_symbol("tag-" + class_name);
-  if (!class_sym || !class_sym->get_type().is_struct())
+  if (!class_sym || !is_struct_type(migrate_symbol_type(*class_sym)))
     return std::nullopt;
 
   const struct_typet &st = to_struct_type(class_sym->get_type());
@@ -7709,7 +7736,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
     recv2 = dereference2tc(migrate_type(recv_type), recv2);
   exprt member =
     migrate_expr_back(member2tc(migrate_type(field_type), recv2, attr));
-  return call_field(held, recv, member);
+  return call_field(held, class_name, recv, member);
 }
 
 void function_call_expr::refuse_unheld_attribute(
@@ -7758,15 +7785,16 @@ bool function_call_expr::mro_may_bind(
 }
 
 code_typet function_call_expr::held_signature(
-  const python_converter::attribute_functions &held) const
+  const python_converter::attribute_functions &held,
+  const std::string &class_name) const
 {
   const std::string unsupported =
     "calling attribute '" + call_["func"]["attr"].get<std::string>() + "'";
   std::optional<code_typet> signature;
-  for (const std::string &id : held.ids)
+  for (const std::string &id : converter_.held_ids(held, class_name))
   {
     const symbolt *fn = converter_.find_symbol(id);
-    if (!fn || !fn->get_type().is_code())
+    if (!fn || !is_code_type(migrate_symbol_type(*fn)))
       throw std::runtime_error(
         unsupported +
         " before the functions it holds are defined is not supported");
@@ -7790,6 +7818,7 @@ code_typet function_call_expr::held_signature(
 
 exprt function_call_expr::call_field(
   const python_converter::attribute_functions *held,
+  const std::string &class_name,
   const exprt &recv,
   const exprt &member) const
 {
@@ -7798,7 +7827,7 @@ exprt function_call_expr::call_field(
   call.function() = member;
   if (held)
   {
-    const code_typet signature = held_signature(*held);
+    const code_typet signature = held_signature(*held, class_name);
     call.function() = typecast_exprt(member, gen_pointer_type(signature));
     if (held->bound)
       call.arguments().push_back(typecast_exprt(
@@ -8065,37 +8094,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // 1. Method doesn't exist in the class hierarchy, AND
         // 2. We're not currently processing any method in the same class
         //    (methods may reference other methods not yet in the symbol table)
-        std::string current_func = converter_.current_function_name();
-        bool is_in_same_class = false;
-
-        // Check if we're in any method of the target class
-        for (const auto &check_class : possible_classes)
-        {
-          // We're in the same class if:
-          // - current function is the class name (constructor)
-          // - current function is __init__
-          // - the function symbol exists and contains the class marker for this
-          // class
-          if (current_func == check_class || current_func == "__init__")
-          {
-            is_in_same_class = true;
-            break;
-          }
-
-          // Check if current function belongs to this class by looking for
-          // @C@ClassName pattern
-          std::string class_marker = std::string(CLASS_MARKER) + check_class +
-                                     std::string(FUNCTION_MARKER);
-          const symbolt *current_func_sym =
-            converter_.find_symbol(converter_.create_symbol_id().to_string());
-          if (
-            current_func_sym && current_func_sym->id.as_string().find(
-                                  class_marker) != std::string::npos)
-          {
-            is_in_same_class = true;
-            break;
-          }
-        }
+        const bool is_in_same_class = caller_is_method_of(possible_classes);
 
         if (!method_exists && !is_in_same_class)
         {

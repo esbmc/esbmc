@@ -4808,7 +4808,7 @@ std::string python_converter::infer_type_from_any_annotation(
     }
   }
 
-  if (func_symbol && func_symbol->get_type().is_code())
+  if (func_symbol && is_code_type(migrate_symbol_type(*func_symbol)))
   {
     const code_typet &func_type = to_code_type(func_symbol->get_type());
     const typet &ret_type = func_type.return_type();
@@ -5062,9 +5062,12 @@ typet python_converter::resolve_lambda_call_result_type(
 
   const std::string name = call["func"]["id"].get<std::string>();
   const symbolt *var = symbol_table_.find_symbol(resolve_name_symbol_id(name));
+  if (!var)
+    return current_type;
+  const type2tc var_type = migrate_symbol_type(*var);
   if (
-    !var || !var->get_type().is_pointer() ||
-    !var->get_type().subtype().is_code())
+    !is_pointer_type(var_type) ||
+    !is_code_type(to_pointer_type(var_type).subtype))
     return current_type;
 
   const code_typet *callee = lambda_call_callee(call, *var);
@@ -7872,9 +7875,11 @@ bool python_converter::try_bound_method_store(
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
-  const std::string id =
-    bound_method_id(current_class_name_, value["attr"].get<std::string>())
-      .value();
+  const std::string id = bound_method_id(
+                           current_class_name_,
+                           value["attr"].get<std::string>(),
+                           current_function_name())
+                           .value();
   const symbolt *method = find_symbol(id);
   const exprt function =
     method ? symbol_expr(*method) : symbol_exprt(id, code_typet());

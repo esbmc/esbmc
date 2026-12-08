@@ -140,6 +140,7 @@ add_library(pythonfrontend STATIC
             python_annotation/annotation_utils.cpp
             python_annotation/function_values.cpp
             symbol_id.cpp
+            attribute_elements.cpp
             type/element_type_registry.cpp
             type/type_handler.cpp
             math/cmath_lowering_policy.cpp

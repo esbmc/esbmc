@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,6 +19,8 @@ namespace
 /// the largest cube worth trying them on.
 const unsigned drop_budget = 16;
 const size_t drop_max_cube = 128;
+/// CTIs one frame may find before the oracle is consulted.
+const unsigned stuck_after = 8;
 
 /// Bit b of v in two's complement: to_uint64 would drop a negative sign.
 bool value_bit(const BigInt &v, unsigned width, unsigned b)
@@ -113,6 +116,16 @@ bool ts_pdrt::build_bits()
     components.emplace_back(sym, sym);
     names.push_back(name);
   }
+  for (unsigned k = 0; k < components.size(); k++)
+  {
+    std::string c_name = k < ts.states.size() ? names[k] : "";
+    if (k >= ts.states.size())
+      if (
+        const symbolt *s = ns.lookup(to_symbol2t(components[k].first).thename))
+        c_name = id2string(s->name);
+    if (!c_name.empty())
+      scope.emplace(c_name, components[k].first);
+  }
 
   const type2tc bit_type = get_uint_type(1);
   const expr2tc one = from_integer(1, bit_type);
@@ -136,6 +149,7 @@ bool ts_pdrt::build_bits()
   {
     const auto &[cur, next] = components[k];
     component_cur.push_back(cur);
+    component_next.push_back(next);
     const type2tc &t = cur->type;
     expr2tc init = k < ts.states.size() ? ts.states[k].init : expr2tc();
     const bool shared = cur == next;
@@ -181,11 +195,13 @@ expr2tc ts_pdrt::cube_expr(const cubet &c, bool next) const
 
 std::vector<expr2tc> ts_pdrt::frame(unsigned level) const
 {
-  if (level == 0)
-    return {act_init, act_inv};
   std::vector<expr2tc> lits{act_inv};
-  for (unsigned j = level; j < level_lits.size(); j++)
-    lits.push_back(level_lits[j]);
+  if (level == 0)
+    lits.push_back(act_init);
+  else
+    for (unsigned j = level; j < level_lits.size(); j++)
+      lits.push_back(level_lits[j]);
+  lits.insert(lits.end(), lemma_lits.begin(), lemma_lits.end());
   return lits;
 }
 
@@ -442,6 +458,11 @@ bool ts_pdrt::check_invariant(unsigned from_level)
     cur.push_back(not2tc(fresh.cube_expr(c, false)));
     next.push_back(not2tc(fresh.cube_expr(c, true)));
   }
+  for (const expr2tc &l : lemmas)
+  {
+    cur.push_back(l);
+    next.push_back(to_next(l));
+  }
   expr2tc inv = conjunction(cur), inv_next = conjunction(next);
 
   const bool initiation =
@@ -456,11 +477,114 @@ bool ts_pdrt::check_invariant(unsigned from_level)
     smt_resultt::P_UNSATISFIABLE;
   log_status(
     "PDR invariant: {} clauses; initiation {}, consecution {}, safety {}",
-    cubes.size(),
+    cubes.size() + lemmas.size(),
     initiation ? "holds" : "FAILS",
     consecution ? "holds" : "FAILS",
     safety ? "holds" : "FAILS");
   return initiation && consecution && safety;
+}
+
+void ts_pdrt::set_oracle(oraclet propose, unsigned calls)
+{
+  oracle = std::move(propose);
+  oracle_calls = calls;
+}
+
+expr2tc ts_pdrt::to_next(const expr2tc &e) const
+{
+  if (is_nil_expr(e))
+    return e;
+  for (unsigned k = 0; k < component_cur.size(); k++)
+    if (e == component_cur[k])
+      return component_next[k];
+  expr2tc out = e;
+  out.get()->Foreach_operand([this](expr2tc &op) { op = to_next(op); });
+  return out;
+}
+
+std::string ts_pdrt::cti_text()
+{
+  std::string out;
+  for (const auto &[name, component] : scope)
+  {
+    const expr2tc v = solver->get(component);
+    std::string value;
+    if (!is_nil_expr(v) && is_constant_int2t(v))
+      value = integer2string(to_constant_int2t(v).value);
+    else if (!is_nil_expr(v) && is_constant_bool2t(v))
+      value = to_constant_bool2t(v).value ? "true" : "false";
+    else
+      continue;
+    out += (out.empty() ? "" : ", ") + name + " = " + value;
+  }
+  return out;
+}
+
+void ts_pdrt::consult_oracle()
+{
+  const std::string cti = cti_text();
+  oracle_calls--;
+  log_status("PDR: asking the model about a counterexample to induction");
+  auto candidates = oracle(scope, cti, oracle_feedback);
+  const size_t proposed = candidates.size();
+  std::ostringstream feedback;
+  const size_t kept = add_lemmas(std::move(candidates), feedback);
+  oracle_feedback = feedback.str();
+  log_status(
+    "PDR: {} of {} lemma(s) from the model are inductive", kept, proposed);
+}
+
+size_t ts_pdrt::add_lemmas(
+  std::vector<std::pair<std::string, expr2tc>> candidates,
+  std::ostream &feedback)
+{
+  std::vector<std::pair<std::string, expr2tc>> live;
+  for (auto &c : candidates)
+    if (!is_bool_type(c.second))
+      feedback << "- `" << c.first << "` is not a condition.\n";
+    else if (
+      solve({act_init, act_inv, not2tc(c.second)}, "lemma") ==
+      smt_resultt::P_SATISFIABLE)
+      feedback << "- `" << c.first
+               << "` does not hold when the loop is first reached.\n";
+    else
+      live.push_back(std::move(c));
+
+  // Inductive relative to the property, as PDR's frames are: a lemma that
+  // holds on every path free of violations still holds at the first one.
+  for (bool dropped = true; dropped && !live.empty();)
+  {
+    dropped = false;
+    std::vector<expr2tc> assumptions = lemma_lits;
+    assumptions.push_back(act_inv);
+    assumptions.push_back(act_trans);
+    for (const auto &c : live)
+      assumptions.push_back(c.second);
+    for (auto it = live.begin(); it != live.end(); ++it)
+    {
+      std::vector<expr2tc> query = assumptions;
+      query.push_back(not2tc(to_next(it->second)));
+      if (solve(query, "lemma") == smt_resultt::P_SATISFIABLE)
+      {
+        feedback << "- `" << it->first
+                 << "` is not preserved by one iteration of the loop.\n";
+        live.erase(it);
+        dropped = true;
+        break;
+      }
+    }
+  }
+
+  for (const auto &c : live)
+  {
+    const expr2tc lit = symbol2tc(
+      get_bool_type(), "ts$pdr$lemma$" + std::to_string(lemmas.size()));
+    solver->assert_expr(equality2tc(lit, c.second));
+    lemmas.push_back(c.second);
+    lemma_lits.push_back(lit);
+    feedback << "- `" << c.first << "` is inductive and kept.\n";
+  }
+  return live.size();
 }
 
 ts_pdrt::resultt ts_pdrt::run(uint64_t max_frames, unsigned &cex_depth)
@@ -498,12 +622,33 @@ ts_pdrt::resultt ts_pdrt::run(uint64_t max_frames, unsigned &cex_depth)
     {
       fine_timet start = current_time();
       unsigned k = frames.size() - 1;
+      unsigned ctis = 0;
       while (true)
       {
         std::vector<expr2tc> assumptions = frame(k);
         assumptions.push_back(bad_literal(0));
         if (solve(assumptions, "bad") == smt_resultt::P_UNSATISFIABLE)
           break;
+        if (oracle && oracle_calls > 0 && ++ctis == stuck_after)
+        {
+          consult_oracle();
+          // Inductive lemmas that exclude every bad state are an invariant
+          // on their own; older frame clauses need not propagate first.
+          std::vector<expr2tc> closed = lemma_lits;
+          closed.push_back(act_inv);
+          closed.push_back(bad_literal(0));
+          if (
+            !lemmas.empty() &&
+            solve(closed, "lemma") == smt_resultt::P_UNSATISFIABLE)
+          {
+            if (check_invariant(frames.size()))
+              return resultt::safe;
+            reason = "the invariant PDR found failed its independent check";
+            return resultt::unknown;
+          }
+          // The oracle's queries replace the model, so ask for the CTI again.
+          continue;
+        }
         if (!block({k, lift(model_cube(), bad_expr), 0}, cex_depth))
           return resultt::unsafe;
       }

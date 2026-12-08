@@ -653,6 +653,7 @@ private:
   /// and for none when that binding is not known.
   const symbolt *find_callee_symbol(const std::string &func_symbol_id);
   bool receiver_is_literal() const;
+  bool caller_is_method_of(const std::vector<std::string> &classes) const;
   void reject_unresolved_user_method(const std::string &method_name) const;
   void flag_unresolved_method_call(
     const std::string &method_name,
@@ -1110,13 +1111,16 @@ private:
     const std::string &class_name,
     const std::string &attr,
     const typet &field_type) const;
-  /// The one signature of the functions @p held, which this call must match.
-  code_typet
-  held_signature(const python_converter::attribute_functions &held) const;
-  /// A call through field @p member of @p recv, which holds @p held when not
-  /// typed as a function pointer.
+  /// The one signature of the functions @p held may give a receiver of class
+  /// @p class_name, which this call must match.
+  code_typet held_signature(
+    const python_converter::attribute_functions &held,
+    const std::string &class_name) const;
+  /// A call through field @p member of @p recv, of class @p class_name, which
+  /// holds @p held when not typed as a function pointer.
   exprt call_field(
     const python_converter::attribute_functions *held,
+    const std::string &class_name,
     const exprt &recv,
     const exprt &member) const;
 

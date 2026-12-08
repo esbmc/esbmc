@@ -644,9 +644,10 @@ symbolt *python_converter::contract_return_value_symbol(
   symbolt *func_symbol = find_symbol(ret_sid.to_string());
   // A None-returning function has no value to name, and an empty-typed symbol
   // crashes the encoder rather than failing here.
-  const typet ret_type = func_symbol && func_symbol->get_type().is_code()
-                           ? to_code_type(func_symbol->get_type()).return_type()
-                           : typet();
+  const typet ret_type =
+    func_symbol && is_code_type(migrate_symbol_type(*func_symbol))
+      ? to_code_type(func_symbol->get_type()).return_type()
+      : typet();
   if (returns_no_value(ret_type))
     return nullptr;
 
@@ -867,6 +868,107 @@ symbolt *python_converter::find_global_symbol(const symbol_id &sid)
   return symbol;
 }
 
+/// The first statement binding \p name alone in \p body, an annotated or a
+/// plain assignment, outside nested scopes.
+static const nlohmann::json *
+first_binding(const nlohmann::json &body, const std::string &name)
+{
+  const auto binds = [&name](const nlohmann::json &target) {
+    return target.value("_type", "") == "Name" &&
+           target.value("id", "") == name;
+  };
+  for (const auto &stmt : body)
+  {
+    const std::string kind = stmt.value("_type", "");
+    if (
+      (kind == "AnnAssign" && binds(stmt["target"])) ||
+      (kind == "Assign" && stmt["targets"].size() == 1 &&
+       binds(stmt["targets"][0])))
+      return &stmt;
+    if (
+      kind == "FunctionDef" || kind == "AsyncFunctionDef" || kind == "ClassDef")
+      continue;
+    for (const char *field : {"body", "orelse", "finalbody", "handlers"})
+      if (stmt.contains(field) && stmt[field].is_array())
+        if (const nlohmann::json *found = first_binding(stmt[field], name))
+          return found;
+  }
+  return nullptr;
+}
+
+/// The annotation \p binding gives its name: its own, or for a plain
+/// assignment of a constant or of a name already typed, that value's scalar
+/// type; else null.
+nlohmann::json
+python_converter::binding_annotation(const nlohmann::json &binding)
+{
+  if (binding.contains("annotation"))
+    return binding["annotation"];
+  const nlohmann::json &value = binding["value"];
+  const std::string kind = value.value("_type", "");
+  if (kind == "Name")
+  {
+    symbol_id sid = create_symbol_id();
+    sid.set_object(value["id"].get<std::string>());
+    if (!find_symbol(sid.to_string()))
+      return nullptr;
+  }
+  else if (kind != "Constant" || value["value"].is_null())
+    return nullptr;
+  const std::string type =
+    type_handler_.get_python_type_name(get_expr(value).type());
+  if (type != "int" && type != "float" && type != "bool" && type != "str")
+    return nullptr;
+  return {{"_type", "Name"}, {"id", type}, {"ctx", {{"_type", "Load"}}}};
+}
+
+/// The local \p sid names, declared from its first binding when a read is
+/// converted before that binding, as `a += i` in a `try` whose handler binds
+/// `a` (#8958). Only a local the preprocessor guards with a bound flag
+/// qualifies: the guard raises before the read runs unbound.
+symbolt *python_converter::forward_guarded_local(
+  const symbol_id &sid,
+  const nlohmann::json &element)
+{
+  if (!enclosing_function_node_ || !current_block)
+    return nullptr;
+  symbol_id flag = sid;
+  flag.set_object("__ESBMC_bound_" + sid.get_object());
+  if (!find_symbol(flag.to_string()))
+    return nullptr;
+  const nlohmann::json *binding =
+    first_binding((*enclosing_function_node_)["body"], sid.get_object());
+  if (!binding)
+    return nullptr;
+  nlohmann::json annotation = binding_annotation(*binding);
+  if (annotation.is_null())
+    return nullptr;
+  nlohmann::json decl = {
+    {"_type", "AnnAssign"},
+    {"target",
+     {{"_type", "Name"},
+      {"id", sid.get_object()},
+      {"ctx", {{"_type", "Store"}}}}},
+    {"annotation", annotation},
+    {"value", nullptr},
+    {"simple", 1}};
+  copy_location_fields_from_decl(element, decl);
+  copy_location_fields_from_decl(element, decl["target"]);
+
+  exprt *saved_lhs = current_lhs;
+  const bool saved_rhs = is_converting_rhs;
+  const bool saved_lhs_flag = is_converting_lhs;
+  const nlohmann::json *saved_store_target = lhs_store_target_;
+  const typet saved_elem_type = current_element_type;
+  get_var_assign(decl, *current_block);
+  current_lhs = saved_lhs;
+  is_converting_rhs = saved_rhs;
+  is_converting_lhs = saved_lhs_flag;
+  lhs_store_target_ = saved_store_target;
+  current_element_type = saved_elem_type;
+  return find_symbol(sid.to_string());
+}
+
 /// The global \p name of the module binding \p binding, `name = f` with `f`
 /// a module function bound once and already converted, registered as a
 /// pointer to `f` for a read converted before the binding (#10635); else
@@ -882,7 +984,7 @@ symbolt *python_converter::forward_function_global(
   const symbolt *def = symbol_table_.find_symbol(
     symbol_id(current_python_file, "", fn).to_string());
   if (
-    !def || !def->get_type().is_code() ||
+    !def || !is_code_type(migrate_symbol_type(*def)) ||
     json_utils::count_name_bindings(*ast_json, fn) != 1)
     return nullptr;
   symbol_id sid(current_python_file, "", "");
@@ -911,7 +1013,7 @@ exprt python_converter::module_function_expr(
 {
   symbol_id sid(current_python_file, "", name);
   const symbolt *symbol = symbol_table_.find_symbol(sid.to_string());
-  if (symbol && symbol->get_type().is_code())
+  if (symbol && is_code_type(migrate_symbol_type(*symbol)))
     return symbol_expr(*symbol);
   const nlohmann::json *binding = sole_module_binding(
     *ast_json, name, [](const nlohmann::json &, const std::string &) {
@@ -2676,7 +2778,7 @@ void python_converter::clear_presence_flags(const code_typet &type, exprt &body)
   if (type.return_type().id() != "constructor" || type.arguments().empty())
     return;
   const symbolt *cls = symbol_table_.find_symbol("tag-" + current_class_name_);
-  if (!cls || !cls->get_type().is_struct())
+  if (!cls || !is_struct_type(migrate_symbol_type(*cls)))
     return;
   const struct_typet &clazz = to_struct_type(cls->get_type());
   const exprt self = symbol_exprt(
@@ -3312,6 +3414,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // methods
       if (!is_class_attr && element["_type"] == "Name")
         symbol = find_global_symbol(sid);
+      if (!symbol && !is_class_attr && element["_type"] == "Name")
+        symbol = forward_guarded_local(sid, element);
       if (!symbol)
       {
         // Check if this Name refers to a function
@@ -3603,7 +3707,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (target_class_symbol)
             return; // Already found
 
-          if (s.id.as_string().find("tag-") == 0 && s.get_type().is_struct())
+          if (
+            s.id.as_string().find("tag-") == 0 &&
+            is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &struct_type = to_struct_type(s.get_type());
             if (struct_type.has_component(attr_name))
@@ -3669,7 +3775,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         symbol_table_.foreach_operand_in_order([&](const symbolt &s) {
           if (!fallback_class_id.empty())
             return;
-          if (s.id.as_string().find("tag-") == 0 && s.get_type().is_struct())
+          if (
+            s.id.as_string().find("tag-") == 0 &&
+            is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &st = to_struct_type(s.get_type());
             if (st.has_component(attr_name))
@@ -4084,20 +4192,24 @@ exprt python_converter::build_slice_from_args(
   return make_slice_struct_expr(*this, lower, upper, step, source_node);
 }
 
+nlohmann::json python_converter::current_scope_body() const
+{
+  const nlohmann::json function = json_utils::find_function_by_path(
+    *ast_json, json_utils::split_function_path(current_function_name()));
+  return function.is_object() && function.contains("body")
+           ? function["body"]
+           : (*ast_json)["body"];
+}
+
 std::vector<dynamic_type_detail::numeric_bindingt>
 python_converter::scope_numeric_bindings(
   const std::string &name,
   int before,
   bool include_later) const
 {
-  const nlohmann::json function = json_utils::find_function_by_path(
-    *ast_json, json_utils::split_function_path(current_function_name()));
-  const nlohmann::json &body = function.is_object() && function.contains("body")
-                                 ? function["body"]
-                                 : (*ast_json)["body"];
   std::vector<dynamic_type_detail::numeric_bindingt> bindings;
   dynamic_type_detail::collect_numeric_bindings(
-    body,
+    current_scope_body(),
     name,
     false,
     before,
@@ -4144,7 +4256,7 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
   const symbolt *callee_symbol = find_symbol(callee.to_string());
   if (!callee_symbol)
     callee_symbol = find_imported_symbol(callee.to_string());
-  if (!callee_symbol || !callee_symbol->get_type().is_code())
+  if (!callee_symbol || !is_code_type(migrate_symbol_type(*callee_symbol)))
     return "";
   const typet &returned = to_code_type(callee_symbol->get_type()).return_type();
   std::string number;
@@ -4174,6 +4286,54 @@ static bool stored_exactly(const nlohmann::json &value, const typet &type)
          literal.get<double>() == static_cast<long long>(literal.get<double>());
 }
 
+/// Whether `value` names the target of a `for ... in range(...)` that the
+/// preprocessor lowered to `i: int = start_N`, where `start_N` is bound only
+/// to an exactly stored int literal and to `ESBMC_range_next_(start_N, k)`
+/// with an int literal `k`. After n iterations it holds start + n * k, which
+/// a double stores exactly for any n symbolic execution can unwind.
+static bool is_literal_range_counter(
+  const nlohmann::json &value,
+  const nlohmann::json &body)
+{
+  const auto int_literal = [](const nlohmann::json &node) {
+    return node.value("_type", "") == "Constant" &&
+           node["value"].is_number_integer() &&
+           stored_exactly(node, double_type());
+  };
+  if (value.value("_type", "") != "Name")
+    return false;
+  const std::string counter = value["id"].get<std::string>();
+  std::vector<const nlohmann::json *> counter_values;
+  json_utils::collect_plain_assigned_values(
+    body, counter, counter_values, false);
+  if (
+    json_utils::count_name_bindings(body, counter) != 1 ||
+    counter_values.size() != 1 ||
+    counter_values[0]->value("_type", "") != "Name")
+    return false;
+  const std::string start = (*counter_values[0])["id"].get<std::string>();
+  std::vector<const nlohmann::json *> start_values;
+  json_utils::collect_plain_assigned_values(body, start, start_values, false);
+  if (
+    json_utils::count_name_bindings(body, start) != 2 ||
+    start_values.size() != 2)
+    return false;
+  bool initial = false, advance = false;
+  for (const nlohmann::json *bound : start_values)
+  {
+    const nlohmann::json &args = bound->value("args", nlohmann::json());
+    if (int_literal(*bound))
+      initial = true;
+    else if (
+      bound->value("_type", "") == "Call" &&
+      (*bound)["func"].value("id", "") == "ESBMC_range_next_" &&
+      args.size() == 2 && args[0].value("_type", "") == "Name" &&
+      args[0].value("id", "") == start && int_literal(args[1]))
+      advance = true;
+  }
+  return initial && advance;
+}
+
 /// A name bound an int on one path and a float on another ends up one C
 /// double, but a read converted before the float binding still sees an int.
 /// On the path whose value the variable cannot hold, a read sees a rounded
@@ -4193,11 +4353,13 @@ void python_converter::reject_inexact_number_join(
   if (!dynamic_type_detail::is_path_dependent_number(
         scope_numeric_bindings(name, line, true)))
     return;
+  const nlohmann::json body = current_scope_body();
   for (const auto &binding : scope_numeric_bindings(name, line, false))
   {
     const bool is_int = binding.kind == "int";
     if (
-      (is_int && !stored_exactly(binding.value, double_type())) ||
+      (is_int && !stored_exactly(binding.value, double_type()) &&
+       !is_literal_range_counter(binding.value, body)) ||
       (!is_int && !is_double && !stored_exactly(binding.value, expr.type())))
       throw std::runtime_error(
         "reading '" + name +
