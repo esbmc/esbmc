@@ -4712,11 +4712,7 @@ static bool has_constant_shape(const typet &type)
                               has_constant_shape(type.subtype()));
 }
 
-static bool is_none(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 static const nlohmann::json *
 keyword_value(const nlohmann::json &call, const std::string &name)
@@ -4755,7 +4751,7 @@ static bool masks_or_writes(const nlohmann::json &call, std::size_t arity)
 {
   const nlohmann::json *out = keyword_value(call, "out");
   return call["args"].size() > arity || keyword_value(call, "where") ||
-         (out && !is_none(*out));
+         (out && !is_none_literal(*out));
 }
 
 static void reject_ufunc_keywords_and_arity(
@@ -4865,7 +4861,7 @@ static void reject_unlowered_ufunc_keywords(
     return;
   for (const char *name : {"where", "out"})
     if (const nlohmann::json *value = keyword_value(call, name))
-      if (!is_none(*value) || std::string(name) == "where")
+      if (!is_none_literal(*value) || std::string(name) == "where")
         throw std::runtime_error(
           "TypeError: numpy." + function + "() keyword '" + name +
           "' is not supported");
@@ -10443,7 +10439,7 @@ std::optional<exprt> numpy_call_expr::ufunc_mask(const std::string &function)
   const nlohmann::json *where = keyword_value(call_, "where");
   if (!where)
     return std::nullopt;
-  if (is_none(*where))
+  if (is_none_literal(*where))
     return false_exprt();
   return mask_operand(function, tuples_as_lists(*where));
 }
@@ -10573,7 +10569,7 @@ out_node(const nlohmann::json &call, std::size_t arity)
         "The 'out' tuple must have exactly one entry per ufunc output");
     node = node["elts"][0];
   }
-  if (is_none(node))
+  if (is_none_literal(node))
     return std::nullopt;
   const std::string type = node.value("_type", "");
   if (type == "List" || type == "Tuple" || type == "Constant")

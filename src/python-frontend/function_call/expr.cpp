@@ -106,29 +106,6 @@ bool is_explicit_class_init(
          json_utils::is_class(value["id"].get<std::string>(), ast);
 }
 
-/// True when the AST subtree rooted at \p node contains a call.
-bool contains_call(const nlohmann::json &node)
-{
-  if (!node.is_object())
-    return false;
-
-  if (node.contains("_type") && node["_type"] == "Call")
-    return true;
-
-  for (const auto &[key, value] : node.items())
-  {
-    if (value.is_array())
-    {
-      for (const auto &item : value)
-        if (contains_call(item))
-          return true;
-    }
-    else if (value.is_object() && contains_call(value))
-      return true;
-  }
-  return false;
-}
-
 } // namespace
 
 bool is_cpp_throw_expr(const exprt &e)
@@ -2354,13 +2331,6 @@ static bool stores_set(
   return yields_set(ast, value) || is_set_parameter(ast, value, scope);
 }
 
-static bool
-is_attribute_named(const nlohmann::json &node, const std::string &attr)
-{
-  return node.is_object() && node.value("_type", "") == "Attribute" &&
-         node.value("attr", "") == attr;
-}
-
 /// The targets of an Assign or AnnAssign that has a value; empty otherwise.
 static std::vector<const nlohmann::json *>
 assignment_targets(const nlohmann::json &node)
@@ -3931,7 +3901,7 @@ bool function_call_expr::is_list_method_call() const
     // discriminator must stay free of IR side effects (see
     // materialize_list_symbol). Such a receiver is materialised exactly once by
     // get_object_list_symbol() in the handler, so claim it without converting.
-    if (contains_call(call_["func"]["value"]))
+    if (json_utils::ast_contains_call(call_["func"]["value"]))
       return true;
 
     // A numpy view (a copied row/column/diagonal, a transpose, or a reshape)

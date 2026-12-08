@@ -41,20 +41,7 @@ tagged_scalar_method_class()
   return class_by_method;
 }
 
-// True for a bare `:` slice, i.e. Slice(lower=None, upper=None, step=None).
-// Mirrors converter_expr.cpp's helper of the same name: used here to tell
-// whether a Tuple-sliced Subscript (`a[i, j]`) is one of the two supported
-// 2-D slicing patterns (which produce an array) or a fully scalar multi-index
-// (which does not), so len() dispatch doesn't misroute the latter.
-static bool is_full_slice_node(const nlohmann::json &node)
-{
-  if (!(node.contains("_type") && node["_type"] == "Slice"))
-    return false;
-  auto is_absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return is_absent("lower") && is_absent("upper") && is_absent("step");
-}
+using json_utils::is_full_slice_node;
 
 static typet normalize_pylist_candidate_type(typet type, const namespacet &ns)
 {
@@ -708,11 +695,7 @@ struct list_name_uses
 };
 } // namespace
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 static void scan_list_uses(
   const nlohmann::json &node,

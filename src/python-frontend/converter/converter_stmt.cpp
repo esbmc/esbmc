@@ -48,25 +48,10 @@
 #include <stdexcept>
 
 using namespace json_utils;
+using python_frontend::contains_cpp_throw;
 
 namespace
 {
-// True when `expr` (or any of its operands) is a `cpp-throw` marker, i.e. a
-// probe build hit an error path instead of producing a usable value.
-bool contains_cpp_throw(const exprt &expr)
-{
-  if (expr.statement() == "cpp-throw")
-    return true;
-
-  for (const auto &op : expr.operands())
-  {
-    if (contains_cpp_throw(op))
-      return true;
-  }
-
-  return false;
-}
-
 codet raise_statement(const exprt &raise, const locationt &location)
 {
   codet code("expression");
@@ -480,19 +465,6 @@ nlohmann::json numpy_subscript_node(
   return node;
 }
 
-// A bare `:` slice axis (no lower/upper/step), matching
-// converter_expr.cpp's own is_full_slice_node used to recognise the
-// column-select shape `a[:, j]`.
-bool is_full_slice_axis_node(const nlohmann::json &node)
-{
-  if (node.value("_type", "") != "Slice")
-    return false;
-  auto absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return absent("lower") && absent("upper") && absent("step");
-}
-
 // `a[:, j]` column-select shape specifically: axis 0 a full slice, axis 1
 // a literal int. converter_expr.cpp's SUBSCRIPT/Tuple dispatch only calls
 // build_column_select when is_full_slice_node(idx_nodes[0]) holds -- the
@@ -509,7 +481,7 @@ bool is_column_select_slice_node(const nlohmann::json &slice)
     slice["elts"].size() != 2)
     return false;
 
-  return is_full_slice_axis_node(slice["elts"][0]) &&
+  return is_full_slice_node(slice["elts"][0]) &&
          is_literal_int_node(slice["elts"][1]);
 }
 
@@ -6442,12 +6414,6 @@ bool python_converter::is_global_variable(const symbol_id &sid) const
       return true;
   }
   return false;
-}
-
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
 }
 
 static bool any_child(

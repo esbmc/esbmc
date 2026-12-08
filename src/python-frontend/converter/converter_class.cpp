@@ -330,11 +330,7 @@ void python_converter::reject_maybe_unset_instance_attr(
     attr_name + "'");
 }
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 static bool is_load(const nlohmann::json &node)
 {
@@ -1198,11 +1194,7 @@ python_converter::reachable_module_bodies() const
 
 namespace
 {
-bool is_attribute_named(const nlohmann::json &n, const std::string &attr_name)
-{
-  return n.is_object() && n.value("_type", "") == "Attribute" &&
-         n.value("attr", "") == attr_name;
-}
+using json_utils::is_attribute_named;
 
 /// The value `n` stores into an attribute named `attr_name`, if `n` is a
 /// single-target assignment to one; nullptr otherwise.
