@@ -13,7 +13,8 @@ does:
   nested scope, walrus or `super`, which see a different scope once inlined.
 
 `exec(name)` is inlined the same way when the module binds `name` only by
-module-level assignments of such strings (#10230). Each string's code runs
+module-level assignments of such strings, or of conditional expressions
+choosing between them (#10230, #11151). Each string's code runs
 under a test that `name` holds it, so the read of `name` stays in place, and
 the call itself is kept for any other value. `compile(name, file, "exec")`
 of such a `name`, run by `exec` at once or through a name only `exec` reads,
@@ -39,6 +40,17 @@ def _builtin_call(node, name, nargs, sites):
 
 def _str_constant(node):
     return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def _str_choices(node):
+    """The strings `node` evaluates to: a string literal, or a conditional
+    expression whose arms are such (#11151); None for anything else."""
+    if _str_constant(node):
+        return [node.value]
+    if isinstance(node, ast.IfExp):
+        body, orelse = _str_choices(node.body), _str_choices(node.orelse)
+        return body + orelse if body is not None and orelse is not None else None
+    return None
 
 
 def _literal_source(call, func, sites):
@@ -130,6 +142,10 @@ def _held_strings(module, sites):
     runs = set(executed) | _compiled_names(module, sites, assigns, executed)
     held = defaultdict(list)
     for name, stmt in assigns:
+        choices = _str_choices(stmt.value) if name in runs else None
+        if choices is not None:
+            held[name] += [(source, stmt) for source in choices]
+            continue
         source = _code_source(stmt.value, "exec", sites) if name in runs else None
         if source is not None:
             held[name].append((source, stmt))
@@ -166,8 +182,8 @@ def _inlined_sources(module, sites, held):
 def _holds_only_strings(name, held, sites, seen):
     """Whether `name` is bound only by assignments of the strings `held` has."""
     assigns = held.get(name, [])
-    return (len(assigns) == sites[name] and not seen[name] and not sites["*"]
-            and all(_str_constant(stmt.value) for _, stmt in assigns))
+    return (len(_statements(assigns)) == sites[name] and not seen[name] and not sites["*"]
+            and all(_str_choices(stmt.value) is not None for _, stmt in assigns))
 
 
 def _statements(assigns):
@@ -295,7 +311,7 @@ def inline_literal_eval(module):
     if any(binds[f] for f in ("exec", "eval", "compile")):
         return
     for name, assigns in list(held.items()):
-        if all(_str_constant(stmt.value) for _, stmt in assigns):
+        if all(_str_choices(stmt.value) is not None for _, stmt in assigns):
             continue
         if not _compiles_as_string(module, name, held, sites, seen):
             del held[name]
