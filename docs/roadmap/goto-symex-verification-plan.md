@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-07; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-08; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14065,6 +14065,19 @@ recorded above as not kept; none was retried. The build needs
 `_Float16` in `neon.c` under the i386 target. Nothing in the engine changed.
 Next: item 2 needs a design that never builds the size-M merged value and
 that the encoder splits per member; `altera_jtaguart` is not in the tree.
+
+**Constant factor: `feed_bigint` hashed 256 bytes per constant (2026-12-08,
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `6c74b3cd7`).**
+Callgrind of the `arr` probe at M = 128 (eight stores, `--no-slice --unwind 1
+--smt-formula-only`) put 4.96% of 12.05 G instructions in `feed_bigint` under
+`compute_crc_from_cached_children`: `BigInt::dump` zero-pads on the left, and
+the hash combined all 256 bytes of the stack buffer for every integer constant.
+The hash now skips the padding. Instructions 12.05 G before, 11.70 G after
+(-2.9%); the emitted SMT formula is byte-identical on that input. Wall time is
+inside noise (`arr` M = 128 / 256 / 512, "Symex completed": 0.93 / 2.67 / 6.46 s
+before, 1.13 / 2.73 / 6.00 s after, one run each), so this does not change
+Q5's growth, and item 2 is still the open step. Not done: Bitwuzla, SV-COMP,
+the broad corpus.
 
 **Item 1, a growth gate that does not read the clock (2026-12-07, Linux
 x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `9acebb68a`).**
