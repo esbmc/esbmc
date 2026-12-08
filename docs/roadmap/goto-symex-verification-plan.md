@@ -14538,6 +14538,27 @@ the symbol element already has, and a stale pair for a reassigned `i` (the
 existing `q6_uintptr_table_member_stale_fail` is that pair). Nothing was kept;
 the engine is unchanged. Not done: that change, Bitwuzla, SV-COMP.
 
+**The fold, widened to a symbolic-index base (2026-12-08, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `96c97ec74`).** The previous
+entry put the cause in the carry decision: `tab#3 = { &arr[0], &arr[i#1] }`
+was pinned as a read of `tab#3` because the literal element is neither
+constant-propagatable nor `is_immutable_value`. `is_immutable_value` now accepts
+`&v`, `&v.m` and `&v[i]`, nested, whose every index is a constant or a level2
+bitvector symbol under casts, and `is_constant_address_of` accepts a bitvector
+symbol index. An L2 symbol denotes one value for ever, so the carried table
+cannot go stale: a later `i = ...` makes `i#2` and the table keeps `i#1`.
+Formula count, not wall time: `q6_uintptr_table_symidx_formula` (two-element
+table of `&arr[0]` and `&arr[i]`, four reads and casts) has 41 `int_to_ptr`
+lines on master and 0 with the change, and fails its regex on master.
+`q6_uintptr_table_symidx{,_fail}` keep their verdicts on both;
+`q6_uintptr_table_symidx_stale_fail` (`i` reassigned after the store) keeps
+FAILED. The 86 tests matching `q6_|q5_|ptr_roundtrip|ptr_int|intptr|github_9221|
+github_9785_(push|formula)|github_2673` pass; `ctest -L 'esbmc/'`, cut at the
+10-minute cap after 847 passes, fails only `02_eureka23` and `gcc_popcount_01`,
+which need Boolector. Not done: run times, Bitwuzla, SV-COMP, the full corpus,
+the Mode C proof of the new branches. A table element that is any other
+expression still builds the chain.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it
