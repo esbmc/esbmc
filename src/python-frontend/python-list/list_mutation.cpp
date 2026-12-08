@@ -178,7 +178,7 @@ list_elem_info python_list::get_list_element_info(
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
   if (
-    elem_symbol.get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
     elem_symbol.get_type().subtype() == bool_type())
   {
     elem_size = from_integer(BigInt(0), size_type());
@@ -229,7 +229,7 @@ list_elem_info python_list::get_list_element_info(
   // pointer_typet has no width() attribute, so we must use pointer_width here
   // rather than falling to the generic else branch which calls width().
   else if (
-    elem_symbol.get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
     !type_utils::is_char_storage(elem_symbol.get_type().subtype()) &&
     elem_symbol.get_type().subtype() != bool_type())
   {
@@ -238,7 +238,7 @@ list_elem_info python_list::get_list_element_info(
   }
   // For string pointers (char*), calculate length at runtime using strlen
   else if (
-    elem_symbol.get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
     type_utils::is_char_storage(elem_symbol.get_type().subtype()))
   {
     // Call strlen to get actual string length
@@ -302,7 +302,7 @@ list_elem_info python_list::get_list_element_info(
     size_t elem_size_bytes = DEFAULT_SIZE;
     try
     {
-      if (elem_symbol.get_type().is_array())
+      if (is_array_type(migrate_symbol_type(elem_symbol)))
       {
         const size_t subtype_size_bits =
           std::stoull(elem.type().subtype().width().as_string(), nullptr, 10);
@@ -637,21 +637,21 @@ exprt python_list::build_push_list_call(
     elem_info.elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   else if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
   {
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
   else if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     elem_info.elem_symbol->get_type().subtype() == bool_type())
   {
     // For None type (_Bool*), pass the pointer value itself
     // This allows direct NULL checks without dereferencing
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
-  else if (elem_info.elem_symbol->get_type().is_struct())
+  else if (is_struct_type(migrate_symbol_type(*elem_info.elem_symbol)))
   {
     // For structs (dictionaries), pass address of the struct directly
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
@@ -675,7 +675,7 @@ exprt python_list::build_push_list_call(
   // enable_float_path=false skips this for dict values which use void*
   // comparison.
   exprt float_type_id_arg =
-    (enable_float_path && elem_info.elem_symbol->get_type().is_floatbv())
+    (enable_float_path && is_floatbv_type(migrate_symbol_type(*elem_info.elem_symbol)))
       ? static_cast<exprt>(build_symbol(*elem_info.elem_type_sym))
       : from_integer(BigInt(0), size_type());
   push_func_call.arguments().push_back(float_type_id_arg); // float_type_id
@@ -729,7 +729,7 @@ exprt python_list::build_insert_list_call(
     throw std::runtime_error("Insert function symbol not found");
 
   exprt float_type_id_arg =
-    elem_info.elem_symbol->get_type().is_floatbv()
+    is_floatbv_type(migrate_symbol_type(*elem_info.elem_symbol))
       ? static_cast<exprt>(build_symbol(*elem_info.elem_type_sym))
       : from_integer(BigInt(0), size_type());
 
@@ -2080,10 +2080,10 @@ exprt python_list::build_remove_list_call(
 
   exprt element_arg;
   if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
     element_arg = build_symbol(*elem_info.elem_symbol);
-  else if (elem_info.elem_symbol->get_type().is_struct())
+  else if (is_struct_type(migrate_symbol_type(*elem_info.elem_symbol)))
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
