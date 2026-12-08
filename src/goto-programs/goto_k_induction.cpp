@@ -3263,113 +3263,104 @@ bool covers_pointer_writes(
           cover_field_writes(goto_functions, goto_function, w, lists));
 }
 
-const irep_idt *direct_callee(const instructiont &i)
+/// The function @p i calls by name, if its body is available.
+const goto_functiont *
+direct_callee(const goto_functionst &functions, const instructiont &i)
 {
-  if (!i.is_function_call())
+  if (
+    !i.is_function_call() ||
+    !is_symbol2t(to_code_function_call2t(i.code).function))
     return nullptr;
-  const expr2tc &f = to_code_function_call2t(i.code).function;
-  return is_symbol2t(f) ? &to_symbol2t(f).thename : nullptr;
+  const auto f = functions.function_map.find(
+    to_symbol2t(to_code_function_call2t(i.code).function).thename);
+  return f != functions.function_map.end() && f->second.body_available
+           ? &f->second
+           : nullptr;
 }
 
 constexpr unsigned max_checker_depth = 8;
 
-/// Whether a call to @p name fails on every path: it opens with ASSERT(false),
-/// or with a call that does.
+/// Whether a call to @p f fails on every path: it opens with ASSERT(false), or
+/// with a call that does.
 bool always_fails(
   const goto_functionst &functions,
-  const irep_idt &name,
+  const goto_functiont *f,
   unsigned depth = 0)
 {
-  const auto f = functions.function_map.find(name);
-  if (
-    depth > max_checker_depth || f == functions.function_map.end() ||
-    !f->second.body_available)
+  if (!f || depth > max_checker_depth)
     return false;
   // A switch opens a body with a LOCATION; END_FUNCTION ends the walk.
-  auto first = f->second.body.instructions.begin();
+  auto first = f->body.instructions.begin();
   while (first->is_skip() || first->is_location())
     ++first;
   if (first->is_assert())
     return is_false(first->guard);
-  const irep_idt *callee = direct_callee(*first);
-  return callee && always_fails(functions, *callee, depth + 1);
+  return always_fails(functions, direct_callee(functions, *first), depth + 1);
 }
 
-/// Whether a call to @p name only checks: it asserts on some path, writes only
-/// its own locals, and ends a path (an ASSUME, or a call into code not vetted
-/// here) only right after a claim that always fails, so it removes no path on
-/// which its claims hold. The SV-COMP `if (!c) { reach_error(); abort(); }`
-/// wrapper is one.
+/// Whether a call to @p f only checks: it asserts on some path, writes only its
+/// own locals, and ends a path (an ASSUME, or a call into code not vetted here)
+/// only right after a claim that always fails, so it removes no path on which
+/// its claims hold. The SV-COMP `if (!c) { reach_error(); abort(); }` wrapper
+/// is one.
 bool only_checks(
   const goto_functionst &functions,
-  const irep_idt &name,
+  const goto_functiont *f,
   unsigned depth = 0)
 {
-  const auto f = functions.function_map.find(name);
-  if (
-    depth > max_checker_depth || f == functions.function_map.end() ||
-    !f->second.body_available)
+  if (!f || depth > max_checker_depth)
     return false;
-  const goto_programt &body = f->second.body;
-
-  std::unordered_set<irep_idt, irep_id_hash> locals;
-  for (const irep_idt &arg : to_code_type(f->second.type).argument_names)
-    locals.insert(arg);
-  std::unordered_set<const instructiont *> targets;
-  for (const instructiont &i : body.instructions)
-  {
-    if (i.is_decl())
-      locals.insert(to_code_decl2t(i.code).value);
-    for (const auto &t : i.targets)
-      targets.insert(&*t);
-  }
+  const auto locals = frame_names(*f);
   const auto is_local = [&locals](const expr2tc &e) {
-    return is_symbol2t(e) && locals.count(to_symbol2t(e).thename);
+    return is_nil_expr(e) ||
+           (is_symbol2t(e) && locals.count(to_symbol2t(e).thename));
   };
 
   bool asserts = false;
   bool failed = false; // the instruction before this one always fails
-  for (const instructiont &i : body.instructions)
+  for (const instructiont &i : f->body.instructions)
   {
-    if (i.is_skip() || i.is_location())
+    const bool after_failure = failed && !i.is_target();
+    bool fails = false;
+    bool allowed = true;
+    switch (i.type)
+    {
+    case SKIP:
+    case LOCATION:
       continue;
-    const bool after_failure = failed && !targets.count(&i);
-    failed = false;
-    if (i.is_assert())
-    {
+    case ASSERT:
       asserts = true;
-      failed = is_false(i.guard);
-    }
-    else if (i.is_function_call())
+      fails = is_false(i.guard);
+      break;
+    case FUNCTION_CALL:
     {
-      const code_function_call2t &call = to_code_function_call2t(i.code);
-      const irep_idt *callee = direct_callee(i);
-      if (callee && always_fails(functions, *callee, depth + 1))
-        asserts = failed = true;
-      else if (after_failure && (is_nil_expr(call.ret) || is_local(call.ret)))
-        continue;
-      else if (
-        !callee || (!is_nil_expr(call.ret) && !is_local(call.ret)) ||
-        !only_checks(functions, *callee, depth + 1))
-        return false;
-      else
-        asserts = true;
+      const goto_functiont *callee = direct_callee(functions, i);
+      fails = always_fails(functions, callee, depth + 1);
+      allowed =
+        fails || (is_local(to_code_function_call2t(i.code).ret) &&
+                  (after_failure || only_checks(functions, callee, depth + 1)));
+      asserts |= fails || !after_failure;
+      break;
     }
-    else if (i.is_assume())
-    {
-      if (!after_failure && !is_true(i.guard))
-        return false;
-    }
-    else if (i.is_assign())
-    {
-      if (!is_local(to_code_assign2t(i.code).target))
-        return false;
-    }
-    else if (
-      (!i.is_goto() && !i.is_decl() && i.type != DEAD &&
-       !i.is_end_function()) ||
-      i.is_backwards_goto())
+    case ASSUME:
+      allowed = after_failure || is_true(i.guard);
+      break;
+    case ASSIGN:
+      allowed = is_local(to_code_assign2t(i.code).target);
+      break;
+    case GOTO:
+      allowed = !i.is_backwards_goto();
+      break;
+    case DECL:
+    case DEAD:
+    case END_FUNCTION:
+      break;
+    default:
       return false;
+    }
+    if (!allowed)
+      return false;
+    failed = fails;
   }
   return asserts;
 }
@@ -3434,11 +3425,13 @@ bool decided_by_nondet(
 }
 
 bool reads_any(
-  const expr2tc &e,
+  const instructiont &i,
   const std::unordered_set<irep_idt, irep_id_hash> &names)
 {
   bool reads = false;
-  for_each_read(e, [&](const irep_idt &name) { reads |= names.count(name); });
+  const auto read = [&](const irep_idt &name) { reads |= names.count(name); };
+  for_each_read(i.guard, read);
+  for_each_read(i.code, read);
   return reads;
 }
 
@@ -3465,26 +3458,33 @@ void restate_exit_claims(
   goto_programt::targett test = head;
   for (; !test->is_goto(); ++test)
   {
-    if (test->is_decl())
+    switch (test->type)
+    {
+    case DECL:
       declared.insert(to_code_decl2t(test->code).value);
-    else if (test->is_assign())
+      break;
+    case ASSIGN:
     {
       const code_assign2t &assign = to_code_assign2t(test->code);
       if (
         !is_symbol2t(assign.target) ||
         !declared.count(to_symbol2t(assign.target).thename))
         return;
+      const irep_idt &temp = to_symbol2t(assign.target).thename;
       const expr2tc source = strip_integral_casts(assign.source);
-      const bool is_nondet =
+      nondet.erase(temp);
+      if (
         is_sideeffect2t(source) &&
-        to_sideeffect2t(source).kind == sideeffect2t::allockind::nondet;
-      if (is_nondet)
-        nondet.insert(to_symbol2t(assign.target).thename);
-      else
-        nondet.erase(to_symbol2t(assign.target).thename);
+        to_sideeffect2t(source).kind == sideeffect2t::allockind::nondet)
+        nondet.insert(temp);
+      break;
     }
-    else if (!test->is_skip() && !test->is_location() && test->type != DEAD)
+    case LOCATION:
+    case DEAD:
+      break;
+    default:
       return;
+    }
   }
   if (test->targets.front() != exit || !decided_by_nondet(test->guard, nondet))
     return;
@@ -3492,14 +3492,23 @@ void restate_exit_claims(
   goto_programt restated;
   for (goto_programt::targett it = exit; it != body.instructions.end(); ++it)
   {
-    if (it->is_skip() || it->is_location() || it->type == DEAD)
+    bool claim = false;
+    switch (it->type)
+    {
+    case LOCATION:
+    case DEAD:
       continue;
-    const irep_idt *callee = direct_callee(*it);
-    const bool claim =
-      it->is_assert() ||
-      (callee && is_nil_expr(to_code_function_call2t(it->code).ret) &&
-       only_checks(functions, *callee));
-    if (!claim || reads_any(it->is_assert() ? it->guard : it->code, declared))
+    case ASSERT:
+      claim = true;
+      break;
+    case FUNCTION_CALL:
+      claim = is_nil_expr(to_code_function_call2t(it->code).ret) &&
+              only_checks(functions, direct_callee(functions, *it));
+      break;
+    default:
+      break;
+    }
+    if (!claim || reads_any(*it, declared))
       break;
     goto_programt::targett copy = restated.add_instruction();
     *copy = *it;
@@ -3508,11 +3517,9 @@ void restate_exit_claims(
     if (copy->is_assert())
       copy->restates = &*it;
   }
-  if (restated.instructions.empty())
-    return;
-
-  const goto_programt::targett first = restated.instructions.begin();
+  const auto count = restated.instructions.size();
   body.destructive_insert(head, restated);
+  const goto_programt::targett first = std::prev(head, count);
   for (goto_programt::targett it = head; it != exit; ++it)
     std::replace(it->targets.begin(), it->targets.end(), head, first);
 }

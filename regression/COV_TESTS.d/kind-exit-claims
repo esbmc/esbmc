@@ -2,7 +2,11 @@ regression/k-induction/github_1092_1_true
 regression/k-induction/github_1092_4_true
 regression/k-induction/kind_exit_claim_assuming_callee
 regression/k-induction/kind_exit_claim_assuming_nested
+regression/k-induction/kind_exit_claim_checker_skip
+regression/k-induction/kind_exit_claim_exit_location
+regression/k-induction/kind_exit_claim_failing_call_global
 regression/k-induction/kind_exit_claim_global_write
+regression/k-induction/kind_exit_claim_head_location
 regression/k-induction/kind_exit_claim_looping_callee
 regression/k-induction/kind_exit_claim_nested_checker
 regression/k-induction/kind_exit_claim_never_exits
