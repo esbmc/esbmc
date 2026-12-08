@@ -1,6 +1,3 @@
-import _sv_verifier
-
-
 class A:
     def func(self):
         return self.child()
