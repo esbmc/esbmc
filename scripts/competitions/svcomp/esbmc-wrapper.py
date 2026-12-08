@@ -496,8 +496,8 @@ def strategy_flags(strat):
   exit(1)
 
 
-# Not no-data-race: --partial-order reports false races on heap objects
-# (#11141, run 47640990859).
+# Not no-data-race: --partial-order misses and reports false races on heap
+# objects (#11730).
 PARTIAL_ORDER_PROPERTIES = (Property.reach,)
 
 
@@ -1440,7 +1440,7 @@ if __name__ == "__main__":
   parser.add_argument("-o", "--coverage", help="Test-Comp: coverage criterion for the generated tests",
                       choices=["branch", "branch-function", "condition"])
   parser.add_argument("--partial-order", action='store_true',
-                      help="verify a threaded unreach-call or no-data-race task with ESBMC's "
+                      help="verify a threaded unreach-call task with ESBMC's "
                       "--partial-order, falling back to the default when it reaches no verdict")
 
   args = parser.parse_args()
