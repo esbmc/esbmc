@@ -185,9 +185,9 @@ public:
     // loop exits at the unwinding bound, despite --partial-loops (#1320).
     bool exits_at_bound;
 
-    // Set by goto_k_induction on an ASSERT it restates at a loop head for the
-    // inductive step: the assertion restated, whose property this one reports
-    // as. Compared, never dereferenced.
+    // Set by goto_k_induction on a claim it restates at a loop head for the
+    // inductive step, and on each copy: the node the claim first occupied,
+    // whose property both report as. Compared, never dereferenced.
     const instructiont *restates = nullptr;
 
     // The pass that placed a LOOP_INVARIANT marker, if one did. Such a marker

@@ -3510,12 +3510,13 @@ void restate_exit_claims(
     }
     if (!claim || reads_any(*it, declared))
       break;
+    // The original carries the tag too, so a pass that moves its contents to
+    // another node, as goto_programt::insert_swap does, keeps one property.
+    it->restates = &*it;
     goto_programt::targett copy = restated.add_instruction();
     *copy = *it;
     copy->inductive_step_instruction = true;
     copy->labels.clear();
-    if (copy->is_assert())
-      copy->restates = &*it;
   }
   const auto count = restated.instructions.size();
   body.destructive_insert(head, restated);
