@@ -61,11 +61,6 @@ static expr2tc va_list_object(expr2tc ap)
   }
 }
 
-static bool names_symbol(const expr2tc &e, const irep_idt &id)
-{
-  return is_symbol2t(e) && to_symbol2t(e).thename == id;
-}
-
 bool goto_symext::recover_va_list_args(
   const code_printf2t &call,
   size_t fmt_idx,
@@ -116,10 +111,13 @@ bool goto_symext::recover_va_list_args(
 
   // Exclude formal parameters (condition 3).
   const symbolt *fsym = ns.lookup(frame.function_identifier);
-  if (fsym == nullptr || !fsym->get_type().is_code())
+  if (fsym == nullptr)
     return false;
-  for (const auto &param : to_code_type(fsym->get_type()).arguments())
-    if (param.get_identifier() == ap_id)
+  const type2tc fn_type = migrate_symbol_type(*fsym);
+  if (!is_code_type(fn_type))
+    return false;
+  for (const irep_idt &param : to_code_type(fn_type).argument_names)
+    if (param == ap_id)
       return false;
 
   // Freshness scan (condition 3 continued): being a non-parameter local is
@@ -150,7 +148,7 @@ bool goto_symext::recover_va_list_args(
           continue;
         if (fn_name == "c:@F@__builtin_va_copy")
         {
-          if (names_symbol(va_list_object(fc.operands[0]), ap_id))
+          if (is_symbol_named(va_list_object(fc.operands[0]), ap_id))
             return false;
           continue;
         }
@@ -160,7 +158,7 @@ bool goto_symext::recover_va_list_args(
     {
       const code_assign2t &assign = to_code_assign2t(insn.code);
       if (
-        names_symbol(va_list_object(assign.target), ap_id) &&
+        is_symbol_named(va_list_object(assign.target), ap_id) &&
         !(is_sideeffect2t(assign.source) &&
           to_sideeffect2t(assign.source).kind ==
             sideeffect2t::allockind::nondet))
@@ -180,7 +178,7 @@ bool goto_symext::recover_va_list_args(
       }
       if (is_address_of2t(e))
       {
-        if (names_symbol(va_list_object(e), ap_id))
+        if (is_symbol_named(va_list_object(e), ap_id))
         {
           addr_taken = true;
           return;
@@ -763,6 +761,25 @@ expr2tc goto_symext::sprintf_output(
   return len;
 }
 
+// An output that is not soundly bounded may write any byte of the destination.
+void goto_symext::havoc_sprintf_destination(const expr2tc &dst)
+{
+  internal_deref_items.clear();
+  expr2tc deref = dereference2tc(get_empty_type(), dst);
+  dereference(deref, dereferencet::INTERNAL);
+  for (const auto &item : internal_deref_items)
+  {
+    if (!is_symbol2t(item.object))
+      continue;
+    expr2tc guard_expr = item.guard;
+    cur_state->rename(guard_expr);
+    guard2tc guard;
+    guard.add(guard_expr);
+    symex_assign(
+      code_assign2tc(item.object, gen_nondet(item.object->type)), false, guard);
+  }
+}
+
 expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
 {
   const bool bounded_size =
@@ -776,13 +793,14 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
   if (!is_pointer_type(dst) || !is_bv_type(to_pointer_type(dst->type).subtype))
     return expr2tc();
   const type2tc char_type = to_pointer_type(dst->type).subtype;
-  // An output whose length is not soundly bounded leaves the destination
-  // unchanged.
   std::vector<expr2tc> chars;
   const expr2tc len =
     sprintf_output(call, bounded_size ? 2 : 1, char_type, chars);
   if (is_nil_expr(len))
+  {
+    havoc_sprintf_destination(dst);
     return len;
+  }
 
   expr2tc n = bounded_size ? call.operands[1] : expr2tc();
   if (bounded_size)
@@ -954,13 +972,10 @@ void goto_symext::fold_printf_char_arrays(std::list<expr2tc> &args)
       // leaving it as an array lets the formatter apply a sound object-size
       // length bound (strlen <= size-1) instead of under-approximating the
       // %s contribution to "" (length 0).
-      const exprt &val = s.get_value();
-      if (val.is_nil() || val.operands().empty())
-        continue;
-      exprt dest;
+      expr2tc dest;
       if (array2string(s, dest))
         continue;
-      migrate_expr(dest, arg);
+      arg = dest;
     }
   }
 }

@@ -1,0 +1,7 @@
+CORE
+main.c
+--ts-pdr --max-k-step 3 --llm-invariants --llm-command model.py
+REQUIRES posix_host
+^LLM loop invariants: 2 of 2 candidate conjunct\(s\) are inductive$
+^Solution found by PDR
+^VERIFICATION SUCCESSFUL$

@@ -54,6 +54,10 @@ bool check_var_name(const expr2tc &expr)
   symbol2t s = to_symbol2t(expr);
   std::string identifier = s.thename.as_string();
 
+  // fesetround writes this global, so the loop modifies it (#11195).
+  if (identifier == "c:@__ESBMC_rounding_mode")
+    return true;
+
   std::size_t found = identifier.find("__ESBMC_");
   if (found != std::string::npos)
     return false;
@@ -91,6 +95,166 @@ bool check_var_name(const expr2tc &expr)
     return false;
 
   return true;
+}
+
+expr2tc havoc_object_function()
+{
+  return symbol2tc(
+    code_type2tc(
+      std::vector<type2tc>{pointer_type2tc(get_empty_type())},
+      get_empty_type(),
+      std::vector<irep_idt>{"ptr"},
+      false),
+    "c:@F@__ESBMC_havoc_object");
+}
+
+/// The instructions that can follow \p from. A run may go on past a failed
+/// assertion (--multi-property, #7900).
+static std::vector<goto_programt::const_targett>
+successors_of(const goto_programt &program, goto_programt::const_targett from)
+{
+  goto_programt::const_targetst successors;
+  program.get_successors(from, successors);
+  if (from->is_assert() && is_false(from->guard))
+    successors.push_back(std::next(from));
+  std::vector<goto_programt::const_targett> result;
+  for (const goto_programt::const_targett &to : successors)
+    if (to != program.instructions.end())
+      result.push_back(to);
+  return result;
+}
+
+std::unordered_set<const goto_programt::instructiont *> instructions_reaching(
+  const goto_programt &program,
+  goto_programt::const_targett head)
+{
+  using instructiont = goto_programt::instructiont;
+  std::unordered_map<const instructiont *, std::vector<const instructiont *>>
+    predecessors;
+  for (auto from = program.instructions.begin();
+       from != program.instructions.end();
+       ++from)
+    for (const goto_programt::const_targett &to : successors_of(program, from))
+      predecessors[&*to].push_back(&*from);
+
+  std::unordered_set<const instructiont *> reached{&*head};
+  std::vector<const instructiont *> work{&*head};
+  while (!work.empty())
+  {
+    const instructiont *to = work.back();
+    work.pop_back();
+    for (const instructiont *from : predecessors[to])
+      if (reached.insert(from).second)
+        work.push_back(from);
+  }
+  return reached;
+}
+
+/// Tarjan's strongly connected components of \p program, numbered per
+/// instruction: two instructions share a number when each reaches the other.
+static std::unordered_map<const goto_programt::instructiont *, size_t>
+cycle_components(const goto_programt &program)
+{
+  using instructiont = goto_programt::instructiont;
+  struct framet
+  {
+    const instructiont *node;
+    std::vector<goto_programt::const_targett> next;
+    size_t visited = 0;
+  };
+  std::unordered_map<const instructiont *, size_t> index, low, component;
+  std::unordered_set<const instructiont *> on_stack;
+  std::vector<const instructiont *> stack;
+  std::vector<framet> frames;
+  size_t counter = 0, components = 0;
+
+  auto enter = [&](goto_programt::const_targett it) {
+    index[&*it] = low[&*it] = counter++;
+    stack.push_back(&*it);
+    on_stack.insert(&*it);
+    frames.push_back({&*it, successors_of(program, it)});
+  };
+
+  for (auto root = program.instructions.begin();
+       root != program.instructions.end();
+       ++root)
+  {
+    if (index.count(&*root))
+      continue;
+    enter(root);
+    while (!frames.empty())
+    {
+      framet &top = frames.back();
+      if (top.visited < top.next.size())
+      {
+        const goto_programt::const_targett to = top.next[top.visited++];
+        if (!index.count(&*to))
+          enter(to);
+        else if (on_stack.count(&*to))
+          low[top.node] = std::min(low[top.node], index[&*to]);
+        continue;
+      }
+      const instructiont *node = top.node;
+      frames.pop_back();
+      if (!frames.empty())
+        low[frames.back().node] = std::min(low[frames.back().node], low[node]);
+      if (low[node] != index[node])
+        continue;
+      const instructiont *member;
+      do
+      {
+        member = stack.back();
+        stack.pop_back();
+        on_stack.erase(member);
+        component[member] = components;
+      } while (member != node);
+      ++components;
+    }
+  }
+  return component;
+}
+
+std::unordered_set<const goto_programt::instructiont *> loop_members(
+  const goto_programt &program,
+  goto_programt::const_targett head,
+  goto_programt::const_targett latch)
+{
+  using instructiont = goto_programt::instructiont;
+  // Forward from the head, never through it again, noting each edge taken.
+  std::unordered_set<const instructiont *> reached{&*head};
+  std::unordered_map<const instructiont *, std::vector<const instructiont *>>
+    predecessors;
+  std::vector<goto_programt::const_targett> work{head};
+  while (!work.empty())
+  {
+    const goto_programt::const_targett from = work.back();
+    work.pop_back();
+    for (const goto_programt::const_targett &to : successors_of(program, from))
+    {
+      predecessors[&*to].push_back(&*from);
+      if (reached.insert(&*to).second)
+        work.push_back(to);
+    }
+  }
+
+  // Back from every back edge to the head along those edges, stopping at the
+  // head: two back edges to one head make one loop. A loop around this one
+  // also re-enters the head, but not by a backward jump to it.
+  std::vector<const instructiont *> back{&*latch};
+  for (const instructiont *from : predecessors[&*head])
+    if (from->is_backwards_goto() && from->targets.front() == head)
+      back.push_back(from);
+  std::unordered_set<const instructiont *> members(back.begin(), back.end());
+  members.insert(&*head);
+  while (!back.empty())
+  {
+    const instructiont *to = back.back();
+    back.pop_back();
+    for (const instructiont *from : predecessors[to])
+      if (members.insert(from).second)
+        back.push_back(from);
+  }
+  return members;
 }
 
 void goto_loopst::find_function_loops()
@@ -138,8 +302,6 @@ void goto_loopst::create_function_loop(
   goto_programt::instructionst::iterator loop_head,
   goto_programt::instructionst::iterator loop_exit)
 {
-  goto_programt::instructionst::iterator it = loop_head;
-
   function_loops.push_front(loopst());
   function_loopst::iterator it1 = function_loops.begin();
 
@@ -151,21 +313,30 @@ void goto_loopst::create_function_loop(
   std::vector<irep_idt> function_names;
   function_names.push_back(function_name);
 
-  // Copy the loop body
-  std::size_t size = 0;
-  while (it != loop_exit)
+  if (writes == loop_walkt::members)
   {
-    // This should be done only when we're running k-induction
-    // Maybe a flag on the class?
-    get_modified_variables(it, it1, function_names);
-    ++it;
-
-    // Count the number of instruction
-    ++size;
+    const auto members = loop_members(goto_function.body, loop_head, loop_exit);
+    for (auto i = goto_function.body.instructions.begin();
+         i != goto_function.body.instructions.end();
+         ++i)
+      if (members.count(&*i))
+        get_modified_variables(i, it1, function_names);
   }
+  else if (writes == loop_walkt::cycling)
+  {
+    if (!components)
+      components = cycle_components(goto_function.body);
+    const size_t head_component = components->at(&*loop_head);
+    for (auto i = loop_head; i != loop_exit; ++i)
+      if (components->at(&*i) == head_component)
+        get_modified_variables(i, it1, function_names);
+  }
+  else
+    for (auto i = loop_head; i != loop_exit; ++i)
+      get_modified_variables(i, it1, function_names);
 
   // Include loop_exit
-  it1->set_size(size + 1);
+  it1->set_size(std::distance(loop_head, loop_exit) + 1);
 }
 
 /// True when a write target is storage reached through a pointer (`*p = ...`,
@@ -215,6 +386,8 @@ written_arguments(const irep_idt &function, const std::vector<expr2tc> &args)
     {"c:@F@__ESBMC_memmove", 0},
     {"c:@F@__ESBMC_memset", 0},
     {"c:@F@__ESBMC_init_object", 0},
+    {"c:@F@__ESBMC_havoc_object_unchecked", 0},
+    {"c:@F@__ESBMC_havoc_target", 0},
     {"c:@F@scanf", 1},
     {"c:@F@sscanf", 2},
     {"c:@F@fscanf", 2}};
@@ -300,6 +473,24 @@ void goto_loopst::function_summaryt::bind_arguments(
   written_pointers = std::move(bound);
 }
 
+void goto_loopst::function_summaryt::drop_callee_locals(
+  const goto_functiont &callee)
+{
+  std::unordered_set<irep_idt, irep_id_hash> locals;
+  if (is_code_type(callee.type))
+    for (const irep_idt &name : to_code_type(callee.type).argument_names)
+      locals.insert(name);
+  for (const auto &instr : callee.body.instructions)
+    if (instr.is_decl())
+      locals.insert(to_code_decl2t(instr.code).value);
+
+  for (loopst::loop_varst *vars : {&modified, &unmodified})
+    for (auto it = vars->begin(); it != vars->end();)
+      it = is_symbol2t(*it) && locals.count(to_symbol2t(*it).thename)
+             ? vars->erase(it)
+             : std::next(it);
+}
+
 void goto_loopst::collect_loop_symbols(
   const expr2tc &expr,
   loopst::loop_varst &out) const
@@ -312,6 +503,19 @@ void goto_loopst::collect_loop_symbols(
 
   if (is_symbol2t(expr) && check_var_name(expr))
     out.insert(expr);
+}
+
+// `p->a[i]` with `a` a fixed-size array member: the element lies inside `*p`,
+// which a havoc through the pointer covers whole. A flexible array member can
+// reach past `*p`, so it does not qualify (#11491).
+static bool element_inside_pointee(const expr2tc &array)
+{
+  if (!is_member2t(array) || !is_array_type(array->type))
+    return false;
+  const array_type2t &type = to_array_type(array->type);
+  return !type.size_is_infinite && !is_nil_expr(type.array_size) &&
+         is_constant_int2t(type.array_size) &&
+         !to_constant_int2t(type.array_size).value.is_zero();
 }
 
 // Walk an assignment LHS, classifying each leaf symbol as modified or
@@ -334,7 +538,9 @@ void goto_loopst::collect_lhs_symbols(
     const index2t &idx = to_index2t(expr);
     // An array-element write into pointer-reached memory cannot be havoc'd
     // by the inductive step, making its hypothesis unsound (#5224).
-    if (indexes_through_pointer(idx.source_value))
+    if (
+      indexes_through_pointer(idx.source_value) &&
+      !element_inside_pointee(idx.source_value))
       out.modifies_pointer_array = true;
     collect_lhs_symbols(idx.source_value, out);
     collect_loop_symbols(idx.index, out.unmodified);
@@ -366,14 +572,27 @@ void goto_loopst::merge_summary(
 
 /// The caller havocs what a call's pointer arguments point to, which covers a
 /// write through a parameter the callee never reassigns, and nothing else: not
-/// a global pointer, nor a pointer loaded through the parameter.
+/// a global pointer, nor a pointer loaded through the parameter. The havoc
+/// covers the whole object, so an offset from the parameter (`p[1]`) is
+/// covered too.
 static bool is_unassigned_parameter(
   expr2tc ptr,
   const std::vector<irep_idt> &params,
   const loopst::loop_varst &modified)
 {
-  while (!is_nil_expr(ptr) && is_typecast2t(ptr))
-    ptr = to_typecast2t(ptr).from;
+  while (!is_nil_expr(ptr))
+  {
+    if (is_typecast2t(ptr))
+      ptr = to_typecast2t(ptr).from;
+    else if (is_add2t(ptr) && is_pointer_type(to_add2t(ptr).side_1->type))
+      ptr = to_add2t(ptr).side_1;
+    else if (is_add2t(ptr) && is_pointer_type(to_add2t(ptr).side_2->type))
+      ptr = to_add2t(ptr).side_2;
+    else if (is_sub2t(ptr) && is_pointer_type(to_sub2t(ptr).side_1->type))
+      ptr = to_sub2t(ptr).side_1;
+    else
+      break;
+  }
   return !is_nil_expr(ptr) && is_symbol2t(ptr) &&
          std::find(params.begin(), params.end(), to_symbol2t(ptr).thename) !=
            params.end() &&
@@ -433,6 +652,7 @@ bool goto_loopst::summarise_call(
         written_ptrs.push_back(arg);
   callee_summary.bind_arguments(
     goto_functions.function_map.at(callee), call.operands);
+  callee_summary.drop_callee_locals(goto_functions.function_map.at(callee));
   merge_summary(callee_summary, local);
   return complete;
 }
@@ -603,6 +823,7 @@ void goto_loopst::get_modified_variables(
     compute_function_summary(identifier, function_names, summary);
     summary.bind_arguments(
       goto_functions.function_map.at(identifier), function_call.operands);
+    summary.drop_callee_locals(goto_functions.function_map.at(identifier));
     apply_callee_summary(*loop, summary, function_call);
   }
   else if (

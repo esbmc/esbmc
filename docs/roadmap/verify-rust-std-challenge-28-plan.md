@@ -246,6 +246,52 @@ compositional proof of Grisu would need loop invariants for those claims. Follow
 §8, the useful contributions are the ESBMC fix for esbmc#10991 (esbmc#11018) and these
 measurements, which can go to the #596 author.
 
+## 10. Per-claim runs on the open claims (2026-11-25 to 2026-12-03)
+
+These runs take §9's per-claim mode further on the Grisu shortest harnesses. Each
+claim runs in its own process with `--claim N --multi-property --parallel-solving
+--parallel-solving-threads 2`, `--unwind 30` and the loop bounds
+`--unwindset 26:11,25:18,28:10,50:18`, on the same machine type as §9.
+
+A 6-hour run (ESBMC `70a628a6c1`, 6 GB per claim) proved 52 of the 64 claims that
+§9 had left open or never started. The other 12 time out, each with
+one or two of its solver instances still open:
+
+| grisu.rs line | check | f32 | f64 |
+|---|---|---|---|
+| 253 | subtract overflow | open | open |
+| 284 | subtract overflow | open | open |
+| 333 | subtract overflow | open | open |
+| 333 | multiply overflow | open | proven |
+| 376 | subtract overflow | open | open |
+| 428 | `*last > b'0'` | open | open |
+| 449 | subtract overflow | proven | open |
+
+Later runs on the 12 open claims, with ESBMC `c4a2d96f7e`:
+
+| Run | Configuration | Limit | Result |
+|---|---|---|---|
+| Solver and encoding | Z3, Z3 with `--interval-analysis`, Bitwuzla with `--interval-analysis` | 1 h | no claim decided; Z3 decides 4 to 8 times fewer instances |
+| Whole harness, incremental SMT | `--smt-during-symex` with assert, assume and guard checks; Bitwuzla and Z3 | 1 h | both harnesses time out |
+| Whole harness, k-induction | `--k-induction-parallel --unlimited-k-steps` | 1 h | UNKNOWN; the inductive step stops at k = 2 |
+| Whole harness, symex options | `--scalarize-structs`, `--field-sensitive-ssa`, `--add-symex-value-sets` | 1 h | both harnesses time out |
+| Per claim, Bitwuzla | as the 6-hour run, 64 GB per claim | 24 h | f32 line 376 proven in 19.9 h; the other 11 time out |
+
+What we learned:
+
+- The cost sits in the last one or two solver instances of each open claim. Every claim finishes
+  all its other instances, and no instance failed in any per-claim run. A
+  solver, an encoding or a symex option does not change which instances stay open.
+- More time helps only in part. In 24 hours, f32 line 376 was the only claim decided,
+  after 19.9 hours. Lines 253 (f32 and f64) still have one instance open, and the rest have two.
+- Memory is not the limit: the 24-hour runs peak at 5.5 GB.
+- A first attempt at a contract for `round_and_weed` (`grisu.rs:422`), checked in
+  isolation, fails on an equality edge case at `*last > b'0'`. It is not yet known
+  whether real floats can reach that case, so the contract needs work before it can
+  replace the inlined loop.
+
+A 72-hour run on the 11 open claims, with the same options, started on 2026-12-03.
+
 ## 8. Decisions to take
 
 1. **When to claim on #524.** Claim after the Phase 1 gate, not before. Three

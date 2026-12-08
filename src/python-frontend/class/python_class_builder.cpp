@@ -185,6 +185,41 @@ static bool is_inert_async_def(const nlohmann::json &def)
   return true;
 }
 
+static bool is_unpacking_assign(const nlohmann::json &stmt)
+{
+  if (stmt.value("_type", "") != "Assign")
+    return false;
+  const std::string kind = stmt["targets"][0].value("_type", "");
+  return kind == "Tuple" || kind == "List";
+}
+
+static void collect_unpacked_names(
+  const nlohmann::json &target,
+  std::vector<std::string> &names)
+{
+  const std::string kind = target.value("_type", "");
+  if (kind == "Name")
+    names.push_back(target["id"].get<std::string>());
+  else if (kind == "Starred")
+    collect_unpacked_names(target["value"], names);
+  else if (kind == "Tuple" || kind == "List")
+    for (const auto &elt : target["elts"])
+      collect_unpacked_names(elt, names);
+}
+
+static std::vector<std::string> ctor_seeded_names(const nlohmann::json &stmt)
+{
+  std::vector<std::string> names;
+  if (is_unpacking_assign(stmt))
+    collect_unpacked_names(stmt["targets"][0], names);
+  else if (
+    stmt.value("_type", "") == "AnnAssign" && stmt.contains("value") &&
+    !stmt["value"].is_null() && stmt.contains("target") &&
+    stmt["target"].contains("id"))
+    names.push_back(stmt["target"]["id"].get<std::string>());
+  return names;
+}
+
 static bool is_droppable_class_statement(const nlohmann::json &stmt)
 {
   const auto is_constant = [](const nlohmann::json &e) {
@@ -213,7 +248,7 @@ static void refuse_dropped_statements(
   {
     const std::string kind = n.value("_type", "");
     if (
-      kind != "FunctionDef" && kind != "AnnAssign" &&
+      kind != "FunctionDef" && kind != "AnnAssign" && !is_unpacking_assign(n) &&
       !is_droppable_class_statement(n))
       throw std::runtime_error(
         conv.get_location_from_decl(n).as_string() + ": the body of class '" +
@@ -269,28 +304,12 @@ void python_class_builder::get_members(
 
       conv_.current_func_name_ = saved_func_name;
     }
+    else if (is_unpacking_assign(n))
+      get_unpacked_attrs(n, st, out, has_ud_base);
     else if (kind == "AnnAssign")
     {
       // class-level annotated attribute
-      // Check if annotation is a simple Name node with an "id" field
-      // Complex types like Dict[str, Any] are Subscript nodes without direct
-      // "id"
-      if (
-        n.contains("annotation") && n["annotation"].contains("id") &&
-        n["annotation"]["id"].is_string())
-      {
-        const std::string ann = n["annotation"]["id"].get<std::string>();
-        if (!conv_.symbol_table_.find_symbol("tag-" + ann))
-        {
-          auto ref = json_utils::find_class((*conv_.ast_json)["body"], ann);
-          if (!ref.empty())
-          {
-            auto save = conv_.current_class_name_;
-            python_class_builder(conv_, ref).build(out); // recursive conversion
-            conv_.current_class_name_ = save;
-          }
-        }
-      }
+      build_annotation_class(n, out);
       conv_.get_var_assign(n, out);
 
       const std::string attr_name = n["target"]["id"].get<std::string>();
@@ -321,29 +340,83 @@ void python_class_builder::get_members(
       const bool simple_default =
         val.is_object() && (val.value("_type", "") == "Constant" ||
                             val.value("_type", "") == "Name");
-      if (
-        !st.has_component(attr_name) && !has_ud_base && simple_default &&
-        pc_.methods().count("__init__") == 0 &&
-        !python_frontend::is_enum_class(conv_.current_class_name_, conv_.ast()))
-      {
-        // A string default is a char array at the class-level symbol, but the
-        // frontend represents string values as `char*` (a pointer to the
-        // literal). Type the component as `char*` to match, so gen_ctor's
-        // `self->attr = "..."` stores the pointer get_expr yields rather than
-        // forcing a whole-array assignment through the instance pointer — which
-        // a heap-migrated `Class*` instance cannot dereference (aborts with
-        // "Can't construct rvalue reference to array type" — mopsa/
-        // object_in_condition).
-        typet comp_type = sym->get_type();
-        if (type_utils::is_string_type(comp_type))
-          comp_type = gen_pointer_type(char_type());
-        struct_typet::componentt comp = python_frontend::build_component(
-          conv_.current_class_name_, attr_name, comp_type);
-        st.components().push_back(comp);
-      }
+      if (simple_default)
+        add_class_var_component(st, attr_name, sym->get_type(), has_ud_base);
     }
   }
   conv_.current_class_name_ = saved_class_name;
+}
+
+void python_class_builder::build_annotation_class(
+  const nlohmann::json &ann_assign,
+  codet &out)
+{
+  // Check if annotation is a simple Name node with an "id" field
+  // Complex types like Dict[str, Any] are Subscript nodes without direct
+  // "id"
+  if (
+    !ann_assign.contains("annotation") ||
+    !ann_assign["annotation"].contains("id") ||
+    !ann_assign["annotation"]["id"].is_string())
+    return;
+  const std::string ann = ann_assign["annotation"]["id"].get<std::string>();
+  if (conv_.symbol_table_.find_symbol("tag-" + ann))
+    return;
+  auto ref = json_utils::find_class((*conv_.ast_json)["body"], ann);
+  if (!ref.empty())
+  {
+    auto save = conv_.current_class_name_;
+    python_class_builder(conv_, ref).build(out); // recursive conversion
+    conv_.current_class_name_ = save;
+  }
+}
+
+void python_class_builder::add_class_var_component(
+  struct_typet &st,
+  const std::string &attr_name,
+  const typet &attr_type,
+  bool has_ud_base)
+{
+  if (
+    st.has_component(attr_name) || has_ud_base ||
+    pc_.methods().count("__init__") != 0 ||
+    python_frontend::is_enum_class(conv_.current_class_name_, conv_.ast()))
+    return;
+  // A string default is a char array at the class-level symbol, but the
+  // frontend represents string values as `char*` (a pointer to the
+  // literal). Type the component as `char*` to match, so gen_ctor's
+  // `self->attr = "..."` stores the pointer get_expr yields rather than
+  // forcing a whole-array assignment through the instance pointer — which
+  // a heap-migrated `Class*` instance cannot dereference (aborts with
+  // "Can't construct rvalue reference to array type" — mopsa/
+  // object_in_condition).
+  const typet comp_type = type_utils::is_string_type(attr_type)
+                            ? gen_pointer_type(char_type())
+                            : attr_type;
+  st.components().push_back(
+    python_frontend::build_component(
+      conv_.current_class_name_, attr_name, comp_type));
+}
+
+void python_class_builder::get_unpacked_attrs(
+  const nlohmann::json &assign,
+  struct_typet &st,
+  codet &out,
+  bool has_ud_base)
+{
+  conv_.get_var_assign(assign, out);
+  std::vector<std::string> names;
+  collect_unpacked_names(assign["targets"][0], names);
+  for (const std::string &name : names)
+  {
+    symbol_id sid = conv_.create_symbol_id();
+    sid.set_object(name);
+    symbolt *sym = conv_.symbol_table_.find_symbol(sid.to_string());
+    if (!sym)
+      throw std::runtime_error("Class attribute not found");
+    sym->static_lifetime = true;
+    add_class_var_component(st, name, sym->get_type(), has_ud_base);
+  }
 }
 
 /* Extracts instance attributes assigned to self (e.g., self.x = ...)
@@ -403,40 +476,39 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
   const std::string saved_func = conv_.current_func_name_;
   conv_.current_func_name_ = conv_.current_class_name_;
   for (const auto &n : cls_.at("body"))
-  {
-    if (
-      n.value("_type", "") != "AnnAssign" || !n.contains("value") ||
-      n["value"].is_null() || !n.contains("target") ||
-      !n["target"].contains("id"))
-      continue;
-    const std::string attr = n["target"]["id"].get<std::string>();
-    if (!st.has_component(attr))
-      continue;
+    for (const std::string &attr : ctor_seeded_names(n))
+    {
+      if (!st.has_component(attr))
+        continue;
 
-    const typet &comp_type = st.get_component(attr).type();
-    // st is a resolved struct (the class type), so build *(self).attr in
-    // IREP2 (V.3).
-    exprt deref = build_dereference(symbol_expr(self_sym), st);
-    exprt member = build_member(deref, attr, comp_type);
+      const typet &comp_type = st.get_component(attr).type();
+      // st is a resolved struct (the class type), so build *(self).attr in
+      // IREP2 (V.3).
+      exprt deref = build_dereference(symbol_expr(self_sym), st);
+      exprt member = build_member(deref, attr, comp_type);
 
-    // Seed from the class attribute, not the class body's value: a store such
-    // as `C.attr = v`, e.g. from a class decorator, may have rebound it.
-    symbol_id attr_sid;
-    attr_sid.set_filename(mod);
-    attr_sid.set_class(conv_.current_class_name_);
-    attr_sid.set_object(attr);
-    const symbolt *class_attr =
-      conv_.symbol_table_.find_symbol(attr_sid.to_string());
-    exprt value = class_attr && class_attr->get_type() == comp_type
-                    ? symbol_expr(*class_attr)
-                    : conv_.get_expr(n["value"]);
-    if (value.type() != comp_type)
-      value.make_typecast(comp_type);
+      // Seed from the class attribute, not the class body's value: a store
+      // such as `C.attr = v`, e.g. from a class decorator, may have rebound
+      // it.
+      symbol_id attr_sid;
+      attr_sid.set_filename(mod);
+      attr_sid.set_class(conv_.current_class_name_);
+      attr_sid.set_object(attr);
+      const symbolt *class_attr =
+        conv_.symbol_table_.find_symbol(attr_sid.to_string());
+      exprt value = class_attr && class_attr->get_type() == comp_type
+                      ? symbol_expr(*class_attr)
+                    : class_attr && is_unpacking_assign(n)
+                      ? conv_.get_string_handler().get_array_base_address(
+                          symbol_expr(*class_attr))
+                      : conv_.get_expr(n["value"]);
+      if (value.type() != comp_type)
+        value.make_typecast(comp_type);
 
-    code_assignt assign(member, value);
-    assign.location() = loc;
-    body.copy_to_operands(assign);
-  }
+      code_assignt assign(member, value);
+      assign.location() = loc;
+      body.copy_to_operands(assign);
+    }
   conv_.current_func_name_ = saved_func;
 
   symbolt ctor = conv_.create_symbol(

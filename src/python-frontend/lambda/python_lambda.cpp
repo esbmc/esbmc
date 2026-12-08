@@ -9,9 +9,11 @@
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/element_type_registry.h>
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/json_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 
 using namespace python_expr;
@@ -48,7 +50,9 @@ void python_lambda::handle_lambda_assignment(
 
   const symbolt *lambda_func_symbol = context_.find_symbol(rhs.identifier());
 
-  if (!lambda_func_symbol || !lambda_func_symbol->get_type().is_code())
+  if (
+    !lambda_func_symbol ||
+    !is_code_type(migrate_symbol_type(*lambda_func_symbol)))
   {
     throw std::runtime_error("Lambda function symbol does not have code type");
   }
@@ -64,7 +68,8 @@ void python_lambda::handle_lambda_assignment(
 
 static bool is_param_used_as_string(
   const nlohmann::json &body_node,
-  const std::string &param_name)
+  const std::string &param_name,
+  const std::function<bool(const nlohmann::json &)> &names_str)
 {
   if (!body_node.contains("_type"))
     return false;
@@ -77,9 +82,10 @@ static bool is_param_used_as_string(
     body_type == "BinOp" && body_node.contains("op") &&
     body_node["op"].contains("_type") && body_node["op"]["_type"] == "Add")
   {
-    auto is_string_literal = [](const nlohmann::json &node) {
-      return node.contains("_type") && node["_type"] == "Constant" &&
-             node.contains("value") && node["value"].is_string();
+    auto is_string_literal = [&](const nlohmann::json &node) {
+      return (node.contains("_type") && node["_type"] == "Constant" &&
+              node.contains("value") && node["value"].is_string()) ||
+             names_str(node);
     };
 
     auto is_param = [&](const nlohmann::json &node) {
@@ -102,11 +108,11 @@ static bool is_param_used_as_string(
   {
     if (
       body_node.contains("body") &&
-      is_param_used_as_string(body_node["body"], param_name))
+      is_param_used_as_string(body_node["body"], param_name, names_str))
       return true;
     if (
       body_node.contains("orelse") &&
-      is_param_used_as_string(body_node["orelse"], param_name))
+      is_param_used_as_string(body_node["orelse"], param_name, names_str))
       return true;
   }
 
@@ -239,7 +245,7 @@ static bool declares_body_return_type(const typet &actual)
     actual.get("tag").as_string().find("Optional_") != std::string::npos;
   return (actual.is_pointer() && actual.subtype().is_code()) ||
          is_optional_struct || actual.is_signedbv() || actual.is_unsignedbv() ||
-         actual.is_bool();
+         actual.is_bool() || type_utils::is_string_type(actual);
 }
 
 symbolt python_lambda::create_symbol(
@@ -982,14 +988,15 @@ static typet lambda_parameter_type(
   const nlohmann::json &arg,
   const nlohmann::json &body_node,
   const std::string &arg_name,
-  const std::optional<typet> &from_call_site)
+  const std::optional<typet> &from_call_site,
+  const std::function<bool(const nlohmann::json &)> &names_str)
 {
   if (arg.contains("annotation") && !arg["annotation"].is_null())
     return arg["annotation"].get<std::string>() == "str"
              ? gen_pointer_type(signed_char_type())
              : double_type();
 
-  if (is_param_used_as_string(body_node, arg_name))
+  if (is_param_used_as_string(body_node, arg_name, names_str))
     return gen_pointer_type(signed_char_type());
 
   if (from_call_site)
@@ -1005,7 +1012,8 @@ void python_lambda::process_lambda_parameters(
   const std::string &param_scope_id,
   const locationt &location,
   const nlohmann::json &body_node,
-  const std::vector<std::optional<typet>> &call_site_types)
+  const std::vector<std::optional<typet>> &call_site_types,
+  const std::function<bool(const nlohmann::json &)> &names_str)
 {
   if (!args_node.contains("args") || !args_node["args"].is_array())
     return;
@@ -1025,7 +1033,8 @@ void python_lambda::process_lambda_parameters(
       body_node,
       arg_name,
       this_index < call_site_types.size() ? call_site_types[this_index]
-                                          : std::nullopt);
+                                          : std::nullopt,
+      names_str);
 
     // Each lambda parameter is modelled as two symbols:
     //
@@ -1208,7 +1217,20 @@ exprt python_lambda::get_lambda_expr(
       param_scope_id,
       location,
       element.contains("body") ? element["body"] : nlohmann::json(),
-      call_site_types);
+      call_site_types,
+      [&](const nlohmann::json &node) {
+        // A free name of the body, resolved where the lambda is written.
+        if (node.value("_type", "") != "Name")
+          return false;
+        for (const std::string &scope : {old_func, std::string()})
+        {
+          symbol_id sid(module_name, converter_.current_classname(), scope);
+          sid.set_object(node.value("id", ""));
+          if (const symbolt *found = converter_.find_symbol(sid.to_string()))
+            return type_utils::is_string_type(found->get_type());
+        }
+        return false;
+      });
 
   // Create lambda function symbol
   symbolt lambda_symbol = create_symbol(

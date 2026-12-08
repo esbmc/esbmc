@@ -1,5 +1,7 @@
 #include <goto-programs/mark_decl_as_non_det.h>
 #include <util/base/prefix.h>
+#include <util/irep/migrate.h>
+#include <irep2/irep2_utils.h>
 bool mark_decl_as_non_det::runOnFunction(
   std::pair<const irep_idt, goto_functiont> &F)
 {
@@ -19,7 +21,7 @@ bool mark_decl_as_non_det::runOnFunction(
     // find_symbol should always work here
     assert(s);
     // Global variables and function declaration shouldn't reach here
-    assert(!s->static_lifetime || !s->get_type().is_code());
+    assert(!s->static_lifetime || !is_code_type(migrate_symbol_type(*s)));
 
     // Explicit initialization of return_values is not needed as it will always
     // be later initialized (e.g. return_value$foo = FOO()).

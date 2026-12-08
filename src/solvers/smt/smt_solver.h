@@ -311,6 +311,16 @@ public:
 
   void pre_solve();
 
+  /** Convert @p expr, laying out the objects it first registers lazily:
+   *  their non-overlap constraints wait for assert_overlapping_layouts(). An
+   *  object a sliced step registers is mostly observed only through
+   *  int-to-pointer casts, so a model rarely overlaps it and most of those
+   *  quadratic constraints are never asserted (#10796). */
+  void convert_laid_out_lazily(const expr2tc &expr);
+  /** Assert the deferred non-overlap constraints the current model violates.
+   *  @return Whether any was asserted, i.e. whether the model is spurious. */
+  bool assert_overlapping_layouts();
+
   /** Get the satisfying assignment using the type.
    *  @param expr Variable to get the value of. Must be a symbol expression.
    *  @return Explicit assigned value of expr in the solver. May be nil, in
@@ -928,6 +938,7 @@ public:
   /** Convert a byte_update2tc using bitvector operations, preserving
    *  the original bitvector-based implementation. */
   smt_astt convert_byte_update_bv_mode(const byte_update2t &data);
+  smt_astt convert_byte_update_as_bits(const byte_update2t &data);
   /** Convert a bitcast2tc, converting an expr to its bit representation. */
   smt_astt convert_bitcast(const expr2tc &expr);
   /** The pointer, floating-point and struct legs of convert_bitcast, split
@@ -1005,7 +1016,10 @@ public:
    *  formula that never reads an address keeps no arrays (#9785). */
   std::vector<addrspace_storet> addrspace_stores;
   void assert_addrspace_stores(unsigned int version);
-  bool native_addrspace() const;
+  bool eager_addrspace() const;
+  /** Whether the deferred stores go to one array of ranges rather than a
+   *  start and an end array; fixed by the first read. */
+  std::optional<bool> tuple_addrspace;
   /** init_addr_space_array() starts the version count here; every other
    *  version is stored over it. */
   static constexpr unsigned int base_addrspace = 1;
@@ -1036,11 +1050,54 @@ public:
     smt_astt by_address;
     expr2tc side1;
     expr2tc side2;
+    /** Whether each side may be offset from a pointer made from an integer. */
+    bool offset1;
+    bool offset2;
     unsigned int level;
     std::optional<unsigned int> closed_at;
   };
   std::vector<ptr_eq_sitet> ptr_eq_sites;
   void close_ptr_eq_sites();
+
+  /** Where a pointer may come from: an integer or another object's bytes
+   *  (base), or pointer arithmetic over such a pointer (offset). Only an
+   *  offset one can reach a real object's address while its object is
+   *  INVALID, so only it compares by address (#10905, #11477). */
+  enum class int_provenancet
+  {
+    none,
+    base,
+    offset
+  };
+  /** The provenance of the SSA symbols assigned so far, once the formula's
+   *  builder reports its assignments; until then any pointer may be offset. */
+  std::optional<std::unordered_map<irep_idt, int_provenancet, irep_id_hash>>
+    symbol_provenance;
+  int_provenancet int_provenance(const expr2tc &e) const;
+  bool may_be_int_offset(const expr2tc &e) const;
+
+  /** The right-hand side of each SSA symbol whose provenance is not none, or
+   *  nil when it has more than one, from which close_ptr_eq_sites() decides
+   *  path by path whether a side is offset (#11477). */
+  std::unordered_map<irep_idt, expr2tc, irep_id_hash> provenance_definitions;
+  /** Whether a value is made from an integer (base) and whether it is offset
+   *  from such a pointer, as formulas over the paths that build it, kept per
+   *  struct member. */
+  struct provenance_tagt
+  {
+    smt_astt base;
+    smt_astt offset;
+    /** Empty when base and offset describe every member. */
+    std::vector<provenance_tagt> members;
+  };
+  struct provenance_memot;
+  provenance_tagt provenance_tag(const expr2tc &e, provenance_memot &memo);
+  provenance_tagt
+  symbol_provenance_tag(const irep_idt &name, provenance_memot &memo);
+  std::optional<provenance_tagt>
+  struct_provenance_tag(const expr2tc &x, provenance_memot &memo);
+  void track_pointer_provenance();
+  void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
   /** Operand pairs of every division seen by note_division_operands. */
   std::set<std::pair<expr2tc, expr2tc>> divided_operand_pairs;
@@ -1051,7 +1108,8 @@ public:
   void finalize_pointer_chain(
     unsigned int obj_num,
     const expr2tc &valid_objects,
-    const std::unordered_set<unsigned int> &registered);
+    const std::unordered_set<unsigned int> &registered,
+    const std::unordered_set<unsigned int> &lazy);
 
   /** A registered object, the `__ESBMC_alloc` version it was registered
    *  under, the context level it was registered at, the one its layout was
@@ -1064,6 +1122,7 @@ public:
     unsigned int level;
     std::optional<unsigned int> laid_out_at;
     BigInt extent;
+    bool lazy;
   };
   /** Only a cast between a pointer and an integer reads an address, so the
    *  quadratic non-overlap constraints wait for the first one (#9221), unless
@@ -1076,6 +1135,18 @@ public:
    *  and lay it out if the layout is needed. */
   void register_layout(unsigned int obj_num, const BigInt &reserved);
   void lay_out_objects();
+  /** A non-overlap constraint between two objects, one of them registered
+   *  lazily, asserted only once a model overlaps them. */
+  struct lazy_layoutt
+  {
+    unsigned int obj1;
+    unsigned int obj2;
+    expr2tc no_overlap;
+    unsigned int level;
+    std::optional<unsigned int> asserted_at;
+  };
+  std::vector<lazy_layoutt> lazy_layouts;
+  bool registering_lazily = false;
 
   /** Typecast data to bools */
   smt_astt convert_typecast_to_bool(const typecast2t &cast);
@@ -1327,6 +1398,11 @@ public:
    *  unspecified, so a native round trip need not be the identity (#10887).
    *  Pruned on pop_ctx like ptr_flatten_history. */
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned int>> fp_bits;
+  /** fp_bits for a float stored into an array symbol: the bits behind
+   *  `symbol[index]` once `symbol` is assigned `with(..., index, float)`.
+   *  The read is a select, not the float itself, so fp_bits misses it. */
+  std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
+    stored_fp_bits;
   /** The most flattens one rebuilt pointer is defined over; see
    *  decode_pointer_repr(). */
   static constexpr size_t max_rebuild_sources = 32;
@@ -1351,6 +1427,13 @@ public:
   std::set<size_t> step_flattens;
   std::string step_assigned;
   expr2tc step_overwritten;
+  /** The pointer byte update the step stores, and where. */
+  expr2tc step_stored;
+  expr2tc step_stored_at;
+  /** The bits each pointer byte update stored, by where it stored them, and
+   *  the context level it was converted at. */
+  std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
+    stored_pointer_bits;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
    *  was recorded at. */
@@ -1381,7 +1464,8 @@ public:
    *  integer and an end address integer. */
   type2tc addr_space_type;
   /** Type of the array of address space allocation records, used where the
-   *  solver has no native arrays; see native_addrspace(). */
+   *  solver has no native arrays, or the formula registers many objects; see
+   *  assert_addrspace_stores(). */
   type2tc addr_space_arr_type;
   /** The objects given an address so far, each mapped to whether it is a heap
    *  object that may be freed. In a list to support pushing and popping. */

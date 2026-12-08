@@ -40,16 +40,16 @@
 #include <util/irep/std_expr.h>
 #include <util/config/options.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <algorithm>
 #include <functional>
 #include <climits>
 #include <map>
+#include <unordered_set>
 
 // ---------------------------------------------------------------------------
 // Shared helper: extract the loop invariant near a loop head
 // ---------------------------------------------------------------------------
-
-const char *const kSynthesisedInvariantProperty = "synthesised-loop-invariant";
 
 /// The base case and inductive step of one invariant carry the same number,
 /// so checked_loop_invariants pairs them without reading their guards.
@@ -114,6 +114,52 @@ static bool is_compiler_temp(goto_programt::const_targett t)
   return false;
 }
 
+/// Whether a tool, not the user, emitted this invariant, which it places
+/// immediately before its own loop head.
+static bool is_tool_placed_invariant(const goto_programt::instructiont &i)
+{
+  return i.invariant_owner !=
+         goto_programt::instructiont::invariant_ownert::user;
+}
+
+/// Hands \p collect each further LOOP_INVARIANT of the loop whose first one
+/// \p it is. These arise when the user writes multiple separate
+/// __ESBMC_loop_invariant() calls (issue #3936). The only instructions that
+/// may appear between consecutive same-loop invariants are compiler-generated
+/// temporaries; any real instruction means we have crossed into a different
+/// context (e.g. outer-loop body), so we stop immediately. The walk ends at the
+/// first other instruction, so it is not bounded by kMaxInvariantSearchBack:
+/// the temporaries of a branching invariant (#11033) alone can exceed it.
+template <class Collect>
+static void collect_same_loop_invariants(
+  goto_programt::targett it,
+  goto_programt::targett begin,
+  Collect &&collect)
+{
+  std::set<const goto_programt::instructiont *> scanned{&*it};
+  while (it != begin)
+  {
+    --it;
+    scanned.insert(&*it);
+    if (it->is_loop_invariant())
+    {
+      const std::list<expr2tc> &extra = it->get_loop_invariants();
+      if (!extra.empty())
+        collect(extra);
+      continue;
+    }
+    if (is_compiler_temp(it))
+      continue;
+    // `f() || g()` in an invariant lowers to a branch that stays inside the
+    // temporaries it computes (#11033).
+    if (
+      it->is_goto() && !it->targets.empty() &&
+      scanned.count(&*it->targets.front()))
+      continue;
+    break; // real instruction — stop clustering
+  }
+}
+
 /// Walk backwards from @p loop_head (up to kMaxInvariantSearchBack steps) and
 /// return the invariant expression(s) for the nearest LOOP_INVARIANT found.
 /// Multiple conjuncts are folded into a single and2tc.  Returns an empty
@@ -155,6 +201,9 @@ static std::vector<expr2tc> extract_invariants_near(
   while (it != begin && dist < goto_loop_invariantt::kMaxInvariantSearchBack)
   {
     --it;
+    // k-induction instruments this loop ahead of its head (#11081).
+    if (it->inductive_step_instruction)
+      continue;
     ++dist;
 
     if (!it->is_loop_invariant())
@@ -172,53 +221,21 @@ static std::vector<expr2tc> extract_invariants_near(
     // A user-written invariant keeps the historical proximity-only behaviour:
     // the frontend may legitimately place it further from the head, and #3936
     // depends on that latitude.
-    if (
-      it->location.property().as_string() == kSynthesisedInvariantProperty &&
-      crossed_real_instruction)
+    if (is_tool_placed_invariant(*it) && crossed_real_instruction)
     {
-      // The count line has already reported this as synthesised. Say so rather
-      // than drop it silently: the rule leans on the marker sitting immediately
-      // before its own head, so if a future pass ever inserts real work there,
-      // invariants would start disappearing with no signal at all.
+      // Say so rather than drop it silently: the rule leans on the marker
+      // sitting immediately before its own head, so if a future pass ever
+      // inserts real work there, invariants would start disappearing with no
+      // signal at all.
       log_debug(
         "loop-invariant",
-        "ignoring a synthesised loop invariant that belongs to another loop");
+        "ignoring a loop invariant that belongs to another loop");
       return invariants;
     }
 
     collect(inv_list);
-
-    // Phase 2: collect any additional LOOP_INVARIANT instructions that belong
-    // to the same loop.  These arise when the user writes multiple separate
-    // __ESBMC_loop_invariant() calls (issue #3936).  The only instructions
-    // that may appear between consecutive same-loop invariants are compiler-
-    // generated temporaries; any real instruction means we have crossed into
-    // a different context (e.g. outer-loop body), so we stop immediately.
-    // The walk ends at the first other instruction, so it is not bounded by
-    // kMaxInvariantSearchBack: the temporaries of a branching invariant
-    // (#11033) alone can exceed it.
-    std::set<const goto_programt::instructiont *> scanned{&*it};
-    while (it != begin)
-    {
-      --it;
-      scanned.insert(&*it);
-      if (it->is_loop_invariant())
-      {
-        const std::list<expr2tc> &extra = it->get_loop_invariants();
-        if (!extra.empty())
-          collect(extra);
-        continue;
-      }
-      if (is_compiler_temp(it))
-        continue;
-      // `f() || g()` in an invariant lowers to a branch that stays inside the
-      // temporaries it computes (#11033).
-      if (
-        it->is_goto() && !it->targets.empty() &&
-        scanned.count(&*it->targets.front()))
-        continue;
-      break; // real instruction — stop clustering
-    }
+    // Phase 2: the loop's further invariants.
+    collect_same_loop_invariants(it, begin, collect);
     break; // done: found the invariant group for this loop
   }
 
@@ -293,8 +310,138 @@ void goto_loop_invariantt::goto_loop_invariant()
     // inductive check is trivially true.  We still process the loop so that
     // the base-case ASSERT is emitted (it can still catch a wrong invariant).
     // TODO: consider whether an empty modified-vars set warrants a warning.
-    convert_loop_with_invariant(function_loop);
+    if (!absorbed_back_edges.count(&*function_loop.get_original_loop_exit()))
+      convert_loop_with_invariant(function_loop);
   }
+}
+
+/// The LOOP_INVARIANT at most kMaxInvariantSearchBack instructions before
+/// \p loop_head, not counting k-induction's instrumentation of the loop
+/// (#11081), or the instruction where the search stopped.
+static goto_programt::targett find_loop_invariant_before(
+  goto_programt &body,
+  goto_programt::targett loop_head)
+{
+  goto_programt::targett it = loop_head;
+  size_t back_dist = 0;
+  while (it != body.instructions.begin() &&
+         back_dist < goto_loop_invariantt::kMaxInvariantSearchBack)
+  {
+    --it;
+    if (it->inductive_step_instruction)
+      continue;
+    ++back_dist;
+    if (it->is_loop_invariant())
+      break;
+  }
+  return it;
+}
+
+/// Whether a jump to \p target reaches \p head over nothing but k-induction's
+/// instrumentation of the loops there (#11081).
+static bool lands_on_head(
+  goto_programt::const_targett target,
+  goto_programt::const_targett head,
+  const goto_programt::instructionst &body)
+{
+  while (target != head)
+    if (head == body.begin() || !(--head)->inductive_step_instruction)
+      return false;
+  return true;
+}
+
+/// Whether a jump from outside \p loop lands inside it past its head. The base
+/// case and the havoc sit at the head, so under --loop-invariant-check such an
+/// entry runs one concrete iteration to the back edge, where the inductive step
+/// cuts it; under --loop-invariant, Branch 2 assumes at the next head an
+/// invariant nothing established (#11200). k-induction meets the same shape in
+/// collect_entry_jumps.
+static bool entered_past_head(const goto_programt &body, const loopst &loop)
+{
+  const goto_programt::const_targett head = loop.get_original_loop_head();
+  std::unordered_set<const goto_programt::instructiont *> in_loop;
+  for (goto_programt::const_targett it = head; it != body.instructions.end();
+       ++it)
+  {
+    in_loop.insert(&*it);
+    if (it == loop.get_original_loop_exit())
+      break;
+  }
+  // A jump to code that never comes back to the head, such as a return block
+  // laid out in the span, runs no iteration.
+  std::optional<std::unordered_set<const goto_programt::instructiont *>>
+    reaches_head;
+  for (const auto &instr : body.instructions)
+    if (instr.is_goto() && !in_loop.count(&instr))
+      for (const auto &target : instr.targets)
+        if (target != head && in_loop.count(&*target))
+        {
+          if (!reaches_head)
+            reaches_head = instructions_reaching(body, head);
+          if (reaches_head->count(&*target))
+            return true;
+        }
+  return false;
+}
+
+/// The invariants the combined mode can use at \p loop_head: none when a jump
+/// from outside enters the loop past its head.
+static std::vector<expr2tc> combined_invariants(
+  goto_programt &body,
+  const loopst &loop,
+  goto_programt::targett loop_head)
+{
+  std::vector<expr2tc> invariants =
+    extract_invariants_near(loop_head, body.instructions.begin());
+  if (!invariants.empty() && entered_past_head(body, loop))
+  {
+    log_warning(
+      "loop invariant at {} not used: a jump from outside the loop enters it "
+      "past its head",
+      loop_head->location.as_string());
+    invariants.clear();
+  }
+  return invariants;
+}
+
+/// Leave a loop to the unwinder once its base case is in place. The base case
+/// fills the head's slot, \p base_case, so the loop's own jumps to the head
+/// would re-run it, and its __ESBMC_old captures, on every iteration; send them
+/// to the head's own instruction, now \p moved_head, instead.
+static void leave_to_unwinder(
+  goto_programt::targett base_case,
+  goto_programt::targett moved_head,
+  goto_programt::targett exit)
+{
+  for (goto_programt::targett it = moved_head;; ++it)
+  {
+    if (it->is_goto())
+      for (goto_programt::targett &target : it->targets)
+        if (target == base_case)
+          target = moved_head;
+    if (it == exit)
+      return;
+  }
+}
+
+/// goto-cc gives a loop at the start of a do-while body the do-while's head, so
+/// a back edge from that inner loop must re-establish a CBMC contract on the
+/// head too (#11085).
+static std::vector<goto_programt::targett>
+inner_back_edges_to_head(goto_programt &body, const loopst &loop)
+{
+  const goto_programt::targett head = loop.get_original_loop_head();
+  std::vector<goto_programt::targett> edges;
+  if (
+    find_loop_invariant_before(body, head)->invariant_owner !=
+    goto_programt::instructiont::invariant_ownert::cbmc_contract)
+    return edges;
+  for (auto it = std::next(head); it != loop.get_original_loop_exit(); ++it)
+    if (
+      it->is_backwards_goto() &&
+      lands_on_head(it->targets.front(), head, body.instructions))
+      edges.push_back(it);
+  return edges;
 }
 
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
@@ -308,6 +455,12 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   if (invariants.empty())
     return;
   first_claim = reserve_invariant_claims(invariants.size());
+
+  std::vector<goto_programt::targett> back_edges =
+    inner_back_edges_to_head(goto_function.body, loop);
+  for (const goto_programt::targett back_edge : back_edges)
+    absorbed_back_edges.insert(&*back_edge);
+  back_edges.push_back(loop.get_original_loop_exit());
 
   log_status(
     "Processing {} loop invariant{}",
@@ -329,6 +482,7 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // `loop_head` iterator no longer denotes the loop head afterwards. Anchor the
   // instruction that follows it, which no insertion before the head can move.
   goto_programt::targett after_head = std::next(loop_head);
+  const bool past_head_entry = entered_past_head(goto_function.body, loop);
 
   // 1. Insert ASSERT invariant before loop (base case)
   insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
@@ -342,14 +496,23 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // the loop dropped unsolved (issue #7478). Leave the loop for the unwinder
   // rather than report a proof we did not make. The base case above is checked
   // against the concrete pre-loop state and needs no havoc, so it still stands.
+  const char *uncovered = nullptr;
   if (
     loop.writes_through_pointer() &&
     (loop.pointer_array_write_unresolvable() || !pointees_havocable(loop)))
+    uncovered = "the loop writes through a pointer the havoc cannot cover";
+  else if (past_head_entry)
+    uncovered =
+      "a jump from outside the loop enters it past its head, "
+      "bypassing the havoc";
+  if (uncovered)
   {
     log_warning(
-      "loop invariant at {} not checked beyond its base case: the loop writes "
-      "through a pointer the havoc cannot cover",
-      loop.get_original_loop_head()->location.as_string());
+      "loop invariant at {} not checked beyond its base case: {}",
+      loop.get_original_loop_head()->location.as_string(),
+      uncovered);
+    leave_to_unwinder(
+      loop_head, std::prev(after_head), loop.get_original_loop_exit());
     return;
   }
 
@@ -358,7 +521,9 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
     std::prev(after_head), loop, invariants, loop_assigns, side_effects);
 
   // 3. Insert inductive step verification and loop termination
-  insert_inductive_step_and_termination(loop, invariants, side_effects);
+  for (const goto_programt::targett back_edge : back_edges)
+    insert_inductive_step_and_termination(
+      loop, back_edge, invariants, side_effects);
 
   // Cleanup: free the frame enforcer after both steps are done.
   delete active_frame_enforcer;
@@ -376,35 +541,13 @@ goto_loop_invariantt::extract_loop_invariants(const loopst &loop)
 std::vector<expr2tc>
 goto_loop_invariantt::extract_loop_assigns(const loopst &loop)
 {
-  std::vector<expr2tc> assigns;
-
-  goto_programt::targett loop_head = loop.get_original_loop_head();
-
-  if (loop_head == goto_function.body.instructions.begin())
-    return assigns;
-
-  // Search backwards from loop head to find LOOP_INVARIANT with assigns targets
-  goto_programt::targett search_it = loop_head;
-  size_t search_distance = 0;
-
-  while (search_it != goto_function.body.instructions.begin() &&
-         search_distance < goto_loop_invariantt::kMaxInvariantSearchBack)
-  {
-    --search_it;
-    ++search_distance;
-
-    if (search_it->is_loop_invariant())
-    {
-      auto const &targets = search_it->get_loop_assigns_targets();
-      for (const auto &target : targets)
-      {
-        assigns.push_back(target);
-      }
-      break;
-    }
-  }
-
-  return assigns;
+  // Empty when the search stops short of a LOOP_INVARIANT, the only
+  // instruction that carries contract data.
+  const std::list<expr2tc> targets =
+    find_loop_invariant_before(
+      goto_function.body, loop.get_original_loop_head())
+      ->get_loop_assigns_targets();
+  return {targets.begin(), targets.end()};
 }
 
 void goto_loop_invariantt::collect_symbols(
@@ -500,6 +643,24 @@ collect_symbols_local(const expr2tc &expr, std::set<irep_idt> &symbols)
   }
 }
 
+/// True when \p jump can land strictly after \p first and no later than
+/// \p last.
+static bool jumps_past(
+  const goto_programt::instructiont &jump,
+  goto_programt::targett first,
+  goto_programt::targett last)
+{
+  for (auto it = first; it != last;)
+  {
+    ++it;
+    if (
+      std::find(jump.targets.begin(), jump.targets.end(), it) !=
+      jump.targets.end())
+      return true;
+  }
+  return false;
+}
+
 /// Shared implementation used by both the legacy loop-invariant pass and the
 /// combined loop-invariant + k-induction pass.  See the declaration of
 /// goto_loop_invariantt::extract_and_remove_side_effects for a high-level
@@ -534,17 +695,8 @@ static void extract_and_remove_side_effects_impl(
     return false;
   };
 
-  // Find the LOOP_INVARIANT instruction preceding loop_head.
-  goto_programt::targett loop_inv_it = loop_head;
-  size_t back_dist = 0;
-  while (loop_inv_it != goto_function.body.instructions.begin() &&
-         back_dist < goto_loop_invariantt::kMaxInvariantSearchBack)
-  {
-    --loop_inv_it;
-    ++back_dist;
-    if (loop_inv_it->is_loop_invariant())
-      break;
-  }
+  goto_programt::targett loop_inv_it =
+    find_loop_invariant_before(goto_function.body, loop_head);
   if (!loop_inv_it->is_loop_invariant())
     return;
 
@@ -639,11 +791,15 @@ static void extract_and_remove_side_effects_impl(
 
     if (search->is_goto())
     {
+      if (to_remove.empty())
+        continue;
       // Collected code below a branch (`||`, `&&`, `?:`) is conditional
       // (#10997); re-running it unconditionally would clobber the temporary.
-      if (!to_remove.empty())
+      // A jump that cannot land past its start, such as an earlier loop's
+      // back edge, only ends it (#11051).
+      if (jumps_past(*search, to_remove.back(), loop_inv_it))
         return;
-      continue;
+      break;
     }
 
     // Consecutive __ESBMC_loop_invariant() calls for the same loop lower to
@@ -748,25 +904,29 @@ bool goto_loop_invariantt::pointees_havocable(const loopst &loop) const
   });
 }
 
-/// Storage a loop writes through a pointer has no named symbol, so havoc the
-/// pointed-to object through the pointer itself and let symex resolve it
-/// against its own value set. Without this the pointee keeps its pre-loop value
-/// across the abstract iteration and a claim about it after the loop is decided
-/// on state the loop overwrote (issue #7478).
+/// Storage a loop writes through a pointer has no named symbol, so havoc every
+/// object the pointer may reach, which symex resolves against its own value
+/// set. Without this the pointee keeps its pre-loop value across the abstract
+/// iteration and a claim about it after the loop is decided on state the loop
+/// overwrote (issue #7478). The whole object, not `*ptr`: at the head the
+/// pointer's index is stale, and earlier iterations wrote other elements.
 void goto_loop_invariantt::havoc_pointees(
   const loopst &loop,
   const locationt &loc,
   goto_programt &dest) const
 {
-  const namespacet ns(context);
-
+  const expr2tc havoc_object = havoc_object_function();
+  const type2tc void_ptr = pointer_type2tc(get_empty_type());
   for (const expr2tc &ptr : loop.get_pointer_array_write_ptrs())
   {
-    const type2tc pointee = havoc_pointee_type(ptr, ns);
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(dereference2tc(pointee, ptr), gen_nondet(pointee));
+    goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
+    t->code = code_function_call2tc(
+      expr2tc(),
+      havoc_object,
+      std::vector<expr2tc>{typecast2tc(void_ptr, ptr)});
     t->location = loc;
     t->location.comment("loop invariant havoc");
+    t->loop_invariant_havoc = true;
   }
 }
 
@@ -929,11 +1089,11 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
 
 void goto_loop_invariantt::insert_inductive_step_and_termination(
   const loopst &loop,
+  goto_programt::targett loop_exit,
   const std::vector<expr2tc> &invariants,
   const goto_programt &side_effects)
 {
   // Insert at the end of loop body (before GOTO back to loop head)
-  goto_programt::targett loop_exit = loop.get_original_loop_exit();
   goto_programt::targett insert_point = loop_exit;
 
   goto_programt dest;
@@ -975,7 +1135,9 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
     t->location = loop_exit->location;
     t->location.comment("loop invariant inductive step");
     t->location.property("invariant-inductive-step");
-    t->location.set(invariant_claim_key, first_claim + i);
+    // The witness states the invariant once, at its own loop.
+    if (loop_exit == loop.get_original_loop_exit())
+      t->location.set(invariant_claim_key, first_claim + i);
   }
 
   // 4. Cut the back edge: the havoc already covers every iteration.
@@ -1134,7 +1296,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   // ── 1. Collect invariant expressions ──────────────────────────────────────
   std::vector<expr2tc> invariants =
-    extract_invariants_near(loop_head, goto_function.body.instructions.begin());
+    combined_invariants(goto_function.body, loop, loop_head);
 
   if (invariants.empty())
     return;
@@ -1292,7 +1454,9 @@ static bool is_plain_c_symbol(
     return false;
   unsigned named = 0;
   ns.get_context().foreach_operand([&](const symbolt &other) {
-    if (other.is_type || other.get_type().is_code() || other.name != s->name)
+    if (
+      other.is_type || is_code_type(migrate_symbol_type(other)) ||
+      other.name != s->name)
       return;
     const irep_idt owner = other.get_function_name();
     if (owner.empty() || owner == function)

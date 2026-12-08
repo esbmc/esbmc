@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
 #include <unordered_map>
 #include <irep2/irep2_utils.h>
 #include <irep2/irep2_type.h>
@@ -32,6 +33,8 @@ struct type_sizet
   BigInt size_bits(const type2tc &type);
   expr2tc size_bits_expr(const type2tc &type);
   expr2tc pointer_offset_bits(const expr2tc &expr);
+  expr2tc pointer_offset_bytes(const expr2tc &expr);
+  expr2tc index_offset_bytes(const index2t &index);
   BigInt record_size_bits(const type2tc &type);
   expr2tc record_size_bits_expr(const type2tc &type);
 };
@@ -39,29 +42,56 @@ struct type_sizet
 /* A dereference sizes the whole pointed-to object on every access, so without
  * this a field access costs time linear in the record's width (#7521). */
 thread_local std::unordered_map<type2tc, BigInt, type2_hash> record_sizes;
+
+/* The offsets of a struct's members, filled in member order up to the furthest
+ * one asked for. Without it a walk over all M members costs Θ(M²). */
+struct member_offset_table
+{
+  std::unordered_map<irep_idt, BigInt, std::hash<irep_idt>> by_name;
+  size_t done = 0;
+  BigInt next = 0;
+};
+thread_local std::unordered_map<type2tc, member_offset_table, type2_hash>
+  member_offset_tables;
 } // namespace
 
 BigInt
 type_sizet::member_offset_bits(const type2tc &type, const irep_idt &member)
 {
-  BigInt result = 0;
-
   // empty union generate an array
   if (!is_struct_type(type))
-    return result;
+    return 0;
 
-  unsigned idx = 0;
+  member_offset_table &table = member_offset_tables[type];
+  if (auto hit = table.by_name.find(member); hit != table.by_name.end())
+    return hit->second;
+
+  const bool followed_outer = followed_symbol;
+  followed_symbol = false;
+
+  // A repeated name takes the offset of its first occurrence, and the size of
+  // the member asked for is never computed.
   const struct_type2t &thetype = to_struct_type(type);
-  for (auto const &it : thetype.members)
+  std::optional<BigInt> result;
+  while (table.done < thetype.members.size() && !result)
   {
-    if (thetype.member_names[idx] == member.as_string())
-      break;
-
-    result += size_bits(it);
-    idx++;
+    const irep_idt &name = thetype.member_names[table.done];
+    table.by_name.emplace(name, table.next);
+    if (name == member)
+      result = table.next;
+    else
+    {
+      table.next += size_bits(thetype.members[table.done]);
+      table.done++;
+    }
   }
+  if (!result)
+    result = table.next;
 
-  return result;
+  if (followed_symbol)
+    member_offset_tables.erase(type);
+  followed_symbol |= followed_outer;
+  return *result;
 }
 
 BigInt member_offset_bits(
@@ -375,6 +405,25 @@ BigInt type_sizet::record_size_bits(const type2tc &type)
   return size;
 }
 
+bool is_flat_integer_struct(const type2tc &type, const namespacet &ns)
+{
+  const type2tc followed = ns.follow(type);
+  if (!is_struct_type(followed))
+    return false;
+
+  const std::vector<type2tc> &members = to_struct_type(followed).members;
+  if (members.empty())
+    return false;
+
+  return std::all_of(members.begin(), members.end(), [&ns](const type2tc &m) {
+    const type2tc member = ns.follow(m);
+    if (is_pointer_type(member))
+      return true;
+    return (is_signedbv_type(member) || is_unsignedbv_type(member)) &&
+           member->get_width() % config.ansi_c.char_width == 0;
+  });
+}
+
 BigInt type_byte_size_bits(const type2tc &type, const namespacet *ns)
 {
   return type_sizet(ns).size_bits(type);
@@ -663,8 +712,89 @@ expr2tc compute_pointer_offset_bits(const expr2tc &expr, const namespacet *ns)
   return type_sizet(ns).pointer_offset_bits(expr);
 }
 
+/* As pointer_offset_bits(), but in bytes at the width of size_t; nil when a
+ * step is not a constant whole number of bytes (a bit-field, a sub-byte or
+ * variable-sized element). The same sum computed in bits and divided by 8 is
+ * equal modulo 2^width, but costs a wider multiplier and a divider (#9226). */
+expr2tc type_sizet::pointer_offset_bytes(const expr2tc &expr)
+{
+  const type2tc t = size_type2();
+
+  if (is_index2t(expr))
+    return index_offset_bytes(to_index2t(expr));
+
+  if (is_member2t(expr))
+  {
+    const member2t &memb = to_member2t(expr);
+    BigInt bits = 0;
+    if (is_struct_type(memb.source_value->type))
+      bits = member_offset_bits(memb.source_value->type, memb.member);
+    if (bits % 8 != 0)
+      return expr2tc();
+
+    const expr2tc base = pointer_offset_bytes(memb.source_value);
+    if (is_nil_expr(base))
+      return base;
+    return add2tc(t, constant_int2tc(t, bits / 8), base);
+  }
+
+  if (is_typecast2t(expr))
+    return pointer_offset_bytes(to_typecast2t(expr).from);
+
+  if (
+    is_symbol2t(expr) || is_constant_expr(expr) || is_dynamic_object2t(expr) ||
+    is_dereference2t(expr))
+    return gen_zero(t);
+
+  return expr2tc();
+}
+
+expr2tc type_sizet::index_offset_bytes(const index2t &index)
+{
+  if (!is_array_or_vector_type(index.source_value))
+    return expr2tc();
+
+  const expr2tc elem_bits =
+    size_bits_expr(array_or_vector_subtype(index.source_value->type));
+  if (
+    !is_constant_int2t(elem_bits) ||
+    to_constant_int2t(elem_bits).value % 8 != 0)
+    return expr2tc();
+
+  const expr2tc base = pointer_offset_bytes(index.source_value);
+  if (is_nil_expr(base))
+    return base;
+
+  const type2tc t = size_type2();
+  const expr2tc elem =
+    constant_int2tc(t, to_constant_int2t(elem_bits).value / 8);
+  const expr2tc idx =
+    index.index->type == t ? index.index : typecast2tc(t, index.index);
+  return add2tc(t, mul2tc(t, elem, idx), base);
+}
+
+static bool has_symbolic_index(const expr2tc &expr)
+{
+  if (is_index2t(expr))
+    return !is_constant_int2t(to_index2t(expr).index) ||
+           has_symbolic_index(to_index2t(expr).source_value);
+  if (is_member2t(expr))
+    return has_symbolic_index(to_member2t(expr).source_value);
+  if (is_typecast2t(expr))
+    return has_symbolic_index(to_typecast2t(expr).from);
+  return false;
+}
+
 expr2tc compute_pointer_offset(const expr2tc &expr, const namespacet *ns)
 {
+  /* Only an offset with a symbolic index takes the byte form: moving
+   * constant offsets too made Z3 12x slower on realloc14 and github_9375. */
+  if (has_symbolic_index(expr))
+    if (
+      expr2tc bytes = type_sizet(ns).pointer_offset_bytes(expr);
+      !is_nil_expr(bytes))
+      return bytes;
+
   expr2tc bits = compute_pointer_offset_bits(expr, ns);
   expr2tc bytes = div2tc(bits->type, bits, bitsize(8));
   return typecast2tc(size_type2(), bytes);

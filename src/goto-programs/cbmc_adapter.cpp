@@ -173,6 +173,57 @@ irept mk_bv_const(const irept &bv_type, unsigned long long value)
   return mk_bv_hex_const(bv_type, int_to_hex(value));
 }
 
+// Reads a raw CBMC integer constant. Values are hex strings at this point --
+// fix_expression's own constant branch is what later rewrites them to binary of
+// the type's width -- so parse base 16, and reject anything too wide for the
+// conversion rather than letting stoull throw.
+bool constant_uint(const irept &c, unsigned long long &out)
+{
+  if (c.id() != "constant")
+    return false;
+
+  const std::string v = c.find("value").id_string();
+  if (
+    v.empty() || v.size() > 16 ||
+    v.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+    return false;
+
+  out = std::stoull(v, nullptr, 16);
+  return true;
+}
+
+// The value of `allocate`'s zero-init flag when it is a literal: a bool or
+// integer constant, or the `k != 0` left by C's conversion of an integer
+// literal to __CPROVER_bool.
+bool constant_flag(const irept &flag, bool &value)
+{
+  const irep_idt &v = flag.find("value").id();
+  if (flag.id() == "constant" && (v == "true" || v == "false"))
+  {
+    value = v == "true";
+    return true;
+  }
+
+  unsigned long long lhs, rhs = 0;
+  const bool ne = flag.id() == "notequal" && flag.get_sub().size() == 2;
+  if (
+    !constant_uint(ne ? flag.get_sub()[0] : flag, lhs) ||
+    (ne && !constant_uint(flag.get_sub()[1], rhs)))
+    return false;
+
+  value = lhs != rhs;
+  return true;
+}
+
+// A NULL-valued pointer constant migrates to the null symbol (migrate.cpp).
+irept mk_null_ptr(const irept &ptr_type)
+{
+  irept c("constant");
+  c.add("type") = ptr_type;
+  c.add("value") = mk("NULL");
+  return c;
+}
+
 // Hex of the `width`-bit mask that sets the low k bits of every 2k-bit block,
 // built digit by digit so a width above 64 keeps its upper bits.
 static std::string swar_mask_hex(std::size_t width, std::size_t k)
@@ -213,6 +264,34 @@ irept mk_binary(
   e.get_sub().push_back(lhs);
   e.get_sub().push_back(rhs);
   return e;
+}
+
+// Rewrites `is_dynamic_object(p)` (__CPROVER_DYNAMIC_OBJECT) in place. A bare
+// id irep can be a name: CBMC's contracts library has a local variable called
+// is_dynamic_object.
+static void rewrite_is_dynamic_object(irept &irep)
+{
+  if (irep.id() != "is_dynamic_object" || irep.get_sub().size() != 1)
+    return;
+
+  // The body of __CPROVER_DYNAMIC_OBJECT in builtin_libs.c. The p != NULL
+  // test is needed: a malloc that returns NULL marks object 0 dynamic.
+  const irept ptr = irep.get_sub()[0];
+  const typet bool_ty = bool_type();
+
+  irept is_dynamic("symbol");
+  is_dynamic.add("type") = array_typet(bool_ty, exprt("infinity", size_type()));
+  is_dynamic.set("identifier", "c:@__ESBMC_is_dynamic");
+
+  irep = mk_binary(
+    "and",
+    bool_ty,
+    mk_binary("notequal", bool_ty, ptr, mk_null_ptr(ptr.find("type"))),
+    mk_binary(
+      "index",
+      bool_ty,
+      is_dynamic,
+      mk_unary("pointer_object", pointer_type(), ptr)));
 }
 
 // Element type of a complex type irep, tolerant of both shapes: CBMC's raw
@@ -317,25 +396,7 @@ void fix_expression(irept &irep)
     // Fall through: the operand-wrap step normalises the new typecast/constant.
   }
 
-  if (irep.id() == "is_dynamic_object")
-  {
-    // __CPROVER_DYNAMIC_OBJECT(p) -- true iff p points into a heap-allocated
-    // object -- lowers to an is_dynamic_object expr that migrate_expr has no
-    // handler for (it abort()s with "migrate expr failed"). ESBMC tracks the
-    // same fact in its symex-managed `c:@__ESBMC_is_dynamic` bool array
-    // (indexed by pointer object, set on malloc -- symex_assign.cpp), so the
-    // faithful rewrite is `__ESBMC_is_dynamic[pointer_object(p)]`. That needs
-    // the array force-linked even when the binary never calls malloc (it is
-    // otherwise absent) and its `__ESBMC_inf_size` shape preserved, so it is
-    // left as future work. Only an explicit __CPROVER_DYNAMIC_OBJECT reaches
-    // here -- CBMC's free()/dynamic checks live in library bodies it re-links
-    // at analysis time, not in the serialised binary -- so decline cleanly (a
-    // throw the create_goto_program handler turns into a graceful error exit,
-    // roadmap §4.7) rather than abort()-ing.
-    throw std::string(
-      "CBMC adapter: __CPROVER_DYNAMIC_OBJECT (is_dynamic_object) is not yet "
-      "supported on the --binary path");
-  }
+  rewrite_is_dynamic_object(irep);
 
   if (irep.id() == "count_leading_zeros" || irep.id() == "count_trailing_zeros")
   {
@@ -348,8 +409,8 @@ void fix_expression(irept &irep)
     // so no new node is needed. Scoped to the CBMC --binary path, so it never
     // perturbs native handling (which never emits
     // count_{leading,trailing}_zeros as an expression). clz(0)/ctz(0) is UB;
-    // CBMC emits its own #bounds_check guard for the zero argument, which is
-    // matched independently.
+    // bit_count_assertions claims the operand is non-zero when #bounds_check
+    // is set.
     const bool leading = irep.id() == "count_leading_zeros";
     const irept operand = irep.get_sub().empty() ? irept() : irep.get_sub()[0];
     const irept optype = operand.find("type"); // operand's bitvector type
@@ -763,31 +824,38 @@ void fix_expression(irept &irep)
   {
     // CBMC's generic object allocation (remove_java_new.cpp:99-103): operands
     // are the byte size and a zero-initialise flag, and the type is already the
-    // result pointer. That is a malloc in all but name. The flag is false in
-    // every emitted instance because CBMC follows the allocation with its own
-    // zero-initialising assignment; a true flag would mean the fill is implicit
-    // and dropping it would leave the object nondet, so decline instead.
+    // result pointer. Unlike malloc it never returns NULL, which CBMC's DFCC
+    // contracts library relies on, so it calls the additions' helper that
+    // assumes the allocation succeeds; lift_call_expressions hoists the call.
     const irept::subt ops = irep.get_sub();
     if (ops.size() != 2)
       throw std::string(
         "CBMC adapter: 'allocate' expects a size and a zero-init flag");
-    const std::string zero_flag = ops[1].find("value").id_string();
-    if (zero_flag != "false" && zero_flag != "0")
+    bool zero;
+    if (!constant_flag(ops[1], zero))
       throw std::string(
-        "CBMC adapter: zero-initialising 'allocate' is not yet supported on "
-        "the --binary path");
+        "CBMC adapter: 'allocate' with a zero-init flag that is not a literal "
+        "of at most 64 bits is not yet supported on the --binary path");
 
     irept size_arg(irep_idt("typecast"));
     size_arg.add("type") = static_cast<const irept &>(size_type());
     size_arg.get_sub().push_back(ops[0]);
-    fix_expression(size_arg);
+
+    irept flag_arg(irep_idt("constant"));
+    flag_arg.add("type") = mk("bool");
+    flag_arg.set("value", zero ? "true" : "false");
+
+    irept helper(irep_idt("symbol"));
+    helper.set("identifier", "c:@F@__cbmc_allocate_impl");
+    irept args(irep_idt("arguments"));
+    args.get_sub().push_back(size_arg);
+    args.get_sub().push_back(flag_arg);
 
     irep.id("sideeffect");
-    irep.add("statement") = mk("malloc");
     irep.get_sub().clear();
-    irep.get_sub().push_back(ops[0]);
-    irep.add("#size") = size_arg;
-    irep.add("#type") = static_cast<const irept &>(char_type());
+    irep.add("statement") = mk("function_call");
+    irep.get_sub().push_back(helper);
+    irep.get_sub().push_back(args);
   }
 
   if (
@@ -1007,7 +1075,11 @@ void fix_expression(irept &irep)
     // op0() reads an empty operand list and segfaults (same failure shape as
     // isnan/popcount).
     "forall",
-    "exists"};
+    "exists",
+    // goto-cc removes the comma operator from code but keeps it in a loop
+    // invariant.
+    "comma",
+    "unary+"};
 
   const std::string cur = irep.id_string();
 
@@ -1436,16 +1508,10 @@ irept build_realloc_rhs(const irept &lhs, const irept::subt &args)
   realloc_branch.get_sub().push_back(ptr);
   realloc_branch.add("#size") = size_arg;
 
-  // is_null = (ptr == NULL); a NULL-valued pointer constant migrates to the
-  // null symbol (migrate.cpp).
-  irept null_const(irep_idt("constant"));
-  null_const.add("type") = ptr.find("type");
-  null_const.add("value") = mk("NULL");
-
   irept is_null(irep_idt("="));
   is_null.add("type") = static_cast<const irept &>(bool_type());
   is_null.get_sub().push_back(ptr);
-  is_null.get_sub().push_back(null_const);
+  is_null.get_sub().push_back(mk_null_ptr(ptr.find("type")));
 
   irept if_expr(irep_idt("if"));
   if_expr.add("type") = lhs.find("type");
@@ -1729,6 +1795,10 @@ bool fix_builtin_call(irept &code)
   if (mem_it != mem_intrinsics.end())
   {
     code.get_sub()[1].set("identifier", mem_it->second);
+    // goto-instrument --dfcc passes the caller's write set as an extra last
+    // argument; the intrinsic takes three and does not check write sets.
+    if (sub[2].get_sub().size() > 3)
+      code.get_sub()[2].get_sub().resize(3);
     return false;
   }
 
@@ -1847,18 +1917,33 @@ bool is_zero_fill(const irept &v)
   return !val.empty() && val.find_first_not_of('0') == std::string::npos;
 }
 
+// `e` seen through its casts.
+const irept &strip_typecasts(const irept &e)
+{
+  const irept *s = &e;
+  while (s->id() == "typecast" && !s->get_sub().empty())
+    s = &s->get_sub().front();
+  return *s;
+}
+
 // True if `i` is a literal zero subscript, tolerating the width-coercing cast
 // CBMC wraps an array index in.
 bool is_zero_index(const irept &i)
 {
-  const irept *e = &i;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return false;
-    e = &e->get_sub().front();
-  }
-  return is_zero_fill(*e);
+  return is_zero_fill(strip_typecasts(i));
+}
+
+// Turns `code` into the call `callee(args...)`, discarding any result.
+void make_call(irept &code, const char *callee, irept::subt args)
+{
+  irept func(irep_idt("symbol"));
+  func.set("identifier", callee);
+
+  irept arguments(irep_idt("arguments"));
+  arguments.get_sub() = std::move(args);
+
+  code.add("statement") = mk("function_call");
+  code.get_sub() = {get_nil_irep(), func, arguments};
 }
 
 // Rewrites JBMC's `ARRAY_SET payload <0|NULL>` into a __ESBMC_memset call over
@@ -1880,55 +1965,13 @@ bool rewrite_java_array_set(
   if (it == payload_extent.end())
     return false;
 
-  irept func(irep_idt("symbol"));
-  func.set("identifier", "c:@F@__ESBMC_memset");
-
-  irept args(irep_idt("arguments"));
-  args.get_sub().push_back(ops[0]);
-  args.get_sub().push_back(
-    mk_bv_const(static_cast<const irept &>(int_type()), 0));
-  args.get_sub().push_back(it->second);
-
-  code.add("statement") = mk("function_call");
-  code.get_sub().clear();
-  code.get_sub().push_back(get_nil_irep());
-  code.get_sub().push_back(func);
-  code.get_sub().push_back(args);
+  make_call(
+    code,
+    "c:@F@__ESBMC_memset",
+    {ops[0],
+     mk_bv_const(static_cast<const irept &>(int_type()), 0),
+     it->second});
   return true;
-}
-
-// The whole object a HAVOC_OBJECT operand designates, or null when it is not
-// statically known. CBMC hands the instruction a `void *`, but its semantics is
-// the entire object containing the target, so a subobject address (`&a[0]` from
-// an array decay, `&s.f`) walks down to the base symbol. A pointer whose value
-// is not an address-of -- a `malloc` result, a parameter -- names no symbol
-// here, and the caller declines rather than havocking the wrong storage.
-const irept *havoc_target(const irept &op)
-{
-  const irept *e = &op;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return nullptr;
-    e = &e->get_sub().front();
-  }
-
-  // Only an address-of names an object here. A pointer *value*
-  // (`havoc_object(p)` after `p = malloc(n)`) would otherwise reach the walk
-  // below as the symbol `p` itself, and havocking `p` scribbles on the pointer,
-  // not the heap object it designates -- a different program, not a weaker one.
-  if (e->id() != "address_of" || e->get_sub().empty())
-    return nullptr;
-  e = &e->get_sub().front();
-
-  while (e->id() == "index" || e->id() == "member")
-  {
-    if (e->get_sub().empty())
-      return nullptr;
-    e = &e->get_sub().front();
-  }
-
-  return e->id() == "symbol" ? e : nullptr;
 }
 
 // The array a CBMC whole-object array codet (ARRAY_SET / ARRAY_COPY /
@@ -1943,14 +1986,7 @@ const irept *havoc_target(const irept &op)
 // assignment cannot express, so only the decayed form is accepted.
 const irept *whole_array_target(const irept &op)
 {
-  const irept *e = &op;
-  while (e->id() == "typecast")
-  {
-    if (e->get_sub().empty())
-      return nullptr;
-    e = &e->get_sub().front();
-  }
-
+  const irept *e = &strip_typecasts(op);
   if (e->id() != "address_of" || e->get_sub().empty())
     return nullptr;
   e = &e->get_sub().front();
@@ -2004,13 +2040,51 @@ bool rewrite_array_set_fill(irept &code)
   return true;
 }
 
+// True if `op`, seen through its casts, points to one-byte integers.
+bool points_to_bytes(const irept &op)
+{
+  const irept &type = strip_typecasts(op).find("type");
+  const irept elem = complex_elem_type(type);
+  std::size_t bytes = 0;
+  return type.id() == "pointer" &&
+         (elem.id() == "signedbv" || elem.id() == "unsignedbv") &&
+         element_bytes(elem, bytes) && bytes == 1;
+}
+
+// Rewrites `ARRAY_SET p v` whose target is not a whole array, such as a heap
+// buffer or an offset into an object, into a byte fill from p to the end of
+// its object (synthesize_cprover_additions). CBMC fills elements of the
+// object's own type, which a byte fill matches when the fill is zero or the
+// object holds bytes; a byte pointer is taken as the latter, so a nonzero fill
+// through a char * into a wider-typed object differs from CBMC and warns
+// (cbmc_array_set_byte_pointer_typed, #11424).
+bool rewrite_array_set_call(irept &code)
+{
+  const irept::subt ops = code.get_sub();
+  if (
+    ops.size() != 2 || ops[0].find("type").id() != "pointer" ||
+    !(points_to_bytes(ops[0]) || is_zero_fill(ops[1])))
+    return false;
+
+  if (!is_zero_fill(ops[1]))
+    log_warning(
+      "CBMC adapter: __CPROVER_array_set through a byte pointer fills bytes; "
+      "CBMC fills the elements of the object's own type, which differs for "
+      "a nonzero fill into an array of wider elements");
+  irept value(irep_idt("typecast"));
+  value.add("type") = static_cast<const irept &>(unsigned_char_type());
+  value.get_sub().push_back(ops[1]);
+  make_call(code, "c:@F@__cbmc_array_set_impl", {ops[0], value});
+  return true;
+}
+
 // Rewrites `ARRAY_COPY dst src` / `ARRAY_REPLACE dst src` into the whole-array
 // `ASSIGN dst := src`, which both reduce to when the two arrays have the same
 // type. They part company only when the extents differ, and neither remainder
 // is a whole-array assignment: a longer `array_copy` destination is left
 // *unconstrained* past the source extent (verified against CBMC), while
-// `array_replace` overwrites only the prefix and preserves the tail. Mismatched
-// extents are therefore declined rather than approximated in either direction.
+// `array_replace` overwrites only the prefix and preserves the tail. Those
+// are left to rewrite_array_copy_call.
 bool rewrite_array_copy(irept &code)
 {
   const irept::subt ops = code.get_sub();
@@ -2029,22 +2103,23 @@ bool rewrite_array_copy(irept &code)
   return true;
 }
 
-// Reads a raw CBMC integer constant. Values are hex strings at this point --
-// fix_expression's own constant branch is what later rewrites them to binary of
-// the type's width -- so parse base 16, and reject anything too wide for the
-// conversion rather than letting stoull throw.
-bool constant_uint(const irept &c, unsigned long long &out)
+// Rewrites `ARRAY_COPY dst src` / `ARRAY_REPLACE dst src` whose operands are
+// not two same-typed whole arrays -- heap buffers, offsets into an object,
+// differing extents -- into a call to the boilerplate body that sizes both
+// objects at run time (synthesize_cprover_additions).
+bool rewrite_array_copy_call(irept &code, const irep_idt &stmt)
 {
-  if (c.id() != "constant")
-    return false;
-
-  const std::string v = c.find("value").id_string();
+  const irept::subt &ops = code.get_sub();
   if (
-    v.empty() || v.size() > 16 ||
-    v.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+    ops.size() != 2 || ops[0].find("type").id() != "pointer" ||
+    ops[1].find("type").id() != "pointer")
     return false;
 
-  out = std::stoull(v, nullptr, 16);
+  make_call(
+    code,
+    stmt == "array_copy" ? "c:@F@__cbmc_array_copy_impl"
+                         : "c:@F@__cbmc_array_replace_impl",
+    ops);
   return true;
 }
 
@@ -2109,44 +2184,58 @@ bool rewrite_array_equal(irept &code)
   return true;
 }
 
-// Rewrites `HAVOC_OBJECT p` (__CPROVER_havoc_object) into the ASSIGN of a
-// nondet side effect the native pipeline would produce, so the object loses
-// its value the way CBMC's own symex drops it. The instruction carries no
-// extent -- that is why an unrecoverable target is still declined -- but a
-// whole-symbol assignment needs none: the nondet takes the symbol's type.
+// Rewrites `HAVOC_OBJECT p` (__CPROVER_havoc_object) into a call that havocs
+// the whole of each object `p` may point into, whatever its offset, and claims
+// nothing about it -- not even that it is live -- as CBMC's havoc_rec
+// (symex_other.cpp).
 bool rewrite_havoc_object(irept &code)
 {
-  const irept::subt ops = code.get_sub();
-  if (ops.size() != 1)
+  if (code.get_sub().size() != 1)
     return false;
 
-  const irept *target = havoc_target(ops[0]);
-  if (!target)
-    return false;
-
-  irept nondet(irep_idt("sideeffect"));
-  nondet.add("statement") = mk("nondet");
-  nondet.add("type") = target->find("type");
-
-  code.add("statement") = mk("assign");
-  code.get_sub().clear();
-  code.get_sub().push_back(*target);
-  code.get_sub().push_back(nondet);
+  make_call(code, "c:@F@__ESBMC_havoc_object_unchecked", code.get_sub());
   return true;
+}
+
+// DFCC (goto-instrument --dfcc) havocs each target of a write set with
+// `*__havoc_target := nondet`. The program does not make that write, and the
+// target may be a const object the contract lists but the code never writes,
+// so it becomes __ESBMC_havoc_target, which symex runs without the read-only
+// check (#11475). Returns 16 (FUNCTION_CALL) for that rewrite, else null.
+const char *rewrite_contract_havoc(irept &code)
+{
+  if (code.get_sub().size() != 2)
+    return nullptr;
+  const irept &lhs = code.get_sub()[0];
+  const irept &rhs = code.get_sub()[1];
+  if (
+    lhs.id() != "dereference" || lhs.get_sub().size() != 1 ||
+    lhs.get_sub()[0].id() != "symbol" || rhs.id() != "side_effect" ||
+    rhs.find("statement").id() != "nondet")
+    return nullptr;
+  const std::string &id = lhs.get_sub()[0].find("identifier").id_string();
+  const size_t pos = id.rfind("::__havoc_target");
+  if (pos == std::string::npos)
+    return nullptr;
+  const std::string suffix = id.substr(pos + 16);
+  if (!suffix.empty() && suffix[0] != '$')
+    return nullptr;
+  make_call(code, "c:@F@__ESBMC_havoc_target", {lhs.get_sub()[0]});
+  return "16";
 }
 
 // CBMC's whole-object codet statements are size-implicit: `array_set`
 // (__CPROVER_array_set: set every element of the pointed-to array) and
-// `havoc_object` take the extent from the pointee's type, which nothing here
+// `array_equal` take the extent from the pointee's type, which nothing here
 // reconstructs. Rewrite the shapes that need no extent and return the ESBMC
 // instruction kind that rewrite implies (13 ASSIGN, 16 FUNCTION_CALL -- shared
 // numbering, see map_cbmc_instruction_type), or null when `code` is not one of
 // them. The rest are declined by throwing, which create_goto_program's handler
 // turns into a graceful error exit (roadmap §4.7): migrate would otherwise
 // abort() on them (SIGABRT). These reach the adapter only from an explicit
-// __CPROVER_array_set / _array_copy / _array_replace / _havoc_object -- CBMC's
-// own memset lowering is retargeted to __ESBMC_memset in fix_builtin_call
-// before its ARRAY_SET body runs (§4.8).
+// __CPROVER_array_set / _array_equal -- CBMC's own memset lowering is
+// retargeted to __ESBMC_memset in fix_builtin_call before its ARRAY_SET body
+// runs (§4.8).
 const char *rewrite_whole_object_codet(
   irept &code,
   const std::unordered_map<std::string, irept> &payload_extent)
@@ -2161,11 +2250,15 @@ const char *rewrite_whole_object_codet(
       return "16";
     if (rewrite_array_set_fill(code))
       return "13";
+    if (rewrite_array_set_call(code))
+      return "16";
   }
   else if (stmt == "array_copy" || stmt == "array_replace")
   {
     if (rewrite_array_copy(code))
       return "13";
+    if (rewrite_array_copy_call(code, stmt))
+      return "16";
   }
   else if (stmt == "array_equal")
   {
@@ -2175,8 +2268,10 @@ const char *rewrite_whole_object_codet(
   else if (stmt == "havoc_object")
   {
     if (rewrite_havoc_object(code))
-      return "13";
+      return "16";
   }
+  else if (stmt == "assign")
+    return rewrite_contract_havoc(code);
   else
     return nullptr;
 
@@ -2319,32 +2414,173 @@ irept instruction_to_esbmc_irep(
   return result;
 }
 
+// __CPROVER_input/__CPROVER_output are trace-display annotations with no
+// constraint semantics, and migrate_expr has no case for either. JBMC emits
+// `input` for the entry point's arguments, so dropping only `output` left
+// every Java main failing to migrate.
+bool is_trace_io(const cbmc_instructiont &ins)
+{
+  const irep_idt stmt =
+    ins.code.id() != "nil" ? ins.code.find("statement").id() : irep_idt();
+  return stmt == "output" || stmt == "input";
+}
+
+// A condition the claim is evaluated under, or a quantifier whose bound
+// variables it may use.
+struct claim_scopet
+{
+  irept expr;
+  bool binds;
+};
+
+bool is_checked_bit_count(const irept &e)
+{
+  return (e.id() == "count_leading_zeros" ||
+          e.id() == "count_trailing_zeros") &&
+         e.get_sub().size() == 1 && e.find("#bounds_check").id() == "1";
+}
+
+// The assertion that the operand of @p e is non-zero, under @p scopes from the
+// outermost in.
+cbmc_instructiont bit_count_assertion(
+  const irept &e,
+  const std::vector<claim_scopet> &scopes,
+  const irept &location)
+{
+  const irept bool_ty("bool");
+  const irept &operand = e.get_sub()[0];
+  irept claim = mk_binary(
+    "notequal", bool_ty, operand, mk_bv_const(operand.find("type"), 0));
+  for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+  {
+    if (!scope->binds)
+    {
+      claim = mk_binary("=>", bool_ty, scope->expr, claim);
+      continue;
+    }
+    irept forall = scope->expr;
+    forall.id("forall");
+    forall.get_sub()[1] = claim;
+    claim = forall;
+  }
+
+  cbmc_instructiont assertion;
+  assertion.instr_type = 3; // CBMC ASSERT
+  assertion.code = get_nil_irep();
+  assertion.guard = claim;
+  assertion.source_location = location;
+  // A check, not the user's assertion: it must survive --no-assertions.
+  assertion.source_location.user_provided(false);
+  const bool leading = e.id() == "count_leading_zeros";
+  assertion.source_location.set(
+    "comment",
+    std::string("count ") + (leading ? "leading" : "trailing") +
+      " zeros is undefined for value zero");
+  assertion.source_location.set("property_class", "bit count");
+  return assertion;
+}
+
+// CBMC's goto-check asserts that the operand of a count_leading/trailing_zeros
+// marked #bounds_check is non-zero (goto_check_c.cpp, bounds_check_bit_count);
+// the binary carries only the flag. As there, each claim is guarded by the
+// && / || / ?: / ==> operands that decide whether the expression is evaluated,
+// so `x ? clz(x) : 32` raises nothing, and is universally quantified over the
+// variables of an enclosing forall/exists.
+void collect_bit_count_claims(
+  const irept &e,
+  std::vector<claim_scopet> &scopes,
+  const irept &location,
+  std::vector<cbmc_instructiont> &asserts)
+{
+  const irep_idt &id = e.id();
+  const irept::subt &ops = e.get_sub();
+  const irept bool_ty("bool");
+
+  if ((id == "forall" || id == "exists") && ops.size() == 2)
+  {
+    scopes.push_back({e, true});
+    collect_bit_count_claims(ops[1], scopes, location, asserts);
+    scopes.pop_back();
+    return;
+  }
+
+  if (id == "if" && ops.size() == 3)
+  {
+    collect_bit_count_claims(ops[0], scopes, location, asserts);
+    scopes.push_back({ops[0], false});
+    collect_bit_count_claims(ops[1], scopes, location, asserts);
+    scopes.back().expr = mk_unary("not", bool_ty, ops[0]);
+    collect_bit_count_claims(ops[2], scopes, location, asserts);
+    scopes.pop_back();
+    return;
+  }
+
+  if (id == "and" || id == "or" || id == "=>")
+  {
+    const std::size_t depth = scopes.size();
+    for (const irept &op : ops)
+    {
+      collect_bit_count_claims(op, scopes, location, asserts);
+      scopes.push_back({id == "or" ? mk_unary("not", bool_ty, op) : op, false});
+    }
+    scopes.resize(depth);
+    return;
+  }
+
+  for (const irept &op : ops)
+    collect_bit_count_claims(op, scopes, location, asserts);
+
+  if (is_checked_bit_count(e))
+    asserts.push_back(bit_count_assertion(e, scopes, location));
+}
+
+std::vector<cbmc_instructiont>
+bit_count_assertions(const cbmc_instructiont &ins)
+{
+  std::vector<cbmc_instructiont> asserts;
+  std::vector<claim_scopet> scopes;
+  collect_bit_count_claims(ins.code, scopes, ins.source_location, asserts);
+  collect_bit_count_claims(ins.guard, scopes, ins.source_location, asserts);
+  return asserts;
+}
+
 irept function_to_esbmc_irep(const cbmc_functiont &func)
 {
-  // CBMC numbers targets from 1 with a per-instruction target number; ESBMC
-  // uses the instruction's position. Build the reverse map over ALL
-  // instructions first (matching adapter.rs), then emit.
+  // CBMC numbers jump targets; ESBMC uses the position in the emitted program,
+  // which the dropped trace-io instructions and the inserted bit-count
+  // assertions both shift. A jump lands on the first assertion of its target.
+  // config.options predates the --no-standard-checks expansion, so read both.
+  const bool check_bit_count =
+    !config.options.get_bool_option("no-bounds-check") &&
+    !config.options.get_bool_option("no-standard-checks");
+  std::vector<std::vector<cbmc_instructiont>> asserts(func.instructions.size());
   std::map<unsigned, unsigned> target_revmap;
-  for (unsigned i = 0; i < func.instructions.size(); i++)
-    target_revmap[func.instructions[i].target_number] = i;
+  unsigned position = 0;
+  for (std::size_t i = 0; i < func.instructions.size(); ++i)
+  {
+    const cbmc_instructiont &ins = func.instructions[i];
+    target_revmap[ins.target_number] = position;
+    if (is_trace_io(ins))
+      continue;
+    if (check_bit_count)
+      asserts[i] = bit_count_assertions(ins);
+    position += asserts[i].size() + 1;
+  }
 
   irept result(irep_idt("goto-program"));
   // Byte extent per Java array payload symbol, populated at the allocation and
   // read by the ARRAY_SET that follows it. Function-local: JBMC emits the
   // allocate/assign/fill triple within a single function.
   std::unordered_map<std::string, irept> payload_extent;
-  for (const auto &ins : func.instructions)
+  for (std::size_t i = 0; i < func.instructions.size(); ++i)
   {
-    // __CPROVER_input/__CPROVER_output are trace-display annotations with no
-    // constraint semantics, and migrate_expr has no case for either. JBMC emits
-    // `input` for the entry point's arguments, so dropping only `output` left
-    // every Java main failing to migrate.
-    const irep_idt stmt =
-      ins.code.id() != "nil" ? ins.code.find("statement").id() : irep_idt();
-    const bool is_io = stmt == "output" || stmt == "input";
-    if (!is_io)
+    if (is_trace_io(func.instructions[i]))
+      continue;
+    for (const cbmc_instructiont &assertion : asserts[i])
       result.get_sub().push_back(instruction_to_esbmc_irep(
-        ins, target_revmap, func.name, payload_extent));
+        assertion, target_revmap, func.name, payload_extent));
+    result.get_sub().push_back(instruction_to_esbmc_irep(
+      func.instructions[i], target_revmap, func.name, payload_extent));
   }
   return result;
 }

@@ -69,6 +69,12 @@ protected:
   /// Whether the run needs the loop-invariant machinery.
   bool wants_loop_invariants() const;
 
+  /// --llm-invariants under a TS strategy: assume the proven invariants at
+  /// the loop heads, before the k-induction transform.
+  void seed_ts_with_llm_invariants(
+    goto_functionst &goto_functions,
+    const optionst &options);
+
   /// Synthesise the invariants when asked, then run the schema over them.
   void apply_loop_invariants(
     goto_functionst &goto_functions,
@@ -98,6 +104,10 @@ protected:
   int do_bmc_strategy(optionst &options, goto_functionst &goto_functions);
 
   int do_ts_strategy(optionst &options, goto_functionst &goto_functions);
+  int do_ts_fallback(
+    optionst &options,
+    goto_functionst &goto_functions,
+    const std::string &reason);
   bool ts_strategy_requested() const;
 
   int do_context_bound_deepening(
@@ -108,10 +118,13 @@ protected:
     optionst &options,
     goto_functionst &goto_functions);
 
+  bool
+  prepare_partial_order(optionst &options, goto_functionst &goto_functions);
   int do_partial_order(optionst &options, goto_functionst &goto_functions);
   int run_chosen_strategy(optionst &options, goto_functionst &goto_functions);
 
   int doit_k_induction_parallel();
+  int build_k_induction_child_program(optionst &options);
 
   tvt is_base_case_violated(
     optionst &options,
@@ -141,6 +154,7 @@ protected:
   /// True if any --binary input is a CBMC goto-binary (magic 0x7f 'G' 'B' 'F').
   bool has_cbmc_binary_input();
   bool has_kani_binary_input();
+  bool has_loop_invariant_binary_input();
   void default_kani_strategy();
 
   /// Synthesises ESBMC's "additions" (the __ESBMC_main entry wrapper and the
@@ -197,6 +211,13 @@ protected:
   /// --termination: the program with recurrent-state checks, and its loops.
   goto_functionst recurrent_state_program;
   std::vector<recurrent_state_loopt> recurrent_state_loops;
+
+  /// --ts-fallback bidirectional: the program k-induction ran on with
+  /// loop-entry flags, which the transition-system path drops (#10201).
+  goto_functionst ts_fallback_program;
+  /// --llm-pdr-cti: the flattened program, as the model is shown it.
+  std::string llm_pdr_program;
+  bool ts_fallback_inductive_step_unsound = false;
 
   // coverage mode
   bool is_coverage;

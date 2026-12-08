@@ -70,6 +70,16 @@ eigen_system real_eigen_system(const std::string &function, const matrix &m);
 // as its multiplicity.
 std::vector<double> symmetric_eigenvalues(const matrix &m);
 
+// symmetric_eigenvalues with orthonormal eigenvectors, vectors[k] belonging
+// to values[k].
+struct symmetric_system
+{
+  std::vector<double> values;
+  matrix vectors;
+};
+
+symmetric_system symmetric_eigen_system(const matrix &m);
+
 // Whether every eigenvalue of `m` is real (up to the separation the dense
 // routes need to tell a complex pair from a repeated real eigenvalue).
 bool has_real_spectrum(const matrix &m);

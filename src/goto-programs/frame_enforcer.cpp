@@ -68,14 +68,6 @@ expr2tc frame_enforcert::frame_baseline(
   return entry.snapshot_sym;
 }
 
-static const expr2tc &strip_typecasts(const expr2tc &e)
-{
-  const expr2tc *leaf = &e;
-  while (is_typecast2t(*leaf))
-    leaf = &to_typecast2t(*leaf).from;
-  return *leaf;
-}
-
 // The parameter a path is rooted at, and the field of *that* parameter the path
 // goes through: `o->sub->a` is rooted at `o` through `sub`. Recording that much
 // lets the per-field check hold every other field of `*o` unchanged, which is
@@ -536,7 +528,7 @@ frame_enforcert::collect_global_variables(const contextt &context)
 
   context.foreach_operand([&globals](const symbolt &s) {
     // Skip functions, types, and non-lvalue symbols
-    if (s.get_type().is_code() || s.is_type || !s.lvalue)
+    if (is_code_type(migrate_symbol_type(s)) || s.is_type || !s.lvalue)
       return;
 
     // Only process static lifetime variables (globals and static locals).

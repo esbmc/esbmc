@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check
+^ERROR: --partial-order does not support checking data races on a global array or struct whose address is taken yet, at file .*main\.c line 6 column 3 function t$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

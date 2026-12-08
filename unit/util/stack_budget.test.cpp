@@ -22,6 +22,7 @@ unsigned recurse(std::ptrdiff_t budget, unsigned limit, unsigned depth = 0)
   const walk_guardt guard;
   volatile char filler[512];
   filler[0] = static_cast<char>(depth);
+  static_cast<void>(filler[0]);
 
   if (guard.exceeded(budget) || depth == limit)
     return depth;

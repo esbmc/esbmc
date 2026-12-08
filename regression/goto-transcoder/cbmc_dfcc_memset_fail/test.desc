@@ -1,0 +1,5 @@
+CORE
+cbmc_dfcc_memset_fail.goto
+--binary
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +15 +buf\[0\] was overwritten$
+^VERIFICATION FAILED$

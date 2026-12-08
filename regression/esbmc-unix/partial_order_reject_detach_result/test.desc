@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support using the result of pthread_detach yet, at file .*main\.c line 12 column 11 function main$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

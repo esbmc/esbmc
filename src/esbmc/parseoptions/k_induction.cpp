@@ -161,6 +161,32 @@ static void report_base_case_end(
 }
 #endif
 
+/// Returns -1 when the child process can start its steps, otherwise the exit
+/// code it ends with.
+int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
+{
+  get_command_line_options(options);
+
+  if (get_goto_program(options, goto_functions))
+    return 6;
+
+  if (cmdline.isset("show-claims"))
+  {
+    const namespacet ns(context);
+    show_claims(ns, goto_functions);
+    return 0;
+  }
+
+  if (set_claims(goto_functions))
+    return 7;
+
+  if (
+    options.get_bool_option("partial-order") &&
+    prepare_partial_order(options, goto_functions))
+    return 1;
+  return -1;
+}
+
 // This is the parallel version of k-induction algorithm.
 // This is an old implementation and should be revisited sometime in the
 // future.
@@ -228,22 +254,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
   if (process_type != PARENT)
   {
-    // Get full set of options
-    get_command_line_options(options);
-
-    // Generate goto functions and set claims
-    if (get_goto_program(options, goto_functions))
-      return 6;
-
-    if (cmdline.isset("show-claims"))
-    {
-      const namespacet ns(context);
-      show_claims(ns, goto_functions);
-      return 0;
-    }
-
-    if (set_claims(goto_functions))
-      return 7;
+    const int status = build_k_induction_child_program(options);
+    if (status >= 0)
+      return status;
   }
 
   // Get max number of iterations
@@ -758,6 +771,8 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("no-unwinding-assertions", true);
   options.set_option("partial-loops", false);
   options.set_option("unwind", integer2string(k_step));
+  options.set_option("kind-base-cut-loops", "");
+  options.set_option("kind-base-cut-loops-running", "");
 
   bmct bmc(goto_functions, options, context);
 
@@ -769,10 +784,21 @@ tvt esbmc_parseoptionst::is_base_case_violated(
     // UNSAT for the exit code; it does not refute the base case.
     if (bmc.violates_only_the_abstraction())
       break;
+    // Lets the inductive step at this k use the claims as its hypothesis
+    // (see goto-symex/engine/inductive_claims.cpp).
+    options.set_option(
+      "kind-base-cut-loops",
+      integer2string(k_step) + ":" +
+        options.get_option("kind-base-cut-loops-running"));
     return tvt(tvt::TV_FALSE);
 
-  case P_SMTLIB:
   case P_ERROR:
+    // A larger k only needs more memory, so no later base case can finish.
+    if (bmc.ran_out_of_memory)
+      options.set_option("base-case-out-of-memory", true);
+    break;
+
+  case P_SMTLIB:
     break;
 
   case P_SATISFIABLE:

@@ -1,0 +1,4 @@
+CORE
+main.c
+--array-flattener
+^ERROR: --array-flattener does not support arrays of vectors$

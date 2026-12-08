@@ -211,6 +211,7 @@ Form a one-sentence hypothesis ("the wrong type is selected at line X because Y"
 
 ### A.4 Apply the minimal patch
 - Touch only the offending site. No drive-by refactoring or style changes.
+- When a function must come under the cyclomatic-complexity gate (`scripts/complexity/ccn_report.py`, modified CCN: a `switch` counts once), reuse before extracting: search the file, its module, `src/util` and `src/irep2` for an existing helper; expose one that exists elsewhere (out of an anonymous namespace, into a header); use existing members (`instructiont::is_target()`); restructure in place with a `switch`. Add a new function only when nothing reusable exists, and report what was searched.
 - Build with `ninja -C build`.
 - Re-run ESBMC on the original input — confirm the failure is gone.
 

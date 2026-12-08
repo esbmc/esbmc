@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 400 --no-unwinding-assertions
+^Symex completed in: [0-9.]+s \(5616 assignments\)$
+^VERIFICATION FAILED$

@@ -260,6 +260,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"python-no-fold",
       NULL,
       "Disable NumPy constant folding in the Python frontend"},
+     {"python-all-model-functions",
+      NULL,
+      "Convert every function of an imported operational model (numpy, "
+      "math, ...), not only those the program can reach"},
      {"python-math-ulps",
       boost::program_options::value<int>()->value_name("n"),
       "How many ulps a math or NumPy transcendental function's result may "
@@ -271,6 +275,10 @@ const struct group_opt_templ all_cmd_options[] = {
      {"nondet-str-length",
       boost::program_options::value<int>()->default_value(16)->value_name("nr"),
       "Set maximum length for non-deterministic strings (default is 16)"},
+     {"nondet-collection-size",
+      boost::program_options::value<int>()->value_name("nr"),
+      "Set the size bound of a nondet_list()/nondet_dict() call that gives "
+      "none (default is 8)"},
      {"python-typed-lists",
       NULL,
       "Keep a list whose every element is an int in an int64 array instead of "
@@ -609,10 +617,13 @@ const struct group_opt_templ all_cmd_options[] = {
      "Write the transition system to file as BTOR2 and stop"},
     {"ts-bmc", NULL, "Bounded model checking over the transition system"},
     {"ts-pdr", NULL, "IC3/PDR over the transition system"},
-    {"ts-no-fallback",
-     NULL,
-     "Report UNKNOWN instead of falling back when the program is not a "
-     "transition system"},
+    {"ts-fallback",
+     boost::program_options::value<std::string>()
+       ->default_value("none")
+       ->value_name("none|bmc|bidirectional"),
+     "When the program is not a transition system, or PDR is inconclusive: "
+     "report UNKNOWN (none), run BMC without the inductive step (bmc), or run "
+     "bidirectional k-induction (bidirectional)"},
     {"ts-no-live-filter",
      NULL,
      "Keep every havocked variable as state instead of slicing to the "
@@ -678,6 +689,28 @@ const struct group_opt_templ all_cmd_options[] = {
      "k-induction phase is selected. --check-vacuity applies to the whole run, "
      "so a program with no loop at all can still report UNKNOWN where it "
      "reported SUCCESSFUL; --no-vacuity-check turns it back off"},
+    {"llm-invariants",
+     NULL,
+     "Synthesise loop invariants with a language model: the command given by "
+     "--llm-command proposes invariants for every loop, and the claims they "
+     "fail are fed back to it. Implies --synthesise-loop-invariants, whose "
+     "havoc schema discharges them"},
+    {"llm-command",
+     boost::program_options::value<std::string>()->value_name("cmd"),
+     "Model command for --llm-invariants, run once per query and "
+     "split on spaces; it reads the conversation on stdin and writes its "
+     "answer to stdout, e.g. 'ollama run qwen2.5-coder'"},
+    {"llm-timeout",
+     boost::program_options::value<int>()->default_value(120)->value_name("s"),
+     "Seconds each model query may take"},
+    {"llm-max-rounds",
+     boost::program_options::value<int>()->default_value(3)->value_name("nr"),
+     "Model queries --llm-invariants makes before the "
+     "invariants found so far are kept, and --llm-pdr-cti makes in a run"},
+    {"llm-pdr-cti",
+     NULL,
+     "Under --ts-pdr, ask the --llm-command model for lemmas when PDR keeps "
+     "finding counterexamples to induction; only inductive ones are kept"},
     {"loop-frame-rule",
      NULL,
      "Enable frame rule for loop invariant checking "
@@ -700,8 +733,22 @@ const struct group_opt_templ all_cmd_options[] = {
     {"partial-order",
      NULL,
      "Encode concurrency as one formula that orders shared accesses, with no "
-     "context bound (prototype: accepts global scalars only, and verifies "
-     "no joins, locks, atomic sections or assumptions yet)"},
+     "context bound (prototype: accepts globals of scalar or array type, and "
+     "verifies no assumptions yet)"},
+    {"rounds",
+     boost::program_options::value<int>()->value_name("K"),
+     "With --partial-order, check only the executions in which the threads "
+     "take turns, in thread-number order, for at most K rounds"},
+    {"infer-rounds",
+     NULL,
+     "With --partial-order, check the executions in which the threads take "
+     "turns as --rounds does, with as many rounds as every execution of the "
+     "unwound program needs"},
+    {"spin-loop-reduction",
+     NULL,
+     "With --partial-order, drop each loop iteration that writes no shared "
+     "global and leaves the loop's locals unchanged, so a wait loop needs no "
+     "unwinding beyond its productive iterations"},
     {"context-bound",
      boost::program_options::value<int>()->default_value(-1)->value_name("nr"),
      "Limit number of context switches for each thread"},
@@ -797,7 +844,7 @@ const struct group_opt_templ all_cmd_options[] = {
     {"parallel-solving-threads",
      boost::program_options::value<int>()->value_name("n"),
      "Solve at most n VCCs at once under --parallel-solving (default: one "
-     "per hardware thread); each holds its own solver, so fewer threads use "
+     "per available CPU); each holds its own solver, so fewer threads use "
      "less memory"},
     {"no-symmetry-breaking",
      NULL,
@@ -942,6 +989,12 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Enable data races check and only focus on race checks to reduce "
      "thread interleaving"},
+    {"static-race-check",
+     NULL,
+     "Decide data-race freedom on the GOTO program, before any unwinding, "
+     "print the answer and exit (status 0: no data race, 2: unknown); it "
+     "answers no data race only when it can prove it, for executions free "
+     "of out-of-bounds accesses, and unknown otherwise"},
     {"lock-order-check", NULL, "Enable for lock acquisition ordering check"},
     {"atomicity-check", NULL, "Enable atomicity check at visible assignments"},
     {"uninitialised-vars-check",
@@ -1014,7 +1067,8 @@ const struct group_opt_templ all_cmd_options[] = {
      "normal verification run rather than instead of one"},
     {"conv-assert-to-assume",
      NULL,
-     "Convert assertions for bounds and pointer checks into assumptions"},
+     "Convert assertions for bounds, pointer and uninitialised-variable checks "
+     "into assumptions"},
     {"unknown-method-args-check",
      NULL,
      "Check pointer type arguments passed to the unknown function call"}}},
@@ -1236,12 +1290,9 @@ const struct group_opt_templ all_cmd_options[] = {
      "bypass and the --no-irep2-bodies escape hatch have been removed."},
     {"no-irep2-native-body",
      NULL,
-     "Convert function bodies through the whole-body legacy round-trip "
-     "instead of the IREP2-native goto_convert (esbmc/esbmc#4715). The native "
-     "path consumes code_*2t directly and inherits the statement location "
-     "onto value operands at consumption; a body containing an unsupported "
-     "construct falls back to the round-trip either way, so this is a "
-     "diagnostic escape hatch, not a semantic switch."}}},
+     "Deprecated no-op (accepted for backward compatibility). Function "
+     "bodies are always converted by the IREP2-native goto_convert; the "
+     "whole-body legacy fallback has been removed (esbmc/esbmc#4715)."}}},
   {"end", {{"", NULL, "End of options"}}},
   {"Hidden Options",
    {{"depth", boost::program_options::value<int>(), "Instruction"},

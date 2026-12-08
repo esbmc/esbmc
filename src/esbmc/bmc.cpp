@@ -36,15 +36,16 @@
 #include <goto-symex/symex_invariant.h>
 #include <goto-symex/trace/goto_trace.h>
 #include <goto-symex/equation/features.h>
+#include <goto-symex/equation/memory_model_rounds.h>
 #include <goto-symex/equation/memory_model_sc.h>
 #include <goto-symex/trace/sarif.h>
 #include <goto-symex/equation/symex_symmetry.h>
-#include <goto-symex/trace/xml_goto_trace.h>
 #include <langapi/language_util.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
 #include <solvers/smt/smt_conv.h>
 #include <sstream>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/irep/location.h>
@@ -166,23 +167,17 @@ static bool reports_multi_property_verdict(const optionst &options)
          !strategy_owns_property_table(options);
 }
 
-/// Record what a solver's UNSAT earned \p property. Only a proof needs backing:
-/// where withholds_proofs() says the phase cannot make one, the claim stays
-/// undecided. A vacuous discharge is not a proof but a diagnosis of the path,
-/// which a bounded round establishes as well as a conclusive one, so it is
-/// recorded either way -- and it has to be, since a k-step run reports the
-/// vacuity nowhere else.
+/// Record the proof a solver's UNSAT earned \p property, unless
+/// withholds_proofs() says the phase cannot make one, in which case the claim
+/// stays undecided.
 static void record_discharge(
   bool withhold_proofs,
   const std::string &property,
-  property_verdictt verdict,
-  const property_locationt &loc,
-  const std::string &note = "")
+  const property_locationt &loc)
 {
-  if (withhold_proofs && verdict == property_verdictt::Passed)
-    return;
-
-  goto_functionst::property_verdicts.record(property, verdict, loc, note);
+  if (!withhold_proofs)
+    goto_functionst::property_verdicts.record(
+      property, property_verdictt::Passed, loc);
 }
 
 /// The closing line of a report that does not account for every property.
@@ -225,6 +220,20 @@ static bool is_bounded_round(const optionst &options)
          strategy_owns_property_table(options);
 }
 
+/// --rounds K and --infer-rounds (K = 0) select the round model.
+static std::unique_ptr<ssa_step_algorithm>
+partial_order_memory_model(const optionst &opts, const namespacet &ns)
+{
+  const std::string rounds = opts.get_option("rounds");
+  if (!rounds.empty() || opts.get_bool_option("infer-rounds"))
+    return std::make_unique<memory_model_roundst>(
+      rounds.empty() ? 0 : std::stoul(rounds));
+  return std::make_unique<memory_model_sct>(
+    opts.get_bool_option("data-races-check"),
+    opts.get_bool_option("deadlock-check"),
+    &ns);
+}
+
 bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   : options(opts), context(_context), ns(context), program(funcs)
 {
@@ -246,7 +255,7 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   {
     const bool partial_order = opts.get_bool_option("partial-order");
     if (partial_order)
-      algorithms.emplace_back(std::make_unique<memory_model_sct>());
+      algorithms.emplace_back(partial_order_memory_model(opts, ns));
 
     // Run cache if user has specified the option
     if (
@@ -254,9 +263,12 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
       !options.get_bool_option("forward-condition") &&
       !options.get_bool_option("k-induction") &&
       !options.get_bool_option("ltl"))
-      // Store the set between runs
+      // --multi-property and --check-vacuity decide each claim alone, and an
+      // implied claim can differ from the one implying it there.
       algorithms.emplace_back(
-        std::make_unique<assertion_cache>(get_ssa_caching_db()));
+        std::make_unique<assertion_cache>(
+          !options.get_bool_option("multi-property") &&
+          !options.get_bool_option("check-vacuity")));
 
     // A shared read may observe a write after the last assertion.
     if (opts.get_bool_option("no-slice"))
@@ -367,14 +379,21 @@ static bool model_runs_invariant_havoc(
   const symex_target_equationt &eq,
   smt_convt &smt_conv)
 {
-  for (const auto &step : eq.SSA_steps)
-  {
-    if (step.is_assert() && !step.ignore)
-      return false;
-    if (runs_invariant_havoc(step, smt_conv))
-      return true;
-  }
-  return false;
+  bool decided = false, runs = false;
+  auto visit = [&](const symex_target_equationt::SSA_stept &step, bool kept) {
+    if (decided)
+      return;
+    if (step.is_assert() && kept)
+      decided = true;
+    else if (runs_invariant_havoc(step, smt_conv))
+      decided = runs = true;
+  };
+  eq.for_each_step(
+    [&](const symex_target_equationt::SSA_stept &step) {
+      visit(step, !step.ignore);
+    },
+    [&](const symex_target_equationt::SSA_stept &step) { visit(step, false); });
+  return runs;
 }
 
 // Attached to a claim downgraded from Failed to Unknown because the only trace
@@ -383,12 +402,13 @@ static const char *const weak_invariant_note =
   "loop invariant too weak to prove this claim: the counterexample is against "
   "the havoc abstraction, not a reachable state of the program";
 
-void bmct::record_satisfiable_claim(
+smt_convt &bmct::record_satisfiable_claim(
   const claim_slicer &claim,
   const property_locationt &loc,
   bool inductive_step,
   symex_target_equationt &local_eq,
-  smt_convt &smt_conv)
+  smt_convt &smt_conv,
+  std::unique_ptr<smt_convt> &entry_solver)
 {
   // Neither answer refutes the program. An inductive-step run starts from an
   // arbitrary state, and a claim downstream of a loop-invariant havoc is
@@ -408,30 +428,38 @@ void bmct::record_satisfiable_claim(
         property_verdictt::Unknown,
         loc,
         "inductive step could not prove this claim");
-    return;
+    return smt_conv;
   }
 
   // A claim downstream of the havoc is unknowable only while the abstraction
-  // admits an execution that avoids it (issues #7585, #10642).
+  // admits an execution that avoids it (issues #7585, #10642), and no run from
+  // the loop's entry state violates it (#11027).
+  std::unique_ptr<smt_convt> entry_model;
   if (
     claim.claim_after_invariant_havoc &&
     !is_loop_invariant_obligation(claim.claim_location) &&
     model_runs_invariant_havoc(local_eq, smt_conv) &&
-    check_claim_unsatisfiable(local_eq) != P_UNSATISFIABLE)
+    check_claim_unsatisfiable(local_eq) != P_UNSATISFIABLE &&
+    !(entry_model = solve_from_loop_entry(local_eq)))
   {
     weak_invariant_detected = true;
     goto_functionst::property_verdicts.record(
       claim.claim_key, property_verdictt::Unknown, loc, weak_invariant_note);
-    return;
+    return smt_conv;
   }
 
   goto_functionst::property_verdicts.record(
     claim.claim_key, property_verdictt::Failed, loc);
+  if (!entry_model)
+    return smt_conv;
+  entry_solver = std::move(entry_model);
+  return *entry_solver;
 }
 
 void bmct::record_violated_properties(
   smt_convt &smt_conv,
-  const symex_target_equationt &eq)
+  const symex_target_equationt &eq,
+  bool from_loop_entry)
 {
   // A subprocess SMT-LIB backend answers sat/unsat without necessarily being
   // able to produce a model (that is what --result-only buys there). Which
@@ -463,8 +491,8 @@ void bmct::record_violated_properties(
 
     const locationt &location = step.source.pc->location;
     const std::string description = id2string(step.comment);
-    const bool abstraction_derived =
-      seen_invariant_havoc && !is_loop_invariant_obligation(location);
+    const bool abstraction_derived = !from_loop_entry && seen_invariant_havoc &&
+                                     !is_loop_invariant_obligation(location);
     const bool weak_invariant =
       abstraction_derived && !invariant_refutes(eq, claim_index);
     if (weak_invariant)
@@ -486,16 +514,28 @@ void bmct::solve_past_the_abstraction(
   if (
     result != P_SATISFIABLE || options.get_bool_option("inductive-step") ||
     options.get_bool_option("forward-condition") ||
-    options.get_bool_option("smt-during-symex"))
+    options.get_bool_option("smt-during-symex") || !runtime_solver->has_model())
     return;
 
-  std::vector<symex_target_equationt::SSA_stept *> set_aside;
-  while (runtime_solver->has_model())
-  {
-    record_violated_properties(*runtime_solver, eq);
-    if (!violates_only_the_abstraction())
-      break;
+  record_violated_properties(*runtime_solver, eq);
+  if (!violates_only_the_abstraction())
+    return;
 
+  if (auto entry_model = solve_from_loop_entry(eq))
+  {
+    runtime_solver = std::move(entry_model);
+    record_violated_properties(*runtime_solver, eq, true);
+    return;
+  }
+  set_aside_abstraction_violations(eq);
+}
+
+void bmct::set_aside_abstraction_violations(symex_target_equationt &eq)
+{
+  std::vector<std::pair<symex_target_equationt::SSA_stept *, expr2tc>>
+    set_aside;
+  for (;;)
+  {
     const size_t before = set_aside.size();
     for (auto &step : eq.SSA_steps)
       if (
@@ -503,19 +543,30 @@ void bmct::solve_past_the_abstraction(
         !runtime_solver->l_get(step.cond_expr).is_true())
       {
         step.ignore = true;
-        set_aside.push_back(&step);
+        set_aside.emplace_back(&step, step.cond_expr);
       }
     if (set_aside.size() == before)
       break;
 
     std::unique_ptr<smt_convt> next(create_solver("", ns, options));
     if (run_decision_procedure(*next, eq) != P_SATISFIABLE)
+    {
+      // The model kept violates this batch, and its trace reads their
+      // cond_expr, which encoding them as set aside replaced with true.
+      for (size_t i = before; i < set_aside.size(); ++i)
+        set_aside[i].first->cond_expr = set_aside[i].second;
       break;
+    }
     runtime_solver = std::move(next);
+    if (!runtime_solver->has_model())
+      break;
+    record_violated_properties(*runtime_solver, eq);
+    if (!violates_only_the_abstraction())
+      break;
   }
 
-  for (auto *step : set_aside)
-    step->ignore = false;
+  for (auto &entry : set_aside)
+    entry.first->ignore = false;
 }
 
 void bmct::error_trace(smt_convt &smt_conv, const symex_target_equationt &eq)
@@ -760,12 +811,46 @@ void bmct::report_violation()
 /// found downstream of a loop-invariant havoc is then one the invariant itself
 /// forces, not an artefact of the abstraction (issues #7585, #10642).
 smt_resultt
-bmct::check_claim_unsatisfiable(symex_target_equationt &local_eq) const
+bmct::check_claim_unsatisfiable(const symex_target_equationt &eq) const
 {
+  // A copy: the encoding rewrites each claim's cond_expr, which the trace of
+  // the violating model reads back.
+  symex_target_equationt probe = eq;
   std::unique_ptr<smt_convt> solver(create_solver("", ns, options));
-  local_eq.convert(
-    *solver, symex_target_equationt::assertion_modet::Satisfiable);
+  probe.convert(*solver, symex_target_equationt::assertion_modet::Satisfiable);
   return solver->dec_solve();
+}
+
+/// A model violating a claim of \p eq with every loop-invariant havoc keeping
+/// the value the loop is entered with, or null when there is none. That run is
+/// the loop's first iteration, so such a model is a counterexample against the
+/// program rather than against the abstraction (#11027).
+std::unique_ptr<smt_convt>
+bmct::solve_from_loop_entry(symex_target_equationt &eq) const
+{
+  // Pinning the havoc'd value rather than replacing the step keeps its nondet
+  // symbol, which the trace and witnesses read, equal to the entry value.
+  symex_target_equationt probe = eq;
+  std::unique_ptr<smt_convt> solver(create_solver("", ns, options));
+  probe.convert(*solver);
+  for (const auto &step : probe.SSA_steps)
+    if (!step.ignore && !is_nil_expr(step.havoc_entry))
+      solver->assert_expr(equality2tc(step.lhs, step.havoc_entry));
+  if (solver->dec_solve() != P_SATISFIABLE)
+    return nullptr;
+
+  // The caller reads eq back against this model, so hand it what encoding the
+  // copy wrote into each step.
+  auto it = eq.SSA_steps.begin();
+  for (auto &step : probe.SSA_steps)
+  {
+    it->cond_expr = std::move(step.cond_expr);
+    if (step.output_data)
+      it->output_data->converted_output_args =
+        std::move(step.output_data->converted_output_args);
+    ++it;
+  }
+  return solver;
 }
 
 /// Whether the invariant leaves the claim at \p claim_index no way to be
@@ -791,24 +876,6 @@ smt_resultt bmct::check_vacuity(symex_target_equationt &local_eq) const
   local_eq.convert(
     *solver, symex_target_equationt::assertion_modet::PathReachable);
   return solver->dec_solve();
-}
-
-// True when a discharged claim is a candidate for vacuity probing. Vacuity
-// asks whether a claim held only because its path was dead, which is a
-// question about what the user meant to state -- so the probe is limited to
-// claims the user wrote. An auto-generated safety check (overflow, array
-// bounds, ...) discharged on an unreachable failure path is the intended
-// result, not a warning, and every correct program with bounded arithmetic
-// produces some (#5327). Naming the admitted claims rather than the rejected
-// ones also keeps a newly added built-in check from poisoning verdicts.
-// Excluded for a second reason: the loop-invariant pass's own synthetic
-// assertions sit under an ASSUME(false) terminator, so any claim after the
-// first loop's inductive step would always probe vacuous.
-static bool is_vacuity_probe_candidate(const std::string &claim_property)
-{
-  return claim_property == "assertion" ||
-         claim_property == "contract ensures" ||
-         claim_property == "assigns compliance";
 }
 
 static bool is_shown_in_program(const symex_target_equationt::SSA_stept &step)
@@ -1018,12 +1085,56 @@ void run_job_guarded(
   }
 }
 
-/// --parallel-solving-threads, or one thread per hardware thread.
+/// The CPUs this process may run on. hardware_concurrency() counts every
+/// online CPU on Linux, ignoring a taskset or BenchExec affinity mask.
+static size_t available_cpus()
+{
+#ifdef __linux__
+  cpu_set_t set;
+  if (sched_getaffinity(0, sizeof(set), &set) == 0)
+    return CPU_COUNT(&set);
+#endif
+  // hardware_concurrency() returns 0 when the count is unknown.
+  return std::max(1u, std::thread::hardware_concurrency());
+}
+
+/// --parallel-solving-threads, or one thread per available CPU.
 static size_t parallel_solving_threads(const optionst &options)
 {
   const std::string n = options.get_option("parallel-solving-threads");
-  return n.empty() ? std::thread::hardware_concurrency() : std::stoul(n);
+  return n.empty() ? available_cpus() : std::max(1, std::stoi(n));
 }
+
+/// One claim's view of a shared equation, for the slicers to write. It lives
+/// in its worker's buffer, whose capacity outlasts the job, so a job neither
+/// copies the equation nor allocates a step list. Emptied when the job ends,
+/// as it holds the equation's expressions.
+class claim_slice_buffert
+{
+public:
+  explicit claim_slice_buffert(const symex_target_equationt &eq)
+    : steps(buffer())
+  {
+    // Not left empty when an earlier fill threw.
+    steps.clear();
+    steps.reserve(eq.SSA_steps.size());
+    for (const auto &step : eq.SSA_steps)
+      steps.emplace_back(step);
+  }
+  ~claim_slice_buffert()
+  {
+    steps.clear();
+  }
+
+  std::vector<symex_target_equationt::sliced_stept> &steps;
+
+private:
+  static std::vector<symex_target_equationt::sliced_stept> &buffer()
+  {
+    thread_local std::vector<symex_target_equationt::sliced_stept> steps;
+    return steps;
+  }
+};
 
 /// Runs @p job on each element of @p jobs, in order, on the calling thread and
 /// up to @p max_threads - 1 helpers. A thread per job exhausted the
@@ -1041,6 +1152,11 @@ void run_on_worker_pool(
       job(jobs[k]);
   };
   const size_t threads = std::min(jobs.size(), max_threads);
+  log_debug(
+    "parallel-solving",
+    "Solving {} VCCs in parallel, worker threads: {}",
+    jobs.size(),
+    threads);
 #ifdef _WIN32
   std::vector<std::thread> pool;
   for (size_t h = 1; h < threads; ++h)
@@ -2261,6 +2377,79 @@ bool bmct::proves_loop_invariants() const
          proves_the_program();
 }
 
+bool bmct::probe_vacuity(
+  symex_target_equationt &eq,
+  const claim_slicer &claim,
+  bool warn)
+{
+  const smt_resultt result =
+    is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq);
+  const bool vacuous = result == P_UNSATISFIABLE;
+
+  std::lock_guard lock(vacuity_mutex);
+  vacuity_probet &probe =
+    vacuity_probes[{claim.claim_key, claim.claim_instance}];
+  probe.claim = claim.claim_cstr;
+  probe.loc = claim.claim_ploc;
+  probe.warn |= warn;
+  probe.vacuous |= vacuous;
+  // --slice-assumes drops assumptions the path depends on.
+  probe.reached |=
+    result == P_SATISFIABLE && !options.get_bool_option("slice-assumes");
+  return vacuous;
+}
+
+void bmct::note_live_claims(const symex_target_equationt &eq)
+{
+  if (!options.get_bool_option("check-vacuity"))
+    return;
+  std::lock_guard lock(vacuity_mutex);
+  for (const auto &step : eq.SSA_steps)
+    if (step.is_assert() && !step.instance.empty())
+      live_claims.insert(
+        property_key(*step.source.pc, id2string(step.comment)));
+}
+
+bool bmct::is_dead_copy(const claim_slicer &claim) const
+{
+  // #11368: symex gives such a copy no instance.
+  return options.get_bool_option("check-vacuity") &&
+         claim.claim_instance.empty();
+}
+
+void bmct::report_vacuous_claims()
+{
+  static const std::string causes =
+    "possible causes include an over-constrained loop invariant, requires "
+    "clause, or upstream assume";
+  std::set<std::string> reported;
+  for (const auto &[id, probe] : vacuity_probes)
+  {
+    const std::string &key = id.first;
+    if (
+      !probe.vacuous || probe.reached ||
+      (id.second.empty() && live_claims.count(key)) ||
+      !reported.insert(key).second)
+      continue;
+
+    vacuity_detected = true;
+    if (probe.warn)
+      log_warning(
+        "Vacuous discharge: claim '{}' has unsatisfiable path assumptions; "
+        "{}.",
+        probe.claim,
+        causes);
+    else
+      // Recorded even where proofs are withheld: a k-step run reports the
+      // vacuity nowhere else.
+      goto_functionst::property_verdicts.record(
+        key,
+        property_verdictt::Unknown,
+        probe.loc,
+        "vacuous discharge: path assumptions are unsatisfiable; " + causes);
+  }
+}
+
 bool bmct::proves_the_program() const
 {
   return !vacuity_detected && !ltl_uninstrumented && run_fully_proved(options);
@@ -2376,10 +2565,34 @@ void bmct::report_result(smt_resultt &res)
   }
 }
 
+void bmct::write_pending_sarif()
+{
+  if (
+    dead_store_sarif_written ||
+    (dead_store_advisories.empty() && sarif_violation_list.empty()) ||
+    options.get_option("sarif-output").empty())
+    return;
+  sarif_violation_report(options, sarif_violation_list, dead_store_advisories);
+  dead_store_sarif_written = true;
+}
+
+void bmct::record_sarif_violations(const goto_tracet &trace, bool is_goto_cov)
+{
+  if (is_goto_cov || options.get_option("sarif-output").empty())
+    return;
+  std::lock_guard lock(sarif_violation_mutex);
+  for (auto &v : sarif_violations(trace))
+    if (
+      std::find(sarif_violation_list.begin(), sarif_violation_list.end(), v) ==
+      sarif_violation_list.end())
+      sarif_violation_list.push_back(std::move(v));
+}
+
 smt_resultt bmct::start_bmc()
 {
   std::shared_ptr<symex_target_equationt> eq;
   smt_resultt res = run(eq);
+  report_vacuous_claims();
 
   // The dead-code advisory is emitted here, once, rather than from
   // report_coverage inside multi_property_check: that runs per thread
@@ -2440,14 +2653,7 @@ smt_resultt bmct::start_bmc()
   // emission. Emit an advisory-only SARIF document here if none was written
   // with a trace, so the advisory is not silently dropped (the textual
   // advisory prints unconditionally in the driver).
-  if (
-    !dead_store_sarif_written && !dead_store_advisories.empty() &&
-    !options.get_option("sarif-output").empty())
-  {
-    goto_tracet empty_trace;
-    sarif_goto_trace(options, ns, empty_trace, dead_store_advisories);
-    dead_store_sarif_written = true;
-  }
+  write_pending_sarif();
 
   if (symex)
   {
@@ -2492,14 +2698,6 @@ static void prepare_property_verdicts(const optionst &options)
     goto_functionst::property_verdicts.begin_round();
 }
 
-/// The assertion cache keys on SSA names, which another interleaving or
-/// another k reuses with different definitions (#10276).
-static void clear_assertion_cache(const optionst &options)
-{
-  if (!options.get_bool_option("no-cache-asserts"))
-    get_ssa_caching_db().clear();
-}
-
 smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
 {
   symex->options.set_option("unwind", options.get_option("unwind"));
@@ -2510,10 +2708,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   report_incomplete = false;
 
   if (options.get_bool_option("schedule"))
-  {
-    clear_assertion_cache(options);
     return run_thread(eq);
-  }
 
   // Under --multi-property a violation no longer ends the run: a property
   // after the violated one may only be reachable in a later interleaving, and
@@ -2531,8 +2726,6 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   {
     if (++interleaving_number > 1)
       log_status("Thread interleavings {}", interleaving_number);
-
-    clear_assertion_cache(options);
 
     fine_timet bmc_start = current_time();
     res = run_thread(eq);
@@ -2841,6 +3034,8 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     {
       a->run(eq->SSA_steps);
       ignored += a->ignored();
+      solver_result.total_claims += a->claims_added();
+      solver_result.remaining_claims += a->claims_added();
     }
 
     // Count remaining assertions after all algorithms have run
@@ -2852,6 +3047,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     }
 
     seed_property_verdicts(*eq);
+    note_live_claims(*eq);
 
     if (
       options.get_bool_option("program-only") ||
@@ -2965,15 +3161,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
         if (!is_vacuity_probe_candidate(keeper.claim_property))
           continue;
 
-        if (check_vacuity(vac_eq) == P_UNSATISFIABLE)
-        {
-          log_warning(
-            "Vacuous discharge: claim '{}' has unsatisfiable path "
-            "assumptions; possible causes include an over-constrained loop "
-            "invariant, requires clause, or upstream assume.",
-            keeper.claim_cstr);
-          vacuity_detected = true;
-        }
+        probe_vacuity(vac_eq, keeper, /*warn=*/true);
       }
     }
 
@@ -2995,6 +3183,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
   catch (std::bad_alloc &)
   {
     log_error("Out of memory\n");
+    ran_out_of_memory = true;
     return P_ERROR;
   }
 }
@@ -3299,11 +3488,8 @@ static void prioritize_source_claims(
       ++counter;
       if (counter > remaining_claims)
         break;
-      const std::string file = step.source.pc->location.get_file().as_string();
-      const bool is_library =
-        file.find("c2goto/library") != std::string::npos ||
-        file.find("/library/") != std::string::npos;
-      is_user[counter] = !is_library;
+      is_user[counter] = !file_operations::is_model_source(
+        step.source.pc->location.get_file().as_string());
     }
     std::stable_sort(jobs.begin(), jobs.end(), [&is_user](size_t a, size_t b) {
       return is_user[a] && !is_user[b];
@@ -3416,10 +3602,12 @@ smt_resultt bmct::multi_property_check(
   smt_convt &runtime_solver,
   unsigned int truncated_loops)
 {
+  if (options.get_bool_option("generate-pytest-testcase"))
+    pytest_gen.record_input_names(eq);
+
   // Initial values
   smt_resultt final_result = P_UNSATISFIABLE;
   std::mutex result_mutex;
-  std::atomic<size_t> ce_counter{0};
   // How many claims this run has decided (a solver verdict came back), for the
   // partial report of a loop that did not finish.
   std::atomic<size_t> decided_claims{0};
@@ -3547,7 +3735,7 @@ smt_resultt bmct::multi_property_check(
    * 3. Generate a Counter-Example (or Witness)
    *
    * This job also affects the environment by using:
-   * - &ce_counter: for generating the Counter Example file name
+   * - ce_counter: for generating the Counter Example file name
    * - &final_result: if the current instance is SAT, then we known that the
    * current k contains a bug
    *
@@ -3556,7 +3744,6 @@ smt_resultt bmct::multi_property_check(
    */
   auto job_function = [this,
                        &eq,
-                       &ce_counter,
                        &decided_claims,
                        &final_result,
                        &result_mutex,
@@ -3599,8 +3786,7 @@ smt_resultt bmct::multi_property_check(
         return;
     }
 
-    // Since this is just a copy, we probably don't need a lock
-    symex_target_equationt local_eq = eq;
+    claim_slice_buffert slice(eq);
 
     // Set up the current claim and disable slice info output.
     // `is_goto_cov` flips claim_slicer's `claim_msg` source: in goto-cov
@@ -3614,7 +3800,7 @@ smt_resultt bmct::multi_property_check(
     // signature (PR #4330 review).
     const bool is_goto_cov = is_cov_run || is_dead_code;
     claim_slicer claim(i, false, is_goto_cov, ns);
-    claim.run(local_eq.SSA_steps);
+    claim.run(slice.steps);
 
     const property_locationt &claim_ploc = claim.claim_ploc;
     const std::string claim_class =
@@ -3664,14 +3850,16 @@ smt_resultt bmct::multi_property_check(
     if (!options.get_bool_option("no-slice"))
     {
       symex_slicet slicer(options);
-      slicer.run(local_eq.SSA_steps);
+      slicer.run(slice.steps);
     }
 
     if (options.get_bool_option("ssa-features-dump"))
     {
       ssa_features features;
-      features.run(local_eq.SSA_steps);
+      features.run_on(slice.steps);
     }
+
+    symex_target_equationt local_eq(eq, slice.steps);
 
     std::string cone_key;
     bool cached_proof = false;
@@ -3683,11 +3871,7 @@ smt_resultt bmct::multi_property_check(
                                cone_key,
                                cached_proof))
     {
-      record_discharge(
-        withhold_proofs,
-        claim.claim_key,
-        property_verdictt::Passed,
-        claim_ploc);
+      record_discharge(withhold_proofs, claim.claim_key, claim_ploc);
 
       // A reused proof has to leave the run in the state a fresh one would,
       // or a warm k-induction / --incremental-bmc run keeps re-symexing the
@@ -3782,9 +3966,7 @@ smt_resultt bmct::multi_property_check(
       options.get_bool_option("check-vacuity") &&
       is_vacuity_probe_candidate(claim.claim_property))
     {
-      is_vacuous = (check_vacuity(local_eq) == P_UNSATISFIABLE);
-      if (is_vacuous)
-        vacuity_detected = true;
+      is_vacuous = probe_vacuity(local_eq, claim, /*warn=*/false);
     }
 
     proof_cache_store(
@@ -3808,17 +3990,16 @@ smt_resultt bmct::multi_property_check(
     if (!is_cov_silent)
     {
       if (solver_result == P_UNSATISFIABLE)
-        record_discharge(
-          withhold_proofs,
-          claim.claim_key,
-          is_vacuous ? property_verdictt::Unknown : property_verdictt::Passed,
-          claim_ploc,
-          is_vacuous ? "vacuous discharge: path assumptions are unsatisfiable; "
-                       "possible causes include an over-constrained loop "
-                       "invariant, requires clause, or upstream assume"
-                     : "");
+      {
+        // report_vacuous_claims() records a vacuous one.
+        if (!is_vacuous)
+          record_discharge(withhold_proofs, claim.claim_key, claim_ploc);
+      }
       else if (solver_result == P_SATISFIABLE)
-        record_satisfiable_claim(claim, claim_ploc, is, local_eq, *solver_ptr);
+      {
+        solver_ptr = &record_satisfiable_claim(
+          claim, claim_ploc, is, local_eq, *solver_ptr, new_solver);
+      }
       else
       {
         // No answer at all. A coverage run suppresses the verdict that would
@@ -4009,6 +4190,7 @@ smt_resultt bmct::multi_property_check(
           generate_html_report(witness_id, ns, w.trace, options);
         if (want_json)
           generate_json_report(witness_id, ns, w.trace);
+        record_sarif_violations(w.trace, is_goto_cov);
         if (want_pytest)
           pytest_gen.collect(local_eq, *solver_ptr);
         if (want_ctest)

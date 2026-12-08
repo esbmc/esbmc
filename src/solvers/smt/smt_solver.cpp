@@ -244,6 +244,27 @@ static void replace_name_in_body(
   });
 }
 
+/** Build a struct whose leaf members are fresh scalar symbols, appending the
+ *  leaves to @p leaves. A solver that flattens tuples cannot bind a struct
+ *  directly, so a quantifier binds the leaves instead. */
+static expr2tc make_bound_struct(
+  const type2tc &type,
+  size_t &counter,
+  std::vector<expr2tc> &leaves)
+{
+  if (!is_struct_type(type))
+  {
+    expr2tc leaf =
+      symbol2tc(type, fmt::format("__ESBMC_quantifier_{}", counter++));
+    leaves.push_back(leaf);
+    return leaf;
+  }
+  std::vector<expr2tc> members;
+  for (const type2tc &member_type : to_struct_type(type).members)
+    members.push_back(make_bound_struct(member_type, counter, leaves));
+  return constant_struct2tc(type, members);
+}
+
 /** Recursively expand any symbol in @p e that is a key in @p defs, replacing
  *  it with (a clone of) its associated forall/exists expression.  This
  *  inlines nested quantifier bodies so that replace_name_in_body can
@@ -308,6 +329,9 @@ void smt_solver_baset::pop_ctx()
   });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
+  std::erase_if(stored_fp_bits, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   std::erase_if(
     flattened, [this](const auto &kv) { return kv.second.level >= ctx_level; });
   for (auto &[value, flattens] : flattened_values)
@@ -317,11 +341,15 @@ void smt_solver_baset::pop_ctx()
     flattened_values, [](const auto &kv) { return kv.second.empty(); });
   std::erase_if(
     ptr_flow, [this](const auto &kv) { return kv.second.first >= ctx_level; });
+  std::erase_if(stored_pointer_bits, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   if (base_addrspace_tied && *base_addrspace_tied >= ctx_level)
     base_addrspace_tied.reset();
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
   pop_entries(int_to_ptr_objects, ctx_level, &int_to_ptr_objectt::closed_at);
   pop_entries(object_layouts, ctx_level, &object_layoutt::laid_out_at);
+  pop_entries(lazy_layouts, ctx_level, &lazy_layoutt::asserted_at);
   if (layout_needed_at && *layout_needed_at >= ctx_level)
     layout_needed_at.reset();
   pop_entries(ptr_eq_sites, ctx_level, &ptr_eq_sitet::closed_at);
@@ -367,7 +395,10 @@ smt_astt smt_solver_baset::convert_extract(const extract2t &ex)
   if (!int_encoding)
     return mk_extract(a, ex.upper, ex.lower);
 
-  // Euclidean div and mod read a negative value's two's complement bits.
+  // Bits [upper:lower] of a are (a div 2^lower) mod 2^width. Euclidean div and
+  // mod make this read a negative value's two's complement bits, e.g. bits
+  // [3:1] of -5 (0b11111011) are 0b101 = 5: -5 div 2 = -3, -3 mod 8 = 5.
+  // Truncating division would give -2 and then 6.
   smt_astt shifted = mk_div(a, mk_smt_int(BigInt::power2(ex.lower)));
   return mk_mod(shifted, mk_smt_int(BigInt::power2(width)));
 }
@@ -458,6 +489,19 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
 
   if (auto it = fp_bits.find(side2); it != fp_bits.end())
     fp_bits.insert({side1, {it->second.first, ctx_level}});
+
+  if (
+    is_symbol2t(eq.side_1) && is_with2t(eq.side_2) && is_array_type(eq.side_1))
+  {
+    const with2t &with = to_with2t(eq.side_2);
+    const type2tc &subtype = to_array_type(eq.side_1->type).subtype;
+    if (is_floatbv_type(subtype))
+      if (
+        auto it = fp_bits.find(convert_ast(with.update_value));
+        it != fp_bits.end())
+        stored_fp_bits[index2tc(subtype, eq.side_1, with.update_field)] = {
+          it->second.first, ctx_level};
+  }
 
   // Put that into the smt cache, thus preserving the value of the assigned
   // symbols. IMPORTANT: the cache is now a fundamental part of how some
@@ -654,6 +698,42 @@ smt_astt smt_solver_baset::convert_eq(
   if (is_floatbv_type(side1) && is_floatbv_type(side2) && !int_encoding)
     return fp_api->mk_smt_fpbv_eq(a1, a2);
   return a1->eq(this, a2);
+}
+
+/// k when a / b divides by the constant b = 2^k with 0 < k < w-1, w the
+/// width of both operands, otherwise 0.
+static unsigned
+sdiv_pow2_exponent(const expr2tc &divisor, smt_astt a, smt_astt b)
+{
+  const unsigned w = a->sort->get_data_width();
+  if (!is_constant_int2t(divisor) || b->sort->get_data_width() != w)
+    return 0;
+  const BigInt &v = to_constant_int2t(divisor).value;
+  unsigned k = 1;
+  BigInt p = 2;
+  for (; p < v; p *= 2)
+    ++k;
+  return p == v && k + 1 < w ? k : 0;
+}
+
+/// a + 2^k - 1 for negative a, a otherwise: the bias that makes an
+/// arithmetic shift by k (0 < k < w-1) round toward zero, so signed / and %
+/// by 2^k need no divider (#9224).
+static smt_astt sdiv_pow2_biased(smt_solver_baset &s, smt_astt a, unsigned k)
+{
+  const unsigned w = a->sort->get_data_width();
+  smt_astt sign = s.mk_bvashr(a, s.mk_smt_bv(BigInt(w - 1), a->sort));
+  return s.mk_bvadd(a, s.mk_bvlshr(sign, s.mk_smt_bv(BigInt(w - k), a->sort)));
+}
+
+static smt_astt
+mk_sdiv(smt_solver_baset &s, const expr2tc &divisor, smt_astt a, smt_astt b)
+{
+  const unsigned k = sdiv_pow2_exponent(divisor, a, b);
+  if (!k)
+    return s.mk_bvsdiv(a, b);
+  return s.mk_bvashr(
+    sdiv_pow2_biased(s, a, k), s.mk_smt_bv(BigInt(k), a->sort));
 }
 
 smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
@@ -932,7 +1012,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     else
     {
       assert(is_signedbv_type(d.side_1) && is_signedbv_type(d.side_2));
-      a = mk_bvsdiv(args[0], args[1]);
+      a = mk_sdiv(*this, d.side_2, args[0], args[1]);
     }
     break;
   }
@@ -1427,9 +1507,15 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       // Raise 2^shift, then multiply first operand by that value. If it's
       // negative, what to do? FIXME.
-      smt_astt powval = int_shift_op_array->select(this, shl.side_2);
-      args[1] = powval;
-      a = mk_mul(args[0], args[1]);
+      // The table stops at 2^63; a constant count past it is a real power
+      // (#11173). A symbolic count keeps the table, as a power of one is a
+      // nonlinear term every shift would carry.
+      if (
+        is_constant_int2t(shl.side_2) &&
+        to_constant_int2t(shl.side_2).value >= 64)
+        a = mk_shl(args[0], args[1]);
+      else
+        a = mk_mul(args[0], int_shift_op_array->select(this, shl.side_2));
     }
     else
     {
@@ -1836,8 +1922,18 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     // original SSA symbol would be wrong whenever it already has a
     // concrete value in the smt_cache (e.g. a loop counter reused as a
     // quantifier variable); a fresh name is always unassigned.
-    const expr2tc bound_symbol = symbol2tc(
-      symbol->type, fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
+    std::vector<expr2tc> bound_leaves;
+    expr2tc bound_symbol;
+    if (is_struct_type(symbol->type) && owned_tuple_api)
+      bound_symbol =
+        make_bound_struct(symbol->type, quantifier_counter, bound_leaves);
+    else
+    {
+      bound_symbol = symbol2tc(
+        symbol->type,
+        fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
+      bound_leaves.push_back(bound_symbol);
+    }
 
     // Inline any nested forall/exists definition so that
     // replace_name_in_body can substitute `bound_symbol` for the outer
@@ -1848,9 +1944,14 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     expand_quantifier_defs_in(expanded, forall_defs_);
 
     replace_name_in_body(symbol, bound_symbol, expanded);
+    if (!is_symbol2t(bound_symbol))
+      if (expr2tc simplified = expanded->simplify(); !is_nil_expr(simplified))
+        expanded = simplified;
 
-    a = mk_quantifier(
-      is_forall2t(expr), {convert_ast(bound_symbol)}, convert_ast(expanded));
+    std::vector<smt_astt> bound_asts;
+    for (const expr2tc &leaf : bound_leaves)
+      bound_asts.push_back(convert_ast(leaf));
+    a = mk_quantifier(is_forall2t(expr), bound_asts, convert_ast(expanded));
     break;
   }
   case expr2t::array_lambda_id:
@@ -1917,6 +2018,13 @@ smt_solver_baset::convert_modulus(const modulus2t &m, smt_astt a, smt_astt b)
   assert(is_bv_type(m.side_1) && is_bv_type(m.side_2));
   const bool both_unsigned =
     is_unsignedbv_type(m.side_1) && is_unsignedbv_type(m.side_2);
+  if (const unsigned k = both_unsigned ? 0 : sdiv_pow2_exponent(m.side_2, a, b))
+  {
+    const BigInt mask =
+      BigInt::power2(a->sort->get_data_width()) - BigInt::power2(k);
+    return mk_bvsub(
+      a, mk_bvand(sdiv_pow2_biased(*this, a, k), mk_smt_bv(mask, a->sort)));
+  }
   if (divided_operand_pairs.count({m.side_1, m.side_2}))
   {
     smt_astt quot = both_unsigned ? mk_bvudiv(a, b) : mk_bvsdiv(a, b);
@@ -2868,9 +2976,7 @@ static expr2tc size_constant(const BigInt &v)
   return constant_int2tc(bits == width ? size_type2() : get_uint_type(bits), v);
 }
 
-/* The distance between consecutive elements of type @p row in a flattened
- * array: 1 for a scalar, the product of the padded extents for an array. */
-static expr2tc row_stride(const type2tc &row)
+expr2tc row_stride(const type2tc &row)
 {
   BigInt constant = 1;
   expr2tc variable;
@@ -3263,6 +3369,9 @@ smt_astt smt_solver_baset::convert_array_index(const expr2tc &expr)
 
   smt_astt a = convert_ast(src_value);
   a = a->select(this, newidx);
+
+  if (auto it = stored_fp_bits.find(expr); it != stored_fp_bits.end())
+    fp_bits.insert({a, {it->second.first, ctx_level}});
 
   const type2tc &arrsubtype =
     is_vector_type(index.source_value->type)

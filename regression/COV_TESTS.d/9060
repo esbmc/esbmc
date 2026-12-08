@@ -1,2 +1,4 @@
 regression/esbmc/github_9060
 regression/esbmc/github_9060_fail
+regression/esbmc/github_9060_return
+regression/esbmc/github_9060_return_fail

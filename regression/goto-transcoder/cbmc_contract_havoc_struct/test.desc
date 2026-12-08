@@ -1,0 +1,4 @@
+CORE
+cbmc_contract_havoc_struct.goto
+--binary
+^VERIFICATION SUCCESSFUL$

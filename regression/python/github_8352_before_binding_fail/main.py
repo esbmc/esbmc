@@ -7,4 +7,4 @@ class A:
 
 o = cls()
 cls = A
-assert o.m() == 1
+assert isinstance(o, A)

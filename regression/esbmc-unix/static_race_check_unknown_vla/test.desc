@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-race-check
+^Static race check: unknown, an assignment to an unsupported lvalue

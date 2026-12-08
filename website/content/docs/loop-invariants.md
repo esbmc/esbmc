@@ -94,6 +94,13 @@ havoc is reported `UNKNOWN` (`loop invariant too weak`), while the same claim
 on the k-induction branch is still reported `FAILED` when a real execution
 violates it ([#10652](https://github.com/esbmc/esbmc/pull/10652)).
 
+A loop that a jump from outside enters past its head gets neither branch: the
+entry would bypass the base case while Branch 2 assumes the invariant at the
+next head. ESBMC drops its invariants with `loop invariant at <location> not
+used: a jump from outside the loop enters it past its head`, and the loop is
+verified as if it were not annotated
+([#11212](https://github.com/esbmc/esbmc/pull/11212)).
+
 ### `--loop-invariant-check` — Havoc Abstraction Mode
 
 Applies the classic Hoare rule, replacing the annotated loop with:
@@ -166,7 +173,12 @@ Three caveats:
   instead of claiming a proof. Such a loop is left to the unwinder, with a
   warning — `loop invariant at <location> not checked beyond its base case: the
   loop writes through a pointer the havoc cannot cover` — and its base case is
-  still checked, since that runs from the concrete pre-loop state.
+  still checked, since that runs from the concrete pre-loop state. A loop that a
+  jump from outside enters past its head (a `goto` into the body, or a rotated
+  loop entered at its test) is declined the same way, with a warning ending `a
+  jump from outside the loop enters it past its head, bypassing the havoc`, and
+  needs an `--unwind` bound that covers it
+  ([#11199](https://github.com/esbmc/esbmc/pull/11199)).
 - Cutting the loop establishes **partial correctness** only: termination is not
   proved. Use `--termination` separately if you need it.
 
@@ -266,7 +278,10 @@ loops requires further refinement.
 
 **Manual Invariant Specification:** Outside
 [`--synthesise-loop-invariants`](#synthesising-invariants-for-affine-loops),
-which covers one loop shape, users must write the invariants themselves. ESBMC
+which covers one loop shape, and
+[`--llm-invariants`](#synthesising-invariants-with-a-language-model), which
+needs an LLM build and a model command, users must write the invariants
+themselves. ESBMC
 does not infer or validate an invariant before verification. An incorrect
 invariant leads to a failed base-case assertion in `--loop-invariant` mode, or
 an undecided claim in `--loop-invariant-check` mode.
@@ -391,6 +406,102 @@ Declined outright:
 Decrementing loops and comparisons other than `<` / `<=` are not recognised. The
 restrictions and the design constraint they follow from are documented in
 `src/goto-programs/goto_invariant_synthesis.h`.
+
+## Synthesising Invariants with a Language Model
+
+```sh
+esbmc file.c --llm-invariants --llm-command "ollama run qwen2.5-coder"
+```
+
+The flag needs ESBMC built with `-DENABLE_LLM=On`.
+
+`--llm-invariants` asks a language model for the invariants of every loop, not
+only affine ones. ESBMC renders the GOTO program as C-like text, with each loop
+labelled (`main L1`) and the variables it modifies listed, and asks the model
+for one conjunct per line. Each conjunct is attached as its own invariant and
+checked with the `--loop-invariant-check` schema: a conjunct that does not hold
+when the loop is first reached, or is not preserved by one iteration, is dropped,
+and the rest are checked again until all survivors are inductive. The model is
+then told which conjuncts were dropped and why, which are kept, and which
+assertions are still unproved, and is asked for more. The rounds stop once no
+assertion is left unproved, when a real violation is found, or after
+`--llm-max-rounds`. The survivors are then attached as loop invariants, and the
+final run checks them again with the `--loop-invariant-check` schema and gives
+the verdict, so a wrong answer can cost a proof but never fake one. The affine
+synthesiser of the previous section does not run under `--llm-invariants`.
+
+```c
+#include <assert.h>
+
+unsigned nondet_uint(void);
+
+int main(void)
+{
+  unsigned n = nondet_uint();
+  unsigned i = 0, x = 0, y = 0;
+
+  while (i < n)
+  {
+    if (i % 2 == 0)
+      x++;
+    else
+      y++;
+    i++;
+  }
+
+  assert(x + y == n);
+  return 0;
+}
+```
+
+The branch in the body puts this loop out of reach of the affine synthesiser.
+With a model that first answers `x + y == i`, a wrong `x == y` and an
+unparsable `foo(i)`, the call is rejected before checking, `x == y` is dropped,
+the feedback says the assertion is still unproved, and the model adds
+`i <= n`:
+
+```
+LLM loop invariants: round 1, asking the model
+LLM loop invariants: 1 of 2 candidate conjunct(s) are inductive
+LLM loop invariants: round 2, asking the model
+LLM loop invariants: 2 of 2 candidate conjunct(s) are inductive
+Synthesised loop invariants for 1 loop
+...
+VERIFICATION SUCCESSFUL
+```
+
+This run is pinned as `regression/llm/llm_loop_invariant_cegis`, with a
+scripted `model.py` standing in for the model.
+
+**The model command.** ESBMC runs `--llm-command` once per round, writes the
+conversation to its stdin as `system: ...`, `user: ...` lines ending in
+`assistant: `, and reads the answer from its stdout. A non-zero exit, or no
+answer within `--llm-timeout` seconds (default 120), skips the round with a
+warning. The command is split on spaces without shell quoting, so wrap anything
+more involved in a script:
+
+```sh
+#!/bin/sh
+exec claude -p --model haiku --tools "" --no-session-persistence
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--llm-command cmd` | required | the model command |
+| `--llm-timeout s` | 120 | seconds each model query may take |
+| `--llm-max-rounds n` | 3 | model queries before the invariants found so far are kept |
+| `--verbosity llm:9` | | print each raw model answer |
+
+`--llm-invariants` implies `--synthesise-loop-invariants` and so inherits its
+implied options and its conflicts. It synthesises nothing for a program that
+can reach `__ESBMC_spawn_thread` or already carries a loop invariant, and
+nothing under `--k-induction`, whose transform has already rewritten the loop
+heads.
+
+**Limitation.** A loop the model is not shown, such as one in a hidden library
+body or one formed by recursion, is unwound only once while the conjuncts are
+checked. A conjunct can then pass that check and fail in the final run, which
+reports `FAILED` on the invariant's claim rather than on a reachable bug.
 
 ## Loop Frame Rule (`--loop-frame-rule`)
 

@@ -106,29 +106,6 @@ bool is_explicit_class_init(
          json_utils::is_class(value["id"].get<std::string>(), ast);
 }
 
-/// True when the AST subtree rooted at \p node contains a call.
-bool contains_call(const nlohmann::json &node)
-{
-  if (!node.is_object())
-    return false;
-
-  if (node.contains("_type") && node["_type"] == "Call")
-    return true;
-
-  for (const auto &[key, value] : node.items())
-  {
-    if (value.is_array())
-    {
-      for (const auto &item : value)
-        if (contains_call(item))
-          return true;
-    }
-    else if (value.is_object() && contains_call(value))
-      return true;
-  }
-  return false;
-}
-
 } // namespace
 
 bool is_cpp_throw_expr(const exprt &e)
@@ -146,6 +123,7 @@ function_call_expr::function_call_expr(
     type_handler_(converter.get_type_handler()),
     function_type_(FunctionType::FreeFunction)
 {
+  converter_.refuse_unconverted_model_function(function_id_.to_string());
   get_function_type();
 }
 
@@ -2353,13 +2331,6 @@ static bool stores_set(
   return yields_set(ast, value) || is_set_parameter(ast, value, scope);
 }
 
-static bool
-is_attribute_named(const nlohmann::json &node, const std::string &attr)
-{
-  return node.is_object() && node.value("_type", "") == "Attribute" &&
-         node.value("attr", "") == attr;
-}
-
 /// The targets of an Assign or AnnAssign that has a value; empty otherwise.
 static std::vector<const nlohmann::json *>
 assignment_targets(const nlohmann::json &node)
@@ -2726,7 +2697,9 @@ exprt to_value_expr(const exprt &arg, const namespacet &ns)
     if (sym)
       func_call.type() = to_code_type(sym->get_type()).return_type();
   }
-  if (func_call.type().is_nil() || func_call.type().id() == "empty")
+  if (
+    func_call.type().id().empty() || func_call.type().is_nil() ||
+    func_call.type().id() == "empty")
     func_call.type() = arg.type();
   return func_call;
 }
@@ -3732,7 +3705,7 @@ function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
   {
     const symbolt *symbol = cached_find_symbol(func_symbol_id);
     const bool module_global = symbol && !symbol->is_type &&
-                               !symbol->get_type().is_code() &&
+                               !is_code_type(migrate_symbol_type(*symbol)) &&
                                call_["func"]["_type"] == "Attribute";
     return module_global ? converter_.module_alias_target(*symbol) : symbol;
   }
@@ -3741,7 +3714,8 @@ function_call_expr::find_callee_symbol(const std::string &func_symbol_id)
   // find_symbol falls back to a module global of the method's name, which is
   // not the method; an inherited one is then found in the bases (#9817).
   const symbolt *symbol = cached_find_symbol(func_symbol_id);
-  return symbol && symbol->get_type().is_code() ? symbol : nullptr;
+  return symbol && is_code_type(migrate_symbol_type(*symbol)) ? symbol
+                                                              : nullptr;
 }
 
 bool function_call_expr::receiver_class_defines_method(
@@ -3777,6 +3751,31 @@ bool function_call_expr::receiver_is_literal() const
     "SetComp",
     "DictComp"};
   return literal_kinds.count(call_["func"]["value"].value("_type", "")) != 0;
+}
+
+/// Whether the function being converted is a method of one of @p classes.
+bool function_call_expr::caller_is_method_of(
+  const std::vector<std::string> &classes) const
+{
+  const std::string &current_func = converter_.current_function_name();
+  const symbolt *current_func_sym =
+    converter_.find_symbol(converter_.create_symbol_id().to_string());
+  for (const auto &check_class : classes)
+  {
+    // An unknown class is the fallback "", which a module-level caller's
+    // empty function name would otherwise match (#8915).
+    if (check_class.empty())
+      continue;
+    if (current_func == check_class || current_func == "__init__")
+      return true;
+    const std::string class_marker =
+      std::string(CLASS_MARKER) + check_class + std::string(FUNCTION_MARKER);
+    if (
+      current_func_sym &&
+      current_func_sym->id.as_string().find(class_marker) != std::string::npos)
+      return true;
+  }
+  return false;
 }
 
 /// Refuse a call whose receiver class is not known when some module of the
@@ -3902,7 +3901,7 @@ bool function_call_expr::is_list_method_call() const
     // discriminator must stay free of IR side effects (see
     // materialize_list_symbol). Such a receiver is materialised exactly once by
     // get_object_list_symbol() in the handler, so claim it without converting.
-    if (contains_call(call_["func"]["value"]))
+    if (json_utils::ast_contains_call(call_["func"]["value"]))
       return true;
 
     // A numpy view (a copied row/column/diagonal, a transpose, or a reshape)
@@ -4954,11 +4953,6 @@ bool function_call_expr::is_math_function_dispatch_call() const
          bounded_math_import().has_value();
 }
 
-static bool is_math_number(const typet &t)
-{
-  return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
-}
-
 static bool overflows(const std::string &f)
 {
   return f == "exp" || f == "exp2" || f == "expm1" || f == "sinh" ||
@@ -5067,7 +5061,7 @@ function_call_expr::try_bounded_math_call(const std::string &func_name)
   const exprt x = converter_.get_expr(arg);
   if (is_cpp_throw_expr(x))
     return x;
-  if (!is_math_number(x.type()))
+  if (!type_utils::is_number_type(x.type()))
   {
     if (!json_utils::ast_contains_call(arg))
       return std::nullopt;
@@ -5088,7 +5082,7 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
     if (is_cpp_throw_expr(x))
       return x;
     // The arguments are converted, so falling back would convert them again.
-    if (!is_math_number(x.type()))
+    if (!type_utils::is_number_type(x.type()))
       throw std::runtime_error("TypeError: must be real number");
     args.push_back(model.capture(x));
   }
@@ -5139,7 +5133,7 @@ bool function_call_expr::calls_overflow_model(const std::string &f) const
   // argument must be a number, as the models compare it with floats.
   return std::all_of(args.begin(), args.end(), [&](const nlohmann::json &a) {
     return json_utils::ast_contains_call(a) ||
-           is_math_number(converter_.get_expr(a).type());
+           type_utils::is_number_type(converter_.get_expr(a).type());
   });
 }
 
@@ -5162,7 +5156,7 @@ exprt function_call_expr::math_log_of(const nlohmann::json &arg)
   if (is_complex_type(arg_expr.type()))
     return complex_utils::raise_math_real_type_error_expr(converter_);
   if (
-    !is_number_literal(arg) && is_math_number(arg_expr.type()) &&
+    !is_number_literal(arg) && type_utils::is_number_type(arg_expr.type()) &&
     !converter_.is_model_file(call_))
     return bounded_math(converter_, call_)
       .runtime("log", arg_expr, math_module::math);
@@ -6094,6 +6088,9 @@ exprt function_call_expr::handle_general_function_call()
 
   if (func_symbol == nullptr)
   {
+    // The call may have been renamed (a typed variant, a NumPy alias) to a
+    // model function left unconverted.
+    converter_.refuse_unconverted_model_function(func_symbol_id);
     if (
       std::optional<exprt> resolved = resolve_missing_function_symbol(
         func_symbol, func_symbol_id, obj_symbol, obj_symbol_id))
@@ -6650,8 +6647,8 @@ std::optional<exprt> function_call_expr::fold_sorted_int_list(
     const symbolt *elem_sym = converter_.find_symbol(elem_id);
     if (
       !elem_sym || !elem_sym->get_value().is_constant() ||
-      !(elem_sym->get_type().is_signedbv() ||
-        elem_sym->get_type().is_unsignedbv()))
+      !(is_signedbv_type(migrate_symbol_type(*elem_sym)) ||
+        is_unsignedbv_type(migrate_symbol_type(*elem_sym))))
     {
       all_constant_ints = false;
       break;
@@ -7590,7 +7587,7 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
     symbol_id var_sid = converter_.create_symbol_id();
     var_sid.set_object(func_name);
     symbolt *var_symbol = symbol_table.find_symbol(var_sid.to_string());
-    if (var_symbol && !var_symbol->get_type().is_code())
+    if (var_symbol && !is_code_type(migrate_symbol_type(*var_symbol)))
     {
       const nlohmann::json positional =
         converter_.keywords_as_positional(call_);
@@ -7598,9 +7595,10 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       call.location() = converter_.get_location_from_decl(call_);
       call.type() = any_type();
       exprt func_expr = build_symbol(*var_symbol);
+      const type2tc var_type = migrate_symbol_type(*var_symbol);
       if (
-        !var_symbol->get_type().is_pointer() ||
-        !var_symbol->get_type().subtype().is_code())
+        !is_pointer_type(var_type) ||
+        !is_code_type(to_pointer_type(var_type).subtype))
         func_expr = build_typecast(func_expr, gen_pointer_type(code_typet()));
       call.function() = func_expr;
 
@@ -7612,14 +7610,14 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
       {
         const symbolt *target_symbol =
           symbol_table.find_symbol(var_symbol->get_value().op0().identifier());
-        if (target_symbol && target_symbol->get_type().is_code())
+        if (target_symbol && is_code_type(migrate_symbol_type(*target_symbol)))
         {
           call.type() = to_code_type(target_symbol->get_type()).return_type();
           resolved = true;
         }
       }
       if (
-        !resolved && var_symbol->get_type().is_pointer() &&
+        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
         var_symbol->get_type().subtype().is_code())
       {
         call.type() =
@@ -7666,7 +7664,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
     return std::nullopt;
 
   const symbolt *class_sym = converter_.find_symbol("tag-" + class_name);
-  if (!class_sym || !class_sym->get_type().is_struct())
+  if (!class_sym || !is_struct_type(migrate_symbol_type(*class_sym)))
     return std::nullopt;
 
   const struct_typet &st = to_struct_type(class_sym->get_type());
@@ -7703,7 +7701,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
     recv2 = dereference2tc(migrate_type(recv_type), recv2);
   exprt member =
     migrate_expr_back(member2tc(migrate_type(field_type), recv2, attr));
-  return call_field(held, recv, member);
+  return call_field(held, class_name, recv, member);
 }
 
 void function_call_expr::refuse_unheld_attribute(
@@ -7752,15 +7750,16 @@ bool function_call_expr::mro_may_bind(
 }
 
 code_typet function_call_expr::held_signature(
-  const python_converter::attribute_functions &held) const
+  const python_converter::attribute_functions &held,
+  const std::string &class_name) const
 {
   const std::string unsupported =
     "calling attribute '" + call_["func"]["attr"].get<std::string>() + "'";
   std::optional<code_typet> signature;
-  for (const std::string &id : held.ids)
+  for (const std::string &id : converter_.held_ids(held, class_name))
   {
     const symbolt *fn = converter_.find_symbol(id);
-    if (!fn || !fn->get_type().is_code())
+    if (!fn || !is_code_type(migrate_symbol_type(*fn)))
       throw std::runtime_error(
         unsupported +
         " before the functions it holds are defined is not supported");
@@ -7784,6 +7783,7 @@ code_typet function_call_expr::held_signature(
 
 exprt function_call_expr::call_field(
   const python_converter::attribute_functions *held,
+  const std::string &class_name,
   const exprt &recv,
   const exprt &member) const
 {
@@ -7792,7 +7792,7 @@ exprt function_call_expr::call_field(
   call.function() = member;
   if (held)
   {
-    const code_typet signature = held_signature(*held);
+    const code_typet signature = held_signature(*held, class_name);
     call.function() = typecast_exprt(member, gen_pointer_type(signature));
     if (held->bound)
       call.arguments().push_back(typecast_exprt(
@@ -7906,6 +7906,26 @@ static typet forward_return_type(
     !json_utils::has_overload_decorator(func_node))
     return gen_pointer_type(type);
   return type;
+}
+
+static typet forward_annotated_return_type(
+  const nlohmann::json &func_node,
+  python_converter &converter,
+  const type_handler &types)
+{
+  if (!func_node.contains("returns") || !func_node["returns"].is_object())
+    return empty_typet();
+  const nlohmann::json &returns = func_node["returns"];
+  if (returns.contains("id"))
+    return forward_return_type(
+      returns["id"].get<std::string>(), func_node, converter.ast(), types);
+  if (returns["_type"] == "Constant" && returns["value"].is_string())
+    return forward_return_type(
+      type_utils::remove_quotes(returns["value"].get<std::string>()),
+      func_node,
+      converter.ast(),
+      types);
+  return converter.get_type_from_annotation(returns, func_node);
 }
 
 /// The constant a forward-referenced function always returns, or nil. Only a
@@ -8039,37 +8059,7 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         // 1. Method doesn't exist in the class hierarchy, AND
         // 2. We're not currently processing any method in the same class
         //    (methods may reference other methods not yet in the symbol table)
-        std::string current_func = converter_.current_function_name();
-        bool is_in_same_class = false;
-
-        // Check if we're in any method of the target class
-        for (const auto &check_class : possible_classes)
-        {
-          // We're in the same class if:
-          // - current function is the class name (constructor)
-          // - current function is __init__
-          // - the function symbol exists and contains the class marker for this
-          // class
-          if (current_func == check_class || current_func == "__init__")
-          {
-            is_in_same_class = true;
-            break;
-          }
-
-          // Check if current function belongs to this class by looking for
-          // @C@ClassName pattern
-          std::string class_marker = std::string(CLASS_MARKER) + check_class +
-                                     std::string(FUNCTION_MARKER);
-          const symbolt *current_func_sym =
-            converter_.find_symbol(converter_.create_symbol_id().to_string());
-          if (
-            current_func_sym && current_func_sym->id.as_string().find(
-                                  class_marker) != std::string::npos)
-          {
-            is_in_same_class = true;
-            break;
-          }
-        }
+        const bool is_in_same_class = caller_is_method_of(possible_classes);
 
         if (!method_exists && !is_in_same_class)
         {
@@ -8105,7 +8095,12 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
         code_function_callt call;
         call.location() = location;
         call.function() = symbol_exprt(func_symbol_id, code_typet());
-        call.type() = empty_typet();
+        // `d[k] = self.m()` needs the type before m is converted (#10960)
+        call.type() = forward_annotated_return_type(
+          json_utils::find_function_by_path(
+            converter_.ast(), {class_name + CLASS_MARKER + method_name}),
+          converter_,
+          type_handler_);
 
         if (obj_symbol)
         {
@@ -8241,6 +8236,15 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
       {
         const std::string &func_name = function_id_.get_function();
         locationt location = converter_.get_location_from_decl(call_);
+
+        // Namespace introspection has no model: refuse it rather than report
+        // the unsupported call as a property violation (#9467).
+        static const std::set<std::string> introspection{
+          "dir", "globals", "locals", "vars"};
+        if (
+          introspection.count(func_name) && call_.contains("func") &&
+          call_["func"].value("_type", "") == "Name")
+          throw std::runtime_error(func_name + "() is not supported");
 
         // A method call `recv.foo()` on a receiver of a *known* type that has
         // no such method is a Python AttributeError, not an unsupported free

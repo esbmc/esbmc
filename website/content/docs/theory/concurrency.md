@@ -101,6 +101,9 @@ State hashing records a fingerprint of each explored state and skips
 re-exploring states already seen, pruning duplicate work across interleavings.
 The fingerprint includes which thread is active, so two states that differ only
 in the scheduled thread are explored separately rather than conflated.
+`--state-hashing` cannot be combined with `--schedule`, which encodes every
+interleaving in one formula; ESBMC stops with an error instead
+([#10989](https://github.com/esbmc/esbmc/pull/10989)).
 
 By default ESBMC stops at the first interleaving that violates a property; pass
 `--all-runs` to keep checking the remaining interleavings even after a bug is
@@ -119,6 +122,57 @@ it has run. It only fires where the search is exhaustive, so pair it with
 `--no-por` and no context bound; it is ignored under `--schedule`,
 `--direct-interleavings`, `--interactive-ileaves` and
 `--data-races-check-only`.
+
+## Partial-order encoding (prototype)
+
+```sh
+esbmc file.c --partial-order
+```
+
+`--partial-order` is a prototype, off by default, that explores no schedules.
+Symbolic execution runs `main` and then each spawned thread once, to completion,
+and records each access to a shared global as an event. Constraints added to the
+formula give every event a clock, keep each thread's program order, order the
+writes to each object and let each read choose the write it reads from, under
+sequential consistency, so the solver chooses the interleaving
+([#10996](https://github.com/esbmc/esbmc/pull/10996),
+[#11000](https://github.com/esbmc/esbmc/pull/11000)). It sets no context bound,
+but loops and recursion are still unwound, so a `VERIFICATION SUCCESSFUL` is
+relative to the unwinding bound as in any BMC run. Despite the name, it is
+separate from the partial-order *reduction* above.
+
+A scope check runs first and stops with `--partial-order does not support …
+yet, at <location>` at the first construct it does not handle. Shared globals
+must be scalars, arrays or structs of them, or pointers whose every assigned
+value is a global's address or null. Barriers, thread-specific data and
+`sem_getvalue`, among others, are rejected. Under `--deadlock-check` the check
+also rejects, among others, assumptions, `pthread_exit`, `pthread_once`,
+trylocks, read/write locks, semaphores, condition waits and the C11
+`<threads.h>` calls.
+
+`--data-races-check` claims races between events, on scalars and on the
+elements and fields of arrays and structs; `--data-races-check-only` runs as
+`--data-races-check`. `--partial-order` runs as a single BMC run or under
+`--incremental-bmc` or `--falsification`
+([#11125](https://github.com/esbmc/esbmc/pull/11125)), and is rejected with
+`--schedule`, `--incremental-context-bound`, `--state-hashing`,
+`--k-induction`, `--termination`,
+`--ltl`, `--interval-symex-assert`, `--k-induction-parallel`,
+`--interactive-ileaves` and `--falsify-context-bound`. Because `--sv-comp` sets
+`--falsify-context-bound` for a program that starts a thread, `--sv-comp
+--partial-order` on such a program stops with that error unless
+`--multi-property` or `--falsify-context-bound 0` is also given. Counterexample
+steps are listed in the
+order of the solver's clocks
+([#11065](https://github.com/esbmc/esbmc/pull/11065)):
+
+```
+$ esbmc main.c --partial-order --data-races-check
+...
+  FAILED       [reader.data-race.1]                     line   6  R/W data race on c:@g
+...
+VERIFICATION FAILED
+```
 
 ## Atomic blocks
 
@@ -140,6 +194,18 @@ interleaving), ESBMC offers concurrency-specific checks:
 | Atomicity at visible assignments | `--atomicity-check` |
 
 `--data-races-check-only` narrows the run to race checks to reduce overhead.
+
+`--static-race-check` decides data-race freedom on the GOTO program before any
+unwinding, prints the answer and exits without verifying anything else
+([#11325](https://github.com/esbmc/esbmc/pull/11325)). It prints `Static race
+check: no data race` (exit status 0) only when it can show that every pair of
+conflicting accesses is ordered by thread creation and join in `main`, guarded
+by a common mutex named by a constant address, or inside atomic sections on
+both sides. Otherwise it prints `Static race check: unknown, <reason>` (exit
+status 2); unknown does not mean a race exists. The no-race answer covers only
+executions free of out-of-bounds accesses. The check handles C programs whose
+threads `pthread_create` starts in `main`'s own body, and answers unknown for
+an entry function other than `main`.
 
 Race instrumentation keeps a **callee outside** the atomic block guarding its
 caller's own accesses. A call whose result is stored in shared memory
@@ -166,7 +232,7 @@ rather than the host implementation. On the POSIX side that model covers:
 | Read/write locks | `pthread_rwlock_rdlock` / `wrlock` participate in the wait graph, so a genuine rwlock deadlock is reported |
 | Barriers | `pthread_barrier_init` / `wait` / `destroy`, with waiter accounting |
 | Spinlocks | `pthread_spin_lock` / `trylock` / `unlock` |
-| Condition variables, semaphores | `pthread_cond_*`, `sem_*`. `sem_trywait` fails with `EAGAIN` instead of blocking, and `sem_timedwait` may fail with `ETIMEDOUT`; the timeout value is not modelled |
+| Condition variables, semaphores | `pthread_cond_*`, `sem_*`. `sem_trywait` fails with `EAGAIN` instead of blocking, and `sem_timedwait` may fail with `ETIMEDOUT`; the timeout value is not modelled. `sem_getvalue` stores the count, or 0 while threads wait ([#11306](https://github.com/esbmc/esbmc/pull/11306)) |
 | Thread-specific data | `pthread_key_create`, `pthread_getspecific` and `pthread_setspecific` keep one value per thread and key. `pthread_exit` runs the cleanup handlers before the key destructors, and the destructors run before `pthread_join` returns, interleaved with other threads |
 
 Every mutex, spinlock and read/write lock release, every read/write lock
@@ -188,7 +254,9 @@ The bounds above are search-space reductions, not approximations of the
 semantics within the explored schedules: a counterexample ESBMC reports is a
 real interleaving. A clean result, however, is relative to the chosen context
 bound — increasing `--context-bound` (or removing it) explores deeper schedules
-at higher cost.
+at higher cost. A clean `--partial-order` result is relative to the unwinding
+bound, and the no-race answer of `--static-race-check` assumes no out-of-bounds
+access.
 
 ## References
 

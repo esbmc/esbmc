@@ -132,12 +132,7 @@ static bool is_empty_dict_init(const nlohmann::json &node)
          node.value("keywords", nlohmann::json::array()).empty();
 }
 
-/// Whether `node` is the Name `name`.
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 /// Whether `node` reads a value out of the dict `name`: `name[k]`,
 /// `name.pop(k)` or `name.get(k)`.

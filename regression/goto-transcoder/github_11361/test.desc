@@ -1,0 +1,6 @@
+CORE
+count.goto
+--binary --function _RNvNtCsbaWoAQzkqt5_1h6proofs5count --unwind 5 --ignore-property-class reachability_check
+^  PASSED +\[proofs::count\.assertion\.2\] +line +9 +\[.*\] attempt to add with overflow$
+^\*\* 0 of 5 properties failed, 5 passed$
+^VERIFICATION SUCCESSFUL$

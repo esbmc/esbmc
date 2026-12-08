@@ -28,6 +28,26 @@ class ExpressionRewriteMixin:
         node.args[0] = listcomp
 
     @staticmethod
+    def wrap_range_arg_in_list(node):
+        """Pass `list(range(...))` to a builtin that reads a range's elements.
+
+        A bare range() records its length but leaves its elements unwritten, so
+        `sum(range(n, m))` summed unconstrained values (#11088).
+        """
+        if not (isinstance(node.func, ast.Name)
+                and node.func.id in ("sum", "min", "max", "sorted", "any", "all") and node.args
+                and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
+                and node.args[0].func.id == "range"):
+            return
+        if node.func.id in ("min", "max") and len(node.args) != 1:
+            return
+        rng = node.args[0]
+        wrapped = ast.Call(func=ast.Name(id="list", ctx=ast.Load()), args=[rng], keywords=[])
+        ast.copy_location(wrapped, rng)
+        ast.fix_missing_locations(wrapped)
+        node.args[0] = wrapped
+
+    @staticmethod
     def _is_map_call(node):
         return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == "map" and len(node.args) == 2 and not node.keywords
@@ -279,6 +299,8 @@ for {i} in range(0, len({seq})):
         for node in ast.walk(tree):
             if isinstance(node, (ast.stmt, ast.expr)):
                 ast.copy_location(node, call)
+            if isinstance(node, ast.Subscript) and getattr(node.value, "id", "") == names["seq"]:
+                node.esbmc_in_bounds = True  # seq is a private copy of fixed length (#10259)
         prefix = []
         for stmt in _Fill().visit(tree).body:
             visited = self.visit(stmt)
@@ -553,6 +575,7 @@ for {i} in range(0, len({seq})):
                 ast.fix_missing_locations(formula)
                 return self.visit(formula)
 
+            self.preprocessor.wrap_range_arg_in_list(node)
             node = self.preprocessor._pack_min_max_key_args(node)
             # Ordered: each constant fold gets first refusal, then the scan
             # that handles what it could not fold.

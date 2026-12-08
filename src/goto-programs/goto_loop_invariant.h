@@ -10,15 +10,6 @@
 #include <unordered_set>
 #include <vector>
 
-/// Property tag that goto_synthesise_loop_invariants stamps on the
-/// LOOP_INVARIANT markers it emits. The extractor here accepts a tagged marker
-/// only when it sits immediately before the loop head it is being extracted
-/// for; a user-written __ESBMC_loop_invariant carries no tag and keeps the
-/// looser proximity rule. Without the tag the two passes share nothing but a
-/// 10-instruction window, and a synthesised invariant silently attaches itself
-/// to whichever loop happens to be nearby.
-extern const char *const kSynthesisedInvariantProperty;
-
 namespace loop_invariant
 {
 /// Instructions with no effect a caller needs to account for: no write to a
@@ -86,7 +77,11 @@ public:
     goto_functiont &_goto_function,
     contextt &_context,
     bool _use_frame_rule)
-    : goto_loopst(_function_name, _goto_functions, _goto_function),
+    : goto_loopst(
+        _function_name,
+        _goto_functions,
+        _goto_function,
+        loop_walkt::cycling),
       context(_context),
       use_frame_rule(_use_frame_rule)
   {
@@ -105,6 +100,8 @@ protected:
   /// Allocated in insert_havoc_and_assume_before_condition, freed in
   /// convert_loop_with_invariant after insert_inductive_step_and_termination.
   frame_enforcert *active_frame_enforcer = nullptr;
+  /// Back edges an enclosing loop's contract already checks and cuts.
+  std::set<const goto_programt::instructiont *> absorbed_back_edges;
   /// Assigns targets for the current loop (mirrors loop_assigns passed to
   /// insert_havoc_and_assume_before_condition, kept for use in the ASSERT
   /// step).
@@ -173,6 +170,7 @@ protected:
   // (prepends side_effects before the ASSERT)
   void insert_inductive_step_and_termination(
     const loopst &loop,
+    goto_programt::targett loop_exit,
     const std::vector<expr2tc> &invariants,
     const goto_programt &side_effects);
 };

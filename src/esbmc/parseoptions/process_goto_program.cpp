@@ -18,21 +18,28 @@
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <set>
+#include <sstream>
 #include <util/arith/ieee_float.h>
 #include <util/expr/expr_util.h>
 #include <iostream>
 #include <fstream>
 #include <goto-programs/add_race_assertions.h>
+#include <goto-programs/static_race_check.h>
 #include <goto-programs/add_restrict_assertions.h>
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/goto_k_induction.h>
+#include <transition-system/ts_flatten.h>
 #include <goto-programs/scalarize_structs.h>
 #include <goto-programs/goto_termination.h>
 #include <esbmc/ranking_synthesis.h>
 #include <esbmc/non_termination.h>
+#ifdef ENABLE_LLM
+#  include <esbmc/llm_invariant_synthesis.h>
+#endif
 #include <goto-programs/goto_loop_simplify.h>
 #include <goto-programs/goto_array_loop_summary.h>
 #include <goto-programs/goto_invariant_synthesis.h>
@@ -253,6 +260,37 @@ static bool array_loop_summary_disabled(const cmdlinet &cmdline)
   return false;
 }
 
+/// With --static-race-check, prints the check's answer and exits: 0 when it
+/// proves no data race, 2 when it cannot decide.
+static void answer_static_race_check(
+  const cmdlinet &cmdline,
+  const goto_functionst &goto_functions,
+  const contextt &context)
+{
+  if (!cmdline.isset("static-race-check"))
+    return;
+  static_race_resultt result;
+  if (
+    cmdline.isset("function") &&
+    std::string(cmdline.getval("function")) != "main")
+    result.reason = "the entry function is not main";
+  else
+    result = static_race_check(goto_functions, namespacet(context));
+  if (result.race_free)
+    log_status("Static race check: no data race");
+  else
+    log_status("Static race check: unknown, {}", result.reason);
+  exit(result.race_free ? 0 : 2);
+}
+
+/// --partial-order checks races on its events after symex instead.
+static bool adds_race_assertions(const cmdlinet &cmdline)
+{
+  return !cmdline.isset("partial-order") &&
+         (cmdline.isset("data-races-check") ||
+          cmdline.isset("data-races-check-only"));
+}
+
 static void configure_branch_instrumentation(
   const cmdlinet &cmdline,
   goto_coveraget &coverage)
@@ -405,6 +443,24 @@ static bool needs_k_induction_havoc(
           options.get_bool_option("incremental-bmc"));
 }
 
+// The Python modules a program imports, which coverage measures alongside
+// the entry file (#11176). Bundled models live under the VFS root.
+static std::set<std::string>
+imported_python_modules(const goto_functionst &goto_functions)
+{
+  std::set<std::string> modules;
+  forall_goto_functions (f_it, goto_functions)
+    forall_goto_program_instructions (it, f_it->second.body)
+    {
+      const std::string file = it->location.file().as_string();
+      if (
+        file.size() > 3 && file.compare(file.size() - 3, 3, ".py") == 0 &&
+        !has_prefix(file, file_operations::ESBMC_VFS_ROOT))
+        modules.insert(file);
+    }
+  return modules;
+}
+
 bool esbmc_parseoptionst::process_goto_program(
   optionst &options,
   goto_functionst &goto_functions)
@@ -452,6 +508,9 @@ bool esbmc_parseoptionst::process_goto_program(
     if (is_coverage && cmdline.args.size() > 1)
       for (size_t i = 1; i < cmdline.args.size(); i++)
         config.ansi_c.include_files.push_back(cmdline.args[i]);
+    if (is_coverage && config.language.lid == language_idt::PYTHON)
+      for (const std::string &module : imported_python_modules(goto_functions))
+        config.ansi_c.include_files.push_back(module);
 
     // For Solidity coverage mode: neutralize the multi-transaction harness
     // loop. The _ESBMC_Main_* functions contain a while(nondet_bool()) loop
@@ -585,6 +644,22 @@ bool esbmc_parseoptionst::process_goto_program(
     bool is_k_induction =
       needs_k_induction_havoc(cmdline, options, ts_strategy_requested());
 
+    const bool ts_fallback_wanted =
+      ts_strategy_requested() &&
+      cmdline.getval("ts-fallback") == std::string("bidirectional");
+
+    // Before interval analysis and the havoc, which then see one loop.
+    if (ts_strategy_requested())
+    {
+      flatten_loops(goto_functions, context);
+      if (cmdline.isset("llm-invariants"))
+        seed_ts_with_llm_invariants(goto_functions, options);
+#ifdef ENABLE_LLM
+      if (cmdline.isset("llm-pdr-cti"))
+        llm_pdr_program = llm_render_program(goto_functions, ns);
+#endif
+    }
+
     // --termination reuses k-induction's havoc machinery via
     // goto_termination, so the post-havoc invariant injection applies
     // to it too. Treat termination like k-induction for the purpose
@@ -649,6 +724,12 @@ bool esbmc_parseoptionst::process_goto_program(
       {
         reachable_state_invariants =
           assume_reachable_loop_states(goto_functions, ns, 10000);
+        if (ts_fallback_wanted)
+        {
+          ts_fallback_program = goto_functions;
+          ts_fallback_inductive_step_unsound = goto_k_induction(
+            ts_fallback_program, &context, checks_past_violation);
+        }
         disable_is_if_unsound(goto_k_induction(
           goto_functions,
           loop_entry_flags(ts_strategy_requested(), context),
@@ -716,7 +797,7 @@ bool esbmc_parseoptionst::process_goto_program(
       // NOT settle it — otherwise the verdict loop short-circuits on the
       // ranking flag and the havoc'd markers would just be dead work.
       if (!ranking_proved)
-        goto_termination(goto_functions, context, options, ns);
+        goto_termination(goto_functions, context, options);
     }
 
     if (
@@ -764,7 +845,8 @@ bool esbmc_parseoptionst::process_goto_program(
     goto_loop_simplify(goto_functions, options);
 
     if (options.get_bool_option("atomicity-check"))
-      goto_atomicity_check(goto_functions, ns, context);
+      goto_atomicity_check(
+        goto_functions, ns, context, options.get_bool_option("partial-order"));
 
     // Process function contracts if enabled
     bool has_enforce = cmdline.isset("enforce-contract");
@@ -809,9 +891,19 @@ bool esbmc_parseoptionst::process_goto_program(
 
     goto_functions.update();
 
-    if (
-      cmdline.isset("data-races-check") ||
-      cmdline.isset("data-races-check-only"))
+    if (ts_fallback_wanted)
+    {
+      goto_check(ns, options, ts_fallback_program);
+      if (!cmdline.isset("no-remove-no-op"))
+        remove_no_op(ts_fallback_program);
+      if (!(cmdline.isset("no-remove-unreachable") || checks_past_violation))
+        remove_unreachable(ts_fallback_program, false);
+      ts_fallback_program.update();
+    }
+
+    answer_static_race_check(cmdline, goto_functions, context);
+
+    if (adds_race_assertions(cmdline))
     {
       log_status("Adding Data Race Checks");
       options.set_option("data-races-check", true);
@@ -1094,6 +1186,63 @@ bool esbmc_parseoptionst::process_goto_program(
   return false;
 }
 
+/// Loop-head assumes in place of the markers llm_synthesise_loop_invariants
+/// attached, which a TS strategy cannot discharge. Only conjuncts its check
+/// proved are kept, so the assumes are facts about every visit to the head.
+void esbmc_parseoptionst::seed_ts_with_llm_invariants(
+  goto_functionst &goto_functions,
+  const optionst &options)
+{
+#ifdef ENABLE_LLM
+  remove_no_op(goto_functions);
+  llm_synthesise_loop_invariants(
+    goto_functions,
+    context,
+    options,
+    *llm_cli_client(cmdline),
+    atoi(cmdline.getval("llm-max-rounds")),
+    cmdline.isset("loop-frame-rule"),
+    true);
+
+  // A user's marker is unproven, so only synthesis markers become assumes.
+  const auto proven = [](const goto_programt::instructiont &i) {
+    return i.is_loop_invariant() &&
+           i.invariant_owner ==
+             goto_programt::instructiont::invariant_ownert::synthesis;
+  };
+  Forall_goto_functions (f, goto_functions)
+  {
+    auto &body = f->second.body;
+    for (auto it = body.instructions.begin(); it != body.instructions.end();)
+    {
+      if (!proven(*it))
+      {
+        ++it;
+        continue;
+      }
+      // The markers precede the head, which the back edge targets.
+      std::vector<expr2tc> kept;
+      const locationt location = it->location;
+      while (it != body.instructions.end() && proven(*it))
+      {
+        for (const expr2tc &e : it->get_loop_invariants())
+          kept.push_back(e);
+        it = body.instructions.erase(it);
+      }
+      for (const expr2tc &e : kept)
+      {
+        goto_programt::instructiont assumption;
+        assumption.make_assumption(e);
+        assumption.location = location;
+        assumption.function = f->first;
+        body.insert_swap(it, assumption);
+      }
+    }
+  }
+  goto_functions.update();
+#endif
+}
+
 /// Whether the run needs the loop-invariant machinery.
 /// --synthesise-loop-invariants supplies the invariants that
 /// --loop-invariant-check discharges, so it implies that mode.
@@ -1111,7 +1260,26 @@ void esbmc_parseoptionst::apply_loop_invariants(
   const optionst &options,
   bool k_induction_ran)
 {
-  if (cmdline.isset("synthesise-loop-invariants"))
+  const bool use_frame_rule = cmdline.isset("loop-frame-rule");
+  const bool llm = cmdline.isset("llm-invariants");
+  if (llm && k_induction_ran)
+    log_warning(
+      "--llm-invariants added no invariant: the k-induction "
+      "transform has already rewritten the loop heads. Drop the k-induction "
+      "phase to use it");
+#ifdef ENABLE_LLM
+  else if (llm)
+  {
+    llm_synthesise_loop_invariants(
+      goto_functions,
+      context,
+      options,
+      *llm_cli_client(cmdline),
+      atoi(cmdline.getval("llm-max-rounds")),
+      use_frame_rule);
+  }
+#endif
+  else if (cmdline.isset("synthesise-loop-invariants"))
     // Read from `options`, the same object goto_check consults
     // (goto_check.cpp:34,36). Deciding the same question from `cmdline`
     // instead happens to agree today only because nothing calls
@@ -1124,6 +1292,5 @@ void esbmc_parseoptionst::apply_loop_invariants(
         options.get_bool_option("unsigned-overflow-check")},
       k_induction_ran);
 
-  bool use_frame_rule = cmdline.isset("loop-frame-rule");
   goto_loop_invariant(goto_functions, context, use_frame_rule);
 }

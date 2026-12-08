@@ -2,6 +2,7 @@
 #include <python-frontend/converter/value_kinds.h>
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python-dict/python_dict_handler.h>
@@ -448,7 +449,7 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
   return std::nullopt;
 }
 
-// The f-string part for one %s/%d/%i/%f conversion of `value`; `precision`
+// The f-string part for one %s/%d/%i/%f/%c conversion of `value`; `precision`
 // is that of a `%.<digits>f`, or -1 when the spec has none.
 std::optional<nlohmann::json> formatted_part(
   char conversion,
@@ -472,6 +473,12 @@ std::optional<nlohmann::json> formatted_part(
     if (!percent_d_accepts(type))
       return std::nullopt;
     value = builtin_call("int", value);
+  }
+  else if (conversion == 'c')
+  {
+    if (!percent_d_accepts(type))
+      return std::nullopt;
+    value = builtin_call("chr", value);
   }
   else if (conversion != 's' || !percent_s_accepts(type))
     return std::nullopt;
@@ -543,7 +550,8 @@ int percent_precision(const std::string &fmt, size_t &i)
 }
 
 // `"id %d" % i` with a non-constant `i` as the f-string `f"id {int(i)}"`
-// (#8224). Only flag-free %s/%d/%i/%f/%.<digits>f/%% are rewritten.
+// (#8224). Only flag-free %s/%d/%i/%f/%.<digits>f/%c/%% are rewritten; %c of
+// an int is chr() of it.
 std::optional<nlohmann::json> percent_format_as_fstring(
   const nlohmann::json &left,
   const std::vector<nlohmann::json> &args,
@@ -596,15 +604,7 @@ std::optional<nlohmann::json> percent_format_as_fstring(
 }
 } // namespace
 
-static bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
+using python_frontend::has_side_effect;
 
 /// Whether the int of an int/float pair is \p lhs, or nullopt when the
 /// operands are no such pair or one has a side effect, which the exact
@@ -1952,7 +1952,7 @@ exprt python_converter::handle_membership_operator(
     {
       const symbolt *s =
         symbol_table_.find_symbol(to_symbol_type(struct_t).get_identifier());
-      if (s && s->get_type().is_struct())
+      if (s && is_struct_type(migrate_symbol_type(*s)))
         struct_t = s->get_type();
     }
     symbolt *method = struct_t.is_struct()
@@ -2162,14 +2162,7 @@ exprt python_converter::fold_tagged_identity(
     same == (op == "Is") ? gen_true_expr() : gen_false_expr());
 }
 
-/// A tagged-scalar operand needs runtime dispatch instead of any of the
-/// static-type-driven paths, none of which know how to handle a PyObject-shaped
-/// operand.
-static bool is_none_literal(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 /// Whether operand @p node, with None flag @p flag or nil, is None.
 static exprt operand_is_none(const exprt &flag, const nlohmann::json &node)
@@ -2513,8 +2506,9 @@ exprt python_converter::get_right_operand_expr(
   const nlohmann::json &right,
   const exprt &lhs)
 {
-  return is_literal_percent_format(element, lhs) ? probe_expr(right)
-                                                 : get_expr(right);
+  if (is_literal_percent_format(element, lhs))
+    return probe_expr(right);
+  return element.contains("ops") ? get_value_expr(right) : get_expr(right);
 }
 
 /// Converts \p right. An operator method of it is user code with no Call in
@@ -2656,7 +2650,9 @@ exprt python_converter::get_binary_operator_expr(const nlohmann::json &element)
     if (cmp == "Is" || cmp == "IsNot" || cmp == "Eq" || cmp == "NotEq")
       type_compared_operands_ = {&left, &right};
   }
-  const exprt left_value = get_expr(left);
+  // A compared in-place list call (`xs.sort() is None`) is its None value.
+  const exprt left_value =
+    element.contains("ops") ? get_value_expr(left) : get_expr(left);
   exprt lhs = snapshot_left_operand(left, left_value, right);
   exprt rhs =
     get_right_operand_after_left(element, left, left_value, right, lhs);
@@ -4096,16 +4092,6 @@ static std::optional<std::vector<long long>> operand_shape(const typet &type)
   if (is_numeric_scalar_type(type))
     return std::vector<long long>();
   return numeric_array_shape(type);
-}
-
-// A shape as NumPy spells it in a message: `(3,)`, `(2,2)`.
-static std::string shape_text(const std::vector<long long> &shape)
-{
-  std::string text = "(";
-  for (std::size_t i = 0; i < shape.size(); ++i)
-    text += std::to_string(shape[i]) +
-            (shape.size() == 1 || i + 1 < shape.size() ? "," : "");
-  return text + ")";
 }
 
 // NumPy broadcasting: the shapes aligned on their last axes, each axis equal

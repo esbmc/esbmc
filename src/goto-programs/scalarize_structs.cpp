@@ -91,18 +91,6 @@ private:
     e->foreach_operand([this](const expr2tc &op) { note(op); });
   }
 
-  static bool mentions(const expr2tc &e, const irep_idt &name)
-  {
-    if (is_nil_expr(e))
-      return false;
-    if (is_symbol2t(e) && to_symbol2t(e).thename == name)
-      return true;
-    bool found = false;
-    e->foreach_operand(
-      [&](const expr2tc &op) { found = found || mentions(op, name); });
-    return found;
-  }
-
   void analyse(const goto_programt::instructiont &i)
   {
     note(i.code);
@@ -125,19 +113,9 @@ private:
         exclude_whole(a.target);
       else if (
         a.source->type != a.target->type ||
-        mentions(a.source, to_symbol2t(a.target).thename))
+        mentions_symbol(a.source, to_symbol2t(a.target).thename))
         excluded.insert(to_symbol2t(a.target).thename);
     }
-  }
-
-  /* A flexible or zero-length array member stays in its struct. */
-  static bool layable(const type2tc &t)
-  {
-    if (!is_array_type(t))
-      return true;
-    const array_type2t &a = to_array_type(t);
-    return !a.size_is_infinite && is_constant_int2t(a.array_size) &&
-           !to_constant_int2t(a.array_size).value.is_zero();
   }
 
   void make_fields(const irep_idt &name, const type2tc &type)

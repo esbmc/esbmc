@@ -1,3 +1,4 @@
+/* #10990: a parameter has no declaration to record its lifetime. */
 #include <pthread.h>
 #include <assert.h>
 void *t(void *arg)
@@ -5,11 +6,15 @@ void *t(void *arg)
   *(int *)arg = 1;
   return 0;
 }
-int main()
+void spawn(int v)
 {
-  int v = 0;
   pthread_t id;
   pthread_create(&id, 0, t, &v);
-  assert(v == 0);
+  pthread_join(id, 0);
+  assert(v == 1);
+}
+int main()
+{
+  spawn(0);
   return 0;
 }

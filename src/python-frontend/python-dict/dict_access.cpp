@@ -62,7 +62,7 @@ void python_dict_handler::refuse(
 /// float_idx) so a typed read finds it there (#5501); 0 copies the bytes.
 static exprt float_type_id_arg(const list_elem_info &info)
 {
-  if (info.elem_symbol->get_type().is_floatbv())
+  if (is_floatbv_type(migrate_symbol_type(*info.elem_symbol)))
     return build_symbol(*info.elem_type_sym);
   return from_integer(BigInt(0), size_type());
 }
@@ -234,7 +234,7 @@ exprt python_dict_handler::handle_dict_subscript(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
@@ -700,7 +700,7 @@ void python_dict_handler::handle_dict_subscript_assign(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else
@@ -723,7 +723,7 @@ void python_dict_handler::handle_dict_subscript_assign(
 
   exprt value_arg;
   if (
-    value_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*value_info.elem_symbol)) &&
     value_info.elem_symbol->get_type().subtype() == char_type())
     value_arg = build_symbol(*value_info.elem_symbol);
   else
@@ -928,7 +928,7 @@ void python_dict_handler::handle_dict_delete(
 
   exprt key_arg;
   if (
-    key_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
     key_info.elem_symbol->get_type().subtype() == char_type())
     key_arg = build_symbol(*key_info.elem_symbol);
   else

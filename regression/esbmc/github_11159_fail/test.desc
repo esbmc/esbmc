@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 17
+reading memory segment of size 0 with 8 bytes
+^VERIFICATION FAILED$

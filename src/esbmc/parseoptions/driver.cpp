@@ -44,6 +44,7 @@ extern "C"
 #include <goto-programs/goto_atomicity_check.h>
 #include <goto-programs/goto_check.h>
 #include <goto-programs/partial_order_scope.h>
+#include <goto-programs/spin_loop_reduction.h>
 #include <goto-programs/goto_convert_functions.h>
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/goto_k_induction.h>
@@ -142,6 +143,49 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       return true;
     }
 
+  const std::string fallback = cmdline.getval("ts-fallback");
+  if (fallback != "none" && fallback != "bmc" && fallback != "bidirectional")
+  {
+    log_error(
+      "--ts-fallback must be none, bmc or bidirectional; got '{}'", fallback);
+    return true;
+  }
+  // --ts-check and --ts-btor2 stop before any engine runs.
+  for (const char *stops : {"ts-check", "ts-btor2"})
+    if (fallback != "none" && cmdline.isset(stops))
+    {
+      log_error(
+        "--ts-fallback {} cannot be combined with --{}", fallback, stops);
+      return true;
+    }
+
+  // The bidirectional fallback runs on a copy taken before these passes add
+  // their claims or rewrites, so it would report SUCCESSFUL without them.
+  if (fallback == "bidirectional")
+    for (const char *late :
+         {"atomicity-check",
+          "enforce-contract",
+          "replace-call-with-contract",
+          "enforce-all-contracts",
+          "replace-all-contracts",
+          "data-races-check",
+          "data-races-check-only",
+          "restrict-check",
+          "restrict-assume",
+          "ltl",
+          "assertion-coverage",
+          "assertion-coverage-claims",
+          "condition-coverage",
+          "condition-coverage-claims",
+          "condition-coverage-rm",
+          "condition-coverage-claims-rm"})
+      if (cmdline.isset(late))
+      {
+        log_error(
+          "--ts-fallback bidirectional cannot be combined with --{}", late);
+        return true;
+      }
+
   // --ts-pdr runs instead of the BMC engine, which these flags configure.
   for (const char *bmc : {"ts-bmc", "ts-fresh-solver", "ts-push-pop"})
     if (cmdline.isset("ts-pdr") && cmdline.isset(bmc))
@@ -187,8 +231,14 @@ static bool schedule_conflicts(const cmdlinet &cmdline)
 }
 
 /// --partial-order runs each thread once and lets the solver order the shared
-/// accesses (#10990), so the interleaving explorers, the unwinding strategies
-/// and the checks that need a scheduler or a trace are out of its scope.
+/// accesses (#10990), so the interleaving explorers, the strategies with an
+/// inductive step and the checks that need a scheduler are out of its scope.
+/// --k-induction and --k-induction-parallel are accepted: a spawn disables
+/// their inductive step, as in the default mode, and the base case and forward
+/// condition remain.
+/// --slice-assumes would drop the memory model's constraints, which come first
+/// in the equation: the slicer's one reverse pass keeps an assumption only if
+/// a later step already reads one of its symbols.
 static bool partial_order_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("partial-order"))
@@ -198,24 +248,85 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
        {"schedule",
         "incremental-context-bound",
         "state-hashing",
-        "k-induction",
-        "k-induction-parallel",
-        "incremental-bmc",
-        "falsification",
         "termination",
-        "deadlock-check",
-        "data-races-check",
-        "data-races-check-only",
-        "lock-order-check",
-        "atomicity-check",
         "ltl",
         "interactive-ileaves",
-        "witness-output",
-        "witness-output-graphml",
-        "witness-output-yaml"})
+        "interval-symex-assert",
+        "slice-assumes"})
     if (cmdline.isset(incompatible))
     {
       log_error("--partial-order cannot be combined with --{}", incompatible);
+      return true;
+    }
+
+  // The leak check reads the globals' and valid bits' values after every
+  // thread has run, which only executions that end have.
+  if (cmdline.isset("memory-leak-check"))
+    for (const char *incompatible :
+         {"no-reachable-memory-leak", "deadlock-check"})
+      if (cmdline.isset(incompatible))
+      {
+        log_error(
+          "--partial-order --memory-leak-check cannot be combined with --{}",
+          incompatible);
+        return true;
+      }
+  return false;
+}
+
+/// A spin loop that never exits halts its thread under --partial-order, which
+/// the race and deadlock checks would miss: the race claims of the iterations
+/// it drops, and the wait itself.
+static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("spin-loop-reduction"))
+    return false;
+  if (!cmdline.isset("partial-order"))
+  {
+    log_error("--spin-loop-reduction needs --partial-order");
+    return true;
+  }
+  for (const char *incompatible :
+       {"data-races-check", "data-races-check-only", "deadlock-check"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error(
+        "--spin-loop-reduction cannot be combined with --{}", incompatible);
+      return true;
+    }
+  return false;
+}
+
+/// --rounds bounds the turns --partial-order's threads take, and
+/// --infer-rounds takes a bound every execution fits in. Their memory model
+/// has no race or deadlock claims yet.
+static bool rounds_conflicts(const cmdlinet &cmdline)
+{
+  const bool given = cmdline.isset("rounds");
+  if (!given && !cmdline.isset("infer-rounds"))
+    return false;
+  const char *flag = given ? "rounds" : "infer-rounds";
+
+  if (!cmdline.isset("partial-order"))
+  {
+    log_error("--{} needs --partial-order", flag);
+    return true;
+  }
+  if (given && cmdline.isset("infer-rounds"))
+  {
+    log_error("--rounds cannot be combined with --infer-rounds");
+    return true;
+  }
+  if (given && atoi(cmdline.getval("rounds")) < 1)
+  {
+    log_error("--rounds needs at least one round");
+    return true;
+  }
+  for (const char *incompatible :
+       {"data-races-check", "data-races-check-only", "deadlock-check"})
+    if (cmdline.isset(incompatible))
+    {
+      log_error("--{} cannot be combined with --{}", flag, incompatible);
       return true;
     }
   return false;
@@ -223,7 +334,53 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
 
 static bool concurrency_mode_conflicts(const cmdlinet &cmdline)
 {
-  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline);
+  return schedule_conflicts(cmdline) || partial_order_conflicts(cmdline) ||
+         rounds_conflicts(cmdline) || spin_loop_reduction_conflicts(cmdline);
+}
+
+/// --llm-invariants runs the --synthesise-loop-invariants pipeline with a
+/// model as the synthesiser, so it sets that flag and inherits every
+/// implication and conflict check made on it. Under a TS strategy the
+/// invariants seed the transition system instead, so the flag stays unset.
+static bool select_loop_synthesiser(cmdlinet &cmdline, bool ts_strategy)
+{
+  if (cmdline.isset("llm-pdr-cti") && !cmdline.isset("ts-pdr"))
+  {
+    log_error("--llm-pdr-cti needs --ts-pdr");
+    return true;
+  }
+  const char *const llm_flag =
+    cmdline.isset("llm-invariants") ? "llm-invariants" : "llm-pdr-cti";
+  if (!cmdline.isset(llm_flag))
+  {
+    if (cmdline.isset("llm-command"))
+    {
+      log_error("--llm-command needs --llm-invariants or --llm-pdr-cti");
+      return true;
+    }
+    return false;
+  }
+#ifndef ENABLE_LLM
+  log_error("--{} needs a build with -DENABLE_LLM=On", llm_flag);
+  return true;
+#endif
+  if (
+    !cmdline.isset("llm-command") ||
+    std::string(cmdline.getval("llm-command")).find_first_not_of(' ') ==
+      std::string::npos)
+  {
+    log_error("--{} needs --llm-command", llm_flag);
+    return true;
+  }
+  for (const char *count : {"llm-timeout", "llm-max-rounds"})
+    if (atoi(cmdline.getval(count)) < 1)
+    {
+      log_error("--{} must be at least 1", count);
+      return true;
+    }
+  if (!ts_strategy && cmdline.isset("llm-invariants"))
+    cmdline.set("synthesise-loop-invariants", std::string(), {""});
+  return false;
 }
 
 /// The flag combinations that cannot produce a sound report, rejected
@@ -417,9 +574,11 @@ static bool proof_cache_flags_usable(const optionst &options)
 // A Kani harness verifies by k-induction unless the run asks for something
 // else: a strategy or a bound, a report, coverage, dead-code or print-only
 // mode, or witness validation. The flags go on the command line, so the options
-// k-induction implies and the checks that refuse it apply as usual. Unlimited k
-// steps keep a bug deeper than --max-k-step from ending UNKNOWN where plain BMC
-// would find it.
+// they imply and the checks that refuse them apply as usual. Unlimited k steps
+// keep a bug deeper than --max-k-step from ending UNKNOWN where plain BMC would
+// find it. A harness whose binary carries a loop contract instead cuts each
+// such loop at its invariant; k steps stay bounded there, because a claim past
+// a too-weak invariant stays UNKNOWN at every k.
 void esbmc_parseoptionst::default_kani_strategy()
 {
   static const char *const chosen[] = {
@@ -435,6 +594,7 @@ void esbmc_parseoptionst::default_kani_strategy()
     "inductive-step",
     "loop-invariant",
     "synthesise-loop-invariants",
+    "llm-invariants",
     "incremental-context-bound",
     "multi-property",
     "report-property-class",
@@ -465,12 +625,21 @@ void esbmc_parseoptionst::default_kani_strategy()
       return;
   if (ts_strategy_requested() || !has_kani_binary_input())
     return;
-  log_status("Kani goto-binary: verifying by k-induction");
-  cmdline.set("k-induction", std::string(), {""});
-  if (cmdline.vm["max-k-step"].defaulted())
-    cmdline.set("unlimited-k-steps", std::string(), {""});
-  if (cmdline.vm["max-inductive-step"].defaulted())
-    cmdline.set("max-inductive-step", 3, {"3"});
+  if (has_loop_invariant_binary_input())
+  {
+    log_status("Kani goto-binary: verifying loop contracts by incremental BMC");
+    cmdline.set("loop-invariant-check", std::string(), {""});
+    cmdline.set("incremental-bmc", std::string(), {""});
+  }
+  else
+  {
+    log_status("Kani goto-binary: verifying by k-induction");
+    cmdline.set("k-induction", std::string(), {""});
+    if (cmdline.vm["max-k-step"].defaulted())
+      cmdline.set("unlimited-k-steps", std::string(), {""});
+    if (cmdline.vm["max-inductive-step"].defaulted())
+      cmdline.set("max-inductive-step", 3, {"3"});
+  }
 }
 
 // This is the main entry point of ESBMC. Here ESBMC performs initialisation
@@ -485,15 +654,42 @@ void esbmc_parseoptionst::default_kani_strategy()
 //    - Perform a single run of Bounded Model Checking and rely
 //      on the simplifier to determine the sufficient verification bound
 //      (see "do_bmc")
+bool esbmc_parseoptionst::prepare_partial_order(
+  optionst &options,
+  goto_functionst &goto_functions)
+{
+  // --data-races-check-only narrows the interleavings the scheduler explores;
+  // --partial-order explores none, so it runs the plain race check.
+  if (options.get_bool_option("data-races-check-only"))
+    options.set_option("data-races-check", true);
+  if (!partial_order_in_scope(
+        goto_functions,
+        namespacet(context),
+        !options.get_bool_option("program-only"),
+        options.get_bool_option("data-races-check"),
+        options.get_bool_option("deadlock-check")))
+    return true;
+  if (options.get_bool_option("spin-loop-reduction"))
+    log_status(
+      "--spin-loop-reduction replaced {} loops",
+      reduce_spin_loops(goto_functions, context));
+  // Symex runs threads one after another, so the online interval domain
+  // would hand one thread's writes to the next thread's loop guards.
+  options.set_option("no-interval-symex-guard", true);
+  return false;
+}
+
 int esbmc_parseoptionst::do_partial_order(
   optionst &options,
   goto_functionst &goto_functions)
 {
-  if (!partial_order_in_scope(
-        goto_functions,
-        namespacet(context),
-        !options.get_bool_option("program-only")))
+  if (prepare_partial_order(options, goto_functions))
     return 1;
+  if (
+    options.get_bool_option("incremental-bmc") ||
+    options.get_bool_option("falsification") ||
+    options.get_bool_option("k-induction"))
+    return do_bmc_strategy(options, goto_functions);
   bmct bmc(goto_functions, options, context);
   return do_bmc(bmc);
 }
@@ -577,6 +773,12 @@ static bool redirect_output(const cmdlinet &cmdline)
   return true;
 }
 
+static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
+{
+  return select_loop_synthesiser(cmdline, ts_strategy) ||
+         incompatible_flags(cmdline);
+}
+
 int esbmc_parseoptionst::doit()
 {
   if (!redirect_output(cmdline))
@@ -606,7 +808,7 @@ int esbmc_parseoptionst::doit()
   }
 
   default_kani_strategy();
-  if (incompatible_flags(cmdline))
+  if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;
 
   // Preprocess the input program.
@@ -636,7 +838,8 @@ int esbmc_parseoptionst::doit()
     // uninitialised DECL with a nondet ASSIGN and erase the property.
     if (cmdline.isset("uninitialised-vars-check"))
       goto_preprocess_algorithms.emplace_back(
-        std::make_unique<goto_check_uninit_vars>(context));
+        std::make_unique<goto_check_uninit_vars>(
+          context, cmdline.isset("conv-assert-to-assume")));
 
     // Unchecked-return-value check (CWE-252). Runs as a preprocessing
     // algorithm so the inserted ASSERTs participate in the same path-

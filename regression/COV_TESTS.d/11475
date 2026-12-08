@@ -1,0 +1,2 @@
+regression/goto-transcoder/cbmc_contract_havoc_const
+regression/goto-transcoder/cbmc_contract_havoc_const_fail

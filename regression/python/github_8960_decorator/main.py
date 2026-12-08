@@ -1,5 +1,5 @@
-# A decorator defined in a function body is refused rather than ignored
-# (#8960).
+# A decorator defined in a function body is applied, not ignored (#8960):
+# one that only chooses what it returns is inlined (#10370).
 replace = True
 
 

@@ -126,6 +126,14 @@ class Counter:
         """Return all recorded counts."""
         return self.data.values()
 
+    def keys(self) -> list[tuple[int, int]]:
+        """Return all recorded keys."""
+        return self.data.keys()
+
+    def items(self) -> list[tuple[tuple[int, int], int]]:
+        """Return all recorded (key, count) pairs."""
+        return self.data.items()
+
     def update(self, iterable: list[tuple[int, int]] = None) -> None:
         """Counter.update with no argument leaves the counts unchanged.
 
