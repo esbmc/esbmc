@@ -14,6 +14,7 @@
 #include <util/irep/migrate.h>
 #include <util/base/prefix.h>
 #include <util/irep/std_types.h>
+#include <solvers/smt/smt_solver.h>
 #include <algorithm>
 
 /* The array whose elements hold @p object's bytes, or nil. The SMT layer
@@ -83,16 +84,11 @@ static expr2tc update_object_bytes(
   return res;
 }
 
-static bool target_is_big_endian()
-{
-  return config.ansi_c.endianess == configt::ansi_ct::IS_BIG_ENDIAN;
-}
-
 /* The shift, in bytes, that moves the low byte of a value into the place of
  * the @p n bytes at byte @p offset of a scalar of @p type. */
 static size_t byte_shift(const type2tc &type, size_t offset, size_t n)
 {
-  return target_is_big_endian() ? type->get_width() / 8 - offset - n : offset;
+  return lowest_address_high() ? type->get_width() / 8 - offset - n : offset;
 }
 
 // Computes the equivalent object value when considering a memset operation on
@@ -134,7 +130,7 @@ static inline expr2tc gen_byte_expression_byte_update(
       result,
       add2tc(off->type, off, increment),
       value_downcast,
-      target_is_big_endian());
+      lowest_address_high());
   }
 
   if (found_constant)
@@ -729,7 +725,7 @@ static expr2tc replace_subobject(
  * target's byte order. */
 static expr2tc object_bytes(const expr2tc &object, uint64_t offset, uint64_t n)
 {
-  const bool be = target_is_big_endian();
+  const bool be = lowest_address_high();
   expr2tc value;
   for (uint64_t i = 0; i < n; i++)
   {
@@ -1094,7 +1090,7 @@ static expr2tc store_bytes(
   const expr2tc &n,
   uint64_t nbytes)
 {
-  const bool be = target_is_big_endian();
+  const bool be = lowest_address_high();
   const type2tc byte_t = get_uint8_type();
   const type2tc &elem_t = to_array_type(dst_obj->type).subtype;
   expr2tc res = dst_obj;
@@ -1136,7 +1132,7 @@ static expr2tc copy_symbolic_length(
   const expr2tc &n,
   uint64_t nbytes)
 {
-  const bool be = target_is_big_endian();
+  const bool be = lowest_address_high();
   const type2tc byte_t = get_uint8_type();
   auto at = [](const expr2tc &off, uint64_t i) {
     expr2tc pos = add2tc(off->type, off, constant_int2tc(off->type, BigInt(i)));
@@ -2302,7 +2298,7 @@ bool goto_symext::memset_symbolic(
 
   const type2tc byte_t = get_uint8_type();
   const expr2tc byte = typecast2tc(byte_t, value);
-  const bool be = target_is_big_endian();
+  const bool be = lowest_address_high();
   std::vector<expr2tc> new_bytes;
   new_bytes.reserve(size);
   for (uint64_t j = 0; j < size; ++j)

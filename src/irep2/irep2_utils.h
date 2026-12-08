@@ -140,6 +140,17 @@ inline bool array_or_vector_size_is_infinite(const type2tc &t)
   irep2_bad_family_cast(t->type_id, "array_or_vector_size_is_infinite");
 }
 
+/// A C++ reference: IREP2 spells one as a pointer carrying a reference kind.
+inline bool is_reference_type(const type2tc &type)
+{
+  return is_pointer_type(type) &&
+         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
+}
+
+/// False for an array of infinite, non-constant or zero size: a flexible,
+/// zero-length or variable-length array member stays in its struct.
+bool layable(const type2tc &t);
+
 inline bool is_byte_type(const type2tc &t)
 {
   return is_bv_type(t) && t->get_width() == 8;
@@ -336,6 +347,17 @@ expr2tc disjunction(std::vector<expr2tc> cs);
  *  / migration boundaries to seed unspecified inputs. */
 expr2tc gen_nondet(const type2tc &type);
 
+inline bool is_symbol_named(const expr2tc &e, const irep_idt &id)
+{
+  return is_symbol2t(e) && to_symbol2t(e).thename == id;
+}
+
+/// Whether the symbol named @p id occurs in @p e.
+bool mentions_symbol(const expr2tc &e, const irep_idt &id);
+
+/// Whether @p e contains a sideeffect2t.
+bool contains_sideeffect(const expr2tc &e);
+
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,
  *  pointer (NULL), struct (zero-of-each-member) and union (zero-of-
@@ -491,6 +513,28 @@ void get_symbols(
 void get_address_taken(
   const expr2tc &expr,
   std::unordered_set<irep_idt, irep_id_hash> &out);
+
+/// The symbol under the members, indices and casts of @p e, or nil if
+/// something else, e.g. a dereference, is under them.
+expr2tc root_symbol(const expr2tc &e);
+
+/// @p e without the typecasts around it.
+expr2tc strip_typecasts(const expr2tc &e);
+
+/// Add to @p out the name of every symbol in @p e.
+template <class Set>
+void collect_symbol_names(const expr2tc &e, Set &out)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e))
+  {
+    out.insert(to_symbol2t(e).thename);
+    return;
+  }
+  e->foreach_operand(
+    [&out](const expr2tc &op) { collect_symbol_names(op, out); });
+}
 
 /** Insert a zero operand at each reserved padding-member position so a struct
  *  literal's operand list matches its type's component list, exactly as

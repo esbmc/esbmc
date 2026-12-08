@@ -43,14 +43,6 @@ std::string integer_name(unsigned width, bool is_signed)
   return is_signed ? base : "unsigned " + base;
 }
 
-bool has_side_effect(const expr2tc &e)
-{
-  bool found = is_sideeffect2t(e);
-  e->foreach_operand(
-    [&found](const expr2tc &op) { found = found || has_side_effect(op); });
-  return found;
-}
-
 /// `tag-struct S` -> `struct S`.
 std::string tag_name(const irep_idt &id)
 {
@@ -569,7 +561,7 @@ private:
       // e.g. the `(void)sizeof(cond)` glibc's assert() leaves behind.
       if (
         is_code_expression2t(i.code) &&
-        !has_side_effect(to_code_expression2t(i.code).operand))
+        !contains_sideeffect(to_code_expression2t(i.code).operand))
         return "";
       return statement(i.code);
     default:

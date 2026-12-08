@@ -2,6 +2,7 @@
 #include <python-frontend/converter/value_kinds.h>
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python-dict/python_dict_handler.h>
@@ -4161,16 +4162,6 @@ static std::optional<std::vector<long long>> operand_shape(const typet &type)
   if (is_numeric_scalar_type(type))
     return std::vector<long long>();
   return numeric_array_shape(type);
-}
-
-// A shape as NumPy spells it in a message: `(3,)`, `(2,2)`.
-static std::string shape_text(const std::vector<long long> &shape)
-{
-  std::string text = "(";
-  for (std::size_t i = 0; i < shape.size(); ++i)
-    text += std::to_string(shape[i]) +
-            (shape.size() == 1 || i + 1 < shape.size() ? "," : "");
-  return text + ")";
 }
 
 // NumPy broadcasting: the shapes aligned on their last axes, each axis equal
