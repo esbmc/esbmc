@@ -14091,6 +14091,25 @@ without that, the count is 0 and the test passes. `ctest -R
 'q5_|struct_arm_guards|intptr_struct|github_9221|byte_update'`: 31 of 31 pass.
 Not done: a gate for item 2, Bitwuzla, the Mode C proof of item 1's branches.
 
+**Item 2, the stores alone against the read (2026-12-08, Linux x86-64, Release,
+Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `20fbfea12`).** The 2026-12-06 entry's
+next step, in a cheaper form. `scripts/perf/s9785_probe.py` with the final read
+and its assert deleted (eight stores, 29 assignments), `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+"Symex completed", the last two or three runs listed. `int` M = 128 / 256 / 512 /
+1024 / 2048: 0.14 to 0.18 / 0.41 to 0.53 / 1.12 to 1.47 / 2.8 to 4.3 / 6.9 to 7.0
+s. `arr` M = 128 / 256 / 512 / 1024 / 2048: 0.98 to 1.99 / 3.6 to 4.0 / 7.3 to 7.9
+/ 16.1 to 17.7 / 38.7 to 41.0 s. Growth per doubling is x2.0 to x2.6 for both,
+against x2.5 to x3.2 with the read (`int` 0.172 / 0.344 / 1.059 s, `arr` 1.41 /
+3.50 / 8.40 s at M = 128 / 256 / 512, 40 assignments). With the read at a
+constant member (39 assignments) the times match the nondet read within noise
+(`arr` M = 512 10.5 s). So the stores sit near the Θ(M)-per-store floor, with a
+large constant (`arr` costs 5 to 7 times `int`), and what is left above linear
+is the read of the merged value, as the 2026-12-06 entry found. The next
+reduction in constant is a store that does not build the size-M value, which is
+item 2's design and is not started. Nothing in the engine changed. Not done:
+item 2, `altera_jtaguart`, Bitwuzla, SV-COMP, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
