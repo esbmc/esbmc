@@ -152,25 +152,6 @@ solidity_convertert::get_src_from_json(const nlohmann::json &ast_node)
   }
 }
 
-std::string solidity_convertert::get_modulename_from_path(std::string path)
-{
-  std::string filename = get_filename_from_path(path);
-
-  if (filename.find_last_of('.') != std::string::npos)
-    return filename.substr(0, filename.find_last_of('.'));
-
-  return filename;
-}
-
-std::string solidity_convertert::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path; // for _x, it just returns "overflow_2.c" because the test
-               // program is in the same dir as esbmc binary
-}
-
 bool solidity_convertert::get_constant_value(
   const int ref_id,
   std::string &value)
@@ -215,18 +196,6 @@ void solidity_convertert::get_default_symbol(
 symbolt *solidity_convertert::move_symbol_to_context(symbolt &symbol)
 {
   return context.move_symbol_to_context(symbol);
-}
-
-void solidity_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
 }
 
 bool solidity_convertert::check_intrinsic_function(
