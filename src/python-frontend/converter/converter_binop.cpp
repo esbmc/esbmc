@@ -448,7 +448,7 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
   return std::nullopt;
 }
 
-// The f-string part for one %s/%d/%i/%f conversion of `value`; `precision`
+// The f-string part for one %s/%d/%i/%f/%c conversion of `value`; `precision`
 // is that of a `%.<digits>f`, or -1 when the spec has none.
 std::optional<nlohmann::json> formatted_part(
   char conversion,
@@ -472,6 +472,12 @@ std::optional<nlohmann::json> formatted_part(
     if (!percent_d_accepts(type))
       return std::nullopt;
     value = builtin_call("int", value);
+  }
+  else if (conversion == 'c')
+  {
+    if (!percent_d_accepts(type))
+      return std::nullopt;
+    value = builtin_call("chr", value);
   }
   else if (conversion != 's' || !percent_s_accepts(type))
     return std::nullopt;
@@ -543,7 +549,8 @@ int percent_precision(const std::string &fmt, size_t &i)
 }
 
 // `"id %d" % i` with a non-constant `i` as the f-string `f"id {int(i)}"`
-// (#8224). Only flag-free %s/%d/%i/%f/%.<digits>f/%% are rewritten.
+// (#8224). Only flag-free %s/%d/%i/%f/%.<digits>f/%c/%% are rewritten; %c of
+// an int is chr() of it.
 std::optional<nlohmann::json> percent_format_as_fstring(
   const nlohmann::json &left,
   const std::vector<nlohmann::json> &args,
