@@ -3505,7 +3505,7 @@ void restate_exit_claims(
     *copy = *it;
     copy->inductive_step_instruction = true;
     copy->labels.clear();
-    if (copy->is_assert() && !copy->restates)
+    if (copy->is_assert())
       copy->restates = &*it;
   }
   if (restated.instructions.empty())
