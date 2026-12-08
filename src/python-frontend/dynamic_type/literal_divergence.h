@@ -471,6 +471,81 @@ inline bool is_self_attribute(const nlohmann::json &node)
          node["value"].value("id", "") == "self";
 }
 
+// The `self.<attr>` target a store statement writes, or null. The annotator
+// spells a store `self.a: T = a`.
+inline nlohmann::json self_store_target(const nlohmann::json &stmt)
+{
+  const std::string type = stmt.value("_type", "");
+  if (type == "AnnAssign")
+    return stmt.value("target", nlohmann::json());
+  if (type == "Assign" && stmt["targets"].size() == 1)
+    return stmt["targets"][0];
+  return nlohmann::json();
+}
+
+// What `__init__` stores in each `self.<attr>`, with `bound`'s arguments in
+// place of its parameters. Null when `__init__` does anything but store.
+inline std::optional<std::unordered_map<std::string, nlohmann::json>>
+init_stored_values(
+  const nlohmann::json &init,
+  const nlohmann::json &bound,
+  const nlohmann::json &module_body,
+  unsigned depth)
+{
+  nlohmann::json init_def = init;
+  nlohmann::json &params = init_def["args"]["args"];
+  if (params.empty())
+    return std::nullopt;
+  params.erase(params.begin());
+  std::unordered_map<std::string, nlohmann::json> stored;
+  for (const auto &stmt : init["body"])
+  {
+    const nlohmann::json target = self_store_target(stmt);
+    if (
+      !target.is_object() || !is_self_attribute(target) ||
+      !stmt.value("value", nlohmann::json()).is_object())
+      return std::nullopt;
+    const nlohmann::json value =
+      substitute_arguments(init_def, bound, stmt["value"], module_body, depth);
+    if (
+      value.is_null() ||
+      !stored.emplace(target.value("attr", ""), value).second)
+      return std::nullopt;
+  }
+  return stored;
+}
+
+// Replaces each `self.<attr>` read in `value` by the value stored for it,
+// without recursion. False when an attribute has no stored value or `self` is
+// used otherwise.
+inline bool substitute_self_reads(
+  nlohmann::json &value,
+  const std::unordered_map<std::string, nlohmann::json> &stored)
+{
+  std::vector<nlohmann::json *> pending{&value};
+  while (!pending.empty())
+  {
+    nlohmann::json &node = *pending.back();
+    pending.pop_back();
+    if (is_self_attribute(node))
+    {
+      const auto it = stored.find(node.value("attr", ""));
+      if (it == stored.end())
+        return false;
+      node = it->second;
+      continue;
+    }
+    if (
+      node.is_object() && node.value("_type", "") == "Name" &&
+      node.value("id", "") == "self")
+      return false;
+    if (node.is_structured())
+      for (auto &child : node)
+        pending.push_back(&child);
+  }
+  return true;
+}
+
 // The kind `o.<leaf>()` returns, where `o` is bound once at module level to
 // `C(args)` and `leaf` is C's own one-`return` method over attributes that
 // C's `__init__` only stores: each `self.<attr>` read becomes the value
@@ -500,55 +575,11 @@ inline std::string instance_method_kind(
     (*method)["body"][0].value("_type", "") != "Return" ||
     !(*method)["body"][0]["value"].is_object())
     return "";
-  nlohmann::json init_def = *init;
-  nlohmann::json &params = init_def["args"]["args"];
-  if (params.empty())
-    return "";
-  params.erase(params.begin());
-  std::unordered_map<std::string, nlohmann::json> stored;
-  for (const auto &stmt : (*init)["body"])
-  {
-    // The annotator spells a store `self.a: T = a`.
-    const std::string type = stmt.value("_type", "");
-    const nlohmann::json target =
-      type == "AnnAssign" ? stmt.value("target", nlohmann::json())
-      : type == "Assign" && stmt["targets"].size() == 1 ? stmt["targets"][0]
-                                                        : nlohmann::json();
-    if (
-      !target.is_object() || !is_self_attribute(target) ||
-      !stmt.value("value", nlohmann::json()).is_object())
-      return "";
-    const nlohmann::json value =
-      substitute_arguments(init_def, *bound, stmt["value"], module_body, depth);
-    if (
-      value.is_null() ||
-      !stored.emplace(target.value("attr", ""), value).second)
-      return "";
-  }
-  bool unknown = false;
+  const auto stored = init_stored_values(*init, *bound, module_body, depth);
   nlohmann::json value = (*method)["body"][0]["value"];
-  std::vector<nlohmann::json *> pending{&value};
-  while (!pending.empty())
-  {
-    nlohmann::json &node = *pending.back();
-    pending.pop_back();
-    if (is_self_attribute(node))
-    {
-      const auto it = stored.find(node.value("attr", ""));
-      if (it == stored.end())
-        unknown = true;
-      else
-        node = it->second;
-      continue;
-    }
-    if (node.is_object() && node.value("_type", "") == "Name")
-      unknown |= node.value("id", "") == "self";
-    if (node.is_structured())
-      for (auto &child : node)
-        pending.push_back(&child);
-  }
-  return unknown ? ""
-                 : classify_literal_value_kind(value, module_body, depth + 1);
+  if (!stored || !substitute_self_reads(value, *stored))
+    return "";
+  return classify_literal_value_kind(value, module_body, depth + 1);
 }
 
 // The kind of a call: a nondet_<type> function, a builtin conversion, abs of
