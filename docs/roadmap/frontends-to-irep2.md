@@ -5615,3 +5615,23 @@ Mutation check: inverting the four predicates fails `harness_enum_eq`, `harness_
 pass on the real change. The `converter_funcdef.cpp` site was not shown to be pinned on its own. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
+
+## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
+
+Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
+presence-flag clear in `clear_presence_flags` and the two attribute-owner scans over every `tag-` symbol in
+`converter_expr.cpp`, and the struct resolution of a symbol-typed receiver in `converter_binop.cpp`. Guards
+and short-circuit order are unchanged; the struct components are still read through the legacy type.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 353 of 400 `python/*`
+programs (class, enum, self, attr, inherit, dataclass, getitem, binop) after masking timings, the astgen
+directory and pointer-derived names; the other 47 (dataclass, deque, getitem and similar) differ between two
+runs of the unchanged binary. Python regressions matching `enum|class[0-9]|inherit|dataclass_post|binop`
+pass 134 of 136; `class10` and `class12` need `--bitwuzla` (§121).
+
+Mutation check: inverting the predicates fails `github_3305` (scan in `converter_expr.cpp`) and
+`contains_dunder` (`converter_binop.cpp`). The `dataclass_*` tests reach the second scan but pass either way,
+and no test reached `clear_presence_flags` in a probe over `python/*` with `--goto-functions-only`, so those
+two sites are not pinned by a verdict. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
