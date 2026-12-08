@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^VERIFICATION FAILED$
+^\s*FAILED\s+\[main\.assertion\.\d+\]\s+line\s+15\s+assertion
+^\s*FAILED\s+\[main\.assertion\.\d+\]\s+line\s+21\s+assertion

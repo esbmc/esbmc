@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <functional>
 #include <util/expr/array2string.h>
+#include <util/expr/type_byte_size.h>
 
 static bool takes_va_list(printf_kindt kind)
 {
@@ -1530,30 +1531,104 @@ static byte_positions scanf_scalar_positions(
   return positions;
 }
 
+// The byte array of `object` holding byte `offset`, with `offset` made
+// relative to it; nil when there is none or `offset` is symbolic outside it.
+// A write through a pointer into a member array stays in that member.
+static expr2tc
+byte_array_at(expr2tc object, expr2tc &offset, const namespacet &ns)
+{
+  while (!is_array_type(object) ||
+         !is_byte_type(to_array_type(object->type).subtype) ||
+         to_array_type(object->type).size_is_infinite)
+  {
+    if (!is_constant_int2t(offset))
+      return expr2tc();
+    const BigInt off = to_constant_int2t(offset).value;
+    expr2tc inner;
+    BigInt start;
+    if (is_array_type(object))
+    {
+      const type2tc &elem = to_array_type(object->type).subtype;
+      const BigInt size = type_byte_size(elem, &ns);
+      if (size > 0)
+      {
+        inner =
+          index2tc(elem, object, constant_int2tc(size_type2(), off / size));
+        start = off - off % size;
+      }
+    }
+    else if (is_struct_type(object))
+    {
+      const struct_type2t &st = to_struct_type(object->type);
+      for (size_t i = 0; i < st.members.size() && is_nil_expr(inner); i++)
+      {
+        start = member_offset(object->type, st.member_names[i], &ns);
+        if (start <= off && off < start + type_byte_size(st.members[i], &ns))
+          inner = member2tc(st.members[i], object, st.member_names[i]);
+      }
+    }
+    if (is_nil_expr(inner))
+      return expr2tc();
+    object = inner;
+    offset = constant_int2tc(offset->type, off - start);
+  }
+  return object;
+}
+
 void goto_symext::havoc_sprintf_output(const expr2tc &ptr, const expr2tc &n)
 {
-  // C11 7.21.6.5p2: snprintf with n == 0 writes nothing.
-  guard2tc written;
-  if (!is_nil_expr(n))
-    written.add(greaterthan2tc(n, gen_zero(n->type)));
   internal_deref_items.clear();
   expr2tc deref = dereference2tc(get_empty_type(), ptr);
   dereference(deref, dereferencet::INTERNAL);
-  // The stores below dereference too, which refills internal_deref_items.
   const std::list<dereference_callbackt::internal_item> items =
     internal_deref_items;
   for (dereference_callbackt::internal_item item : items)
   {
-    expr2tc guard_expr = item.guard;
-    cur_state->rename(guard_expr);
-    guard2tc guard = written;
-    guard.add(guard_expr);
+    cur_state->rename(item.guard);
     cur_state->rename(item.offset);
+    simplify(item.offset);
+    // C11 7.21.6.5p2: snprintf writes at most n bytes, none when n == 0.
+    guard2tc guard;
+    if (!is_nil_expr(n))
+      guard.add(greaterthan2tc(n, gen_zero(n->type)));
+    guard.add(item.guard);
     check_read_only_write(item.object, guard.as_expr());
     if (is_constant_string2t(item.object))
       continue;
     assert(is_symbol2t(item.object) && "This only works for variables");
-    symex_havoc_store(item, ptr, 0, guard);
+
+    expr2tc offset = item.offset;
+    const expr2tc array = byte_array_at(item.object, offset, ns);
+    if (is_nil_expr(array))
+    {
+      symex_havoc_store(item, ptr, 0, guard);
+      continue;
+    }
+
+    // One assignment for the whole tail, as memset_dynamic; the item's guard
+    // goes inside the lambda so later reads reduce.
+    static unsigned lambdas = 0;
+    const type2tc idx_t = size_type2();
+    const expr2tc k =
+      symbol2tc(idx_t, fmt::format("__ESBMC_sprintf_index${}", lambdas++));
+    const expr2tc off = typecast2tc(idx_t, offset);
+    expr2tc within = and2tc(item.guard, lessthanequal2tc(off, k));
+    if (!is_nil_expr(n))
+      within = and2tc(
+        within, lessthan2tc(sub2tc(idx_t, k, off), typecast2tc(idx_t, n)));
+    expr2tc fresh = gen_nondet(array->type);
+    replace_nondet(fresh);
+    const type2tc &elem = to_array_type(array->type).subtype;
+    symex_assign(
+      code_assign2tc(
+        array,
+        array_lambda2tc(
+          array->type,
+          k,
+          if2tc(
+            elem, within, index2tc(elem, fresh, k), index2tc(elem, array, k)))),
+      false,
+      cur_state->guard);
   }
 }
 
