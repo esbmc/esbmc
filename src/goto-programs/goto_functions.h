@@ -150,10 +150,4 @@ bool spawns_threads(const goto_functionst &goto_functions);
 std::unordered_set<irep_idt, irep_id_hash>
 reachable_functions(const goto_functionst &goto_functions);
 
-/// Whether a call to @p identifier ends the path without returning:
-/// exit()/abort()/_Exit() and the __assert_fail family, whose library models
-/// (src/c2goto/library/stdlib.c) end in `__ESBMC_assume(0)`. Matched on the
-/// trailing symbol name, whatever scope prefix the frontend attaches.
-bool is_terminating_call(const irep_idt &identifier);
-
 #endif

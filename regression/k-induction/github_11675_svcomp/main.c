@@ -3,7 +3,7 @@ extern void __assert_fail(const char *, const char *, unsigned int, const char *
 void reach_error() { __assert_fail("0", "main.c", 3, "reach_error"); }
 int __VERIFIER_nondet_int(void);
 void V(int c) { if (!c) { reach_error(); abort(); } }
-/* The SV-COMP reach_error, through __assert_fail, then abort() (#11675). */
+/* The SV-COMP shape of reach_error, then abort() (#11675). */
 int main() {
   int j = __VERIFIER_nondet_int(), k = __VERIFIER_nondet_int(), n = __VERIFIER_nondet_int();
   if (!((j == n) && (k == n) && (n > 0))) return 0;
