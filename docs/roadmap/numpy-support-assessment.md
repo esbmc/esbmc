@@ -164,12 +164,14 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
    sound but keeps little. Their eigenvectors as residual relations over
    free vectors, with or without a quadratic norm, time out at 120 s on a
    3x3 proof; as a combination of the near-null basis of `A - c` with the
-   tiny basis entries folded into the bound, the 3x3 proof takes 18 s and
-   the counterexample 5 s. The basis comes from `(A - c)^T (A - c)`, which
+   tiny basis entries folded into the bound, and the unit norm kept on the
+   combination's coefficients rather than on the vector's parts (where it
+   makes the counterexample time out), the 3x3 proof takes 34 s and the
+   counterexample 12 s. The basis comes from `(A - c)^T (A - c)`, which
    squares the conditioning: a singular value of `A - c` below about
-   `1e-6 ||A||` leaves the vector free within its unit box (8-12 % of the
-   columns in a fuzz of defective 3x3 to 6x6 matrices), which is sound but
-   keeps nothing; the model also assumes LAPACK's residual relative to `A`,
+   `1e-6 ||A||` leaves the vector free within its unit box, with no norm
+   relation (8-12 % of the columns in a fuzz of defective 3x3 to 6x6
+   matrices), which is sound but keeps nothing; the model also assumes LAPACK's residual relative to `A`,
    not to dgeev's balanced matrix, which a fuzz with balancing scales up to
    `1e4` did not break. A singular defective eigenvalue takes the same
    route (9 s and 3 s on a 3x3 nilpotent block). Run-time `inv`/`solve`
