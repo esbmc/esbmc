@@ -299,6 +299,8 @@ for {i} in range(0, len({seq})):
         for node in ast.walk(tree):
             if isinstance(node, (ast.stmt, ast.expr)):
                 ast.copy_location(node, call)
+            if isinstance(node, ast.Subscript) and getattr(node.value, "id", "") == names["seq"]:
+                node.esbmc_in_bounds = True  # seq is a private copy of fixed length (#10259)
         prefix = []
         for stmt in _Fill().visit(tree).body:
             visited = self.visit(stmt)

@@ -2778,7 +2778,7 @@ void python_converter::clear_presence_flags(const code_typet &type, exprt &body)
   if (type.return_type().id() != "constructor" || type.arguments().empty())
     return;
   const symbolt *cls = symbol_table_.find_symbol("tag-" + current_class_name_);
-  if (!cls || !cls->get_type().is_struct())
+  if (!cls || !is_struct_type(migrate_symbol_type(*cls)))
     return;
   const struct_typet &clazz = to_struct_type(cls->get_type());
   const exprt self = symbol_exprt(
@@ -3707,7 +3707,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
           if (target_class_symbol)
             return; // Already found
 
-          if (s.id.as_string().find("tag-") == 0 && s.get_type().is_struct())
+          if (
+            s.id.as_string().find("tag-") == 0 &&
+            is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &struct_type = to_struct_type(s.get_type());
             if (struct_type.has_component(attr_name))
@@ -3773,7 +3775,9 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         symbol_table_.foreach_operand_in_order([&](const symbolt &s) {
           if (!fallback_class_id.empty())
             return;
-          if (s.id.as_string().find("tag-") == 0 && s.get_type().is_struct())
+          if (
+            s.id.as_string().find("tag-") == 0 &&
+            is_struct_type(migrate_symbol_type(s)))
           {
             const struct_typet &st = to_struct_type(s.get_type());
             if (st.has_component(attr_name))

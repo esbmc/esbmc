@@ -864,8 +864,8 @@ protected:
    *  with i < n, and claim n <= that bound so an over-long copy is still
    *  reported. A source at a symbolic offset is read through the offset; a
    *  byte-array destination at a symbolic offset gets one store per byte.
-   *  Returns false when the operands cannot be resolved, leaving the caller
-   *  to bump. */
+   *  When the operands are not fixed-size, defers to memcpy_dynamic and
+   *  returns its result; false leaves the caller to bump. */
   bool memcpy_symbolic_length(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
@@ -890,6 +890,17 @@ protected:
   /** Claim that a memory builtin's operand, on the path @p guard selects, is
    *  not a code object; nothing under --no-pointer-check. */
   void claim_not_code(const expr2tc &guard);
+
+  /** Models a symbolic-length memcpy/memmove between byte arrays when one of
+   *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
+   *  destination becomes an array lambda reading the source over the range,
+   *  and the range is claimed to fit both objects (#11265). Returns false,
+   *  changing nothing, unless each pointer resolves to one byte array and the
+   *  destination is writable. */
+  bool memcpy_dynamic(
+    const expr2tc &dst_arg,
+    const expr2tc &src_arg,
+    const expr2tc &n);
 
   /** Resolve @p ptr to a single fixed-size scalar or array object, giving
    *  the renamed, simplified byte @p offset into it (constant or not) and the

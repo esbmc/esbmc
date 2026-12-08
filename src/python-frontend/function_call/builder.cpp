@@ -1113,6 +1113,19 @@ std::string function_call_builder::self_method_result_class(
   return method_result_class(current, func.value("attr", ""));
 }
 
+bool function_call_builder::program_defines_method(
+  const std::string &method) const
+{
+  for (const nlohmann::json *body : converter_.reachable_module_bodies())
+    if (json_utils::any_class_defines_method(*body, method))
+      return true;
+  if (converter_.extra_asts_)
+    for (const nlohmann::json &module : *converter_.extra_asts_)
+      if (json_utils::any_class_defines_method(module, method))
+        return true;
+  return false;
+}
+
 std::string function_call_builder::call_receiver_class(
   const nlohmann::json &inner_call) const
 {
@@ -1423,6 +1436,12 @@ symbol_id function_call_builder::build_function_id() const
         // func.id. Use inferred call result type instead of indexing JSON
         // fields that may be null.
         obj_name = call_receiver_class(inner_call);
+        // The str fallback below would read the method off a str in place of
+        // the instance a call such as `xs[0]()` may return.
+        if (obj_name.empty() && program_defines_method(func_name))
+          throw std::runtime_error(
+            "unsupported: calling method '" + func_name +
+            "' on a value whose class is not known");
       }
 
       if (obj_name.empty())
