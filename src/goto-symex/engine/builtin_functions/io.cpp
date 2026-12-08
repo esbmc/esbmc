@@ -222,6 +222,61 @@ goto_symext::printf_args(const code_printf2t &call, size_t fmt_idx)
   return {call.operands.begin() + fmt_idx + 1, call.operands.end()};
 }
 
+// The characters of a char array value before its first NUL, when they are
+// all constant.
+static std::optional<std::string> constant_c_string(const expr2tc &value)
+{
+  if (is_constant_array_of2t(value))
+  {
+    const expr2tc &init = to_constant_array_of2t(value).initializer;
+    if (is_constant_int2t(init) && to_constant_int2t(init).value.is_zero())
+      return std::string();
+    return std::nullopt;
+  }
+  if (!is_constant_array2t(value))
+    return std::nullopt;
+  std::string chars;
+  for (const expr2tc &c : to_constant_array2t(value).datatype_members)
+  {
+    if (!is_constant_int2t(c))
+      return std::nullopt;
+    if (to_constant_int2t(c).value.is_zero())
+      return chars;
+    chars.push_back((char)to_constant_int2t(c).value.to_int64());
+  }
+  return std::nullopt;
+}
+
+expr2tc goto_symext::format_string(const expr2tc &fmt)
+{
+  const expr2tc &base = get_base_object(fmt);
+  if (!is_symbol2t(base) || !is_array_type(base))
+    return base;
+  const type2tc &elem = to_array_type(base->type).subtype;
+  if (!is_bv_type(elem) || elem->get_width() != config.ansi_c.char_width)
+    return base;
+  // Only a pointer to the array's first element reads all of it.
+  if (!is_address_of2t(fmt))
+    return base;
+  const expr2tc &pointee = to_address_of2t(fmt).ptr_obj;
+  if (
+    pointee != base &&
+    !(is_index2t(pointee) && to_index2t(pointee).source_value == base &&
+      is_constant_int2t(to_index2t(pointee).index) &&
+      to_constant_int2t(to_index2t(pointee).index).value.is_zero()))
+    return base;
+
+  expr2tc value = base;
+  cur_state->rename(value);
+  if (is_constant_string2t(value))
+    return value;
+  const std::optional<std::string> chars = constant_c_string(value);
+  if (!chars)
+    return base;
+  return constant_string2tc(
+    base->type, irep_idt(*chars), constant_string_kindt::DEFAULT);
+}
+
 bool goto_symext::format_printf_output(
   const code_printf2t &call,
   size_t fmt_idx,
@@ -230,7 +285,7 @@ bool goto_symext::format_printf_output(
 {
   expr2tc fmt = call.operands[fmt_idx];
   cur_state->rename(fmt);
-  const expr2tc &fmt_str = get_base_object(fmt);
+  const expr2tc fmt_str = format_string(fmt);
   if (!is_constant_string2t(fmt_str))
     return false;
 
@@ -659,7 +714,7 @@ expr2tc goto_symext::printf_output_length(
 {
   expr2tc fmt = call.operands[fmt_idx];
   cur_state->rename(fmt);
-  const expr2tc &fmt_str = get_base_object(fmt);
+  const expr2tc fmt_str = format_string(fmt);
   if (!is_constant_string2t(fmt_str))
     return expr2tc();
   const std::string f = to_constant_string2t(fmt_str).value.as_string();

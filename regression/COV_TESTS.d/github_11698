@@ -1,3 +1,4 @@
+regression/esbmc/github_11698
 regression/esbmc/github_11698_fail
 regression/esbmc/github_11698_float_fail
 regression/esbmc/github_11698_nondet_format_fail

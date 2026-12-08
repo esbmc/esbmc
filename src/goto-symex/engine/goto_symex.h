@@ -1759,6 +1759,10 @@ protected:
    *  for a sprintf call whose output is unknown; `n` is snprintf's renamed
    *  size, nil for sprintf. */
   void havoc_sprintf_output(const expr2tc &ptr, const expr2tc &n);
+  /** The renamed format pointer `fmt`'s string: its base object, or, for a
+   *  pointer to the start of a char array whose characters up to a NUL are
+   *  constant, those characters as a string constant. */
+  expr2tc format_string(const expr2tc &fmt);
   /** The output of an unrenamed sprintf or snprintf call: its characters
    *  before the NUL in `chars`, and its length, nil when unknown. */
   expr2tc sprintf_output(
