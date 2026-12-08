@@ -675,7 +675,8 @@ exprt python_list::build_push_list_call(
   // enable_float_path=false skips this for dict values which use void*
   // comparison.
   exprt float_type_id_arg =
-    (enable_float_path && is_floatbv_type(migrate_symbol_type(*elem_info.elem_symbol)))
+    (enable_float_path &&
+     is_floatbv_type(migrate_symbol_type(*elem_info.elem_symbol)))
       ? static_cast<exprt>(build_symbol(*elem_info.elem_type_sym))
       : from_integer(BigInt(0), size_type());
   push_func_call.arguments().push_back(float_type_id_arg); // float_type_id
