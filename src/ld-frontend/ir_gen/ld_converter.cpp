@@ -71,11 +71,6 @@ static exprt cast_to(const exprt &e, const typet &type)
   return e.type() == type ? e : static_cast<exprt>(typecast_exprt(e, type));
 }
 
-static std::string ld_name(const std::string &var)
-{
-  return "ld::" + var;
-}
-
 // plus_exprt/mult_exprt set no result type (the C frontend fills it in during
 // its adjust pass; the LD frontend builds final IR directly and has none), so
 // an untyped arith node migrates to a typeless add2t and trips the irep2

@@ -39,6 +39,8 @@
 #include <ostream>
 #include <unordered_set>
 
+using python_frontend::ieee_op;
+
 const char *kConstant = "Constant";
 const char *kName = "Name";
 
@@ -48,27 +50,6 @@ namespace
 // constructors; behaviour-preserving -- migrate_expr already lowers the legacy
 // nodes through these same paths downstream). Back-migrated for the legacy
 // adjust/goto-convert seam.
-
-// member_exprt(base, name, t): base is complex-typed (is_complex_type-guarded:
-// the `complex` struct or the transient `tag-complex` symbol), both permitted
-// member2t sources.
-exprt np_member(const exprt &base, const irep_idt &name, const typet &t)
-{
-  expr2tc base2;
-  migrate_expr(base, base2);
-  if (is_complex64_type(base.type()))
-    return migrate_expr_back(complex_part(base2, name));
-  return migrate_expr_back(member2tc(migrate_type(t), base2, name));
-}
-
-// typecast_exprt(from, t): rounding mode defaults to __ESBMC_rounding_mode,
-// matching migrate_expr's lowering of a legacy typecast.
-exprt np_typecast(const exprt &from, const typet &t)
-{
-  expr2tc from2;
-  migrate_expr(from, from2);
-  return migrate_expr_back(typecast2tc(migrate_type(t), from2));
-}
 
 // address_of_exprt(obj): result type is pointer-to-obj-type, reproduced by
 // address_of2tc(obj2->type, obj2) == pointer_type2tc(obj2->type).
@@ -5162,7 +5143,9 @@ static exprt make_filled_ndarray(
   {
     if (dim_idx == dims.size() - 1)
       operands.push_back(
-        fill.type() == elem_type ? fill : np_typecast(fill, elem_type));
+        fill.type() == elem_type
+          ? fill
+          : python_expr::build_plain_typecast(fill, elem_type));
     else
       operands.push_back(
         make_filled_ndarray(type_handler, elem_type, dims, dim_idx + 1, fill));
@@ -6105,16 +6088,6 @@ static bool is_list_literal(const nlohmann::json &node)
   return (kind == "List" || kind == "Tuple") && node.contains("elts");
 }
 
-static bool contains_call(const nlohmann::json &node)
-{
-  if (node.is_object() && node.value("_type", "") == "Call")
-    return true;
-  return (node.is_object() || node.is_array()) &&
-         std::any_of(node.begin(), node.end(), [](const nlohmann::json &child) {
-           return contains_call(child);
-         });
-}
-
 // The shape fault of a literal operand: a scalar, a flat list, rows of
 // different lengths (np.array's ValueError), or rows that are not square.
 // Elements that are neither literals nor constants, and calls whose effects
@@ -6122,7 +6095,7 @@ static bool contains_call(const nlohmann::json &node)
 static std::optional<linalg_fault>
 literal_fault(const nlohmann::json &arg, bool square)
 {
-  if (contains_call(arg))
+  if (json_utils::ast_contains_call(arg))
     return std::nullopt;
   scalar_value scalar;
   if (try_extract_scalar_constant(arg, scalar))
@@ -6893,11 +6866,6 @@ exprt numpy_call_expr::singular_values(
   return double_array(values);
 }
 
-static bool is_number_type(const typet &t)
-{
-  return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
-}
-
 static const typet &array_leaf_type(const typet &t)
 {
   return t.is_array() ? array_leaf_type(t.subtype()) : t;
@@ -6920,15 +6888,6 @@ static bool contains_string_constant(const nlohmann::json &node)
   return std::any_of(node.begin(), node.end(), [](const nlohmann::json &child) {
     return contains_string_constant(child);
   });
-}
-
-static exprt ieee_op(const char *op, const exprt &a, const exprt &b)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(a, b);
-  result.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return result;
 }
 
 static exprt
@@ -7538,7 +7497,7 @@ std::vector<std::vector<exprt>> numpy_call_expr::runtime_entries(
   const exprt value = converter_.get_expr(arg);
   converter_.current_lhs = lhs;
   const typet &leaf = array_leaf_type(value.type());
-  if (!is_number_type(leaf) || leaf == char_type())
+  if (!type_utils::is_number_type(leaf) || leaf == char_type())
     return {};
   shape = type_handler_.get_array_type_shape(value.type());
   if (shape->empty())
@@ -9689,7 +9648,7 @@ exprt numpy_call_expr::bounded_binary_ufunc(const std::string &function)
   }
   const exprt &a = operands[0], &b = operands[1];
   for (const exprt &operand : operands)
-    if (!is_number_type(array_leaf_type(operand.type())))
+    if (!type_utils::is_number_type(array_leaf_type(operand.type())))
       throw std::runtime_error(
         "TypeError: numpy." + function + " of a non-number is not supported");
   const std::string model =
@@ -9743,7 +9702,7 @@ arithmetic_leaf(const std::string &function, const std::vector<exprt> &operands)
   for (const exprt &operand : operands)
   {
     const typet &leaf = array_leaf_type(operand.type());
-    if (leaf.is_bool() || !is_number_type(leaf))
+    if (leaf.is_bool() || !type_utils::is_number_type(leaf))
       throw std::runtime_error(
         "TypeError: numpy." + function + "() of " +
         (leaf.is_bool() ? "a bool operand" : "this operand") +
@@ -10489,7 +10448,7 @@ exprt numpy_call_expr::mask_operand(
       "not", {boolean_mask(function, node["operand"])});
   const exprt mask = elementwise_operand(function, node);
   const typet &leaf = array_leaf_type(mask.type());
-  if (!is_number_type(leaf))
+  if (!type_utils::is_number_type(leaf))
     throw std::runtime_error(
       "TypeError: numpy." + function +
       "() where= of this argument is not supported");
@@ -10744,7 +10703,7 @@ std::optional<exprt> numpy_call_expr::elementwise_math(
   const nlohmann::json &arg)
 {
   const exprt x = elementwise_operand(function, arg);
-  if (!is_number_type(array_leaf_type(x.type())))
+  if (!type_utils::is_number_type(array_leaf_type(x.type())))
     return std::nullopt;
   return apply_ufunc(
     function, {x}, double_type(), [&](const std::vector<exprt> &element) {
@@ -10863,7 +10822,7 @@ numpy_call_expr::try_float_predicate(const std::string &function)
   reject_ufunc_keywords_and_arity(call_, function, 1, false);
   const exprt x =
     elementwise_operand(function, tuples_as_lists(call_["args"][0]));
-  if (!is_number_type(array_leaf_type(x.type())))
+  if (!type_utils::is_number_type(array_leaf_type(x.type())))
     throw std::runtime_error(
       "TypeError: numpy." + function + " of this argument is not supported");
   return apply_ufunc(
@@ -11453,14 +11412,15 @@ std::optional<exprt> numpy_call_expr::try_transpose_name_arg(
     typet flat_ptr_type =
       pointer_typet(is_float ? base_type : long_long_int_type());
     if (!args.empty())
-      args[0] = np_typecast(args[0], flat_ptr_type);
+      args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
 
     exprt row0 = np_index(
       *converter_.current_lhs,
       from_integer(0, size_type()),
       result_type.subtype());
     exprt elem00 = np_index(row0, from_integer(0, size_type()), base_type);
-    args.push_back(np_typecast(np_address_of(elem00), flat_ptr_type));
+    args.push_back(
+      python_expr::build_plain_typecast(np_address_of(elem00), flat_ptr_type));
     args.push_back(from_integer(shape[0], int_type()));
     args.push_back(from_integer(shape[1], int_type()));
     return call;
@@ -11927,8 +11887,8 @@ exprt numpy_call_expr::create_expr_from_call()
       const typet &dt = cached_double_type();
       if (is_complex_type(arg_expr.type()))
       {
-        exprt real = np_member(arg_expr, "real", dt);
-        exprt imag = np_member(arg_expr, "imag", dt);
+        exprt real = complex_member(arg_expr, "real", dt);
+        exprt imag = complex_member(arg_expr, "imag", dt);
         if (function == "real")
           return real;
         if (function == "imag")
@@ -11960,14 +11920,16 @@ exprt numpy_call_expr::create_expr_from_call()
           return arg_expr;
         if (function == "abs")
         {
-          exprt real =
-            arg_expr.type() == dt ? arg_expr : np_typecast(arg_expr, dt);
+          exprt real = arg_expr.type() == dt
+                         ? arg_expr
+                         : python_expr::build_plain_typecast(arg_expr, dt);
           return converter_.get_math_handler().handle_fabs(real, call_);
         }
         if (function == "angle")
         {
-          exprt real =
-            arg_expr.type() == dt ? arg_expr : np_typecast(arg_expr, dt);
+          exprt real = arg_expr.type() == dt
+                         ? arg_expr
+                         : python_expr::build_plain_typecast(arg_expr, dt);
           return converter_.get_math_handler().handle_atan2(
             from_double(0.0, dt), real, call_);
         }
@@ -12315,13 +12277,15 @@ exprt numpy_call_expr::create_expr_from_call()
           typet flat_ptr_type =
             pointer_typet(is_float ? base_type : long_long_int_type());
           if (!args.empty())
-            args[0] = np_typecast(args[0], flat_ptr_type);
+            args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
 
           exprt row0 = np_index(
             current_lhs, from_integer(0, size_type()), result_type.subtype());
           exprt elem00 =
             np_index(row0, from_integer(0, size_type()), base_type);
-          args.push_back(np_typecast(np_address_of(elem00), flat_ptr_type));
+          args.push_back(
+            python_expr::build_plain_typecast(
+              np_address_of(elem00), flat_ptr_type));
           args.push_back(from_integer(shape[0], int_type()));
           args.push_back(from_integer(shape[1], int_type()));
           return call;
@@ -12944,8 +12908,8 @@ exprt numpy_call_expr::create_expr_from_call()
         auto &args = call.arguments();
         if (args.size() >= 2)
         {
-          args[0] = np_typecast(args[0], flat_ptr_type);
-          args[1] = np_typecast(args[1], flat_ptr_type);
+          args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
+          args[1] = python_expr::build_plain_typecast(args[1], flat_ptr_type);
         }
 
         // Arguments:
@@ -12968,7 +12932,8 @@ exprt numpy_call_expr::create_expr_from_call()
             np_index(row0, from_integer(0, size_type()), base_type);
           result_ptr = np_address_of(elem00);
         }
-        args.push_back(np_typecast(result_ptr, flat_ptr_type));
+        args.push_back(
+          python_expr::build_plain_typecast(result_ptr, flat_ptr_type));
         args.push_back(from_integer(m, long_long_int_type()));
         args.push_back(from_integer(n, long_long_int_type()));
         args.push_back(from_integer(p, long_long_int_type()));
@@ -13069,13 +13034,15 @@ exprt numpy_call_expr::create_expr_from_call()
           pointer_typet(is_float ? double_type() : long_long_int_type());
         if (args.size() >= 2)
         {
-          // V.3: build the flat-pointer arg casts in IREP2 via np_typecast,
-          // matching the sibling binary-op branches (e.g. lines 3133-3134).
-          args[0] = np_typecast(args[0], flat_ptr_type);
-          args[1] = np_typecast(args[1], flat_ptr_type);
+          // V.3: build the flat-pointer arg casts in IREP2 via
+          // build_plain_typecast, matching the sibling binary-op branches (e.g.
+          // lines 3133-3134).
+          args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
+          args[1] = python_expr::build_plain_typecast(args[1], flat_ptr_type);
         }
         args.push_back(
-          np_typecast(np_address_of(*converter_.current_lhs), flat_ptr_type));
+          python_expr::build_plain_typecast(
+            np_address_of(*converter_.current_lhs), flat_ptr_type));
         args.push_back(as_dim(lhs_shape, 0));
         args.push_back(as_dim(lhs_shape, 1));
         args.push_back(as_dim(rhs_shape, 0));
@@ -13180,8 +13147,8 @@ exprt numpy_call_expr::create_expr_from_call()
       auto &args = call.arguments();
       if (args.size() >= 2)
       {
-        args[0] = np_typecast(args[0], flat_ptr_type);
-        args[1] = np_typecast(args[1], flat_ptr_type);
+        args[0] = python_expr::build_plain_typecast(args[0], flat_ptr_type);
+        args[1] = python_expr::build_plain_typecast(args[1], flat_ptr_type);
       }
 
       exprt result_ptr;
@@ -13198,7 +13165,8 @@ exprt numpy_call_expr::create_expr_from_call()
         exprt elem00 = np_index(row0, from_integer(0, size_type()), base_type);
         result_ptr = np_address_of(elem00);
       }
-      args.push_back(np_typecast(result_ptr, flat_ptr_type));
+      args.push_back(
+        python_expr::build_plain_typecast(result_ptr, flat_ptr_type));
       args.push_back(from_integer(m, long_long_int_type()));
       args.push_back(from_integer(n, long_long_int_type()));
       args.push_back(from_integer(p, long_long_int_type()));

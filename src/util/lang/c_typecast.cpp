@@ -782,14 +782,6 @@ void c_typecastt::implicit_typecast_followed(
     do_typecast(expr, dest_type);
 }
 
-/// IREP2 form of is_lvalue_or_rvalue_reference (std_types.cpp), kept local
-/// until a second caller wants it.
-static bool is_reference_type(const type2tc &type)
-{
-  return is_pointer_type(type) &&
-         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
-}
-
 /// IREP2 form of take_reference_address; see the irept copy for why a
 /// conditional takes the address per arm ([expr.cond], #6291).
 ///

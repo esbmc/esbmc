@@ -138,11 +138,6 @@ const expr2tc &operand(const expr2tc &e, unsigned k)
   return *e->get_sub_expr(k);
 }
 
-bool is_symbol_named(const expr2tc &e, const irep_idt &id)
-{
-  return is_symbol2t(e) && to_symbol2t(e).thename == id;
-}
-
 // ESBMC wraps C conditions in casts through an integer type, e.g.
 // `(_Bool)(long)(!c)`; reading through them keeps the Lean goal propositional.
 expr2tc strip_bool_roundtrip(const expr2tc &e)
@@ -179,18 +174,6 @@ bool script_introduces_quantifiers(const expr2tc &raw)
   if (is_forall2t(e))
     return script_introduces_quantifiers(to_forall2t(e).side_2);
   return !has_quantifier(e);
-}
-
-bool mentions(const expr2tc &e, const irep_idt &id)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_symbol_named(e, id))
-    return true;
-  bool found = false;
-  e->foreach_operand(
-    [&](const expr2tc &op) { found = found || mentions(op, id); });
-  return found;
 }
 
 // A literal, possibly negated (`-2` reaches the GOTO program as neg(2)).
@@ -252,11 +235,11 @@ effectt effect(const goto_programt::instructiont &i, const irep_idt &id)
     return effectt::none;
   case ASSERT:
   case ASSUME:
-    return mentions(i.guard, id) ? effectt::stop : effectt::none;
+    return mentions_symbol(i.guard, id) ? effectt::stop : effectt::none;
   case ASSIGN:
   {
     const code_assign2t &a = to_code_assign2t(i.code);
-    if (mentions(a.source, id))
+    if (mentions_symbol(a.source, id))
       return effectt::stop;
     return is_symbol_named(a.target, id) ? effectt::write : effectt::none;
   }
@@ -264,7 +247,7 @@ effectt effect(const goto_programt::instructiont &i, const irep_idt &id)
   {
     const code_function_call2t &c = to_code_function_call2t(i.code);
     for (const expr2tc &arg : c.operands)
-      if (mentions(arg, id))
+      if (mentions_symbol(arg, id))
         return effectt::stop;
     return is_symbol_named(c.ret, id) ? effectt::write : effectt::none;
   }
@@ -1057,8 +1040,8 @@ goto2leant::live(const scopet &scope, std::size_t pc, const loopt *loop) const
       for (const vart &l : loop->vars)
         keep = keep || l.id == v.id;
     for (std::size_t k = pc; !keep && k < cur->insts.size(); ++k)
-      keep = mentions(cur->insts[k]->code, v.id) ||
-             mentions(cur->insts[k]->guard, v.id);
+      keep = mentions_symbol(cur->insts[k]->code, v.id) ||
+             mentions_symbol(cur->insts[k]->guard, v.id);
     if (keep)
       out.push_back(v);
   }

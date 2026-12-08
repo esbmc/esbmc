@@ -1774,7 +1774,7 @@ symbol_id function_call_builder::build_function_id() const
       else
       {
         // Extract class name from the type, following symbol references
-        typet var_type = var_symbol->get_type().is_pointer()
+        typet var_type = is_pointer_type(migrate_symbol_type(*var_symbol))
                            ? var_symbol->get_type().subtype()
                            : var_symbol->get_type();
 
@@ -1992,7 +1992,7 @@ void function_call_builder::raise_if_none_receiver() const
   symbol_id sid = converter_.create_symbol_id();
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  if (!symbol || !symbol->get_type().is_pointer())
+  if (!symbol || !is_pointer_type(migrate_symbol_type(*symbol)))
     return;
 
   const typet &pointee = symbol->get_type().subtype();

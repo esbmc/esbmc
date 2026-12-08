@@ -22,26 +22,9 @@ std::string callee_name(const code_function_call2t &call)
   return name.starts_with("c:@F@") ? name.substr(5) : name;
 }
 
-expr2tc strip_casts(expr2tc e)
-{
-  while (is_typecast2t(e))
-    e = to_typecast2t(e).from;
-  return e;
-}
-
-/// The variable an lvalue names, through members, indices and casts.
-expr2tc root_symbol(expr2tc e)
-{
-  while (is_member2t(e) || is_index2t(e) || is_typecast2t(e))
-    e = is_member2t(e)  ? to_member2t(e).source_value
-        : is_index2t(e) ? to_index2t(e).source_value
-                        : to_typecast2t(e).from;
-  return is_symbol2t(e) ? e : expr2tc();
-}
-
 bool is_null(const expr2tc &e)
 {
-  const expr2tc v = strip_casts(e);
+  const expr2tc v = strip_typecasts(e);
   return (is_constant_int2t(v) && to_constant_int2t(v).value.is_zero()) ||
          (is_symbol2t(v) && to_symbol2t(v).thename == "NULL");
 }
@@ -49,7 +32,7 @@ bool is_null(const expr2tc &e)
 /// A string literal, which clang passes as &"x"[0].
 bool is_string_literal(const expr2tc &e)
 {
-  expr2tc v = strip_casts(e);
+  expr2tc v = strip_typecasts(e);
   if (is_address_of2t(v))
     v = to_address_of2t(v).ptr_obj;
   if (is_index2t(v))
@@ -60,7 +43,7 @@ bool is_string_literal(const expr2tc &e)
 /// The routine a pthread_create call starts, if it names one.
 expr2tc start_routine(const code_function_call2t &call)
 {
-  const expr2tc start = strip_casts(call.operands[2]);
+  const expr2tc start = strip_typecasts(call.operands[2]);
   const expr2tc routine =
     is_address_of2t(start) ? to_address_of2t(start).ptr_obj : start;
   return is_symbol2t(routine) ? routine : expr2tc();
@@ -350,7 +333,7 @@ bool owns_tid(const sitet &site, const goto_programt::instructionst &body)
 /// \p value without pointer arithmetic; \p offset tells whether it had any.
 expr2tc strip_offset(const expr2tc &value, bool &offset)
 {
-  expr2tc v = strip_casts(value);
+  expr2tc v = strip_typecasts(value);
   while ((is_add2t(v) || is_sub2t(v)) && is_pointer_type(v->type))
   {
     offset = true;
@@ -358,7 +341,7 @@ expr2tc strip_offset(const expr2tc &value, bool &offset)
       is_add2t(v) ? to_add2t(v).side_1 : to_sub2t(v).side_1;
     const expr2tc &side2 =
       is_add2t(v) ? to_add2t(v).side_2 : to_sub2t(v).side_2;
-    v = strip_casts(is_pointer_type(side1->type) ? side1 : side2);
+    v = strip_typecasts(is_pointer_type(side1->type) ? side1 : side2);
   }
   return v;
 }
@@ -568,7 +551,7 @@ std::string checkert::lock_name(const expr2tc &pointer) const
   const targetst lock = address_targets(pointer);
   if (!lock.unknown && lock.exact && !lock.exact->empty())
     return *lock.exact;
-  const expr2tc p = strip_casts(pointer);
+  const expr2tc p = strip_typecasts(pointer);
   return is_symbol2t(p) && !written.count(to_symbol2t(p).thename)
            ? own_lock(to_symbol2t(p).thename)
            : "";
@@ -712,7 +695,7 @@ bool checkert::add_site(
   site.start = to_symbol2t(routine).thename;
   site.multi = multi;
   site.create = &i;
-  const expr2tc id = strip_casts(call.operands[0]);
+  const expr2tc id = strip_typecasts(call.operands[0]);
   if (is_address_of2t(id) && is_symbol2t(to_address_of2t(id).ptr_obj))
   {
     const irep_idt name = to_symbol2t(to_address_of2t(id).ptr_obj).thename;
@@ -837,7 +820,7 @@ void checkert::join_thread(
   const code_function_call2t &call,
   statet &s) const
 {
-  const expr2tc id = strip_casts(call.operands[0]);
+  const expr2tc id = strip_typecasts(call.operands[0]);
   if (context != 0 || f != main_id || !is_symbol2t(id))
     return;
   for (unsigned k = 0; k < sites.size(); k++)
@@ -943,7 +926,7 @@ void checkert::written_by_library(
   unsigned context,
   const locationt &where)
 {
-  const expr2tc p = strip_casts(pointer);
+  const expr2tc p = strip_typecasts(pointer);
   if (is_null(p))
     return;
   if (is_address_of2t(p))

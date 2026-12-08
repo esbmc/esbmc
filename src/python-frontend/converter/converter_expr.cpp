@@ -3463,7 +3463,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
     // wrap it in the proper enum struct expression so callers that expect
     // the enum class type (e.g. function parameters) receive a struct value.
     if (
-      is_class_attr && symbol->get_type().is_signedbv() &&
+      is_class_attr && is_signedbv_type(migrate_symbol_type(*symbol)) &&
       element.contains("attr"))
     {
       std::string cn = var_name;
@@ -3658,7 +3658,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
       // Get object type name from symbol. e.g.: tag-MyClass
       std::string obj_type_name;
-      const typet &symbol_type = (symbol->get_type().is_pointer())
+      const typet &symbol_type = is_pointer_type(migrate_symbol_type(*symbol))
                                    ? symbol->get_type().subtype()
                                    : symbol->get_type();
       reject_function_name_read(symbol_type, attr_name);
