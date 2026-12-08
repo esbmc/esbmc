@@ -17,7 +17,7 @@ clang_cpp_maint::clang_cpp_maint(contextt &_context) : clang_c_maint(_context)
 // temporary_object's `initializer()` code; for an array the frontend wraps it
 // as `&ctor(...)[0]`, so the call sits a few levels down (address_of -> index
 // -> sideeffect).  Returns nullptr if none is present.
-static const exprt *find_constructor_call(const exprt &e)
+static const exprt *find_operand_constructor_call(const exprt &e)
 {
   if (
     e.id() == "sideeffect" && e.statement() == "function_call" &&
@@ -25,7 +25,7 @@ static const exprt *find_constructor_call(const exprt &e)
     return &e;
 
   forall_operands (it, e)
-    if (const exprt *found = find_constructor_call(*it))
+    if (const exprt *found = find_operand_constructor_call(*it))
       return found;
 
   return nullptr;
@@ -49,7 +49,7 @@ void clang_cpp_maint::adjust_init(code_assignt &assignment, codet &adjusted)
     if (init_irep.is_not_nil())
     {
       const exprt &init_expr = static_cast<const exprt &>(init_irep);
-      if (const exprt *ctor = find_constructor_call(init_expr))
+      if (const exprt *ctor = find_operand_constructor_call(init_expr))
       {
         exprt unwrapped = *ctor;
         rhs.swap(unwrapped);

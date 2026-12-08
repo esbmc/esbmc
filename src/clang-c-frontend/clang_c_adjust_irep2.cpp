@@ -1471,19 +1471,6 @@ void clang_c_adjust_irep2::adjust_boolean_operands(expr2tc &expr)
   });
 }
 
-static bool contains_sideeffect(const expr2tc &expr)
-{
-  if (is_nil_expr(expr))
-    return false;
-  if (is_sideeffect2t(expr))
-    return true;
-
-  bool found = false;
-  expr->foreach_operand(
-    [&found](const expr2tc &op) { found = found || contains_sideeffect(op); });
-  return found;
-}
-
 /// An expression statement whose value has array type -- `y->ss;` where `y`
 /// points at a struct with an array member -- is rewritten to `&y->ss[0]`.
 /// clang_c_adjust does this because the dereference code does not assume such

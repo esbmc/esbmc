@@ -1,4 +1,4 @@
-# The decorator returns `inner` or `g`, so no plain def is left to dispatch over.
+# The decorator returns `inner` or `g`, which return different types; the factory is inlined (#10371).
 def factory(replace):
     def dec(f):
         if replace:
@@ -21,6 +21,4 @@ def g():
 
 a = g()
 if replace:
-    assert a == 42
-else:
-    assert a == "Hello"
+    assert isinstance(a, int)

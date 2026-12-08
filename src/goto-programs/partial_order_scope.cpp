@@ -181,16 +181,9 @@ bool is_mutex_type(const type2tc &t)
          name.find("pthread_rwlock_t") != std::string::npos;
 }
 
-expr2tc strip_casts(expr2tc e)
-{
-  while (is_typecast2t(e))
-    e = to_typecast2t(e).from;
-  return e;
-}
-
 bool is_null(const expr2tc &e)
 {
-  const expr2tc v = strip_casts(e);
+  const expr2tc v = strip_typecasts(e);
   return is_constant(v) && !is_constant_string2t(v);
 }
 
@@ -245,7 +238,7 @@ void each_pointer_assignment(
         target = call.ret;
         value = instruction.code;
         const expr2tc result = callee_name(call).starts_with("pthread_join")
-                                 ? strip_casts(call.operands.at(1))
+                                 ? strip_typecasts(call.operands.at(1))
                                  : expr2tc();
         if (!is_nil_expr(result) && is_address_of2t(result))
         {
@@ -255,7 +248,7 @@ void each_pointer_assignment(
       }
       if (is_nil_expr(target))
         continue;
-      target = strip_casts(target);
+      target = strip_typecasts(target);
       if (is_shared_pointer(ns, target))
         f(to_symbol2t(target).thename, value, instruction.location);
     }
@@ -265,7 +258,7 @@ void each_pointer_assignment(
 /// has no DECL to record when its lifetime starts.
 expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
 {
-  const expr2tc a = strip_casts(arg);
+  const expr2tc a = strip_typecasts(arg);
   if (!is_address_of2t(a))
     return expr2tc();
   const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
@@ -497,7 +490,7 @@ private:
     // so a recursive mutex's owner could not lock it again.
     if (name == "mtx_init")
     {
-      const expr2tc type = strip_casts(call.operands.at(1));
+      const expr2tc type = strip_typecasts(call.operands.at(1));
       if (!is_constant_int2t(type) || to_constant_int2t(type).value.is_odd())
         return reject("a mutex that may be mtx_recursive");
     }
@@ -568,7 +561,7 @@ private:
   /// error-checking mutex would return errors that no event models.
   static bool is_plain_kind(const code_function_call2t &call)
   {
-    const expr2tc kind = strip_casts(call.operands.at(1));
+    const expr2tc kind = strip_typecasts(call.operands.at(1));
     if (!is_constant_int2t(kind))
       return false;
     // PTHREAD_MUTEX_RECURSIVE and PTHREAD_MUTEX_ERRORCHECK in pthread.h.
@@ -580,7 +573,7 @@ private:
   /// symex, so it has no value set to dereference.
   bool check_end_value(const expr2tc &value) const
   {
-    const expr2tc v = strip_casts(value);
+    const expr2tc v = strip_typecasts(value);
     if (!reads_join_results || is_nil_expr(v) || is_null(v) || !has_pointer(v))
       return true;
     return reject("a thread result that is a pointer other than NULL");
@@ -599,7 +592,7 @@ private:
         if (callee.starts_with("pthread_join") && !is_null(call.operands.at(1)))
           reads_join_results = true;
         const expr2tc start = callee == "pthread_create"
-                                ? strip_casts(call.operands.at(2))
+                                ? strip_typecasts(call.operands.at(2))
                                 : expr2tc();
         if (
           !is_nil_expr(start) && is_address_of2t(start) &&
@@ -771,7 +764,7 @@ std::map<irep_idt, std::vector<expr2tc>> partial_order_pointer_values(
     goto_functions,
     ns,
     [&](const irep_idt &name, const expr2tc &value, const locationt &) {
-      const expr2tc v = strip_casts(value);
+      const expr2tc v = strip_typecasts(value);
       if (is_null(v) || is_global_address(ns, v) || is_unknown2t(v))
         values[name].push_back(value);
     });

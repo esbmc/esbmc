@@ -62,7 +62,7 @@ void python_dict_handler::refuse(
 /// float_idx) so a typed read finds it there (#5501); 0 copies the bytes.
 static exprt float_type_id_arg(const list_elem_info &info)
 {
-  if (info.elem_symbol->get_type().is_floatbv())
+  if (is_floatbv_type(migrate_symbol_type(*info.elem_symbol)))
     return build_symbol(*info.elem_type_sym);
   return from_integer(BigInt(0), size_type());
 }
