@@ -1535,7 +1535,7 @@ void python_converter::handle_assignment_type_adjustments(
   }
   // Handle tuple assignments with generic tuple annotation
   else if (
-    lhs_symbol && lhs_symbol->get_type().id() == "empty" &&
+    lhs_symbol && is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
     rhs.type().id() == "struct")
   {
     const struct_typet &rhs_struct = to_struct_type(rhs.type());
@@ -1664,10 +1664,11 @@ void python_converter::handle_assignment_type_adjustments(
           // target) holds no prior scalar, so adopting the array type is the
           // only consistent choice (#5571).
           bool is_incompatible =
-            rhs.type().is_array() && !lhs_symbol->get_type().is_array() &&
-            !lhs_symbol->get_type().is_pointer() &&
+            rhs.type().is_array() &&
+            !is_array_type(migrate_symbol_type(*lhs_symbol)) &&
+            !is_pointer_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().id().empty() &&
-            lhs_symbol->get_type().id() != "empty" &&
+            !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
             lhs_symbol->get_type() != type_handler_.get_list_type();
           if (!is_incompatible)

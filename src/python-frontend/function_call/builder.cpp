@@ -1658,7 +1658,7 @@ symbol_id function_call_builder::build_function_id() const
       // Check if this is a tuple by looking up the variable's type
       if (var_type == "tuple" || var_type.empty())
       {
-        if (var_symbol && var_symbol->get_type().id() == "struct")
+        if (var_symbol && is_struct_type(migrate_symbol_type(*var_symbol)))
         {
           const struct_typet &struct_type =
             to_struct_type(var_symbol->get_type());
