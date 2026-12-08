@@ -424,6 +424,13 @@ public:
     return type.is_signedbv() || type.is_unsignedbv();
   }
 
+  /// A bool, an int or a float.
+  static bool is_number_type(const typet &t)
+  {
+    return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() ||
+           t.is_bool();
+  }
+
   /// A numpy array of fixed-width strings: arrays of char arrays.
   static bool is_numpy_string_array(const typet &type)
   {
