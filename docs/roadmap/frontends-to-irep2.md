@@ -5616,25 +5616,6 @@ pass on the real change. The `converter_funcdef.cpp` site was not shown to be pi
 
 Not run: SV-COMP, other solvers, the full suite.
 
-## 128. Five Python list-query pointer tests read the IREP2 type (2026-12-08)
-
-Five `get_type().is_pointer()` tests on looked-up symbols in `python-list/list_query.cpp` now read
-`is_pointer_type(migrate_symbol_type(*sym))`: the two operand tests in the `__ESBMC_list_set_eq` call of
-`python_list::compare`, and the element-argument test in the count, index and index-range builders. The
-`type_utils::is_char_storage(...subtype())` half of the element tests still reads the legacy type after the
-guard. These run on the Python frontend's own context (§117).
-
-Evidence, Z3: `--goto-functions-only` output is identical before and after on 371 of 400 `python/*`
-programs matching `list|set` after masking timings and the astgen directory; the other 29 differ in
-pointer-derived temporary names, and the same 29 differ between two runs of the unchanged binary. Unit tests
-1050/1050; 76 of 78 Python regressions matching `list_index|list_count|list_eq|list_remove|list_contains|
-list_find|set_eq|list_ne|list_cmp` pass. The two failures, `github_8090_list_eq_nested` and its `_fail`, need
-`--bitwuzla`, which this build lacks; they fail the same way without the change (§121).
-
-Mutation check: inverting all five predicates fails `set_equality_ops` (and the two Bitwuzla tests). The
-element-argument sites were not pinned by any existing test. New tests `list_index_str_arg` (string element
-searched by `index`, with and without a range) and `list_index_str_arg_fail` pass on the real change; under
-the mutation `list_index_str_arg` reports a spurious failure.
 ## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
 
 Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
@@ -5655,7 +5636,45 @@ two sites are not pinned by a verdict. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
 
-## 129. Eleven Python list-mutation type tests read the IREP2 type (2026-12-08)
+## 128. Five Python list-query pointer tests read the IREP2 type (2026-12-08)
+
+Five `get_type().is_pointer()` tests on looked-up symbols in `python-list/list_query.cpp` now read
+`is_pointer_type(migrate_symbol_type(*sym))`: the two operand tests in the `__ESBMC_list_set_eq` call of
+`python_list::compare`, and the element-argument test in the count, index and index-range builders. The
+`type_utils::is_char_storage(...subtype())` half of the element tests still reads the legacy type after the
+guard. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 371 of 400 `python/*`
+programs matching `list|set` after masking timings and the astgen directory; the other 29 differ in
+pointer-derived temporary names, and the same 29 differ between two runs of the unchanged binary. Unit tests
+1050/1050; 76 of 78 Python regressions matching `list_index|list_count|list_eq|list_remove|list_contains|
+list_find|set_eq|list_ne|list_cmp` pass. The two failures, `github_8090_list_eq_nested` and its `_fail`, need
+`--bitwuzla`, which this build lacks; they fail the same way without the change (§121).
+
+Mutation check: inverting all five predicates fails `set_equality_ops` (and the two Bitwuzla tests). The
+element-argument sites were not pinned by any existing test. New tests `list_index_str_arg` (string element
+searched by `index`, with and without a range) and `list_index_str_arg_fail` pass on the real change; under
+the mutation `list_index_str_arg` reports a spurious failure.
+
+## 129. Eight Python dict pointer-element tests read the IREP2 type (2026-12-07)
+
+Eight `elem_symbol->get_type().is_pointer()` tests in `python-dict/dict_access.cpp` and
+`python-dict/dict_methods.cpp` (key and value string-argument selection) now read
+`is_pointer_type(migrate_symbol_type(*sym))`. The `subtype() == char_type()` half of each guard still reads
+the legacy type, and guards and short-circuit order are unchanged.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on all 511 `python/*dict*`
+programs once timing lines are masked; 37 differ between two runs of the unchanged binary and the two
+that looked real (`github_5444_dictcomp_scope_fail`, `param_dict_tuple_comp_fail`) produce the same two
+outputs before and after. 505 of the 511 `python/.*dict` regressions pass; six were not run to completion
+(`dict23`, `nondet_dict_str_key_cap{,_fail}` are `THOROUGH`; `github_8947_nondet_dict_fn_fail`,
+`typed_dict_defaultdict_fail`, `nondet_collection_size_str_dict` exceed 45 s on the unchanged binary on this
+machine). Unit tests 1050/1050.
+
+Mutation check: inverting the eight predicates fails `dict1`, `dict2`, `dict5` and `dict10` with a
+`__ESBMC_list_try_find_index` argument type mismatch. No new test.
+
+## 130. Eleven Python list-mutation type tests read the IREP2 type (2026-12-08)
 
 Eleven `get_type().is_pointer()`, `is_struct()`, `is_array()` and `is_floatbv()` tests on looked-up symbols in
 `python-list/list_mutation.cpp` now read `is_*_type(migrate_symbol_type(...))`. Guards and short-circuit order
