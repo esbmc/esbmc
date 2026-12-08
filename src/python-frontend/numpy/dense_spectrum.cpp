@@ -785,9 +785,15 @@ eigenvalue_squares_of(const std::string &function, const matrix &m)
       x /= norm;
   roots_t z;
   for (const std::complex<real> &root : roots(characteristic_polynomial(a)))
+  {
+    // A norm with no finite scale (zero, or past long double's range where
+    // that is double) gives non-finite roots, which no square can hold.
     z.emplace_back(
       static_cast<double>(root.real() * norm),
       static_cast<double>(root.imag() * norm));
+    if (!std::isfinite(z.back().real()) || !std::isfinite(z.back().imag()))
+      reject_spectrum(function, "repeated or ill-conditioned eigenvalues");
+  }
   const std::vector<root_group> groups =
     certified_groups(m, z, norm * (1 + 1e-15L));
   if (groups.empty())

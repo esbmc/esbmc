@@ -444,6 +444,16 @@ TEST_CASE(
         }
   }
 
+  SECTION("a norm with no finite scale is refused as NumPy's TypeError")
+  {
+    // A zero norm (or, where long double is double, one that overflows or
+    // underflows) leaves non-finite roots.
+    REQUIRE_THROWS_WITH(
+      dense_spectrum::eigenvalue_squares_of(
+        "eigvals", {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}),
+      Catch::Contains("TypeError"));
+  }
+
   SECTION("a spectrum no square can certify is refused")
   {
     matrix a(16, std::vector<double>(16));
