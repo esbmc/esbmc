@@ -5616,6 +5616,26 @@ pass on the real change. The `converter_funcdef.cpp` site was not shown to be pi
 
 Not run: SV-COMP, other solvers, the full suite.
 
+## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
+
+Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
+presence-flag clear in `clear_presence_flags` and the two attribute-owner scans over every `tag-` symbol in
+`converter_expr.cpp`, and the struct resolution of a symbol-typed receiver in `converter_binop.cpp`. Guards
+and short-circuit order are unchanged; the struct components are still read through the legacy type.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 353 of 400 `python/*`
+programs (class, enum, self, attr, inherit, dataclass, getitem, binop) after masking timings, the astgen
+directory and pointer-derived names; the other 47 (dataclass, deque, getitem and similar) differ between two
+runs of the unchanged binary. Python regressions matching `enum|class[0-9]|inherit|dataclass_post|binop`
+pass 134 of 136; `class10` and `class12` need `--bitwuzla` (§121).
+
+Mutation check: inverting the predicates fails `github_3305` (scan in `converter_expr.cpp`) and
+`contains_dunder` (`converter_binop.cpp`). The `dataclass_*` tests reach the second scan but pass either way,
+and no test reached `clear_presence_flags` in a probe over `python/*` with `--goto-functions-only`, so those
+two sites are not pinned by a verdict. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
+
 ## 128. Five Python list-query pointer tests read the IREP2 type (2026-12-08)
 
 Five `get_type().is_pointer()` tests on looked-up symbols in `python-list/list_query.cpp` now read
@@ -5635,25 +5655,8 @@ Mutation check: inverting all five predicates fails `set_equality_ops` (and the 
 element-argument sites were not pinned by any existing test. New tests `list_index_str_arg` (string element
 searched by `index`, with and without a range) and `list_index_str_arg_fail` pass on the real change; under
 the mutation `list_index_str_arg` reports a spurious failure.
-## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
 
-Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
-presence-flag clear in `clear_presence_flags` and the two attribute-owner scans over every `tag-` symbol in
-`converter_expr.cpp`, and the struct resolution of a symbol-typed receiver in `converter_binop.cpp`. Guards
-and short-circuit order are unchanged; the struct components are still read through the legacy type.
-
-Evidence, Z3: `--goto-functions-only` output is identical before and after on 353 of 400 `python/*`
-programs (class, enum, self, attr, inherit, dataclass, getitem, binop) after masking timings, the astgen
-directory and pointer-derived names; the other 47 (dataclass, deque, getitem and similar) differ between two
-runs of the unchanged binary. Python regressions matching `enum|class[0-9]|inherit|dataclass_post|binop`
-pass 134 of 136; `class10` and `class12` need `--bitwuzla` (§121).
-
-Mutation check: inverting the predicates fails `github_3305` (scan in `converter_expr.cpp`) and
-`contains_dunder` (`converter_binop.cpp`). The `dataclass_*` tests reach the second scan but pass either way,
-and no test reached `clear_presence_flags` in a probe over `python/*` with `--goto-functions-only`, so those
-two sites are not pinned by a verdict. No new test.
-
-## 128. Eight Python dict pointer-element tests read the IREP2 type (2026-12-07)
+## 129. Eight Python dict pointer-element tests read the IREP2 type (2026-12-07)
 
 Eight `elem_symbol->get_type().is_pointer()` tests in `python-dict/dict_access.cpp` and
 `python-dict/dict_methods.cpp` (key and value string-argument selection) now read
