@@ -610,6 +610,77 @@ def _inlined_choice(function, decorator, defined):
     return [ast.fix_missing_locations(ast.copy_location(stmt, function)) for stmt in stubs + chain]
 
 
+def _choosing_def(factory, params):
+    """The def `factory`'s body returns, when the body only defines plain defs
+    and returns one that `_choice_arms` accepts, whose parameter shadows no
+    name of the factory and whose name only the return reads, and the
+    others, which may read no name of the factory's scope; else None."""
+    body = factory.body[1:] if ast.get_docstring(factory) else factory.body
+    if not body or not isinstance(body[-1], ast.Return):
+        return None
+    defs, returned = body[:-1], getattr(body[-1].value, "id", None)
+    local = set(params) | {d.name for d in defs}
+    chosen = [d for d in defs if isinstance(d, ast.FunctionDef) and d.name == returned]
+    if len(chosen) != 1 or len(local) != len(params) + len(defs) or any(
+            not isinstance(d, ast.FunctionDef) or d.decorator_list for d in defs):
+        return None
+    siblings = [d for d in defs if d is not chosen[0]]
+    if _choice_arms(chosen[0]) is None or chosen[0].args.args[0].arg in local:
+        return None
+    reads = [(n, chosen[0].name) for n in ast.walk(chosen[0])]
+    reads += [(n, name) for d in siblings for n in ast.walk(d) for name in local]
+    if any(
+            isinstance(n, (ast.Global, ast.Nonlocal)) or isinstance(n, ast.Name) and n.id == name
+            for n, name in reads):
+        return None
+    return chosen[0], siblings
+
+
+def _factory_choice(factory, call, prefix):
+    """The decorator `_choosing_def` finds in `factory`, reading `prefix`-named
+    top-level copies of the other defs and of the parameters `call` binds, and
+    the statements binding those copies; or None (#10371)."""
+    bound = _factory_arguments(factory, call)
+    found = bound is not None and _choosing_def(factory, bound)
+    if not found:
+        return None
+    chosen, siblings = found
+    renames = {name: f"{prefix}_{name}" for name in [*bound, *(d.name for d in siblings)]}
+    decorator = copy.deepcopy(chosen)
+    for node in ast.walk(decorator):
+        if isinstance(node, ast.Name) and node.id in renames:
+            node.id = renames[node.id]
+    statements = [
+        ast.Assign(targets=[ast.Name(id=renames[p], ctx=ast.Store())], value=copy.deepcopy(v))
+        for p, v in bound.items()
+    ]
+    for sibling in siblings:
+        statements.append(copy.deepcopy(sibling))
+        statements[-1].name = renames[sibling.name]
+    return decorator, statements
+
+
+def _inlined_factory_choice(function, defined):
+    """`@factory(args) def f`, where `_factory_choice` accepts `factory`, as
+    the statements binding its arguments and defs at top level, then
+    `_inlined_choice` of its decorator; or None."""
+    call = function.decorator_list[0] if len(function.decorator_list) == 1 else None
+    if not _is_factory_call(call) or call.func.id not in defined:
+        return None
+    found = _factory_choice(defined[call.func.id], call,
+                            f"ESBMC_{call.func.id}_for_{function.name}")
+    if found is None:
+        return None
+    decorator, statements = found
+    siblings = {s.name: s for s in statements if isinstance(s, ast.FunctionDef)}
+    chain = _inlined_choice(function, decorator, {**defined, **siblings})
+    if chain is None:
+        return None
+    for statement in statements:
+        ast.fix_missing_locations(ast.copy_location(statement, function))
+    return statements + chain
+
+
 def _lowered_local_def(stmt, defined, original, module_name, inlined):
     """The statements lowering the decorators of the local def `stmt`, adding
     to `inlined` a decorator inlined at it; [] when they do not lower."""
@@ -800,7 +871,10 @@ def lower_user_decorators(module, module_name):
         name = stmt.name
         _refuse_later_decorators(stmt, user_functions, defined, module_name)
         if any(_is_user_decorator(d, user_functions) for d in stmt.decorator_list):
-            body.extend(_rebind(stmt, defined, original, module_name))
+            _check_decorators(stmt, defined, original, module_name)
+            body.extend(
+                _inlined_factory_choice(stmt, defined)
+                or _rebind(stmt, defined, original, module_name))
         defined[name] = stmt
     module.body = body
     for node in list(ast.walk(module)):
