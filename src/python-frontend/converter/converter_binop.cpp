@@ -170,6 +170,31 @@ std::optional<std::string> py_const_str(const nlohmann::json &a)
   return std::nullopt;
 }
 
+// The text a %s or %r conversion of the constant `a` renders, cut to `prec`
+// characters when `prec` is not negative.
+std::string percent_str_body(char c, const nlohmann::json &a, int prec)
+{
+  std::string body;
+  long long v;
+  if (c == 'r')
+  {
+    body = string_handler::fstring_repr_of_constant(a);
+    if (body.empty())
+      throw std::runtime_error(
+        "unsupported conversion '%r' in str % formatting");
+  }
+  else if (const auto str = py_const_str(a))
+    body = *str;
+  else if (py_const_int(a, v))
+    body = std::to_string(v);
+  else
+    throw std::runtime_error(
+      "unsupported: non-constant argument in str % formatting");
+  if (prec >= 0 && static_cast<int>(body.size()) > prec)
+    body.resize(static_cast<size_t>(prec));
+  return body;
+}
+
 // Constant-fold a printf-style ``str % args`` formatting, matching CPython for
 // the supported conversions. Throws std::runtime_error for any unsupported
 // conversion, flag/width/precision, or non-constant argument, so the caller
@@ -354,30 +379,8 @@ std::string py_percent_format(
         apply_sign_flags(fmt_double(c, prec >= 0 ? prec : 6, d), plus, space);
       numeric = true;
     }
-    else if (c == 's')
-    {
-      const nlohmann::json &a = next_arg();
-      long long v;
-      if (const auto str = py_const_str(a))
-        body = *str;
-      else if (py_const_int(a, v))
-        body = std::to_string(v);
-      else
-        throw std::runtime_error(
-          "unsupported: non-constant argument in str % formatting");
-      // %.Ns truncates the string to N characters.
-      if (prec >= 0 && static_cast<int>(body.size()) > prec)
-        body.resize(static_cast<size_t>(prec));
-    }
-    else if (c == 'r')
-    {
-      body = string_handler::fstring_repr_of_constant(next_arg());
-      if (body.empty())
-        throw std::runtime_error(
-          "unsupported conversion '%r' in str % formatting");
-      if (prec >= 0 && static_cast<int>(body.size()) > prec)
-        body.resize(static_cast<size_t>(prec));
-    }
+    else if (c == 's' || c == 'r')
+      body = percent_str_body(c, next_arg(), prec);
     else if (c == 'c')
     {
       const nlohmann::json &a = next_arg();
@@ -423,6 +426,21 @@ bool percent_s_accepts(const typet &t)
 {
   return percent_d_accepts(t) || type_utils::is_char_type(t) ||
          t.is_floatbv() || type_utils::is_string_type(t);
+}
+
+// `%s` and `%r` of a type whose f-string lowering matches; repr() of a char is
+// not modelled.
+bool percent_str_accepts(char c, const typet &t, const typet &list_type)
+{
+  if (c == 'r')
+    return t == list_type ||
+           (percent_s_accepts(t) && !type_utils::is_char_type(t));
+  return c == 's' && percent_s_accepts(t);
+}
+
+int fstring_conversion_code(char c)
+{
+  return c == 'r' ? 'r' : -1;
 }
 
 nlohmann::json ast_node(const char *type, const nlohmann::json &loc)
@@ -490,19 +508,11 @@ std::optional<nlohmann::json> formatted_part(
       return std::nullopt;
     value = builtin_call("chr", value);
   }
-  else if (conversion == 'r')
-  {
-    // repr() of a char is not modelled.
-    if (
-      type != list_type &&
-      (!percent_s_accepts(type) || type_utils::is_char_type(type)))
-      return std::nullopt;
-  }
-  else if (conversion != 's' || !percent_s_accepts(type))
+  else if (!percent_str_accepts(conversion, type, list_type))
     return std::nullopt;
   nlohmann::json part = ast_node("FormattedValue", value);
   part["value"] = value;
-  part["conversion"] = conversion == 'r' ? 'r' : -1;
+  part["conversion"] = fstring_conversion_code(conversion);
   if (conversion == 'f')
   {
     part["format_spec"] = ast_node("Constant", value);
