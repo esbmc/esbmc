@@ -673,7 +673,7 @@ void goto_convertt::cpp_new_at(
 
 // Locate the element constructor inside a cpp_new[] initializer, by shape.
 //
-// The decl-path helper (find_constructor_call in clang_cpp_adjust_code.cpp)
+// The decl-path helper (find_constructor_call in util/expr/expr_util.cpp)
 // keys on the "constructor" flag, but nothing in the initializer the frontend
 // builds for the array form carries it. What is there is a plain function_call
 // side effect -- the element constructor, whose first argument is the `this`

@@ -367,21 +367,6 @@ static bool is_contract_intrinsic(const std::string &funcname)
          base == "__ESBMC_forall" || base == "__ESBMC_exists";
 }
 
-static void collect_symbol_names(const expr2tc &e, std::set<irep_idt> &out)
-{
-  if (is_nil_expr(e))
-    return;
-
-  if (is_symbol2t(e))
-  {
-    out.insert(to_symbol2t(e).thename);
-    return;
-  }
-
-  e->foreach_operand(
-    [&out](const expr2tc &op) { collect_symbol_names(op, out); });
-}
-
 /// Calls in \p body whose results \p referenced depends on, transitively. A
 /// clause call may take another call's result (`outer(inner(x))`), so the
 /// operands of everything selected are themselves candidates; iterate until the

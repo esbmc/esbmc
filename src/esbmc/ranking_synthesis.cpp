@@ -2239,30 +2239,6 @@ bool measure_candidates_from_guard(
   return !out.empty();
 }
 
-/// Conjoin a list of atoms into a single expression (true if empty).
-expr2tc conjoin(const std::vector<expr2tc> &atoms)
-{
-  if (atoms.empty())
-    return gen_true_expr();
-  expr2tc r = atoms.front();
-  for (size_t i = 1; i < atoms.size(); ++i)
-    r = and2tc(r, atoms[i]);
-  return r;
-}
-
-/// Collect the symbol names referenced (free) in @p e.
-void collect_symbols(const expr2tc &e, std::set<irep_idt> &out)
-{
-  if (is_nil_expr(e))
-    return;
-  if (is_symbol2t(e))
-  {
-    out.insert(to_symbol2t(e).thename);
-    return;
-  }
-  e->foreach_operand([&](const expr2tc &op) { collect_symbols(op, out); });
-}
-
 /// Flatten a conjunction `a && b && ...` into its individual atoms,
 /// dropping `true` operands. Anything not an `and` is returned as a single
 /// atom (the caller decides whether it's usable).
@@ -2529,7 +2505,7 @@ prefix_seedst collect_seeds(
           for (const expr2tc &a : atoms)
           {
             std::set<irep_idt> fv;
-            collect_symbols(a, fv);
+            collect_symbol_names(a, fv);
             if (fv.empty())
               continue;
             pending.push_back({a, std::move(fv)});
@@ -2634,7 +2610,7 @@ prefix_seedst collect_seeds(
         for (const expr2tc &a : atoms)
         {
           std::set<irep_idt> fv;
-          collect_symbols(a, fv);
+          collect_symbol_names(a, fv);
           if (fv.empty())
             continue;
           pending.push_back({a, std::move(fv)});
@@ -2871,7 +2847,7 @@ expr2tc synthesize_invariant(
     std::vector<expr2tc> cur;
     for (const auto &a : atoms)
       cur.push_back(a.atom);
-    expr2tc inv = conjoin(cur);
+    expr2tc inv = conjunction(cur);
     for (size_t i = 0; i < atoms.size(); ++i)
     {
       bool preserved = true;
@@ -2909,7 +2885,7 @@ expr2tc synthesize_invariant(
   std::vector<expr2tc> survivors;
   for (const auto &a : atoms)
     survivors.push_back(a.atom);
-  return conjoin(survivors);
+  return conjunction(survivors);
 }
 
 bool prove_loop_terminates(
