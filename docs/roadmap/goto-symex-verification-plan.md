@@ -14559,6 +14559,25 @@ which need Boolector. Not done: run times, Bitwuzla, SV-COMP, the full corpus,
 the Mode C proof of the new branches. A table element that is any other
 expression still builds the chain.
 
+**The fold, widened to a member of a struct array (2026-12-08, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `fa620b778`).** The previous
+entry's fix. `is_address_table` takes an optional member number: the array's
+elements are then struct literals and the table is that member of each.
+`address_table_read_as_pointers` rewrites `(T *)t[i].m` as a read of the
+pointer table, and `is_address_table_read` carries `t[i].m` like `t[i]`; the
+struct update must be a literal, so a `with` of a `with` on one element is still
+not a table. Probe: `struct S { uintptr_t a; } t[N]` global, `t[k].a =
+(uintptr_t)&g_k`, C blocks `(int *)t[nondet % N].a` cast back to `uintptr_t`,
+`--no-slice` and the three flags of section 16.6, whole-process wall time, one
+run each, master / change, N, C = 8, 4 / 16, 4 / 16, 8: 7.1 / 0.85 s, 18.5 /
+2.3 s, 57.0 / 10.8 s; all `VERIFICATION SUCCESSFUL` both ways.
+`q6_uintptr_struct_member_formula` has 41 `int_to_ptr` lines on master and 0
+with the change, and fails its regex on master. `q6_uintptr_struct_member{,_fail}`
+and `_stale_fail` keep their verdicts on both. The 88 tests matching `q6_|q5_|
+ptr_roundtrip|ptr_int|intptr|github_9221|github_9785_(push|formula)|github_2673|
+struct_arm` pass. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof
+of the new branches.
+
 **An address table inside a struct array is not reached (2026-12-08, Linux
 x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master `bd7d54252`).** Probes
 of the shapes the fold may still miss, `--no-pointer-check --no-bounds-check
