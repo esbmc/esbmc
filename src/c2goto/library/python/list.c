@@ -1825,9 +1825,14 @@ size_t __ESBMC_list_try_find_index(
   {
     const PyObject *elem = &l->items[i];
 
+    // The sizes are equal here; compare at whichever one symex knows, so
+    // memcmp's byte loop stays bounded. A key that is a str on one path and
+    // an int on another has a symbolic item_size (#10339); an element of a
+    // nondet list has a symbolic stored size.
     if (elem->type_id == item_type_id && elem->size == item_size)
     {
-      if (__ESBMC_key_equal(elem->value, item, item_size))
+      size_t size = __builtin_constant_p(item_size) ? item_size : elem->size;
+      if (__ESBMC_key_equal(elem->value, item, size))
         return i;
     }
 

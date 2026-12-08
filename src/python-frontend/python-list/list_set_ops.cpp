@@ -19,7 +19,7 @@ exprt python_list::build_set_membership_call(
 
   exprt element_arg;
   if (
-    elem_info.elem_symbol->get_type().is_pointer() &&
+    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
     elem_info.elem_symbol->get_type().subtype() == char_type())
     element_arg = build_symbol(*elem_info.elem_symbol);
   else

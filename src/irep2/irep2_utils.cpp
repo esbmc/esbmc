@@ -62,6 +62,39 @@ expr2tc gen_nondet(const type2tc &type)
     sideeffect2t::allockind::nondet);
 }
 
+bool mentions_symbol(const expr2tc &e, const irep_idt &id)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_symbol_named(e, id))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&](const expr2tc &op) { found = found || mentions_symbol(op, id); });
+  return found;
+}
+
+bool contains_sideeffect(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_sideeffect2t(e))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || contains_sideeffect(op); });
+  return found;
+}
+
+bool layable(const type2tc &t)
+{
+  if (!is_array_type(t))
+    return true;
+  const array_type2t &a = to_array_type(t);
+  return !a.size_is_infinite && is_constant_int2t(a.array_size) &&
+         !to_constant_int2t(a.array_size).value.is_zero();
+}
+
 expr2tc gen_zero(const type2tc &type, bool array_as_array_of)
 {
   switch (type->type_id)
@@ -307,16 +340,22 @@ void get_address_taken(
     return;
   if (is_address_of2t(expr))
   {
-    expr2tc obj = to_address_of2t(expr).ptr_obj;
-    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
-      obj = is_member2t(obj)  ? to_member2t(obj).source_value
-            : is_index2t(obj) ? to_index2t(obj).source_value
-                              : to_typecast2t(obj).from;
-    if (is_symbol2t(obj))
-      out.insert(to_symbol2t(obj).thename);
+    const expr2tc root = root_symbol(to_address_of2t(expr).ptr_obj);
+    if (!is_nil_expr(root))
+      out.insert(to_symbol2t(root).thename);
   }
   expr->foreach_operand(
     [&out](const expr2tc &op) { get_address_taken(op, out); });
+}
+
+expr2tc root_symbol(const expr2tc &e)
+{
+  expr2tc obj = e;
+  while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
+    obj = is_member2t(obj)  ? to_member2t(obj).source_value
+          : is_index2t(obj) ? to_index2t(obj).source_value
+                            : to_typecast2t(obj).from;
+  return is_symbol2t(obj) ? obj : expr2tc();
 }
 
 void get_symbols(
@@ -698,7 +737,7 @@ pad_struct_operands(const struct_type2t &st, std::vector<expr2tc> ops)
   return ops;
 }
 
-static expr2tc strip_typecasts(const expr2tc &e)
+expr2tc strip_typecasts(const expr2tc &e)
 {
   expr2tc r = e;
   while (is_typecast2t(r))
@@ -720,7 +759,17 @@ irep_idt quantifier_direct_bound_name(const expr2tc &binder)
   return is_address_of2t(sym) ? quantifier_bound_name(sym) : irep_idt();
 }
 
-/// `&v`, `&v.m` or `&v[c]` for a symbol `v` and constant indices `c`.
+/// A constant, or a bitvector symbol under casts.
+static bool is_symbol_index(const expr2tc &e)
+{
+  const expr2tc *b = &e;
+  while (is_typecast2t(*b))
+    b = &to_typecast2t(*b).from;
+  return is_constant_int2t(*b) || (is_symbol2t(*b) && is_bv_type(*b));
+}
+
+/// `&v`, `&v.m` or `&v[i]` for a symbol `v`, with `i` a constant or a
+/// bitvector symbol.
 static bool is_constant_address_of(const expr2tc &e)
 {
   if (!is_address_of2t(e))
@@ -730,7 +779,7 @@ static bool is_constant_address_of(const expr2tc &e)
   {
     if (is_member2t(obj))
       obj = to_member2t(obj).source_value;
-    else if (is_index2t(obj) && is_constant_int2t(to_index2t(obj).index))
+    else if (is_index2t(obj) && is_symbol_index(to_index2t(obj).index))
       obj = to_index2t(obj).source_value;
     else
       return false;

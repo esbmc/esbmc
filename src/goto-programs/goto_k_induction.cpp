@@ -1019,6 +1019,27 @@ bool writes_tracked_variable(
          (is_symbol2t(lvalue) && declared.count(to_symbol2t(lvalue).thename));
 }
 
+/// Whether every path through \p body stops at an ASSUME(false) before its end,
+/// as in the library models of abort() and exit().
+bool never_returns(const goto_programt &body)
+{
+  std::unordered_set<const goto_programt::instructiont *> seen;
+  std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+  while (!work.empty())
+  {
+    const goto_programt::const_targett it = work.back();
+    work.pop_back();
+    if (!seen.insert(&*it).second || (it->is_assume() && is_false(it->guard)))
+      continue;
+    if (it->is_end_function())
+      return false;
+    goto_programt::const_targetst next;
+    body.get_successors(it, next);
+    work.insert(work.end(), next.begin(), next.end());
+  }
+  return true;
+}
+
 /// Whether the instructions in [\p it, \p end], and every function they call,
 /// change only variables goto_loopst records as modified: no write through a
 /// pointer or to a model variable, no allocation or free, no intrinsic.
@@ -1074,6 +1095,10 @@ bool changes_only_tracked_variables(
         !callee->second.body_available)
         return false;
       const goto_programt &body = callee->second.body;
+      // The path ends in the callee, as in abort(), so its writes reach no
+      // later state.
+      if (never_returns(body))
+        break;
       if (
         visited.insert(name).second && !changes_only_tracked_variables(
                                          goto_functions,

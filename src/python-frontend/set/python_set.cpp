@@ -399,7 +399,7 @@ exprt python_set::get_from_iterable(
       contains_call.function() = build_symbol(*contains_func);
       contains_call.lhs() = build_symbol(contains_result);
       contains_call.arguments().push_back(
-        set_symbol.get_type().is_pointer()
+        is_pointer_type(migrate_symbol_type(set_symbol))
           ? build_symbol(set_symbol)
           : build_address_of(build_symbol(set_symbol)));
 
@@ -424,7 +424,7 @@ exprt python_set::get_from_iterable(
       exprt push_call = build_call_expr(
         *push_obj_func,
         bool_type(),
-        {set_symbol.get_type().is_pointer()
+        {is_pointer_type(migrate_symbol_type(set_symbol))
            ? build_symbol(set_symbol)
            : build_address_of(build_symbol(set_symbol)),
          build_symbol(*elem_obj_sym),

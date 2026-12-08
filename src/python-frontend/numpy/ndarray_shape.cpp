@@ -19,3 +19,20 @@ void validate_ndarray_shape(const std::vector<long long> &shape)
     product *= dim;
   }
 }
+
+std::vector<long long> contiguous_strides(const std::vector<long long> &shape)
+{
+  std::vector<long long> strides(shape.size(), 1);
+  for (std::size_t axis = shape.size(); axis-- > 1;)
+    strides[axis - 1] = strides[axis] * shape[axis];
+  return strides;
+}
+
+std::string shape_text(const std::vector<long long> &shape)
+{
+  std::string text = "(";
+  for (std::size_t i = 0; i < shape.size(); ++i)
+    text += std::to_string(shape[i]) +
+            (shape.size() == 1 || i + 1 < shape.size() ? "," : "");
+  return text + ")";
+}

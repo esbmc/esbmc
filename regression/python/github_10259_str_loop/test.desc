@@ -1,0 +1,5 @@
+CORE
+main.py
+--goto-functions-only
+^total \(py:
+\A(?![\s\S]*string index out of range)[\s\S]*\Z
