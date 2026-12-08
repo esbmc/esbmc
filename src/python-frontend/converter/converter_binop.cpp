@@ -170,6 +170,26 @@ std::optional<std::string> py_const_str(const nlohmann::json &a)
   return std::nullopt;
 }
 
+// A conversion passed an operand it never takes, for which CPython raises
+// TypeError.
+struct percent_type_error : std::runtime_error
+{
+  using std::runtime_error::runtime_error;
+};
+
+// The code points of a str constant `a`, or nullopt when `a` is not one.
+std::optional<size_t> const_str_length(const nlohmann::json &a)
+{
+  if (
+    a.value("_type", "") != "Constant" || !a.contains("value") ||
+    !a["value"].is_string())
+    return std::nullopt;
+  const std::string &s = a["value"].get_ref<const std::string &>();
+  return std::count_if(s.begin(), s.end(), [](char ch) {
+    return (static_cast<unsigned char>(ch) & 0xC0) != 0x80;
+  });
+}
+
 // Constant-fold a printf-style ``str % args`` formatting, matching CPython for
 // the supported conversions. Throws std::runtime_error for any unsupported
 // conversion, flag/width/precision, or non-constant argument, so the caller
@@ -185,13 +205,13 @@ std::string py_percent_format(
   // When a `%(name)` mapping key was just parsed, `forced` points at its value
   // node and next_arg() returns it (without consuming a positional argument).
   const nlohmann::json *forced = nullptr;
-  auto next_arg = [&]() -> const nlohmann::json & {
+  auto next_arg = [&](bool consume = true) -> const nlohmann::json & {
     if (forced != nullptr)
       return *forced;
     if (argi >= args.size())
       throw std::runtime_error(
         "TypeError: not enough arguments for format string");
-    return args[argi++];
+    return consume ? args[argi++] : args[argi];
   };
 
   for (size_t i = 0; i < fmt.size(); ++i)
@@ -311,6 +331,12 @@ std::string py_percent_format(
       return mag;
     };
 
+    const bool numeric_conversion =
+      std::string("diuxXofFeEgG").find(c) != std::string::npos;
+    if (numeric_conversion && const_str_length(next_arg(false)))
+      throw percent_type_error(
+        std::string("%") + c + " format: a real number is required, not str");
+
     if (c == 'd' || c == 'i' || c == 'u')
     {
       long long v;
@@ -384,6 +410,11 @@ std::string py_percent_format(
         a.value("_type", "") == "Constant" && a.contains("value") &&
         a["value"].is_string() && a["value"].get<std::string>().size() == 1)
         body = a["value"].get<std::string>();
+      else if (const std::optional<size_t> n = const_str_length(a);
+               n && *n != 1)
+        throw percent_type_error(
+          "%c requires an int or a unicode character, not a string of length " +
+          std::to_string(*n));
       else
         throw std::runtime_error(
           "unsupported: %c argument in str % formatting");
@@ -2438,6 +2469,16 @@ std::string python_converter::percent_format_or_refusal(
   try
   {
     return py_percent_format(left["value"].get<std::string>(), args, mapping);
+  }
+  catch (const percent_type_error &e)
+  {
+    if (!can_emit_operand_statement())
+      throw std::runtime_error(std::string("TypeError: ") + e.what());
+    code_expressiont raise(
+      get_exception_handler().gen_exception_raise("TypeError", e.what()));
+    raise.location() = get_location_from_decl(left);
+    add_instruction(raise);
+    return "";
   }
   catch (const std::runtime_error &e)
   {
