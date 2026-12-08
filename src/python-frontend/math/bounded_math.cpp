@@ -17,6 +17,42 @@
 #include <optional>
 #include <set>
 
+namespace python_frontend
+{
+exprt is_nan(const exprt &x)
+{
+  expr2tc x2;
+  migrate_expr(x, x2);
+  return migrate_expr_back(isnan2tc(x2));
+}
+
+exprt sign_bit(const exprt &x)
+{
+  expr2tc x2;
+  migrate_expr(x, x2);
+  return migrate_expr_back(typecast2tc(get_bool_type(), signbit2tc(x2)));
+}
+
+exprt number(double value)
+{
+  return from_double(value, double_type());
+}
+
+exprt ieee_op(const irep_idt &op, const exprt &a, const exprt &b)
+{
+  exprt result(op, double_type());
+  result.copy_to_operands(a, b);
+  result.add("rounding_mode") =
+    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
+  return result;
+}
+} // namespace python_frontend
+
+using python_frontend::ieee_op;
+using python_frontend::is_nan;
+using python_frontend::number;
+using python_frontend::sign_bit;
+
 namespace
 {
 const double inf = INFINITY;
@@ -40,13 +76,6 @@ exprt at_zero(const std::string &function, const exprt &x)
   return nil_exprt();
 }
 
-exprt is_nan(const exprt &x)
-{
-  expr2tc x2;
-  migrate_expr(x, x2);
-  return migrate_expr_back(isnan2tc(x2));
-}
-
 exprt is_infinite(const exprt &x)
 {
   expr2tc x2;
@@ -59,18 +88,6 @@ exprt abs_value(const exprt &x)
   expr2tc x2;
   migrate_expr(x, x2);
   return migrate_expr_back(abs2tc(x2->type, x2));
-}
-
-exprt sign_bit(const exprt &x)
-{
-  expr2tc x2;
-  migrate_expr(x, x2);
-  return migrate_expr_back(typecast2tc(get_bool_type(), signbit2tc(x2)));
-}
-
-exprt number(double value)
-{
-  return from_double(value, double_type());
 }
 
 // x rounded to an integral value in the IEEE rounding mode `mode`.
@@ -194,15 +211,6 @@ exprt odd_integer(const exprt &y)
   half.add("rounding_mode") =
     symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
   return and_exprt(is_integral(y), not_exprt(is_integral(half)));
-}
-
-exprt ieee(const irep_idt &op, const exprt &a, const exprt &b)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(a, b);
-  result.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return result;
 }
 
 // Whether a * b rounds to `product` exactly, by fma(a, b, -product) == 0.
@@ -469,8 +477,8 @@ exprt bounded_math::power_magnitude(
   const exprt below_one = or_exprt(
     and_exprt(greater(a, 1.0), less(y, 0.0)),
     and_exprt(less(a, 1.0), greater(y, 0.0)));
-  const exprt a_down = ieee("ieee_mul", a, down),
-              a_up = ieee("ieee_mul", a, up);
+  const exprt a_down = ieee_op("ieee_mul", a, down),
+              a_up = ieee_op("ieee_mul", a, up);
   const exprt beyond_a = if_exprt(
     binary_relation_exprt(a, ">=", one),
     binary_relation_exprt(m, ">=", a_down),
@@ -512,22 +520,23 @@ exprt bounded_math::power_overflow(
   const exprt safe = or_exprt(
     and_exprt(
       grows,
-      binary_relation_exprt(ieee("ieee_mul", y, high), "<=", number(1022.0))),
+      binary_relation_exprt(
+        ieee_op("ieee_mul", y, high), "<=", number(1022.0))),
     and_exprt(
       shrinks,
       binary_relation_exprt(
-        ieee("ieee_mul", neg_y, negated(low)), "<=", number(1022.0))));
+        ieee_op("ieee_mul", neg_y, negated(low)), "<=", number(1022.0))));
   const exprt sure = or_exprt(
     and_exprt(
       grows,
       binary_relation_exprt(
-        ieee("ieee_mul", y, ieee("ieee_sub", low, number(1.0))),
+        ieee_op("ieee_mul", y, ieee_op("ieee_sub", low, number(1.0))),
         ">=",
         number(1025.0))),
     and_exprt(
       shrinks,
       binary_relation_exprt(
-        ieee("ieee_mul", neg_y, negated(high)), ">=", number(1025.0))));
+        ieee_op("ieee_mul", neg_y, negated(high)), ">=", number(1025.0))));
   return and_exprt(
     or_exprt(not_exprt(safe), finite(m)),
     or_exprt(not_exprt(sure), is_infinite(m)));
@@ -567,7 +576,7 @@ exprt bounded_math::power_literal_exponent(
     exprt::operandst exact;
     for (std::size_t k = 1; k < steps; ++k)
     {
-      const exprt next = ieee("ieee_mul", product, a);
+      const exprt next = ieee_op("ieee_mul", product, a);
       exact.push_back(exact_product(product, a, next));
       product = next;
     }
@@ -576,7 +585,7 @@ exprt bounded_math::power_literal_exponent(
       return or_exprt(
         and_exprt(and_exprt(exact), equality_exprt(m, product)),
         and_exprt(not_exprt(and_exprt(exact)), relative_to(product, m, steps)));
-    product = ieee("ieee_div", number(1.0), product);
+    product = ieee_op("ieee_div", number(1.0), product);
   }
   else
     return true_exprt();
@@ -595,11 +604,13 @@ exprt bounded_math::relative_to(
   const exprt normal = and_exprt(
     binary_relation_exprt(product, ">=", number(0x1p-1000)),
     binary_relation_exprt(product, "<=", number(0x1p1000)));
-  const exprt radius = ieee("ieee_mul", product, number(tolerance));
+  const exprt radius = ieee_op("ieee_mul", product, number(tolerance));
   return or_exprt(
     not_exprt(normal),
     between(
-      m, ieee("ieee_sub", product, radius), ieee("ieee_add", product, radius)));
+      m,
+      ieee_op("ieee_sub", product, radius),
+      ieee_op("ieee_add", product, radius)));
 }
 
 // pow of two literals: math.* the C library's value and its errors, raised
@@ -676,17 +687,19 @@ exprt bounded_math::squares_relation(
   const exprt &r)
 {
   const exprt sum =
-    ieee("ieee_add", ieee("ieee_mul", x, x), ieee("ieee_mul", y, y));
+    ieee_op("ieee_add", ieee_op("ieee_mul", x, x), ieee_op("ieee_mul", y, y));
   const exprt normal = and_exprt(greater(sum, 0x1p-1000), less(sum, 0x1p1000));
-  const exprt radius = ieee(
+  const exprt radius = ieee_op(
     "ieee_mul",
     sum,
     number((2 * transcendental::max_ulps() + 16) * DBL_EPSILON));
-  const exprt square = ieee("ieee_mul", r, r);
+  const exprt square = ieee_op("ieee_mul", r, r);
   return or_exprt(
     not_exprt(normal),
     between(
-      square, ieee("ieee_sub", sum, radius), ieee("ieee_add", sum, radius)));
+      square,
+      ieee_op("ieee_sub", sum, radius),
+      ieee_op("ieee_add", sum, radius)));
 }
 
 // The special values of C99 F.9.1.4 are exact; otherwise the result lies in
