@@ -7,7 +7,7 @@
 /// helpers, and various name/ID construction routines.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_sizeof.h>
@@ -690,7 +690,7 @@ void solidity_convertert::get_aux_array(
   new_src_expr.type().subtype() = sub_t;
   set_sol_type(new_src_expr.type(), SolidityGrammar::SolType::ARRAY);
   for (exprt &op : new_src_expr.operands())
-    solidity_gen_typecast(ns, op, sub_t);
+    c_implicit_typecast(op, sub_t, ns);
 
   std::string aux_name;
   std::string aux_id;
