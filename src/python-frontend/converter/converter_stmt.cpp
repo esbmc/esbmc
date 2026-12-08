@@ -7875,9 +7875,11 @@ bool python_converter::try_bound_method_store(
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
-  const std::string id =
-    bound_method_id(current_class_name_, value["attr"].get<std::string>())
-      .value();
+  const std::string id = bound_method_id(
+                           current_class_name_,
+                           value["attr"].get<std::string>(),
+                           current_function_name())
+                           .value();
   const symbolt *method = find_symbol(id);
   const exprt function =
     method ? symbol_expr(*method) : symbol_exprt(id, code_typet());

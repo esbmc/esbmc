@@ -7736,7 +7736,7 @@ std::optional<exprt> function_call_expr::try_indirect_member_call()
     recv2 = dereference2tc(migrate_type(recv_type), recv2);
   exprt member =
     migrate_expr_back(member2tc(migrate_type(field_type), recv2, attr));
-  return call_field(held, recv, member);
+  return call_field(held, class_name, recv, member);
 }
 
 void function_call_expr::refuse_unheld_attribute(
@@ -7785,12 +7785,13 @@ bool function_call_expr::mro_may_bind(
 }
 
 code_typet function_call_expr::held_signature(
-  const python_converter::attribute_functions &held) const
+  const python_converter::attribute_functions &held,
+  const std::string &class_name) const
 {
   const std::string unsupported =
     "calling attribute '" + call_["func"]["attr"].get<std::string>() + "'";
   std::optional<code_typet> signature;
-  for (const std::string &id : held.ids)
+  for (const std::string &id : converter_.held_ids(held, class_name))
   {
     const symbolt *fn = converter_.find_symbol(id);
     if (!fn || !is_code_type(migrate_symbol_type(*fn)))
@@ -7817,6 +7818,7 @@ code_typet function_call_expr::held_signature(
 
 exprt function_call_expr::call_field(
   const python_converter::attribute_functions *held,
+  const std::string &class_name,
   const exprt &recv,
   const exprt &member) const
 {
@@ -7825,7 +7827,7 @@ exprt function_call_expr::call_field(
   call.function() = member;
   if (held)
   {
-    const code_typet signature = held_signature(*held);
+    const code_typet signature = held_signature(*held, class_name);
     call.function() = typecast_exprt(member, gen_pointer_type(signature));
     if (held->bound)
       call.arguments().push_back(typecast_exprt(
