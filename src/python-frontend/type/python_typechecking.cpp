@@ -133,31 +133,6 @@ python_typechecking::get_annotation_types(const std::string &symbol_id) const
   return {};
 }
 
-bool python_typechecking::should_skip_type_assertion(
-  const typet &annotated_type) const
-{
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
-
-  if (annotated_type.id() == "empty")
-    return true;
-
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true; // Any
-
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
-}
-
 exprt python_typechecking::build_isinstance_check(
   const exprt &value_expr,
   const typet &annotated_type) const

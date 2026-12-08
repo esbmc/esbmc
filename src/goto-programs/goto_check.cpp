@@ -154,8 +154,6 @@ protected:
 
   expr2tc build_python_is_none_check(const expr2tc &value_expr) const;
 
-  bool python_should_skip_type_assertion(const typet &annotated_type) const;
-
   typet resolve_python_effective_type(const typet &annotated_type) const;
 
   expr2tc build_python_type_operand(const typet &type) const;
@@ -984,7 +982,7 @@ expr2tc goto_checkt::build_python_isinstance_check(
   const expr2tc &value_expr,
   const typet &annotated_type) const
 {
-  if (python_should_skip_type_assertion(annotated_type))
+  if (should_skip_type_assertion(annotated_type))
     return expr2tc();
 
   typet effective = resolve_python_effective_type(annotated_type);
@@ -1030,34 +1028,6 @@ expr2tc goto_checkt::build_python_is_none_check(const expr2tc &value_expr) const
     return gen_true_expr();
 
   return expr2tc();
-}
-
-bool goto_checkt::python_should_skip_type_assertion(
-  const typet &annotated_type) const
-{
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
-
-  // Empty type represents unknown/unsupported annotation (e.g., Any, invalid or
-  // unresolved types). We cannot sensibly build an isinstance check for this,
-  // and attempting to do so leads to gen_zero on an empty type, which fails.
-  if (annotated_type.id() == "empty")
-    return true;
-
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true;
-
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
 }
 
 typet goto_checkt::resolve_python_effective_type(
