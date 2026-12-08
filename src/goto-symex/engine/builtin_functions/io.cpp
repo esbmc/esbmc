@@ -766,6 +766,25 @@ expr2tc goto_symext::sprintf_output(
   return len;
 }
 
+// An output that is not soundly bounded may write any byte of the destination.
+void goto_symext::havoc_sprintf_destination(const expr2tc &dst)
+{
+  internal_deref_items.clear();
+  expr2tc deref = dereference2tc(get_empty_type(), dst);
+  dereference(deref, dereferencet::INTERNAL);
+  for (const auto &item : internal_deref_items)
+  {
+    if (!is_symbol2t(item.object))
+      continue;
+    expr2tc guard_expr = item.guard;
+    cur_state->rename(guard_expr);
+    guard2tc guard;
+    guard.add(guard_expr);
+    symex_assign(
+      code_assign2tc(item.object, gen_nondet(item.object->type)), false, guard);
+  }
+}
+
 expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
 {
   const bool bounded_size =
@@ -779,13 +798,14 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
   if (!is_pointer_type(dst) || !is_bv_type(to_pointer_type(dst->type).subtype))
     return expr2tc();
   const type2tc char_type = to_pointer_type(dst->type).subtype;
-  // An output whose length is not soundly bounded leaves the destination
-  // unchanged.
   std::vector<expr2tc> chars;
   const expr2tc len =
     sprintf_output(call, bounded_size ? 2 : 1, char_type, chars);
   if (is_nil_expr(len))
+  {
+    havoc_sprintf_destination(dst);
     return len;
+  }
 
   expr2tc n = bounded_size ? call.operands[1] : expr2tc();
   if (bounded_size)
