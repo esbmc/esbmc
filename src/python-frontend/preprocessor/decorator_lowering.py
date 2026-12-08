@@ -490,6 +490,68 @@ def _declare_new_attributes(cls, stores):
     cls.body[:0] = declarations
 
 
+def _choice_arms(decorator):
+    """The (test, value) arms of a one-parameter `decorator` whose body only
+    returns a value chosen by `if test: return value` statements, the last arm
+    with test None; else None."""
+    args = decorator.args
+    body = decorator.body[1:] if ast.get_docstring(decorator) else decorator.body
+    if len(args.args) != 1 or args.defaults or not _has_plain_params(decorator) or not body:
+        return None
+    arms = [(stmt.test, stmt.body[0].value) for stmt in body[:-1] if isinstance(stmt, ast.If)
+            and not stmt.orelse and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Return)]
+    arms.append((None, getattr(body[-1], "value", None)))
+    if len(arms) != len(body) or not isinstance(body[-1], ast.Return):
+        return None
+    scopes = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr)
+    parts = [part for arm in arms for part in arm if part]
+    if (any(value is None for _, value in arms)
+            or any(isinstance(n, scopes) for part in parts for n in ast.walk(part))):
+        return None
+    return arms
+
+
+def _inlined_choice(function, decorator, defined):
+    """`@decorator def f`, where `decorator` only chooses what it returns, as
+    the def renamed and then `f` assigned the chosen value in an if-chain at
+    the decoration point, where CPython evaluates the decorator's tests. A
+    free name of `decorator` resolves in the enclosing scope either way. A
+    value no call accepts is evaluated, then `f` is bound to a def raising the
+    TypeError of calling it (#10457). None when `decorator` has another shape."""
+    arms = _choice_arms(decorator)
+    if arms is None or not _has_plain_params(function):
+        return None
+    kinds = [_never_callable_kind(value, defined) for _, value in arms]
+    if len({kind for kind in kinds if kind}) > 1:
+        return None
+    stubs = [_not_callable_stub(function, kind) for kind in kinds if kind][:1]
+    param = decorator.args.args[0].arg
+    name = function.name
+    function.name = UNDECORATED_PREFIX + name
+    function.decorator_list = []
+
+    def renamed(node):
+        node = copy.deepcopy(node)
+        for read in ast.walk(node):
+            if isinstance(read, ast.Name) and read.id == param:
+                read.id = function.name
+        return node
+
+    def bind(value, kind):
+        target = [ast.Name(id=name, ctx=ast.Store())]
+        if not kind:
+            return [ast.Assign(targets=target, value=renamed(value))]
+        bound = ast.Assign(targets=target, value=ast.Name(id=stubs[0].name, ctx=ast.Load()))
+        return [bound] if isinstance(value,
+                                     ast.Constant) else [ast.Expr(value=renamed(value)), bound]
+
+    chain = []
+    for (test, value), kind in reversed(list(zip(arms, kinds))):
+        chain = (bind(value, kind) if test is None else
+                 [ast.If(test=renamed(test), body=bind(value, kind), orelse=chain)])
+    return [ast.fix_missing_locations(ast.copy_location(stmt, function)) for stmt in stubs + chain]
+
+
 def _lower_body_decorators(function, module_name):
     """Lower each def of the body of `function` decorated only by defs that
     body binds once before it, when every wrapper lifts. The lifted def reads
@@ -498,17 +560,33 @@ def _lower_body_decorators(function, module_name):
     if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(function)):
         return
     bind_counts = Counter(name for node in ast.walk(function) for name in _bound_names(node))
-    defined, original, body = {}, {}, []
+    defined, original, body, inlined = {}, {}, [], set()
     for stmt in function.body:
         body.append(stmt)
         if not isinstance(stmt, ast.FunctionDef):
             continue
         original[id(stmt)] = list(stmt.decorator_list)
         if stmt.decorator_list and all(_is_user_decorator(d, defined) for d in stmt.decorator_list):
-            body.extend(_rebind(stmt, defined, original, module_name, lift_only=True) or [])
+            lowered = _rebind(stmt, defined, original, module_name, lift_only=True)
+            decorator = stmt.decorator_list[0] if len(stmt.decorator_list) == 1 else None
+            if lowered is None and isinstance(decorator, ast.Name):
+                lowered = _inlined_choice(stmt, defined[decorator.id], defined)
+                if lowered:
+                    inlined.add(decorator.id)
+            body.extend(lowered or [])
         if bind_counts[stmt.name] == 1:
             defined[stmt.name] = stmt
-    function.body = body
+    # A decorator inlined at each use is left unread; its returns would still
+    # count as function values the dispatch must type.
+    read = {
+        n.id
+        for n in ast.walk(ast.Module(body=body, type_ignores=[]))
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    function.body = [
+        stmt for stmt in body
+        if not (isinstance(stmt, ast.FunctionDef) and stmt.name in inlined - read)
+    ]
 
 
 def _refuse_later_decorators(function, user_functions, defined, module_name):
