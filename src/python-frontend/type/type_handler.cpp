@@ -915,8 +915,8 @@ type_handler::scalar_array_element_type(const nlohmann::json &elem) const
     symbol = converter_.find_symbol(sid.global_to_string());
   // A NumPy view is a pointer into its source's storage.
   if (
-    !symbol ||
-    (!symbol->get_type().is_array() && !symbol->get_type().is_pointer()))
+    !symbol || (!is_array_type(migrate_symbol_type(*symbol)) &&
+                !is_pointer_type(migrate_symbol_type(*symbol))))
     return std::nullopt;
   const typet &subtype = symbol->get_type().subtype();
   if (

@@ -1,12 +1,12 @@
-"""Copy a class per int/float/str signature of its constructor calls.
+"""Copy a class per argument-type signature of its constructor calls.
 
 `Box(1)` and `Box(0.5)` give one `__init__` parameter an int at one call and a float at the
-other, and `Box("a")` a str. The converter types the attribute it stores once, so one of the
-calls is converted wrongly or refused. When every call passes arguments whose type is int, float
-or str on sight, each signature after the first gets its own copy of the class, which is the
-same code under another name. The copy is exact only while nothing can observe the name, so
-any use of the class other than a direct module-level call, and any reflection anywhere in the
-module, keeps the module unchanged.
+other, and `Box("a")` a str, and `Box(A())` an instance of a module class `A`. The converter
+types the attribute it stores once, so one of the calls is converted wrongly or refused. When
+every call passes arguments whose type is known on sight, each signature after the first gets
+its own copy of the class, which is the same code under another name. The copy is exact only
+while nothing can observe the name, so any use of the class other than a direct module-level
+call, and any reflection anywhere in the module, keeps the module unchanged.
 """
 
 import ast
@@ -103,7 +103,7 @@ def _plain_init(cls, module):
 def _arithmetic_kind(op, kinds):
     """The kind of an arithmetic result whose operands have `kinds`, or None. Only adding two
     strs gives a str."""
-    if None in kinds:
+    if not kinds <= {"int", "float", "str"}:
         return None
     if "str" in kinds:
         return "str" if kinds == {"str"} and isinstance(op, ast.Add) else None
@@ -115,13 +115,15 @@ def _arithmetic_kind(op, kinds):
 
 
 class _Typer:
-    """The int, float or str type of a module-level expression, when its form alone shows it."""
+    """The int, float, str or module class type of a module-level expression, when its form
+    alone shows it."""
 
     def __init__(self, module, sites):
         self.module = module
         self.sites = sites
         self.values = {}
         self.modules = set()
+        self.classes = {s.name for s in module.body if isinstance(s, ast.ClassDef)}
         for stmt in module.body:
             if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                     and isinstance(stmt.targets[0], ast.Name)):
@@ -158,6 +160,8 @@ class _Typer:
             name = func.id
             if name in ("int", "float") and len(call.args) == 1:
                 return name
+        elif isinstance(func, ast.Name):
+            return func.id if func.id in self.classes and self.sites[func.id] == 1 else None
         elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
               and func.value.id in self.modules and self.sites[func.value.id] == 1):
             name = func.attr
@@ -249,7 +253,8 @@ def _copy_class(module, cls, typer, sites):
 
 
 def copy_classes_per_argument_kinds(module):
-    """Give each int/float signature of a class's constructor calls its own copy of the class."""
+    """Give each argument-type signature of a class's constructor calls its own copy of the
+    class."""
     if _observes_classes(module):
         return
     sites = binding_sites(module)

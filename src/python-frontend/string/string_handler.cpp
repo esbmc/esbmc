@@ -1012,7 +1012,7 @@ BigInt string_handler::get_string_size(const exprt &expr)
     if (expr.is_symbol())
     {
       const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
-      if (symbol && symbol->get_type().is_array())
+      if (symbol && is_array_type(migrate_symbol_type(*symbol)))
       {
         const auto &arr_type = to_array_type(symbol->get_type());
         return binary2integer(arr_type.size().value().as_string(), false);
@@ -1714,7 +1714,7 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   if (symbol == nullptr)
     return nil_exprt();
   if (
-    symbol->get_type().is_array() &&
+    is_array_type(migrate_symbol_type(*symbol)) &&
     symbol->get_type().subtype() == char_type())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());

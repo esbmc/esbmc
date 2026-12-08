@@ -5177,7 +5177,7 @@ void python_converter::register_unpacked_linalg_results(
       continue;
     const symbolt *symbol =
       find_symbol(resolve_name_symbol_id(element["id"].get<std::string>()));
-    if (!symbol || !symbol->get_type().is_array())
+    if (!symbol || !is_array_type(migrate_symbol_type(*symbol)))
       continue;
     const std::string id = symbol->id.as_string();
     clear_numpy_array_storage_aliases_for(id);
@@ -7140,7 +7140,7 @@ void python_converter::reject_numpy_array_retype(
   const typet &type) const
 {
   if (
-    symbol.get_type().is_array() &&
+    is_array_type(migrate_symbol_type(symbol)) &&
     numpy_array_symbols_.count(symbol.id.as_string()) != 0 &&
     migrate_type(symbol.get_type()) != migrate_type(type))
     throw std::runtime_error(
@@ -12046,7 +12046,7 @@ void python_converter::get_delete_statement(
       }
 
       // Determine the class struct type from the instance symbol type.
-      const typet &sym_type = inst_sym->get_type().is_pointer()
+      const typet &sym_type = is_pointer_type(migrate_symbol_type(*inst_sym))
                                 ? inst_sym->get_type().subtype()
                                 : inst_sym->get_type();
       typet resolved = sym_type;
