@@ -194,7 +194,7 @@ list_elem_info python_list::get_list_element_info(
   // The element type may be a symbol_typet reference (e.g. "tag-A") rather
   // than a plain struct_typet, so follow the type before checking is_struct().
   else if (
-    elem_symbol.get_type().is_struct() ||
+    is_struct_type(migrate_symbol_type(elem_symbol)) ||
     (elem_symbol.get_type().id() == "symbol" &&
      converter_.name_space().follow(elem_symbol.get_type()).is_struct()))
   {
