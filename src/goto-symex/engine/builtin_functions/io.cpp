@@ -779,11 +779,19 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
   if (!is_pointer_type(dst) || !is_bv_type(to_pointer_type(dst->type).subtype))
     return expr2tc();
   const type2tc char_type = to_pointer_type(dst->type).subtype;
+  const size_t fmt_idx = bounded_size ? 2 : 1;
+  expr2tc fmt = call.operands[fmt_idx];
+  cur_state->rename(fmt);
+  if (!is_constant_string2t(get_base_object(fmt)))
+  {
+    // A format unknown here may print anything (#11698).
+    intrinsic_havoc_object(dst, false);
+    return expr2tc();
+  }
   // An output whose length is not soundly bounded leaves the destination
   // unchanged.
   std::vector<expr2tc> chars;
-  const expr2tc len =
-    sprintf_output(call, bounded_size ? 2 : 1, char_type, chars);
+  const expr2tc len = sprintf_output(call, fmt_idx, char_type, chars);
   if (is_nil_expr(len))
     return len;
 

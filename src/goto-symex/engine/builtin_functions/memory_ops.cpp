@@ -2435,7 +2435,11 @@ void goto_symext::intrinsic_havoc(
   if (name == "c:@F@__ESBMC_havoc_target")
     intrinsic_havoc_target(call);
   else
-    intrinsic_havoc_object(call, name == "c:@F@__ESBMC_havoc_object");
+  {
+    assert(call.operands.size() == 1);
+    intrinsic_havoc_object(
+      call.operands[0], name == "c:@F@__ESBMC_havoc_object");
+  }
 }
 
 void goto_symext::intrinsic_havoc_target(const code_function_call2t &call)
@@ -2453,7 +2457,7 @@ void goto_symext::intrinsic_havoc_target(const code_function_call2t &call)
   const type2tc target_type = ns.follow(to_pointer_type(ptr->type).subtype);
   if (is_empty_type(target_type) || is_code_type(target_type))
   {
-    intrinsic_havoc_object(call, false);
+    intrinsic_havoc_object(call.operands[0], false);
     return;
   }
 
@@ -2462,11 +2466,8 @@ void goto_symext::intrinsic_havoc_target(const code_function_call2t &call)
   symex_assign(code_assign2tc(target, gen_nondet(target_type)));
 }
 
-void goto_symext::intrinsic_havoc_object(
-  const code_function_call2t &call,
-  bool checked)
+void goto_symext::intrinsic_havoc_object(const expr2tc &ptr, bool checked)
 {
-  assert(call.operands.size() == 1);
   if (cur_state->guard.is_false())
     return;
 
@@ -2474,7 +2475,7 @@ void goto_symext::intrinsic_havoc_object(
   {
     // An INTERNAL dereference drops an unknown or invalid target without a
     // claim. Check it as the byte write it stands for.
-    expr2tc l1_ptr = call.operands[0];
+    expr2tc l1_ptr = ptr;
     cur_state->top().level1.rename(l1_ptr);
     value_setst::valuest targets;
     cur_state->value_set.get_value_set(l1_ptr, targets);
@@ -2482,13 +2483,13 @@ void goto_symext::intrinsic_havoc_object(
           return is_unknown2t(t) || is_invalid2t(t);
         }))
     {
-      expr2tc write = dereference2tc(get_uint8_type(), call.operands[0]);
+      expr2tc write = dereference2tc(get_uint8_type(), ptr);
       dereference(write, dereferencet::WRITE);
     }
   }
 
   internal_deref_items.clear();
-  expr2tc deref = dereference2tc(get_empty_type(), call.operands[0]);
+  expr2tc deref = dereference2tc(get_empty_type(), ptr);
   dereference(deref, dereferencet::INTERNAL, !checked);
   for (const auto &item : internal_deref_items)
   {
