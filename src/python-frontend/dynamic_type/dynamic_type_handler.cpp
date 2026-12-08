@@ -1266,6 +1266,20 @@ exprt dynamic_type_handler::handle_comparison(
     return op == "NotEq" ? build_not(equal) : equal;
   }
 
+  // A tagged value is never None, so it equals an Optional only when the
+  // Optional holds an equal value (#11153).
+  const exprt &other = lhs_tagged ? rhs : lhs;
+  if (
+    !ordered && type_utils::is_optional_struct(other.type()) &&
+    (other.is_symbol() || other.id() == "member"))
+  {
+    const exprt &tagged = lhs_tagged ? lhs : rhs;
+    const exprt equal = build_and(
+      build_not(build_member(other, "is_none", bool_type())),
+      build_eq_literal(tagged, converter_.unwrap_optional_if_needed(other)));
+    return op == "NotEq" ? build_not(equal) : equal;
+  }
+
   if (ordered)
   {
     // Comparison isn't symmetric like ==, so a literal on the left (e.g.

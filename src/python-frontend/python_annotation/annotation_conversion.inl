@@ -5143,14 +5143,37 @@ static bool all_pointer_sized_scalars(const std::set<std::string> &types)
          });
 }
 
+// Whether `store` assigns the `self.<attr>` that `returned` reads.
+template <class Json>
+static bool stores_returned_attribute(const Json &store, const Json &returned)
+{
+  const auto is_self_attr = [](const Json &node) {
+    return node.is_object() && node.value("_type", "") == "Attribute" &&
+           node["value"].value("_type", "") == "Name" &&
+           node["value"].value("id", "") == "self";
+  };
+  const std::string type = store.value("_type", "");
+  const Json *target = nullptr;
+  if (type == "AnnAssign")
+    target = &store["target"];
+  else if (type == "Assign" && store["targets"].size() == 1)
+    target = &store["targets"][0];
+  return target && is_self_attr(*target) && is_self_attr(returned) &&
+         store.contains("value") && store["value"].is_object() &&
+         (*target)["attr"] == returned["attr"];
+}
+
 template <class Json>
 void python_annotation<Json>::collect_return_types(
   const Json &body,
   const std::string &func_name,
   std::set<std::string> &types)
 {
+  const Json *previous = nullptr;
   for (const Json &stmt : body)
   {
+    const Json *before = previous;
+    previous = &stmt;
     // A nested function or class owns its own `return` statements: Python
     // scopes them to the nested definition, so they must not leak into the
     // enclosing function's inferred return type. Without this guard, an
@@ -5167,7 +5190,12 @@ void python_annotation<Json>::collect_return_types(
     // Found a return statement
     if (stmt["_type"] == "Return" && !stmt["value"].is_null())
     {
-      const Json &return_val = stmt["value"];
+      // `self.x = v` then `return self.x` returns v, not what the attribute
+      // was first bound to (#11153).
+      const Json &return_val = before && stores_returned_attribute(
+                                            *before, stmt["value"])
+                                 ? (*before)["value"]
+                                 : stmt["value"];
 
       // Skip self-recursive returns. A bare `return f(...)` or a compound
       // expression embedding a recursive call (e.g. `return f(n-1) + f(n-2)`)
@@ -7935,8 +7963,9 @@ void python_annotation<Json>::add_annotation(Json &body)
     if (infer_type(element, body, inferred_type) == InferResult::UNKNOWN)
     {
       // The first store of an Optional name must declare it as one, even when
-      // a method its receiver's class lacks leaves that store untyped (#9338).
-      if (is_missing_method_call(element["value"]))
+      // a method its receiver's class lacks (#9338) or a method result not yet
+      // annotated (#11153) leaves that store untyped.
+      if (element["value"].value("_type", "") == "Call")
       {
         const std::string optional = widen_to_optional_scalar(element, "");
         if (!optional.empty())
@@ -8086,7 +8115,18 @@ std::string python_annotation<Json>::optional_scalar_of(
     if (stores_none(store))
       type = "NoneType";
     else if (!is_missing_method_call((*store)["value"]))
+    {
       infer_type(*store, scope, type);
+      // A method result has no annotation yet, but the values its class was
+      // constructed with may give its kind (#11153).
+      if (type.empty() && (*store)["value"].value("_type", "") == "Call")
+      {
+        const std::string kind =
+          dynamic_type_detail::classify_literal_value_kind(
+            (*store)["value"], ast_["body"]);
+        type = kind == "num" ? "int" : kind;
+      }
+    }
     else
       continue;
     types.insert(type);

@@ -547,9 +547,10 @@ inline bool substitute_self_reads(
 }
 
 // The kind `o.<leaf>()` returns, where `o` is bound once at module level to
-// `C(args)` and `leaf` is C's own one-`return` method over attributes that
-// C's `__init__` only stores: each `self.<attr>` read becomes the value
-// `__init__` stores, with `args` in place of its parameters (#11677).
+// `C(args)` and `leaf` is C's own method that stores `self.<attr>` values and
+// ends in one `return`, over attributes that C's `__init__` only stores: each
+// `self.<attr>` read becomes the value last stored, with `args` in place of
+// `__init__`'s parameters (#11677, #11153).
 inline std::string instance_method_kind(
   const nlohmann::json &call,
   const std::string &callee,
@@ -570,14 +571,28 @@ inline std::string instance_method_kind(
   const std::string cls = (*bound)["func"].value("id", "");
   const nlohmann::json *init = own_method(module_body, cls, "__init__");
   const nlohmann::json *method = own_method(module_body, cls, leaf);
-  if (
-    !init || !method || (*method)["body"].size() != 1 ||
-    (*method)["body"][0].value("_type", "") != "Return" ||
-    !(*method)["body"][0]["value"].is_object())
+  if (!init || !method)
     return "";
-  const auto stored = init_stored_values(*init, *bound, module_body, depth);
-  nlohmann::json value = (*method)["body"][0]["value"];
-  if (!stored || !substitute_self_reads(value, *stored))
+  const nlohmann::json &body = (*method)["body"];
+  if (
+    body.empty() || body.back().value("_type", "") != "Return" ||
+    !body.back()["value"].is_object())
+    return "";
+  auto stored = init_stored_values(*init, *bound, module_body, depth);
+  if (!stored)
+    return "";
+  for (std::size_t i = 0; i + 1 < body.size(); ++i)
+  {
+    const nlohmann::json target = self_store_target(body[i]);
+    nlohmann::json stored_value = body[i].value("value", nlohmann::json());
+    if (
+      !is_self_attribute(target) || !stored_value.is_object() ||
+      !substitute_self_reads(stored_value, *stored))
+      return "";
+    (*stored)[target.value("attr", "")] = stored_value;
+  }
+  nlohmann::json value = body.back()["value"];
+  if (!substitute_self_reads(value, *stored))
     return "";
   return classify_literal_value_kind(value, module_body, depth + 1);
 }
