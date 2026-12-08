@@ -5616,6 +5616,26 @@ pass on the real change. The `converter_funcdef.cpp` site was not shown to be pi
 
 Not run: SV-COMP, other solvers, the full suite.
 
+## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
+
+Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
+presence-flag clear in `clear_presence_flags` and the two attribute-owner scans over every `tag-` symbol in
+`converter_expr.cpp`, and the struct resolution of a symbol-typed receiver in `converter_binop.cpp`. Guards
+and short-circuit order are unchanged; the struct components are still read through the legacy type.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 353 of 400 `python/*`
+programs (class, enum, self, attr, inherit, dataclass, getitem, binop) after masking timings, the astgen
+directory and pointer-derived names; the other 47 (dataclass, deque, getitem and similar) differ between two
+runs of the unchanged binary. Python regressions matching `enum|class[0-9]|inherit|dataclass_post|binop`
+pass 134 of 136; `class10` and `class12` need `--bitwuzla` (§121).
+
+Mutation check: inverting the predicates fails `github_3305` (scan in `converter_expr.cpp`) and
+`contains_dunder` (`converter_binop.cpp`). The `dataclass_*` tests reach the second scan but pass either way,
+and no test reached `clear_presence_flags` in a probe over `python/*` with `--goto-functions-only`, so those
+two sites are not pinned by a verdict. No new test.
+
+Not run: SV-COMP, other solvers, the full suite.
+
 ## 128. Five Python list-query pointer tests read the IREP2 type (2026-12-08)
 
 Five `get_type().is_pointer()` tests on looked-up symbols in `python-list/list_query.cpp` now read
@@ -5635,22 +5655,23 @@ Mutation check: inverting all five predicates fails `set_equality_ops` (and the 
 element-argument sites were not pinned by any existing test. New tests `list_index_str_arg` (string element
 searched by `index`, with and without a range) and `list_index_str_arg_fail` pass on the real change; under
 the mutation `list_index_str_arg` reports a spurious failure.
-## 127. Four more Python struct-type tests read the IREP2 type (2026-12-08)
 
-Four `get_type().is_struct()` tests now read `is_struct_type(migrate_symbol_type(...))`: the constructor
-presence-flag clear in `clear_presence_flags` and the two attribute-owner scans over every `tag-` symbol in
-`converter_expr.cpp`, and the struct resolution of a symbol-typed receiver in `converter_binop.cpp`. Guards
-and short-circuit order are unchanged; the struct components are still read through the legacy type.
+## 129. Eight Python dict pointer-element tests read the IREP2 type (2026-12-07)
 
-Evidence, Z3: `--goto-functions-only` output is identical before and after on 353 of 400 `python/*`
-programs (class, enum, self, attr, inherit, dataclass, getitem, binop) after masking timings, the astgen
-directory and pointer-derived names; the other 47 (dataclass, deque, getitem and similar) differ between two
-runs of the unchanged binary. Python regressions matching `enum|class[0-9]|inherit|dataclass_post|binop`
-pass 134 of 136; `class10` and `class12` need `--bitwuzla` (§121).
+Eight `elem_symbol->get_type().is_pointer()` tests in `python-dict/dict_access.cpp` and
+`python-dict/dict_methods.cpp` (key and value string-argument selection) now read
+`is_pointer_type(migrate_symbol_type(*sym))`. The `subtype() == char_type()` half of each guard still reads
+the legacy type, and guards and short-circuit order are unchanged.
 
-Mutation check: inverting the predicates fails `github_3305` (scan in `converter_expr.cpp`) and
-`contains_dunder` (`converter_binop.cpp`). The `dataclass_*` tests reach the second scan but pass either way,
-and no test reached `clear_presence_flags` in a probe over `python/*` with `--goto-functions-only`, so those
-two sites are not pinned by a verdict. No new test.
+Evidence, Z3: `--goto-functions-only` output is identical before and after on all 511 `python/*dict*`
+programs once timing lines are masked; 37 differ between two runs of the unchanged binary and the two
+that looked real (`github_5444_dictcomp_scope_fail`, `param_dict_tuple_comp_fail`) produce the same two
+outputs before and after. 505 of the 511 `python/.*dict` regressions pass; six were not run to completion
+(`dict23`, `nondet_dict_str_key_cap{,_fail}` are `THOROUGH`; `github_8947_nondet_dict_fn_fail`,
+`typed_dict_defaultdict_fail`, `nondet_collection_size_str_dict` exceed 45 s on the unchanged binary on this
+machine). Unit tests 1050/1050.
+
+Mutation check: inverting the eight predicates fails `dict1`, `dict2`, `dict5` and `dict10` with a
+`__ESBMC_list_try_find_index` argument type mismatch. No new test.
 
 Not run: SV-COMP, other solvers, the full suite.
