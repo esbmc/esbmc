@@ -1019,6 +1019,13 @@ bool writes_tracked_variable(
          (is_symbol2t(lvalue) && declared.count(to_symbol2t(lvalue).thename));
 }
 
+/// Whether \p name is a libc function that ends the program. A path through it
+/// never leaves a loop, so what it writes cannot matter to a loop exit.
+bool is_program_terminator(const irep_idt &name)
+{
+  return name == "c:@F@abort" || name == "c:@F@exit" || name == "c:@F@_Exit";
+}
+
 /// Whether the instructions in [\p it, \p end], and every function they call,
 /// change only variables goto_loopst records as modified: no write through a
 /// pointer or to a model variable, no allocation or free, no intrinsic.
@@ -1068,6 +1075,8 @@ bool changes_only_tracked_variables(
           call.operands.begin(), call.operands.end(), only_nondet_effects))
         return false;
       const irep_idt &name = to_symbol2t(call.function).thename;
+      if (is_program_terminator(name))
+        break;
       const auto callee = goto_functions.function_map.find(name);
       if (
         callee == goto_functions.function_map.end() ||
