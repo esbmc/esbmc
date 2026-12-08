@@ -4,7 +4,8 @@
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, the leak check, `--k-induction` and
-`--k-induction-parallel` in review. Phase 0 is
+`--k-induction-parallel` in review, and the removal of #11284's encoding,
+stacked on the SV-COMP wrapper's PR. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -392,7 +393,9 @@ returned. `--sv-comp` no longer turns `--smt-symex-guard` on under
 `partial_order_sv_comp_loop_cut*`), and
 `--partial-order` rejects those three flags and `--smt-symex-assert`
 (`partial_order_reject_smt_*`); `--smt-during-symex` alone gives
-the right verdicts.
+the right verdicts. Only those flags encode steps during symex, so the
+memory model's constraints now always precede every encoded step, and
+#11284's encoding of the steps spliced in front is removed.
 
 `--slice-assumes` gave false alarms, such as `partial_order_pointer_heap`
 and `partial_order_free_heap_global` FAILED: the memory model's constraints
