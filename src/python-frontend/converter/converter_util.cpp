@@ -224,3 +224,26 @@ void python_converter::append_models_from_directory(
     }
   }
 }
+
+static bool holds_non_ascii_str(const nlohmann::json &node)
+{
+  if (!node.is_structured())
+    return false;
+  if (
+    node.is_object() && node.value("_type", "") == "Constant" &&
+    node.contains("value") && node["value"].is_string())
+  {
+    const std::string &text = node["value"].get_ref<const std::string &>();
+    return std::any_of(text.begin(), text.end(), [](char c) {
+      return static_cast<unsigned char>(c) >= 0x80;
+    });
+  }
+  return std::any_of(node.begin(), node.end(), holds_non_ascii_str);
+}
+
+bool python_converter::has_non_ascii_str_literal() const
+{
+  if (!non_ascii_str_literal_)
+    non_ascii_str_literal_ = holds_non_ascii_str(ast());
+  return *non_ascii_str_literal_;
+}

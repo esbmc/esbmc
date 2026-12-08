@@ -282,6 +282,10 @@ public:
     return *tuple_handler_;
   }
 
+  /// Whether a str literal of the program has a non-ASCII byte. Without one,
+  /// a str index counts bytes, which are its code points (#11690).
+  bool has_non_ascii_str_literal() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -2741,6 +2745,7 @@ private:
   const std::vector<numpy_param_call_site> &numpy_call_sites() const;
   mutable std::vector<numpy_param_call_site> numpy_call_sites_cache_;
   mutable bool numpy_call_sites_cached_ = false;
+  mutable std::optional<bool> non_ascii_str_literal_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of

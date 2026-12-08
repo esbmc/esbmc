@@ -1355,6 +1355,11 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       return std::nullopt;
 
     const auto &slice = node["slice"];
+    const std::string slice_type = slice.value("_type", "");
+    if (
+      (slice_type == "Constant" || slice_type == "Name") &&
+      !ascii_string_constant(obj->string_val))
+      return std::nullopt;
 
     // Simple index: s[i]
     if (slice.contains("_type") && slice["_type"] == "Constant")
