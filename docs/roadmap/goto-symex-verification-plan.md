@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-07; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-08; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14488,6 +14488,23 @@ matching `q6_*`, `ptr_roundtrip*`, `ptr_int*`, `*intptr*`, `github_9221*`,
 `github_9785_{push,formula}*` and `github_2673*` pass. Not done: run times,
 SV-COMP, Bitwuzla, the full corpus, the Mode C proof of the new branches. A
 base with a symbolic index, or any other expression, still builds the chain.
+
+**A symbolic-index base, tried and not kept (2026-12-08, Linux x86-64, Release,
+Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `6c74b3cd7`).** The recogniser stops at
+`&arr[i]` for a symbol `i` (`is_constant_address_of`, `irep2_utils.cpp`).
+Allowing an index that is a bitvector symbol under typecasts, the cast being
+`(signed long)i`, changed nothing: `tab[1] = (uintptr_t)&arr[i]` with the
+`q6_uintptr_table_member_formula` shape still has 41 `int_to_ptr` lines, the same
+as master, and verdicts agree on `q6_uintptr_table_member_stale_fail`. The cause
+is upstream of the recogniser. `--program-only` shows `tab#3` assigned
+`{ &arr[0], &arr[(signed long)i#1] }`, but the read `a = tab[n]` is carried as
+`{ &arr[0], tab#3[1] }[n]`: the symbol-dependent element is rebuilt as a read of
+`tab#3`, so `is_address_table` sees an `index2t` element and rejects the table.
+A fold for this base needs the carry decision (`level2t::rename` and
+`propagated_value`) to keep `&arr[i#1]` in the element, with the currency check
+the symbol element already has, and a stale pair for a reassigned `i` (the
+existing `q6_uintptr_table_member_stale_fail` is that pair). Nothing was kept;
+the engine is unchanged. Not done: that change, Bitwuzla, SV-COMP.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
