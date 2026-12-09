@@ -467,6 +467,13 @@ void symex_slicet::slice_event(Step &SSA_step)
 {
   scan_array_uses(SSA_step.guard);
   collect_dependencies(SSA_step.guard);
+  // The memory model reads an access's footprint, whose index may name a
+  // value that symex defines after the constraints it heads the formula with.
+  if (!is_nil_expr(SSA_step.original_lhs))
+  {
+    scan_array_uses(SSA_step.original_lhs);
+    collect_dependencies(SSA_step.original_lhs);
+  }
   // A read of an array observes all of it, so no element store is dead; a
   // join on a symbolic thread id may read an element of the ids' array.
   if (

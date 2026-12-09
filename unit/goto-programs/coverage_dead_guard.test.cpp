@@ -3,11 +3,16 @@
 #include <goto-programs/goto_coverage.h>
 #include <irep2/irep2_utils.h>
 #include <langapi/language_util.h>
+#include <util/config/config.h>
 
 namespace
 {
-std::string dead_text(const expr2tc &probe_guard, const std::string &comment)
+std::string dead_text(
+  const expr2tc &probe_guard,
+  const std::string &comment,
+  bool dead_code_check = true)
 {
+  config.options.set_option("dead-code-check", dead_code_check);
   contextt context;
   namespacet ns(context);
   goto_functionst functions;
@@ -46,4 +51,12 @@ TEST_CASE(
   contextt context;
   namespacet ns(context);
   CHECK(dead_text(not2tc(c), "!c") == from_expr(ns, "", c));
+}
+
+TEST_CASE(
+  "dead-code guard text is built only under --dead-code-check",
+  "[goto-cover]")
+{
+  const expr2tc c = symbol2tc(get_bool_type(), "c");
+  CHECK(dead_text(not2tc(c), "!c", false).empty());
 }

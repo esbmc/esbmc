@@ -638,7 +638,9 @@ expr2tc dereferencet::dereference_expr_nonscalar(
   modet mode,
   const expr2tc &base)
 {
-  if (is_dereference2t(expr))
+  switch (expr->expr_id)
+  {
+  case expr2t::dereference_id:
   {
     /* The first expression we're called with is index2t or member2t.
      * Thus, expr differs from base. */
@@ -667,14 +669,12 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);
   }
 
-  if (is_typecast2t(expr))
-  {
+  case expr2t::typecast_id:
     // Just blast straight through
     return dereference_expr_nonscalar(
       to_typecast2t(expr).from, guard, mode, base);
-  }
 
-  if (is_member2t(expr))
+  case expr2t::member_id:
   {
     member2t &member = to_member2t(expr);
     expr2tc &structure = member.source_value;
@@ -688,7 +688,7 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     return dereference_expr_nonscalar(structure, guard, mode, base);
   }
 
-  if (is_index2t(expr))
+  case expr2t::index_id:
   {
     index2t &index = to_index2t(expr);
     dereference_expr(index.index, guard, dereferencet::READ);
@@ -712,16 +712,23 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     return dereference_expr_nonscalar(index.source_value, guard, mode, base);
   }
 
-  if (is_constant_union2t(expr))
+  case expr2t::constant_union_id:
   {
     constant_union2t &u = to_constant_union2t(expr);
     /* In the frontend (until the SMT counter-example), constant union
      * expressions should have a single initializer expression, see also the
      * comment for constant_union2t in <irep2/itep2_expr.h>. */
-    assert(u.datatype_members.size() == 1);
+    assert(u.datatype_members.size() <= 1);
     assert(!is_write(mode));
+    // A member-less union's constant holds nothing to dereference (#7498).
+    if (u.datatype_members.empty())
+      return expr2tc();
     return dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
+  }
+
+  default:
+    break;
   }
 
   // A constant aggregate built around dereferences, as Kani inlines a closure's

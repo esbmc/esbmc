@@ -41,8 +41,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
   so no R52 residual remains.
-- Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure is ESBMC's
-  empty bundled `boost/config.hpp` (§15 M9, WI-4 re-measured 2026-12-03).
+- Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure was ESBMC's
+  empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -12920,6 +12920,21 @@ the 60 s gate, and WI-4 keeps its accept-the-negative-result branch (Tier A).
 
 Not done: where symex spends the time (the `find` path through immer's HAMT),
 peak RSS, Bitwuzla, a driver that never constructs the map.
+
+### M9 (WI-4, the bundled Boost stubs removed) — 2026-12-09
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, Boost 1.83, LLVM 18, master
+`6ff860fee`. The two-line `#include <boost/program_options/errors.hpp>` file of
+2026-12-03 still gave `PARSING ERROR` on master. `src/cpp/library/boost` held
+only empty include guards and `config/*` copies (1,040 lines, no definitions),
+served ahead of the system headers, so every `#include <boost/...>` lost its
+macros. The tree is deleted. The same file now gives `VERIFICATION SUCCESSFUL`
+(20 properties); `boost_system_header` pins it and needs the host's Boost
+headers, which an ESBMC build already requires. `github_6063*`,
+`placeholders_distinct_types` and `github_5905_sol_standalone` pass, and 660 of
+1,045 `esbmc-cpp/cpp` tests ran with no failure before the 10-minute cap. This
+does not move WI-4's gate: the driver still stops at immer's HAMT (2026-12-05).
+Not run: Bitwuzla, the rest of the corpus, SV-COMP.
 
 ## 16. Scale: the quadratic costs
 

@@ -127,6 +127,11 @@ public:
     const exprt &length,
     int buffer_size,
     const locationt &location);
+  void assume_nul_at(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
   void assume_no_nul_before(
     const exprt &array,
     const exprt &length,

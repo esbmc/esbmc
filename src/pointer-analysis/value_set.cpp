@@ -550,6 +550,9 @@ void value_sett::get_constant_union_value_set(
   const type2tc &original_type) const
 {
   const constant_union2t &cu = to_constant_union2t(expr);
+  // A member-less union's constant holds nothing that can point (#7498).
+  if (cu.datatype_members.empty())
+    return;
   std::string rest = suffix;
 
   if (!rest.empty() && rest[0] == '.')
@@ -2218,11 +2221,8 @@ value_sett::make_member(const expr2tc &src, const irep_idt &component_name)
   if (is_constant_union2t(src))
   {
     const constant_union2t &un = to_constant_union2t(src);
-    if (un.init_field == component_name)
-    {
-      assert(un.datatype_members.size() == 1);
+    if (un.init_field == component_name && !un.datatype_members.empty())
       return un.datatype_members[0];
-    }
   }
   if (is_with2t(src))
   {

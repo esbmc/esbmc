@@ -282,6 +282,11 @@ public:
     return *tuple_handler_;
   }
 
+  /// Whether a str literal in the user's files, other than a str expression
+  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
+  /// which are its code points (#11690).
+  bool has_non_ascii_str_literal() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -802,6 +807,8 @@ public:
 
   exprt once_bound_int(const nlohmann::json &node, const exprt &value) const;
 
+  static std::string extract_class_name_from_tag(const std::string &tag_name);
+
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
   // operand is evaluated, also inside an and/or tail or a while test.
@@ -1195,8 +1202,6 @@ private:
   typet clean_attribute_type(const typet &attr_type);
 
   std::string create_normalized_self_key(const std::string &class_tag);
-
-  std::string extract_class_name_from_tag(const std::string &tag_name);
 
   /// The class-level symbol for `attr_name` on `class_name` or one of its
   /// direct bases, or null if none is declared.
@@ -2741,6 +2746,7 @@ private:
   const std::vector<numpy_param_call_site> &numpy_call_sites() const;
   mutable std::vector<numpy_param_call_site> numpy_call_sites_cache_;
   mutable bool numpy_call_sites_cached_ = false;
+  mutable std::optional<bool> non_ascii_str_literal_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
