@@ -1441,6 +1441,22 @@ void execution_statet::share_heap_object(const irep_idt &heap)
     art1->partial_order_pointers.stale = true;
 }
 
+void execution_statet::share_stored_heap_objects(const expr2tc &value)
+{
+  if (cur_state->guard.is_false() || !is_pointer_type(value->type))
+    return;
+  expr2tc ptr = value;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(ptr, objects);
+  for (const expr2tc &object : objects)
+    if (
+      is_object_descriptor2t(object) &&
+      is_heap_object(to_object_descriptor2t(object).object))
+      share_heap_object(
+        to_symbol2t(to_object_descriptor2t(object).object).thename);
+}
+
 /// The pointer a user call to pthread_create or thrd_create passes its
 /// thread, or nil. The scope check accepts a value, a shared local's address
 /// and a pointer; only the pointer's targets are unknown until symex.
@@ -1678,6 +1694,10 @@ std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)
   expr2tc tmp = ptr;
   if (!is_pointer_type(tmp->type))
     return pointees;
+  // A pointer loaded from a heap object is a member of a byte array until
+  // dereferenced, and the value set keeps its targets under the array's name.
+  if (has_dereference(tmp))
+    dereference(tmp, dereferencet::READ, true);
   // The value set is keyed by L1 names.
   cur_state->top().level1.rename(tmp);
   value_setst::valuest dest;
@@ -1778,6 +1798,7 @@ bool execution_statet::partial_order_update(
       claim_local_live(pointer, sym);
       updates.emplace_back(sym, fresh_shared_value(sym));
     }
+  share_stored_heap_objects(assign.source);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old] : updates)
   {

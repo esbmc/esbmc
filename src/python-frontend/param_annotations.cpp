@@ -1376,14 +1376,16 @@ private:
     if (!node.is_structured())
       return;
     if (const auto it = copies.find(&node); it != copies.end())
-      node["func"]["id"] = it->second;
+      node["func"][is_node(node["func"], "Name") ? "id" : "attr"] = it->second;
     for (auto &child : node)
       redirect(child, copies);
   }
 
   /// Whether each call of @p entry can be pointed at its type's copy in
-  /// @p names: a bare-name call this pass typed, made in @p module or in one
-  /// that imports @p name by name, to a copy @p module does not define yet.
+  /// @p names: a call this pass typed, to a copy @p module does not define yet,
+  /// that is a bare name made in @p module or in one that imports @p name by
+  /// name, or `m.name` with `m` a module name, which the resolver has already
+  /// tied to @p module.
   bool redirectable(
     const binding &entry,
     size_t module,
@@ -1393,11 +1395,15 @@ private:
     const nlohmann::json &body = modules_[module].read->at("body");
     return std::all_of(
       entry.sites.begin(), entry.sites.end(), [&](const site &at) {
-        return !at.type.empty() && is_node((*at.call)["func"], "Name") &&
+        const nlohmann::json &func = (*at.call)["func"];
+        const bool by_name = is_node(func, "Name") &&
+                             (at.caller == module ||
+                              imports_name(*modules_[at.caller].read, name));
+        const bool by_module =
+          is_node(func, "Attribute") && is_node(func["value"], "Name");
+        return !at.type.empty() && (by_name || by_module) &&
                modules_[at.caller].write &&
-               !json_utils::count_name_bindings(body, names.at(at.type)) &&
-               (at.caller == module ||
-                imports_name(*modules_[at.caller].read, name));
+               !json_utils::count_name_bindings(body, names.at(at.type));
       });
   }
 
@@ -1411,7 +1417,13 @@ private:
   {
     const auto &[module, name, param] = key;
     nlohmann::json &body = modules_[module].write->at("body");
+    // A class is copied whole, with the parameter of its `__init__` annotated.
     const nlohmann::json *def = find_function(body, name);
+    const bool is_class = !def && find_init(body, name);
+    if (is_class)
+      def = &*std::find_if(body.begin(), body.end(), [&](const auto &elem) {
+        return is_node(elem, "ClassDef") && elem["name"] == name;
+      });
     const auto disagrees = [&](const auto &other) {
       return std::get<0>(other.first) == module &&
              std::get<1>(other.first) == name && !other.second.type;
@@ -1441,7 +1453,10 @@ private:
     {
       nlohmann::json copy = body[at];
       copy["name"] = it->second;
-      annotate(copy["args"]["args"][param], it->first);
+      nlohmann::json &args =
+        is_class ? (*find_function(copy["body"], "__init__"))["args"]["args"]
+                 : copy["args"]["args"];
+      annotate(args[param], it->first);
       body.insert(body.begin() + at + 1, std::move(copy));
     }
     return true;
