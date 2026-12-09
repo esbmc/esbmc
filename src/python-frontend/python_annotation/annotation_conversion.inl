@@ -373,7 +373,8 @@ std::string python_annotation<Json>::resolve_subscript_type(
       !var_node["value"].is_null())
       element_type = get_list_subtype(var_node["value"]);
 
-    if (!element_type.empty())
+    // A list of None literals is a placeholder that later stores fill.
+    if (!element_type.empty() && element_type != "null")
     {
       if (is_multi_result)
         return "list[" + element_type + "]";
