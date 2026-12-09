@@ -1384,8 +1384,11 @@ void goto_coveraget::condition_coverage()
 
   all_claims = build_cond_assert_claims();
   total_cond.clear();
-  for (const auto &[claim, dead_guard] : all_claims)
-    total_cond.insert(claim);
+  std::transform(
+    all_claims.begin(),
+    all_claims.end(),
+    std::inserter(total_cond, total_cond.end()),
+    [](const auto &entry) { return entry.first; });
 
   // recalculate line number/ target number
   goto_functions.update();
