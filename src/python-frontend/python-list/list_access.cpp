@@ -5561,8 +5561,7 @@ exprt python_list::handle_index_access(
 
           const size_t list_size = list_node["value"]["elts"].size();
           const bool out_of_bounds =
-            (!negative_index && index_abs >= list_size) ||
-            (negative_index && index_abs > list_size);
+            negative_index ? (index_abs > list_size) : (index_abs >= list_size);
 
           if (out_of_bounds)
           {
@@ -5628,8 +5627,7 @@ exprt python_list::handle_index_access(
         {
           const size_t list_size = list_node["value"]["elts"].size();
           const bool out_of_bounds =
-            (!negative_index && index_abs >= list_size) ||
-            (negative_index && index_abs > list_size);
+            negative_index ? (index_abs > list_size) : (index_abs >= list_size);
           if (out_of_bounds)
           {
             const locationt l = converter_.get_location_from_decl(list_value_);
