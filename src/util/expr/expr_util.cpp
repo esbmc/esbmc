@@ -280,6 +280,16 @@ bool expr_has_floatbv(const exprt &src)
                        : t.is_floatbv();
 }
 
+bool has_side_effect(const exprt &expr)
+{
+  if (expr.id() == "sideeffect")
+    return true;
+  forall_operands (it, expr)
+    if (has_side_effect(*it))
+      return true;
+  return false;
+}
+
 bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
 {
   if (e.is_symbol())

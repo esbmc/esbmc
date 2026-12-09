@@ -1759,7 +1759,7 @@ arms carried it and seven did not —
 
 | carried it | did not (fixed here) | correctly exempt |
 |---|---|---|
-| assign lhs, assign rhs, expression, decl init, return, assert, assume | call callee, assign call args, standalone call args, `if` cond, `do`/`while` cond, `for` cond, `switch` value | `while` cond — `generate_conditional_branch` gates on `has_sideeffect` itself |
+| assign lhs, assign rhs, expression, decl init, return, assert, assume | call callee, assign call args, standalone call args, `if` cond, `do`/`while` cond, `for` cond, `switch` value | `while` cond — `generate_conditional_branch` gates on `has_side_effect` itself |
 
 The four control-flow arms were invisible to the sweep for an incidental reason:
 the C frontend wraps a control-flow condition in a `(_Bool)` typecast, so
