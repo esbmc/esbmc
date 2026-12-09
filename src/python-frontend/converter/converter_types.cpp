@@ -917,6 +917,17 @@ typet python_converter::infer_tuple_struct_from_value(
   if (!value_node.is_object() || !value_node.contains("_type"))
     return empty_typet();
 
+  // `self.pos = pos` with `pos: tuple[int, int]`, as the annotator also
+  // writes from the call sites: the attribute takes the parameter's shape.
+  if (value_node["_type"] == "Name")
+  {
+    const auto param = param_annotations.find(value_node.value("id", ""));
+    if (param == param_annotations.end())
+      return empty_typet();
+    const typet type = get_type_from_annotation(param->second, value_node);
+    return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
+  }
+
   if (value_node["_type"] != "Tuple" || !value_node.contains("elts"))
     return empty_typet();
 
