@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-08; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-09; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14109,6 +14109,20 @@ is the read of the merged value, as the 2026-12-06 entry found. The next
 reduction in constant is a store that does not build the size-M value, which is
 item 2's design and is not started. Nothing in the engine changed. Not done:
 item 2, `altera_jtaguart`, Bitwuzla, SV-COMP, the Mode C proof.
+
+**Item 2, re-measured on master (2026-12-09, Linux x86-64, Release, Z3 4.8.12,
+Ubuntu 24.04, LLVM 18, 4 cores, master `bd7d54252`; the build needs
+`-DENABLE_BUNDLE_LIBC_32BIT=Off -DENABLE_PYTHON_FRONTEND=Off` and
+`apt-get install libz3-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev
+libboost-*-dev bison flex`).** Probe from `scripts/perf/s9785_probe.py` (eight
+stores, 40 assignments), `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1 --smt-formula-only`, one run each.
+"Symex completed" / "Encoding to solver", `int` M = 128 / 256 / 512 / 1024:
+0.17 / 0.36 / 0.94 / 2.46 s and 0.08 / 0.21 / 0.42 / 1.08 s. `arr`: 1.27 / 2.96
+/ 6.98 / 16.3 s and 0.79 / 1.90 / 4.41 / 9.81 s. Growth per doubling is x2.1 to
+x2.7, as on 2026-12-07. Q5 stays open and nothing in the engine changed; no
+other Q item was free (Q1 to Q4 closed, Q6 has #11724 open, Q7 waits on its
+SV-COMP run). Not done: item 2, Bitwuzla, SV-COMP, the Mode C proof.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
