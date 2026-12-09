@@ -48,25 +48,10 @@
 #include <stdexcept>
 
 using namespace json_utils;
+using python_frontend::contains_cpp_throw;
 
 namespace
 {
-// True when `expr` (or any of its operands) is a `cpp-throw` marker, i.e. a
-// probe build hit an error path instead of producing a usable value.
-bool contains_cpp_throw(const exprt &expr)
-{
-  if (expr.statement() == "cpp-throw")
-    return true;
-
-  for (const auto &op : expr.operands())
-  {
-    if (contains_cpp_throw(op))
-      return true;
-  }
-
-  return false;
-}
-
 codet raise_statement(const exprt &raise, const locationt &location)
 {
   codet code("expression");
@@ -480,19 +465,6 @@ nlohmann::json numpy_subscript_node(
   return node;
 }
 
-// A bare `:` slice axis (no lower/upper/step), matching
-// converter_expr.cpp's own is_full_slice_node used to recognise the
-// column-select shape `a[:, j]`.
-bool is_full_slice_axis_node(const nlohmann::json &node)
-{
-  if (node.value("_type", "") != "Slice")
-    return false;
-  auto absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return absent("lower") && absent("upper") && absent("step");
-}
-
 // `a[:, j]` column-select shape specifically: axis 0 a full slice, axis 1
 // a literal int. converter_expr.cpp's SUBSCRIPT/Tuple dispatch only calls
 // build_column_select when is_full_slice_node(idx_nodes[0]) holds -- the
@@ -509,7 +481,7 @@ bool is_column_select_slice_node(const nlohmann::json &slice)
     slice["elts"].size() != 2)
     return false;
 
-  return is_full_slice_axis_node(slice["elts"][0]) &&
+  return is_full_slice_node(slice["elts"][0]) &&
          is_literal_int_node(slice["elts"][1]);
 }
 
@@ -1535,7 +1507,7 @@ void python_converter::handle_assignment_type_adjustments(
   }
   // Handle tuple assignments with generic tuple annotation
   else if (
-    lhs_symbol && lhs_symbol->get_type().id() == "empty" &&
+    lhs_symbol && is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
     rhs.type().id() == "struct")
   {
     const struct_typet &rhs_struct = to_struct_type(rhs.type());
@@ -1664,10 +1636,11 @@ void python_converter::handle_assignment_type_adjustments(
           // target) holds no prior scalar, so adopting the array type is the
           // only consistent choice (#5571).
           bool is_incompatible =
-            rhs.type().is_array() && !lhs_symbol->get_type().is_array() &&
-            !lhs_symbol->get_type().is_pointer() &&
+            rhs.type().is_array() &&
+            !is_array_type(migrate_symbol_type(*lhs_symbol)) &&
+            !is_pointer_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().id().empty() &&
-            lhs_symbol->get_type().id() != "empty" &&
+            !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
             lhs_symbol->get_type() != type_handler_.get_list_type();
           if (!is_incompatible)
@@ -6444,12 +6417,6 @@ bool python_converter::is_global_variable(const symbol_id &sid) const
   return false;
 }
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
-
 static bool any_child(
   const nlohmann::json &node,
   const std::string &name,
@@ -8637,7 +8604,7 @@ void python_converter::get_var_assign(
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
       if (
         !annotation_types.empty() &&
-        !tc.should_skip_type_assertion(annotated_type))
+        !should_skip_type_assertion(annotated_type))
       {
         annotated_type = annotation_types.front();
         can_emit_annotation_check = true;
@@ -8766,7 +8733,7 @@ void python_converter::get_var_assign(
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
       if (
         !annotation_types.empty() &&
-        !tc.should_skip_type_assertion(lhs_symbol->get_type()))
+        !should_skip_type_assertion(lhs_symbol->get_type()))
       {
         annotated_type = annotation_types.front();
         can_emit_annotation_check = true;
@@ -8780,7 +8747,7 @@ void python_converter::get_var_assign(
   if (
     type_assertions_enabled() && can_emit_annotation_check &&
     annotation_candidates.empty() &&
-    !get_typechecker().should_skip_type_assertion(annotated_type))
+    !should_skip_type_assertion(annotated_type))
     annotation_candidates.push_back(annotated_type);
 
   const bool has_value = has_non_null_value(ast_node);

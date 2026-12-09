@@ -480,6 +480,7 @@ private:
   void annotate_class(Json &class_element);
   void infer_loop_variable_types(Json &while_stmt, bool synthesized_only);
   Json list_element_annotation(const Json &iter_node);
+  std::string returned_list_element_type(const Json &call);
   Json self_attr_list_element(const std::string &attr);
   void annotate_branch_blocks(Json &element);
   void add_annotation(Json &body);

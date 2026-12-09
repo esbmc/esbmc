@@ -455,8 +455,7 @@ test one commit at a time** (incremental patch testing); do not batch.
    `dereference.cpp`; `string_constant.h`/`string2array.h` in
    `pytest.cpp` + `execution_state.cpp`; `xml_irep.h`/`xml.h` in
    `show_claims.cpp` + `loop_numbers.cpp`; `simplify_expr.h` in
-   `padding.cpp`, `clang-c-frontend/typecast.cpp`,
-   `solidity-frontend/typecast.cpp`.
+   `padding.cpp`, `clang-c-frontend/typecast.cpp`.
 4. Delete dead `expr_util` helpers `gen_implies`, `make_next_state`,
    `make_binary`; inline `gen_unary` into its sole caller `gen_not`.
 5. Delete dead `type_eq.{cpp,h}` and its CMake entry.

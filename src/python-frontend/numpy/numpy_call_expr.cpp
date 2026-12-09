@@ -1,6 +1,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/math/bounded_math.h>
+#include <python-frontend/math/python_math.h>
 #include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <python-frontend/numpy/dense_spectrum.h>
@@ -133,28 +134,13 @@ static void reject_array_full_fill(const nlohmann::json &fill)
       "TypeError: numpy.full() with an array fill value is not supported");
 }
 
-static BigInt pow_bigint_non_negative(BigInt base, BigInt exponent)
-{
-  assert(exponent >= 0);
-  BigInt result = 1;
-  while (exponent > 0)
-  {
-    if ((exponent % 2) != 0)
-      result *= base;
-    exponent /= 2;
-    if (exponent > 0)
-      base *= base;
-  }
-  return result;
-}
-
 static bool
 try_exact_integer_power(int64_t base, int64_t exponent, BigInt &result)
 {
   if (exponent < 0)
     return false;
 
-  result = pow_bigint_non_negative(BigInt(base), BigInt(exponent));
+  result = python_math::pow_bigint_non_negative(BigInt(base), BigInt(exponent));
   return true;
 }
 
@@ -4693,11 +4679,7 @@ static bool has_constant_shape(const typet &type)
                               has_constant_shape(type.subtype()));
 }
 
-static bool is_none(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 static const nlohmann::json *
 keyword_value(const nlohmann::json &call, const std::string &name)
@@ -4736,7 +4718,7 @@ static bool masks_or_writes(const nlohmann::json &call, std::size_t arity)
 {
   const nlohmann::json *out = keyword_value(call, "out");
   return call["args"].size() > arity || keyword_value(call, "where") ||
-         (out && !is_none(*out));
+         (out && !is_none_literal(*out));
 }
 
 static void reject_ufunc_keywords_and_arity(
@@ -4846,7 +4828,7 @@ static void reject_unlowered_ufunc_keywords(
     return;
   for (const char *name : {"where", "out"})
     if (const nlohmann::json *value = keyword_value(call, name))
-      if (!is_none(*value) || std::string(name) == "where")
+      if (!is_none_literal(*value) || std::string(name) == "where")
         throw std::runtime_error(
           "TypeError: numpy." + function + "() keyword '" + name +
           "' is not supported");
@@ -6376,6 +6358,26 @@ static bool is_symmetric(const std::vector<std::vector<double>> &m)
   return true;
 }
 
+// Whether dense_spectrum bounds each eigenvalue of m on its own (and, for
+// eig, each eigenvector), which it does while they are well separated.
+static bool has_separated_spectrum(
+  const std::string &function,
+  const std::vector<std::vector<double>> &m)
+{
+  try
+  {
+    if (dense_spectrum::has_real_spectrum(m))
+      dense_spectrum::real_eigen_system(function, m);
+    else
+      dense_spectrum::complex_eigen_system_of(function, m);
+    return true;
+  }
+  catch (const std::runtime_error &)
+  {
+    return false;
+  }
+}
+
 // NumPy returns complex eigenvalues, from LAPACK's dgeev: a diagonal matrix
 // keeps its entries, in order, and a triangular one has its diagonal in
 // some order.
@@ -6404,6 +6406,10 @@ exprt numpy_call_expr::eigenvalues(const std::vector<std::vector<double>> &m)
   }
   else if (is_symmetric(m))
     values = symmetric_eigenvalues(m);
+  else if (!has_separated_spectrum("eigvals", m))
+    values = squared_eigenvalues(
+      dense_spectrum::eigenvalue_squares_of("eigvals", m),
+      permutation_slots(n));
   else if (!dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, false);
   else
@@ -6576,6 +6582,63 @@ numpy_call_expr::dense_eigenvalues(const std::vector<std::vector<double>> &m)
       lapack_value(system.values[k], system.value_radius[k]),
       lapack_value(0.0, 0.0)));
   return in_any_order(values);
+}
+
+// The eigenvalues of a real matrix too close to repeated for
+// dense_eigenvalues: each in the square dense_spectrum certifies for it,
+// which keeps their multiplicities, in any order.
+std::vector<exprt> numpy_call_expr::squared_eigenvalues(
+  const dense_spectrum::eigenvalue_squares &squares,
+  const std::vector<exprt> &slots)
+{
+  std::vector<double> re, im;
+  for (const std::complex<double> &center : squares.centers)
+  {
+    re.push_back(center.real());
+    im.push_back(center.imag());
+  }
+  std::vector<exprt> real_parts, imag_parts;
+  for (const exprt &slot : slots)
+  {
+    real_parts.push_back(selected_box(slot, re, squares.radius));
+    imag_parts.push_back(selected_box(slot, im, squares.radius));
+  }
+  assume_conjugate_pairs(real_parts, imag_parts);
+  std::vector<exprt> values;
+  for (std::size_t k = 0; k < real_parts.size(); ++k)
+    values.push_back(make_complex(real_parts[k], imag_parts[k]));
+  return values;
+}
+
+// dgeev's order for a real matrix: a complex eigenvalue, its imaginary part
+// positive, is followed by its exact conjugate; a real one has a zero
+// imaginary part.
+void numpy_call_expr::assume_conjugate_pairs(
+  const std::vector<exprt> &re,
+  const std::vector<exprt> &im)
+{
+  const std::size_t n = re.size();
+  const exprt zero = from_double(0.0, double_type());
+  exprt::operandst shape;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const exprt above = binary_relation_exprt(im[i], ">", zero);
+    const exprt below = binary_relation_exprt(im[i], "<", zero);
+    shape.push_back(
+      i + 1 < n ? exprt(or_exprt(
+                    not_exprt(above),
+                    and_exprt(
+                      equality_exprt(re[i + 1], re[i]),
+                      equality_exprt(im[i + 1], negate_double(im[i])))))
+                : exprt(not_exprt(above)));
+    shape.push_back(
+      i > 0 ? exprt(or_exprt(
+                not_exprt(below), binary_relation_exprt(im[i - 1], ">", zero)))
+            : exprt(not_exprt(below)));
+  }
+  code_assumet pairs{and_exprt(shape)};
+  pairs.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(pairs);
 }
 
 static double symmetric_value_radius(const std::vector<std::vector<double>> &m)
@@ -6752,15 +6815,19 @@ static void diagonal_eigen_pairs(
   }
 }
 
-// eig of a real matrix whose eigenvalues are real: the eigenvalues, and unit
-// eigenvectors as the columns of the second result. A diagonal matrix keeps
-// its entries and the identity, as LAPACK's dgeev leaves it.
+// eig of a real matrix: the eigenvalues, and unit eigenvectors as the columns
+// of the second result. A diagonal matrix keeps its entries and the identity,
+// as LAPACK's dgeev leaves it.
 exprt numpy_call_expr::eigen_decomposition(
   const std::vector<std::vector<double>> &m)
 {
   const std::size_t n = require_square(m);
   if (has_symmetric_cluster(m))
     return clustered_eigen_pairs(m);
+  if (
+    n > 2 && n <= max_linalg_order && !is_diagonal(m) &&
+    !has_separated_spectrum("eig", m))
+    return squared_eigen_pairs(m);
   if (!is_diagonal(m) && !dense_spectrum::has_real_spectrum(m))
     return complex_spectrum(m, true);
   std::vector<exprt> values;
@@ -7042,6 +7109,124 @@ exprt numpy_call_expr::clustered_eigen_pairs(
   }
   return bound_eigen_tuple(
     constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// eig of a real matrix too close to repeated for dense_eigen_pairs. The second
+// column of a conjugate pair is built from the first.
+exprt numpy_call_expr::squared_eigen_pairs(
+  const std::vector<std::vector<double>> &m)
+{
+  const dense_spectrum::eigenvalue_squares squares =
+    dense_spectrum::eigenvalue_squares_of("eig", m);
+  const std::vector<exprt> slots = permutation_slots(m.size());
+  const std::vector<exprt> values = squared_eigenvalues(squares, slots);
+  std::map<std::size_t, dense_spectrum::eigenvector_space> spaces;
+  for (std::size_t k = 0; k < m.size(); ++k)
+    if (
+      std::find(
+        squares.centers.begin(), squares.centers.end(), squares.centers[k]) ==
+      squares.centers.begin() + k)
+      spaces[k] = dense_spectrum::eigenvector_space_of(m, squares, k);
+  std::vector<std::vector<exprt>> columns;
+  for (std::size_t p = 0; p < slots.size(); ++p)
+    columns.push_back(squared_column(
+      squares,
+      spaces,
+      slots[p],
+      values[p],
+      p == 0 ? std::vector<exprt>() : columns[p - 1]));
+  return bound_eigen_tuple(
+    constant_matrix_entries(m), values, columns, std::nullopt);
+}
+
+// The sum of the squares of the first `count` coefficients between low^2
+// and 1, each side widened past its rounding.
+static exprt coefficient_norm(
+  const std::vector<exprt> &coefficients,
+  std::size_t count,
+  double low)
+{
+  exprt sum = ieee_op("ieee_mul", coefficients[0], coefficients[0]);
+  for (std::size_t l = 1; l < count; ++l)
+    sum = ieee_op(
+      "ieee_add", sum, ieee_op("ieee_mul", coefficients[l], coefficients[l]));
+  return and_exprt(
+    binary_relation_exprt(
+      sum, ">=", from_double(low * low * (1 - 1e-12), double_type())),
+    binary_relation_exprt(sum, "<=", from_double(1 + 4e-12, double_type())));
+}
+
+// A unit vector LAPACK may return for lambda, the eigenvalue in the square
+// `slot` selects: in that square's space (`spaces`, keyed by the first
+// eigenvalue of each square), with any coefficients. dgeev makes a real
+// eigenvalue's vector real and the second of a conjugate pair the conjugate of
+// the first (`previous`).
+std::vector<exprt> numpy_call_expr::squared_column(
+  const dense_spectrum::eigenvalue_squares &squares,
+  const std::map<std::size_t, dense_spectrum::eigenvector_space> &spaces,
+  const exprt &slot,
+  const exprt &lambda,
+  const std::vector<exprt> &previous)
+{
+  const std::size_t n = squares.centers.size();
+  std::size_t widest = 0;
+  for (const auto &[first, space] : spaces)
+    widest = std::max(widest, space.basis.size());
+  std::vector<exprt> parts, coefficients;
+  for (std::size_t i = 0; i < 2 * n; ++i)
+    parts.push_back(lapack_value(0.0, INFINITY));
+  for (std::size_t l = 0; l < widest; ++l)
+    coefficients.push_back(lapack_value(0.0, 1 + 1e-12));
+  exprt::operandst relations;
+  for (const auto &[first, space] : spaces)
+  {
+    exprt::operandst selected;
+    for (std::size_t k = first; k < n; ++k)
+      if (squares.centers[k] == squares.centers[first])
+        selected.push_back(equality_exprt(slot, from_integer(k, size_type())));
+    const exprt radius = from_double(space.radius, double_type());
+    exprt::operandst within;
+    for (std::size_t i = 0; i < 2 * n; ++i)
+    {
+      exprt offset = parts[i];
+      for (std::size_t l = 0; l < space.basis.size(); ++l)
+        if (space.basis[l][i] != 0.0)
+          offset = ieee_op(
+            "ieee_sub",
+            offset,
+            ieee_op(
+              "ieee_mul",
+              from_double(space.basis[l][i], double_type()),
+              coefficients[l]));
+      within.push_back(binary_relation_exprt(abs_double(offset), "<=", radius));
+    }
+    if (!space.basis.empty())
+      within.push_back(coefficient_norm(
+        coefficients, space.basis.size(), space.coefficient_norm));
+    relations.push_back(
+      or_exprt(not_exprt(or_exprt(selected)), and_exprt(within)));
+  }
+  const exprt zero = from_double(0.0, double_type());
+  const exprt imag = complex_part(lambda, "imag");
+  std::vector<exprt> column;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    const exprt &re = parts[i], &im = parts[n + i];
+    relations.push_back(or_exprt(
+      not_exprt(equality_exprt(imag, zero)), equality_exprt(im, zero)));
+    if (!previous.empty())
+      relations.push_back(or_exprt(
+        not_exprt(binary_relation_exprt(imag, "<", zero)),
+        and_exprt(
+          equality_exprt(re, complex_part(previous[i], "real")),
+          equality_exprt(
+            im, negate_double(complex_part(previous[i], "imag"))))));
+    column.push_back(make_complex(re, im));
+  }
+  code_assumet assumption{and_exprt(relations)};
+  assumption.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(assumption);
+  return column;
 }
 
 // A vector for the eigenvalue re + i im, as clustered_eigen_pairs bounds it,
@@ -10402,7 +10587,7 @@ std::optional<exprt> numpy_call_expr::ufunc_mask(const std::string &function)
   const nlohmann::json *where = keyword_value(call_, "where");
   if (!where)
     return std::nullopt;
-  if (is_none(*where))
+  if (is_none_literal(*where))
     return false_exprt();
   return mask_operand(function, tuples_as_lists(*where));
 }
@@ -10532,7 +10717,7 @@ out_node(const nlohmann::json &call, std::size_t arity)
         "The 'out' tuple must have exactly one entry per ufunc output");
     node = node["elts"][0];
   }
-  if (is_none(node))
+  if (is_none_literal(node))
     return std::nullopt;
   const std::string type = node.value("_type", "");
   if (type == "List" || type == "Tuple" || type == "Constant")

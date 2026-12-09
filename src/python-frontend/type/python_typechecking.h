@@ -35,8 +35,6 @@ public:
     const code_typet &type,
     exprt &function_body);
 
-  bool should_skip_type_assertion(const typet &annotated_type) const;
-
   exprt build_isinstance_check(
     const exprt &value_expr,
     const typet &annotated_type) const;

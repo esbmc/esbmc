@@ -2044,6 +2044,26 @@ PyListObject *__ESBMC_list_copy(const PyListObject *l)
 // elem_size: statically-known scalar element byte size (0 if unknown); passed
 // through to the per-element copy so it can take the constant-size fast path
 // instead of the symbolic o->size memcpy loop. 0 preserves prior behaviour.
+// reversed(l): the items of l in reverse order, copied as
+// __ESBMC_list_copy_shallow_sz copies them.
+PyListObject *__ESBMC_list_reversed(
+  PyListObject *l,
+  size_t list_type_id,
+  size_t elem_size,
+  size_t float_type_id)
+{
+  __ESBMC_assert(l != NULL, "list_reversed: list is null");
+  PyListObject *reversed = __ESBMC_list_create();
+  size_t i = l->size;
+  while (i > 0)
+  {
+    i--;
+    __ESBMC_list_push_shallow_sz(
+      reversed, &l->items[i], list_type_id, elem_size, float_type_id);
+  }
+  return reversed;
+}
+
 PyListObject *__ESBMC_list_copy_shallow_sz(
   PyListObject *l,
   size_t list_type_id,

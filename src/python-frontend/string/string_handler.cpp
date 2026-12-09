@@ -306,11 +306,8 @@ static int count_name_assignments_in_node(
   return count;
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &id)
-{
-  return node.is_object() && node.contains("_type") &&
-         node["_type"] == "Name" && node.contains("id") && node["id"] == id;
-}
+using json_utils::is_name;
+using json_utils::is_none_literal;
 
 struct list_use_scan
 {
@@ -323,7 +320,7 @@ struct list_use_scan
 
 static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
@@ -411,7 +408,7 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   if (!node.is_object() || !node.contains("_type"))
     return false;
 
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
@@ -440,17 +437,11 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
          (node["_type"] == "List" || node["_type"] == "Tuple");
 }
 
-bool is_none_constant(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 // A char-typed value is a 1-char str, and a value of unknown type may still
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_constant(elem) || type.is_bool() || type.is_floatbv() ||
+  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
          (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
 }
 
@@ -4048,7 +4039,7 @@ exprt string_handler::convert_join_items(
         "TypeError",
         "sequence item " + std::to_string(elem_exprs.size()) +
           ": expected str instance, " +
-          (is_none_constant(elem)
+          (is_none_literal(elem)
              ? std::string("NoneType")
              : type_handler_.get_python_type_name(elem_expr.type())) +
           " found");

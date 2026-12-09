@@ -138,7 +138,7 @@ names_class_type(const contextt &symbol_table, const std::string &name)
 {
   bool found = false;
   symbol_table.foreach_operand([&](const symbolt &s) {
-    if (s.is_type && s.get_type().id() == "struct" && s.name == name)
+    if (s.is_type && is_struct_type(migrate_symbol_type(s)) && s.name == name)
       found = true;
   });
   return found;

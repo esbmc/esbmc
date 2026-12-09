@@ -7,7 +7,7 @@
 /// helpers, and various name/ID construction routines.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_sizeof.h>
@@ -152,25 +152,6 @@ solidity_convertert::get_src_from_json(const nlohmann::json &ast_node)
   }
 }
 
-std::string solidity_convertert::get_modulename_from_path(std::string path)
-{
-  std::string filename = get_filename_from_path(path);
-
-  if (filename.find_last_of('.') != std::string::npos)
-    return filename.substr(0, filename.find_last_of('.'));
-
-  return filename;
-}
-
-std::string solidity_convertert::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path; // for _x, it just returns "overflow_2.c" because the test
-               // program is in the same dir as esbmc binary
-}
-
 bool solidity_convertert::get_constant_value(
   const int ref_id,
   std::string &value)
@@ -215,18 +196,6 @@ void solidity_convertert::get_default_symbol(
 symbolt *solidity_convertert::move_symbol_to_context(symbolt &symbol)
 {
   return context.move_symbol_to_context(symbol);
-}
-
-void solidity_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
 }
 
 bool solidity_convertert::check_intrinsic_function(
@@ -690,7 +659,7 @@ void solidity_convertert::get_aux_array(
   new_src_expr.type().subtype() = sub_t;
   set_sol_type(new_src_expr.type(), SolidityGrammar::SolType::ARRAY);
   for (exprt &op : new_src_expr.operands())
-    solidity_gen_typecast(ns, op, sub_t);
+    c_implicit_typecast(op, sub_t, ns);
 
   std::string aux_name;
   std::string aux_id;

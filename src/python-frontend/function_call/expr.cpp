@@ -106,29 +106,6 @@ bool is_explicit_class_init(
          json_utils::is_class(value["id"].get<std::string>(), ast);
 }
 
-/// True when the AST subtree rooted at \p node contains a call.
-bool contains_call(const nlohmann::json &node)
-{
-  if (!node.is_object())
-    return false;
-
-  if (node.contains("_type") && node["_type"] == "Call")
-    return true;
-
-  for (const auto &[key, value] : node.items())
-  {
-    if (value.is_array())
-    {
-      for (const auto &item : value)
-        if (contains_call(item))
-          return true;
-    }
-    else if (value.is_object() && contains_call(value))
-      return true;
-  }
-  return false;
-}
-
 } // namespace
 
 bool is_cpp_throw_expr(const exprt &e)
@@ -2359,13 +2336,6 @@ static bool stores_set(
   return yields_set(ast, value) || is_set_parameter(ast, value, scope);
 }
 
-static bool
-is_attribute_named(const nlohmann::json &node, const std::string &attr)
-{
-  return node.is_object() && node.value("_type", "") == "Attribute" &&
-         node.value("attr", "") == attr;
-}
-
 /// The targets of an Assign or AnnAssign that has a value; empty otherwise.
 static std::vector<const nlohmann::json *>
 assignment_targets(const nlohmann::json &node)
@@ -3936,7 +3906,7 @@ bool function_call_expr::is_list_method_call() const
     // discriminator must stay free of IR side effects (see
     // materialize_list_symbol). Such a receiver is materialised exactly once by
     // get_object_list_symbol() in the handler, so claim it without converting.
-    if (contains_call(call_["func"]["value"]))
+    if (json_utils::ast_contains_call(call_["func"]["value"]))
       return true;
 
     // A numpy view (a copied row/column/diagonal, a transpose, or a reshape)
@@ -7594,6 +7564,15 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     }
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
+    // The reversed() models read an int, float or str element; any other
+    // element, such as a tuple, is copied as it is.
+    if (
+      func_name == "reversed" && !elem_type.is_nil() &&
+      !elem_type.is_floatbv() && !type_utils::is_integer_type(elem_type) &&
+      !elem_type.is_bool() && !type_utils::is_string_type(elem_type))
+      return python_list(converter_, call_)
+        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
       actual_func_name += "_default";
@@ -8798,6 +8777,20 @@ exprt function_call_expr::size_of_aggregate(
     function_id_.get_function() == "strlen" &&
     converter_.is_user_class_pointer(arg.type()))
     return len_of_instance(arg, location);
+  // strlen's scan has no bound when the NUL position is symbolic, as in
+  // str(n) for a symbolic n; this one stops at the object's end (#10395).
+  const symbolt *str_len_sym = converter_.find_symbol("c:@F@__python_str_len");
+  if (
+    function_id_.get_function() == "strlen" && str_len_sym && !arg.is_code() &&
+    arg.type().is_pointer() && arg.type().subtype() == char_type())
+  {
+    code_function_callt str_len_call;
+    str_len_call.function() = build_symbol(*str_len_sym);
+    str_len_call.arguments().push_back(arg);
+    str_len_call.type() = long_long_int_type();
+    str_len_call.location() = location;
+    return str_len_call;
+  }
   return nil_exprt();
 }
 

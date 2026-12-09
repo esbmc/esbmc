@@ -1,0 +1,6 @@
+regression/numpy/np_linalg_eig_close_eigenvectors_edge
+regression/numpy/np_linalg_eig_defective_fail
+regression/numpy/np_linalg_eig_defective_success
+regression/numpy/np_linalg_eigvals_defective_fail
+regression/numpy/np_linalg_eigvals_defective_success
+regression/numpy/np_linalg_eig_vectors_repeated_diagonal_edge

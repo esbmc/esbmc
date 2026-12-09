@@ -896,9 +896,11 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string &func_name,
   const Json &call)
 {
+  // reversed() gives the elements of a list in reverse order.
+  const bool reverses = func_name == "reversed";
   if (
-    (func_name != "list" && func_name != "tuple") || !call.contains("args") ||
-    call["args"].size() != 1)
+    (func_name != "list" && func_name != "tuple" && !reverses) ||
+    !call.contains("args") || call["args"].size() != 1)
     return "";
   const Json &iterable = call["args"][0];
   const std::string source = get_argument_type(iterable);
@@ -906,7 +908,7 @@ std::string python_annotation<Json>::list_copy_type(
     return "list[int]";
   if (source.rfind("list[", 0) == 0)
     return source;
-  return dict_view_list_type(iterable);
+  return reverses ? "" : dict_view_list_type(iterable);
 }
 
 /// `list[K]` or `list[V]` for `d.keys()` or `d.values()` on a `dict[K, V]`,
@@ -1216,7 +1218,9 @@ python_annotation<Json>::subscript_annotation_type(const Json &annotation)
 {
   const std::string full = json_utils::render_annotation_type(annotation);
   const auto &container = annotation["value"]["id"];
-  if ((container == "dict" || container == "list") && !full.empty())
+  if (
+    (container == "dict" || container == "list" || container == "tuple") &&
+    !full.empty())
     return full;
   return json_utils::get_annotation_type_name(annotation);
 }
@@ -7733,21 +7737,64 @@ void python_annotation<Json>::infer_loop_variable_types(
 }
 
 /// T for an iterable annotated list[T]. The preprocessor annotates the
-/// iterable `self.attr` as list[Any], so take T from the attribute's binding.
+/// iterable `self.attr`, or a call of a module function, as list[Any], so take
+/// T from the attribute's binding or the function's return type.
 template <class Json>
 Json python_annotation<Json>::list_element_annotation(const Json &iter_node)
 {
   const Json &elem = iter_node["annotation"]["slice"];
   const Json &value = iter_node.value("value", Json());
-  if (
-    elem.value("id", "") != "Any" || !value.is_object() ||
-    value.value("_type", "") != "Attribute" ||
-    value["value"].value("id", "") != "self")
+  if (elem.value("id", "") != "Any" || !value.is_object())
     return elem;
 
-  const Json attr_elem =
-    self_attr_list_element(value["attr"].template get<std::string>());
-  return attr_elem.is_null() ? elem : attr_elem;
+  if (
+    value.value("_type", "") == "Attribute" &&
+    value["value"].value("id", "") == "self")
+  {
+    const Json attr_elem =
+      self_attr_list_element(value["attr"].template get<std::string>());
+    return attr_elem.is_null() ? elem : attr_elem;
+  }
+
+  if (value.value("_type", "") == "Call")
+  {
+    const std::string type = returned_list_element_type(value);
+    if (!type.empty())
+    {
+      const int line = iter_node.value("lineno", 0);
+      return create_annotation_from_type(
+        type, line, iter_node.value("col_offset", 0), line);
+    }
+  }
+  return elem;
+}
+
+/// T when @p call names a module function whose return type is list[T], for
+/// a T other than Any; empty otherwise.
+template <class Json>
+std::string
+python_annotation<Json>::returned_list_element_type(const Json &call)
+{
+  const std::string func_name = call["func"].value("id", "");
+  if (
+    call["func"].value("_type", "") != "Name" ||
+    json_utils::try_find_function(ast_["body"], func_name).empty())
+    return "";
+  std::string type;
+  try
+  {
+    type = get_function_return_type(func_name, ast_);
+  }
+  catch (const std::runtime_error &)
+  {
+    return "";
+  }
+  const std::string prefix = "list[";
+  if (type.rfind(prefix, 0) != 0 || type.back() != ']')
+    return "";
+  const std::string element =
+    type.substr(prefix.size(), type.size() - prefix.size() - 1);
+  return element == "Any" ? "" : element;
 }
 
 /// T when the current class binds `self.<attr>` exactly once, in __init__, to

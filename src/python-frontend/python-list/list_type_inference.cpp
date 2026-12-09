@@ -1,4 +1,5 @@
 #include "python_list_internal.h"
+#include <util/irep/migrate.h>
 
 using namespace python_expr;
 
@@ -304,7 +305,7 @@ typet python_list::literal_or_bound_element_type(
         ? converter_.find_symbol(
             converter_.resolve_name_symbol_id(elem.value("id", "")))
         : nullptr;
-    if (!bound || bound->get_type().is_code())
+    if (!bound || is_code_type(migrate_symbol_type(*bound)))
       throw;
     return bound->get_type();
   }

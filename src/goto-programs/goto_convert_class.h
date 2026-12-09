@@ -99,9 +99,8 @@ protected:
     goto_programt &dest,
     bool allow_zero_size = false);
 
-  bool has_sideeffect(const exprt &expr);
-  // IREP2 overload (W1, esbmc/esbmc#4715): native recursive scan for a
-  // sideeffect2t node, mirroring the legacy exprt overload above.
+  // IREP2 counterpart of has_side_effect() (W1, esbmc/esbmc#4715): a native
+  // recursive scan for a sideeffect2t node.
   bool has_sideeffect(const expr2tc &expr);
   /// True if lowering expr may create a temporary with a destructor.
   bool has_destructible_sideeffect(const exprt &expr);
