@@ -1950,6 +1950,22 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+// s[i] of a str, for 0 <= i < __python_str_codepoint_len(s): the UTF-8 bytes
+// of its i-th code point.
+char *__python_str_codepoint_at(const char *s, long long i)
+{
+__ESBMC_HIDE:;
+  long long start = 0;
+  long long seen = -1;
+  for (; s[start]; ++start)
+    if (((unsigned char)s[start] & 0xC0) != 0x80 && ++seen == i)
+      break;
+  long long end = start + 1;
+  while (s[end] && ((unsigned char)s[end] & 0xC0) == 0x80)
+    ++end;
+  return __python_str_slice(s, start, end, 1);
+}
+
 // Write digits[0, n) to dst in reverse and return n. n <= cap, and the
 // concrete cap bounds the loop when n is symbolic.
 static size_t
