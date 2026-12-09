@@ -5867,3 +5867,19 @@ matching `any|clause|union|dyn_|dynamic_type_[a-c]`: 74 pass, none fail. `dynami
 Mutation check: inverting the four `==`/`!=` tests fails `dynamic_type_elif_join`, `dynamic_type_elif_join_deep` and
 `dynamic_type_float_tag_isinstance_param_fail` among the first 28 tests run. The restored change passes them. The
 sites are not pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 141. Python numeric attribute and char-storage subtype tests read the IREP2 type (2026-12-09)
+
+In `converter_expr.cpp`, the `.real`/`.imag`/`.numerator`/`.denominator` branch classified a symbol with
+`is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` on its legacy type; it now tests the migrated symbol type. The
+char-storage test on an array attribute base read `symbol_type.subtype()`; it now reads
+`to_array_type(value_type2).subtype`, which is the same element for both an array and a pointer to an array. The
+legacy type is still used to build the result expression.
+
+Evidence, Z3: 41 of 41 `regression/python/` tests matching `real|imag|numerator|denominator|union` pass.
+
+Mutation check: forcing `is_int` to false passed all nine existing real/imag/numerator tests, so
+`int_attr_numerator` (int `.numerator`, `.denominator`, `.real`, `.imag`) was added; it fails 1 of 6 properties under
+that mutation and succeeds on the migrated code. `int_attr_numerator_fail` pins a false `.denominator` claim. The
+char-storage site is not pinned by a test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against
+a base binary.
