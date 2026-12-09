@@ -1287,7 +1287,11 @@ void goto_symex_statet::assignment(
         renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))),
         pinned);
 
-  if (use_value_set && update_value_set)
+  // #9785: the rhs of a merged store into a wide struct is Theta(members),
+  // and mapping it back to original names would be its third walk.
+  if (
+    use_value_set && update_value_set &&
+    !value_sett::ignores_assignment_to(l1_lhs->type))
   {
     // update value sets
     expr2tc l1_rhs = shallow_array_update(rhs, l1_lhs);

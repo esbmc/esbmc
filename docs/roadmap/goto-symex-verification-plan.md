@@ -14159,6 +14159,34 @@ done: a profile that separates `value_sett::assign`'s own callees (use
 `--separate-recs` or a sampling profiler), item 2, `altera_jtaguart`, Bitwuzla,
 SV-COMP, the Mode C proof. No engine change.
 
+**Item 2, `value_sett::assign` was recursion; the third walk skipped
+(2026-12-09, Linux x86-64, RelWithDebInfo, Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4
+cores, master `fc379fdcb`).** Callgrind with `--separate-recs=2` on `arr` at
+M = 128 (flags of the 2026-12-08 entry) corrects the previous entry's lead:
+the non-recursive `value_sett::assign` is 0.96% of 11.6 G instructions, so its
+87% was the recursion sum. Symex is 34%, and 23 of those points are
+`symex_assign_symbol` on the 34 merged stores: `do_simplify` 8.8%,
+`goto_symex_statet::assignment` 7.8% (of which `get_original_name` 5.7%) and
+`rename` 6.6%, each a walk of the size-M merged value. The
+`get_original_name` walk only prepares the rhs for `value_sett::assign`, which
+changes nothing for a pointer-free struct, union or array of them (#7521).
+`assignment` now skips both for such a target
+(`value_sett::ignores_assignment_to`). "Symex completed", three runs each,
+before / after: `int` M = 128 / 256 / 512 0.19 to 0.20 / 0.39 to 0.44 / 0.99 to
+1.06 s and 0.12 to 0.15 / 0.30 to 0.36 / 0.69 to 0.73 s; `arr` 1.16 to 1.28 /
+2.8 to 3.1 / 7.8 to 9.2 s and 0.78 to 0.91 / 2.1 to 2.3 / 5.1 to 5.8 s. That is
+a constant factor of about 0.7; growth per doubling is unchanged. Assignments
+are 40 both ways, and the `--smt-formula-only` output at M = 128 is
+byte-identical for both kinds. `ctest -R` over `q1_`, `q3_`, `q5_`,
+`struct_arm_guards`, `intptr_struct`, `github_9221`, `byte_update`,
+`github_9785` (less `github_9785_int_base_stores`), `value_set` and `uintptr`:
+106 of 106 pass. `ctest -L 'esbmc/'`, cut at the 10-minute cap after 1,014 of
+4,139 tests: the four failures (`02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs`, `gcc_popcount_01`) fail with the master binary too.
+What is left of Q5 is the simplify and rename walks of the merged value, which
+only item 2's word store removes. Not done: item 2, Bitwuzla, SV-COMP, the
+Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
