@@ -159,7 +159,8 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
    placed anywhere, and with the singular-value bound sized for k = 4, the
    proofs hold but every counterexample of `eigvals`, `eig` and `svd`
    factors, and of the singular values, times out with both solvers. The
-   routes were dropped and the limit stays 3x3. Measured again
+   routes were dropped and the limit stays 3x3; the code measured is
+   `9b01f4f82f` of #11760 (`refs/pull/11760/head`). Measured again
    (2026-12-07, Bitwuzla, `--unwind 4`,
    120 s cap) on the 3x3 matrix of `np_linalg_svd_dense_factors_success`:
    without reconstruction relations a wrong reconstructed entry fails in
