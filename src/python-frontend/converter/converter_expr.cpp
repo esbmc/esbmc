@@ -3658,14 +3658,17 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
       // Get object type name from symbol. e.g.: tag-MyClass
       std::string obj_type_name;
-      const typet &symbol_type = is_pointer_type(migrate_symbol_type(*symbol))
-                                   ? symbol->get_type().subtype()
-                                   : symbol->get_type();
+      const type2tc symbol_type2 = migrate_symbol_type(*symbol);
+      const bool symbol_is_ptr = is_pointer_type(symbol_type2);
+      const typet &symbol_type = symbol_is_ptr ? symbol->get_type().subtype()
+                                               : symbol->get_type();
+      const type2tc &value_type2 =
+        symbol_is_ptr ? to_pointer_type(symbol_type2).subtype : symbol_type2;
       reject_function_name_read(symbol_type, attr_name);
 
       // Handle union types
       if (
-        symbol_type.is_array() &&
+        is_array_type(value_type2) &&
         type_utils::is_char_storage(symbol_type.subtype()))
       {
         // For union types, we need to infer which concrete type to use.
@@ -3723,7 +3726,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         break;
       }
 
-      if (symbol_type.id() == "struct")
+      if (is_struct_type(value_type2))
       {
         // Struct types store class name in "tag" field
         const struct_typet &struct_type = to_struct_type(symbol_type);
