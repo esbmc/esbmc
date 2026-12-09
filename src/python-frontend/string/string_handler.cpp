@@ -779,6 +779,34 @@ void string_handler::assume_length_in_buffer(
   }
 }
 
+/// Assume @p array holds a NUL at @p length, and store one in its last byte.
+/// Assumed at each constant index rather than stored at the symbolic one: such
+/// a store leaves no constant terminator, so a scan without --unwind never
+/// stops, and its bounds checks become unreachable coverage goals (#10455).
+void string_handler::assume_nul_at(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  code_assignt last_nul(
+    build_index(array, from_integer(buffer_size - 1, size_type())),
+    from_integer(0, char_type()));
+  last_nul.location() = location;
+  converter_.add_instruction(last_nul);
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    exprt elsewhere("notequal", bool_type());
+    elsewhere.copy_to_operands(length, index);
+    code_assumet term_assume(or_exprt(
+      elsewhere,
+      equality_exprt(build_index(array, index), from_integer(0, char_type()))));
+    term_assume.location() = location;
+    converter_.add_instruction(term_assume);
+  }
+}
+
 /// Assume the bytes of @p array before @p length are not NUL, so strlen of
 /// the string agrees with @p length (#9955).
 void string_handler::assume_no_nul_before(
@@ -824,14 +852,6 @@ exprt string_handler::build_nondet_string(const locationt &location)
   nondet_assign.location() = location;
   converter_.add_instruction(nondet_assign);
 
-  // Ensure null terminator at the last position
-  exprt last_elem = build_index(
-    symbol_expr(nondet_str_symbol),
-    from_integer(max_str_length - 1, size_type()));
-  code_assignt null_assign(last_elem, from_integer(0, char_type()));
-  null_assign.location() = location;
-  converter_.add_instruction(null_assign);
-
   // A length symbol, as input() has, lets len() answer without scanning the
   // buffer, so a guard such as len(s) <= 4 bounds every later scan.
   symbolt &len_sym = converter_.create_tmp_symbol(
@@ -847,22 +867,11 @@ exprt string_handler::build_nondet_string(const locationt &location)
   len_assign.location().set("#decl_nondet", true);
   converter_.add_instruction(len_assign);
   assume_length_in_buffer(symbol_expr(len_sym), max_str_length, location);
-  // Assumed at each constant index rather than stored at the symbolic one:
-  // such a store leaves no constant terminator, so a scan without --unwind
-  // never stops, and its bounds checks become unreachable coverage goals.
-  for (int i = 0; i + 1 < max_str_length; ++i)
-  {
-    const exprt index = from_integer(i, size_type());
-    exprt elsewhere("notequal", bool_type());
-    elsewhere.copy_to_operands(symbol_expr(len_sym), index);
-    code_assumet term_assume(or_exprt(
-      elsewhere,
-      equality_exprt(
-        build_index(symbol_expr(nondet_str_symbol), index),
-        from_integer(0, char_type()))));
-    term_assume.location() = location;
-    converter_.add_instruction(term_assume);
-  }
+  assume_nul_at(
+    symbol_expr(nondet_str_symbol),
+    symbol_expr(len_sym),
+    max_str_length,
+    location);
   assume_no_nul_before(
     symbol_expr(nondet_str_symbol),
     symbol_expr(len_sym),
