@@ -2985,10 +2985,11 @@ exprt string_handler::try_handle_len_string_fast_path(
   return type_or_parameter_length(call_json, arg_expr);
 }
 
-/// The length a char array's type gives @p arg_expr or, for a str parameter,
-/// its code points counted at run time rather than the UTF-8 bytes strlen
-/// counts (#7552); nil otherwise. A parameter's binding is not in the body, so
-/// the folds above never apply to it.
+/// The length a char array's type gives @p arg_expr or, for a str parameter or
+/// any char pointer of a program with non-ASCII text, its code points counted
+/// at run time rather than the UTF-8 bytes strlen counts (#7552, #11690); nil
+/// otherwise. A parameter's binding is not in the body, so the folds above
+/// never apply to it.
 exprt string_handler::type_or_parameter_length(
   const nlohmann::json &call_json,
   const exprt &arg_expr)
@@ -2996,12 +2997,16 @@ exprt string_handler::type_or_parameter_length(
   if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
     return length;
   if (
-    !arg_expr.is_symbol() || !arg_expr.type().is_pointer() ||
+    arg_expr.is_code() || !arg_expr.type().is_pointer() ||
     !type_utils::is_char_storage(arg_expr.type().subtype()))
     return nil_exprt();
-  const symbolt *param = converter_.find_symbol(
-    to_symbol_expr(arg_expr).get_identifier().as_string());
-  if (!param || !param->is_parameter)
+  const symbolt *param =
+    arg_expr.is_symbol()
+      ? converter_.find_symbol(
+          to_symbol_expr(arg_expr).get_identifier().as_string())
+      : nullptr;
+  if (
+    !converter_.has_non_ascii_str_literal() && (!param || !param->is_parameter))
     return nil_exprt();
   symbolt *count_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_codepoint_len");
@@ -3020,8 +3025,10 @@ exprt string_handler::recorded_length(
   const nlohmann::json &arg_json,
   const exprt &arg_expr)
 {
+  // The symbol counts bytes, so it is the length only while a str index does.
   if (
-    !arg_expr.is_symbol() || arg_json.value("_type", "") != "Name" ||
+    converter_.has_non_ascii_str_literal() || !arg_expr.is_symbol() ||
+    arg_json.value("_type", "") != "Name" ||
     !is_single_binding(arg_json["id"].get<std::string>()))
     return nil_exprt();
   const auto &len_map = converter_.input_str_to_len_sym_;

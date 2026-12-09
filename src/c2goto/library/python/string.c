@@ -59,6 +59,41 @@ __ESBMC_HIDE:;
   return room;
 }
 
+// strcmp for str comparisons, with the scan stopped at the end of the smaller
+// object as __python_str_len's is, so comparing two strs whose NUL positions
+// are symbolic, such as a slice of str(n) and str(n), ends when one's object
+// has a concrete size (#10395). The rooms are read before any branch, which
+// keeps them concrete.
+int __python_str_cmp(const char *a, const char *b)
+{
+__ESBMC_HIDE:;
+  const size_t room_a =
+    __ESBMC_get_object_size(a) - (size_t)__ESBMC_POINTER_OFFSET(a);
+  const size_t room_b =
+    __ESBMC_get_object_size(b) - (size_t)__ESBMC_POINTER_OFFSET(b);
+  const unsigned char *s1 = (const unsigned char *)a;
+  const unsigned char *s2 = (const unsigned char *)b;
+  size_t i = 0;
+  unsigned char c1, c2;
+  // strcmp's loop, whose exit symex already folds when one side's NUL is
+  // concrete.
+  do
+  {
+    if (i >= room_a || i >= room_b)
+    {
+      char past = i >= room_a ? a[i] : b[i];
+      (void)past;
+      __ESBMC_assume(0);
+    }
+    c1 = s1[i];
+    c2 = s2[i];
+    ++i;
+    if (c1 == '\0')
+      return c1 - c2;
+  } while (c1 == c2);
+  return c1 - c2;
+}
+
 // Python string isalpha - handles ASCII and common two-byte UTF-8 Latin
 // letters.
 _Bool __python_str_isalpha(const char *s)
@@ -1948,6 +1983,22 @@ __ESBMC_HIDE:;
 
   buffer[dst_idx] = '\0';
   return buffer;
+}
+
+// s[i] of a str, for 0 <= i < __python_str_codepoint_len(s): the UTF-8 bytes
+// of its i-th code point.
+char *__python_str_codepoint_at(const char *s, long long i)
+{
+__ESBMC_HIDE:;
+  long long start = 0;
+  long long seen = -1;
+  for (; s[start]; ++start)
+    if (((unsigned char)s[start] & 0xC0) != 0x80 && ++seen == i)
+      break;
+  long long end = start + 1;
+  while (s[end] && ((unsigned char)s[end] & 0xC0) == 0x80)
+    ++end;
+  return __python_str_slice(s, start, end, 1);
 }
 
 // Write digits[0, n) to dst in reverse and return n. n <= cap, and the

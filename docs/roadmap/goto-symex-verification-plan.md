@@ -14627,6 +14627,17 @@ run. The layout half of Q6 was also re-read: `finalize_pointer_chain` defers its
 pairs to `assert_overlapping_layouts` once `lazy` is set, so the Batcher network
 is not the next step.
 
+**The struct-array address table is closed by #11724 (2026-12-09, Linux x86-64,
+Release, Z3 only, Ubuntu 24.04, LLVM 18, master `004b5320f`).** The probe of the
+2026-12-08 entry (`struct S { uintptr_t a; } t[N]`, `t[k].a = (uintptr_t)&g_k`,
+C reads of `*(int *)t[(unsigned)nondet_int() % N].a`, summed and asserted equal
+to 0), same flags and `--no-slice`, wall time, one run each, N, C = 16, 4 / 16,
+8 / 32, 8: 0.66 / 0.66 / 0.67 s, all `VERIFICATION SUCCESSFUL`, against 2.8 /
+12.1 / 47.4 s before. The probe's assertion differs from the 2026-12-08 one
+(that run reported `VERIFICATION FAILED`), so compare the times, not the
+verdicts. No engine change. Q6's open part is the casts of integers that are not
+a table read, and the layouts. Not done: Bitwuzla, SV-COMP, the corpus.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it

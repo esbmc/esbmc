@@ -5114,7 +5114,10 @@ void python_list::normalize_index_access_position(
     // For char* (string parameters), skip compile-time normalization: the size
     // is not known statically, so normalization happens at runtime in the
     // char* indexing block below.
-    else if (array_size_negative_index_target(array, list_node))
+    else if (
+      array_size_negative_index_target(array, list_node) &&
+      !(type_utils::is_char_storage(array.type().subtype()) &&
+        converter_.has_non_ascii_str_literal()))
     {
       BigInt v = binary2integer(pos_expr.op0().value().c_str(), true);
       v *= -1;
@@ -5558,8 +5561,7 @@ exprt python_list::handle_index_access(
 
           const size_t list_size = list_node["value"]["elts"].size();
           const bool out_of_bounds =
-            (!negative_index && index_abs >= list_size) ||
-            (negative_index && index_abs > list_size);
+            negative_index ? (index_abs > list_size) : (index_abs >= list_size);
 
           if (out_of_bounds)
           {
@@ -5625,8 +5627,7 @@ exprt python_list::handle_index_access(
         {
           const size_t list_size = list_node["value"]["elts"].size();
           const bool out_of_bounds =
-            (!negative_index && index_abs >= list_size) ||
-            (negative_index && index_abs > list_size);
+            negative_index ? (index_abs > list_size) : (index_abs >= list_size);
           if (out_of_bounds)
           {
             const locationt l = converter_.get_location_from_decl(list_value_);
@@ -5779,12 +5780,21 @@ exprt python_list::handle_index_access(
   {
     const typet ll_type = signedbv_typet(64);
     const locationt loc = converter_.get_location_from_decl(list_value_);
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
+    const exprt text =
+      converter_.get_string_handler().get_array_base_address(array);
 
     // Logical string length excludes the null terminator
-    const exprt str_len = build_sub(
-      build_typecast(to_array_type(resolved_array_type).size(), ll_type),
-      from_integer(1, ll_type),
-      ll_type);
+    const exprt str_len =
+      by_codepoint
+        ? build_typecast(
+            build_call_expr(
+              irep_idt("c:@F@__python_str_codepoint_len"), size_type(), {text}),
+            ll_type)
+        : build_sub(
+            build_typecast(to_array_type(resolved_array_type).size(), ll_type),
+            from_integer(1, ll_type),
+            ll_type);
 
     symbolt &idx_sym = converter_.create_tmp_symbol(
       list_value_, "$str_idx$", ll_type, gen_zero(ll_type));
@@ -5818,6 +5828,12 @@ exprt python_list::handle_index_access(
     if (!list_value_.value("esbmc_in_bounds", false))
       converter_.add_instruction(guard);
 
+    if (by_codepoint)
+      return build_call_expr(
+        irep_idt("c:@F@__python_str_codepoint_at"),
+        gen_pointer_type(char_type()),
+        {text, idx});
+
     // Tag with #cpp_type==char so downstream consumers (notably
     // python_converter::get_python_type_category) can distinguish a 1-char
     // string element from an arbitrary 8-bit int (e.g. dtype=np.int8) without
@@ -5837,8 +5853,9 @@ exprt python_list::handle_index_access(
     locationt loc = converter_.get_location_from_decl(list_value_);
 
     // --- 1. strlen(array) → len_sym ---
-    const symbolt *strlen_sym =
-      converter_.symbol_table().find_symbol("c:@F@strlen");
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
+    const symbolt *strlen_sym = converter_.symbol_table().find_symbol(
+      by_codepoint ? "c:@F@__python_str_codepoint_len" : "c:@F@strlen");
     if (!strlen_sym)
       throw std::runtime_error("strlen not found in symbol table");
 
@@ -5916,6 +5933,11 @@ exprt python_list::handle_index_access(
     // --- 5. __python_str_slice(array, idx, idx+1, 1) ---
     // idx is now a normalized, in-bounds positive index; the slice helper
     // produces a fresh alloca'd single-char null-terminated string.
+    if (by_codepoint)
+      return build_call_expr(
+        irep_idt("c:@F@__python_str_codepoint_at"),
+        gen_pointer_type(char_type()),
+        {array, build_symbol(idx_sym)});
     exprt end_expr =
       build_add(build_symbol(idx_sym), from_integer(1, ll_type), ll_type);
 
