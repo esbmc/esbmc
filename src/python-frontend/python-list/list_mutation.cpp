@@ -229,17 +229,19 @@ list_elem_info python_list::get_list_element_info(
   // pointer_typet has no width() attribute, so we must use pointer_width here
   // rather than falling to the generic else branch which calls width().
   else if (
-    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
-    !type_utils::is_char_storage(elem_symbol.get_type().subtype()) &&
-    elem_symbol.get_type().subtype() != bool_type())
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype) &&
+    to_pointer_type(sym_type).subtype != migrate_type(bool_type()))
   {
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
     elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   // For string pointers (char*), calculate length at runtime using strlen
   else if (
-    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
-    type_utils::is_char_storage(elem_symbol.get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     // Call strlen to get actual string length
     const symbolt *strlen_symbol =
@@ -636,8 +638,9 @@ exprt python_list::build_push_list_call(
     elem_info.elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   else if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
@@ -2080,8 +2083,9 @@ exprt python_list::build_remove_list_call(
 
   exprt element_arg;
   if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else if (is_struct_type(migrate_symbol_type(*elem_info.elem_symbol)))
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));

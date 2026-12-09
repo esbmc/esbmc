@@ -365,3 +365,29 @@ TEST_CASE(
     migrate_type(migrate_type_back(migrate_type(migrated))) ==
     migrate_type(migrated));
 }
+
+TEST_CASE(
+  "is_char_storage agrees on the legacy and IREP2 form",
+  "[python-frontend][irep2][char-storage]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet numpy_int8 = type_utils::numpy_integer_type(signedbv_typet(8));
+  const std::vector<typet> types = {
+    char_type(),
+    numpy_int8,
+    signedbv_typet(32),
+    bool_typet(),
+    pointer_typet(char_type()),
+    array_typet(char_type(), from_integer(4, size_type()))};
+
+  for (const typet &t : types)
+    REQUIRE(
+      type_utils::is_char_storage(migrate_type(t)) ==
+      type_utils::is_char_storage(t));
+
+  REQUIRE(type_utils::is_char_storage(migrate_type(char_type())));
+  REQUIRE_FALSE(type_utils::is_char_storage(migrate_type(numpy_int8)));
+  REQUIRE_FALSE(type_utils::is_char_storage(migrate_type(signedbv_typet(32))));
+}
