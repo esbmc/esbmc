@@ -1302,14 +1302,18 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
     !is_array_type(pointee->type))
     return expr2tc();
   const type2tc &element = to_array_type(pointee->type).subtype;
-  if (element != root->type)
-    return expr2tc();
   const BigInt size = type_byte_size(element);
-  if (size == 0)
+  // A malloc'd object is an array of bytes: an access of another type names
+  // the bytes from its offset, the memory model's byte view (#11730).
+  if (size == 0 || (element != root->type && size != 1))
     return expr2tc();
   const type2tc index = get_int64_type();
   expr2tc offset = pointer_offset2tc(index, to_dereference2t(root).value);
   cur_state->rename(offset);
+  if (element != root->type)
+    return type_byte_size(root->type) == 0
+             ? expr2tc()
+             : index2tc(root->type, pointee, offset);
   return index2tc(
     element, pointee, div2tc(index, offset, constant_int2tc(index, size)));
 }
