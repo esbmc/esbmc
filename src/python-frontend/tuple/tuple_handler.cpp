@@ -9,6 +9,7 @@
 #include <python-frontend/python-list/python_list.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
@@ -620,8 +621,6 @@ exprt tuple_handler::handle_tuple_subscript(
 
   return result;
 }
-
-using python_frontend::has_side_effect;
 
 exprt tuple_handler::prepare_rhs_for_unpacking(
   const nlohmann::json &ast_node,

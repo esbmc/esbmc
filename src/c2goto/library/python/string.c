@@ -41,6 +41,24 @@ __ESBMC_HIDE:;
   return max_len;
 }
 
+// len() of a str: the scan stops at the end of the object holding it, so a
+// str whose NUL position is symbolic, such as str(n) for a symbolic n, has a
+// bounded scan when its object size is concrete (#10395). With no NUL in the
+// object the read past it fails the check strlen's read would, and the path
+// ends there instead of scanning on.
+size_t __python_str_len(const char *s)
+{
+__ESBMC_HIDE:;
+  size_t room = __ESBMC_get_object_size(s) - (size_t)__ESBMC_POINTER_OFFSET(s);
+  for (size_t i = 0; i < room; ++i)
+    if (s[i] == '\0')
+      return i;
+  char past = s[room];
+  (void)past;
+  __ESBMC_assume(0);
+  return room;
+}
+
 // Python string isalpha - handles ASCII and common two-byte UTF-8 Latin
 // letters.
 _Bool __python_str_isalpha(const char *s)
@@ -1799,6 +1817,11 @@ char *__python_str_slice(
   long long step)
 {
 __ESBMC_HIDE:;
+  // The copy below takes result_len <= len bytes, fewer than are left in the
+  // object, so this bounds it when len is symbolic (#10395). It is read before
+  // any branch, which keeps it concrete when the object's size is.
+  const size_t room =
+    __ESBMC_get_object_size(s) - (size_t)__ESBMC_POINTER_OFFSET(s);
   if (!s)
     return (char *)0;
 
@@ -1837,7 +1860,7 @@ __ESBMC_HIDE:;
 
   long long src_idx = start;
   size_t dst_idx = 0;
-  while (dst_idx < (size_t)result_len)
+  while (dst_idx < (size_t)result_len && dst_idx < room)
   {
     buffer[dst_idx] = s[src_idx];
     src_idx += step;

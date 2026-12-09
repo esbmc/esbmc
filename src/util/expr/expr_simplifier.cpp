@@ -3924,11 +3924,10 @@ expr2tc typecast2t::do_simplify() const
     return folded;
   else if (is_pointer_type(type) && is_pointer_type(simp))
     return simplify_pointer_to_pointer(type, simp);
-  else if (is_pointer_type(type) && is_index2t(simp))
+  else if (is_pointer_type(type) && (is_index2t(simp) || is_member2t(simp)))
   {
-    const index2t &read = to_index2t(simp);
-    if (expr2tc table = address_table_as_pointers(type, read.source_value))
-      return index2tc(type, table, read.index);
+    if (expr2tc folded = address_table_read_as_pointers(type, simp))
+      return folded;
   }
   else if (is_typecast2t(simp))
     return fold_nested_typecast(type, to_typecast2t(simp));

@@ -7354,8 +7354,17 @@ bool python_converter::try_tagged_var_assign(
   {
     const locationt location = get_location_from_decl(ast_node);
     // A call runs first, so the tag holds its result rather than the call.
-    const exprt rhs = store_call_result(
+    exprt rhs = store_call_result(
       get_expr(ast_node["value"]), location, "$tag_call$", &target_block);
+    // A value that raises, such as a missing str method, binds nothing.
+    if (rhs.statement() == "cpp-throw")
+    {
+      rhs.location() = location;
+      codet raise("expression");
+      raise.copy_to_operands(rhs);
+      target_block.copy_to_operands(raise);
+      return true;
+    }
     const bool on_spine = !is_attribute && current_class_name_.empty() &&
                           loop_body_depth_ == 0 &&
                           block_nesting_ == function_body_depth_ + 1;
