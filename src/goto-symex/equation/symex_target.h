@@ -116,14 +116,17 @@ public:
   /// for, and nil for an atomic-section event or a halt. A write that updates
   /// part of an object also reads it: \p old names the value it updates.
   /// \p footprint is the element or field of the object the access touches,
-  /// with its indices renamed, or nil for all of it.
+  /// with its indices renamed, or nil for all of it. \p touches is when an
+  /// access through a pointer that may reach several objects reaches this
+  /// one, or nil if it always does.
   virtual void event(
     const expr2tc &guard,
     step_typet type,
     const expr2tc &symbol,
     const sourcet &source,
     const expr2tc &old = expr2tc(),
-    const expr2tc &footprint = expr2tc()) = 0;
+    const expr2tc &footprint = expr2tc(),
+    const expr2tc &touches = expr2tc()) = 0;
 
   // Renumber the pointer object of a given symbol
   virtual void renumber(

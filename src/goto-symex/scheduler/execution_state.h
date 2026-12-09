@@ -591,6 +591,14 @@ public:
    *  may reach. */
   std::set<expr2tc> shared_pointees(const expr2tc &ptr);
 
+  /** Whether \p ptr, renamed, points into \p object. */
+  expr2tc points_to(const expr2tc &ptr, const expr2tc &object);
+
+  /** When an access through one of \p pointers reaches \p object, or nil
+   *  if one of them is nil, an access that always reaches it. */
+  expr2tc
+  reached_through(const std::vector<expr2tc> &pointers, const expr2tc &object);
+
   /** --partial-order: the element or field \p part of a shared global, with
    *  its indices renamed, or nil if \p part is the whole object. A part
    *  reached through a pointer is named on \p pointee, the object the
