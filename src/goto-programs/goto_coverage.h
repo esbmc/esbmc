@@ -105,7 +105,8 @@ public:
   // For branch coverage this is the *static universe* (every in-scope
   // decision edge, built with NO covered-set skip applied) so the
   // denominator never shrinks when edges are skipped (Item 2c).
-  // Each maps to the guard text of the opposite direction. A probe assert(c)
+  // Each maps to the guard text of the opposite direction, under
+  // --dead-code-check only, and to "" otherwise. A probe assert(c)
   // left unviolated proves !c infeasible, so --dead-code-check names this
   // rather than the claim's own comment. Derived from the expression, not by
   // rewriting the comment text: gen_not_expr drops a leading not2t, so the

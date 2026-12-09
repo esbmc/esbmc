@@ -50,6 +50,14 @@ std::set<std::pair<std::string, std::string>>
   goto_coveraget::k_path_spanning_redundant;
 std::map<std::pair<std::string, std::string>, std::string>
   goto_coveraget::all_claims;
+
+// Only --dead-code-check reads a claim's dead-direction text, and printing it
+// with from_expr costs one call per probe (#7302).
+static bool names_dead_code()
+{
+  return config.options.get_bool_option("dead-code-check");
+}
+
 std::set<std::pair<std::string, std::string>> goto_coveraget::covered_set;
 std::string goto_coveraget::covered_set_outpath;
 std::atomic<bool> goto_coveraget::branch_cov_active{false};
@@ -458,8 +466,9 @@ void goto_coveraget::instrument_decision(
   // so skipping can never inflate coverage.
   // Each maps to the direction --dead-code-check reports dead when its
   // probe is never violated, as build_cond_assert_claims() records it.
-  all_claims[k_g] = from_expr(ns, "", neg);
-  all_claims[k_ng] = from_expr(ns, "", gen_not_expr(neg));
+  all_claims[k_g] = names_dead_code() ? from_expr(ns, "", neg) : "";
+  all_claims[k_ng] =
+    names_dead_code() ? from_expr(ns, "", gen_not_expr(neg)) : "";
 
   // Item 2b: an edge already witnessed P_SATISFIABLE in a prior
   // run (covered_set) is not re-instrumented — fewer SMT
@@ -1224,7 +1233,7 @@ goto_coveraget::build_cond_assert_claims() const
           std::pair<std::string, std::string> claim_pair = std::make_pair(
             it->location.comment().as_string(), it->location.as_string());
           total_cond_assert[claim_pair] =
-            from_expr(ns, "", dead_guard(it->guard));
+            names_dead_code() ? from_expr(ns, "", dead_guard(it->guard)) : "";
         }
       }
     }
