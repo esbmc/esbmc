@@ -155,7 +155,7 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
    (Vieta on four free complex roots, Cauchy-Binet sums of squared minors
    with a `4k^2 C(4,k)^2 tol S^{2k}` bound): fixing the conjugate pairs at
    positions (0,1) and (2,3) proved a false property in 8 s, as LAPACK
-   returns `[real, pair, real]` for dense 4x4 matrices; with the pairs
+   can return `[real, pair, real]` for dense 4x4 matrices; with the pairs
    placed anywhere, and with the singular-value bound sized for k = 4, the
    proofs hold but every counterexample of `eigvals`, `eig` and `svd`
    factors, and of the singular values, times out with both solvers. The
