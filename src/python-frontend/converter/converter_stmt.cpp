@@ -10130,8 +10130,9 @@ struct loop_depth_guard
 };
 } // namespace
 
-// A str array branch assigned to a `char *` result decays to its base
-// address; a cast would reach the SMT layer as an array-to-pointer typecast.
+// A str array branch assigned to a `char *` or Any result decays to its base
+// address; a cast would reach the SMT layer as an array-to-pointer typecast,
+// or make Any hold the str's first char as a pointer.
 static exprt coerce_ternary_branch(
   const exprt &branch,
   const typet &result_type,
@@ -10141,8 +10142,14 @@ static exprt coerce_ternary_branch(
     return branch;
   if (
     branch.type().is_array() && result_type.is_pointer() &&
-    result_type.subtype() == branch.type().subtype())
-    return strings.get_array_base_address(branch);
+    (result_type.subtype() == branch.type().subtype() ||
+     result_type == any_type()))
+  {
+    const exprt address = strings.get_array_base_address(branch);
+    if (address.type() == result_type)
+      return address;
+    return typecast_exprt(address, result_type);
+  }
   return typecast_exprt(branch, result_type);
 }
 

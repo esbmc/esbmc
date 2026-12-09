@@ -334,7 +334,10 @@ void clang_cpp_convertert::get_decl_name(
   clang::SmallString<128> DeclUSR;
   if (!clang::index::generateUSRForDecl(&nd, DeclUSR))
   {
-    id = DeclUSR.str().str() + usr_gap_suffix(nd, *ASTContext) + id_suffix;
+    // A parameter follows its function: the internal-linkage instantiations
+    // over two lambdas of one function share a USR (#11769).
+    id = DeclUSR.str().str() + usr_gap_suffix(nd, *ASTContext) +
+         header_internal_suffix(nd) + id_suffix;
     return;
   }
 

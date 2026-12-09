@@ -5829,6 +5829,26 @@ pointer-to-`int8` element symbol. The overload is therefore pinned by a unit cas
 that compares it with the legacy overload on six types and fails with the exclusion removed. Not run: SV-COMP, other
 solvers, the full suite.
 
+## 138. Two Python array/pointer subtype tests read the IREP2 type (2026-12-09)
+
+`string_handler::symbol_to_string` compared `symbol->get_type().subtype() == char_type()` behind an
+`is_array_type(migrate_symbol_type(*symbol))` guard; it now compares `to_array_type(t).subtype` with
+`migrate_type(char_type())`. `type_handler::scalar_array_element_type` tested the subtype of an array or pointer
+symbol with `is_signedbv()`, `is_unsignedbv()`, `is_floatbv()`, `is_bool()` and `is_char_storage`; it now migrates
+the symbol type once and applies the IREP2 predicates and the `type2tc` `is_char_storage` overload (§137) to the
+array or pointer subtype. The function still returns the legacy subtype.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 285 of 285
+`regression/python/*` programs matching `numpy|str|array|view|slice|nditer` (every fourth), after masking addresses,
+temporary paths and timings; 105 outputs were under 300 bytes. Unit tests 1055/1055. Python regressions matching
+`numpy_.*array|str_|list_of|nditer|view`: 173 reached within the 9-minute cap, none fail.
+
+Mutation check: inverting the `string_handler.cpp` comparison and the `type_handler.cpp` predicates fails none of 178
+regressions run, and two hand-written programs (a list of numpy-array elements, a list of `list[int]` and `str`
+subscripts) give the same GOTO output as the base binary. Neither site is pinned by a test here, so no test is added.
+`symbol_to_string` is only called after `convert_to_string` has returned for a char-array expression type, which
+makes its array branch hard to reach. Not run: SV-COMP, other solvers, the full suite.
+
 ## 139. Five Python `Any`-typed symbol tests read the IREP2 type (2026-12-09)
 
 Five whole-type equality tests against `any_type()` on looked-up symbols now compare `migrate_symbol_type(*sym)` with

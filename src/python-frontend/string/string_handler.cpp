@@ -1713,9 +1713,10 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
   if (symbol == nullptr)
     return nil_exprt();
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
   if (
-    is_array_type(migrate_symbol_type(*symbol)) &&
-    symbol->get_type().subtype() == char_type())
+    is_array_type(symbol_type) &&
+    to_array_type(symbol_type).subtype == migrate_type(char_type()))
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
   if (foldable != nullptr && foldable->get_value().is_constant())
