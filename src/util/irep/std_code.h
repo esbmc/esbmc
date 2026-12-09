@@ -850,6 +850,9 @@ extern inline const code_expressiont &to_code_expression(const codet &code)
   return static_cast<const code_expressiont &>(code);
 }
 
+/// Wraps @p expr in place in an expression statement, unless it is code.
+void convert_expression_to_code(exprt &expr);
+
 class side_effect_exprt : public exprt
 {
 public:

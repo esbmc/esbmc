@@ -277,16 +277,6 @@ void clang_c_adjust::adjust_ptr_mem(exprt &expr)
   }
 }
 
-static bool has_side_effect(const exprt &expr)
-{
-  if (expr.id() == "sideeffect")
-    return true;
-  for (const auto &op : expr.operands())
-    if (has_side_effect(op))
-      return true;
-  return false;
-}
-
 // Displace a derived->base pointer onto the base subobject under the legacy
 // flattened layout. See the marker set in clang_c_convertert::get_cast_expr
 // (#7025).

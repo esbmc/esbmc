@@ -171,6 +171,49 @@ std::optional<std::string> py_const_str(const nlohmann::json &a)
   return std::nullopt;
 }
 
+// A conversion passed an operand it never takes, for which CPython raises
+// TypeError.
+struct percent_type_error : std::runtime_error
+{
+  using std::runtime_error::runtime_error;
+};
+
+// The code points of a str constant `a`, or nullopt when `a` is not one.
+std::optional<size_t> const_str_length(const nlohmann::json &a)
+{
+  if (
+    a.value("_type", "") != "Constant" || !a.contains("value") ||
+    !a["value"].is_string())
+    return std::nullopt;
+  const std::string &s = a["value"].get_ref<const std::string &>();
+  return std::count_if(s.begin(), s.end(), [](char ch) {
+    return (static_cast<unsigned char>(ch) & 0xC0) != 0x80;
+  });
+}
+
+// Throws percent_type_error when the operand the next conversion `c` would
+// take is a str that conversion rejects. Consumes nothing.
+void reject_str_operand(
+  char c,
+  const nlohmann::json *forced,
+  const std::vector<nlohmann::json> &args,
+  size_t argi)
+{
+  const nlohmann::json *operand =
+    forced != nullptr ? forced : (argi < args.size() ? &args[argi] : nullptr);
+  const std::optional<size_t> n =
+    operand != nullptr ? const_str_length(*operand) : std::nullopt;
+  if (!n)
+    return;
+  if (c == 'c' && *n != 1)
+    throw percent_type_error(
+      "%c requires an int or a unicode character, not a string of length " +
+      std::to_string(*n));
+  if (std::string("diuxXofFeEgG").find(c) != std::string::npos)
+    throw percent_type_error(
+      std::string("%") + c + " format: a real number is required, not str");
+}
+
 // Constant-fold a printf-style ``str % args`` formatting, matching CPython for
 // the supported conversions. Throws std::runtime_error for any unsupported
 // conversion, flag/width/precision, or non-constant argument, so the caller
@@ -311,6 +354,8 @@ std::string py_percent_format(
         mag = std::string(prec - mag.size(), '0') + mag;
       return mag;
     };
+
+    reject_str_operand(c, forced, args, argi);
 
     if (c == 'd' || c == 'i' || c == 'u')
     {
@@ -603,16 +648,6 @@ std::optional<nlohmann::json> percent_format_as_fstring(
   return joined;
 }
 } // namespace
-
-static bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
 
 /// Whether the int of an int/float pair is \p lhs, or nullopt when the
 /// operands are no such pair or one has a side effect, which the exact
@@ -2170,14 +2205,7 @@ exprt python_converter::fold_tagged_identity(
     same == (op == "Is") ? gen_true_expr() : gen_false_expr());
 }
 
-/// A tagged-scalar operand needs runtime dispatch instead of any of the
-/// static-type-driven paths, none of which know how to handle a PyObject-shaped
-/// operand.
-static bool is_none_literal(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 /// Whether operand @p node, with None flag @p flag or nil, is None.
 static exprt operand_is_none(const exprt &flag, const nlohmann::json &node)
@@ -2439,6 +2467,16 @@ std::string python_converter::percent_format_or_refusal(
   try
   {
     return py_percent_format(left["value"].get<std::string>(), args, mapping);
+  }
+  catch (const percent_type_error &e)
+  {
+    if (!can_emit_operand_statement())
+      throw std::runtime_error(std::string("TypeError: ") + e.what());
+    code_expressiont raise(
+      get_exception_handler().gen_exception_raise("TypeError", e.what()));
+    raise.location() = get_location_from_decl(left);
+    add_instruction(raise);
+    return "";
   }
   catch (const std::runtime_error &e)
   {

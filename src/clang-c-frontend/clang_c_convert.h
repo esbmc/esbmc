@@ -4,6 +4,7 @@
 #define __STDC_LIMIT_MACROS
 #define __STDC_FORMAT_MACROS
 
+#include <util/base/filesystem.h>
 #include <util/symtab/context.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
@@ -355,11 +356,6 @@ protected:
   void get_presumed_location(
     const clang::SourceLocation &loc,
     clang::PresumedLoc &PLoc);
-
-  std::string get_filename_from_path(std::string path);
-  std::string get_modulename_from_path(std::string path);
-
-  void convert_expression_to_code(exprt &expr);
 
   bool convert_character_literal(
     const clang::CharacterLiteral &char_literal,

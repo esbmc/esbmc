@@ -764,7 +764,7 @@ void goto_convertt::convert_full_expression(
 bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)
 {
   // Remove side effect
-  if (has_sideeffect(size))
+  if (has_side_effect(size))
   {
     goto_programt sideeffects;
     remove_sideeffects(size, sideeffects);
@@ -1098,7 +1098,7 @@ void goto_convertt::remove_initializer_sideeffects(
   exprt &initializer,
   goto_programt &dest)
 {
-  if (!has_sideeffect(initializer))
+  if (!has_side_effect(initializer))
     return;
 
   const typet &type = ns.follow(initializer.type());
@@ -2705,7 +2705,7 @@ void goto_convertt::generate_ifthenelse(
 bool goto_convertt::splits_and_condition(const exprt &cond)
 {
   return cond.is_and() && cond.operands().size() == 2 &&
-         (has_sideeffect(cond.op0()) || has_sideeffect(cond.op1())) &&
+         (has_side_effect(cond.op0()) || has_side_effect(cond.op1())) &&
          !has_destructible_sideeffect(cond);
 }
 
@@ -2793,7 +2793,7 @@ void goto_convertt::generate_conditional_branch(
   const locationt &location,
   goto_programt &dest)
 {
-  if (!has_sideeffect(guard))
+  if (!has_side_effect(guard))
   {
     // this is trivial
     goto_programt::targett t = dest.add_instruction();
@@ -2835,7 +2835,7 @@ void goto_convertt::generate_conditional_branch(
     return;
   }
 
-  if (!has_sideeffect(guard))
+  if (!has_side_effect(guard))
   {
     // this is trivial
     goto_programt::targett t_true = dest.add_instruction();

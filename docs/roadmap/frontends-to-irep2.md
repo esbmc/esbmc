@@ -1759,7 +1759,7 @@ arms carried it and seven did not —
 
 | carried it | did not (fixed here) | correctly exempt |
 |---|---|---|
-| assign lhs, assign rhs, expression, decl init, return, assert, assume | call callee, assign call args, standalone call args, `if` cond, `do`/`while` cond, `for` cond, `switch` value | `while` cond — `generate_conditional_branch` gates on `has_sideeffect` itself |
+| assign lhs, assign rhs, expression, decl init, return, assert, assume | call callee, assign call args, standalone call args, `if` cond, `do`/`while` cond, `for` cond, `switch` value | `while` cond — `generate_conditional_branch` gates on `has_side_effect` itself |
 
 The four control-flow arms were invisible to the sweep for an incidental reason:
 the C frontend wraps a control-flow condition in a `(_Bool)` typecast, so
@@ -5716,3 +5716,56 @@ restored change passes those. Individual sites were not shown to be pinned separ
 
 Not changed: the `converter_stmt.cpp` array/pointer/nil guard at the `rhs.type().is_array()` test, because
 `is_nil()` has no IREP2 counterpart on a symbol type. Not run: SV-COMP, other solvers, the full suite.
+
+## 132. Six more Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Six legacy type tests on looked-up symbols now read `is_*_type(migrate_symbol_type(*sym))`:
+`converter_stmt.cpp` (the `id() == "empty"` tuple-assignment guard, and the `is_array()`, `is_pointer()` and
+`id() != "empty"` tests in the scalar-to-array incompatibility guard), `function_call/builder.cpp` (the
+`id() == "struct"` tuple-variable test) and `class/python_class_builder.cpp` (the model-stub `id() == "struct"`
+test). Guards and short-circuit order are unchanged; the `id().empty()` and `is_nil()` tests stay legacy because
+a nil type has no IREP2 counterpart check to substitute. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 250 of 250
+`python/*` programs matching `tuple|class[0-9]|lambda|unpack|array|struct|dataclass|list_of` after masking
+timings, addresses and temporary paths. Unit tests 1050/1050. 47 of 49 Python regressions matching
+`tuple[0-9]|class[0-9]+|unpack` pass; `class10` and `class12` need `--bitwuzla` (not built here).
+
+Mutation check: inverting the predicates fails `tuple4`, which the restored change passes. Not every site is
+pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 133. Six more Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Six legacy type tests on looked-up symbols now read `is_*_type(migrate_symbol_type(*sym))`:
+`python_converter.cpp` (static-lifetime initialiser, `!is_code()`), `python2goto.cpp` (the two `is_code()` tests
+that clear and restore function bodies), `python_adjust.cpp` (exception-base `tag` struct test),
+`python-list/list_type_inference.cpp` (bound-name `is_code()` test) and `type/type_handler.cpp`
+(`names_class_type`, `id() == "struct"`). Guards and short-circuit order are unchanged. The
+`list_mutation.cpp` test that follows a `symbol` type through the namespace stays legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 398 of 400 `python/*`
+programs (two outputs too short to be informative) after masking timings, addresses and temporary paths. Unit
+tests 1052/1052. 71 of 73 Python regressions matching `exception_base|class[0-9]+|tuple[0-9]|list_index|global|raise`
+pass; `class10` and `class12` need `--bitwuzla` (not built here).
+
+Mutation check: inverting the four predicates in `python_converter.cpp`, `python_adjust.cpp`,
+`list_type_inference.cpp` and `type_handler.cpp` fails `raise_lookup_error_instance_fail`; the restored change
+passes it. The two `python2goto.cpp` sites were not mutated, and the sites are not pinned individually. No new
+test. Not run: SV-COMP, other solvers, the full suite.
+
+## 134. Two more Python symbol-type tests read the IREP2 type (2026-12-09)
+
+In the attribute-read path of `converter_expr.cpp`, the union test (`is_array()` with a char-storage subtype) and
+the struct-tag test (`id() == "struct"`) on a looked-up symbol's type now read `is_array_type` / `is_struct_type`
+of the migrated symbol type, taking the pointer subtype from `to_pointer_type` when the symbol is a pointer. The
+`typet` is still used for `reject_function_name_read`, `is_char_storage`, `to_struct_type` and `get_named_sub`;
+those stay legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 2548 of the 10207
+`regression/python/*` programs (every fourth), after masking addresses, temporary paths and timings. Unit tests
+1052/1052. Python regressions matching `class|attr|exception_base|tuple|union`: 95 of 97 pass; `class10` and
+`class12` need `--bitwuzla`, not built here.
+
+Mutation check: inverting the struct test fails ten of those regressions (`class3`, `class5`, `class6`,
+`class11`, `class13`, `attr_set_on_other_instance_fail` among them). Inverting the union test fails none, so
+that site is not pinned by any test run here. No new test. Not run: SV-COMP, other solvers, the full suite.

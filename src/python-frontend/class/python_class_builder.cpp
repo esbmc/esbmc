@@ -546,7 +546,7 @@ void python_class_builder::build(codet &out)
   // actual fields to override it.
   if (!sym->get_type().incomplete())
   {
-    bool is_model_stub = sym->get_type().id() == "struct" &&
+    bool is_model_stub = is_struct_type(migrate_symbol_type(*sym)) &&
                          to_struct_type(sym->get_type()).components().empty();
     if (!is_model_stub)
     {

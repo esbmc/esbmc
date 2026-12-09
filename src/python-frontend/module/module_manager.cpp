@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -90,6 +91,17 @@ module_aliases(const nlohmann::json &body)
   return aliases;
 }
 
+/// The type of the value the converter substitutes for a call to an
+/// unannotated nondet_<type> stub such as SV-COMP's `_sv_verifier.nondet_str`
+/// (#11151), "" for any other function.
+static std::string nondet_stub_type(const std::string &name)
+{
+  static const std::set<std::string> types = {"int", "float", "bool", "str"};
+  return name.rfind("nondet_", 0) == 0 && types.count(name.substr(7))
+           ? name.substr(7)
+           : "";
+}
+
 static void add_function_def(
   module &md,
   const nlohmann::json &node,
@@ -111,6 +123,8 @@ static void add_function_def(
     if (json_utils::has_overload_decorator(node))
       md.add_overload(node);
   }
+  else
+    f.return_type_ = nondet_stub_type(f.name_);
 
   md.add_function(f);
 }

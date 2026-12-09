@@ -87,14 +87,6 @@ void goto_coveraget::write_covered_set_atomic()
       "coverage-covered-set: atomic rename to {} failed", covered_set_outpath);
 }
 
-std::string goto_coveraget::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
-}
-
 /*
   replace the old_condition of all assertions
   to the new condition(guard)
@@ -203,7 +195,7 @@ void goto_coveraget::assertion_coverage()
   replace_all_asserts_to_guard(gen_false_expr(), true);
   total_assert = get_total_instrument();
   total_assert_ins = get_total_assert_instance();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 }
 
 /*
@@ -299,7 +291,7 @@ void goto_coveraget::branch_function_coverage()
   // It seems in kind/incr, the goto_functions used during the BMC is simplified
   // and incomplete
   total_func_branch = get_total_instrument();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 
   // avoid Assertion `call_stack.back().goto_state_map.size() == 0' failed
   goto_functions.update();
@@ -432,7 +424,7 @@ void goto_coveraget::instrument_decision(
   // declaring ContractDefinition, invariant across inheritance
   // merge-by-copy). Skipping the assert pair for C-foreign
   // decisions auto-scopes BOTH the denominator
-  // (get_total_cond_assert counts instrumented asserts only) and
+  // (build_cond_assert_claims counts instrumented asserts only) and
   // the numerator (reached_claims can only hit instrumented
   // asserts), so the percentage stays correct by construction.
   if (
@@ -453,7 +445,7 @@ void goto_coveraget::instrument_decision(
     return;
 
   // Edge keys (guard_str, location.as_string()) — exactly the
-  // identity get_total_cond_assert() and the numerator
+  // identity build_cond_assert_claims() and the numerator
   // (bmc.cpp claim_sig) use, so universe / denominator /
   // numerator stay key-aligned. as_string() excludes custom
   // irep fields, so inheritance/modifier copies fold to one.
@@ -468,7 +460,7 @@ void goto_coveraget::instrument_decision(
   all_claims.insert(k_g);
   all_claims.insert(k_ng);
   // The direction --dead-code-check reports dead when a probe is
-  // never violated, as get_total_cond_assert() records it.
+  // never violated, as build_cond_assert_claims() records it.
   claim_negation[k_g] = from_expr(ns, "", neg);
   claim_negation[k_ng] = from_expr(ns, "", gen_not_expr(neg));
 
@@ -609,9 +601,9 @@ void goto_coveraget::branch_coverage()
   // coverage % can never be spuriously inflated. The numerator
   // (reached_claims, matched against all_claims) uses the same key.
   // When no covered-set is given this is identical to the previous
-  // get_total_cond_assert() result (same keys, same dedup), so the
+  // build_cond_assert_claims() result (same keys, same dedup), so the
   // no-path path is behaviour-preserving. Other coverage modes
-  // (assertion/k-path/branch-function) keep get_total_cond_assert() /
+  // (assertion/k-path/branch-function) keep build_cond_assert_claims() /
   // get_total_instrument() by design.
   total_branch = static_cast<size_t>(all_claims.size());
   // Signal-safe snapshot for the timeout/term handlers ("data even on
@@ -1103,7 +1095,7 @@ void goto_coveraget::k_path_coverage()
   }
 
   total_kpath = get_total_instrument();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 
   // Soundness invariant: each insert_assert call above paired with
   // exactly one spanning.add_goal call, so the number of goals tracked
@@ -1215,7 +1207,7 @@ int goto_coveraget::get_total_assert_instance() const
 }
 
 std::set<std::pair<std::string, std::string>>
-goto_coveraget::get_total_cond_assert() const
+goto_coveraget::build_cond_assert_claims()
 {
   std::set<std::pair<std::string, std::string>> total_cond_assert = {};
   // Rebuilt in lockstep with the returned claim set: every call site assigns
@@ -1397,7 +1389,7 @@ void goto_coveraget::condition_coverage()
       }
     }
 
-  total_cond = get_total_cond_assert();
+  total_cond = build_cond_assert_claims();
   all_claims = total_cond;
 
   // recalculate line number/ target number

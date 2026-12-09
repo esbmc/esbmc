@@ -17,7 +17,6 @@ CC_DIAGNOSTIC_POP()
 #include <clang-c-frontend/clang_c_convert.h>
 #include <clang-c-frontend/clang_c_language.h>
 #include <clang-c-frontend/clang_c_main.h>
-#include <util/lang/c_expr2string.h>
 #include <set>
 #include <sstream>
 #include <util/lang/c_link.h>
@@ -1059,39 +1058,4 @@ struct cap_info __ESBMC_cheri_info[1];
   }
 
   return intrinsics;
-}
-
-bool clang_c_languaget::from_expr(
-  const exprt &expr,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_expr2string(expr, ns, flags);
-  return false;
-}
-
-bool clang_c_languaget::from_type(
-  const typet &type,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_type2string(type, ns, flags);
-  return false;
-}
-
-unsigned clang_c_languaget::default_flags(presentationt target) const
-{
-  unsigned f = 0;
-  switch (target)
-  {
-  case presentationt::HUMAN:
-    f |= c_expr2stringt::SHORT_ZERO_COMPOUNDS;
-    break;
-  case presentationt::WITNESS:
-    f |= c_expr2stringt::UNIQUE_FLOAT_REPR;
-    break;
-  }
-  return f;
 }

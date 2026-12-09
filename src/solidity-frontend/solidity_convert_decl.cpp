@@ -7,7 +7,7 @@
 /// ESBMC's symbol table and irep2 representation.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -500,7 +500,7 @@ bool solidity_convertert::get_var_decl(
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
       // typecast
-      solidity_gen_typecast(ns, acpy_call, t);
+      c_implicit_typecast(acpy_call, t, ns);
       set_sol_array_size(acpy_call.type(), arr_size);
       // set as rvalue
       added_symbol.set_value(migrate_expr(acpy_call));
@@ -514,7 +514,7 @@ bool solidity_convertert::get_var_decl(
       calc_call.arguments().push_back(size_expr);
       calc_call.arguments().push_back(size_of_expr);
       // typecast
-      solidity_gen_typecast(ns, calc_call, t);
+      c_implicit_typecast(calc_call, t, ns);
       // set as rvalue
       added_symbol.set_value(migrate_expr(calc_call));
       decl.operands().push_back(calc_call);
@@ -536,7 +536,7 @@ bool solidity_convertert::get_var_decl(
       const nlohmann::json lit_type = callee_arg_json["typeDescriptions"];
       if (get_expr(callee_arg_json, lit_type, size_expr))
         return true;
-      solidity_gen_typecast(ns, size_expr, unsignedbv_typet(256));
+      c_implicit_typecast(size_expr, unsignedbv_typet(256), ns);
 
       std::string len_id = id + "_dynarray_len";
       const symbolt *len_sym = context.find_symbol(len_id);
@@ -567,7 +567,7 @@ bool solidity_convertert::get_var_decl(
       // uint[] zz = new uint(len);
       //=> uint* zz = (uint *)calloc(10, sizeof(uint));
       //=> uint* zz = (uint *)calloc(len, sizeof(uint));
-      solidity_gen_typecast(ns, val, t);
+      c_implicit_typecast(val, t, ns);
       added_symbol.set_value(migrate_expr(val));
       decl.operands().push_back(val);
 
@@ -617,7 +617,7 @@ bool solidity_convertert::get_var_decl(
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
       // typecast
-      solidity_gen_typecast(ns, acpy_call, t);
+      c_implicit_typecast(acpy_call, t, ns);
       // set as rvalue
       added_symbol.set_value(acpy_call);
       decl.operands().push_back(acpy_call);
@@ -695,12 +695,12 @@ bool solidity_convertert::get_var_decl(
       else if (comps[i].get_name() == "addr")
         addr_idx = i;
     }
-    solidity_gen_typecast(ns, op0, comps[base_idx].type());
+    c_implicit_typecast(op0, comps[base_idx].type(), ns);
     inits.operands()[base_idx] = op0;
 
     // address => this->
     exprt addr_expr = member_exprt(this_expr, "$address", addr_t);
-    solidity_gen_typecast(ns, addr_expr, comps[addr_idx].type());
+    c_implicit_typecast(addr_expr, comps[addr_idx].type(), ns);
     inits.operands()[addr_idx] = addr_expr;
 
     added_symbol.set_value(migrate_expr(inits));

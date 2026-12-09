@@ -1954,7 +1954,8 @@ exprt python_list::build_is_tuple_call(const exprt &list)
 
 exprt python_list::build_shallow_copy_call(
   const exprt &src_list,
-  const nlohmann::json &element)
+  const nlohmann::json &element,
+  const std::string &model)
 {
   // list(l) or l.copy() of a typed list, whose result the gate left untyped.
   if (reads_typed(element))
@@ -1964,10 +1965,9 @@ exprt python_list::build_shallow_copy_call(
   const typet list_type = converter_.get_type_handler().get_list_type();
 
   const symbolt *copy_func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_copy_shallow_sz");
+    converter_.symbol_table().find_symbol("c:@F@" + model);
   if (!copy_func)
-    throw std::runtime_error(
-      "__ESBMC_list_copy_shallow_sz not found in symbol table");
+    throw std::runtime_error(model + " not found in symbol table");
 
   // Materialize a list-returning call into a temporary so it can be passed
   // to the model by value (same pattern as handle_slice_assignment's RHS).
