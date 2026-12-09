@@ -14139,6 +14139,26 @@ x2.7, as on 2026-12-07. Q5 stays open and nothing in the engine changed; no
 other Q item was free (Q1 to Q4 closed, Q6 has #11724 open, Q7 waits on its
 SV-COMP run). Not done: item 2, Bitwuzla, SV-COMP, the Mode C proof.
 
+**Item 2, `arr` profiled; one candidate ruled out (2026-12-09, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4 cores, master `c21d28500`).**
+`scripts/perf/s9785_probe.py --members 256` with `--kind arr` and `--kind int`,
+flags of the 2026-12-08 entry, "Symex completed", three runs each, 40
+assignments both: `int` 0.41 to 0.49 s, `arr` 3.6 to 4.0 s, so `arr` is about
+8x `int` at M = 256. Callgrind on `arr` (M = 256, `--tree=caller`) puts
+`value_sett::assign` under `symex_assign_member_arms` at 87% inclusive, and
+`simplify_python_builtins` at 11%, `note_division_operands` in the encoder at
+9%. Inclusive numbers over `expr2t::lt` and `do_type_lt` (76%) are recursion
+sums and say nothing about which caller dominates, so the first lead is
+`value_sett::assign` on a `with` chain of arrays (`assign(lhs_index, idx)` walks
+`with.source_value`), not the guards. The cheap candidate, skipping
+`simplify_python_builtins` when the expression holds no `isinstance`, `hasattr`
+or `isnone` (a const pre-walk, then the unchanged rewrite), was built and
+measured: `arr` 3.59 / 3.89 / 4.02 s before, 3.70 / 3.85 / 4.00 s after, `int`
+within noise. It does nothing here and was dropped, so it is not a lead. Not
+done: a profile that separates `value_sett::assign`'s own callees (use
+`--separate-recs` or a sampling profiler), item 2, `altera_jtaguart`, Bitwuzla,
+SV-COMP, the Mode C proof. No engine change.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
