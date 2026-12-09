@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check-only
+^VERIFICATION FAILED$
+R/W data race on c:@b

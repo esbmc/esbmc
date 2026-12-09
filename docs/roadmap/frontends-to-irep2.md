@@ -5785,6 +5785,30 @@ regressions mentioning `Callable` or `lambda` or for four hand-written programs 
 function, a `Callable` parameter, a reassigned local, an attribute holding a function). The branch is not reached
 by any test run here, so it is not pinned, and no test is added. Not run: SV-COMP, other solvers, the full suite.
 
+## 136. Eleven Python pointer-subtype tests read the IREP2 type (2026-12-09)
+
+Eleven `X.get_type().subtype() == char_type()` and `== bool_type()` tests, each already behind an
+`is_pointer_type(migrate_symbol_type(X))` guard, now bind the migrated type once and compare
+`to_pointer_type(t).subtype == migrate_type(char_type())` (or `bool_type()`): `dict_access.cpp` (four),
+`dict_methods.cpp` (four), `list_set_ops.cpp` (one) and `list_mutation.cpp` (two, the `elem_size` choice and the
+`None` element-pointer test). Legacy `operator==` ignores comments and `cpp_type` is unreflected on the IREP2
+bitvector kinds, so a char spelled with `#cpp_type` compares as before. The `is_char_storage(...subtype())` and
+`!= bool_type()` tests in `list_mutation.cpp` stay legacy: the first takes a `typet`, and the second shares its
+condition with it.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 439 of 439 programs from
+`regression/python` matching `dict|set|list|opt|none` (every fourth) after masking temporary paths and
+pointer-valued names; one program (`param_dict_tuple_comp_fail`) differs only in a `compvar` counter that also
+differs between two runs of the base binary. Unit tests 1054/1054. Python regressions matching `dict`: 405 of 405
+reached pass within the 10-minute cap (525 total); matching `none|optional|set_|_set`, all pass except
+`set_intersection_fail`, which needs `--bitwuzla` (not built here) and fails identically on the base binary.
+
+Mutation check: inverting all eleven comparisons fails `dict15`, `dict18`, `dict19`, `dict34{,_fail}`,
+`dict_function_value_assign` and others (20 of the first 216 dict tests). Inverting only `list_set_ops.cpp` fails
+`github_10967_imported_class_set`; inverting only `list_mutation.cpp` fails `none4{,_fail}`, `list_assign_none`,
+`github_9837_nonempty` and six more. Every file is pinned by existing tests, so no new test. Not run: SV-COMP,
+other solvers, the full suite.
+
 ## 137. Seven Python char-storage pointee tests read the IREP2 type (2026-12-09)
 
 `type_utils::is_char_storage` gains a `type2tc` overload: the type equals the migrated `char_type()` and its

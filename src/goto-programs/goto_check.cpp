@@ -1,5 +1,6 @@
 #include <goto-programs/goto_check.h>
 #include <cctype>
+#include <unordered_map>
 #include <util/lang/c_builtins.h>
 #include <util/lang/c_expr2string.h>
 #include <util/lang/c_types.h>
@@ -170,6 +171,9 @@ protected:
 
   goto_programt new_code;
   std::set<expr2tc> assertions;
+  /// A divisor that every way into the current instruction has tested
+  /// nonzero, or nil.
+  expr2tc nonzero_divisor;
 
   bool disable_bounds_check;
   bool disable_pointer_arith_check;
@@ -203,6 +207,9 @@ void goto_checkt::div_by_zero_check(
     side_2 = to_div2t(expr).side_2;
   else
     side_2 = to_modulus2t(expr).side_2;
+
+  if (side_2 == nonzero_divisor)
+    return;
 
   expr2tc zero = gen_zero(side_2->type);
   assert(!is_nil_expr(zero));
@@ -1573,8 +1580,76 @@ static goto_programt::instructionst::iterator skip_inductive_step(
   return it;
 }
 
+using incoming_jumpst = std::unordered_map<
+  const goto_programt::instructiont *,
+  std::vector<const goto_programt::instructiont *>>;
+
+/// The jumps into each instruction of a Python @p program; none otherwise.
+static incoming_jumpst incoming_jumps(const goto_programt &program)
+{
+  incoming_jumpst jumps;
+  if (config.language.lid != language_idt::PYTHON)
+    return jumps;
+  for (const goto_programt::instructiont &i : program.instructions)
+    if (i.is_goto())
+      for (const goto_programt::targett &t : i.targets)
+        jumps[&*t].push_back(&i);
+  return jumps;
+}
+
+/// `d` of a jump guard `!(d == 0)` or `d != 0`, or nil.
+static expr2tc nonzero_operand(const expr2tc &guard)
+{
+  expr2tc side_1, side_2;
+  if (is_notequal2t(guard))
+  {
+    side_1 = to_notequal2t(guard).side_1;
+    side_2 = to_notequal2t(guard).side_2;
+  }
+  else if (is_not2t(guard) && is_equality2t(to_not2t(guard).value))
+  {
+    side_1 = to_equality2t(to_not2t(guard).value).side_1;
+    side_2 = to_equality2t(to_not2t(guard).value).side_2;
+  }
+  else
+    return expr2tc();
+  if (is_false(side_2))
+    return side_1;
+  return is_false(side_1) ? side_2 : expr2tc();
+}
+
+/// The divisor that every jump into @p it tests nonzero, when nothing falls
+/// through into it, or nil. The Python frontend lowers a division to
+/// `IF !(d == 0) THEN GOTO it`, a ZeroDivisionError raise ending in a jump, and
+/// the division at `it`; its C division-by-zero claim cannot fail (#10455).
+static expr2tc guarded_divisor(
+  goto_programt::const_targett it,
+  const goto_programt &program,
+  const incoming_jumpst &jumps)
+{
+  const auto found = jumps.find(&*it);
+  if (found == jumps.end() || it == program.instructions.begin())
+    return expr2tc();
+  const goto_programt::instructiont &previous = *std::prev(it);
+  if (!previous.is_goto() || !is_true(previous.guard))
+    return expr2tc();
+  expr2tc divisor;
+  for (const goto_programt::instructiont *jump : found->second)
+  {
+    // A jump that claims were inserted before has moved; its node holds them.
+    if (!jump->is_goto())
+      return expr2tc();
+    const expr2tc tested = nonzero_operand(jump->guard);
+    if (is_nil_expr(tested) || (!is_nil_expr(divisor) && tested != divisor))
+      return expr2tc();
+    divisor = tested;
+  }
+  return divisor;
+}
+
 void goto_checkt::goto_check(goto_programt &goto_program)
 {
+  const incoming_jumpst jumps = incoming_jumps(goto_program);
   const goto_programt::instructionst::iterator end =
     goto_program.instructions.end();
   // Not a ranged loop because we need it to be an iterator :/
@@ -1588,6 +1663,7 @@ void goto_checkt::goto_check(goto_programt &goto_program)
 
     new_code.clear();
     assertions.clear();
+    nonzero_divisor = guarded_divisor(it, goto_program, jumps);
 
     check(i.guard, loc);
 

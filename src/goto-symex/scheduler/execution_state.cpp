@@ -1241,16 +1241,24 @@ void execution_statet::record_shared_reads(
   std::map<expr2tc, std::set<expr2tc>> reads;
   std::vector<expr2tc> dereferences;
   partial_order_reads(instruction, ns, shared_locals, reads, dereferences);
+  // Per object, the pointers a read may reach it through, nil for one that
+  // always does.
+  std::map<expr2tc, std::vector<expr2tc>> through;
   for (const auto &[sym, parts] : reads)
+  {
+    through[sym].emplace_back();
     if (is_pointer_type(sym->type))
       widen_pointer_value_set(sym);
+  }
   for (const expr2tc &access : dereferences)
   {
     const expr2tc &ptr = to_dereference2t(whole_object(access)).value;
-    for (const expr2tc &sym : shared_pointees(ptr))
+    const std::set<expr2tc> pointees = shared_pointees(ptr);
+    for (const expr2tc &sym : pointees)
     {
       reads[sym].insert(access);
       claim_local_live(ptr, sym);
+      through[sym].push_back(pointees.size() > 1 ? ptr : expr2tc());
     }
   }
 
@@ -1282,7 +1290,8 @@ void execution_statet::record_shared_reads(
       *value++,
       cur_state->source,
       expr2tc(),
-      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc());
+      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc(),
+      reached_through(through[sym], sym));
 }
 
 expr2tc
@@ -1688,6 +1697,27 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
   }
 }
 
+expr2tc execution_statet::points_to(const expr2tc &ptr, const expr2tc &object)
+{
+  expr2tc same = same_object2tc(ptr, address_of2tc(object->type, object));
+  cur_state->rename(same);
+  return same;
+}
+
+expr2tc execution_statet::reached_through(
+  const std::vector<expr2tc> &pointers,
+  const expr2tc &object)
+{
+  std::vector<expr2tc> reached;
+  for (const expr2tc &ptr : pointers)
+  {
+    if (is_nil_expr(ptr))
+      return expr2tc();
+    reached.push_back(points_to(ptr, object));
+  }
+  return disjunction(reached);
+}
+
 std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)
 {
   std::set<expr2tc> pointees;
@@ -1799,9 +1829,15 @@ bool execution_statet::partial_order_update(
       updates.emplace_back(sym, fresh_shared_value(sym));
     }
   share_stored_heap_objects(assign.source);
+  // Before the assignment, so the pointer names the object it wrote.
+  std::map<expr2tc, expr2tc> touches;
+  if (!is_nil_expr(pointer) && written.size() > 1)
+    for (const expr2tc &sym : written)
+      touches[sym] = points_to(pointer, sym);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old] : updates)
   {
+    const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
     target->event(
@@ -1810,7 +1846,8 @@ bool execution_statet::partial_order_update(
       sym,
       cur_state->source,
       old,
-      part);
+      part,
+      reached);
   }
   return true;
 }
@@ -1888,10 +1925,8 @@ void execution_statet::claim_local_live(
     symex_targett::SHARED_READ,
     live,
     cur_state->source);
-  expr2tc points_to = same_object2tc(ptr, address_of2tc(local->type, local));
-  cur_state->rename(points_to);
   claim(
-    or2tc(not2tc(points_to), live),
+    or2tc(not2tc(points_to(ptr, local)), live),
     "dereference failure: accessed expired variable pointer `" +
       get_pretty_name(sym.thename.as_string()) + "'");
 }

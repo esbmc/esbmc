@@ -177,9 +177,9 @@ list_elem_info python_list::get_list_element_info(
   typet list_type = converter_.get_type_handler().get_list_type();
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
-  if (
-    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
-    elem_symbol.get_type().subtype() == bool_type())
+  if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
   {
     elem_size = from_integer(BigInt(0), size_type());
   }
@@ -614,9 +614,8 @@ exprt python_list::build_push_list_call(
   // For other types (including other pointers such None/bool*), we must pass
   // the address
   exprt element_arg;
-  if (
-    is_empty_user_class_object_type(
-      elem_info.elem_symbol->get_type(), converter_.name_space()))
+  if (is_empty_user_class_object_type(
+        elem_info.elem_symbol->get_type(), converter_.name_space()))
   {
     // Python list stores object references. For class objects, store a pointer
     // to the object (not a byte copy of the struct payload).
@@ -646,9 +645,9 @@ exprt python_list::build_push_list_call(
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
-  else if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    elem_info.elem_symbol->get_type().subtype() == bool_type())
+  else if (const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+           is_pointer_type(sym_type) &&
+           to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
   {
     // For None type (_Bool*), pass the pointer value itself
     // This allows direct NULL checks without dereferencing
