@@ -5829,7 +5829,7 @@ pointer-to-`int8` element symbol. The overload is therefore pinned by a unit cas
 that compares it with the legacy overload on six types and fails with the exclusion removed. Not run: SV-COMP, other
 solvers, the full suite.
 
-## 138. Five Python `Any`-typed symbol tests read the IREP2 type (2026-12-09)
+## 139. Five Python `Any`-typed symbol tests read the IREP2 type (2026-12-09)
 
 Five whole-type equality tests against `any_type()` on looked-up symbols now compare `migrate_symbol_type(*sym)` with
 `migrate_type(any_type())`: `function_call/builder.cpp` (two: the contract-clause `Any` refusal and the receiver
