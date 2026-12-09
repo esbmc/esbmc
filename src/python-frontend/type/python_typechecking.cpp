@@ -182,33 +182,37 @@ exprt python_typechecking::build_isinstance_check(
   return migrate_expr_back(isinstance2tc(value2, type2));
 }
 
+static bool is_optional_struct(const typet &type)
+{
+  return type.is_struct() &&
+         to_struct_type(type).tag().as_string().rfind("tag-Optional_", 0) == 0;
+}
+
+exprt python_typechecking::optional_struct(const exprt &value_expr) const
+{
+  const namespacet &ns = converter_.name_space();
+  const typet resolved_type = ns.follow(value_expr.type());
+  if (is_optional_struct(resolved_type))
+    return value_expr;
+  if (!resolved_type.is_pointer())
+    return nil_exprt();
+  const typet subtype = ns.follow(resolved_type.subtype());
+  return is_optional_struct(subtype) ? build_dereference(value_expr, subtype)
+                                     : nil_exprt();
+}
+
 exprt python_typechecking::build_none_check(const exprt &value_expr) const
 {
   const namespacet &ns = converter_.name_space();
   const typet &original_type = value_expr.type();
   typet resolved_type = ns.follow(original_type);
 
-  auto is_optional_struct = [](const typet &type) -> bool {
-    if (!type.is_struct())
-      return false;
-
-    const struct_typet &struct_type = to_struct_type(type);
-    const std::string &tag = struct_type.tag().as_string();
-    return tag.rfind("tag-Optional_", 0) == 0;
-  };
-
-  if (is_optional_struct(resolved_type))
-    return build_member(value_expr, "is_none", bool_type());
+  const exprt optional = optional_struct(value_expr);
+  if (!optional.is_nil())
+    return build_member(optional, "is_none", bool_type());
 
   if (resolved_type.is_pointer())
   {
-    typet subtype = ns.follow(resolved_type.subtype());
-    if (is_optional_struct(subtype))
-    {
-      exprt deref = build_dereference(value_expr, subtype);
-      return build_member(deref, "is_none", bool_type());
-    }
-
     // V.3: build the `value == NULL` check in IREP2. Keep the legacy
     // gen_zero(original_type) so the null-pointer constant is preserved
     // exactly (round-tripped through migrate), then compare in IREP2.
@@ -237,6 +241,18 @@ bool python_typechecking::build_type_assertion(
   if (effective_types.empty() && !should_skip_type_assertion(annotated_type))
     effective_types.push_back(annotated_type);
 
+  // An Optional[T] holds its T in `value`; the struct itself is no T.
+  const namespacet &ns = converter_.name_space();
+  const exprt optional = optional_struct(value_expr);
+  const exprt held = optional.is_nil()
+                       ? value_expr
+                       : build_member(
+                           optional,
+                           "value",
+                           to_struct_type(ns.follow(optional.type()))
+                             .get_component("value")
+                             .type());
+
   std::vector<exprt> checks;
   bool allow_none = false;
   for (const auto &type : effective_types)
@@ -247,7 +263,14 @@ bool python_typechecking::build_type_assertion(
       continue;
     }
 
-    exprt isinstance_expr = build_isinstance_check(value_expr, type);
+    const typet followed = ns.follow(type);
+    if (is_optional_struct(followed))
+      allow_none = true;
+    const typet &held_type =
+      is_optional_struct(followed)
+        ? to_struct_type(followed).get_component("value").type()
+        : type;
+    exprt isinstance_expr = build_isinstance_check(held, held_type);
     if (!isinstance_expr.is_nil())
       checks.push_back(isinstance_expr);
   }
