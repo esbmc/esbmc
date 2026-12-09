@@ -5848,3 +5848,19 @@ regressions run, and two hand-written programs (a list of numpy-array elements, 
 subscripts) give the same GOTO output as the base binary. Neither site is pinned by a test here, so no test is added.
 `symbol_to_string` is only called after `convert_to_string` has returned for a char-array expression type, which
 makes its array branch hard to reach. Not run: SV-COMP, other solvers, the full suite.
+
+## 139. Python numeric attribute and char-storage subtype tests read the IREP2 type (2026-12-09)
+
+In `converter_expr.cpp`, the `.real`/`.imag`/`.numerator`/`.denominator` branch classified a symbol with
+`is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` on its legacy type; it now tests the migrated symbol type. The
+char-storage test on an array attribute base read `symbol_type.subtype()`; it now reads
+`to_array_type(value_type2).subtype`, which is the same element for both an array and a pointer to an array. The
+legacy type is still used to build the result expression.
+
+Evidence, Z3: 41 of 41 `regression/python/` tests matching `real|imag|numerator|denominator|union` pass.
+
+Mutation check: forcing `is_int` to false passed all nine existing real/imag/numerator tests, so
+`int_attr_numerator` (int `.numerator`, `.denominator`, `.real`, `.imag`) was added; it fails 1 of 6 properties under
+that mutation and succeeds on the migrated code. `int_attr_numerator_fail` pins a false `.denominator` claim. The
+char-storage site is not pinned by a test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against
+a base binary.
