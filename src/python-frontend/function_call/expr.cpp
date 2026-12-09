@@ -7631,8 +7631,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
         }
       }
       if (
-        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
-        var_symbol->get_type().subtype().is_code())
+        !resolved && is_pointer_type(var_type) &&
+        is_code_type(to_pointer_type(var_type).subtype))
       {
         call.type() =
           to_code_type(var_symbol->get_type().subtype()).return_type();
