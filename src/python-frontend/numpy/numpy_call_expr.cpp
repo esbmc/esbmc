@@ -8223,8 +8223,12 @@ std::vector<std::pair<exprt, exprt>> numpy_call_expr::runtime_eigenvalues_4x4(
     exprt bound = coefficient_scale;
     for (std::size_t i = order; i < 4; ++i)
       bound = ieee_op("ieee_div", bound, base);
-    assume_near(ieee_op("ieee_sub", computed.first, target), bound, excused);
-    assume_near(computed.second, bound, excused);
+    const exprt coefficient_excused = or_exprt(
+      excused,
+      any_not_finite({computed.first, computed.second, target, bound}));
+    assume_near(
+      ieee_op("ieee_sub", computed.first, target), bound, coefficient_excused);
+    assume_near(computed.second, bound, coefficient_excused);
   }
   return roots;
 }
