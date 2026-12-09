@@ -8340,7 +8340,7 @@ std::vector<std::pair<exprt, exprt>> numpy_call_expr::runtime_eigenvalues_3x3(
   return positions;
 }
 
-// eig of a 2x2 or 3x3 matrix known only at run time: the eigenvalues as
+// eig of a bounded matrix known only at run time: the eigenvalues as
 // runtime_eigenvalues bounds them, each with a unit eigenvector whose
 // residual stays within lapack_tolerance S of zero (LAPACK's pair is exact
 // for a matrix within rounding of m). A real eigenvalue's eigenvector is
@@ -8732,6 +8732,7 @@ exprt numpy_call_expr::runtime_linalg(
     reject_linalg_operand(function);
   const runtime_route route = runtime_route_of(function);
   const std::size_t route_limit = route == runtime_route::eigenvalues ||
+                                      route == runtime_route::eigen_pairs ||
                                       route == runtime_route::singular_values
                                     ? largest_runtime_spectrum_order
                                     : largest_runtime_order;
@@ -8752,7 +8753,11 @@ exprt numpy_call_expr::runtime_linalg(
 std::vector<std::pair<exprt, exprt>>
 numpy_call_expr::runtime_spectrum(const std::vector<std::vector<exprt>> &m)
 {
-  return m.size() == 2 ? runtime_eigenvalues(m) : runtime_eigenvalues_3x3(m);
+  if (m.size() == 2)
+    return runtime_eigenvalues(m);
+  if (m.size() == 4)
+    return runtime_eigenvalues_4x4(m);
+  return runtime_eigenvalues_3x3(m);
 }
 
 // eig, eigvals and svd of a matrix known only at run time, of an order
