@@ -718,8 +718,11 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     /* In the frontend (until the SMT counter-example), constant union
      * expressions should have a single initializer expression, see also the
      * comment for constant_union2t in <irep2/itep2_expr.h>. */
-    assert(u.datatype_members.size() == 1);
+    assert(u.datatype_members.size() <= 1);
     assert(!is_write(mode));
+    // A member-less union's constant holds nothing to dereference (#7498).
+    if (u.datatype_members.empty())
+      return expr2tc();
     return dereference_expr_nonscalar(
       u.datatype_members.front(), guard, mode, base);
   }
