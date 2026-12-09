@@ -1,5 +1,7 @@
 #include <goto-symex/equation/memory_model_sc.h>
 #include <irep2/irep2_utils.h>
+#include <util/config/config.h>
+#include <util/expr/type_byte_size.h>
 #include <util/symtab/symbol.h>
 
 #include <algorithm>
@@ -27,6 +29,55 @@ std::vector<expr2tc> access_path(expr2tc footprint)
   return path;
 }
 
+/// Whether \p e indexes an array of bytes with a value of another type: its
+/// index is a byte offset, and it covers the bytes of its type from there.
+bool is_byte_view(const expr2tc &e)
+{
+  return is_index2t(e) && is_array_type(to_index2t(e).source_value) &&
+         to_array_type(to_index2t(e).source_value->type).subtype != e->type;
+}
+
+/// The first byte and the size of what \p path names from \p from on, where
+/// path[from] indexes an array of bytes.
+std::pair<expr2tc, BigInt>
+byte_range(const std::vector<expr2tc> &path, size_t from)
+{
+  const type2tc offset = get_int64_type();
+  expr2tc start = typecast2tc(offset, to_index2t(path[from]).index);
+  for (size_t i = from + 1; i < path.size(); ++i)
+  {
+    const BigInt step = is_member2t(path[i])
+                          ? member_offset(
+                              to_member2t(path[i]).source_value->type,
+                              to_member2t(path[i]).member)
+                          : type_byte_size(path[i]->type);
+    const expr2tc distance =
+      is_member2t(path[i]) ? constant_int2tc(offset, step)
+                           : mul2tc(
+                               offset,
+                               typecast2tc(offset, to_index2t(path[i]).index),
+                               constant_int2tc(offset, step));
+    start = add2tc(offset, start, distance);
+  }
+  return {start, type_byte_size(path.back()->type)};
+}
+
+/// When the byte ranges two access paths name from \p from on meet.
+expr2tc bytes_meet(
+  const std::vector<expr2tc> &pa,
+  const std::vector<expr2tc> &pb,
+  size_t from)
+{
+  const type2tc offset = get_int64_type();
+  const auto [start_a, size_a] = byte_range(pa, from);
+  const auto [start_b, size_b] = byte_range(pb, from);
+  return and2tc(
+    lessthan2tc(
+      start_a, add2tc(offset, start_b, constant_int2tc(offset, size_b))),
+    lessthan2tc(
+      start_b, add2tc(offset, start_a, constant_int2tc(offset, size_a))));
+}
+
 /// When two accesses to one object touch a common byte: a nil footprint is
 /// the whole object.
 expr2tc overlap(const expr2tc &a, const expr2tc &b)
@@ -39,6 +90,13 @@ expr2tc overlap(const expr2tc &a, const expr2tc &b)
     {
       if (to_member2t(pa[i]).member != to_member2t(pb[i]).member)
         return gen_false_expr();
+    }
+    else if (
+      is_index2t(pa[i]) && is_index2t(pb[i]) &&
+      (is_byte_view(pa[i]) || is_byte_view(pb[i])))
+    {
+      same.push_back(bytes_meet(pa, pb, i));
+      break;
     }
     else if (is_index2t(pa[i]) && is_index2t(pb[i]))
     {
@@ -62,11 +120,20 @@ expr2tc rebase(expr2tc footprint, const expr2tc &value)
 {
   if (is_nil_expr(footprint))
     return value;
-  expr2tc *e = &footprint;
+  expr2tc *e = &footprint, *outer = nullptr;
   while (is_index2t(*e) || is_member2t(*e))
+  {
+    outer = e;
     e = is_index2t(*e) ? &to_index2t(*e).source_value
                        : &to_member2t(*e).source_value;
+  }
   *e = value;
+  if (outer && is_byte_view(*outer))
+    *outer = byte_extract2tc(
+      (*outer)->type,
+      value,
+      to_index2t(*outer).index,
+      config.ansi_c.endianess == configt::ansi_ct::IS_BIG_ENDIAN);
   return footprint;
 }
 } // namespace
