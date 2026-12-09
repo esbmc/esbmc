@@ -3010,8 +3010,10 @@ exprt string_handler::recorded_length(
   const nlohmann::json &arg_json,
   const exprt &arg_expr)
 {
+  // The symbol counts bytes, so it is the length only while a str index does.
   if (
-    !arg_expr.is_symbol() || arg_json.value("_type", "") != "Name" ||
+    converter_.has_non_ascii_str_literal() || !arg_expr.is_symbol() ||
+    arg_json.value("_type", "") != "Name" ||
     !is_single_binding(arg_json["id"].get<std::string>()))
     return nil_exprt();
   const auto &len_map = converter_.input_str_to_len_sym_;
