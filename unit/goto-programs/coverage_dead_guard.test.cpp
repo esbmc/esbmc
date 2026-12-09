@@ -16,7 +16,7 @@ std::string dead_text(const expr2tc &probe_guard, const std::string &comment)
   goto_programt::targett it = f.body.add_instruction(SKIP);
   goto_coveraget coverage(ns, functions, "main.c");
   coverage.insert_assert(f.body, it, probe_guard, comment);
-  coverage.get_total_cond_assert();
+  coverage.build_cond_assert_claims();
   REQUIRE(goto_coveraget::claim_negation.size() == 1);
   return goto_coveraget::claim_negation.begin()->second;
 }
