@@ -914,18 +914,21 @@ type_handler::scalar_array_element_type(const nlohmann::json &elem) const
   if (!symbol)
     symbol = converter_.find_symbol(sid.global_to_string());
   // A NumPy view is a pointer into its source's storage.
+  if (!symbol)
+    return std::nullopt;
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
+  if (!is_array_type(symbol_type) && !is_pointer_type(symbol_type))
+    return std::nullopt;
+  const type2tc &element = is_array_type(symbol_type)
+                             ? to_array_type(symbol_type).subtype
+                             : to_pointer_type(symbol_type).subtype;
   if (
-    !symbol || (!is_array_type(migrate_symbol_type(*symbol)) &&
-                !is_pointer_type(migrate_symbol_type(*symbol))))
+    !is_signedbv_type(element) && !is_unsignedbv_type(element) &&
+    !is_floatbv_type(element) && !is_bool_type(element))
     return std::nullopt;
-  const typet &subtype = symbol->get_type().subtype();
-  if (
-    !subtype.is_signedbv() && !subtype.is_unsignedbv() &&
-    !subtype.is_floatbv() && !subtype.is_bool())
+  if (type_utils::is_char_storage(element))
     return std::nullopt;
-  if (type_utils::is_char_storage(subtype))
-    return std::nullopt;
-  return subtype;
+  return symbol->get_type().subtype();
 }
 
 typet type_handler::get_typet(const nlohmann::json &elem) const
