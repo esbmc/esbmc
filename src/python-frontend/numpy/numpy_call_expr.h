@@ -594,8 +594,6 @@ private:
   std::vector<std::pair<exprt, exprt>>
   runtime_eigenvalues(const std::vector<std::vector<exprt>> &m);
   std::vector<std::pair<exprt, exprt>>
-  runtime_eigenvalues_4x4(const std::vector<std::vector<exprt>> &m);
-  std::vector<std::pair<exprt, exprt>>
   runtime_eigenvalues_3x3(const std::vector<std::vector<exprt>> &m);
   std::vector<std::pair<exprt, exprt>>
   runtime_spectrum(const std::vector<std::vector<exprt>> &m);
