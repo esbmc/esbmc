@@ -150,7 +150,18 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
    Bitwuzla and with Z3; matching the characteristic polynomial's
    coefficients through quadratic factors times out on all three; and the
    Cauchy-Binet relations for the singular values time out on all three
-   properties tried. Measured again (2026-12-07, Bitwuzla, `--unwind 4`,
+   properties tried. Measured again (2026-12-09, Bitwuzla and Z3,
+   `--incremental-bmc`, 120 s cap) on 4x4 routes built over these relations
+   (Vieta on four free complex roots, Cauchy-Binet sums of squared minors
+   with a `4k^2 C(4,k)^2 tol S^{2k}` bound): fixing the conjugate pairs at
+   positions (0,1) and (2,3) proved a false property in 8 s, as LAPACK
+   can return `[real, pair, real]` for dense 4x4 matrices; with the pairs
+   placed anywhere, and with the singular-value bound sized for k = 4, the
+   proofs hold but every counterexample of `eigvals`, `eig` and `svd`
+   factors, and of the singular values, times out with both solvers. The
+   routes were dropped and the limit stays 3x3; the code measured is
+   `9b01f4f82f` of #11760 (`refs/pull/11760/head`). Measured again
+   (2026-12-07, Bitwuzla, `--unwind 4`,
    120 s cap) on the 3x3 matrix of `np_linalg_svd_dense_factors_success`:
    without reconstruction relations a wrong reconstructed entry fails in
    5 s and a property over all nine entries times out; with the nine
