@@ -8083,6 +8083,152 @@ numpy_call_expr::runtime_eigenvalues(const std::vector<std::vector<exprt>> &m)
   return {{re1, im1}, {re2, im2}};
 }
 
+namespace
+{
+using complex_exprt = std::pair<exprt, exprt>;
+
+complex_exprt multiply_complex(const complex_exprt &a, const complex_exprt &b)
+{
+  return {
+    ieee_op(
+      "ieee_sub",
+      ieee_op("ieee_mul", a.first, b.first),
+      ieee_op("ieee_mul", a.second, b.second)),
+    ieee_op(
+      "ieee_add",
+      ieee_op("ieee_mul", a.first, b.second),
+      ieee_op("ieee_mul", a.second, b.first))};
+}
+
+complex_exprt add_complex(const complex_exprt &a, const complex_exprt &b)
+{
+  return {
+    ieee_op("ieee_add", a.first, b.first),
+    ieee_op("ieee_add", a.second, b.second)};
+}
+
+complex_exprt
+product_for_mask(const std::vector<complex_exprt> &values, std::size_t mask)
+{
+  complex_exprt result = {
+    from_double(1.0, double_type()), from_double(0.0, double_type())};
+  for (std::size_t i = 0; i < values.size(); ++i)
+    if ((mask & (std::size_t{1} << i)) != 0)
+      result = multiply_complex(result, values[i]);
+  return result;
+}
+
+complex_exprt elementary_symmetric(
+  const std::vector<complex_exprt> &values,
+  std::size_t order)
+{
+  complex_exprt result = {
+    from_double(0.0, double_type()), from_double(0.0, double_type())};
+  const std::size_t masks = std::size_t{1} << values.size();
+  for (std::size_t mask = 0; mask < masks; ++mask)
+    if (__builtin_popcountll(mask) == order)
+      result = add_complex(result, product_for_mask(values, mask));
+  return result;
+}
+
+exprt principal_minor_sum(
+  const std::vector<std::vector<exprt>> &m,
+  std::size_t order)
+{
+  exprt result = nil_exprt();
+  const std::size_t masks = std::size_t{1} << m.size();
+  for (std::size_t mask = 0; mask < masks; ++mask)
+  {
+    if (__builtin_popcountll(mask) != order)
+      continue;
+    std::vector<std::vector<exprt>> minor;
+    for (std::size_t i = 0; i < m.size(); ++i)
+    {
+      if ((mask & (std::size_t{1} << i)) == 0)
+        continue;
+      minor.emplace_back();
+      for (std::size_t j = 0; j < m.size(); ++j)
+        if ((mask & (std::size_t{1} << j)) != 0)
+          minor.back().push_back(m[i][j]);
+    }
+    const exprt determinant = cofactor_terms(minor).first;
+    result =
+      result.is_nil() ? determinant : ieee_op("ieee_add", result, determinant);
+  }
+  return result;
+}
+} // namespace
+
+// A conservative 4x4 eigvals model. Vieta's relations preserve the complete
+// characteristic polynomial instead of assigning roots independently, which
+// keeps repeated roots and conjugate pairs soundly over-approximated.
+std::vector<std::pair<exprt, exprt>> numpy_call_expr::runtime_eigenvalues_4x4(
+  const std::vector<std::vector<exprt>> &m)
+{
+  raise_linalg(
+    "LinAlgError",
+    "Array must not contain infs or NaNs",
+    not_exprt(entries_finite(m)));
+  const exprt scale = entry_scale(m);
+  const exprt tolerance = from_double(lapack_tolerance, double_type());
+  const exprt base =
+    ieee_op("ieee_add", scale, from_double(1.0, double_type()));
+  const exprt coefficient_scale = product(
+    {from_double(1024.0, double_type()), tolerance, base, base, base, base});
+  const exprt excused = any_not_finite({scale, coefficient_scale});
+  std::vector<complex_exprt> roots;
+  for (std::size_t i = 0; i < 4; ++i)
+    roots.emplace_back(
+      lapack_value(0.0, INFINITY), lapack_value(0.0, INFINITY));
+
+  exprt::operandst shape;
+  const exprt zero = from_double(0.0, double_type());
+  for (std::size_t pair = 0; pair < 2; ++pair)
+  {
+    const std::size_t first = 2 * pair, second = first + 1;
+    const exprt conjugate = nondet_bool();
+    shape.push_back(if_exprt(
+      conjugate,
+      and_exprt(
+        equality_exprt(roots[second].first, roots[first].first),
+        and_exprt(
+          equality_exprt(
+            roots[second].second, negate_double(roots[first].second)),
+          binary_relation_exprt(roots[first].second, ">=", zero))),
+      and_exprt(
+        equality_exprt(roots[first].second, zero),
+        equality_exprt(roots[second].second, zero))));
+  }
+  code_assumet root_shape{and_exprt(shape)};
+  root_shape.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(root_shape);
+
+  const exprt root_bound =
+    ieee_op("ieee_mul", from_double(2.0, double_type()), base);
+  for (const auto &[real, imag] : roots)
+  {
+    code_assumet bounded{or_exprt(
+      excused,
+      and_exprt(
+        binary_relation_exprt(abs_double(real), "<=", root_bound),
+        binary_relation_exprt(abs_double(imag), "<=", root_bound)))};
+    bounded.location() = converter_.get_location_from_decl(call_);
+    converter_.add_instruction(bounded);
+  }
+
+  for (std::size_t order = 1; order <= 4; ++order)
+  {
+    const complex_exprt computed = elementary_symmetric(roots, order);
+    const exprt target = principal_minor_sum(m, order);
+    exprt bound = coefficient_scale;
+    for (std::size_t i = order; i < 4; ++i)
+      bound = ieee_op("ieee_div", bound, base);
+    assume_near(ieee_op("ieee_sub", computed.first, target), bound, excused);
+    assume_near(computed.second, bound, excused);
+  }
+  return roots;
+}
+
 // The eigenvalues of a 3x3 matrix known only at run time, as (real, imag)
 // pairs: a real eigenvalue t (a real 3x3 matrix always has one) and the two
 // roots of the quadratic that deflating it leaves, a real pair or a
@@ -8580,8 +8726,11 @@ exprt numpy_call_expr::runtime_linalg(
   if (m.empty())
     reject_linalg_operand(function);
   const runtime_route route = runtime_route_of(function);
-  const std::string limit = std::to_string(largest_runtime_order);
-  if (std::max(m.size(), m[0].size()) > largest_runtime_order)
+  const std::size_t route_limit = route == runtime_route::eigenvalues
+                                    ? largest_runtime_order + 1
+                                    : largest_runtime_order;
+  const std::string limit = std::to_string(route_limit);
+  if (std::max(m.size(), m[0].size()) > route_limit)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
       " supports only run-time matrices up to " + limit + "x" + limit);
@@ -8612,6 +8761,13 @@ exprt numpy_call_expr::runtime_decomposition(
   if (route == runtime_route::singular_values)
     return m.size() == 2 && m[0].size() == 2 ? runtime_singular_values(m)
                                              : runtime_singular_values_of(m);
+  if (route == runtime_route::eigenvalues && m.size() == 4)
+  {
+    std::vector<exprt> values;
+    for (const auto &[re, im] : runtime_eigenvalues_4x4(m))
+      values.push_back(make_complex(re, im));
+    return complex_array(values);
+  }
   if (m.size() == 1)
     throw std::runtime_error(
       "TypeError: numpy.linalg." + function +
