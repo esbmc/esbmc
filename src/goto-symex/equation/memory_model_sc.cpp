@@ -682,6 +682,11 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
   if (is_false(common))
     return;
   std::vector<expr2tc> adjacent{common, or2tc(before(a, b), before(b, a))};
+  // An access through a pointer touches only the object it reaches.
+  for (size_t access : {a, b})
+    if (const expr2tc &touches = events[access].step->original_rhs;
+        !is_nil_expr(touches))
+      adjacent.push_back(touches);
   // An undone lock orders nothing, so both accesses must have happened, in an
   // execution that reaches no cut.
   if (deadlocks)
