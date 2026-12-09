@@ -8727,7 +8727,9 @@ void python_converter::get_var_assign(
       get_typechecker().cache_annotation_types(
         *lhs_symbol, ast_node["annotation"]);
 
-    if (type_assertions_enabled() && lhs_symbol)
+    // The annotation of `l` describes `l`, not an element `l[i] = v` stores.
+    if (
+      type_assertions_enabled() && lhs_symbol && target["_type"] != "Subscript")
     {
       auto &tc = get_typechecker();
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());
