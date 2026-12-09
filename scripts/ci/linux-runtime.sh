@@ -11,6 +11,7 @@ RUNTIME_PACKAGES=(
   z3            # z3_binary capability, bitwuzllob and neurosym suites
   default-jdk   # Jimple frontend
   g++-multilib  # --32 and host C++ headers
+  libboost-program-options-dev  # esbmc-cpp/cpp/boost_system_header
 )
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
