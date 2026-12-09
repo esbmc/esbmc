@@ -8720,6 +8720,7 @@ numpy_call_expr::runtime_route_of(const std::string &function) const
 
 // The largest order of a run-time matrix any route models.
 constexpr std::size_t largest_runtime_order = 3;
+constexpr std::size_t largest_runtime_spectrum_order = 4;
 
 // The run-time routes, each over matrices of its own bounded order.
 exprt numpy_call_expr::runtime_linalg(
@@ -8732,7 +8733,7 @@ exprt numpy_call_expr::runtime_linalg(
   const runtime_route route = runtime_route_of(function);
   const std::size_t route_limit = route == runtime_route::eigenvalues ||
                                       route == runtime_route::singular_values
-                                    ? largest_runtime_order + 1
+                                    ? largest_runtime_spectrum_order
                                     : largest_runtime_order;
   const std::string limit = std::to_string(route_limit);
   if (std::max(m.size(), m[0].size()) > route_limit)
