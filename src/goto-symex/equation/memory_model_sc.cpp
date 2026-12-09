@@ -129,11 +129,27 @@ expr2tc rebase(expr2tc footprint, const expr2tc &value)
   }
   *e = value;
   if (outer && is_byte_view(*outer))
-    *outer = byte_extract2tc(
-      (*outer)->type,
-      value,
-      to_index2t(*outer).index,
-      config.ansi_c.endianess == configt::ansi_ct::IS_BIG_ENDIAN);
+  {
+    // Bytes of the array itself: the solver takes no byte_extract of an array.
+    const expr2tc &first = to_index2t(*outer).index;
+    const bool big = config.ansi_c.endianess == configt::ansi_ct::IS_BIG_ENDIAN;
+    const BigInt size = type_byte_size((*outer)->type);
+    expr2tc bytes;
+    for (BigInt k = 0; k < size; ++k)
+    {
+      const expr2tc byte = bitcast2tc(
+        get_uint8_type(),
+        index2tc(
+          to_array_type(value->type).subtype,
+          value,
+          add2tc(first->type, first, constant_int2tc(first->type, k))));
+      const type2tc width = get_uint_type((k.to_uint64() + 1) * 8);
+      bytes = !bytes ? byte
+              : big  ? concat2tc(width, bytes, byte)
+                     : concat2tc(width, byte, bytes);
+    }
+    *outer = bitcast2tc((*outer)->type, bytes);
+  }
   return footprint;
 }
 } // namespace
