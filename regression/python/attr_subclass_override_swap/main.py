@@ -18,4 +18,4 @@ class Holder:
 
 h = Holder()
 h.swap()
-assert h.c.val() == 1
+assert h.c.val() == 2

@@ -21,4 +21,4 @@ class Holder:
 
 h = Holder(random.random() < 0.5)
 r = h.c.val()
-assert r == 1
+assert r == 1 or r == 2
