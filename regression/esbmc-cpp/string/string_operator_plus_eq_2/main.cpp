@@ -11,7 +11,7 @@ int main ()
   str1 = "Test string: ";   // c-string
   str2 = 'x';               // single character
   str1 += str2;
-  str3 = ", y, " + 'z';
+  str3 = string(", y, ") + 'z';
   str1 += str3;
 
   assert(str1 == "Test string: x, y, z"); //added
