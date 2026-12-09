@@ -560,6 +560,10 @@ public:
    *  it was not one. */
   void share_heap_object(const irep_idt &heap);
 
+  /** --partial-order: share the heap objects \p value may point to, as it is
+   *  stored in an event object where another thread can load it (#11730). */
+  void share_stored_heap_objects(const expr2tc &value);
+
   /** --partial-order: if \p instruction is a pthread_create whose argument
    *  is a pointer, share the heap objects it may point to. Aborts if it may
    *  point to anything but null, a heap object or an event object. */
