@@ -559,16 +559,16 @@ inline std::string instance_method_kind(
   unsigned depth)
 {
   if (
-    !module_body.is_array() || callee.size() <= leaf.size() + 1 ||
+    callee.size() <= leaf.size() + 1 ||
     !call.value("args", nlohmann::json::array()).empty())
     return "";
   const nlohmann::json *bound = module_instance_value(
     module_body, callee.substr(0, callee.size() - leaf.size() - 1));
-  if (
-    !bound || bound->value("_type", "") != "Call" ||
-    (*bound)["func"].value("_type", "") != "Name")
+  if (!bound)
     return "";
-  const std::string cls = (*bound)["func"].value("id", "");
+  // Only a `C(args)` call has a `func` with an `id`; own_method finds no "".
+  const std::string cls =
+    bound->value("func", nlohmann::json::object()).value("id", "");
   const nlohmann::json *init = own_method(module_body, cls, "__init__");
   const nlohmann::json *method = own_method(module_body, cls, leaf);
   if (!init || !method)

@@ -1266,20 +1266,8 @@ exprt dynamic_type_handler::handle_comparison(
     return op == "NotEq" ? build_not(equal) : equal;
   }
 
-  // A tagged value is never None, so it equals an Optional only when the
-  // Optional holds an equal value (#11153).
+  const exprt &tagged = lhs_tagged ? lhs : rhs;
   const exprt &other = lhs_tagged ? rhs : lhs;
-  if (
-    !ordered && type_utils::is_optional_struct(other.type()) &&
-    (other.is_symbol() || other.id() == "member"))
-  {
-    const exprt &tagged = lhs_tagged ? lhs : rhs;
-    const exprt equal = build_and(
-      build_not(build_member(other, "is_none", bool_type())),
-      build_eq_literal(tagged, converter_.unwrap_optional_if_needed(other)));
-    return op == "NotEq" ? build_not(equal) : equal;
-  }
-
   if (ordered)
   {
     // Comparison isn't symmetric like ==, so a literal on the left (e.g.
@@ -1287,14 +1275,20 @@ exprt dynamic_type_handler::handle_comparison(
     static const std::unordered_map<std::string, std::string> mirrored_op = {
       {"Lt", "Gt"}, {"Gt", "Lt"}, {"LtE", "GtE"}, {"GtE", "LtE"}};
     const std::string effective_op = lhs_tagged ? op : mirrored_op.at(op);
-    return lhs_tagged ? build_ordered_literal(effective_op, lhs, rhs)
-                      : build_ordered_literal(effective_op, rhs, lhs);
+    return build_ordered_literal(effective_op, tagged, other);
   }
 
-  exprt result =
-    lhs_tagged ? build_eq_literal(lhs, rhs) : build_eq_literal(rhs, lhs);
-
-  return op == "NotEq" ? build_not(result) : result;
+  // A tagged value is never None, so it equals an Optional only when the
+  // Optional holds an equal value (#11153).
+  const bool optional_other = type_utils::is_optional_struct(other.type()) &&
+                              (other.is_symbol() || other.id() == "member");
+  const exprt equal =
+    optional_other
+      ? build_and(
+          build_not(build_member(other, "is_none", bool_type())),
+          build_eq_literal(tagged, converter_.unwrap_optional_if_needed(other)))
+      : build_eq_literal(tagged, other);
+  return op == "NotEq" ? build_not(equal) : equal;
 }
 
 exprt dynamic_type_handler::build_ordered_literal(
