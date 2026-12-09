@@ -324,15 +324,22 @@ void memory_model_sct::block_on_halted_joins(
         step.cond_neg = and2tc(not2tc(now), step.cond_neg);
       continue;
     }
-    // A join that never returns blocks from the join itself.
-    if (step.type == symex_targett::JOIN)
+    switch (step.type)
+    {
+    case symex_targett::JOIN:
+      // A join that never returns blocks from the join itself.
       for (const auto &[names, k] : joined(step))
         now = or2tc(now, conjunction({step.guard, names, h.never_ends(k)}));
-    step.guard = and2tc(step.guard, not2tc(now));
-    // A thread spawned after its spawner blocks never starts (#11730).
-    // Symex records the spawned thread's steps after the spawn.
-    if (step.type == symex_targett::SPAWN)
+      break;
+    case symex_targett::SPAWN:
+      // A thread spawned after its spawner blocks never starts (#11730).
+      // Symex records the spawned thread's steps after the spawn.
       blocked.emplace(thread_of(step), now);
+      break;
+    default:
+      break;
+    }
+    step.guard = and2tc(step.guard, not2tc(now));
   }
 }
 
