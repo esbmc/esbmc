@@ -809,34 +809,55 @@ static bool is_address_table_element(const expr2tc &e)
   return is_constant_address_of(from);
 }
 
-bool is_address_table(const expr2tc &e)
+/// The address element of @p element: itself, or member @p field of a struct
+/// literal, nil for any other expression.
+static expr2tc
+table_element(const expr2tc &element, std::optional<unsigned> field)
+{
+  if (!field)
+    return element;
+  if (!is_constant_struct2t(element))
+    return expr2tc();
+  const auto &members = to_constant_struct2t(element).datatype_members;
+  return *field < members.size() ? members[*field] : expr2tc();
+}
+
+bool is_address_table(const expr2tc &e, std::optional<unsigned> field)
 {
   if (config.ansi_c.cheri != configt::ansi_ct::CHERI_OFF)
     return false;
   if (!is_array_type(e) || is_nil_expr(to_array_type(e->type).array_size))
     return false;
+  const type2tc &subtype = to_array_type(e->type).subtype;
   if (
-    to_array_type(e->type).subtype->get_width() !=
-    config.ansi_c.pointer_width())
+    field ? !is_struct_type(subtype)
+          : subtype->get_width() != config.ansi_c.pointer_width())
     return false;
+  const auto ok = [&field](const expr2tc &m) {
+    const expr2tc el = table_element(m, field);
+    return !is_nil_expr(el) &&
+           el->type->get_width() == config.ansi_c.pointer_width() &&
+           is_address_table_element(el);
+  };
   if (is_constant_array2t(e))
   {
     const auto &members = to_constant_array2t(e).datatype_members;
-    return std::all_of(members.begin(), members.end(), [](const expr2tc &m) {
-      return is_address_table_element(m);
-    });
+    return std::all_of(members.begin(), members.end(), ok);
   }
   if (is_constant_array_of2t(e))
-    return is_address_table_element(to_constant_array_of2t(e).initializer);
+    return ok(to_constant_array_of2t(e).initializer);
   if (is_with2t(e))
-    return is_address_table_element(to_with2t(e).update_value) &&
-           is_address_table(to_with2t(e).source_value);
+    return ok(to_with2t(e).update_value) &&
+           is_address_table(to_with2t(e).source_value, field);
   return false;
 }
 
-static expr2tc
-address_as_pointer(const type2tc &pointer_type, const expr2tc &element)
+static expr2tc address_as_pointer(
+  const type2tc &pointer_type,
+  const expr2tc &table_member,
+  std::optional<unsigned> field)
 {
+  const expr2tc element = table_element(table_member, field);
   if (is_constant_int2t(element))
     return gen_zero(pointer_type);
   if (!is_typecast2t(element))
@@ -848,10 +869,12 @@ address_as_pointer(const type2tc &pointer_type, const expr2tc &element)
                                        : typecast2tc(pointer_type, address);
 }
 
-expr2tc
-address_table_as_pointers(const type2tc &pointer_type, const expr2tc &table)
+expr2tc address_table_as_pointers(
+  const type2tc &pointer_type,
+  const expr2tc &table,
+  std::optional<unsigned> field)
 {
-  if (!is_address_table(table))
+  if (!is_address_table(table, field))
     return expr2tc();
   const array_type2t &old_type = to_array_type(table->type);
   type2tc type =
@@ -861,19 +884,51 @@ address_table_as_pointers(const type2tc &pointer_type, const expr2tc &table)
   {
     std::vector<expr2tc> members;
     for (const expr2tc &m : to_constant_array2t(table).datatype_members)
-      members.push_back(address_as_pointer(pointer_type, m));
+      members.push_back(address_as_pointer(pointer_type, m, field));
     return constant_array2tc(type, members);
   }
   if (is_constant_array_of2t(table))
     return constant_array_of2tc(
       type,
       address_as_pointer(
-        pointer_type, to_constant_array_of2t(table).initializer));
+        pointer_type, to_constant_array_of2t(table).initializer, field));
 
   const with2t &w = to_with2t(table);
   return with2tc(
     type,
-    address_table_as_pointers(pointer_type, w.source_value),
+    address_table_as_pointers(pointer_type, w.source_value, field),
     w.update_field,
-    address_as_pointer(pointer_type, w.update_value));
+    address_as_pointer(pointer_type, w.update_value, field));
+}
+
+const index2t *
+address_table_index_read(const expr2tc &e, std::optional<unsigned> &field)
+{
+  const expr2tc *r = &e;
+  if (is_member2t(e))
+    r = &to_member2t(e).source_value;
+  if (!is_index2t(*r) || !is_array_type(to_index2t(*r).source_value->type))
+    return nullptr;
+  if (is_member2t(e))
+  {
+    field = struct_union_get_component_number(
+      to_array_type(to_index2t(*r).source_value->type).subtype,
+      to_member2t(e).member);
+    if (!field)
+      return nullptr;
+  }
+  return &to_index2t(*r);
+}
+
+expr2tc
+address_table_read_as_pointers(const type2tc &pointer_type, const expr2tc &e)
+{
+  std::optional<unsigned> field;
+  const index2t *read = address_table_index_read(e, field);
+  if (!read)
+    return expr2tc();
+  const expr2tc table =
+    address_table_as_pointers(pointer_type, read->source_value, field);
+  return is_nil_expr(table) ? table
+                            : index2tc(pointer_type, table, read->index);
 }

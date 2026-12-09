@@ -606,50 +606,81 @@ exprt string_builder::build_runtime_str_conversion_call(
   return build_call_expr(*fn_symbol, gen_pointer_type(char_type()), {arg_expr});
 }
 
-exprt string_builder::build_runtime_str_join_call(
-  const exprt &separator,
-  const exprt &list_expr)
+const symbolt &string_builder::char_ptr_model_function(
+  const std::string &fn_name,
+  const std::vector<typet> &arg_types)
 {
-  const std::string fn_name = "__python_str_join";
   const std::string func_symbol_id = "c:@F@" + fn_name;
-  const typet char_ptr = gen_pointer_type(char_type());
+  if (const symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id))
+    return *fn_symbol;
+
+  symbolt new_symbol;
+  new_symbol.name = fn_name;
+  new_symbol.id = func_symbol_id;
+  new_symbol.mode = "C";
+  new_symbol.is_extern = true;
+  code_typet fn_type;
+  fn_type.return_type() = gen_pointer_type(char_type());
+  for (const typet &arg_type : arg_types)
+    fn_type.arguments().push_back(code_typet::argumentt(arg_type));
+  new_symbol.set_type(migrate_type(fn_type));
+  get_symbol_table().add(new_symbol);
+  return *get_symbol_table().find_symbol(func_symbol_id);
+}
+
+exprt string_builder::list_model_argument(const exprt &list_expr)
+{
   const typet list_ptr = get_type_handler().get_list_type();
-
-  symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  if (!fn_symbol)
-  {
-    symbolt new_symbol;
-    new_symbol.name = fn_name;
-    new_symbol.id = func_symbol_id;
-    new_symbol.mode = "C";
-    new_symbol.is_extern = true;
-
-    code_typet fn_type;
-    fn_type.return_type() = char_ptr;
-    fn_type.arguments().push_back(code_typet::argumentt(char_ptr));
-    fn_type.arguments().push_back(code_typet::argumentt(list_ptr));
-    for (int i = 0; i < 3; ++i)
-      fn_type.arguments().push_back(code_typet::argumentt(size_type()));
-    new_symbol.set_type(migrate_type(fn_type));
-
-    get_symbol_table().add(new_symbol);
-    fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  }
-
-  exprt sep_arg = str_handler_->get_array_base_address(separator);
-
   exprt list_arg =
     list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr);
   if (list_arg.type() != list_ptr)
     list_arg = build_typecast(list_arg, list_ptr);
+  return list_arg;
+}
+
+exprt string_builder::build_runtime_str_join_call(
+  const exprt &separator,
+  const exprt &list_expr)
+{
+  const typet char_ptr = gen_pointer_type(char_type());
+  const symbolt &fn_symbol = char_ptr_model_function(
+    "__python_str_join",
+    {char_ptr,
+     get_type_handler().get_list_type(),
+     size_type(),
+     size_type(),
+     size_type()});
 
   const type_handler &types = get_type_handler();
   return build_call_expr(
-    *fn_symbol,
+    fn_symbol,
     char_ptr,
-    {sep_arg,
-     list_arg,
+    {str_handler_->get_array_base_address(separator),
+     list_model_argument(list_expr),
      types.tagged_scalar_type_id(long_long_int_type()),
      types.tagged_scalar_type_id(double_type()),
      types.tagged_scalar_type_id(bool_type())});
+}
+
+exprt string_builder::build_runtime_list_repr_call(const exprt &list_expr)
+{
+  const symbolt &fn_symbol = char_ptr_model_function(
+    "__python_list_repr",
+    {get_type_handler().get_list_type(),
+     size_type(),
+     size_type(),
+     size_type(),
+     size_type(),
+     size_type()});
+
+  const type_handler &types = get_type_handler();
+  return build_call_expr(
+    fn_symbol,
+    gen_pointer_type(char_type()),
+    {list_model_argument(list_expr),
+     types.tagged_scalar_type_id(long_long_int_type()),
+     types.tagged_scalar_type_id(double_type()),
+     types.tagged_scalar_type_id(bool_type()),
+     types.tagged_scalar_type_id(types.get_typet("str", 0)),
+     from_integer(string_handler::nondet_str_buffer_size(), size_type())});
 }

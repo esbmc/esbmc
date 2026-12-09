@@ -802,6 +802,8 @@ public:
 
   exprt once_bound_int(const nlohmann::json &node, const exprt &value) const;
 
+  static std::string extract_class_name_from_tag(const std::string &tag_name);
+
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
   // operand is evaluated, also inside an and/or tail or a while test.
@@ -1195,8 +1197,6 @@ private:
   typet clean_attribute_type(const typet &attr_type);
 
   std::string create_normalized_self_key(const std::string &class_tag);
-
-  std::string extract_class_name_from_tag(const std::string &tag_name);
 
   /// The class-level symbol for `attr_name` on `class_name` or one of its
   /// direct bases, or null if none is declared.

@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-08; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-09; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -41,8 +41,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
   so no R52 residual remains.
-- Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure is ESBMC's
-  empty bundled `boost/config.hpp` (§15 M9, WI-4 re-measured 2026-12-03).
+- Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure was ESBMC's
+  empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -12921,6 +12921,21 @@ the 60 s gate, and WI-4 keeps its accept-the-negative-result branch (Tier A).
 Not done: where symex spends the time (the `find` path through immer's HAMT),
 peak RSS, Bitwuzla, a driver that never constructs the map.
 
+### M9 (WI-4, the bundled Boost stubs removed) — 2026-12-09
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, Boost 1.83, LLVM 18, master
+`6ff860fee`. The two-line `#include <boost/program_options/errors.hpp>` file of
+2026-12-03 still gave `PARSING ERROR` on master. `src/cpp/library/boost` held
+only empty include guards and `config/*` copies (1,040 lines, no definitions),
+served ahead of the system headers, so every `#include <boost/...>` lost its
+macros. The tree is deleted. The same file now gives `VERIFICATION SUCCESSFUL`
+(20 properties); `boost_system_header` pins it and needs the host's Boost
+headers, which an ESBMC build already requires. `github_6063*`,
+`placeholders_distinct_types` and `github_5905_sol_standalone` pass, and 660 of
+1,045 `esbmc-cpp/cpp` tests ran with no failure before the 10-minute cap. This
+does not move WI-4's gate: the driver still stops at immer's HAMT (2026-12-05).
+Not run: Bitwuzla, the rest of the corpus, SV-COMP.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -14110,6 +14125,20 @@ reduction in constant is a store that does not build the size-M value, which is
 item 2's design and is not started. Nothing in the engine changed. Not done:
 item 2, `altera_jtaguart`, Bitwuzla, SV-COMP, the Mode C proof.
 
+**Item 2, re-measured on master (2026-12-09, Linux x86-64, Release, Z3 4.8.12,
+Ubuntu 24.04, LLVM 18, 4 cores, master `bd7d54252`; the build needs
+`-DENABLE_BUNDLE_LIBC_32BIT=Off -DENABLE_PYTHON_FRONTEND=Off` and
+`apt-get install libz3-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev
+libboost-*-dev bison flex`).** Probe from `scripts/perf/s9785_probe.py` (eight
+stores, 40 assignments), `--no-pointer-check --no-bounds-check
+--no-align-check --no-slice --unwind 1 --smt-formula-only`, one run each.
+"Symex completed" / "Encoding to solver", `int` M = 128 / 256 / 512 / 1024:
+0.17 / 0.36 / 0.94 / 2.46 s and 0.08 / 0.21 / 0.42 / 1.08 s. `arr`: 1.27 / 2.96
+/ 6.98 / 16.3 s and 0.79 / 1.90 / 4.41 / 9.81 s. Growth per doubling is x2.1 to
+x2.7, as on 2026-12-07. Q5 stays open and nothing in the engine changed; no
+other Q item was free (Q1 to Q4 closed, Q6 has #11724 open, Q7 waits on its
+SV-COMP run). Not done: item 2, Bitwuzla, SV-COMP, the Mode C proof.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14558,6 +14587,25 @@ github_9785_(push|formula)|github_2673` pass; `ctest -L 'esbmc/'`, cut at the
 which need Boolector. Not done: run times, Bitwuzla, SV-COMP, the full corpus,
 the Mode C proof of the new branches. A table element that is any other
 expression still builds the chain.
+
+**The fold, widened to a member of a struct array (2026-12-08, Linux x86-64,
+Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `fa620b778`).** The previous
+entry's fix. `is_address_table` takes an optional member number: the array's
+elements are then struct literals and the table is that member of each.
+`address_table_read_as_pointers` rewrites `(T *)t[i].m` as a read of the
+pointer table, and `is_address_table_read` carries `t[i].m` like `t[i]`; the
+struct update must be a literal, so a `with` of a `with` on one element is still
+not a table. Probe: `struct S { uintptr_t a; } t[N]` global, `t[k].a =
+(uintptr_t)&g_k`, C blocks `(int *)t[nondet % N].a` cast back to `uintptr_t`,
+`--no-slice` and the three flags of section 16.6, whole-process wall time, one
+run each, master / change, N, C = 8, 4 / 16, 4 / 16, 8: 7.1 / 0.85 s, 18.5 /
+2.3 s, 57.0 / 10.8 s; all `VERIFICATION SUCCESSFUL` both ways.
+`q6_uintptr_struct_member_formula` has 41 `int_to_ptr` lines on master and 0
+with the change, and fails its regex on master. `q6_uintptr_struct_member{,_fail}`
+and `_stale_fail` keep their verdicts on both. The 88 tests matching `q6_|q5_|
+ptr_roundtrip|ptr_int|intptr|github_9221|github_9785_(push|formula)|github_2673|
+struct_arm` pass. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof
+of the new branches.
 
 **An address table inside a struct array is not reached (2026-12-08, Linux
 x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master `bd7d54252`).** Probes

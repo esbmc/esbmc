@@ -1205,9 +1205,41 @@ std::string python_converter::user_class_of(const typet &type)
   return json_utils::is_class(name, *ast_json) ? name : "";
 }
 
+/// A method of @p derived, or of a class between it and @p base, that @p base
+/// also defines, or "". `__init__` is left out: a constructor call runs its own
+/// class's.
+static std::string overridden_method(
+  const nlohmann::json &body,
+  const std::string &derived,
+  const std::string &base)
+{
+  if (derived == base)
+    return "";
+  const nlohmann::json cls = json_utils::find_class(body, derived);
+  if (cls.empty())
+    return "";
+  for (const auto &stmt : cls["body"])
+  {
+    const std::string name = stmt.value("name", "");
+    if (
+      stmt.value("_type", "") == "FunctionDef" && name != "__init__" &&
+      json_utils::class_defines_method(body, base, name))
+      return name;
+  }
+  for (const auto &parent : cls["bases"])
+  {
+    const std::string found =
+      overridden_method(body, parent.value("id", ""), base);
+    if (!found.empty())
+      return found;
+  }
+  return "";
+}
+
 /// An attribute is typed by the class of the instance it first holds, so
 /// storing an instance of an unrelated class would read one class's storage
-/// as the other's (#8461).
+/// as the other's (#8461). A method call through it resolves against that
+/// class, so a subclass that overrides one is refused too (#10352).
 void python_converter::reject_attribute_class_change(
   const exprt &lhs,
   const exprt &rhs,
@@ -1221,10 +1253,21 @@ void python_converter::reject_attribute_class_change(
     is_ctor_call
       ? get_typechecker().get_constructor_name(ast_node["value"]["func"])
       : user_class_of(rhs.type());
-  if (
-    held.empty() || !json_utils::is_class(assigned, *ast_json) ||
-    type_handler_.class_derives_from(assigned, held))
+  if (held.empty() || !json_utils::is_class(assigned, *ast_json))
     return;
+  if (type_handler_.class_derives_from(assigned, held))
+  {
+    const std::string method =
+      overridden_method((*ast_json)["body"], assigned, held);
+    if (method.empty())
+      return;
+    throw std::runtime_error(
+      "unsupported: attribute '" + lhs.component_name().as_string() +
+      "' holds a '" + held + "' and is assigned a '" + assigned +
+      "', which overrides '" + method +
+      "'; a method call through the attribute would run the '" + held +
+      "' one");
+  }
   throw std::runtime_error(
     "unsupported: attribute '" + lhs.component_name().as_string() +
     "' holds a '" + held + "' and is assigned a '" + assigned +
@@ -7354,8 +7397,17 @@ bool python_converter::try_tagged_var_assign(
   {
     const locationt location = get_location_from_decl(ast_node);
     // A call runs first, so the tag holds its result rather than the call.
-    const exprt rhs = store_call_result(
+    exprt rhs = store_call_result(
       get_expr(ast_node["value"]), location, "$tag_call$", &target_block);
+    // A value that raises, such as a missing str method, binds nothing.
+    if (rhs.statement() == "cpp-throw")
+    {
+      rhs.location() = location;
+      codet raise("expression");
+      raise.copy_to_operands(rhs);
+      target_block.copy_to_operands(raise);
+      return true;
+    }
     const bool on_spine = !is_attribute && current_class_name_.empty() &&
                           loop_body_depth_ == 0 &&
                           block_nesting_ == function_body_depth_ + 1;
@@ -8723,11 +8775,12 @@ void python_converter::get_var_assign(
 
     lhs = create_lhs_expression(target, lhs_symbol, location_begin);
 
-    if (lhs_symbol && ast_node.contains("annotation"))
+    if (ast_node.contains("annotation"))
       get_typechecker().cache_annotation_types(
         *lhs_symbol, ast_node["annotation"]);
 
-    if (type_assertions_enabled() && lhs_symbol)
+    // The annotation of `l` describes `l`, not an element `l[i] = v` stores.
+    if (type_assertions_enabled() && target["_type"] != "Subscript")
     {
       auto &tc = get_typechecker();
       annotation_types = tc.get_annotation_types(lhs_symbol->id.as_string());

@@ -600,6 +600,11 @@ exprt python_converter::none_flag_of_attribute(const exprt &operand) const
   const std::string attr = member.get_component_name().as_string();
   if (!none_flagged_attributes_.count(attr))
     return nil_exprt();
+  // The set is keyed by name, and a class copy may keep `attr` Optional.
+  const typet &owner = ns.follow(member.struct_op().type());
+  if (
+    !owner.is_struct() || !to_struct_type(owner).has_component(attr + "$none"))
+    return nil_exprt();
   return member_exprt(member.struct_op(), attr + "$none", bool_type());
 }
 

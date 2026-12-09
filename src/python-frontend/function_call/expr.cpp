@@ -1372,6 +1372,14 @@ exprt function_call_expr::handle_bytes_constructor(
     "constant integers is supported");
 }
 
+// A type convert_to_string renders: scalars, strings and lists.
+static bool is_stringifiable_type(const type_handler &th, const typet &t)
+{
+  return t.is_bool() || type_utils::is_integer_type(t) || t.is_floatbv() ||
+         type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
+         t == th.get_list_type();
+}
+
 exprt function_call_expr::build_constant_from_arg() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -1792,10 +1800,7 @@ exprt function_call_expr::build_constant_from_arg() const
       // char array literal and dispatches non-constants to the matching
       // __python_*_to_str operational model. Strings flow through unchanged.
       const typet &vt = value_expr.type();
-      if (
-        vt.is_bool() || type_utils::is_integer_type(vt) || vt.is_floatbv() ||
-        type_utils::is_string_type(vt) ||
-        type_handler_.is_tagged_scalar_type(vt))
+      if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
     }
 
@@ -7559,6 +7564,15 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     }
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
+    // The reversed() models read an int, float or str element; any other
+    // element, such as a tuple, is copied as it is.
+    if (
+      func_name == "reversed" && !elem_type.is_nil() &&
+      !elem_type.is_floatbv() && !type_utils::is_integer_type(elem_type) &&
+      !elem_type.is_bool() && !type_utils::is_string_type(elem_type))
+      return python_list(converter_, call_)
+        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
       actual_func_name += "_default";
@@ -7617,8 +7631,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
         }
       }
       if (
-        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
-        var_symbol->get_type().subtype().is_code())
+        !resolved && is_pointer_type(var_type) &&
+        is_code_type(to_pointer_type(var_type).subtype))
       {
         call.type() =
           to_code_type(var_symbol->get_type().subtype()).return_type();
@@ -8763,6 +8777,20 @@ exprt function_call_expr::size_of_aggregate(
     function_id_.get_function() == "strlen" &&
     converter_.is_user_class_pointer(arg.type()))
     return len_of_instance(arg, location);
+  // strlen's scan has no bound when the NUL position is symbolic, as in
+  // str(n) for a symbolic n; this one stops at the object's end (#10395).
+  const symbolt *str_len_sym = converter_.find_symbol("c:@F@__python_str_len");
+  if (
+    function_id_.get_function() == "strlen" && str_len_sym && !arg.is_code() &&
+    arg.type().is_pointer() && arg.type().subtype() == char_type())
+  {
+    code_function_callt str_len_call;
+    str_len_call.function() = build_symbol(*str_len_sym);
+    str_len_call.arguments().push_back(arg);
+    str_len_call.type() = long_long_int_type();
+    str_len_call.location() = location;
+    return str_len_call;
+  }
   return nil_exprt();
 }
 

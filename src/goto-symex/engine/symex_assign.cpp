@@ -980,6 +980,9 @@ void goto_symext::symex_assign_union(
 {
   // For unions, assign through the active member
   const constant_union2t &the_union = to_constant_union2t(lhs);
+  // A member-less union has no active member to assign (#7498).
+  if (the_union.datatype_members.empty())
+    return;
   const expr2tc &lhs_memb = the_union.datatype_members[0];
   expr2tc rhs_memb = member2tc(lhs_memb->type, rhs, the_union.init_field);
 

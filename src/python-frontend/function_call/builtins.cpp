@@ -113,11 +113,11 @@ exprt function_call_expr::handle_input() const
     max_str_length,
     converter_.get_location_from_decl(call_));
 
-  exprt term_pos =
-    build_index(build_symbol(input_sym), build_symbol(len_sym), char_type());
-  code_assignt term_assign(term_pos, from_integer(0, char_type()));
-  term_assign.location() = converter_.get_location_from_decl(call_);
-  converter_.add_instruction(term_assign);
+  converter_.get_string_handler().assume_nul_at(
+    build_symbol(input_sym),
+    build_symbol(len_sym),
+    max_str_length,
+    converter_.get_location_from_decl(call_));
   converter_.get_string_handler().assume_no_nul_before(
     build_symbol(input_sym),
     build_symbol(len_sym),

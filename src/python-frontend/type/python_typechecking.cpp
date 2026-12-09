@@ -182,33 +182,32 @@ exprt python_typechecking::build_isinstance_check(
   return migrate_expr_back(isinstance2tc(value2, type2));
 }
 
+exprt python_typechecking::optional_struct(const exprt &value_expr) const
+{
+  const namespacet &ns = converter_.name_space();
+  const typet resolved_type = ns.follow(value_expr.type());
+  if (type_utils::is_optional_struct(resolved_type))
+    return value_expr;
+  if (!resolved_type.is_pointer())
+    return nil_exprt();
+  const typet subtype = ns.follow(resolved_type.subtype());
+  return type_utils::is_optional_struct(subtype)
+           ? build_dereference(value_expr, subtype)
+           : nil_exprt();
+}
+
 exprt python_typechecking::build_none_check(const exprt &value_expr) const
 {
   const namespacet &ns = converter_.name_space();
   const typet &original_type = value_expr.type();
   typet resolved_type = ns.follow(original_type);
 
-  auto is_optional_struct = [](const typet &type) -> bool {
-    if (!type.is_struct())
-      return false;
-
-    const struct_typet &struct_type = to_struct_type(type);
-    const std::string &tag = struct_type.tag().as_string();
-    return tag.rfind("tag-Optional_", 0) == 0;
-  };
-
-  if (is_optional_struct(resolved_type))
-    return build_member(value_expr, "is_none", bool_type());
+  const exprt optional = optional_struct(value_expr);
+  if (!optional.is_nil())
+    return build_member(optional, "is_none", bool_type());
 
   if (resolved_type.is_pointer())
   {
-    typet subtype = ns.follow(resolved_type.subtype());
-    if (is_optional_struct(subtype))
-    {
-      exprt deref = build_dereference(value_expr, subtype);
-      return build_member(deref, "is_none", bool_type());
-    }
-
     // V.3: build the `value == NULL` check in IREP2. Keep the legacy
     // gen_zero(original_type) so the null-pointer constant is preserved
     // exactly (round-tripped through migrate), then compare in IREP2.
@@ -237,7 +236,19 @@ bool python_typechecking::build_type_assertion(
   if (effective_types.empty() && !should_skip_type_assertion(annotated_type))
     effective_types.push_back(annotated_type);
 
-  std::vector<exprt> checks;
+  // An Optional[T] holds its T in `value`; the struct itself is no T.
+  const namespacet &ns = converter_.name_space();
+  const exprt optional = optional_struct(value_expr);
+  const exprt held = optional.is_nil()
+                       ? value_expr
+                       : build_member(
+                           optional,
+                           "value",
+                           to_struct_type(ns.follow(optional.type()))
+                             .get_component("value")
+                             .type());
+
+  std::vector<expr2tc> checks;
   bool allow_none = false;
   for (const auto &type : effective_types)
   {
@@ -247,35 +258,30 @@ bool python_typechecking::build_type_assertion(
       continue;
     }
 
-    exprt isinstance_expr = build_isinstance_check(value_expr, type);
+    const typet followed = ns.follow(type);
+    const bool optional_type = type_utils::is_optional_struct(followed);
+    allow_none |= optional_type;
+    const typet &held_type =
+      optional_type ? to_struct_type(followed).get_component("value").type()
+                    : type;
+    exprt isinstance_expr = build_isinstance_check(held, held_type);
     if (!isinstance_expr.is_nil())
-      checks.push_back(isinstance_expr);
+      checks.push_back(migrate_expr(isinstance_expr));
   }
 
   if (allow_none)
   {
     exprt none_check = build_none_check(value_expr);
     if (!none_check.is_nil())
-      checks.push_back(none_check);
+      checks.push_back(migrate_expr(none_check));
   }
 
   if (checks.empty())
     return false;
 
-  // V.3: build the OR-fold of the type checks in IREP2, back-migrated once
-  // at the legacy code_assertt seam. Each check is migrated forward and the
-  // disjunction is composed with or2tc; operand order (assertion-so-far on
-  // the left, next check on the right) is preserved from the legacy fold.
-  expr2tc assertion2;
-  migrate_expr(checks.front(), assertion2);
-  for (size_t i = 1; i < checks.size(); ++i)
-  {
-    expr2tc check2;
-    migrate_expr(checks[i], check2);
-    assertion2 = or2tc(assertion2, check2);
-  }
-
-  out_assert = code_assertt(migrate_expr_back(assertion2));
+  // V.3: the OR-fold of the type checks is built in IREP2 and back-migrated
+  // once at the legacy code_assertt seam.
+  out_assert = code_assertt(migrate_expr_back(disjunction(checks)));
   out_assert.location() = location;
 
   if (!context_name.empty())
@@ -288,8 +294,8 @@ bool python_typechecking::build_type_assertion(
       if (annotated_type.id() == "struct")
       {
         const auto &struct_type = to_struct_type(annotated_type);
-        std::string tag = struct_type.tag().as_string();
-        type_label = tag.rfind("tag-", 0) == 0 ? tag.substr(4) : tag;
+        type_label = python_converter::extract_class_name_from_tag(
+          struct_type.tag().as_string());
       }
       else if (annotated_type.id() == "symbol")
       {

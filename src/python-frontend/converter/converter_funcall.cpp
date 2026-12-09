@@ -3018,8 +3018,6 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
 
-using python_frontend::has_side_effect;
-
 void python_converter::guard_tagged_callee(
   const exprt &call,
   const nlohmann::json &element)

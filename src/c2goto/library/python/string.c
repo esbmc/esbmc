@@ -41,6 +41,24 @@ __ESBMC_HIDE:;
   return max_len;
 }
 
+// len() of a str: the scan stops at the end of the object holding it, so a
+// str whose NUL position is symbolic, such as str(n) for a symbolic n, has a
+// bounded scan when its object size is concrete (#10395). With no NUL in the
+// object the read past it fails the check strlen's read would, and the path
+// ends there instead of scanning on.
+size_t __python_str_len(const char *s)
+{
+__ESBMC_HIDE:;
+  size_t room = __ESBMC_get_object_size(s) - (size_t)__ESBMC_POINTER_OFFSET(s);
+  for (size_t i = 0; i < room; ++i)
+    if (s[i] == '\0')
+      return i;
+  char past = s[room];
+  (void)past;
+  __ESBMC_assume(0);
+  return room;
+}
+
 // Python string isalpha - handles ASCII and common two-byte UTF-8 Latin
 // letters.
 _Bool __python_str_isalpha(const char *s)
@@ -1748,6 +1766,85 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+char *__python_int_to_str(long long v);
+char *__python_bool_to_str(_Bool b);
+char *__python_float_to_str(double v);
+
+// Appends `s` to `out` at `*pos`, keeping the last byte for the NUL; false
+// when it does not fit.
+static _Bool
+__python_repr_append(char *out, size_t *pos, size_t cap, const char *s)
+{
+__ESBMC_HIDE:;
+  for (size_t k = 0; s[k]; k++)
+  {
+    if (*pos + 1 >= cap)
+      return 0;
+    out[(*pos)++] = s[k];
+  }
+  return 1;
+}
+
+// An unconstrained str in a buffer of `size` bytes.
+static char *__python_unknown_str(size_t size)
+{
+__ESBMC_HIDE:;
+  char *s = __ESBMC_alloca(size);
+  s[size - 1] = '\0';
+  return s;
+}
+
+// Python repr() of a list, which str() of a list also is: each element's
+// repr, separated by ", ", in brackets, or in parentheses for a list built by
+// tuple(x). An element of any other type (None, a nested list, an object, an
+// int wider than 64 bits), or a result longer than the buffer, gives the
+// unconstrained string of `unknown_size` bytes a nondet str has.
+char *__python_list_repr(
+  const struct __ESBMC_PyListObj *l,
+  size_t int_type_id,
+  size_t float_type_id,
+  size_t bool_type_id,
+  size_t str_type_id,
+  size_t unknown_size)
+{
+__ESBMC_HIDE:;
+  const size_t cap = 512;
+  char *out = __ESBMC_alloca(cap);
+  size_t pos = 0;
+  const _Bool tuple = l->is_tuple;
+  out[pos++] = tuple ? '(' : '[';
+  for (size_t i = 0; i < l->size; i++)
+  {
+    if (i > 0 && !__python_repr_append(out, &pos, cap, ", "))
+      return __python_unknown_str(unknown_size);
+    const char *s;
+    if (!l->items)
+      s = __python_int_to_str(l->slot[i].v);
+    else
+    {
+      const PyObject *o = &l->items[i];
+      if (o->type_id == str_type_id)
+        s = __python_str_repr((const char *)o->value);
+      else if (o->type_id == bool_type_id)
+        s = __python_bool_to_str(*(const _Bool *)o->value);
+      else if (o->type_id == int_type_id && o->size == sizeof(long long))
+        s = __python_int_to_str(*(const long long *)o->value);
+      else if (o->type_id == float_type_id && o->size == sizeof(double))
+        s = __python_float_to_str(*(const double *)o->value);
+      else
+        return __python_unknown_str(unknown_size);
+    }
+    if (!__python_repr_append(out, &pos, cap, s))
+      return __python_unknown_str(unknown_size);
+  }
+  if (tuple && l->size == 1 && !__python_repr_append(out, &pos, cap, ","))
+    return __python_unknown_str(unknown_size);
+  if (!__python_repr_append(out, &pos, cap, tuple ? ")" : "]"))
+    return __python_unknown_str(unknown_size);
+  out[pos] = '\0';
+  return out;
+}
+
 // Python string repetition - repeats a string count times
 char *__python_str_repeat(const char *s, long long count)
 {
@@ -1799,6 +1896,11 @@ char *__python_str_slice(
   long long step)
 {
 __ESBMC_HIDE:;
+  // The copy below takes result_len <= len bytes, fewer than are left in the
+  // object, so this bounds it when len is symbolic (#10395). It is read before
+  // any branch, which keeps it concrete when the object's size is.
+  const size_t room =
+    __ESBMC_get_object_size(s) - (size_t)__ESBMC_POINTER_OFFSET(s);
   if (!s)
     return (char *)0;
 
@@ -1837,7 +1939,7 @@ __ESBMC_HIDE:;
 
   long long src_idx = start;
   size_t dst_idx = 0;
-  while (dst_idx < (size_t)result_len)
+  while (dst_idx < (size_t)result_len && dst_idx < room)
   {
     buffer[dst_idx] = s[src_idx];
     src_idx += step;
