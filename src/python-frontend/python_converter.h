@@ -282,8 +282,9 @@ public:
     return *tuple_handler_;
   }
 
-  /// Whether a str literal of the program has a non-ASCII byte. Without one,
-  /// a str index counts bytes, which are its code points (#11690).
+  /// Whether a str literal in the user's files, other than a str expression
+  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
+  /// which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
   const nlohmann::json &ast() const
