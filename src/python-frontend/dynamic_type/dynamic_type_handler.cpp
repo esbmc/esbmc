@@ -10,6 +10,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <util/arith/arith_tools.h>
 #include <util/config/config.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
@@ -695,7 +696,8 @@ bool dynamic_type_handler::joins_divergent_kinds(
   std::unordered_set<std::string> &kinds,
   bool keeps_value) const
 {
-  const bool declared_any = existing && existing->get_type() == any_type();
+  const bool declared_any =
+    existing && migrate_symbol_type(*existing) == migrate_type(any_type());
   if (
     existing && !declared_any &&
     !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
@@ -841,7 +843,9 @@ void dynamic_type_handler::declare_dynamic_type_names(
       // Initialize from the pre-existing value, in case something reads the
       // alias before a branch's assign() runs.
       // A name declared Any holds no scalar to copy, and both arms assign it.
-      if (!copy_existing || existing_symbol->get_type() == any_type())
+      if (
+        !copy_existing ||
+        migrate_symbol_type(*existing_symbol) == migrate_type(any_type()))
         continue;
       exprt existing_value = build_symbol(*existing_symbol);
       for (const codet &instr : build_tag_field_assigns(
