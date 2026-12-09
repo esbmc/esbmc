@@ -467,13 +467,22 @@ exprt python_converter::handle_string_comparison(
   if (!mismatch_result.is_nil())
     return mismatch_result;
 
-  // At this point, both operands should be strings (arrays of char)
+  // At this point, both operands should be strings (arrays of char).
+  // strcmp stops at a fixed-size array's NUL, such as a literal's, but not
+  // when both NUL positions are symbolic, as in a slice of str(n) (#10395).
+  std::string compare = "c:@F@__python_str_cmp";
   if (resolved_lhs.type().is_array())
+  {
     resolved_lhs = string_handler_.get_array_base_address(resolved_lhs);
+    compare = "c:@F@strcmp";
+  }
   if (resolved_rhs.type().is_array())
+  {
     resolved_rhs = string_handler_.get_array_base_address(resolved_rhs);
+    compare = "c:@F@strcmp";
+  }
 
-  symbolt *strncmp_symbol = symbol_table_.find_symbol("c:@F@strcmp");
+  symbolt *strncmp_symbol = symbol_table_.find_symbol(compare);
   if (!strncmp_symbol)
     throw std::runtime_error(
       "strcmp function not found in symbol table for string comparison");
