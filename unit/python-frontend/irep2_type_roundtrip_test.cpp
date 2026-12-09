@@ -391,3 +391,36 @@ TEST_CASE(
   REQUIRE_FALSE(type_utils::is_char_storage(migrate_type(numpy_int8)));
   REQUIRE_FALSE(type_utils::is_char_storage(migrate_type(signedbv_typet(32))));
 }
+
+TEST_CASE(
+  "is_string_type agrees on the legacy and IREP2 form",
+  "[python-frontend][irep2][string-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet numpy_int8 = type_utils::numpy_integer_type(signedbv_typet(8));
+  const typet char_array =
+    array_typet(char_type(), from_integer(4, size_type()));
+  const std::vector<typet> types = {
+    char_type(),
+    char_array,
+    pointer_typet(char_type()),
+    pointer_typet(char_array),
+    array_typet(numpy_int8, from_integer(4, size_type())),
+    pointer_typet(numpy_int8),
+    pointer_typet(signedbv_typet(32)),
+    array_typet(char_array, from_integer(2, size_type())),
+    bool_typet()};
+
+  for (const typet &t : types)
+    REQUIRE(
+      type_utils::is_string_type(migrate_type(t)) ==
+      type_utils::is_string_type(t));
+
+  REQUIRE(type_utils::is_string_type(migrate_type(char_array)));
+  REQUIRE(type_utils::is_string_type(migrate_type(pointer_typet(char_array))));
+  REQUIRE_FALSE(type_utils::is_string_type(
+    migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
+  REQUIRE_FALSE(type_utils::is_string_type(migrate_type(char_type())));
+}
