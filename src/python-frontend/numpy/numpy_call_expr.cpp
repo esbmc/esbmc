@@ -1,6 +1,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/math/bounded_math.h>
+#include <python-frontend/math/python_math.h>
 #include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <python-frontend/numpy/dense_spectrum.h>
@@ -133,28 +134,13 @@ static void reject_array_full_fill(const nlohmann::json &fill)
       "TypeError: numpy.full() with an array fill value is not supported");
 }
 
-static BigInt pow_bigint_non_negative(BigInt base, BigInt exponent)
-{
-  assert(exponent >= 0);
-  BigInt result = 1;
-  while (exponent > 0)
-  {
-    if ((exponent % 2) != 0)
-      result *= base;
-    exponent /= 2;
-    if (exponent > 0)
-      base *= base;
-  }
-  return result;
-}
-
 static bool
 try_exact_integer_power(int64_t base, int64_t exponent, BigInt &result)
 {
   if (exponent < 0)
     return false;
 
-  result = pow_bigint_non_negative(BigInt(base), BigInt(exponent));
+  result = python_math::pow_bigint_non_negative(BigInt(base), BigInt(exponent));
   return true;
 }
 
