@@ -8586,7 +8586,7 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
-// svd's (U, S, Vh) of a matrix known only at run time, up to 3x3: S as
+// svd's (U, S, Vh) of a matrix known only at run time: S as
 // runtime_singular_values_of bounds it, and factors whose entries LAPACK's
 // backward stability ties to m: U[:, :k] diag(S) Vh[:k, :] within
 // 4 lapack_tolerance S of m entry by entry, and the columns of U and the
@@ -8733,7 +8733,8 @@ exprt numpy_call_expr::runtime_linalg(
   const runtime_route route = runtime_route_of(function);
   const std::size_t route_limit = route == runtime_route::eigenvalues ||
                                       route == runtime_route::eigen_pairs ||
-                                      route == runtime_route::singular_values
+                                      route == runtime_route::singular_values ||
+                                      route == runtime_route::svd_factors
                                     ? largest_runtime_spectrum_order
                                     : largest_runtime_order;
   const std::string limit = std::to_string(route_limit);
