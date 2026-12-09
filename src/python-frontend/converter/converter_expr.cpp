@@ -3660,8 +3660,8 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       std::string obj_type_name;
       const type2tc symbol_type2 = migrate_symbol_type(*symbol);
       const bool symbol_is_ptr = is_pointer_type(symbol_type2);
-      const typet &symbol_type = symbol_is_ptr ? symbol->get_type().subtype()
-                                               : symbol->get_type();
+      const typet &symbol_type =
+        symbol_is_ptr ? symbol->get_type().subtype() : symbol->get_type();
       const type2tc &value_type2 =
         symbol_is_ptr ? to_pointer_type(symbol_type2).subtype : symbol_type2;
       reject_function_name_read(symbol_type, attr_name);
