@@ -3358,6 +3358,11 @@ private:
     const exprt &value,
     codet &target_block);
 
+  bool record_param_tuple_member(
+    const exprt &tuple,
+    std::size_t i,
+    const exprt &list);
+
   /**
    * Desugar a tuple/list unpacking whose targets include lvalues (a[i],
    * obj.attr) into temp-mediated single assignments routed through the normal

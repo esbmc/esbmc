@@ -770,11 +770,14 @@ void tuple_handler::handle_tuple_unpacking(
       member_access,
       converter_.get_location_from_decl(ast_node),
       target_block);
-    // A list taken out of a tuple literal keeps its element types (#8928).
+    // A list taken out of a tuple literal keeps its element types (#8928),
+    // and one out of a tuple parameter those its calls pass.
     const exprt source = unpacked_list_source(rhs, i);
     if (source.is_symbol())
       converter_.get_element_type_registry().assign_from(
         source.identifier().as_string(), target.identifier().as_string());
+    else
+      converter_.record_param_tuple_member(rhs, i, target);
   }
 }
 

@@ -5587,6 +5587,21 @@ void python_converter::unpack_nested_target(
     "Cannot unpack non-tuple element into nested target");
 }
 
+// Records for list @p list the element types of the lists the calls pass at
+// member @p i of @p tuple, when that is a parameter.
+bool python_converter::record_param_tuple_member(
+  const exprt &tuple,
+  std::size_t i,
+  const exprt &list)
+{
+  const symbolt *param =
+    tuple.is_symbol() ? find_symbol(tuple.identifier().as_string()) : nullptr;
+  std::vector<nlohmann::json> displays;
+  return param && list.type() == type_handler_.get_list_type() &&
+         param_tuple_member_displays(param->name.as_string(), i, displays) &&
+         record_literal_elements(list.identifier().as_string(), displays, true);
+}
+
 // A list read from a tuple parameter, `x.element_i`, held in a temporary that
 // takes the element types of the displays the calls pass at that position.
 exprt python_converter::hold_param_tuple_member_list(
@@ -5598,19 +5613,15 @@ exprt python_converter::hold_param_tuple_member_list(
     value.id() != "member" || !value.op0().is_symbol() ||
     value.type() != type_handler_.get_list_type())
     return nil_exprt();
-  const symbolt *tuple = find_symbol(value.op0().identifier().as_string());
   const typet tuple_type = ns.follow(value.op0().type());
-  if (!tuple || !tuple_handler_->is_tuple_type(tuple_type))
+  if (!tuple_handler_->is_tuple_type(tuple_type))
     return nil_exprt();
   const std::size_t i =
     to_struct_type(tuple_type).component_number(value.get("component_name"));
-  std::vector<nlohmann::json> displays;
-  if (!param_tuple_member_displays(tuple->name.as_string(), i, displays))
-    return nil_exprt();
 
   symbolt &held =
     create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-  if (!record_literal_elements(held.id.as_string(), displays, true))
+  if (!record_param_tuple_member(value.op0(), i, symbol_expr(held)))
     return nil_exprt();
   code_declt decl(symbol_expr(held));
   decl.copy_to_operands(value);
