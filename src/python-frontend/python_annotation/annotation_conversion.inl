@@ -6148,7 +6148,9 @@ std::string python_annotation<Json>::infer_parameter_type_at_call_sites(
 
 /// Whether @p func_name can be specialized on @p call_types, the types its
 /// call sites show, after adding those passed by calls made in another
-/// function. Not if one of those passes a value of unknown type.
+/// function. Not if one of those passes a value of unknown type. One passing
+/// Any is left to the original, which a list specialization keeps typed from
+/// all its calls, such as the call in the original of a specialised caller.
 template <class Json>
 bool python_annotation<Json>::specializable_at_call_sites(
   const std::string &func_name,
@@ -6157,16 +6159,20 @@ bool python_annotation<Json>::specializable_at_call_sites(
   const Json &search_context,
   const std::string &call_site_context)
 {
+  bool passes_any = false;
   for (const std::string &type : caller_arg_types(
          func_name, param_index, search_context, call_site_context))
   {
     if (type.empty())
       return false;
+    passes_any |= type == "Any";
     if (
+      type != "Any" &&
       std::find(call_types.begin(), call_types.end(), type) == call_types.end())
       call_types.push_back(type);
   }
-  return are_specializable_types(call_types);
+  return (!passes_any || are_scalar_list_types(call_types)) &&
+         are_specializable_types(call_types);
 }
 
 template <class Json>
