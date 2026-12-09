@@ -85,6 +85,9 @@ public:
   virtual ~tuple_iface() = default;
 
 protected:
+  /** The sort both flatteners give a struct, or an array of structs. */
+  smt_sortt flattened_struct_sort(smt_solver_baset &ctx, const type2tc &type);
+
   /** Keeps a sort this flattener made until the flattener is destroyed. */
   smt_sortt own_sort(smt_sort *s)
   {
