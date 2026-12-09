@@ -87,9 +87,8 @@ def _runs_code(stmt):
     return True
 
 
-def _passed_function(module, fn, index, late):
-    """The one module-level def named at `index` by every call of `fn`, with those calls, unless
-    it is one of `late`."""
+def _passed_function(module, fn, index):
+    """The one module-level def named at `index` by every call of `fn`, with those calls."""
     sites = _call_sites(module, fn.name)
     if not sites or not sites[0] or _binding_count(module, fn.name) != 1:
         return None
@@ -101,15 +100,16 @@ def _passed_function(module, fn, index, late):
     if len(targets) != 1 or None in targets or not _body_keeps(fn, fn.args.args[index].arg):
         return None
     target = targets.pop()
-    if target == fn.name or target in late or _is_local_to(fn, target):
+    if target == fn.name or _is_local_to(fn, target):
         return None
     return target, calls
 
 
 def _specialise(module, fn, index, late):
-    """Drop parameter `index` of `fn` when all its calls pass one module-level function."""
-    passed = _passed_function(module, fn, index, late)
-    if passed is None:
+    """Drop parameter `index` of `fn` when all its calls pass one module-level function, not one
+    of `late`."""
+    passed = _passed_function(module, fn, index)
+    if passed is None or passed[0] in late:
         return False
     target, calls = passed
     param = fn.args.args[index].arg
