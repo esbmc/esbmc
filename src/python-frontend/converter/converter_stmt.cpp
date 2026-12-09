@@ -10637,6 +10637,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     hoist_raising_arm(then, then_side_effects, else_expr, else_side_effects);
     decay_function_choice(
       ast_node, then, then_side_effects, else_expr, else_side_effects);
+    widen_char_ifexp_arm(then, else_expr, then_side_effects);
+    widen_char_ifexp_arm(else_expr, then, else_side_effects);
 
     bool then_is_none = (then.type() == none_type());
     bool else_is_none = (else_expr.type() == none_type());
@@ -10751,6 +10753,23 @@ exprt python_converter::get_ifexp_arm(
   current_block = saved_block;
   lambda_result_ = saved_result;
   return value;
+}
+
+// A str's element is a char, a str of one character. Beside a str arm it is
+// made one, or the arms had no common type and the result lost the text.
+void python_converter::widen_char_ifexp_arm(
+  exprt &arm,
+  const exprt &other,
+  code_blockt &effects)
+{
+  if (
+    !current_block || arm.type() != char_type() ||
+    !type_utils::is_string_type(other.type()))
+    return;
+  code_blockt *saved_block = current_block;
+  current_block = &effects;
+  arm = string_handler_.convert_to_string(arm);
+  current_block = saved_block;
 }
 
 void python_converter::refuse_int_ifexp_arm(

@@ -485,6 +485,8 @@ public:
     code_blockt &effects);
   /// Refuses @p value, an arm of @p ifexp joined into @p result_type, where
   /// it is an int a lambda returns as a float.
+  void
+  widen_char_ifexp_arm(exprt &arm, const exprt &other, code_blockt &effects);
   void refuse_int_ifexp_arm(
     const nlohmann::json &ifexp,
     const exprt &value,
