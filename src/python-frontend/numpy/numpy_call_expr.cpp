@@ -8524,13 +8524,14 @@ static exprt factor_product(
   return summed(terms);
 }
 
-// The singular values of a matrix known only at run time, up to 3x3 and
-// other than 2x2: LAPACK's are those of a matrix within lapack_tolerance S
-// of m (S the sum of the entries' magnitudes), so by Cauchy-Binet the
-// elementary symmetric functions of their squares are within 36, 144 and 72
-// times lapack_tolerance S^2, S^4 and S^6 of the sums of the squared 1x1,
-// 2x2 and 3x3 minors (twice the first-order perturbation). Each is at most
-// 2S, and they are non-negative and descending.
+// The singular values of a matrix known only at run time, other than 2x2:
+// LAPACK's are those of a matrix within lapack_tolerance S of m (S the sum of
+// the entries' magnitudes), so by Cauchy-Binet the k-th elementary symmetric
+// function of their squares is within 4 k^2 N lapack_tolerance S^(2k) of the
+// sum of the N squared k x k minors: each minor's determinant is at most S^k
+// and moves by at most k^2 lapack_tolerance S^k, which is twice the
+// first-order perturbation. Each is at most 2S, and they are non-negative
+// and descending.
 exprt numpy_call_expr::runtime_singular_values_of(
   const std::vector<std::vector<exprt>> &m)
 {
@@ -8544,8 +8545,9 @@ exprt numpy_call_expr::runtime_singular_values_of(
   for (std::size_t j = 0; j < k; ++j)
     sigmas.push_back(lapack_value(0.0, INFINITY));
   assume_singular_order(sigmas);
-  const exprt excused = any_not_finite(
-    {product({from_double(1e3, double_type()), squared, squared, squared})});
+  std::vector<exprt> largest_power{from_double(1e3, double_type())};
+  largest_power.insert(largest_power.end(), k, squared);
+  const exprt excused = any_not_finite({product(largest_power)});
   exprt::operandst within;
   for (const exprt &sigma : sigmas)
     within.push_back(
@@ -8553,12 +8555,12 @@ exprt numpy_call_expr::runtime_singular_values_of(
   code_assumet bounded{or_exprt(excused, and_exprt(within))};
   bounded.location() = converter_.get_location_from_decl(call_);
   converter_.add_instruction(bounded);
-  const double factors[] = {36.0, 144.0, 72.0};
   exprt power = squared;
   for (std::size_t order = 1; order <= k; ++order)
   {
     exprt target = nil_exprt(), symmetric = nil_exprt();
-    for (const exprt &minor : minors_of(m, order))
+    const std::vector<exprt> minors = minors_of(m, order);
+    for (const exprt &minor : minors)
     {
       const exprt term = ieee_op("ieee_mul", minor, minor);
       target = target.is_nil() ? term : ieee_op("ieee_add", target, term);
@@ -8579,7 +8581,11 @@ exprt numpy_call_expr::runtime_singular_values_of(
     assume_near(
       ieee_op("ieee_sub", symmetric, target),
       within_floor(product(
-        {from_double(factors[order - 1], double_type()), tolerance, power})),
+        {from_double(
+           4.0 * static_cast<double>(order * order * minors.size()),
+           double_type()),
+         tolerance,
+         power})),
       excused);
     power = product({power, squared});
   }
