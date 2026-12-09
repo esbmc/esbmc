@@ -48,9 +48,16 @@ size_t goto_coveraget::total_kpath = 0;
 size_t goto_coveraget::total_kpath_spanning = 0;
 std::set<std::pair<std::string, std::string>>
   goto_coveraget::k_path_spanning_redundant;
-std::set<std::pair<std::string, std::string>> goto_coveraget::all_claims;
 std::map<std::pair<std::string, std::string>, std::string>
-  goto_coveraget::claim_negation;
+  goto_coveraget::all_claims;
+
+// Only --dead-code-check reads a claim's dead-direction text, and printing it
+// with from_expr costs one call per probe (#7302).
+static bool names_dead_code()
+{
+  return config.options.get_bool_option("dead-code-check");
+}
+
 std::set<std::pair<std::string, std::string>> goto_coveraget::covered_set;
 std::string goto_coveraget::covered_set_outpath;
 std::atomic<bool> goto_coveraget::branch_cov_active{false};
@@ -433,7 +440,7 @@ void goto_coveraget::instrument_decision(
     return;
 
   // Item 5-d: dependency exclusion. Drop the decision BEFORE the
-  // all_claims.insert below, so an excluded contract's decisions
+  // all_claims store below, so an excluded contract's decisions
   // leave BOTH the denominator (static universe) and the
   // numerator (no assert => reached_claims can never hit it) —
   // exactly the "OZ in no denominator, no numerator" property.
@@ -457,12 +464,11 @@ void goto_coveraget::instrument_decision(
   // Static universe (Item 2c): every in-scope edge counts in
   // the denominator regardless of the covered-set skip below,
   // so skipping can never inflate coverage.
-  all_claims.insert(k_g);
-  all_claims.insert(k_ng);
-  // The direction --dead-code-check reports dead when a probe is
-  // never violated, as build_cond_assert_claims() records it.
-  claim_negation[k_g] = from_expr(ns, "", neg);
-  claim_negation[k_ng] = from_expr(ns, "", gen_not_expr(neg));
+  // Each maps to the direction --dead-code-check reports dead when its
+  // probe is never violated, as build_cond_assert_claims() records it.
+  all_claims[k_g] = names_dead_code() ? from_expr(ns, "", neg) : "";
+  all_claims[k_ng] =
+    names_dead_code() ? from_expr(ns, "", gen_not_expr(neg)) : "";
 
   // Item 2b: an edge already witnessed P_SATISFIABLE in a prior
   // run (covered_set) is not re-instrumented — fewer SMT
@@ -550,7 +556,6 @@ void goto_coveraget::branch_coverage()
   // all_claims is the no-skip static universe, rebuilt every call
   // (Item 2c). covered_set/outpath start clean unless a path is given.
   all_claims.clear();
-  claim_negation.clear();
   covered_set.clear();
   covered_set_outpath.clear();
 
@@ -1131,7 +1136,7 @@ void goto_coveraget::k_path_coverage()
   // silently deflate.
   spanning.finalize();
   total_kpath_spanning = spanning.spanning_size();
-  for (const auto &claim : all_claims)
+  for (const auto &[claim, dead_guard] : all_claims)
     if (spanning.is_redundant(claim.first, claim.second))
       k_path_spanning_redundant.insert(claim);
 
@@ -1206,13 +1211,10 @@ int goto_coveraget::get_total_assert_instance() const
   return get_total_instrument();
 }
 
-std::set<std::pair<std::string, std::string>>
-goto_coveraget::build_cond_assert_claims()
+std::map<std::pair<std::string, std::string>, std::string>
+goto_coveraget::build_cond_assert_claims() const
 {
-  std::set<std::pair<std::string, std::string>> total_cond_assert = {};
-  // Rebuilt in lockstep with the returned claim set: every call site assigns
-  // it to all_claims, which report_dead_code indexes this map by.
-  claim_negation.clear();
+  std::map<std::pair<std::string, std::string>, std::string> total_cond_assert;
   forall_goto_functions (f_it, goto_functions)
   {
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -1230,8 +1232,8 @@ goto_coveraget::build_cond_assert_claims()
         {
           std::pair<std::string, std::string> claim_pair = std::make_pair(
             it->location.comment().as_string(), it->location.as_string());
-          total_cond_assert.insert(claim_pair);
-          claim_negation[claim_pair] = from_expr(ns, "", dead_guard(it->guard));
+          total_cond_assert[claim_pair] =
+            names_dead_code() ? from_expr(ns, "", dead_guard(it->guard)) : "";
         }
       }
     }
@@ -1389,8 +1391,13 @@ void goto_coveraget::condition_coverage()
       }
     }
 
-  total_cond = build_cond_assert_claims();
-  all_claims = total_cond;
+  all_claims = build_cond_assert_claims();
+  total_cond.clear();
+  std::transform(
+    all_claims.begin(),
+    all_claims.end(),
+    std::inserter(total_cond, total_cond.end()),
+    [](const auto &entry) { return entry.first; });
 
   // recalculate line number/ target number
   goto_functions.update();

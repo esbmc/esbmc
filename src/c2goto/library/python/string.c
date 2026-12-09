@@ -1766,6 +1766,85 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+char *__python_int_to_str(long long v);
+char *__python_bool_to_str(_Bool b);
+char *__python_float_to_str(double v);
+
+// Appends `s` to `out` at `*pos`, keeping the last byte for the NUL; false
+// when it does not fit.
+static _Bool
+__python_repr_append(char *out, size_t *pos, size_t cap, const char *s)
+{
+__ESBMC_HIDE:;
+  for (size_t k = 0; s[k]; k++)
+  {
+    if (*pos + 1 >= cap)
+      return 0;
+    out[(*pos)++] = s[k];
+  }
+  return 1;
+}
+
+// An unconstrained str in a buffer of `size` bytes.
+static char *__python_unknown_str(size_t size)
+{
+__ESBMC_HIDE:;
+  char *s = __ESBMC_alloca(size);
+  s[size - 1] = '\0';
+  return s;
+}
+
+// Python repr() of a list, which str() of a list also is: each element's
+// repr, separated by ", ", in brackets, or in parentheses for a list built by
+// tuple(x). An element of any other type (None, a nested list, an object, an
+// int wider than 64 bits), or a result longer than the buffer, gives the
+// unconstrained string of `unknown_size` bytes a nondet str has.
+char *__python_list_repr(
+  const struct __ESBMC_PyListObj *l,
+  size_t int_type_id,
+  size_t float_type_id,
+  size_t bool_type_id,
+  size_t str_type_id,
+  size_t unknown_size)
+{
+__ESBMC_HIDE:;
+  const size_t cap = 512;
+  char *out = __ESBMC_alloca(cap);
+  size_t pos = 0;
+  const _Bool tuple = l->is_tuple;
+  out[pos++] = tuple ? '(' : '[';
+  for (size_t i = 0; i < l->size; i++)
+  {
+    if (i > 0 && !__python_repr_append(out, &pos, cap, ", "))
+      return __python_unknown_str(unknown_size);
+    const char *s;
+    if (!l->items)
+      s = __python_int_to_str(l->slot[i].v);
+    else
+    {
+      const PyObject *o = &l->items[i];
+      if (o->type_id == str_type_id)
+        s = __python_str_repr((const char *)o->value);
+      else if (o->type_id == bool_type_id)
+        s = __python_bool_to_str(*(const _Bool *)o->value);
+      else if (o->type_id == int_type_id && o->size == sizeof(long long))
+        s = __python_int_to_str(*(const long long *)o->value);
+      else if (o->type_id == float_type_id && o->size == sizeof(double))
+        s = __python_float_to_str(*(const double *)o->value);
+      else
+        return __python_unknown_str(unknown_size);
+    }
+    if (!__python_repr_append(out, &pos, cap, s))
+      return __python_unknown_str(unknown_size);
+  }
+  if (tuple && l->size == 1 && !__python_repr_append(out, &pos, cap, ","))
+    return __python_unknown_str(unknown_size);
+  if (!__python_repr_append(out, &pos, cap, tuple ? ")" : "]"))
+    return __python_unknown_str(unknown_size);
+  out[pos] = '\0';
+  return out;
+}
+
 // Python string repetition - repeats a string count times
 char *__python_str_repeat(const char *s, long long count)
 {

@@ -285,7 +285,8 @@ struct haltst
 } // namespace
 
 /// A join on a thread that never ends does not return: the joining thread's
-/// later events do not happen and its later claims hold.
+/// later events, and those of the threads it spawns later, do not happen and
+/// their claims hold.
 void memory_model_sct::block_on_halted_joins(
   symex_target_equationt::SSA_stepst &steps) const
 {
@@ -323,10 +324,21 @@ void memory_model_sct::block_on_halted_joins(
         step.cond_neg = and2tc(not2tc(now), step.cond_neg);
       continue;
     }
-    // A join that never returns blocks from the join itself.
-    if (step.type == symex_targett::JOIN)
+    switch (step.type)
+    {
+    case symex_targett::JOIN:
+      // A join that never returns blocks from the join itself.
       for (const auto &[names, k] : joined(step))
         now = or2tc(now, conjunction({step.guard, names, h.never_ends(k)}));
+      break;
+    case symex_targett::SPAWN:
+      // A thread spawned after its spawner blocks never starts (#11730).
+      // Symex records the spawned thread's steps after the spawn.
+      blocked.emplace(thread_of(step), now);
+      break;
+    default:
+      break;
+    }
     step.guard = and2tc(step.guard, not2tc(now));
   }
 }
@@ -684,8 +696,9 @@ void memory_model_sct::claim_no_race(size_t a, size_t b)
   std::vector<expr2tc> adjacent{common, or2tc(before(a, b), before(b, a))};
   // An access through a pointer touches only the object it reaches.
   for (size_t access : {a, b})
-    if (const expr2tc &touches = events[access].step->original_rhs;
-        !is_nil_expr(touches))
+    if (
+      const expr2tc &touches = events[access].step->original_rhs;
+      !is_nil_expr(touches))
       adjacent.push_back(touches);
   // An undone lock orders nothing, so both accesses must have happened, in an
   // execution that reaches no cut.

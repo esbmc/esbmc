@@ -1590,10 +1590,10 @@ static bool is_kpath_maximal(const std::string &claim_sig)
 // Reuses the branch-coverage instrumentation: a probe `assert(c)` (an
 // instrumented assertion over a branch guard) that multi_property_check never
 // violated proves `!c` infeasible up to the current unwinding bound — so `!c`
-// is the dead direction, and the advisory names goto_coveraget::claim_negation
-// rather than the claim's own comment. claim_negation is keyed by, and rebuilt
-// with, goto_coveraget::all_claims, so the dead set is exactly the entries
-// below that reached_claims does not hold. Findings are advisory: they are
+// is the dead direction, and the advisory names the guard text that
+// goto_coveraget::all_claims maps the claim to rather than the claim's own
+// comment. The dead set is exactly the entries that reached_claims does not
+// hold. Findings are advisory: they are
 // printed as a separate [Dead code] section and, when --sarif-output is set,
 // emitted at SARIF note level. They never flip the verdict (see report_result).
 static void report_dead_code(
@@ -1603,7 +1603,7 @@ static void report_dead_code(
 {
   std::vector<dead_code_finding_t> findings;
 
-  for (const auto &[claim, dead_guard] : goto_coveraget::claim_negation)
+  for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
   {
     const auto &[comment, loc] = claim;
     if (reached_claims.count(comment + "\t" + loc))
@@ -1659,8 +1659,8 @@ static size_t
 count_reached_goals(const std::unordered_set<std::string> &reached_claims)
 {
   size_t reached = 0;
-  for (const auto &[comment, loc] : goto_coveraget::all_claims)
-    if (reached_claims.count(comment + "\t" + loc))
+  for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
+    if (reached_claims.count(claim.first + "\t" + claim.second))
       ++reached;
   return reached;
 }
@@ -1678,10 +1678,10 @@ static void report_branch_coverage(
   if (cov_set_active)
   {
     tracked_instance = 0;
-    for (const auto &[cond, loc] : goto_coveraget::all_claims)
+    for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
       if (
-        goto_coveraget::covered_set.count({cond, loc}) ||
-        reached_claims.count(cond + "\t" + loc))
+        goto_coveraget::covered_set.count(claim) ||
+        reached_claims.count(claim.first + "\t" + claim.second))
         ++tracked_instance;
   }
   log_success("\n[Coverage]\n");
@@ -1719,9 +1719,9 @@ static void report_branch_coverage(
   // atomic rewrite. Previously witnessed edges remain covered.
   if (cov_set_active)
   {
-    for (const auto &[cond, loc] : goto_coveraget::all_claims)
-      if (reached_claims.count(cond + "\t" + loc))
-        goto_coveraget::covered_set.emplace(cond, loc);
+    for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
+      if (reached_claims.count(claim.first + "\t" + claim.second))
+        goto_coveraget::covered_set.insert(claim);
     goto_coveraget::write_covered_set_atomic();
     log_success(
       "coverage covered-set written to {}",
@@ -1816,9 +1816,9 @@ void report_coverage(
     // branch was pruned by a constant guard, or their path guard is
     // unsatisfiable so the claim is vacuously valid (discussion #5745).
     std::vector<std::string> unreached_claims;
-    for (const auto &[claim_msg, claim_loc] : goto_coveraget::all_claims)
+    for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
     {
-      const std::string claim_sig = claim_msg + "\t" + claim_loc;
+      const std::string claim_sig = claim.first + "\t" + claim.second;
       if (reached_mul_claims.count(claim_sig) == 0)
         unreached_claims.push_back(claim_sig);
     }
@@ -2066,8 +2066,9 @@ void report_coverage(
     std::set<std::string> source_files;
     json claims_json = json::array();
 
-    for (const auto &[claim_msg, claim_loc] : all_claims)
+    for (const auto &[claim, dead_guard] : all_claims)
     {
+      const auto &[claim_msg, claim_loc] = claim;
       std::string claim_sig = claim_msg + "\t" + claim_loc;
       bool covered = reached_claims.count(claim_sig) > 0;
 

@@ -1372,6 +1372,14 @@ exprt function_call_expr::handle_bytes_constructor(
     "constant integers is supported");
 }
 
+// A type convert_to_string renders: scalars, strings and lists.
+static bool is_stringifiable_type(const type_handler &th, const typet &t)
+{
+  return t.is_bool() || type_utils::is_integer_type(t) || t.is_floatbv() ||
+         type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
+         t == th.get_list_type();
+}
+
 exprt function_call_expr::build_constant_from_arg() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -1792,10 +1800,7 @@ exprt function_call_expr::build_constant_from_arg() const
       // char array literal and dispatches non-constants to the matching
       // __python_*_to_str operational model. Strings flow through unchanged.
       const typet &vt = value_expr.type();
-      if (
-        vt.is_bool() || type_utils::is_integer_type(vt) || vt.is_floatbv() ||
-        type_utils::is_string_type(vt) ||
-        type_handler_.is_tagged_scalar_type(vt))
+      if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
     }
 
@@ -7626,8 +7631,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
         }
       }
       if (
-        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
-        var_symbol->get_type().subtype().is_code())
+        !resolved && is_pointer_type(var_type) &&
+        is_code_type(to_pointer_type(var_type).subtype))
       {
         call.type() =
           to_code_type(var_symbol->get_type().subtype()).return_type();

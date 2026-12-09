@@ -154,6 +154,9 @@ protected:
 
   expr2tc build_python_is_none_check(const expr2tc &value_expr) const;
 
+  /// The Optional struct @p value_expr is, or points to, or nil.
+  expr2tc python_optional_struct(const expr2tc &value_expr) const;
+
   typet resolve_python_effective_type(const typet &annotated_type) const;
 
   expr2tc build_python_type_operand(const typet &type) const;
@@ -947,6 +950,23 @@ expr2tc goto_checkt::build_python_type_assertion(
   const expr2tc &value_expr,
   const symbolt &symbol) const
 {
+  // An Optional[T] holds its T in `value`; the struct itself is no T.
+  const expr2tc optional = python_optional_struct(value_expr);
+  expr2tc held = value_expr;
+  if (!is_nil_expr(optional))
+  {
+    const type2tc followed = ns.follow(optional->type);
+    const unsigned value =
+      *struct_union_get_component_number(followed, "value");
+    held =
+      member2tc(to_struct_type(followed).members[value], optional, "value");
+    // A literal casts its value to T; check the value as written.
+    if (is_constant_struct2t(optional))
+      held = to_constant_struct2t(optional).datatype_members[value];
+    if (is_constant_struct2t(optional) && is_typecast2t(held))
+      held = to_typecast2t(held).from;
+  }
+
   std::vector<expr2tc> checks;
   bool allow_none = false;
   for (const auto &annot_type : symbol.python_annotation_types)
@@ -957,7 +977,7 @@ expr2tc goto_checkt::build_python_type_assertion(
       continue;
     }
 
-    expr2tc check = build_python_isinstance_check(value_expr, annot_type);
+    expr2tc check = build_python_isinstance_check(held, annot_type);
     if (!is_nil_expr(check))
       checks.push_back(check);
   }
@@ -993,36 +1013,35 @@ expr2tc goto_checkt::build_python_isinstance_check(
   return isinstance2tc(value_expr, type_operand);
 }
 
+static bool is_optional_struct(const type2tc &type)
+{
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().rfind("tag-Optional_", 0) == 0;
+}
+
+expr2tc goto_checkt::python_optional_struct(const expr2tc &value_expr) const
+{
+  const type2tc resolved_type = ns.follow(value_expr->type);
+  if (is_optional_struct(resolved_type))
+    return value_expr;
+  if (!is_pointer_type(resolved_type))
+    return expr2tc();
+  const type2tc subtype = ns.follow(to_pointer_type(resolved_type).subtype);
+  return is_optional_struct(subtype) ? dereference2tc(subtype, value_expr)
+                                     : expr2tc();
+}
+
 expr2tc goto_checkt::build_python_is_none_check(const expr2tc &value_expr) const
 {
   const type2tc &original_type = value_expr->type;
   type2tc resolved_type = ns.follow(original_type);
 
-  auto is_optional_struct = [](const type2tc &type) -> bool {
-    if (!is_struct_type(type))
-      return false;
-
-    const struct_type2t &struct_type = to_struct_type(type);
-    const std::string &tag = struct_type.name.as_string();
-    return tag.rfind("tag-Optional_", 0) == 0;
-  };
-
-  if (is_optional_struct(resolved_type))
-    return member2tc(get_bool_type(), value_expr, "is_none");
+  const expr2tc optional = python_optional_struct(value_expr);
+  if (!is_nil_expr(optional))
+    return member2tc(get_bool_type(), optional, "is_none");
 
   if (is_pointer_type(resolved_type))
-  {
-    const type2tc &subtype = to_pointer_type(resolved_type).subtype;
-    type2tc followed_subtype = ns.follow(subtype);
-    if (is_optional_struct(followed_subtype))
-    {
-      expr2tc deref = dereference2tc(followed_subtype, value_expr);
-      return member2tc(get_bool_type(), deref, "is_none");
-    }
-
-    expr2tc null_expr = gen_zero(original_type);
-    return equality2tc(value_expr, null_expr);
-  }
+    return equality2tc(value_expr, gen_zero(original_type));
 
   if (resolved_type == migrate_type(none_type()))
     return gen_true_expr();
