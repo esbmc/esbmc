@@ -8726,7 +8726,8 @@ exprt numpy_call_expr::runtime_linalg(
   if (m.empty())
     reject_linalg_operand(function);
   const runtime_route route = runtime_route_of(function);
-  const std::size_t route_limit = route == runtime_route::eigenvalues
+  const std::size_t route_limit = route == runtime_route::eigenvalues ||
+                                      route == runtime_route::singular_values
                                     ? largest_runtime_order + 1
                                     : largest_runtime_order;
   const std::string limit = std::to_string(route_limit);
