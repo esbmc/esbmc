@@ -420,7 +420,8 @@ TEST_CASE(
 
   REQUIRE(type_utils::is_string_type(migrate_type(char_array)));
   REQUIRE(type_utils::is_string_type(migrate_type(pointer_typet(char_array))));
-  REQUIRE_FALSE(type_utils::is_string_type(
-    migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
+  REQUIRE_FALSE(
+    type_utils::is_string_type(
+      migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
   REQUIRE_FALSE(type_utils::is_string_type(migrate_type(char_type())));
 }
