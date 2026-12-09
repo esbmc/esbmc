@@ -7371,7 +7371,8 @@ void python_converter::declare_tag_for_binop_result(
   const symbolt *existing = symbol_table_.find_symbol(
     dynamic_type_handler_.bound_symbol_id(name).to_string());
   if (
-    !on_spine && existing && existing->get_type() != any_type() &&
+    !on_spine && existing &&
+    migrate_symbol_type(*existing) != migrate_type(any_type()) &&
     !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
     !type_handler_.is_string_type(existing->get_type()))
     throw std::runtime_error(

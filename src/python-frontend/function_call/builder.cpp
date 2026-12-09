@@ -524,7 +524,7 @@ void function_call_builder::check_clause_name(
   }
 
   const symbolt *sym = clause_name_symbol(name);
-  if (sym && sym->get_type() == any_type())
+  if (sym && migrate_symbol_type(*sym) == migrate_type(any_type()))
     throw std::runtime_error(
       fmt::format(
         "{} clause at line {} references '{}', whose type could not be "
@@ -2078,7 +2078,7 @@ bool function_call_builder::receiver_is_untyped_name() const
     converter_.current_function_name());
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  return symbol && symbol->get_type() == any_type();
+  return symbol && migrate_symbol_type(*symbol) == migrate_type(any_type());
 }
 
 exprt function_call_builder::build_method_call_on_receiver() const
