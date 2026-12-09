@@ -476,6 +476,16 @@ public:
     return type == char_type() && !is_numpy_numeric_element(type);
   }
 
+  static bool is_char_storage(const type2tc &type)
+  {
+    if (type != migrate_type(char_type()))
+      return false;
+    const irep_idt &spelling = is_signedbv_type(type)
+                                 ? to_signedbv_type(type).cpp_type
+                                 : to_unsignedbv_type(type).cpp_type;
+    return spelling != "numpy_numeric";
+  }
+
   /// The scalar type at the leaves of the (possibly nested) array @p type.
   static typet array_scalar_type(const typet &type)
   {

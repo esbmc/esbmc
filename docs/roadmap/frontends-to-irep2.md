@@ -5784,3 +5784,23 @@ Mutation check: inverting the new test fails none of those 190, and a probe prin
 regressions mentioning `Callable` or `lambda` or for four hand-written programs (a function returned from a
 function, a `Callable` parameter, a reassigned local, an attribute holding a function). The branch is not reached
 by any test run here, so it is not pinned, and no test is added. Not run: SV-COMP, other solvers, the full suite.
+
+## 137. Seven Python char-storage pointee tests read the IREP2 type (2026-12-09)
+
+`type_utils::is_char_storage` gains a `type2tc` overload: the type equals the migrated `char_type()` and its
+`cpp_type` spelling is not `numpy_numeric` (§10 carries the spelling on both bitvector kinds). Seven
+`is_char_storage(sym.get_type().subtype())` tests behind an `is_pointer_type(migrate_symbol_type(sym))` guard now
+bind the migrated type once and pass `to_pointer_type(t).subtype`: `list_query.cpp` (three) and `list_mutation.cpp`
+(four). The `!= bool_type()` test that shares one of those conditions moves with it. The legacy overload stays for
+its other callers.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 330 of 330 programs from
+`regression/python` matching `list|numpy|str|index|count|remove|insert` (every sixth), after masking temporary paths
+and pointer-valued names; ten outputs were too short to be informative. Unit tests 1054/1054 plus the new case.
+Python regressions matching `list_(index|count|remove|insert|append)|none` and similar: 236 pass, none fail.
+
+Mutation check: no regression test reaches the `numpy_numeric` exclusion. Replacing it with `true` fails none of
+825 `regression/numpy` tests run, and a hand-written program (a list holding an `int8` array) never gives a
+pointer-to-`int8` element symbol. The overload is therefore pinned by a unit case in `irep2_type_roundtrip_test.cpp`
+that compares it with the legacy overload on six types and fails with the exclusion removed. Not run: SV-COMP, other
+solvers, the full suite.
