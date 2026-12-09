@@ -432,6 +432,22 @@ def _call_kinds(value, returns):
     return None
 
 
+def _param_kinds(fn):
+    """The kinds of the parameters of `fn` annotated `int` or `float` that its
+    body never rebinds, when it defines no function whose returns `ast.walk`
+    would mix with its own. The frontend refuses a float passed to an int
+    parameter (#8417)."""
+    nodes = list(ast.walk(fn))[1:]
+    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) for n in nodes):
+        return {}
+    stored = {n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+    return {
+        a.arg: {a.annotation.id}
+        for a in fn.args.args if isinstance(a.annotation, ast.Name) and a.annotation.id in (
+            "int", "float") and a.arg not in stored
+    }
+
+
 def _return_kinds(module):
     """The builtin types each plain function returns, when it ends in a
     `return` and every `return` in it gives a value of known type."""
@@ -440,8 +456,9 @@ def _return_kinds(module):
     for fn in module.body:
         if isinstance(fn, ast.FunctionDef) and fn.name in plain and isinstance(
                 fn.body[-1], ast.Return):
+            params = _param_kinds(fn)
             kinds = [
-                _kinds(r.value, {}, {}) if r.value else None for r in ast.walk(fn)
+                _kinds(r.value, params, {}) if r.value else None for r in ast.walk(fn)
                 if isinstance(r, ast.Return)
             ]
             if None not in kinds:
@@ -603,9 +620,10 @@ def _numeric_lambdas(module, bound):
 
 def _calls_nothing_split(call, bound, closed, lambdas, randoms):
     """Whether `call` calls a builtin, `_sv_verifier`, a `random` function of
-    `randoms`, a function of `closed` with no arguments or a lambda of
-    `lambdas` with positional arguments, so that it sees no copy of a split
-    name but those it is passed."""
+    `randoms`, a function of `closed` with arguments that name no copy, or a
+    lambda of `lambdas` with positional arguments, so that it sees no copy of
+    a split name but those it is passed. The converter converts a function
+    once, so it would take two copies as one parameter."""
     if _is_builtin_call(call, bound):
         return True
     if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
@@ -614,7 +632,9 @@ def _calls_nothing_split(call, bound, closed, lambdas, randoms):
         return False
     if call.func.id in lambdas:
         return not any(isinstance(a, ast.Starred) for a in call.args)
-    return call.func.id in closed and not call.args
+    return call.func.id in closed and not any(
+        isinstance(n, ast.Starred) or isinstance(n, ast.Name) and n.id.startswith(_PREFIX)
+        for a in call.args for n in ast.walk(a))
 
 
 def _numbers_only(module, receivers):
