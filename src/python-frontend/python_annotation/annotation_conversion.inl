@@ -1176,7 +1176,10 @@ std::string python_annotation<Json>::specialised_call_type(
   catch (std::runtime_error &)
   {
   }
-  params = saved_params;
+  // Element by element: a caller up the stack may be annotating one of these
+  // parameters through a reference, which replacing the array would free.
+  for (size_t i = 0; i < params.size(); ++i)
+    params[i] = saved_params[i];
   (*func)["returns"] = saved_returns;
   return type;
 }
