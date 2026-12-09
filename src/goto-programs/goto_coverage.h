@@ -76,8 +76,9 @@ public:
   expr2tc dead_guard(const expr2tc &guard) const;
   int get_total_instrument() const;
   int get_total_assert_instance() const;
-  /// The instrumented claims; rebuilds the static claim_negation to match.
-  std::set<std::pair<std::string, std::string>> build_cond_assert_claims();
+  /// The instrumented claims, each with its dead-direction guard text.
+  std::map<std::pair<std::string, std::string>, std::string>
+  build_cond_assert_claims() const;
   void set_target(const std::string &_tgt);
   bool is_target_func(const irep_idt &f, const std::string &tgt_name) const;
   bool
@@ -104,15 +105,13 @@ public:
   // For branch coverage this is the *static universe* (every in-scope
   // decision edge, built with NO covered-set skip applied) so the
   // denominator never shrinks when edges are skipped (Item 2c).
-  static std::set<std::pair<std::string, std::string>> all_claims;
-  // Guard text of the opposite direction for each claim in all_claims, keyed
-  // the same way. A probe assert(c) left unviolated proves !c infeasible, so
-  // --dead-code-check names this rather than the claim's own comment. Derived
-  // from the expression, not by rewriting the comment text: gen_not_expr drops
-  // a leading not2t, so the comment "!flag" gives "flag" and not "!(!flag)",
-  // and from_expr re-parenthesises by precedence, so "x > 5" gives "!(x > 5)".
-  static std::map<std::pair<std::string, std::string>, std::string>
-    claim_negation;
+  // Each maps to the guard text of the opposite direction. A probe assert(c)
+  // left unviolated proves !c infeasible, so --dead-code-check names this
+  // rather than the claim's own comment. Derived from the expression, not by
+  // rewriting the comment text: gen_not_expr drops a leading not2t, so the
+  // comment "!flag" gives "flag" and not "!(!flag)", and from_expr
+  // re-parenthesises by precedence, so "x > 5" gives "!(x > 5)".
+  static std::map<std::pair<std::string, std::string>, std::string> all_claims;
 
   // Cross-run persisted covered-set (Item 2). covered_set holds the
   // (guard_str, location.as_string()) edge keys loaded from the JSON at
@@ -193,7 +192,7 @@ public:
   // Item 5-d: contracts whose own decisions are excluded from branch
   // coverage entirely (--coverage-exclude-contract, repeatable). A
   // decision whose "sol_decl_contract" is in this set is dropped BEFORE
-  // all_claims.insert, so it counts in NEITHER the denominator NOR the
+  // the all_claims store, so it counts in NEITHER the denominator NOR the
   // numerator (true dependency exclusion, e.g. OpenZeppelin under
   // --coverage-whole-unit). Empty => no exclusion. In default
   // per-contract mode scope_contract already filters foreign decisions,
