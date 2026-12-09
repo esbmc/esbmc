@@ -641,8 +641,17 @@ std::optional<exprt> python_converter::try_get_numpy_subscript_pointer_view_len(
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
   // The characters of a numpy string array are not one of its axes.
-  if (!source || type_utils::is_string_type(source->get_type().subtype()))
+  if (!source)
     return std::nullopt;
+  const type2tc source_type = migrate_symbol_type(*source);
+  if (is_array_type(source_type) || is_pointer_type(source_type))
+  {
+    const type2tc &element = is_array_type(source_type)
+                               ? to_array_type(source_type).subtype
+                               : to_pointer_type(source_type).subtype;
+    if (type_utils::is_string_type(element))
+      return std::nullopt;
+  }
 
   const namespacet ns(symbol_table_);
   std::optional<std::pair<long long, long long>> shape =

@@ -5848,3 +5848,23 @@ regressions run, and two hand-written programs (a list of numpy-array elements, 
 subscripts) give the same GOTO output as the base binary. Neither site is pinned by a test here, so no test is added.
 `symbol_to_string` is only called after `convert_to_string` has returned for a char-array expression type, which
 makes its array branch hard to reach. Not run: SV-COMP, other solvers, the full suite.
+
+## 139. One Python numpy-string-array test reads the IREP2 type (2026-12-09)
+
+`type_utils::is_string_type` gains a `type2tc` overload: an array of char storage, a pointer to char storage, or a
+pointer to an array of char storage (§137's `is_char_storage` overload decides the element). The `typet` overload stays
+for its other callers. `try_get_numpy_subscript_pointer_view_len` tested `is_string_type(source->get_type().subtype())`
+on a numpy array symbol; it now migrates the symbol type once and applies the overload to the array or pointer element.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 289 of 291 programs (every sixth
+`regression/numpy` matching `len|view|str|slice`, every sixtieth `regression/python`), after masking temporary paths,
+timings and pointer-valued names; the two others (`github_4671`, `math29_success`) differ only in `ESBMC_unpack_temp_<address>`
+names. Unit tests 1056/1056 including the new `is_string_type` case, which compares the two overloads on nine types.
+Numpy regressions matching `len|view|str_|slice`: 570 of 846 reached within the 9-minute cap, none fail.
+
+Mutation check: inverting the element test in `converter_funcall.cpp` fails the new
+`regression/numpy/string_array_row_len_success` (`len(s[0])` on `np.array(["ab", "cde"])`) and no existing test in the
+sample. `string_array_row_len_fail` pins the same path with a wrong expected length. A first candidate, the constant-return
+conditions in `get_function_constant_return`/`resolve_function_call`, was dropped: a marker placed in the migrated
+predicate was not reached by about 1 700 `regression/python` programs or by hand-written forward-reference programs, so
+those sites cannot be pinned by a test and stay as they are. Not run: SV-COMP, other solvers, the full suite.
