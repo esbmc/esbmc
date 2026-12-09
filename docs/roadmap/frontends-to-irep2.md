@@ -5849,7 +5849,26 @@ subscripts) give the same GOTO output as the base binary. Neither site is pinned
 `symbol_to_string` is only called after `convert_to_string` has returned for a char-array expression type, which
 makes its array branch hard to reach. Not run: SV-COMP, other solvers, the full suite.
 
-## 139. One Python numpy-string-array test reads the IREP2 type (2026-12-09)
+## 139. Five Python `Any`-typed symbol tests read the IREP2 type (2026-12-09)
+
+Five whole-type equality tests against `any_type()` on looked-up symbols now compare `migrate_symbol_type(*sym)` with
+`migrate_type(any_type())`: `function_call/builder.cpp` (two: the contract-clause `Any` refusal and the receiver
+`Any` test), `dynamic_type/dynamic_type_handler.cpp` (two: `declared_any` and the alias copy skip) and
+`converter_stmt.cpp` (the declared-`Any` refusal in the dynamic-type spine check). `any_type()` is `void*`, which
+migrates to a pointer to the empty type, so the IREP2 equality matches the legacy one. The `is_numeric_scalar_type`
+and `is_string_type` tests beside the last site stay legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 204 of 204
+`regression/python/*` programs matching `any|union|if|global|class|dyn|branch|loop` (every fifth), after masking
+addresses, temporary paths and timings; 40 outputs were under 300 bytes. Unit tests 1055/1055. Python regressions
+matching `any|clause|union|dyn_|dynamic_type_[a-c]`: 74 pass, none fail. `dynamic_type_branch_join_add` exceeds
+120 s on the base binary too and was left out.
+
+Mutation check: inverting the four `==`/`!=` tests fails `dynamic_type_elif_join`, `dynamic_type_elif_join_deep` and
+`dynamic_type_float_tag_isinstance_param_fail` among the first 28 tests run. The restored change passes them. The
+sites are not pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 140. One Python numpy-string-array test reads the IREP2 type (2026-12-09)
 
 `type_utils::is_string_type` gains a `type2tc` overload: an array of char storage, a pointer to char storage, or a
 pointer to an array of char storage (§137's `is_char_storage` overload decides the element). The `typet` overload stays
