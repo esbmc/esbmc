@@ -25,4 +25,4 @@ def call(x):
 
 a = A() if random.random() < 0.5 else B()
 r = call(a)
-assert r == 1 or r == 2
+assert r > 2
