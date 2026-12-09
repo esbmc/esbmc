@@ -3642,8 +3642,10 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // Rational), so those fall through to the AttributeError below.
       {
         const typet &num_t = symbol->get_type();
-        const bool is_int = num_t.is_signedbv() || num_t.is_unsignedbv();
-        const bool is_float = num_t.is_floatbv();
+        const type2tc num_t2 = migrate_symbol_type(*symbol);
+        const bool is_int =
+          is_signedbv_type(num_t2) || is_unsignedbv_type(num_t2);
+        const bool is_float = is_floatbv_type(num_t2);
         if (is_int || is_float)
         {
           if (attr_name == "real" || (is_int && attr_name == "numerator"))
@@ -3673,7 +3675,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // Handle union types
       if (
         is_array_type(value_type2) &&
-        type_utils::is_char_storage(symbol_type.subtype()))
+        type_utils::is_char_storage(to_array_type(value_type2).subtype))
       {
         // For union types, we need to infer which concrete type to use.
         // Strategy: Look for isinstance checks in the current scope to
