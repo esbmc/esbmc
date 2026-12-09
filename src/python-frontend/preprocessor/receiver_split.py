@@ -12,9 +12,11 @@ one class and each value computed from it has that branch's type.
 The module is left as it was, and the refusal stands, in these cases:
 
 - the split does not clear the refusal
-- a copy of the name is passed, stored or read other than as the receiver of
-  an attribute, by isinstance, type or hasattr, in an identity test or to
-  copy it to another name
+- a copy of the name is stored or read other than as the receiver of an
+  attribute, by isinstance, type or hasattr, in an identity test, to copy it
+  to another name or as a positional argument of a receiver function, a
+  module-level function that reads each parameter only in those ways but the
+  copy
 - the branches call anything but a builtin, a class, a method with no
   arguments or a function that calls only builtins, since a lambda or a
   decorated function would see values of each branch's type
@@ -187,15 +189,37 @@ def _copies(module, receivers):
     return copies
 
 
+def _receiver_functions(module, bound):
+    """The module-level functions that are undecorated, define nothing and
+    read each parameter only as `_inspected` allows but a copy. The annotator
+    converts such a function again for each class its call sites pass."""
+    found = set()
+    for fn in module.body:
+        if (not isinstance(fn, ast.FunctionDef) or fn.decorator_list or bound[fn.name] != 1 or any(
+                isinstance(n, _NESTED + (ast.Global, ast.Nonlocal))
+                for n in ast.walk(fn) if n is not fn)):
+            continue
+        params = {a.arg for a in fn.args.posonlyargs + fn.args.args}
+        if all(
+                _inspected(node, parent) and not isinstance(parent, ast.Assign)
+                for parent in ast.walk(fn) for node in ast.iter_child_nodes(parent)
+                if isinstance(node, ast.Name) and node.id in params):
+            found.add(fn.name)
+    return found
+
+
 def _passes_receiver(module, receivers):
     """Whether the split module reads a copy of a receiver other than as
-    `_inspected` allows. A parameter or an attribute would then hold
-    instances of different classes, which the split does not separate."""
+    `_inspected` allows or as a positional argument of a receiver function.
+    A parameter or an attribute would then hold instances of different
+    classes, which the split does not separate."""
     copies = _copies(module, receivers)
+    functions = _receiver_functions(module, binding_sites(module))
     return any(
         isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in copies
-        and not _inspected(node, parent) for parent in ast.walk(module)
-        for node in ast.iter_child_nodes(parent))
+        and not _inspected(node, parent) and not (isinstance(parent, ast.Call) and isinstance(
+            parent.func, ast.Name) and parent.func.id in functions and node in parent.args)
+        for parent in ast.walk(module) for node in ast.iter_child_nodes(parent))
 
 
 def _is_builtin_call(call, bound):
@@ -235,12 +259,12 @@ def _bound_methods(module, copies):
 
 def _calls_known(module, classes, receivers):
     """Whether every call in the split statement of `module` is of a builtin,
-    `_sv_verifier`, a plain function, a class of `classes` or a method with no
-    arguments. A lambda, a decorated function or a function value has one body
+    `_sv_verifier`, a plain or receiver function, a class of `classes` or a
+    method with no arguments. A lambda, a decorated function or a function value has one body
     for every call, so the split must not call one with values of each
     branch's type."""
     bound = binding_sites(module)
-    plain = _plain_functions(module, bound) | set(classes)
+    plain = _plain_functions(module, bound) | _receiver_functions(module, bound) | set(classes)
     methods = _bound_methods(module, _copies(module, receivers))
     return all(
         _is_builtin_call(n, bound) or isinstance(n.func, ast.Name) and n.func.id in plain
