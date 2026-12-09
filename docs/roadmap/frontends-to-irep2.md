@@ -5769,3 +5769,18 @@ Evidence, Z3: `--goto-functions-only --no-library` output is identical before an
 Mutation check: inverting the struct test fails ten of those regressions (`class3`, `class5`, `class6`,
 `class11`, `class13`, `attr_set_on_other_instance_fail` among them). Inverting the union test fails none, so
 that site is not pinned by any test run here. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 135. One Python function-pointer subtype test reads the IREP2 type (2026-12-09)
+
+In `function_call_expr::try_indirect_variable_call` (`function_call/expr.cpp`), the fallback that takes a call's
+return type from a variable's pointee read `var_symbol->get_type().subtype().is_code()`. It now tests
+`is_code_type(to_pointer_type(var_type).subtype)` on the migrated type already computed a few lines above. The
+pointer guard is unchanged, and `to_code_type(...)` on the legacy type is still used for the return type.
+
+Evidence, Z3: unit and build clean; Python regressions matching `lambda|callable|func_ptr|higher|closure`: 190 of
+190 pass.
+
+Mutation check: inverting the new test fails none of those 190, and a probe printed nothing for 292 Python
+regressions mentioning `Callable` or `lambda` or for four hand-written programs (a function returned from a
+function, a `Callable` parameter, a reassigned local, an attribute holding a function). The branch is not reached
+by any test run here, so it is not pinned, and no test is added. Not run: SV-COMP, other solvers, the full suite.
