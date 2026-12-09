@@ -1492,7 +1492,17 @@ private:
     }
   }
 
-  /// Point each call in @p node that @p copies maps at its copy.
+  /// Whether @p node, an AnnAssign, annotates the variable it assigns
+  /// @p call to with the class @p call constructs.
+  static bool
+  annotates_instance(const nlohmann::json &node, const nlohmann::json &call)
+  {
+    return &node["value"] == &call &&
+           callee_name(node["annotation"]) == callee_name(call["func"]);
+  }
+
+  /// Point each call in @p node that @p copies maps at its copy, and the
+  /// annotation naming the class such a call constructs at the copy.
   static void redirect(
     nlohmann::json &node,
     const std::map<const nlohmann::json *, std::string> &copies)
@@ -1501,8 +1511,33 @@ private:
       return;
     if (const auto it = copies.find(&node); it != copies.end())
       node["func"][is_node(node["func"], "Name") ? "id" : "attr"] = it->second;
+    else if (is_node(node, "AnnAssign"))
+    {
+      const auto call = copies.find(&node["value"]);
+      if (call != copies.end() && annotates_instance(node, *call->first))
+        node["annotation"]
+            [is_node(node["annotation"], "Name") ? "id" : "attr"] =
+              call->second;
+    }
     for (auto &child : node)
       redirect(child, copies);
+  }
+
+  /// Whether the variable @p node may assign the instance @p call makes to is
+  /// bound once in @p module: one variable cannot hold two copies of a class.
+  static bool holds_one_instance(
+    const nlohmann::json &node,
+    const nlohmann::json &module,
+    const nlohmann::json &call)
+  {
+    if (!node.is_structured())
+      return true;
+    if (is_node(node, "AnnAssign") && annotates_instance(node, call))
+      return is_node(node["target"], "Name") &&
+             json_utils::count_name_bindings(module, node["target"]["id"]) == 1;
+    return std::all_of(node.begin(), node.end(), [&](const auto &child) {
+      return holds_one_instance(child, module, call);
+    });
   }
 
   /// Whether each call of @p entry can be pointed at its type's copy in
@@ -1525,9 +1560,11 @@ private:
                               imports_name(*modules_[at.caller].read, name));
         const bool by_module =
           is_node(func, "Attribute") && is_node(func["value"], "Name");
+        const nlohmann::json &caller = *modules_[at.caller].read;
         return !at.type.empty() && (by_name || by_module) &&
                modules_[at.caller].write &&
-               !json_utils::count_name_bindings(body, names.at(at.type));
+               !json_utils::count_name_bindings(body, names.at(at.type)) &&
+               holds_one_instance(caller, caller, *at.call);
       });
   }
 
