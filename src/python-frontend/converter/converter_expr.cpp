@@ -158,6 +158,11 @@ static typet stored_member_type(const typet &value_type)
   return value_type;
 }
 
+static const type2tc &pointee_or_self(const type2tc &type, bool is_pointer)
+{
+  return is_pointer ? to_pointer_type(type).subtype : type;
+}
+
 static void throw_numpy_too_many_indices_error(
   python_converter &converter,
   const nlohmann::json &element,
@@ -3662,8 +3667,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       const bool symbol_is_ptr = is_pointer_type(symbol_type2);
       const typet &symbol_type =
         symbol_is_ptr ? symbol->get_type().subtype() : symbol->get_type();
-      const type2tc &value_type2 =
-        symbol_is_ptr ? to_pointer_type(symbol_type2).subtype : symbol_type2;
+      const type2tc &value_type2 = pointee_or_self(symbol_type2, symbol_is_ptr);
       reject_function_name_read(symbol_type, attr_name);
 
       // Handle union types
