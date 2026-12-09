@@ -1565,9 +1565,12 @@ using incoming_jumpst = std::unordered_map<
   const goto_programt::instructiont *,
   std::vector<const goto_programt::instructiont *>>;
 
+/// The jumps into each instruction of a Python @p program; none otherwise.
 static incoming_jumpst incoming_jumps(const goto_programt &program)
 {
   incoming_jumpst jumps;
+  if (config.language.lid != language_idt::PYTHON)
+    return jumps;
   for (const goto_programt::instructiont &i : program.instructions)
     if (i.is_goto())
       for (const goto_programt::targett &t : i.targets)
@@ -1627,9 +1630,7 @@ static expr2tc guarded_divisor(
 
 void goto_checkt::goto_check(goto_programt &goto_program)
 {
-  const bool python = config.language.lid == language_idt::PYTHON;
-  const incoming_jumpst jumps =
-    python ? incoming_jumps(goto_program) : incoming_jumpst();
+  const incoming_jumpst jumps = incoming_jumps(goto_program);
   const goto_programt::instructionst::iterator end =
     goto_program.instructions.end();
   // Not a ranged loop because we need it to be an iterator :/
@@ -1643,8 +1644,7 @@ void goto_checkt::goto_check(goto_programt &goto_program)
 
     new_code.clear();
     assertions.clear();
-    nonzero_divisor =
-      python ? guarded_divisor(it, goto_program, jumps) : expr2tc();
+    nonzero_divisor = guarded_divisor(it, goto_program, jumps);
 
     check(i.guard, loc);
 
