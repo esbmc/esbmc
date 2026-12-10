@@ -4398,6 +4398,7 @@ expr2tc smt_solver_baset::get_by_type(const expr2tc &expr)
   case type2t::fixedbv_id:
   case type2t::floatbv_id:
   case type2t::union_id:
+  case type2t::vector_id:
     return get_by_ast(expr->type, convert_ast(expr));
 
   case type2t::array_id:
