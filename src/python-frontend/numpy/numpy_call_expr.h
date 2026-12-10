@@ -668,6 +668,7 @@ private:
   exprt linalg_solve_matrix(
     const std::vector<std::vector<double>> &m,
     const std::vector<std::vector<double>> &b);
+  exprt column_matrix(const std::vector<exprt> &columns, std::size_t rows);
   exprt svd_factors(const std::vector<std::vector<double>> &m);
   exprt lapack_vector(const std::vector<double> &exact, double radius);
   exprt

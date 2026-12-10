@@ -8762,15 +8762,7 @@ exprt numpy_call_expr::runtime_solve(
         column.push_back(row[j]);
       columns.push_back(runtime_linalg("solve", m, column));
     }
-    std::vector<exprt> result_rows;
-    for (std::size_t i = 0; i < m.size(); ++i)
-    {
-      std::vector<exprt> row;
-      for (const exprt &column : columns)
-        row.push_back(element(column, i));
-      result_rows.push_back(double_array(row));
-    }
-    return double_array(result_rows);
+    return column_matrix(columns, m.size());
   }
   return runtime_linalg("solve", m, v.front());
 }
@@ -9279,18 +9271,23 @@ exprt numpy_call_expr::linalg_solve_matrix(
       rhs.push_back(row[column]);
     solved.push_back(linalg_solve("solve", m, rhs));
   }
-  std::vector<std::vector<exprt>> rows;
-  for (std::size_t i = 0; i < m.size(); ++i)
+  return column_matrix(solved, m.size());
+}
+
+// The matrix of `rows` rows whose columns are `columns`.
+exprt numpy_call_expr::column_matrix(
+  const std::vector<exprt> &columns,
+  std::size_t rows)
+{
+  std::vector<exprt> result;
+  for (std::size_t i = 0; i < rows; ++i)
   {
     std::vector<exprt> row;
-    for (const exprt &column : solved)
+    for (const exprt &column : columns)
       row.push_back(element(column, i));
-    rows.push_back(row);
+    result.push_back(double_array(row));
   }
-  std::vector<exprt> result_rows;
-  for (const auto &row : rows)
-    result_rows.push_back(double_array(row));
-  return double_array(result_rows);
+  return double_array(result);
 }
 
 exprt numpy_call_expr::bounded_solve(
