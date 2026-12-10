@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-10):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
@@ -44,7 +44,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-07.
+**Last updated:** 2026-12-10.
 
 ## 1. Goal
 
@@ -730,6 +730,11 @@ its thread's guard, not only where the pointer names the object, so with no
 write before the allocation it forced the reading thread's access after the
 allocation and hid violations. Main now writes nondet contents and "not
 live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
+
+Fixed: under `--32`, an access of another type to a heap object's bytes
+took its offset as a 64-bit value, which the solver encodes at the address
+width, and Z3 rejected the formula, as on `thread-join-binomial`
+(`partial_order_byte_view_32bit*`, #11730).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
