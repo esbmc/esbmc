@@ -1,4 +1,5 @@
 #include <solvers/smt/smt_solver.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <sstream>
 #include <util/expr/base_type.h>
 #include <util/expr/expr_util.h>
@@ -810,11 +811,18 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
   // the generic bitvector-based path is incorrect when operands are
   // real-encoded.
 
-  // fp -> fp: reals are exact, no conversion needed
+  // fp -> fp: widening is exact; under --ir-ieee narrowing rounds
   if (
     int_encoding && is_floatbv_type(cast.from->type) &&
     is_floatbv_type(cast.type))
+  {
+    if (
+      ir_ieee && to_floatbv_type(cast.type).fraction <
+                   to_floatbv_type(cast.from->type).fraction)
+      if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(cast))
+        return narrowed;
     return convert_ast(cast.from);
+  }
 
   // fp -> int: round the real to the nearest integer
   if (
