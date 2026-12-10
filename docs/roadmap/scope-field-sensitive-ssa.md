@@ -40,6 +40,9 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, SV-COMP (900 s, 33444 parsed tasks): no wrong verdict, 37 correct
+> verdicts lost to timeout and 27 gained, score -14 (§8.65); gate unmet until
+> the losses are re-run.
 > Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
 > on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
 > code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
@@ -3457,6 +3460,26 @@ measured: SV-COMP. The Phase 3 gate stays unmet on it.
 master, started 2026-12-05. Without the flag:
 https://github.com/esbmc/esbmc/actions/runs/47495421820. With
 `--field-sensitive-ssa` in `ESBMC_OPTS`:
-https://github.com/esbmc/esbmc/actions/runs/47495423634. Results are not in
-yet; the Phase 3 gate stays unmet on SV-COMP until the per-task diff is
-recorded here.
+https://github.com/esbmc/esbmc/actions/runs/47495423634.
+
+Both runs finished. The result artifacts are not downloadable from the
+sandbox, so the per-task lines come from the `run-benchexec` job logs, which
+list 33444 of the 41176 tasks in a parseable form.
+
+| | off | on |
+|---|---|---|
+| correct | 30423 (19899 true, 10524 false) | 30409 (19899 true, 10510 false) |
+| incorrect | 22 (all false) | 22 (all false) |
+| unknown | 10731 | 10745 |
+| score | 49970 | 49956 |
+
+Per task, on the parsed rows: no task changes between a true and a false
+verdict, and the incorrect count is unchanged, so the flag makes no wrong
+verdict. 37 correct verdicts become TIMEOUT with the flag (12
+`eca-rers2012`, 8 `hardware-verification-bv`, 4 `hardness`, 3
+`neural-networks`, 2 each in `cir2c-esbmc` and `combinations`, one each in six
+other sets); 27 tasks go from timeout or out-of-memory to a correct verdict.
+Summed CPU time over the parsed rows is 1.010x. The gate is not met: the 37
+losses were not re-run, so it is not known how many are run-to-run noise at
+the 900 s limit rather than the flag's cost. Next: re-run those 37 with and
+without the flag on one host.
