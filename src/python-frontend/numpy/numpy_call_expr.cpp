@@ -8656,7 +8656,12 @@ solve_rhs_fault(const std::vector<int> &shape, std::size_t n)
     throw std::runtime_error(
       "TypeError: numpy.linalg.solve supports only 1D or 2D right-hand "
       "sides");
-  if (static_cast<std::size_t>(shape[0]) == n)
+  const bool matches = static_cast<std::size_t>(shape[0]) == n;
+  if (matches && shape.size() == 2 && shape[1] == 0)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.solve of a right-hand side with no columns is "
+      "not supported");
+  if (matches)
     return std::nullopt;
   if (shape.size() == 2)
     return linalg_fault{
