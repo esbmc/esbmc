@@ -520,19 +520,6 @@ symbolt python_converter::create_return_temp_variable(
   return temp_symbol;
 }
 
-const nlohmann::json &get_return_statement(const nlohmann::json &function)
-{
-  for (const auto &stmt : function["body"])
-  {
-    if (python_frontend::get_statement_type(stmt) == StatementType::RETURN)
-      return stmt;
-  }
-
-  throw std::runtime_error(
-    "Function " + function["name"].get<std::string>() +
-    " has no return statement");
-}
-
 bool python_converter::function_has_missing_return_paths(
   const nlohmann::json &function_node)
 {
