@@ -1698,7 +1698,8 @@ void python_converter::handle_assignment_type_adjustments(
             !lhs_symbol->get_type().id().empty() &&
             !is_empty_type(migrate_symbol_type(*lhs_symbol)) &&
             !lhs_symbol->get_type().is_nil() &&
-            lhs_symbol->get_type() != type_handler_.get_list_type();
+            migrate_symbol_type(*lhs_symbol) !=
+              migrate_type(type_handler_.get_list_type());
           if (!is_incompatible)
           {
             reject_numpy_array_retype(*lhs_symbol, rhs.type());
