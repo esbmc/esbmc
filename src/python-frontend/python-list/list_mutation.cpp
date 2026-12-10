@@ -193,8 +193,9 @@ list_elem_info python_list::get_list_element_info(
   // Handle struct types (such as dictionaries and user-defined classes).
   // The element type may be a symbol_typet reference (e.g. "tag-A") rather
   // than a plain struct_typet, so follow the type before checking is_struct().
-  else if (is_struct_type(
-             converter_.name_space().follow(migrate_symbol_type(elem_symbol))))
+  else if (
+    is_struct_type(
+      converter_.name_space().follow(migrate_symbol_type(elem_symbol))))
   {
     const type2tc resolved =
       converter_.name_space().follow(migrate_symbol_type(elem_symbol));
