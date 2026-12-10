@@ -1059,8 +1059,15 @@ expr2tc code_contractst::instantiate_assigns_target(
     // rather than a subexpression that already names its own place.
     if (instantiated == param_symbol)
       is_pointer_param = is_pointer_type(param_type);
-    instantiated =
-      replace_symbol_in_expr(instantiated, param_symbol, actual_args[i]);
+    // A void * formal names no pointee, but the argument usually is a typed
+    // pointer the call converted, such as `(void *)&x`: follow that (#7067).
+    const expr2tc &actual =
+      is_pointer_param && is_empty_type(to_pointer_type(param_type).subtype) &&
+          is_typecast2t(actual_args[i]) &&
+          is_pointer_type(to_typecast2t(actual_args[i]).from)
+        ? to_typecast2t(actual_args[i]).from
+        : actual_args[i];
+    instantiated = replace_symbol_in_expr(instantiated, param_symbol, actual);
   }
 
   return instantiated;
