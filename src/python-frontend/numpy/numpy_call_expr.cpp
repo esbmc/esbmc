@@ -9196,6 +9196,21 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
+  if (svd_flag("hermitian", false))
+  {
+    if (svd_flag("compute_uv", true))
+      throw std::runtime_error(
+        "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
+        "supported");
+    if (m.size() != m[0].size())
+      return raise_linalg_fault(
+        "LinAlgError", "Last 2 dimensions of the array must be square");
+    std::vector<std::vector<double>> effective = m;
+    for (std::size_t i = 0; i < m.size(); ++i)
+      for (std::size_t j = i + 1; j < m.size(); ++j)
+        effective[i][j] = m[j][i];
+    return singular_values(effective);
+  }
   return svd_values_only() ? singular_values(m) : svd_factors(m);
 }
 
@@ -9223,9 +9238,10 @@ bool numpy_call_expr::svd_flag(const std::string &name, bool fallback) const
 
 bool numpy_call_expr::svd_values_only() const
 {
-  if (svd_flag("hermitian", false))
+  if (svd_flag("hermitian", false) && svd_flag("compute_uv", true))
     throw std::runtime_error(
-      "TypeError: numpy.linalg.svd(hermitian=True) is not supported");
+      "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
+      "supported");
   return !svd_flag("compute_uv", true);
 }
 
