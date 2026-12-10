@@ -512,6 +512,7 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
   const floatbv_type2t &from = to_floatbv_type(cast.from->type);
   const expr2tc &rm = cast.rounding_mode;
   if (
+    !ctx->ir_ieee || to.fraction >= from.fraction ||
     !is_known_rounding_mode(rm) || !is_single_or_double(to) ||
     !is_single_or_double(from))
     return nullptr;

@@ -811,16 +811,13 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
   // the generic bitvector-based path is incorrect when operands are
   // real-encoded.
 
-  // fp -> fp: widening is exact; under --ir-ieee narrowing rounds
+  // fp -> fp: exact, except a narrowing cast under --ir-ieee
   if (
     int_encoding && is_floatbv_type(cast.from->type) &&
     is_floatbv_type(cast.type))
   {
-    if (
-      ir_ieee && to_floatbv_type(cast.type).fraction <
-                   to_floatbv_type(cast.from->type).fraction)
-      if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(cast))
-        return narrowed;
+    if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(cast))
+      return narrowed;
     return convert_ast(cast.from);
   }
 
