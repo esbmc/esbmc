@@ -5980,3 +5980,16 @@ Evidence, Z3: unit tests 1058/1058; 114 of 114 `regression/python/` tests matchi
 Mutation check: forcing either test false makes both new tests report a function-call type mismatch (array passed for
 pointer); the separator mutation also breaks `github_5110_symbolic_split_fail`. No existing test reached the receiver arm.
 Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 147. The Python string-slice step test reads the IREP2 type (2026-12-10)
+
+`python_list::str_slice_step` refused a non-constant step that is not a signed integer with `!step.type().is_signedbv()`;
+it now tests `!is_signedbv_type(migrate_type(step.type()))`. The refusal and the fallback value are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; the 34 Python regressions matching `github_10467|list_slice|slice|str_slice` pass.
+
+Mutation check: inverting the predicate fails `github_10467_str`, `github_10467_str_nondet_step`,
+`github_10467_str_nondet_zero_step` and `github_10467_str_param_step`. Two neighbouring sites in `list_access.cpp`
+(`!index.type().is_unsignedbv()` in the list-index normalisation and in `handle_subscript_assign_none`) were tried too;
+inverting them failed none of the 46 tests run, so they stay legacy until a test pins them. No new test. Not run: SV-COMP,
+other solvers, the full suite, GOTO output diff against a base binary.

@@ -3341,7 +3341,7 @@ exprt python_list::str_slice_step(
   if (literal_step)
     return from_integer(step_val, ll_type);
   exprt step = converter_.get_expr(slice_node["step"]);
-  if (!step.type().is_signedbv())
+  if (!is_signedbv_type(migrate_type(step.type())))
   {
     refuse_nonconstant_step(slice_node, false);
     return from_integer(step_val, ll_type);
