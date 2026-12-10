@@ -1992,16 +1992,20 @@ void function_call_builder::raise_if_none_receiver() const
   symbol_id sid = converter_.create_symbol_id();
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  if (!symbol || !is_pointer_type(migrate_symbol_type(*symbol)))
+  if (!symbol)
+    return;
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
+  if (!is_pointer_type(symbol_type))
     return;
 
-  const typet &pointee = symbol->get_type().subtype();
-  const std::string tag =
-    pointee.id() == "symbol" ? pointee.identifier().as_string() : "";
+  const type2tc &pointee = to_pointer_type(symbol_type).subtype;
+  const std::string tag = is_symbol_type(pointee)
+                            ? to_symbol_type(pointee).symbol_name.as_string()
+                            : "";
   const bool is_instance =
     boost::starts_with(tag, "tag-") &&
     json_utils::is_class(tag.substr(4), converter_.ast());
-  if (!is_instance && !type_utils::is_string_type(symbol->get_type()))
+  if (!is_instance && !type_utils::is_string_type(symbol_type))
     return;
 
   const exprt ref = symbol_expr(*symbol);

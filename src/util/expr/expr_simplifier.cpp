@@ -3886,6 +3886,35 @@ fold_nested_typecast(const type2tc &type, const typecast2t &inner)
   return expr2tc();
 }
 
+/// (T *)(c ? x : y) as c ? (T *)x : (T *)y, when both arms fold to something
+/// other than an integer-to-pointer cast, so the object-by-address chain of
+/// convert_typecast_to_ptr is not built (plan §16, Q6).
+static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
+{
+  const auto fold = [&type](const expr2tc &arm) {
+    expr2tc cast = typecast2tc(type, arm);
+    simplify(cast);
+    const bool int_to_ptr =
+      is_typecast2t(cast) && !is_pointer_type(to_typecast2t(cast).from);
+    return int_to_ptr ? expr2tc() : cast;
+  };
+  expr2tc t = fold(ite.true_value);
+  if (is_nil_expr(t))
+    return t;
+  expr2tc f = fold(ite.false_value);
+  return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
+}
+
+static expr2tc
+fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
+{
+  if (is_typecast2t(simp))
+    return fold_nested_typecast(type, to_typecast2t(simp));
+  if (is_pointer_type(type) && is_if2t(simp) && is_bv_type(simp))
+    return fold_typecast_into_if(type, to_if2t(simp));
+  return expr2tc();
+}
+
 expr2tc typecast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -3929,8 +3958,8 @@ expr2tc typecast2t::do_simplify() const
     if (expr2tc folded = address_table_read_as_pointers(type, simp))
       return folded;
   }
-  else if (is_typecast2t(simp))
-    return fold_nested_typecast(type, to_typecast2t(simp));
+  else
+    return fold_cast_of_cast_or_choice(type, simp);
 
   return expr2tc();
 }

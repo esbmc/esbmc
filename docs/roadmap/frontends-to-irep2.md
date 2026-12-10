@@ -5867,3 +5867,55 @@ matching `any|clause|union|dyn_|dynamic_type_[a-c]`: 74 pass, none fail. `dynami
 Mutation check: inverting the four `==`/`!=` tests fails `dynamic_type_elif_join`, `dynamic_type_elif_join_deep` and
 `dynamic_type_float_tag_isinstance_param_fail` among the first 28 tests run. The restored change passes them. The
 sites are not pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 140. One Python numpy-string-array test reads the IREP2 type (2026-12-09)
+
+`type_utils::is_string_type` gains a `type2tc` overload: an array of char storage, a pointer to char storage, or a
+pointer to an array of char storage (§137's `is_char_storage` overload decides the element). The `typet` overload stays
+for its other callers. `try_get_numpy_subscript_pointer_view_len` tested `is_string_type(source->get_type().subtype())`
+on a numpy array symbol; it now migrates the symbol type once and applies the overload to the array or pointer element.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 289 of 291 programs (every sixth
+`regression/numpy` matching `len|view|str|slice`, every sixtieth `regression/python`), after masking temporary paths,
+timings and pointer-valued names; the two others (`github_4671`, `math29_success`) differ only in `ESBMC_unpack_temp_<address>`
+names. Unit tests 1056/1056 including the new `is_string_type` case, which compares the two overloads on nine types.
+Numpy regressions matching `len|view|str_|slice`: 570 of 846 reached within the 9-minute cap, none fail.
+
+Mutation check: inverting the element test in `converter_funcall.cpp` fails the new
+`regression/numpy/string_array_row_len_success` (`len(s[0])` on `np.array(["ab", "cde"])`) and no existing test in the
+sample. `string_array_row_len_fail` pins the same path with a wrong expected length. A first candidate, the constant-return
+conditions in `get_function_constant_return`/`resolve_function_call`, was dropped: a marker placed in the migrated
+predicate was not reached by about 1 700 `regression/python` programs or by hand-written forward-reference programs, so
+those sites cannot be pinned by a test and stay as they are. Not run: SV-COMP, other solvers, the full suite.
+
+## 141. Python numeric attribute and char-storage subtype tests read the IREP2 type (2026-12-09)
+
+In `converter_expr.cpp`, the `.real`/`.imag`/`.numerator`/`.denominator` branch classified a symbol with
+`is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` on its legacy type; it now tests the migrated symbol type. The
+char-storage test on an array attribute base read `symbol_type.subtype()`; it now reads
+`to_array_type(value_type2).subtype`, which is the same element for both an array and a pointer to an array. The
+legacy type is still used to build the result expression.
+
+Evidence, Z3: 41 of 41 `regression/python/` tests matching `real|imag|numerator|denominator|union` pass.
+
+Mutation check: forcing `is_int` to false passed all nine existing real/imag/numerator tests, so
+`int_attr_numerator` (int `.numerator`, `.denominator`, `.real`, `.imag`) was added; it fails 1 of 6 properties under
+that mutation and succeeds on the migrated code. `int_attr_numerator_fail` pins a false `.denominator` claim. The
+char-storage site is not pinned by a test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against
+a base binary.
+
+## 142. The Python None-receiver guard reads the IREP2 type (2026-12-10)
+
+`function_call_builder::raise_if_none_receiver` tested the receiver symbol's legacy type for a pointer, read the pointee
+tag from the legacy `symbol` type, and passed the legacy type to `is_string_type`. It now migrates the symbol type once:
+the pointer test, the pointee tag (`symbol_type2t::symbol_name`) and the `type2tc` `is_string_type` overload (§140) all
+read that value. The guard still fires for exactly the same receivers.
+
+Evidence, Z3: unit tests 1056/1056. Python regressions matching `none|optional|attr|Optional` and
+`github_3001|class_copy_none|maybe_none`: all pass except `irep2_only_class_attr_append` and `_fail`, which need
+`--bitwuzla` (not built here) and fail before reaching the change. `tagged_attr_store_nested` passes alone (135 s) and
+was killed for memory when run in parallel.
+
+Mutation check: no existing test pinned the `NoneType` guard, so four tests were added. Disabling the pointee-tag branch
+fails `none_receiver_instance_fail`; replacing the string test with `true` turns `none_receiver_str_fail` into a false
+VERIFICATION SUCCESSFUL. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.

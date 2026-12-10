@@ -391,3 +391,88 @@ TEST_CASE(
   REQUIRE_FALSE(type_utils::is_char_storage(migrate_type(numpy_int8)));
   REQUIRE_FALSE(type_utils::is_char_storage(migrate_type(signedbv_typet(32))));
 }
+
+TEST_CASE(
+  "is_string_type agrees on the legacy and IREP2 form",
+  "[python-frontend][irep2][string-type]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  const typet numpy_int8 = type_utils::numpy_integer_type(signedbv_typet(8));
+  const typet char_array =
+    array_typet(char_type(), from_integer(4, size_type()));
+  const std::vector<typet> types = {
+    char_type(),
+    char_array,
+    pointer_typet(char_type()),
+    pointer_typet(char_array),
+    array_typet(numpy_int8, from_integer(4, size_type())),
+    pointer_typet(numpy_int8),
+    pointer_typet(signedbv_typet(32)),
+    array_typet(char_array, from_integer(2, size_type())),
+    bool_typet()};
+
+  for (const typet &t : types)
+    REQUIRE(
+      type_utils::is_string_type(migrate_type(t)) ==
+      type_utils::is_string_type(t));
+
+  REQUIRE(type_utils::is_string_type(migrate_type(char_array)));
+  REQUIRE(type_utils::is_string_type(migrate_type(pointer_typet(char_array))));
+  REQUIRE_FALSE(type_utils::is_string_type(
+    migrate_type(array_typet(numpy_int8, from_integer(4, size_type())))));
+  REQUIRE_FALSE(type_utils::is_string_type(migrate_type(char_type())));
+}
+
+TEST_CASE(
+  "type_handler scalar and str tests agree on the legacy and IREP2 form",
+  "[python-frontend][irep2][type-handler]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  global_scope gs;
+  const nlohmann::json ast = {
+    {"_type", "Module"},
+    {"body", nlohmann::json::array()},
+    {"filename", "test.py"},
+    {"type_ignores", nlohmann::json::array()}};
+  python_converter converter(context, &ast, gs);
+  const type_handler &th = converter.get_type_handler();
+
+  const typet char_array =
+    array_typet(char_type(), from_integer(4, size_type()));
+  const std::vector<typet> types = {
+    char_type(),
+    char_array,
+    pointer_typet(char_type()),
+    pointer_typet(char_array),
+    pointer_typet(signedbv_typet(32)),
+    array_typet(signedbv_typet(32), from_integer(4, size_type())),
+    signedbv_typet(8),
+    signedbv_typet(16),
+    signedbv_typet(64),
+    unsignedbv_typet(8),
+    unsignedbv_typet(16),
+    double_type(),
+    bool_type(),
+    empty_typet()};
+
+  for (const typet &t : types)
+  {
+    REQUIRE(th.is_string_type(migrate_type(t)) == th.is_string_type(t));
+    REQUIRE(
+      th.is_numeric_scalar_type(migrate_type(t)) ==
+      th.is_numeric_scalar_type(t));
+  }
+
+  REQUIRE(th.is_string_type(migrate_type(char_array)));
+  REQUIRE(th.is_string_type(migrate_type(pointer_typet(char_type()))));
+  REQUIRE_FALSE(th.is_string_type(migrate_type(pointer_typet(char_array))));
+  REQUIRE(th.is_numeric_scalar_type(migrate_type(bool_type())));
+  REQUIRE(th.is_numeric_scalar_type(migrate_type(signedbv_typet(16))));
+  REQUIRE_FALSE(th.is_numeric_scalar_type(migrate_type(signedbv_typet(8))));
+  REQUIRE_FALSE(th.is_numeric_scalar_type(migrate_type(char_array)));
+}

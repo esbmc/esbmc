@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-09; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-10; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14159,11 +14159,37 @@ done: a profile that separates `value_sett::assign`'s own callees (use
 `--separate-recs` or a sampling profiler), item 2, `altera_jtaguart`, Bitwuzla,
 SV-COMP, the Mode C proof. No engine change.
 
+**Constant factor: the division-pair set compared trees (2026-12-09, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`5e9bebdcd`).** The previous entry's `value_sett::assign` lead does not hold:
+callgrind with `--toggle-collect`, which counts a function once however deep it
+recurses, gives `value_sett::assign` 0.11 G of the `arr` probe's 11.7 G
+instructions at M = 128 (flags of the 2026-12-08 entry), `symex_step` 3.9 G,
+and `smt_solver_baset::note_division_operands` 1.25 G. That walk visits 630 k
+distinct nodes, and most of its cost was `expr2t::lt`: `divided_operand_pairs`
+was a `std::set` ordered by structural comparison, so each of the per-member
+`off / W` divisions compared whole operand trees. It is now an
+`unordered_set` hashed on the operands' cached `crc()`. The walk falls to
+0.65 G; the whole run to 10.81 G at M = 128 (-7.7%) and from 19.59 G to 17.55 G
+at M = 256 (-10.4%). The SMT-LIB output (`--output`) is byte-identical at
+M = 128. "Encoding to solver", three runs each, before / after: `arr` M = 256
+1.95 to 2.15 / 1.88 to 1.92 s, M = 1024 11.3 to 12.2 / 9.9 to 11.3 s; `int`
+moves inside noise. This is a constant factor, not Q5's growth, and item 2 stays
+open. No growth gate applies: the formula does not change. `ctest -R
+'modulus|_rem|div|9150|8662|q5_|q6_|github_9785'` 179/179;
+`github_9785_int_base_stores{,_fail}` were left out because they do not finish
+solving in 60 s on master with Z3 4.13.3 either. `ctest -L 'esbmc/'`, cut at
+the 10-minute cap after 989 passes, fails `02_eureka23` and `gcc_popcount_01`
+(need Boolector), `builtin_clzg_ctzg` (FAILED on master too) and
+`bundled_headers_from_vfs` (this build's clang resource dir). Not done:
+Bitwuzla, SV-COMP, item 2.
+
 **Item 2, `value_sett::assign` was recursion; the third walk skipped
 (2026-12-09, Linux x86-64, RelWithDebInfo, Z3 4.8.12, Ubuntu 24.04, LLVM 18, 4
 cores, master `fc379fdcb`).** Callgrind with `--separate-recs=2` on `arr` at
-M = 128 (flags of the 2026-12-08 entry) corrects the previous entry's lead:
-the non-recursive `value_sett::assign` is 0.96% of 11.6 G instructions, so its
+M = 128 (flags of the 2026-12-08 entry) agrees with the previous entry that
+the 2026-12-08 lead does not hold: the non-recursive `value_sett::assign` is
+0.96% of 11.6 G instructions, so its
 87% was the recursion sum. Symex is 34%, and 23 of those points are
 `symex_assign_symbol` on the 34 merged stores: `do_simplify` 8.8%,
 `goto_symex_statet::assignment` 7.8% (of which `get_original_name` 5.7%) and
@@ -14685,6 +14711,36 @@ to 0), same flags and `--no-slice`, wall time, one run each, N, C = 16, 4 / 16,
 (that run reported `VERIFICATION FAILED`), so compare the times, not the
 verdicts. No engine change. Q6's open part is the casts of integers that are not
 a table read, and the layouts. Not done: Bitwuzla, SV-COMP, the corpus.
+
+**The fold, widened to a choice of addresses (2026-12-10, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `87ca24371`).** An
+integer picked by `c ? (uintptr_t)&x : (uintptr_t)&y`, or by an `if`/`else`
+that assigns one address on each path (the phi has the same `if`), was not
+carried, so `(T *)a` built the chain. `propagated_value` now carries an `if`
+whose arms are each a carried `(uintptr_t)` read or a propagatable cast of an
+address, `has_usable_constant` checks the currency of each arm, and
+`(T *)(c ? x : y)` simplifies to `c ? (T *)x : (T *)y` when both arms fold.
+Probe: N `int` globals set nondet, C blocks of `uintptr_t a = (uintptr_t)&g0;`
+followed by N - 1 `if (nondet_int()) a = (uintptr_t)&g_k;`, then `s += *(int
+*)a`, `s != 123456789 || nondet_int()` asserted, flags of section 16.6 with
+`--no-slice`, two runs each, wall time master / change, N, C = 16, 4 / 16, 8 /
+32, 8: 1.51 to 1.56 / 0.76 to 0.85 s, 6.16 to 6.45 / 0.76 to 0.77 s, 33.7 to
+35.1 / 1.63 to 1.70 s, all `VERIFICATION FAILED` both ways; `int_to_ptr`
+symbols 161 / 321 / 577 on master, 0 with the change.
+`q6_uintptr_choice_fold_formula` has 57 on master and 0 with the change, and
+fails its regex on master. `q6_uintptr_choice_stale_fail` (the pointer arm
+reassigned after the cast) reports `VERIFICATION SUCCESSFUL`, a wrong verdict,
+when the per-arm currency check is removed. `ctest -R` over `q6_|q5_|
+ptr_roundtrip|ptr_int|intptr|github_9221|github_9785_(push|formula)|
+github_2673|struct_arm|uintptr|cast`: all pass apart from two skipped and two
+unbuilt unit tests (21 of 21 `typecast` pass once built). `ctest -L 'esbmc/'`,
+cut at the 10-minute cap after 1,303 tests, fails only `02_eureka23`,
+`gcc_popcount_01`, `github_10913{,_two_inputs}` (need Boolector),
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `github_10789_overflow_32` (no
+32-bit headers here) and `github_11421_fail`; each fails the same way on the
+master binary. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof.
+Q6's open part is still integers with arithmetic between the casts, and the
+layouts.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

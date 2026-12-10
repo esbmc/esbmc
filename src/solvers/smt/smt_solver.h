@@ -1099,8 +1099,19 @@ public:
   void track_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
-  /** Operand pairs of every division seen by note_division_operands. */
-  std::set<std::pair<expr2tc, expr2tc>> divided_operand_pairs;
+  struct operand_pair_hash
+  {
+    size_t operator()(const std::pair<expr2tc, expr2tc> &p) const
+    {
+      size_t seed = p.first.crc();
+      esbmct::hash_combine(seed, p.second.crc());
+      return seed;
+    }
+  };
+  /** Operand pairs of every division seen by note_division_operands. Hashed:
+   *  ordering them by expr2t::lt walked each operand tree per comparison. */
+  std::unordered_set<std::pair<expr2tc, expr2tc>, operand_pair_hash>
+    divided_operand_pairs;
   /** Assert that object @p obj_num overlaps none of the lower-numbered
    *  objects. A freeable one among @p registered is kept apart only while
    *  @p valid_objects, the `__ESBMC_alloc` version @p obj_num was registered

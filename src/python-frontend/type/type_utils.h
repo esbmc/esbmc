@@ -521,6 +521,29 @@ public:
     return false;
   }
 
+  static bool is_string_type(const type2tc &type)
+  {
+    if (is_array_type(type))
+      return is_char_storage(to_array_type(type).subtype);
+
+    if (!is_pointer_type(type))
+      return false;
+
+    const type2tc &subtype = to_pointer_type(type).subtype;
+    if (is_char_storage(subtype))
+      return true;
+    return is_array_type(subtype) &&
+           is_char_storage(to_array_type(subtype).subtype);
+  }
+
+  static bool has_string_elements(const type2tc &type)
+  {
+    if (is_array_type(type))
+      return is_string_type(to_array_type(type).subtype);
+    return is_pointer_type(type) &&
+           is_string_type(to_pointer_type(type).subtype);
+  }
+
   static bool is_dict_subscript(const nlohmann::json &element)
   {
     return element.contains("_type") && element["_type"] == "Subscript" &&
