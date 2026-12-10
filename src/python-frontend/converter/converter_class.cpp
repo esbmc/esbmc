@@ -299,6 +299,54 @@ static bool rebinds_class_attribute(
   return false;
 }
 
+// Whether some statement under @p node stores `x.attr` through a name other
+// than `self` and @p class_name.
+static bool stores_attribute_outside(
+  const nlohmann::json &node,
+  const std::string &class_name,
+  const std::string &attr_name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "Attribute" &&
+    node.value("attr", "") == attr_name && node.contains("ctx") &&
+    node["ctx"].value("_type", "") != "Load")
+  {
+    const std::string receiver = node["value"].value("id", "");
+    if (receiver != "self" && receiver != class_name)
+      return true;
+  }
+  for (const auto &child : node)
+    if (
+      child.is_structured() &&
+      stores_attribute_outside(child, class_name, attr_name))
+      return true;
+  return false;
+}
+
+// The class attributes of @p class_node that code outside the class stores on
+// an instance. An instance that skipped the store reads the class attribute as
+// it is then, not as the constructor seeded it, so each needs a presence flag
+// (#8267).
+std::vector<std::string> python_converter::outside_stored_class_attrs(
+  const nlohmann::json &class_node) const
+{
+  const std::string class_name = class_node.value("name", "");
+  std::vector<std::string> attrs;
+  for (const auto &stmt : class_node["body"])
+  {
+    const std::string attr = stmt.value("_type", "") == "AnnAssign"
+                               ? stmt["target"].value("id", "")
+                               : "";
+    if (
+      !attr.empty() &&
+      (!seeds_class_attributes(class_node) ||
+       rebinds_class_attribute(*ast_json, class_name, attr)) &&
+      stores_attribute_outside(*ast_json, class_name, attr))
+      attrs.push_back(attr);
+  }
+  return attrs;
+}
+
 void python_converter::reject_maybe_unset_instance_attr(
   bool instance_written,
   const symbolt &symbol,
@@ -322,6 +370,11 @@ void python_converter::reject_maybe_unset_instance_attr(
   class_sid.set_class(class_name);
   class_sid.set_object(attr_name);
   if (!symbol_table_.find_symbol(class_sid.to_string()))
+    return;
+  const symbolt *tag = symbol_table_.find_symbol(obj_type_name);
+  if (
+    tag && tag->get_type().is_struct() &&
+    to_struct_type(tag->get_type()).has_component(attr_name + "$set"))
     return;
 
   // The generated constructor seeds the field with the class body's value,

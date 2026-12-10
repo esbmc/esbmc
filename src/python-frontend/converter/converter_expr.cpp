@@ -2673,6 +2673,8 @@ void python_converter::add_presence_flags(
   for (const std::string &attr :
        class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
     add_flag(attr);
+  for (const std::string &attr : outside_stored_class_attrs(class_node))
+    add_flag(attr);
   for (const std::string &attr : nested)
   {
     if (top.count(attr) || elsewhere.count(attr))
@@ -2717,15 +2719,12 @@ exprt python_converter::guard_presence_flagged_read(
   const exprt flag = presence_flag_of(expr);
   if (flag.is_nil() || in_rhs_type_probe_)
     return expr;
+  const exprt shadowed = read_unless_shadowed(expr, flag);
+  if (shadowed.is_not_nil())
+    return shadowed;
   const typet object_type = ns.follow(to_member_expr(expr).struct_op().type());
   const std::string class_name =
     extract_class_name_from_tag(to_struct_type(object_type).tag().as_string());
-  // An instance that has not shadowed a class attribute reads it (#10588).
-  symbol_id class_attr(current_python_file, class_name, "");
-  class_attr.set_object(element.value("attr", ""));
-  if (const symbolt *shadowed = find_symbol(class_attr.to_string()))
-    return if_exprt(
-      flag, expr, typecast_exprt(symbol_expr(*shadowed), expr.type()));
   emit_guarded_raise(
     not_exprt(flag),
     "AttributeError",
@@ -2735,17 +2734,44 @@ exprt python_converter::guard_presence_flagged_read(
   return expr;
 }
 
-// Sets the presence flag of an attribute store.
+// `flag ? member : C.attr` for the class attribute C.attr an instance that
+// has not shadowed it reads (#10588), or nil when the class has none.
+exprt python_converter::read_unless_shadowed(
+  const exprt &member,
+  const exprt &flag)
+{
+  const typet object_type =
+    ns.follow(to_member_expr(member).struct_op().type());
+  const symbolt *shadowed = find_class_attribute_symbol(
+    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string()),
+    to_member_expr(member).get_component_name().as_string());
+  return shadowed ? exprt(if_exprt(
+                      flag,
+                      member,
+                      typecast_exprt(symbol_expr(*shadowed), member.type())))
+                  : exprt(nil_exprt());
+}
+
+// Sets the presence flag of an attribute store. The field first takes the
+// value a read gives, as the stored value may read it (#8267).
 void python_converter::set_presence_flag(
   const exprt &lhs,
   const nlohmann::json &ast_node,
-  codet &target_block) const
+  codet &target_block)
 {
   const exprt flag = presence_flag_of(lhs);
   if (flag.is_nil())
     return;
+  const locationt location = get_location_from_decl(ast_node);
+  const exprt current = read_unless_shadowed(lhs, flag);
+  if (current.is_not_nil())
+  {
+    code_assignt materialise(lhs, current);
+    materialise.location() = location;
+    target_block.copy_to_operands(materialise);
+  }
   code_assignt assign(flag, true_exprt());
-  assign.location() = get_location_from_decl(ast_node);
+  assign.location() = location;
   target_block.copy_to_operands(assign);
 }
 
@@ -2759,19 +2785,30 @@ void python_converter::clear_presence_flags(const code_typet &type, exprt &body)
   const symbolt *cls = symbol_table_.find_symbol("tag-" + current_class_name_);
   if (!cls || !is_struct_type(migrate_symbol_type(*cls)))
     return;
-  const struct_typet &clazz = to_struct_type(cls->get_type());
-  const exprt self = symbol_exprt(
-    type.arguments().front().get_identifier(), type.arguments().front().type());
+  const exprt::operandst clears = presence_flag_clears(
+    to_struct_type(cls->get_type()),
+    symbol_exprt(
+      type.arguments().front().get_identifier(),
+      type.arguments().front().type()));
+  body.operands().insert(body.operands().begin(), clears.begin(), clears.end());
+}
+
+// Assignments that clear each presence flag of @p clazz in `*self`.
+exprt::operandst python_converter::presence_flag_clears(
+  const struct_typet &clazz,
+  const exprt &self)
+{
   exprt::operandst clears;
   for (const auto &component : clazz.components())
   {
     const std::string name = component.get_name().as_string();
     if (name.size() > 4 && name.compare(name.size() - 4, 4, "$set") == 0)
       clears.push_back(code_assignt(
-        member_exprt(dereference_exprt(self, clazz), name, bool_type()),
+        member_exprt(
+          python_expr::build_dereference(self, clazz), name, bool_type()),
         false_exprt()));
   }
-  body.operands().insert(body.operands().begin(), clears.begin(), clears.end());
+  return clears;
 }
 
 // A store `obj.attr = v` from outside the class, of an attribute the class
