@@ -8687,7 +8687,7 @@ static std::vector<double> real_parts(const std::vector<scalar_value> &values)
   return parts;
 }
 
-// solve(a, b), with a 1D b: both operands are evaluated before a shape
+// solve(a, b), with a 1D or 2D b: both operands are evaluated before a shape
 // NumPy refuses raises, the matrix's faults first.
 exprt numpy_call_expr::linalg_solve_call(
   const nlohmann::json &original_a,
