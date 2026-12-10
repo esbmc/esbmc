@@ -289,6 +289,7 @@ private:
    * literal, or when index() would raise ValueError.
    */
   std::optional<exprt> fold_constant_list_query() const;
+  exprt get_expr_without_lhs(const nlohmann::json &node) const;
   void materialize_list_symbol(const symbolt *sym) const;
 
   /*
@@ -350,6 +351,9 @@ private:
   void refuse_isinstance_on_path_dependent_number(
     const nlohmann::json &obj_arg,
     const std::vector<nlohmann::json> &types) const;
+  void refuse_on_path_dependent_number(
+    const nlohmann::json &obj_arg,
+    const std::string &builtin) const;
   void plant_unsupported(const std::string &message) const;
   void refuse_abs_unless(const exprt &representable) const;
   exprt refuse_unrepresentable_abs(exprt operand) const;
@@ -649,6 +653,7 @@ private:
   /// and for none when that binding is not known.
   const symbolt *find_callee_symbol(const std::string &func_symbol_id);
   bool receiver_is_literal() const;
+  bool caller_is_method_of(const std::vector<std::string> &classes) const;
   void reject_unresolved_user_method(const std::string &method_name) const;
   void flag_unresolved_method_call(
     const std::string &method_name,
@@ -670,6 +675,13 @@ private:
   exprt handle_list_copy() const;
   exprt handle_list_remove() const;
   exprt handle_list_sort() const;
+  /// sorted(), list.sort(), min() and max() order their items with __lt__
+  /// or a reflected __gt__, which the models skip. Refuses an item of type
+  /// @p t, or a tuple holding one, that may define one; returns whether it
+  /// did.
+  bool refuse_skipped_ordering(const typet &t) const;
+  /// The same for each element type recorded for @p list_id.
+  void refuse_skipped_ordering(const std::string &list_id) const;
   exprt handle_list_reverse() const;
   exprt handle_list_count() const;
   exprt handle_list_index() const;
@@ -1031,6 +1043,7 @@ private:
    *         call is not one of these.
    */
   std::optional<exprt> build_mixed_numeric_call(const std::string &list_id);
+  std::string list_arg_id(const exprt &list_arg) const;
 
   /// Whether the sorted() argument registered as @p list_id mixes int and
   /// float elements.
@@ -1098,13 +1111,16 @@ private:
     const std::string &class_name,
     const std::string &attr,
     const typet &field_type) const;
-  /// The one signature of the functions @p held, which this call must match.
-  code_typet
-  held_signature(const python_converter::attribute_functions &held) const;
-  /// A call through field @p member of @p recv, which holds @p held when not
-  /// typed as a function pointer.
+  /// The one signature of the functions @p held may give a receiver of class
+  /// @p class_name, which this call must match.
+  code_typet held_signature(
+    const python_converter::attribute_functions &held,
+    const std::string &class_name) const;
+  /// A call through field @p member of @p recv, of class @p class_name, which
+  /// holds @p held when not typed as a function pointer.
   exprt call_field(
     const python_converter::attribute_functions *held,
+    const std::string &class_name,
     const exprt &recv,
     const exprt &member) const;
 

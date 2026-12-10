@@ -34,6 +34,7 @@ esbmc main.py --unwind 10
 | `--strict-types` | Enable strict type checking for function arguments at verification time |
 | `--python-typecheck` | Type-check the input with `mypy --strict` and print the report. The check is opt-in: it used to run on every verification whether or not it was wanted |
 | `--python-no-fold` | Disable NumPy constant folding in the Python frontend, forcing SMT encoding (useful for differential testing of the folding paths) |
+| `--python-all-model-functions` | Convert every function of an imported operational model (`numpy`, `math`, ...). By default a model's top-level functions that the program cannot reach are not converted ([#11228](https://github.com/esbmc/esbmc/pull/11228)) |
 | `--python-ignore-assertions` | Treat the program's own `assert` statements as assumptions, while keeping the exception checks of the frontend and the operational models. `--no-assertions` drops both |
 | `--python-check-exceptions T1,T2,...` | Report only an uncaught exception whose type is one of the listed types or a subclass of one, as `except` would match it. Any other uncaught exception ends its path unreported, and the program's `assert` statements become assumptions unless `AssertionError` is covered |
 | `--python-math-ulps N` | How many ulps the result of a `math` or NumPy transcendental function (`exp`, `log`, `sin`, …) of a run-time argument may lie from the C library's value (default 8). `0` assumes a correctly rounded C library (see [Supported Features — Math](/docs/python/supported-features#math-module-math)) |
@@ -42,7 +43,8 @@ esbmc main.py --unwind 10
 | `--k-path-witness-depth=D` | Cap post-simplification guard depth for k-path witnesses (default 8). |
 | `--k-path-max-goals=M` | Per-function goal cap for k-path coverage (default 10000). |
 | `--generate-pytest-testcase` | Generate pytest test cases from counterexamples (see [Pytest Test Generation](/docs/python/pytest-testgen)) |
-| `--python <path>` | Python interpreter binary to use (searched in `$PATH`; default `python`). It must be Python 3 — ESBMC errors out on a Python 2 interpreter. |
+| `--python <path>` | Python interpreter binary to use (searched in `$PATH`; by default the first of `python3` and `python` found there). It must be Python 3 — ESBMC errors out on a Python 2 interpreter. |
+| `--no-python-typed-lists` | Keep every list in one untyped cell per element. By default (`--python-typed-lists`), a list whose every element is an `int` is stored in an `int64` array ([#10611](https://github.com/esbmc/esbmc/pull/10611)) |
 | `--function <name>` | Verify a single function instead of the entire file. Module-level and function-local imports are processed, so calls through imported modules resolve as they do at module scope |
 
 ## Writing Verification Harnesses
@@ -59,6 +61,8 @@ assert divide(10, b) >= 0
 ```
 
 `nondet_int()` and `__VERIFIER_nondet_int()` model Python's unbounded `int` as a 64-bit value and leave out `-2**63`, so they return a value in `[-(2**63 - 1), 2**63 - 1]` and `abs()` of one is always representable. A property that fails only outside that range is reported `VERIFICATION SUCCESSFUL`. Under `--ir`, `-2**63` is not left out ([#9923](https://github.com/esbmc/esbmc/pull/9923)).
+
+`nondet_list()` and `nondet_dict()` return a collection of 0 to 8 elements. `--nondet-collection-size N` changes that bound for every call that does not give its own size (`nondet_list(5)` or `max_size=5`), in imported modules too, so the bound can stay out of the program under test; a negative `N` is an error. A list's first 8 elements come from a fully unrolled loop and the rest from an ordinary loop, so a list of more than 8 elements needs an `--unwind` bound that covers the `N - 8` further iterations, and that loop counts toward k under `--k-induction`. A dict is always built in an ordinary loop, so `nondet_dict()` needs an `--unwind` bound whatever its size. A dict with `str` keys holds at most 8 entries, and ESBMC warns when `N` is larger.
 
 Use `__ESBMC_cover()` with `--multi-property` to check reachability of specific program points:
 
@@ -104,7 +108,7 @@ State 5 file main.py line 5 column 15 function div1 thread 0
 Violated property:
   file main.py line 5 column 15 function div1
   uncaught exception: ZeroDivisionError
-  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 27)
+  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 28)
 
 VERIFICATION FAILED
 ```
@@ -251,7 +255,7 @@ esbmc main.py --multi-property
 Violated property:
   file main.py line 3 column 11 function access_list_element
   uncaught exception: IndexError
-  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 25)
+  !(c:@__ESBMC_exc_thrown && c:@__ESBMC_exc_typeid == 26)
 
 VERIFICATION FAILED
 ```

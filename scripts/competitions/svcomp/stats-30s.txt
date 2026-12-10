@@ -1,11 +1,11 @@
-Statistics:          38388 Files
-  correct:           24315
-    correct true:    16211
-    correct false:    8104
-  incorrect:             5
-    incorrect true:      2
-    incorrect false:     3
-  unknown:           14068
-  Score:             40414 (max: 63940)
+Statistics:          41176 Files
+  correct:           27107
+    correct true:    18403
+    correct false:    8704
+  incorrect:            11
+    incorrect true:      0
+    incorrect false:    11
+  unknown:           14058
+  Score:             45334 (max: 68982)
 
-https://github.com/esbmc/esbmc/actions/runs/42434864535/job/128598945270
+https://github.com/esbmc/esbmc/actions/runs/48052252562/job/147447600103

@@ -127,7 +127,9 @@ static void add_restrict_constraints(
       continue;
 
     const symbolt *func_symbol = context.find_symbol(f_it->first);
-    if (func_symbol == nullptr || !func_symbol->get_type().is_code())
+    if (
+      func_symbol == nullptr ||
+      !is_code_type(migrate_symbol_type(*func_symbol)))
       continue;
 
     if (!entry.empty() && func_symbol->name.as_string() != entry)

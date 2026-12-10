@@ -38,6 +38,30 @@ expr2tc try_overflow_shortcut(const expr2t &node)
 }
 } // namespace
 
+/** The result of a rewrite of \p node to \p top, with the new subterms
+ *  simplified. An index into a constant array yields one of its elements, or
+ *  an array of one value yields that value. The operand walk has already
+ *  simplified those, and doing so again walks all of it, which is Theta(size)
+ *  for a struct of many members. */
+static expr2tc resimplify_rewrite(
+  const expr2t &node,
+  const expr2tc &top,
+  bool suppress_reassoc)
+{
+  if (node.expr_id == expr2t::index_id)
+  {
+    const index2t &idx = static_cast<const index2t &>(node);
+    if (
+      is_constant_array_of2t(idx.source_value) ||
+      ((is_constant_array2t(idx.source_value) ||
+        is_constant_vector2t(idx.source_value)) &&
+       is_constant_int2t(idx.index)))
+      return top;
+  }
+  expr2tc resimplified = top->simplify(suppress_reassoc);
+  return is_nil_expr(resimplified) ? top : resimplified;
+}
+
 expr2tc expr2t::simplify() const
 {
   return simplify(/*suppress_reassoc=*/false);
@@ -170,8 +194,8 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
       // Pass our own suppress_reassoc through: if a peephole rewrote an
       // add into a sub (or vice versa), that result is still subject to
       // whatever suppression we were given.
-      expr2tc top2 = top->simplify(suppress_reassoc);
-      result = is_nil_expr(top2) ? top : top2;
+      result =
+        resimplify_rewrite(changed ? *current : *this, top, suppress_reassoc);
     }
     else if (changed)
     {
@@ -1498,6 +1522,26 @@ expr2tc with2t::do_simplify() const
       return with2tc(type, inner.source_value, update_field, update_value);
   }
 
+  // A store on a lambda stays a lambda, so reads still simplify and the solver
+  // never needs the whole array as a quantified term.
+  if (is_array_lambda2t(source_value))
+  {
+    const array_lambda2t &lambda = to_array_lambda2t(source_value);
+    expr2tc j = lambda.binder;
+    expr2tc idx = update_field;
+    const unsigned jw = j->type->get_width(), iw = idx->type->get_width();
+    if (j->type != idx->type && jw == iw)
+      return expr2tc();
+    if (jw < iw)
+      j = typecast2tc(idx->type, j);
+    else if (iw < jw)
+      idx = typecast2tc(j->type, idx);
+    return array_lambda2tc(
+      type,
+      lambda.binder,
+      if2tc(lambda.body->type, equality2tc(j, idx), update_value, lambda.body));
+  }
+
   if (is_constant_struct2t(source_value))
   {
     const constant_struct2t &c_struct = to_constant_struct2t(source_value);
@@ -1864,7 +1908,7 @@ expr2tc pointer_offset2t::do_simplify() const
         if (!is_nil_expr(folded))
           offs = folded;
         if (is_constant_int2t(offs))
-          return offs;
+          return constant_int2tc(type, to_constant_int2t(offs).value);
       }
     }
 
@@ -1874,12 +1918,14 @@ expr2tc pointer_offset2t::do_simplify() const
 
       // First, try to use our existing compute_pointer_offset function
       // This should handle most struct member cases
+      // compute_pointer_offset is in the size type, but a pointer offset is
+      // signed: a comparison over it would mix the two (#11477).
       expr2tc offs = try_simplification(compute_pointer_offset(addrof.ptr_obj));
       if (
         !is_nil_expr(offs) &&
         (!is_dereference2t(member.source_value) ||
          is_null_pointer_constant(to_dereference2t(member.source_value).value)))
-        return offs;
+        return try_simplification(typecast2tc(type, offs));
 
       // For dereference-rooted members (i.e. &p->m), the byte offset is
       // pointer_offset(p) + member_offset. Reserve gen_zero for the
@@ -2082,12 +2128,43 @@ static expr2tc resolve_with_chain_lookup(
   return expr2tc();
 }
 
+static void
+substitute_binder(expr2tc &e, const irep_idt &binder, const expr2tc &value)
+{
+  if (is_symbol2t(e))
+  {
+    if (to_symbol2t(e).thename == binder)
+      e = value;
+    return;
+  }
+  // A nested lambda binding the same name shadows it.
+  if (
+    is_array_lambda2t(e) &&
+    to_symbol2t(to_array_lambda2t(e).binder).thename == binder)
+    return;
+  e->Foreach_operand(
+    [&binder, &value](expr2tc &op) { substitute_binder(op, binder, value); });
+}
+
 expr2tc index2t::do_simplify() const
 {
   // expr2t::simplify walks operands bottom-up before invoking do_simplify,
   // so source_value and index are already simplified.
   const expr2tc &src = source_value;
   const expr2tc &idx_e = index;
+
+  if (is_array_lambda2t(src))
+  {
+    const array_lambda2t &lambda = to_array_lambda2t(src);
+    expr2tc body = lambda.body;
+    // Reads may index with another integer type than the binder's.
+    const expr2tc idx = idx_e->type == lambda.binder->type
+                          ? idx_e
+                          : typecast2tc(lambda.binder->type, idx_e);
+    substitute_binder(body, to_symbol2t(lambda.binder).thename, idx);
+    expr2tc simplified = body->simplify();
+    return is_nil_expr(simplified) ? body : simplified;
+  }
 
   if (is_with2t(src))
   {
@@ -3694,6 +3771,76 @@ static std::optional<expr2tc> fold_constant_floatbv_source(
   return std::nullopt;
 }
 
+/// `(T)(void *)x` as `(T)(uintptr_t)x`: the solver gives a pointer made from an
+/// integer that integer as its address (smt_casts.cpp), so the round trip is
+/// exact. Without this, a thread argument passed as `(void *)i` indexes arrays
+/// with an opaque cast (#6480). `(T)NULL` stays: the value set reads NULL
+/// provenance through it (dereferencet::null_offset_check).
+static expr2tc fold_pointer_to_integer(const type2tc &type, const expr2tc &ptr)
+{
+  if (
+    !is_bv_type(type) || config.ansi_c.cheri || !is_typecast2t(ptr) ||
+    !is_pointer_type(ptr) || !is_bv_type(to_typecast2t(ptr).from))
+    return expr2tc();
+
+  const expr2tc &x = to_typecast2t(ptr).from;
+  const unsigned int addr_width = config.ansi_c.address_width;
+  if (x->type->get_width() == addr_width && type->get_width() <= addr_width)
+    return typecast2tc(type, x);
+
+  return typecast2tc(type, typecast2tc(ptraddr_type2(), x));
+}
+
+/// A pointer-to-pointer typecast, dropped when it does not change the width
+/// of the pointee.
+static expr2tc
+simplify_pointer_to_pointer(const type2tc &type, const expr2tc &simp)
+{
+  // Casting from one pointer to another is meaningless... except when there's
+  // pointer arithmetic about to be applied to it. So, only remove typecasts
+  // that don't change the subtype width.
+  const pointer_type2t &ptr_to = to_pointer_type(type);
+  const pointer_type2t &ptr_from = to_pointer_type(simp->type);
+
+  if (
+    is_symbol_type(ptr_to.subtype) || is_symbol_type(ptr_from.subtype) ||
+    is_code_type(ptr_to.subtype) || is_code_type(ptr_from.subtype))
+    return expr2tc(); // Not worth thinking about
+
+  if (
+    is_array_type(ptr_to.subtype) &&
+    is_symbol_type(to_array_type(ptr_to.subtype).subtype))
+    return expr2tc(); // Not worth thinking about
+
+  if (
+    is_array_type(ptr_from.subtype) &&
+    is_symbol_type(to_array_type(ptr_from.subtype).subtype))
+    return expr2tc(); // Not worth thinking about
+
+  try
+  {
+    unsigned int to_width =
+      (is_empty_type(ptr_to.subtype)) ? 8 : ptr_to.subtype->get_width();
+    unsigned int from_width =
+      (is_empty_type(ptr_from.subtype)) ? 8 : ptr_from.subtype->get_width();
+
+    if (to_width == from_width)
+      return simp;
+  }
+  catch (const array_type2t::dyn_sized_array_excp &e)
+  {
+    // Something crazy, and probably C++ based, occurred. Don't attempt to
+    // simplify.
+  }
+  catch (const type2t::symbolic_type_excp &e)
+  {
+    /* might happen if there is a symbolic type in a ptr's subtype; these
+     * have not been squashed by thrash_type_symbols() */
+  }
+
+  return expr2tc();
+}
+
 /// Constant-operand typecasts, dispatched on the source type.
 ///
 /// nullopt when no arm matches, so the caller falls through to the
@@ -3717,6 +3864,132 @@ static std::optional<expr2tc> fold_constant_typecast(
   if (is_floatbv_type(simp))
     return fold_constant_floatbv_source(type, simp, rounding_mode);
   return std::nullopt;
+}
+
+/// Fold a typecast of a typecast. Same-type casts collapse; so does
+/// (T *)(uintptr_t)p, where the integer is p's own address and the
+/// object-by-address chain of convert_typecast_to_ptr (plan §16, Q6) is not
+/// needed. Nil when nothing folds.
+static expr2tc
+fold_nested_typecast(const type2tc &type, const typecast2t &inner)
+{
+  if (type == inner.type)
+    return typecast2tc(type, inner.from);
+
+  if (
+    is_pointer_type(type) && is_pointer_type(inner.from) &&
+    is_bv_type(inner.type) && !config.ansi_c.cheri &&
+    inner.type->get_width() == type->get_width())
+    return inner.from->type == type ? inner.from
+                                    : typecast2tc(type, inner.from);
+
+  return expr2tc();
+}
+
+/// (T *)(c ? x : y) as c ? (T *)x : (T *)y, when both arms fold to something
+/// other than an integer-to-pointer cast, so the object-by-address chain of
+/// convert_typecast_to_ptr is not built (plan §16, Q6).
+static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
+{
+  const auto fold = [&type](const expr2tc &arm) {
+    expr2tc cast = typecast2tc(type, arm);
+    simplify(cast);
+    const bool int_to_ptr =
+      is_typecast2t(cast) && !is_pointer_type(to_typecast2t(cast).from);
+    return int_to_ptr ? expr2tc() : cast;
+  };
+  expr2tc t = fold(ite.true_value);
+  if (is_nil_expr(t))
+    return t;
+  expr2tc f = fold(ite.false_value);
+  return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
+}
+
+/// (T *)((uintptr_t)&x + k) and (T *)((uintptr_t)&x - k), for a constant k,
+/// as (T *)((char *)&x + o) when the address lands at byte o inside x, so the
+/// object-by-address chain of convert_typecast_to_ptr is not built (plan §16,
+/// Q6). Outside x, one past its end included, the integer may name another
+/// object in some layout, which only the chain models, so that stays.
+static expr2tc fold_cast_of_address_offset(
+  const type2tc &type,
+  const typecast2t &addr,
+  const BigInt &k,
+  bool add)
+{
+  const unsigned width = config.ansi_c.pointer_width();
+  if (!is_pointer_type(addr.from) || addr.type->get_width() != width)
+    return expr2tc();
+
+  try
+  {
+    expr2tc root;
+    BigInt offset;
+    if (
+      !address_root_and_offset(addr.from, root, offset) || !is_symbol2t(root) ||
+      is_code_type(root))
+      return expr2tc();
+    const BigInt modulus = power(2, width);
+    BigInt at = (add ? offset + k : offset - k) % modulus;
+    if (at < 0)
+      at += modulus;
+    if (at >= type_byte_size(root->type, migrate_namespace_lookup))
+      return expr2tc();
+    const type2tc bytes = pointer_type2tc(get_uint8_type());
+    return typecast2tc(
+      type,
+      add2tc(
+        bytes,
+        typecast2tc(bytes, address_of2tc(root->type, root)),
+        constant_int2tc(ptraddr_type2(), at)));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
+/// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a and a constant
+/// k: folded when a is the integer of an address, or a choice of such
+/// integers, which the offset is pushed into.
+static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
+{
+  const bool add = is_add2t(simp);
+  const expr2tc &l = add ? to_add2t(simp).side_1 : to_sub2t(simp).side_1;
+  const expr2tc &r = add ? to_add2t(simp).side_2 : to_sub2t(simp).side_2;
+  const bool k_on_right = is_constant_int2t(r);
+  if (
+    config.ansi_c.cheri ||
+    simp->type->get_width() != config.ansi_c.pointer_width() ||
+    !(k_on_right || (add && is_constant_int2t(l))))
+    return expr2tc();
+  const expr2tc &a = k_on_right ? l : r;
+  const expr2tc &k = k_on_right ? r : l;
+  if (is_typecast2t(a))
+    return fold_cast_of_address_offset(
+      type, to_typecast2t(a), to_constant_int2t(k).value, add);
+  if (!is_if2t(a))
+    return expr2tc();
+  const if2t &ite = to_if2t(a);
+  const auto offset = [&](const expr2tc &arm) -> expr2tc {
+    if (add)
+      return add2tc(simp->type, arm, k);
+    return sub2tc(simp->type, arm, k);
+  };
+  const expr2tc choice = if2tc(
+    simp->type, ite.cond, offset(ite.true_value), offset(ite.false_value));
+  return fold_typecast_into_if(type, to_if2t(choice));
+}
+
+static expr2tc
+fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
+{
+  if (is_typecast2t(simp))
+    return fold_nested_typecast(type, to_typecast2t(simp));
+  if (is_pointer_type(type) && is_if2t(simp) && is_bv_type(simp))
+    return fold_typecast_into_if(type, to_if2t(simp));
+  if (is_pointer_type(type) && (is_add2t(simp) || is_sub2t(simp)))
+    return fold_cast_of_offset(type, simp);
+  return expr2tc();
 }
 
 expr2tc typecast2t::do_simplify() const
@@ -3753,58 +4026,17 @@ expr2tc typecast2t::do_simplify() const
     expr2tc zero2 = gen_zero(simp->type);
     return notequal2tc(simp, zero2);
   }
+  else if (expr2tc folded = fold_pointer_to_integer(type, simp))
+    return folded;
   else if (is_pointer_type(type) && is_pointer_type(simp))
+    return simplify_pointer_to_pointer(type, simp);
+  else if (is_pointer_type(type) && (is_index2t(simp) || is_member2t(simp)))
   {
-    // Casting from one pointer to another is meaningless... except when there's
-    // pointer arithmetic about to be applied to it. So, only remove typecasts
-    // that don't change the subtype width.
-    const pointer_type2t &ptr_to = to_pointer_type(type);
-    const pointer_type2t &ptr_from = to_pointer_type(simp->type);
-
-    if (
-      is_symbol_type(ptr_to.subtype) || is_symbol_type(ptr_from.subtype) ||
-      is_code_type(ptr_to.subtype) || is_code_type(ptr_from.subtype))
-      return expr2tc(); // Not worth thinking about
-
-    if (
-      is_array_type(ptr_to.subtype) &&
-      is_symbol_type(to_array_type(ptr_to.subtype).subtype))
-      return expr2tc(); // Not worth thinking about
-
-    if (
-      is_array_type(ptr_from.subtype) &&
-      is_symbol_type(to_array_type(ptr_from.subtype).subtype))
-      return expr2tc(); // Not worth thinking about
-
-    try
-    {
-      unsigned int to_width =
-        (is_empty_type(ptr_to.subtype)) ? 8 : ptr_to.subtype->get_width();
-      unsigned int from_width =
-        (is_empty_type(ptr_from.subtype)) ? 8 : ptr_from.subtype->get_width();
-
-      if (to_width == from_width)
-        return simp;
-    }
-    catch (const array_type2t::dyn_sized_array_excp &e)
-    {
-      // Something crazy, and probably C++ based, occurred. Don't attempt to
-      // simplify.
-    }
-    catch (const type2t::symbolic_type_excp &e)
-    {
-      /* might happen if there is a symbolic type in a ptr's subtype; these
-       * have not been squashed by thrash_type_symbols() */
-    }
-
-    return expr2tc();
+    if (expr2tc folded = address_table_read_as_pointers(type, simp))
+      return folded;
   }
-  else if (is_typecast2t(simp) && type == simp->type)
-  {
-    // Typecast from a typecast can be eliminated. We'll be simplified even
-    // further by the caller.
-    return typecast2tc(type, to_typecast2t(simp).from);
-  }
+  else
+    return fold_cast_of_cast_or_choice(type, simp);
 
   return expr2tc();
 }
@@ -4625,6 +4857,58 @@ fold_distinct_objects_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
   return expr2tc();
 }
 
+// The named object an address points into, through constant pointer
+// arithmetic, casts, indices and members; nil for any other root.
+static expr2tc named_root_object(const expr2tc &ptr)
+{
+  const expr2tc &p = peel_pointer_offsets(ptr);
+  if (!is_address_of2t(p))
+    return expr2tc();
+  expr2tc obj = to_address_of2t(p).ptr_obj;
+  while (is_member2t(obj) || is_index2t(obj))
+    obj = is_member2t(obj) ? to_member2t(obj).source_value
+                           : to_index2t(obj).source_value;
+  return is_symbol2t(obj) ? obj : expr2tc();
+}
+
+// `p == q`, or the same through a cast to an integer at least as wide as an
+// address, for two addresses into one named object. Both are that object's
+// base plus an offset, so they are equal exactly when the offsets are, modulo
+// the address width (#11159).
+static expr2tc
+fold_same_object_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
+{
+  const unsigned width = ptraddr_type2()->get_width();
+  const auto address = [width](const expr2tc &e) -> expr2tc {
+    if (is_pointer_type(e))
+      return e;
+    if (
+      is_typecast2t(e) && is_bv_type(e) && e->type->get_width() >= width &&
+      is_pointer_type(to_typecast2t(e).from))
+      return to_typecast2t(e).from;
+    return expr2tc();
+  };
+  if (is_pointer_type(s1) != is_pointer_type(s2))
+    return expr2tc();
+  const expr2tc p1 = address(s1), p2 = address(s2);
+  if (is_nil_expr(p1) || is_nil_expr(p2))
+    return expr2tc();
+  const expr2tc root = named_root_object(p1);
+  if (is_nil_expr(root) || root != named_root_object(p2))
+    return expr2tc();
+
+  expr2tc o1 = pointer_offset2tc(signed_size_type2(), p1);
+  expr2tc o2 = pointer_offset2tc(signed_size_type2(), p2);
+  simplify(o1);
+  simplify(o2);
+  if (!is_constant_int2t(o1) || !is_constant_int2t(o2))
+    return expr2tc();
+  const BigInt diff =
+    (to_constant_int2t(o1).value - to_constant_int2t(o2).value) %
+    BigInt::power2(width);
+  return diff.is_zero() == eq ? gen_true_expr() : gen_false_expr();
+}
+
 // Returns a Boolean constant when a pointer comparison is decidable,
 // nil otherwise. `eq` selects the polarity. A pointer value is an
 // (object, offset) pair. No object lives at address zero, so
@@ -4685,6 +4969,9 @@ expr2tc equality2t::do_simplify() const
     return gen_true_expr();
 
   if (expr2tc r = simplify_pointer_cmp(side_1, side_2, true))
+    return r;
+
+  if (expr2tc r = fold_same_object_cmp(side_1, side_2, true))
     return r;
 
   // If we're dealing with floatbvs, call IEEE_equalitytor instead
@@ -4780,6 +5067,9 @@ expr2tc notequal2t::do_simplify() const
     return gen_false_expr();
 
   if (expr2tc r = simplify_pointer_cmp(side_1, side_2, false))
+    return r;
+
+  if (expr2tc r = fold_same_object_cmp(side_1, side_2, false))
     return r;
 
   // If we're dealing with floatbvs, call IEEE_notequalitytor instead
@@ -5541,19 +5831,25 @@ expr2tc overflow2t::do_simplify() const
   return expr2tc();
 }
 
+/* An array element or struct member against the object it may lie in: a
+ * symbol, or for an element also a string literal (`&"x"[0]` is in `&"x"`). */
+static expr2tc element_vs_object(const expr2tc &elem, const expr2tc &obj)
+{
+  if (is_index2t(elem) && (is_symbol2t(obj) || is_constant_string2t(obj)))
+    return obj_equals_addr_of(to_index2t(elem).source_value, obj);
+  if (is_member2t(elem) && is_symbol2t(obj))
+    return obj_equals_addr_of(to_member2t(elem).source_value, obj);
+  return expr2tc();
+}
+
 static expr2tc handle_symmetric_cases(const expr2tc &a, const expr2tc &b)
 {
-  // Array element vs base symbol
-  if (is_index2t(a) && is_symbol2t(b))
-    return obj_equals_addr_of(to_index2t(a).source_value, b);
-  if (is_symbol2t(a) && is_index2t(b))
-    return obj_equals_addr_of(to_index2t(b).source_value, a);
-
-  // Struct member vs base symbol
-  if (is_member2t(a) && is_symbol2t(b))
-    return obj_equals_addr_of(to_member2t(a).source_value, b);
-  if (is_symbol2t(a) && is_member2t(b))
-    return obj_equals_addr_of(to_member2t(b).source_value, a);
+  expr2tc res = element_vs_object(a, b);
+  if (!is_nil_expr(res))
+    return res;
+  res = element_vs_object(b, a);
+  if (!is_nil_expr(res))
+    return res;
 
   // Array element vs struct member
   if (is_index2t(a) && is_member2t(b))

@@ -2,10 +2,13 @@
 #include <goto-programs/property_verdict.h>
 #include <util/config/options.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 
 property_verdict_tablet goto_functionst::property_verdicts;
+property_verdict_tablet goto_functionst::reported_verdicts;
+std::map<std::string, property_resultt> goto_functionst::unselected_claims;
 
 static property_locationt
 property_location(const locationt &location, const std::string &description)
@@ -50,8 +53,9 @@ std::string property_key(
   const std::string key = description + " at " + pc.location.as_string();
   // The node's address, not its location_number: --bidirectional inserts an
   // ASSERT mid-run and renumbers the program, but no instruction moves.
+  const auto *own = pc.restates ? pc.restates : &pc;
   return is_own_assertion(pc, description)
-           ? key + "\t@" + std::to_string(reinterpret_cast<std::uintptr_t>(&pc))
+           ? key + "\t@" + std::to_string(reinterpret_cast<std::uintptr_t>(own))
            : key;
 }
 
@@ -105,11 +109,57 @@ void property_verdict_tablet::note_incomplete()
   incomplete = true;
 }
 
+std::string
+reported_property_class(const optionst &options, const locationt &location)
+{
+  const auto reported = options.option_values.find("report-property-class");
+  if (reported == options.option_values.end())
+    return "";
+  const std::string cls = id2string(location.get("property_class"));
+  const std::vector<std::string> &classes = reported->second;
+  return std::find(classes.begin(), classes.end(), cls) != classes.end() ? cls
+                                                                         : "";
+}
+
+property_locationt classified_location(
+  const optionst &options,
+  const goto_programt::instructiont &pc,
+  const std::string &description)
+{
+  property_locationt loc = property_location(pc, description);
+  loc.property_class = reported_property_class(options, pc.location);
+  return loc;
+}
+
+property_verdict_tablet &verdict_table(const property_locationt &loc)
+{
+  return loc.property_class.empty() ? goto_functionst::property_verdicts
+                                    : goto_functionst::reported_verdicts;
+}
+
 bool withholds_proofs(const optionst &options)
 {
   return options.get_bool_option("k-step-property-table") &&
          (options.get_bool_option("base-case") ||
           goto_functionst::property_verdicts.is_incomplete());
+}
+
+// True when a discharged claim is a candidate for vacuity probing. Vacuity
+// asks whether a claim held only because its path was dead, which is a
+// question about what the user meant to state -- so the probe is limited to
+// claims the user wrote. An auto-generated safety check (overflow, array
+// bounds, ...) discharged on an unreachable failure path is the intended
+// result, not a warning, and every correct program with bounded arithmetic
+// produces some (#5327). Naming the admitted claims rather than the rejected
+// ones also keeps a newly added built-in check from poisoning verdicts.
+// Excluded for a second reason: the loop-invariant pass's own synthetic
+// assertions sit under an ASSUME(false) terminator, so any claim after the
+// first loop's inductive step would always probe vacuous.
+bool is_vacuity_probe_candidate(const std::string &claim_property)
+{
+  return claim_property == "assertion" ||
+         claim_property == "contract ensures" ||
+         claim_property == "assigns compliance";
 }
 
 bool property_verdict_tablet::all_passed() const

@@ -9,6 +9,7 @@
 #include <util/config/config.h>
 #include <irep2/irep2.h>
 #include <util/irep/std_expr.h>
+#include <util/irep/migrate.h>
 #include <util/config/parseoptions.h>
 
 const struct group_opt_templ python2goto_options[] = {
@@ -24,7 +25,8 @@ const struct group_opt_templ python2goto_options[] = {
       "write the goto binary to this file"},
      {"python",
       boost::program_options::value<std::string>()->value_name("path"),
-      "Python interpreter binary to use (searched in $PATH; default: python)"},
+      "Python interpreter binary to use (searched in $PATH; default: python3, "
+      "then python)"},
      {"verbosity",
       boost::program_options::value<std::vector<std::string>>(),
       "Verbosity of log output, can be given multiple times. Parameter is "
@@ -79,14 +81,14 @@ public:
     };
 
     context.Foreach_operand([&is_model](symbolt &s) {
-      if (!s.is_type && s.get_type().is_code() && !is_model(s))
+      if (!s.is_type && is_code_type(migrate_symbol_type(s)) && !is_model(s))
         s.set_value(migrate_expr(nil_exprt()));
     });
 
     goto_convert(context, config.options, goto_functions);
 
     context.Foreach_operand([&is_model](symbolt &s) {
-      if (!s.is_type && s.get_type().is_code() && is_model(s))
+      if (!s.is_type && is_code_type(migrate_symbol_type(s)) && is_model(s))
         s.set_value(migrate_expr(nil_exprt()));
     });
 

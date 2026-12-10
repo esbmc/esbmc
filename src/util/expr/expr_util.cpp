@@ -279,3 +279,43 @@ bool expr_has_floatbv(const exprt &src)
   return t.is_vector() ? to_vector_type(t).subtype().is_floatbv()
                        : t.is_floatbv();
 }
+
+bool has_side_effect(const exprt &expr)
+{
+  if (expr.id() == "sideeffect")
+    return true;
+  forall_operands (it, expr)
+    if (has_side_effect(*it))
+      return true;
+  return false;
+}
+
+bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
+{
+  if (e.is_symbol())
+    return ids.count(e.identifier()) != 0;
+  forall_operands (it, e)
+    if (mentions_symbol(*it, ids))
+      return true;
+  return false;
+}
+
+const exprt *find_constructor_call(const exprt &e)
+{
+  if (
+    e.id() == "sideeffect" && e.statement() == "function_call" &&
+    e.get_bool("constructor"))
+    return &e;
+
+  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
+    if (
+      const exprt *c =
+        find_constructor_call(static_cast<const exprt &>(e.initializer())))
+      return c;
+
+  forall_operands (it, e)
+    if (const exprt *c = find_constructor_call(*it))
+      return c;
+
+  return nullptr;
+}

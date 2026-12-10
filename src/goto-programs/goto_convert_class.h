@@ -27,6 +27,9 @@ public:
   /// body dispatcher so it gates an assignment exactly as convert_assign does.
   static bool has_atomic_read(const exprt &expr, const namespacet &ns);
 
+  static bool is_atomic_symbol(const expr2tc &expr, const namespacet &ns);
+  static bool has_atomic_read(const expr2tc &expr, const namespacet &ns);
+
   goto_convertt(contextt &_context, optionst &_options)
     : context(_context),
       options(_options),
@@ -86,15 +89,18 @@ protected:
 
   bool rewrite_vla_decl(typet &var_type, goto_programt &dest);
   bool rewrite_vla_decl_size(exprt &size, goto_programt &dest);
+  void check_vla_pointee_bounds(
+    const typet &ptr_type,
+    const locationt &loc,
+    goto_programt &dest);
   void generate_dynamic_size_vla(
     exprt &var,
     const locationt &loc,
     goto_programt &dest,
     bool allow_zero_size = false);
 
-  bool has_sideeffect(const exprt &expr);
-  // IREP2 overload (W1, esbmc/esbmc#4715): native recursive scan for a
-  // sideeffect2t node, mirroring the legacy exprt overload above.
+  // IREP2 counterpart of has_side_effect() (W1, esbmc/esbmc#4715): a native
+  // recursive scan for a sideeffect2t node.
   bool has_sideeffect(const expr2tc &expr);
   /// True if lowering expr may create a temporary with a destructor.
   bool has_destructible_sideeffect(const exprt &expr);

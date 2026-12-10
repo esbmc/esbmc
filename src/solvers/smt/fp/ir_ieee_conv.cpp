@@ -96,6 +96,13 @@ smt_astt ir_ieee_convt::get_neg_zero_pred(smt_astt t) const
   return it != ir_ieee_neg_zero_map.end() ? it->second : nullptr;
 }
 
+smt_astt ir_ieee_convt::is_negative(smt_astt t) const
+{
+  smt_astt negative = ctx->mk_lt(t, ctx->mk_smt_real("0"));
+  smt_astt neg_zero = get_neg_zero_pred(t);
+  return neg_zero ? ctx->mk_or(negative, neg_zero) : negative;
+}
+
 void ir_ieee_convt::propagate_neg_zero_pred(smt_astt lhs, smt_astt rhs)
 {
   auto it = ir_ieee_neg_zero_map.find(rhs);
@@ -645,6 +652,13 @@ smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
       store_nan_pred(flushed, nan_p);
+    // IEEE 754 6.3: an exact zero product is negative iff exactly one operand
+    // is, -0.0 included.
+    smt_astt neg_zero = ctx->mk_and(
+      operand_is_zero, ctx->mk_xor(is_negative(side1), is_negative(side2)));
+    if (smt_astt flushed_neg = get_neg_zero_pred(flushed))
+      neg_zero = ctx->mk_or(neg_zero, flushed_neg);
+    store_neg_zero_pred(flushed, neg_zero);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(

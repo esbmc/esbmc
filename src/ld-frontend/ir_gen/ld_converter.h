@@ -7,6 +7,12 @@
 #include <optional>
 #include <string>
 
+/// The symbol id the LD frontend gives @p var.
+inline std::string ld_name(const std::string &var)
+{
+  return "ld::" + var;
+}
+
 // ld_converter translates LdIR into ESBMC's GOTO IR (irep2 / contextt).
 //
 // Pattern mirrors python_converter: the caller (ld_languaget::typecheck) passes

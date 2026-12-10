@@ -8,6 +8,16 @@
 
 class python_converter;
 
+namespace python_frontend
+{
+exprt is_nan(const exprt &x);
+/// Set for a negative number and for -0.0.
+exprt sign_bit(const exprt &x);
+exprt number(double value);
+/// IEEE double arithmetic in the program's rounding mode.
+exprt ieee_op(const irep_idt &op, const exprt &a, const exprt &b);
+} // namespace python_frontend
+
 /// numpy.* returns NaN or an infinity where math.* raises, and a literal
 /// numpy.* argument gets the bounded result where math.* gets the C
 /// library's exact value.

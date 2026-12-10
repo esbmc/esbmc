@@ -5,7 +5,9 @@
 #include <goto-programs/k_path_spanning.h>
 #include <goto-programs/remove_no_op.h>
 #include <irep2/irep2_utils.h>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
+#include <util/base/prefix.h>
 #include <util/config/options.h>
 #include <util/irep/std_types.h>
 
@@ -46,9 +48,16 @@ size_t goto_coveraget::total_kpath = 0;
 size_t goto_coveraget::total_kpath_spanning = 0;
 std::set<std::pair<std::string, std::string>>
   goto_coveraget::k_path_spanning_redundant;
-std::set<std::pair<std::string, std::string>> goto_coveraget::all_claims;
 std::map<std::pair<std::string, std::string>, std::string>
-  goto_coveraget::claim_negation;
+  goto_coveraget::all_claims;
+
+// Only --dead-code-check reads a claim's dead-direction text, and printing it
+// with from_expr costs one call per probe (#7302).
+static bool names_dead_code()
+{
+  return config.options.get_bool_option("dead-code-check");
+}
+
 std::set<std::pair<std::string, std::string>> goto_coveraget::covered_set;
 std::string goto_coveraget::covered_set_outpath;
 std::atomic<bool> goto_coveraget::branch_cov_active{false};
@@ -83,14 +92,6 @@ void goto_coveraget::write_covered_set_atomic()
   if (std::rename(tmp.c_str(), covered_set_outpath.c_str()) != 0)
     log_warning(
       "coverage-covered-set: atomic rename to {} failed", covered_set_outpath);
-}
-
-std::string goto_coveraget::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
 }
 
 /*
@@ -201,7 +202,7 @@ void goto_coveraget::assertion_coverage()
   replace_all_asserts_to_guard(gen_false_expr(), true);
   total_assert = get_total_instrument();
   total_assert_ins = get_total_assert_instance();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 }
 
 /*
@@ -297,7 +298,7 @@ void goto_coveraget::branch_function_coverage()
   // It seems in kind/incr, the goto_functions used during the BMC is simplified
   // and incomplete
   total_func_branch = get_total_instrument();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 
   // avoid Assertion `call_stack.back().goto_state_map.size() == 0' failed
   goto_functions.update();
@@ -430,7 +431,7 @@ void goto_coveraget::instrument_decision(
   // declaring ContractDefinition, invariant across inheritance
   // merge-by-copy). Skipping the assert pair for C-foreign
   // decisions auto-scopes BOTH the denominator
-  // (get_total_cond_assert counts instrumented asserts only) and
+  // (build_cond_assert_claims counts instrumented asserts only) and
   // the numerator (reached_claims can only hit instrumented
   // asserts), so the percentage stays correct by construction.
   if (
@@ -439,7 +440,7 @@ void goto_coveraget::instrument_decision(
     return;
 
   // Item 5-d: dependency exclusion. Drop the decision BEFORE the
-  // all_claims.insert below, so an excluded contract's decisions
+  // all_claims store below, so an excluded contract's decisions
   // leave BOTH the denominator (static universe) and the
   // numerator (no assert => reached_claims can never hit it) —
   // exactly the "OZ in no denominator, no numerator" property.
@@ -451,7 +452,7 @@ void goto_coveraget::instrument_decision(
     return;
 
   // Edge keys (guard_str, location.as_string()) — exactly the
-  // identity get_total_cond_assert() and the numerator
+  // identity build_cond_assert_claims() and the numerator
   // (bmc.cpp claim_sig) use, so universe / denominator /
   // numerator stay key-aligned. as_string() excludes custom
   // irep fields, so inheritance/modifier copies fold to one.
@@ -463,12 +464,11 @@ void goto_coveraget::instrument_decision(
   // Static universe (Item 2c): every in-scope edge counts in
   // the denominator regardless of the covered-set skip below,
   // so skipping can never inflate coverage.
-  all_claims.insert(k_g);
-  all_claims.insert(k_ng);
-  // The direction --dead-code-check reports dead when a probe is
-  // never violated, as get_total_cond_assert() records it.
-  claim_negation[k_g] = from_expr(ns, "", neg);
-  claim_negation[k_ng] = from_expr(ns, "", gen_not_expr(neg));
+  // Each maps to the direction --dead-code-check reports dead when its
+  // probe is never violated, as build_cond_assert_claims() records it.
+  all_claims[k_g] = names_dead_code() ? from_expr(ns, "", neg) : "";
+  all_claims[k_ng] =
+    names_dead_code() ? from_expr(ns, "", gen_not_expr(neg)) : "";
 
   // Item 2b: an edge already witnessed P_SATISFIABLE in a prior
   // run (covered_set) is not re-instrumented — fewer SMT
@@ -556,7 +556,6 @@ void goto_coveraget::branch_coverage()
   // all_claims is the no-skip static universe, rebuilt every call
   // (Item 2c). covered_set/outpath start clean unless a path is given.
   all_claims.clear();
-  claim_negation.clear();
   covered_set.clear();
   covered_set_outpath.clear();
 
@@ -607,9 +606,9 @@ void goto_coveraget::branch_coverage()
   // coverage % can never be spuriously inflated. The numerator
   // (reached_claims, matched against all_claims) uses the same key.
   // When no covered-set is given this is identical to the previous
-  // get_total_cond_assert() result (same keys, same dedup), so the
+  // build_cond_assert_claims() result (same keys, same dedup), so the
   // no-path path is behaviour-preserving. Other coverage modes
-  // (assertion/k-path/branch-function) keep get_total_cond_assert() /
+  // (assertion/k-path/branch-function) keep build_cond_assert_claims() /
   // get_total_instrument() by design.
   total_branch = static_cast<size_t>(all_claims.size());
   // Signal-safe snapshot for the timeout/term handlers ("data even on
@@ -1101,7 +1100,7 @@ void goto_coveraget::k_path_coverage()
   }
 
   total_kpath = get_total_instrument();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 
   // Soundness invariant: each insert_assert call above paired with
   // exactly one spanning.add_goal call, so the number of goals tracked
@@ -1137,7 +1136,7 @@ void goto_coveraget::k_path_coverage()
   // silently deflate.
   spanning.finalize();
   total_kpath_spanning = spanning.spanning_size();
-  for (const auto &claim : all_claims)
+  for (const auto &[claim, dead_guard] : all_claims)
     if (spanning.is_redundant(claim.first, claim.second))
       k_path_spanning_redundant.insert(claim);
 
@@ -1212,13 +1211,10 @@ int goto_coveraget::get_total_assert_instance() const
   return get_total_instrument();
 }
 
-std::set<std::pair<std::string, std::string>>
-goto_coveraget::get_total_cond_assert() const
+std::map<std::pair<std::string, std::string>, std::string>
+goto_coveraget::build_cond_assert_claims() const
 {
-  std::set<std::pair<std::string, std::string>> total_cond_assert = {};
-  // Rebuilt in lockstep with the returned claim set: every call site assigns
-  // it to all_claims, which report_dead_code indexes this map by.
-  claim_negation.clear();
+  std::map<std::pair<std::string, std::string>, std::string> total_cond_assert;
   forall_goto_functions (f_it, goto_functions)
   {
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -1236,9 +1232,8 @@ goto_coveraget::get_total_cond_assert() const
         {
           std::pair<std::string, std::string> claim_pair = std::make_pair(
             it->location.comment().as_string(), it->location.as_string());
-          total_cond_assert.insert(claim_pair);
-          claim_negation[claim_pair] =
-            from_expr(ns, "", gen_not_expr(it->guard));
+          total_cond_assert[claim_pair] =
+            names_dead_code() ? from_expr(ns, "", dead_guard(it->guard)) : "";
         }
       }
     }
@@ -1396,8 +1391,13 @@ void goto_coveraget::condition_coverage()
       }
     }
 
-  total_cond = get_total_cond_assert();
-  all_claims = total_cond;
+  all_claims = build_cond_assert_claims();
+  total_cond.clear();
+  std::transform(
+    all_claims.begin(),
+    all_claims.end(),
+    std::inserter(total_cond, total_cond.end()),
+    [](const auto &entry) { return entry.first; });
 
   // recalculate line number/ target number
   goto_functions.update();
@@ -1539,6 +1539,18 @@ expr2tc goto_coveraget::gen_and_expr(const expr2tc &lhs, const expr2tc &rhs)
   expr2tc _lhs = is_bool_type(lhs->type) ? lhs : typecast2tc(bt, lhs);
   expr2tc _rhs = is_bool_type(rhs->type) ? rhs : typecast2tc(bt, rhs);
   return and2tc(_lhs, _rhs);
+}
+
+// The direction a probe `assert(guard)` that is never violated proves dead.
+// A k-path probe's guard is a simplified negation, `!a || !b` for the goal
+// `a && b`, which a bare not2t would print as `!(!a || !b)` (#7302).
+expr2tc goto_coveraget::dead_guard(const expr2tc &guard) const
+{
+  if (is_not2t(guard))
+    return to_not2t(guard).value;
+  expr2tc dead = not2tc(guard);
+  simplify(dead);
+  return dead;
 }
 
 expr2tc goto_coveraget::gen_not_expr(const expr2tc &guard) const
@@ -1903,6 +1915,15 @@ void goto_coveraget::negating_asserts(const std::string &tgt_spec)
   target_function = old;
 }
 
+// A Python function named after a user source file, not after a bundled
+// model under the VFS root.
+static bool is_user_python_function(const irep_idt &func_name)
+{
+  const std::string prefix = "py:";
+  return has_prefix(func_name, prefix) &&
+         !has_prefix(func_name, prefix + file_operations::ESBMC_VFS_ROOT);
+}
+
 // return true if this function is skipped
 bool goto_coveraget::filter(
   const irep_idt &func_name,
@@ -1914,9 +1935,12 @@ bool goto_coveraget::filter(
 
   // Skip the function that is labelled with "__ESBMC_HIDE"
   // Extended to support Python in addition to Solidity
-  if (
-    goto_program.hide && (config.language.lid == language_idt::SOLIDITY ||
-                          config.language.lid == language_idt::PYTHON))
+  if (!goto_program.hide)
+    return false;
+  if (config.language.lid == language_idt::SOLIDITY)
     return true;
-  return false;
+  // A function of an imported user module is hidden like a model, but the
+  // program's own code is measured (#11176).
+  return config.language.lid == language_idt::PYTHON &&
+         !is_user_python_function(func_name);
 }

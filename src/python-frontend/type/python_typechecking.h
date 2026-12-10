@@ -35,8 +35,6 @@ public:
     const code_typet &type,
     exprt &function_body);
 
-  bool should_skip_type_assertion(const typet &annotated_type) const;
-
   exprt build_isinstance_check(
     const exprt &value_expr,
     const typet &annotated_type) const;
@@ -65,6 +63,8 @@ public:
 
 private:
   exprt build_none_check(const exprt &value_expr) const;
+  /// The Optional struct @p value_expr is, or points to, or nil.
+  exprt optional_struct(const exprt &value_expr) const;
 
   python_converter &converter_;
   std::unordered_map<std::string, std::vector<typet>> annotation_type_cache_;

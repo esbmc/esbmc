@@ -760,11 +760,78 @@ void clang_c_adjust_irep2::adjust_base_to_derived(expr2tc &expr)
     adjusted);
 }
 
+/// The address of one arm of a conditional operand. An arm that already binds
+/// a plain lvalue to the reference type is address_of(lvalue); taking its
+/// address again would address a pointer value (#11183).
+expr2tc
+clang_c_adjust_irep2::conditional_arm_address(const expr2tc &arm, bool implicit)
+{
+  const bool is_ref_ptr =
+    is_pointer_type(arm->type) &&
+    to_pointer_type(arm->type).ref_kind != pointer_ref_kindt::NONE;
+  if (is_ref_ptr && is_address_of2t(arm))
+    return address_of2tc(
+      to_pointer_type(arm->type).subtype,
+      to_address_of2t(arm).ptr_obj,
+      to_address_of2t(arm).implicit);
+
+  // The converter binds a plain lvalue arm with a cast to the reference
+  // type; the address is that of the lvalue, not of its value cast.
+  if (
+    is_ref_ptr && is_typecast2t(arm) && !is_nil_expr(to_typecast2t(arm).from) &&
+    !is_pointer_type(to_typecast2t(arm).from->type) &&
+    ns.follow(to_pointer_type(arm->type).subtype)->type_id ==
+      to_typecast2t(arm).from->type->type_id)
+  {
+    const expr2tc &lvalue = to_typecast2t(arm).from;
+    return address_of2tc(lvalue->type, lvalue, implicit);
+  }
+
+  expr2tc addr = address_of2tc(arm->type, arm, implicit);
+  adjust_address_of(addr);
+  return addr;
+}
+
+/// &(cond ? x : y) is (cond ? &x : &y), as clang_c_adjust::adjust_address_of
+/// distributes it. Returns false, leaving expr alone, when the arms are absent
+/// or differ in type.
+bool clang_c_adjust_irep2::distribute_address_of_conditional(expr2tc &expr)
+{
+  const address_of2t &a = to_address_of2t(expr);
+  const if2t &i = to_if2t(a.ptr_obj);
+  if (
+    is_nil_expr(i.true_value) || is_nil_expr(i.false_value) ||
+    i.true_value->type != i.false_value->type)
+    return false;
+
+  const expr2tc addr_true = conditional_arm_address(i.true_value, a.implicit);
+  const expr2tc addr_false = conditional_arm_address(i.false_value, a.implicit);
+  expr = if2tc(addr_true->type, i.cond, addr_true, addr_false, i.location);
+  return true;
+}
+
 void clang_c_adjust_irep2::adjust_address_of(expr2tc &expr)
 {
   const address_of2t &a = to_address_of2t(expr);
   if (is_nil_expr(a.ptr_obj))
     return;
+
+  if (is_if2t(a.ptr_obj) && distribute_address_of_conditional(expr))
+    return;
+
+  // A call returning T& or T&&, or a reference member, is a pointer flagged as
+  // a reference. Its address is that of the referenced object, not of the
+  // pointer value (#11179). A named reference already arrives dereferenced.
+  if (
+    is_pointer_type(a.ptr_obj->type) &&
+    to_pointer_type(a.ptr_obj->type).ref_kind != pointer_ref_kindt::NONE &&
+    !is_dereference2t(a.ptr_obj))
+  {
+    const type2tc &referent = to_pointer_type(a.ptr_obj->type).subtype;
+    const expr2tc deref = dereference2tc(referent, a.ptr_obj);
+    expr = address_of2tc(referent, deref, a.implicit);
+    return;
+  }
 
   // Test the operand's own type rather than ns.follow's resolution of it:
   // migrate_type lowers an incomplete struct to an infinitely sized uint8
@@ -837,7 +904,14 @@ void clang_c_adjust_irep2::adjust_struct(expr2tc &expr)
   const struct_type2t &st = to_struct_type(padded);
   std::vector<expr2tc> ops = to_constant_struct2t(expr).datatype_members;
   if (ops.size() == st.members.size())
+  {
+    // The operands were walked first, so a nested literal is already padded
+    // while this one still names the converter's inline type, whose member
+    // types are the unpadded ones; retype it to the tag's layout.
+    if (expr->type != padded)
+      expr = constant_struct2tc(padded, ops);
     return;
+  }
 
   ops = pad_struct_operands(st, ops);
   // A residual mismatch is not this pass's to guess at: leave the literal as
@@ -1311,10 +1385,13 @@ void clang_c_adjust_irep2::adjust_call_signature(expr2tc &expr)
 
     const symbol2t &sym = to_symbol2t(callee);
     callee_symbol = context.find_symbol(sym.thename);
-    if (callee_symbol == nullptr || !callee_symbol->get_type().is_code())
+    if (callee_symbol == nullptr)
       return;
 
-    const type2tc table_type = migrate_type(callee_symbol->get_type());
+    const type2tc table_type = migrate_symbol_type(*callee_symbol);
+    if (!is_code_type(table_type))
+      return;
+
     if (callee->type != table_type)
       *call->callee = symbol2tc(
         table_type,
@@ -1392,19 +1469,6 @@ void clang_c_adjust_irep2::adjust_boolean_operands(expr2tc &expr)
     if (!is_nil_expr(op) && !is_bool_type(op->type))
       c_implicit_typecast(op, get_bool_type(), ns);
   });
-}
-
-static bool contains_sideeffect(const expr2tc &expr)
-{
-  if (is_nil_expr(expr))
-    return false;
-  if (is_sideeffect2t(expr))
-    return true;
-
-  bool found = false;
-  expr->foreach_operand(
-    [&found](const expr2tc &op) { found = found || contains_sideeffect(op); });
-  return found;
 }
 
 /// An expression statement whose value has array type -- `y->ss;` where `y`

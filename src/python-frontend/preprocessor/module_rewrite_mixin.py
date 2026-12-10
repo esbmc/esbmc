@@ -11,6 +11,7 @@ from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
 from preprocessor.dotted_imports import alias_dotted_imports
 from preprocessor.decorator_lowering import lower_user_decorators
+from preprocessor.dict_function_reads import lower_dict_function_reads
 from preprocessor.dict_splat import spell_out_dict_splats
 from preprocessor.itertools_lowering import lower_itertools
 from preprocessor.literal_eval_inlining import inline_literal_eval
@@ -18,18 +19,21 @@ from preprocessor.coroutine_lowering import lower_coroutines
 from preprocessor.array_typecodes import route_array_typecodes
 from preprocessor.match_lowering import lower_match_statements
 from preprocessor.namedtuple_lowering import lower_namedtuples
+from preprocessor.none_list_fill import fill_none_lists_by_comprehension
 from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
+from preprocessor.unread_loop_targets import mark_unread_loop_targets
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
+from preprocessor.mixed_class_loops import unroll_mixed_class_loops
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_value_calls import dispatch_class_value_calls
 from preprocessor.sibling_defs import define_read_siblings_first
-from preprocessor.skipped_base_init import refuse_skipped_base_init
+from preprocessor.skipped_base_init import flag_skipped_base_init
 from preprocessor.zip_lowering import inline_zip_names, lower_zip_builds
 from preprocessor.unbound_locals import guard_unbound_locals
 # pylint: disable=too-many-branches,too-many-boolean-expressions
@@ -632,12 +636,14 @@ class ModuleRewriteMixin:
         module imports."""
         if entry:
             _rename_builtin_defs(node)
+            mark_unread_loop_targets(node)
             inline_def_aliases(node)
             raise_not_callable_arms(node)
             copy_classes_per_argument_kinds(node)
         else:
             apply_imported_tags(node, self.module_name)
         inline_literal_eval(node)
+        fill_none_lists_by_comprehension(node)
         _drop_none_slice_bounds(node)
         lower_coroutines(node, self.module_name)
         route_array_typecodes(node, self.module_name)
@@ -652,6 +658,7 @@ class ModuleRewriteMixin:
         self._scan_fixed_receivers(node)
         lower_method_values(node, self.fixed_receivers)
         if entry:
+            lower_dict_function_reads(node)
             wrap_never_callable_values(node)
             dispatch_mixed_function_values(node, self.module_name)
         reject_mixed_function_values(node, self.module_name)
@@ -662,11 +669,12 @@ class ModuleRewriteMixin:
         lower_namedtuples(node, self.module_name)
         self._lower_decorators(node, entry)
         define_read_siblings_first(node)
+        unroll_mixed_class_loops(node)
         if entry:
             dispatch_class_value_calls(node)
             split_path_dependent_receivers(node, self.module_name)
         refuse_path_dependent_receivers(node, self.module_name)
-        refuse_skipped_base_init(node, self.module_name)
+        flag_skipped_base_init(node)
         self.expand_unittest_main(node)
         self._rewrite_module_aliases(node)
         self._rewrite_map_values(node)
@@ -710,6 +718,7 @@ class ModuleRewriteMixin:
         self.module_class_names, self.instance_var_classes = \
             self._build_var_class_map(node)
         self.plain_user_classes = self._plain_user_classes(node)
+        self.class_bases = self._scan_class_bases(node)
         self.factory_classes = self._scan_factory_classes(node, self.module_class_names)
         self._call_raised_classes(node)
         self.attr_list_element_classes = self._scan_attr_list_element_classes(node)

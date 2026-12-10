@@ -1,5 +1,6 @@
 
 #include "irep2/irep2_utils.h"
+#include <util/irep/migrate.h>
 #include <ac_config.h>
 
 #include <cassert>
@@ -672,7 +673,7 @@ void goto_convertt::cpp_new_at(
 
 // Locate the element constructor inside a cpp_new[] initializer, by shape.
 //
-// The decl-path helper (find_constructor_call in clang_cpp_adjust_code.cpp)
+// The decl-path helper (find_constructor_call in util/expr/expr_util.cpp)
 // keys on the "constructor" flag, but nothing in the initializer the frontend
 // builds for the array form carries it. What is there is a plain function_call
 // side effect -- the element constructor, whose first argument is the `this`
@@ -971,7 +972,7 @@ bool goto_convertt::user_code_throws()
   bool result = false;
   context.foreach_operand([&](const symbolt &s) {
     if (
-      !result && s.get_type().is_code() &&
+      !result && is_code_type(migrate_symbol_type(s)) &&
       !file_operations::is_bundled_source(s.location.file().as_string()))
       result = throws(s.get_value());
   });
@@ -1388,7 +1389,7 @@ void goto_convertt::do_function_call_symbol(
     abort();
   }
 
-  if (!symbol->get_type().is_code())
+  if (!is_code_type(migrate_symbol_type(*symbol)))
   {
     log_error(
       "Function `{}' type mismatch: expected code", id2string(identifier));
@@ -1838,6 +1839,18 @@ void goto_convertt::do_function_call_symbol(
     a->location = function.location();
     a->location.user_provided(true);
   }
+  else if (base_name == "__builtin_trap")
+  {
+    if (config.options.get_bool_option("memory-leak-check"))
+      emit_assert_fail_noreturn(function.location(), dest);
+    else
+    {
+      goto_programt::targett a = dest.add_instruction(ASSUME);
+      a->guard = gen_false_expr();
+      a->location = function.location();
+      a->location.user_provided(true);
+    }
+  }
   else if (
     (base_name == "__ESBMC_atomic_begin") ||
     (base_name == "__VERIFIER_atomic_begin"))
@@ -2054,10 +2067,9 @@ void goto_convertt::do_function_call_symbol(
     // call frame, so va_arg needs no assignment here. Emitting an ASSIGN
     // crashes the pointer analysis on Linux/Windows where va_list is a
     // struct array, so those targets keep the erased form. Where va_list is
-    // a plain pointer, emit the real copy: symex_printf's va_list recovery
-    // must be able to see that the destination now aliases another va_list
-    // (an erased copy would let a foreign va_list masquerade as a fresh
-    // local, defeating the recovery's provenance gate).
+    // a plain pointer, emit the real copy. Either way the marker call below
+    // tells symex_printf's va_list recovery that the destination now aliases
+    // another va_list.
     exprt dest_expr = make_va_list(arguments[0]);
 
     if (!is_lvalue(dest_expr))

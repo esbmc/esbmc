@@ -12,6 +12,7 @@ from preprocessor.check_type_lowering import _bound_names
 from preprocessor.rejection import attach_location
 
 UNDECORATED_PREFIX = "ESBMC_undecorated_"
+NOT_CALLABLE_PREFIX = "ESBMC_not_callable_"
 
 
 def _decorator_root(decorator):
@@ -178,6 +179,107 @@ def _applied_clone(decorator, definition, value, clone_name):
     return clone, ast.Call(func=applied, args=[value], keywords=[])
 
 
+def _own_nodes(function):
+    """The nodes of the body of `function` outside its nested scopes."""
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            yield node
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _own_returns(function):
+    return [node for node in _own_nodes(function) if isinstance(node, ast.Return)]
+
+
+def _constant_kind(function):
+    """The type name of the constant every `return` of `function` gives, or None."""
+    if not function.body or not isinstance(function.body[-1], ast.Return):
+        return None
+    kinds = {
+        type(r.value.value).__name__ if isinstance(r.value, ast.Constant) else None
+        for r in _own_returns(function)
+    }
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
+def _never_callable_kind(value, defs):
+    """The type name of `value` when it is a constant, or a call with no arguments of a def in
+    `defs` that returns only constants of one type; else None."""
+    if isinstance(value, ast.Constant):
+        return type(value.value).__name__
+    if (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and not value.args
+            and not value.keywords and value.func.id in defs):
+        return _constant_kind(defs[value.func.id])
+    return None
+
+
+def _applied_decorator(clone, decorator, defined):
+    """The def applying `decorator` calls on the decorated function, with the defs its body
+    may call by name: `clone` itself, or the nested def a factory `clone` ends by returning."""
+    if not isinstance(decorator, ast.Call):
+        return clone, defined
+    nested = [s for s in clone.body if isinstance(s, ast.FunctionDef)]
+    last = clone.body[-1]
+    if not (isinstance(last, ast.Return) and isinstance(last.value, ast.Name)):
+        return None, {}
+    names = Counter(n.name for n in nested)
+    applied = [n for n in nested if n.name == last.value.id]
+    if len(applied) != 1 or any(count > 1 for count in names.values()):
+        return None, {}
+    return applied[0], {n.name: n for n in nested}
+
+
+def _not_callable_stub(function, kind):
+    """A def with the parameters of `function` raising the TypeError of calling a `kind`. Its
+    unreachable `return` of a call of `function` gives it the same return type."""
+    params = ", ".join(a.arg for a in function.args.args)
+    stub = ast.parse(f"def {NOT_CALLABLE_PREFIX}{function.name}({params}):\n"
+                     f"    raise TypeError(\"'{kind}' object is not callable\")\n"
+                     f"    return {UNDECORATED_PREFIX}{function.name}({params})\n").body[0]
+    stub.args = copy.deepcopy(function.args)
+    stub.returns = copy.deepcopy(function.returns)
+    for node in ast.walk(stub):
+        ast.copy_location(node, function)
+    return stub
+
+
+def _raise_for_never_callable_returns(clone, decorator, defined, function):
+    """When the decorator applied by `clone` returns its parameter on one path and a value no
+    call accepts on another, return in its place a def with the parameters of `function` that
+    raises the TypeError calling that value raises (#10457). The statements to add before
+    `clone`."""
+    applied, defs = _applied_decorator(clone, decorator, defined)
+    if (applied is None or len(applied.args.args) != 1 or not _has_plain_params(applied)
+            or not _has_plain_params(function)):
+        return []
+    param = applied.args.args[0].arg
+    returns = _own_returns(applied)
+    if not any(isinstance(r.value, ast.Name) and r.value.id == param for r in returns):
+        return []
+    kinds = {id(r): _never_callable_kind(r.value, defs) for r in returns}
+    rewritten = {kind for kind in kinds.values() if kind}
+    if len(rewritten) != 1:
+        return []
+    stub = _not_callable_stub(function, rewritten.pop())
+
+    def replaced(stmt):
+        if not kinds.get(id(stmt)):
+            return [stmt]
+        done = ast.copy_location(ast.Return(value=ast.Name(id=stub.name, ctx=ast.Load())), stmt)
+        if isinstance(stmt.value, ast.Constant):
+            return [done]
+        return [ast.copy_location(ast.Expr(value=stmt.value), stmt), done]
+
+    for node in [applied, *_own_nodes(applied)]:
+        for field in ("body", "orelse", "finalbody"):
+            statements = getattr(node, field, None)
+            if isinstance(statements, list):
+                setattr(node, field, [new for stmt in statements for new in replaced(stmt)])
+    return [stub]
+
+
 def _rebind(function, defined, original, module_name, lift_only=False):
     """`def f` renamed, then `f = d1(d2(renamed))`, as Python applies them;
     a factory `@d(a)` applies `d(a)`. With `lift_only`, None unless every
@@ -202,6 +304,9 @@ def _rebind(function, defined, original, module_name, lift_only=False):
         if lift_only:
             return None
         clone, value = _applied_clone(decorator, definition, value, clone_name)
+        if position == len(function.decorator_list) - 1:
+            statements.extend(_raise_for_never_callable_returns(clone, decorator, defined,
+                                                                function))
         statements.append(clone)
     function.name = UNDECORATED_PREFIX + name
     function.decorator_list = []
@@ -356,12 +461,59 @@ def _decorated_class(cls, defined):
     return statements
 
 
+def _subclass_decorator(decorator):
+    """The parameter and the class of a decorator whose body only defines a
+    class deriving from its parameter and returns that class, or None. Neither
+    name may be bound inside the class, so each read of them is free there."""
+    params = decorator.args.args
+    if len(params) != 1 or decorator.args.defaults or not _has_plain_params(decorator):
+        return None
+    param = params[0].arg
+    body = decorator.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]
+    if len(body) != 2 or not isinstance(body[0], ast.ClassDef):
+        return None
+    inner, ret = body
+    derives = not inner.decorator_list and not inner.keywords and len(inner.bases) == 1 and \
+        isinstance(inner.bases[0], ast.Name) and inner.bases[0].id == param
+    returns_inner = isinstance(ret, ast.Return) and isinstance(
+        ret.value, ast.Name) and ret.value.id == inner.name
+    rebinds = any(
+        {param, inner.name} & set(_bound_names(n)) or isinstance(n, (ast.Global, ast.Nonlocal))
+        for n in ast.walk(inner) if n is not inner)
+    return (param, inner) if derives and returns_inner and not rebinds else None
+
+
+def _subclassed_class(cls, defined):
+    """`@d class C`, where `d` returns a subclass of its argument, as the class
+    renamed to `ESBMC_undecorated_C`, then a copy of `d`'s class named `C`
+    that derives from it (#10369); or None."""
+    if len(cls.decorator_list) != 1 or not isinstance(cls.decorator_list[0], ast.Name):
+        return None
+    name = cls.decorator_list[0].id
+    definition = defined.get(name)
+    found = definition and definition.name == name and _subclass_decorator(definition)
+    if not found:
+        return None
+    param, inner = found
+    base = UNDECORATED_PREFIX + cls.name
+    subclass = copy.deepcopy(inner)
+    subclass.name = cls.name
+    for node in ast.walk(subclass):
+        if isinstance(node, ast.Name) and node.id in (param, inner.name):
+            node.id = base if node.id == param else cls.name
+    cls.name = base
+    cls.decorator_list = []
+    return [ast.fix_missing_locations(ast.copy_location(subclass, cls))]
+
+
 def _lowered_class_decorators(cls, user_functions, defined):
-    """The statements `_decorated_class` adds after `cls`, when every decorator
-    of `cls` is one this program defines."""
+    """The statements `_subclassed_class` or `_decorated_class` adds after
+    `cls`, when every decorator of `cls` is one this program defines."""
     if cls.decorator_list and all(
             _is_user_decorator(d, user_functions) for d in cls.decorator_list):
-        return _decorated_class(cls, defined) or []
+        return _subclassed_class(cls, defined) or _decorated_class(cls, defined) or []
     return []
 
 
@@ -385,6 +537,165 @@ def _declare_new_attributes(cls, stores):
     cls.body[:0] = declarations
 
 
+def _guarded_return(stmt):
+    """(test, value) of `if test: return value` with no else; else None."""
+    if (isinstance(stmt, ast.If) and not stmt.orelse and len(stmt.body) == 1
+            and isinstance(stmt.body[0], ast.Return)):
+        return stmt.test, stmt.body[0].value
+    return None
+
+
+def _has_nested_scope(arms):
+    """Whether a test or value of `arms` holds a lambda, comprehension or
+    assignment expression."""
+    scopes = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr)
+    parts = [part for arm in arms for part in arm if part]
+    return any(isinstance(n, scopes) for part in parts for n in ast.walk(part))
+
+
+def _choice_arms(decorator):
+    """The (test, value) arms of a one-parameter `decorator` whose body only
+    returns a value chosen by `if test: return value` statements, the last arm
+    with test None; else None."""
+    args = decorator.args
+    body = decorator.body[1:] if ast.get_docstring(decorator) else decorator.body
+    if len(args.args) != 1 or args.defaults or not _has_plain_params(decorator) or not body:
+        return None
+    if not isinstance(body[-1], ast.Return):
+        return None
+    arms = [_guarded_return(stmt) for stmt in body[:-1]] + [(None, body[-1].value)]
+    if any(arm is None or arm[1] is None for arm in arms) or _has_nested_scope(arms):
+        return None
+    return arms
+
+
+def _inlined_choice(function, decorator, defined):
+    """`@decorator def f`, where `decorator` only chooses what it returns, as
+    the def renamed and then `f` assigned the chosen value in an if-chain at
+    the decoration point, where CPython evaluates the decorator's tests. A
+    free name of `decorator` resolves in the enclosing scope either way. A
+    value no call accepts is evaluated, then `f` is bound to a def raising the
+    TypeError of calling it (#10457). None when `decorator` has another shape."""
+    arms = _choice_arms(decorator)
+    if arms is None or not _has_plain_params(function):
+        return None
+    kinds = [_never_callable_kind(value, defined) for _, value in arms]
+    if len({kind for kind in kinds if kind}) > 1:
+        return None
+    stubs = [_not_callable_stub(function, kind) for kind in kinds if kind][:1]
+    param = decorator.args.args[0].arg
+    name = function.name
+    function.name = UNDECORATED_PREFIX + name
+    function.decorator_list = []
+
+    def renamed(node):
+        node = copy.deepcopy(node)
+        for read in ast.walk(node):
+            if isinstance(read, ast.Name) and read.id == param:
+                read.id = function.name
+        return node
+
+    def bind(value, kind):
+        target = [ast.Name(id=name, ctx=ast.Store())]
+        if not kind:
+            return [ast.Assign(targets=target, value=renamed(value))]
+        bound = ast.Assign(targets=target, value=ast.Name(id=stubs[0].name, ctx=ast.Load()))
+        return [bound] if isinstance(value,
+                                     ast.Constant) else [ast.Expr(value=renamed(value)), bound]
+
+    chain = []
+    for (test, value), kind in reversed(list(zip(arms, kinds))):
+        chain = (bind(value, kind) if test is None else
+                 [ast.If(test=renamed(test), body=bind(value, kind), orelse=chain)])
+    return [ast.fix_missing_locations(ast.copy_location(stmt, function)) for stmt in stubs + chain]
+
+
+def _choosing_def(factory, params):
+    """The def `factory`'s body returns, when the body only defines plain defs
+    and returns one that `_choice_arms` accepts, whose parameter shadows no
+    name of the factory and whose name only the return reads, and the
+    others, which may read no name of the factory's scope; else None."""
+    body = factory.body[1:] if ast.get_docstring(factory) else factory.body
+    if not body or not isinstance(body[-1], ast.Return):
+        return None
+    defs, returned = body[:-1], getattr(body[-1].value, "id", None)
+    local = set(params) | {d.name for d in defs}
+    chosen = [d for d in defs if isinstance(d, ast.FunctionDef) and d.name == returned]
+    if len(chosen) != 1 or len(local) != len(params) + len(defs) or any(
+            not isinstance(d, ast.FunctionDef) or d.decorator_list for d in defs):
+        return None
+    siblings = [d for d in defs if d is not chosen[0]]
+    if _choice_arms(chosen[0]) is None or chosen[0].args.args[0].arg in local:
+        return None
+    reads = [(n, chosen[0].name) for n in ast.walk(chosen[0])]
+    reads += [(n, name) for d in siblings for n in ast.walk(d) for name in local]
+    if any(
+            isinstance(n, (ast.Global, ast.Nonlocal)) or isinstance(n, ast.Name) and n.id == name
+            for n, name in reads):
+        return None
+    return chosen[0], siblings
+
+
+def _factory_choice(factory, call, prefix):
+    """The decorator `_choosing_def` finds in `factory`, reading `prefix`-named
+    top-level copies of the other defs and of the parameters `call` binds, and
+    the statements binding those copies; or None (#10371)."""
+    bound = _factory_arguments(factory, call)
+    found = bound is not None and _choosing_def(factory, bound)
+    if not found:
+        return None
+    chosen, siblings = found
+    renames = {name: f"{prefix}_{name}" for name in [*bound, *(d.name for d in siblings)]}
+    decorator = copy.deepcopy(chosen)
+    for node in ast.walk(decorator):
+        if isinstance(node, ast.Name) and node.id in renames:
+            node.id = renames[node.id]
+    statements = [
+        ast.Assign(targets=[ast.Name(id=renames[p], ctx=ast.Store())], value=copy.deepcopy(v))
+        for p, v in bound.items()
+    ]
+    for sibling in siblings:
+        statements.append(copy.deepcopy(sibling))
+        statements[-1].name = renames[sibling.name]
+    return decorator, statements
+
+
+def _inlined_factory_choice(function, defined):
+    """`@factory(args) def f`, where `_factory_choice` accepts `factory`, as
+    the statements binding its arguments and defs at top level, then
+    `_inlined_choice` of its decorator; or None."""
+    call = function.decorator_list[0] if len(function.decorator_list) == 1 else None
+    if not _is_factory_call(call) or call.func.id not in defined:
+        return None
+    found = _factory_choice(defined[call.func.id], call,
+                            f"ESBMC_{call.func.id}_for_{function.name}")
+    if found is None:
+        return None
+    decorator, statements = found
+    siblings = {s.name: s for s in statements if isinstance(s, ast.FunctionDef)}
+    chain = _inlined_choice(function, decorator, {**defined, **siblings})
+    if chain is None:
+        return None
+    for statement in statements:
+        ast.fix_missing_locations(ast.copy_location(statement, function))
+    return statements + chain
+
+
+def _lowered_local_def(stmt, defined, original, module_name, inlined):
+    """The statements lowering the decorators of the local def `stmt`, adding
+    to `inlined` a decorator inlined at it; [] when they do not lower."""
+    if not stmt.decorator_list or not all(
+            _is_user_decorator(d, defined) for d in stmt.decorator_list):
+        return []
+    lowered = _rebind(stmt, defined, original, module_name, lift_only=True)
+    decorator = stmt.decorator_list[0] if len(stmt.decorator_list) == 1 else None
+    if lowered is None and isinstance(decorator, ast.Name):
+        lowered = _inlined_choice(stmt, defined[decorator.id], defined)
+        if lowered:
+            inlined.add(decorator.id)
+    return lowered or []
+
+
 def _lower_body_decorators(function, module_name):
     """Lower each def of the body of `function` decorated only by defs that
     body binds once before it, when every wrapper lifts. The lifted def reads
@@ -393,17 +704,26 @@ def _lower_body_decorators(function, module_name):
     if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(function)):
         return
     bind_counts = Counter(name for node in ast.walk(function) for name in _bound_names(node))
-    defined, original, body = {}, {}, []
+    defined, original, body, inlined = {}, {}, [], set()
     for stmt in function.body:
         body.append(stmt)
         if not isinstance(stmt, ast.FunctionDef):
             continue
         original[id(stmt)] = list(stmt.decorator_list)
-        if stmt.decorator_list and all(_is_user_decorator(d, defined) for d in stmt.decorator_list):
-            body.extend(_rebind(stmt, defined, original, module_name, lift_only=True) or [])
+        body.extend(_lowered_local_def(stmt, defined, original, module_name, inlined))
         if bind_counts[stmt.name] == 1:
             defined[stmt.name] = stmt
-    function.body = body
+    # A decorator inlined at each use is left unread; its returns would still
+    # count as function values the dispatch must type.
+    read = {
+        n.id
+        for n in ast.walk(ast.Module(body=body, type_ignores=[]))
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    function.body = [
+        stmt for stmt in body
+        if not (isinstance(stmt, ast.FunctionDef) and stmt.name in inlined - read)
+    ]
 
 
 def _refuse_later_decorators(function, user_functions, defined, module_name):
@@ -551,7 +871,10 @@ def lower_user_decorators(module, module_name):
         name = stmt.name
         _refuse_later_decorators(stmt, user_functions, defined, module_name)
         if any(_is_user_decorator(d, user_functions) for d in stmt.decorator_list):
-            body.extend(_rebind(stmt, defined, original, module_name))
+            _check_decorators(stmt, defined, original, module_name)
+            body.extend(
+                _inlined_factory_choice(stmt, defined)
+                or _rebind(stmt, defined, original, module_name))
         defined[name] = stmt
     module.body = body
     for node in list(ast.walk(module)):

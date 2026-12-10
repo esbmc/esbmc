@@ -131,6 +131,19 @@ exprt type_handler::ptr_free_arg(const exprt &payload, const typet &elem_type)
     int_type());
 }
 
+// A variable holding a struct (e.g. an Optional parameter) may share the
+// name; only a type symbol names a class.
+static bool
+names_class_type(const contextt &symbol_table, const std::string &name)
+{
+  bool found = false;
+  symbol_table.foreach_operand([&](const symbolt &s) {
+    if (s.is_type && is_struct_type(migrate_symbol_type(s)) && s.name == name)
+      found = true;
+  });
+  return found;
+}
+
 bool type_handler::is_constructor_call(const nlohmann::json &json) const
 {
   if (
@@ -175,19 +188,7 @@ bool type_handler::is_constructor_call(const nlohmann::json &json) const
     return true;
 
   // Then check the symbol table for already-processed classes
-  bool is_ctor_call = false;
-
-  const contextt &symbol_table = converter_.symbol_table();
-
-  symbol_table.foreach_operand([&](const symbolt &s) {
-    if (s.get_type().id() == "struct" && s.name == func_name)
-    {
-      is_ctor_call = true;
-      return;
-    }
-  });
-
-  return is_ctor_call;
+  return names_class_type(converter_.symbol_table(), func_name);
 }
 
 /// This utility maps internal ESBMC types to their corresponding Python type
@@ -913,18 +914,21 @@ type_handler::scalar_array_element_type(const nlohmann::json &elem) const
   if (!symbol)
     symbol = converter_.find_symbol(sid.global_to_string());
   // A NumPy view is a pointer into its source's storage.
+  if (!symbol)
+    return std::nullopt;
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
+  if (!is_array_type(symbol_type) && !is_pointer_type(symbol_type))
+    return std::nullopt;
+  const type2tc &element = is_array_type(symbol_type)
+                             ? to_array_type(symbol_type).subtype
+                             : to_pointer_type(symbol_type).subtype;
   if (
-    !symbol ||
-    (!symbol->get_type().is_array() && !symbol->get_type().is_pointer()))
+    !is_signedbv_type(element) && !is_unsignedbv_type(element) &&
+    !is_floatbv_type(element) && !is_bool_type(element))
     return std::nullopt;
-  const typet &subtype = symbol->get_type().subtype();
-  if (
-    !subtype.is_signedbv() && !subtype.is_unsignedbv() &&
-    !subtype.is_floatbv() && !subtype.is_bool())
+  if (type_utils::is_char_storage(element))
     return std::nullopt;
-  if (type_utils::is_char_storage(subtype))
-    return std::nullopt;
-  return subtype;
+  return symbol->get_type().subtype();
 }
 
 typet type_handler::get_typet(const nlohmann::json &elem) const
@@ -1318,6 +1322,14 @@ exprt type_handler::tagged_scalar_type_matches(
     python_expr::build_equal(tagged_type_id, bool_id));
 }
 
+exprt type_handler::tagged_scalar_is_number(const exprt &tagged_type_id) const
+{
+  return python_expr::build_or(
+    tagged_scalar_type_matches(tagged_type_id, long_long_int_type()),
+    python_expr::build_equal(
+      tagged_type_id, tagged_scalar_type_id(double_type())));
+}
+
 exprt type_handler::tagged_scalar_byte_size(const exprt &value) const
 {
   if (value.type().is_array())
@@ -1347,6 +1359,23 @@ bool type_handler::is_numeric_scalar_type(const typet &t) const
     return true;
   if (t.is_signedbv() || t.is_unsignedbv())
     return bv_width(t) >= 16;
+  return false;
+}
+
+bool type_handler::is_string_type(const type2tc &t) const
+{
+  if (is_array_type(t))
+    return type_utils::is_char_storage(to_array_type(t).subtype);
+  return is_pointer_type(t) &&
+         type_utils::is_char_storage(to_pointer_type(t).subtype);
+}
+
+bool type_handler::is_numeric_scalar_type(const type2tc &t) const
+{
+  if (is_floatbv_type(t) || is_bool_type(t))
+    return true;
+  if (is_signedbv_type(t) || is_unsignedbv_type(t))
+    return t->get_width() >= 16;
   return false;
 }
 

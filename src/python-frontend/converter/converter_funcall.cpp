@@ -1,3 +1,4 @@
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/function_call/builder.h>
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/exception/python_exception_handler.h>
@@ -640,7 +641,7 @@ std::optional<exprt> python_converter::try_get_numpy_subscript_pointer_view_len(
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
   // The characters of a numpy string array are not one of its axes.
-  if (!source || type_utils::is_string_type(source->get_type().subtype()))
+  if (!source || type_utils::has_string_elements(migrate_symbol_type(*source)))
     return std::nullopt;
 
   const namespacet ns(symbol_table_);
@@ -1028,9 +1029,31 @@ python_converter::returned_function(const nlohmann::json &callee)
   }
   else if (std::optional<code_typet> outer = returned_function(func))
     returned = outer->return_type();
-  if (!returned.is_pointer() || !returned.subtype().is_code())
+  if (returned.is_pointer() && returned.subtype().is_code())
+    return to_code_type(returned.subtype());
+  return candidates_signature(callee);
+}
+
+/// The signature every function `callee` may evaluate to shares, when they
+/// are all of this module: `get()(h)` with `get` returning a function that
+/// returns its argument (#8961).
+std::optional<code_typet>
+python_converter::candidates_signature(const nlohmann::json &callee)
+{
+  const auto candidates = function_values(*ast_json, {}).of(callee);
+  if (!candidates || candidates->empty())
     return std::nullopt;
-  return to_code_type(returned.subtype());
+  std::optional<code_typet> shared;
+  for (const function_values::candidate &c : *candidates)
+  {
+    if (c.module != ast_json)
+      return std::nullopt;
+    const typet fn = named_callee_type((*c.def)["name"].get<std::string>());
+    if (!fn.is_code() || (shared && !same_signature(*shared, to_code_type(fn))))
+      return std::nullopt;
+    shared = to_code_type(fn);
+  }
+  return shared;
 }
 
 /// Keyword, starred and default arguments of a call of an expression's result
@@ -1260,6 +1283,9 @@ python_converter::call_returned_function(const nlohmann::json &element)
   else
   {
     call.function() = call_as_value(get_expr(inner));
+    const typet callee_pointer = pointer_typet(*callee_type);
+    if (call.function().type() != callee_pointer)
+      call.function() = typecast_exprt(call.function(), callee_pointer);
     for (const auto &arg : element["args"])
       call.arguments().push_back(call_as_value(get_expr(arg)));
   }
@@ -1284,13 +1310,6 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
   if (type.is_array() && !ns.follow(type.subtype()).is_array())
     elements = build_numpy_descriptor_materialized_list(arg, true);
   return elements ? *elements : get_expr(arg);
-}
-
-// Whether `node` is the name `name`.
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
 }
 
 // Append every value of a dict literal, or `value` itself when it is not one.
@@ -2200,7 +2219,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     // Try to find as a variable first
     symbolt *var_symbol = find_callee_variable(element["func"]);
 
-    if (var_symbol && var_symbol->get_type().is_pointer())
+    if (var_symbol && is_pointer_type(migrate_symbol_type(*var_symbol)))
     {
       const nlohmann::json positional = keywords_as_positional(element);
       // This is an indirect call through function pointer
@@ -2217,7 +2236,8 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       // V.3: build the function-pointer reference (and the generic-pointer
       // cast the adjuster relies on) in IREP2; both are over a clean symbol.
       exprt func_ptr_expr = python_expr::build_symbol(*var_symbol);
-      if (!var_symbol->get_type().subtype().is_code())
+      if (!is_code_type(
+            to_pointer_type(migrate_symbol_type(*var_symbol)).subtype))
         func_ptr_expr = python_expr::build_typecast(
           func_ptr_expr, gen_pointer_type(code_typet()));
       else
@@ -2227,8 +2247,12 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         const exprt not_callable =
           python_expr::decay_function_to_pointer(not_callable_function(
             var_symbol->get_type().subtype(), none_type(), call.location()));
+        // The cast keeps the test well typed when a later binding retypes
+        // the name, e.g. to an int on another path (#11679).
         func_ptr_expr = if_exprt(
-          equality_exprt(func_ptr_expr, gen_zero(func_ptr_expr.type())),
+          equality_exprt(
+            typecast_exprt(func_ptr_expr, func_ptr_expr.type()),
+            gen_zero(func_ptr_expr.type())),
           not_callable,
           func_ptr_expr);
       }
@@ -2246,7 +2270,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       {
         const symbolt *target_func = symbol_table_.find_symbol(
           var_symbol->get_value().operands()[0].identifier());
-        if (target_func && target_func->get_type().is_code())
+        if (target_func && is_code_type(migrate_symbol_type(*target_func)))
         {
           resolved_func_type = &to_code_type(target_func->get_type());
           call.type() = resolved_func_type->return_type();
@@ -2258,7 +2282,9 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         call_lambda_copy(positional, *var_symbol, call, resolved_func_type);
 
       // Try to get return type from the pointer's subtype
-      if (!resolved && var_symbol->get_type().subtype().is_code())
+      if (
+        !resolved &&
+        is_code_type(to_pointer_type(migrate_symbol_type(*var_symbol)).subtype))
       {
         resolved_func_type = &to_code_type(var_symbol->get_type().subtype());
         call.type() = resolved_func_type->return_type();
@@ -2533,7 +2559,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       return;
 
     const symbolt *func_symbol = symbol_table_.find_symbol(func.identifier());
-    if (!func_symbol || !func_symbol->get_type().is_code())
+    if (!func_symbol || !is_code_type(migrate_symbol_type(*func_symbol)))
       return;
 
     const code_typet &func_type = to_code_type(func_symbol->get_type());
@@ -2581,18 +2607,11 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       const typet &param_type = params[it->second].type();
       if (arg_expr.type().is_array() && param_type.is_pointer())
         arg_expr = string_handler_.get_array_base_address(arg_expr);
+      else if (type_utils::is_optional_struct(param_type))
+        arg_expr = wrap_in_optional(arg_expr, param_type);
 
       args[it->second] = arg_expr;
     }
-
-    // we need to check if the argument is provided despite being optional
-    auto is_optional_type = [&](const typet &param_type) {
-      if (!param_type.is_struct())
-        return false;
-      const struct_typet &struct_type = to_struct_type(param_type);
-      const std::string &tag = struct_type.tag().as_string();
-      return tag.starts_with("tag-Optional_");
-    };
 
     std::vector<size_t> missing_required;
     std::vector<bool> provided(params.size(), false);
@@ -2632,7 +2651,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         continue;
 
       bool has_default = params[i].has_default_value();
-      bool optional_param = is_optional_type(params[i].type());
+      bool optional_param = type_utils::is_optional_struct(params[i].type());
 
       if (!has_default && !optional_param)
       {
@@ -2680,7 +2699,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
         const typet &param_type = params[i].type();
 
         // Check if this is an Optional type (struct with "is_none" field)
-        if (is_optional_type(param_type))
+        if (type_utils::is_optional_struct(param_type))
         {
           // Create Optional value with is_none=true
           constant_exprt none_expr(none_type());
@@ -2710,7 +2729,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
     if (func.is_symbol())
     {
       const symbolt *func_symbol = symbol_table_.find_symbol(func.identifier());
-      if (func_symbol && func_symbol->get_type().is_code())
+      if (func_symbol && is_code_type(migrate_symbol_type(*func_symbol)))
       {
         const code_typet &func_type = to_code_type(func_symbol->get_type());
         const code_typet::argumentst &params = func_type.arguments();
@@ -2814,6 +2833,25 @@ exprt python_converter::get_return_from_func(const char *func_symbol_id)
   }
   return nil_exprt();
 }
+std::string python_converter::returned_list_id(const exprt &call)
+{
+  const bool is_side_effect =
+    call.id() == "sideeffect" && call.statement() == "function_call";
+  if (
+    call.type() != type_handler_.get_list_type() ||
+    (!call.is_function_call() && !is_side_effect))
+    return {};
+  const exprt &function = is_side_effect
+                            ? to_side_effect_expr_function_call(call).function()
+                            : to_code_function_call(to_code(call)).function();
+  if (!function.is_symbol())
+    return {};
+  const exprt ret = get_return_from_func(function.identifier().c_str());
+  if (ret.is_nil() || ret.operands().size() != 1 || !ret.op0().is_symbol())
+    return {};
+  return ret.op0().identifier().as_string();
+}
+
 exprt python_converter::materialize_list_function_call(
   const exprt &expr,
   const nlohmann::json &element,
@@ -2858,15 +2896,8 @@ exprt python_converter::materialize_list_function_call(
 
   target_block.copy_to_operands(new_call);
 
-  if (
-    call.type() == type_handler_.get_list_type() && call.function().is_symbol())
-  {
-    const exprt ret =
-      get_return_from_func(call.function().identifier().c_str());
-    if (!ret.is_nil() && ret.operands().size() == 1 && ret.op0().is_symbol())
-      element_type_registry_.assign_from(
-        ret.op0().identifier().as_string(), tmp_var_symbol.id.as_string());
-  }
+  if (const std::string ret = returned_list_id(call); !ret.empty())
+    element_type_registry_.assign_from(ret, tmp_var_symbol.id.as_string());
 
   // Return reference to the temp variable
   return symbol_expr(tmp_var_symbol);
@@ -2894,19 +2925,6 @@ static bool used_as_value(const nlohmann::json &node, const std::string &name)
     for (const auto &child : node)
       if (used_as_value(child, name))
         return true;
-  return false;
-}
-
-/// Whether any string in @p node is @p name.
-static bool mentions(const nlohmann::json &node, const std::string &name)
-{
-  if (node.is_string())
-    return node.get_ref<const std::string &>() == name;
-  if (!node.is_structured())
-    return false;
-  for (const auto &child : node)
-    if (mentions(child, name))
-      return true;
   return false;
 }
 
@@ -2999,16 +3017,6 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 }
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
-
-static bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
 
 void python_converter::guard_tagged_callee(
   const exprt &call,
@@ -3168,7 +3176,7 @@ exprt python_converter::dispatch_mismatched_callees(
     side_effect_expr_function_callt filled = typed;
     if (
       call["keywords"].empty() && passed < params &&
-      function->get_type().is_code() &&
+      is_code_type(migrate_symbol_type(*function)) &&
       append_default_arguments(
         to_code_type(function->get_type()), filled.arguments()))
     {

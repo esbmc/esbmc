@@ -1,7 +1,9 @@
 #include <goto-programs/goto_check.h>
 #include <cctype>
+#include <unordered_map>
 #include <util/lang/c_builtins.h>
 #include <util/lang/c_expr2string.h>
+#include <util/lang/c_types.h>
 #include <langapi/language_util.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/array_name.h>
@@ -24,6 +26,8 @@ public:
     : ns(_ns),
       options(_options),
       disable_bounds_check(options.get_bool_option("no-bounds-check")),
+      disable_pointer_arith_check(
+        options.get_bool_option("no-pointer-arith-check")),
       disable_pointer_check(options.get_bool_option("no-pointer-check")),
       disable_div_by_zero_check(
         options.get_bool_option("no-div-by-zero-check")),
@@ -58,15 +62,34 @@ protected:
     const locationt &loc,
     bool address);
 
+  /// Check the index2t @p index whose address is formed (#10787).
+  void check_index_address(
+    const expr2tc &index,
+    guard2tc &guard,
+    const locationt &loc,
+    bool one_past);
+
   void div_by_zero_check(
     const expr2tc &expr,
     const guard2tc &guard,
     const locationt &loc);
 
+  /// @p address: @p expr only forms an address; @p one_past: the address may
+  /// also be one past the last element (C11 6.5.6p8).
   void bounds_check(
     const expr2tc &expr,
     const guard2tc &guard,
-    const locationt &loc);
+    const locationt &loc,
+    bool address = false,
+    bool one_past = false);
+
+  void add_index_claims(
+    const index2t &ind,
+    const type2tc &t,
+    const guard2tc &guard,
+    const locationt &loc,
+    bool address,
+    bool one_past);
 
   void pointer_rel_check(
     const expr2tc &expr,
@@ -132,7 +155,8 @@ protected:
 
   expr2tc build_python_is_none_check(const expr2tc &value_expr) const;
 
-  bool python_should_skip_type_assertion(const typet &annotated_type) const;
+  /// The Optional struct @p value_expr is, or points to, or nil.
+  expr2tc python_optional_struct(const expr2tc &value_expr) const;
 
   typet resolve_python_effective_type(const typet &annotated_type) const;
 
@@ -147,8 +171,12 @@ protected:
 
   goto_programt new_code;
   std::set<expr2tc> assertions;
+  /// A divisor that every way into the current instruction has tested
+  /// nonzero, or nil.
+  expr2tc nonzero_divisor;
 
   bool disable_bounds_check;
+  bool disable_pointer_arith_check;
   bool disable_pointer_check;
   bool disable_div_by_zero_check;
   bool disable_pointer_relation_check;
@@ -179,6 +207,9 @@ void goto_checkt::div_by_zero_check(
     side_2 = to_div2t(expr).side_2;
   else
     side_2 = to_modulus2t(expr).side_2;
+
+  if (side_2 == nonzero_divisor)
+    return;
 
   expr2tc zero = gen_zero(side_2->type);
   assert(!is_nil_expr(zero));
@@ -926,6 +957,23 @@ expr2tc goto_checkt::build_python_type_assertion(
   const expr2tc &value_expr,
   const symbolt &symbol) const
 {
+  // An Optional[T] holds its T in `value`; the struct itself is no T.
+  const expr2tc optional = python_optional_struct(value_expr);
+  expr2tc held = value_expr;
+  if (!is_nil_expr(optional))
+  {
+    const type2tc followed = ns.follow(optional->type);
+    const unsigned value =
+      *struct_union_get_component_number(followed, "value");
+    held =
+      member2tc(to_struct_type(followed).members[value], optional, "value");
+    // A literal casts its value to T; check the value as written.
+    if (is_constant_struct2t(optional))
+      held = to_constant_struct2t(optional).datatype_members[value];
+    if (is_constant_struct2t(optional) && is_typecast2t(held))
+      held = to_typecast2t(held).from;
+  }
+
   std::vector<expr2tc> checks;
   bool allow_none = false;
   for (const auto &annot_type : symbol.python_annotation_types)
@@ -936,7 +984,7 @@ expr2tc goto_checkt::build_python_type_assertion(
       continue;
     }
 
-    expr2tc check = build_python_isinstance_check(value_expr, annot_type);
+    expr2tc check = build_python_isinstance_check(held, annot_type);
     if (!is_nil_expr(check))
       checks.push_back(check);
   }
@@ -961,7 +1009,7 @@ expr2tc goto_checkt::build_python_isinstance_check(
   const expr2tc &value_expr,
   const typet &annotated_type) const
 {
-  if (python_should_skip_type_assertion(annotated_type))
+  if (should_skip_type_assertion(annotated_type))
     return expr2tc();
 
   typet effective = resolve_python_effective_type(annotated_type);
@@ -972,69 +1020,40 @@ expr2tc goto_checkt::build_python_isinstance_check(
   return isinstance2tc(value_expr, type_operand);
 }
 
+static bool is_optional_struct(const type2tc &type)
+{
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().rfind("tag-Optional_", 0) == 0;
+}
+
+expr2tc goto_checkt::python_optional_struct(const expr2tc &value_expr) const
+{
+  const type2tc resolved_type = ns.follow(value_expr->type);
+  if (is_optional_struct(resolved_type))
+    return value_expr;
+  if (!is_pointer_type(resolved_type))
+    return expr2tc();
+  const type2tc subtype = ns.follow(to_pointer_type(resolved_type).subtype);
+  return is_optional_struct(subtype) ? dereference2tc(subtype, value_expr)
+                                     : expr2tc();
+}
+
 expr2tc goto_checkt::build_python_is_none_check(const expr2tc &value_expr) const
 {
   const type2tc &original_type = value_expr->type;
   type2tc resolved_type = ns.follow(original_type);
 
-  auto is_optional_struct = [](const type2tc &type) -> bool {
-    if (!is_struct_type(type))
-      return false;
-
-    const struct_type2t &struct_type = to_struct_type(type);
-    const std::string &tag = struct_type.name.as_string();
-    return tag.rfind("tag-Optional_", 0) == 0;
-  };
-
-  if (is_optional_struct(resolved_type))
-    return member2tc(get_bool_type(), value_expr, "is_none");
+  const expr2tc optional = python_optional_struct(value_expr);
+  if (!is_nil_expr(optional))
+    return member2tc(get_bool_type(), optional, "is_none");
 
   if (is_pointer_type(resolved_type))
-  {
-    const type2tc &subtype = to_pointer_type(resolved_type).subtype;
-    type2tc followed_subtype = ns.follow(subtype);
-    if (is_optional_struct(followed_subtype))
-    {
-      expr2tc deref = dereference2tc(followed_subtype, value_expr);
-      return member2tc(get_bool_type(), deref, "is_none");
-    }
-
-    expr2tc null_expr = gen_zero(original_type);
-    return equality2tc(value_expr, null_expr);
-  }
+    return equality2tc(value_expr, gen_zero(original_type));
 
   if (resolved_type == migrate_type(none_type()))
     return gen_true_expr();
 
   return expr2tc();
-}
-
-bool goto_checkt::python_should_skip_type_assertion(
-  const typet &annotated_type) const
-{
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
-
-  // Empty type represents unknown/unsupported annotation (e.g., Any, invalid or
-  // unresolved types). We cannot sensibly build an isinstance check for this,
-  // and attempting to do so leads to gen_zero on an empty type, which fails.
-  if (annotated_type.id() == "empty")
-    return true;
-
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true;
-
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
 }
 
 typet goto_checkt::resolve_python_effective_type(
@@ -1172,15 +1191,71 @@ static bool may_be_over_allocated(const expr2tc &expr, const namespacet &ns)
   return false;
 }
 
+// An unsigned index widened to a signed type cannot be negative; --ir does
+// not know that (#9225).
+static bool is_widened_unsigned(const expr2tc &index)
+{
+  return is_typecast2t(index) &&
+         is_unsignedbv_type(to_typecast2t(index).from) &&
+         to_typecast2t(index).from->type->get_width() <
+           index->type->get_width();
+}
+
+// A VLA's size may not fit the index type (#8048), so compare in a type that
+// holds both.
+static expr2tc
+address_upper_bound(const expr2tc &index, const expr2tc &size, bool one_past)
+{
+  type2tc wide = get_int_type(
+    std::max(index->type->get_width(), size->type->get_width()) + 1);
+  expr2tc i = typecast2tc(wide, index);
+  expr2tc n = typecast2tc(wide, size);
+  return one_past ? lessthanequal2tc(i, n) : lessthan2tc(i, n);
+}
+
+void goto_checkt::add_index_claims(
+  const index2t &ind,
+  const type2tc &t,
+  const guard2tc &guard,
+  const locationt &loc,
+  bool address,
+  bool one_past)
+{
+  std::string name = (address ? "pointer arithmetic out of bounds: "
+                              : "array bounds violated: ") +
+                     array_name(ns, ind.source_value);
+  const std::string property = address ? "pointer arithmetic" : "array bounds";
+  const expr2tc &the_index = ind.index;
+
+  // Lower bound: index must be non-negative (>= 0)
+  expr2tc zero = gen_zero(the_index->type);
+  assert(!is_nil_expr(zero));
+
+  if (!(address && is_widened_unsigned(the_index)))
+  {
+    expr2tc lower = greaterthanequal2tc(the_index, zero);
+    add_guarded_claim(lower, name + " lower bound", property, loc, guard);
+  }
+
+  assert(is_array_type(t) || is_vector_type(t));
+
+  const expr2tc &array_size = is_array_type(t) ? to_array_type(t).array_size
+                                               : to_vector_type(t).array_size;
+
+  const expr2tc upper =
+    address ? address_upper_bound(the_index, array_size, one_past)
+            : lessthan2tc(the_index, typecast2tc(the_index->type, array_size));
+  add_guarded_claim(upper, name + " upper bound", property, loc, guard);
+}
+
 void goto_checkt::bounds_check(
   const expr2tc &expr,
   const guard2tc &guard,
-  const locationt &loc)
+  const locationt &loc,
+  bool address,
+  bool one_past)
 {
-  (void)guard;
-  (void)loc;
-
-  if (disable_bounds_check)
+  if (disable_bounds_check || (address && disable_pointer_arith_check))
     return;
 
   if (!is_index2t(expr))
@@ -1222,26 +1297,7 @@ void goto_checkt::bounds_check(
   if (is_array_type(t) && to_array_type(t).size_is_infinite)
     return;
 
-  std::string name =
-    "array bounds violated: " + array_name(ns, ind.source_value);
-  const expr2tc &the_index = ind.index;
-
-  // Lower bound: index must be non-negative (>= 0)
-  expr2tc zero = gen_zero(the_index->type);
-  assert(!is_nil_expr(zero));
-
-  expr2tc lower = greaterthanequal2tc(the_index, zero);
-  add_guarded_claim(lower, name + " lower bound", "array bounds", loc, guard);
-
-  assert(is_array_type(t) || is_vector_type(t));
-
-  const expr2tc &array_size = is_array_type(t) ? to_array_type(t).array_size
-                                               : to_vector_type(t).array_size;
-
-  // Cast size to index type
-  expr2tc casted_size = typecast2tc(the_index->type, array_size);
-  expr2tc upper = lessthan2tc(the_index, casted_size);
-  add_guarded_claim(upper, name + " upper bound", "array bounds", loc, guard);
+  add_index_claims(ind, t, guard, loc, address, one_past);
 }
 
 void goto_checkt::add_guarded_claim(
@@ -1274,6 +1330,17 @@ void goto_checkt::add_guarded_claim(
   }
 }
 
+void goto_checkt::check_index_address(
+  const expr2tc &index,
+  guard2tc &guard,
+  const locationt &loc,
+  bool one_past)
+{
+  check_rec(to_index2t(index).source_value, guard, loc, true);
+  check_rec(to_index2t(index).index, guard, loc, false);
+  bounds_check(index, guard, loc, true, one_past);
+}
+
 void goto_checkt::check_rec(
   const expr2tc &expr,
   guard2tc &guard,
@@ -1292,8 +1359,8 @@ void goto_checkt::check_rec(
       break;
 
     case expr2t::index_id:
-      check_rec(to_index2t(expr).source_value, guard, loc, true);
-      check_rec(to_index2t(expr).index, guard, loc, false);
+      // The element is designated, not read: &a[i].f needs i < size.
+      check_index_address(expr, guard, loc, false);
       break;
 
     default:
@@ -1308,11 +1375,28 @@ void goto_checkt::check_rec(
   switch (expr->expr_id)
   {
   case expr2t::address_of_id:
-    check_rec(to_address_of2t(expr).ptr_obj, guard, loc, true);
+  {
+    expr2tc obj = to_address_of2t(expr).ptr_obj;
+    // The frontend writes &a[i] of array type as &a[i][0]; the zero indexes add
+    // no offset, so a[i] keeps the one-past allowance below.
+    while (is_index2t(obj) && is_index2t(to_index2t(obj).source_value) &&
+           is_constant_int2t(to_index2t(obj).index) &&
+           to_constant_int2t(to_index2t(obj).index).value.is_zero())
+      obj = to_index2t(obj).source_value;
+    if (!is_index2t(obj))
+    {
+      check_rec(obj, guard, loc, true);
+      return;
+    }
+    // &a[i] is a + i, which may point one past the end (C11 6.5.6p8).
+    check_index_address(obj, guard, loc, true);
     return;
+  }
 
   case expr2t::and_id:
   case expr2t::or_id:
+  // `a => b` evaluates b only under a, as `a && b` does (#10941).
+  case expr2t::implies_id:
   {
     assert(is_bool_type(expr));
 
@@ -1368,6 +1452,7 @@ void goto_checkt::check_rec(
 
   case expr2t::forall_id:
   case expr2t::exists_id:
+  case expr2t::array_lambda_id:
     // A quantifier binds a fresh logical variable ranging over its whole type;
     // its body is a pure predicate, not executed code. Runtime safety checks
     // (bounds, overflow, div-by-zero) over the bound variable are meaningless
@@ -1495,8 +1580,76 @@ static goto_programt::instructionst::iterator skip_inductive_step(
   return it;
 }
 
+using incoming_jumpst = std::unordered_map<
+  const goto_programt::instructiont *,
+  std::vector<const goto_programt::instructiont *>>;
+
+/// The jumps into each instruction of a Python @p program; none otherwise.
+static incoming_jumpst incoming_jumps(const goto_programt &program)
+{
+  incoming_jumpst jumps;
+  if (config.language.lid != language_idt::PYTHON)
+    return jumps;
+  for (const goto_programt::instructiont &i : program.instructions)
+    if (i.is_goto())
+      for (const goto_programt::targett &t : i.targets)
+        jumps[&*t].push_back(&i);
+  return jumps;
+}
+
+/// `d` of a jump guard `!(d == 0)` or `d != 0`, or nil.
+static expr2tc nonzero_operand(const expr2tc &guard)
+{
+  expr2tc side_1, side_2;
+  if (is_notequal2t(guard))
+  {
+    side_1 = to_notequal2t(guard).side_1;
+    side_2 = to_notequal2t(guard).side_2;
+  }
+  else if (is_not2t(guard) && is_equality2t(to_not2t(guard).value))
+  {
+    side_1 = to_equality2t(to_not2t(guard).value).side_1;
+    side_2 = to_equality2t(to_not2t(guard).value).side_2;
+  }
+  else
+    return expr2tc();
+  if (is_false(side_2))
+    return side_1;
+  return is_false(side_1) ? side_2 : expr2tc();
+}
+
+/// The divisor that every jump into @p it tests nonzero, when nothing falls
+/// through into it, or nil. The Python frontend lowers a division to
+/// `IF !(d == 0) THEN GOTO it`, a ZeroDivisionError raise ending in a jump, and
+/// the division at `it`; its C division-by-zero claim cannot fail (#10455).
+static expr2tc guarded_divisor(
+  goto_programt::const_targett it,
+  const goto_programt &program,
+  const incoming_jumpst &jumps)
+{
+  const auto found = jumps.find(&*it);
+  if (found == jumps.end() || it == program.instructions.begin())
+    return expr2tc();
+  const goto_programt::instructiont &previous = *std::prev(it);
+  if (!previous.is_goto() || !is_true(previous.guard))
+    return expr2tc();
+  expr2tc divisor;
+  for (const goto_programt::instructiont *jump : found->second)
+  {
+    // A jump that claims were inserted before has moved; its node holds them.
+    if (!jump->is_goto())
+      return expr2tc();
+    const expr2tc tested = nonzero_operand(jump->guard);
+    if (is_nil_expr(tested) || (!is_nil_expr(divisor) && tested != divisor))
+      return expr2tc();
+    divisor = tested;
+  }
+  return divisor;
+}
+
 void goto_checkt::goto_check(goto_programt &goto_program)
 {
+  const incoming_jumpst jumps = incoming_jumps(goto_program);
   const goto_programt::instructionst::iterator end =
     goto_program.instructions.end();
   // Not a ranged loop because we need it to be an iterator :/
@@ -1510,6 +1663,7 @@ void goto_checkt::goto_check(goto_programt &goto_program)
 
     new_code.clear();
     assertions.clear();
+    nonzero_divisor = guarded_divisor(it, goto_program, jumps);
 
     check(i.guard, loc);
 

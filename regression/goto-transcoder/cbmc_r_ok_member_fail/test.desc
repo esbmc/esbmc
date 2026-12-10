@@ -1,0 +1,6 @@
+CORE
+cbmc_r_ok_member_fail.goto
+--binary
+^ *FAILED +\[main\.assertion\.[0-9]+\] +line +7 +b and past the end$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

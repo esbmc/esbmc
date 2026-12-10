@@ -815,6 +815,19 @@ public:
     bool mixed_numeric = false,
     bool string_safe = false);
 
+  /// Whether an element read of \p array dispatches on the stored type_id:
+  /// a float read, a mixed int/float list, or a list[int] parameter.
+  bool dispatches_numeric_read(
+    const exprt &array,
+    const typet &elem_type,
+    bool mixed_numeric);
+
+  /// An int read of an element that may be stored as a float: a whole float
+  /// reads as the int it equals, and any other float is refused by an
+  /// assertion, since an int cannot hold it.
+  exprt
+  int_or_whole_float_element(const exprt &pyobject_expr, const typet &int_type);
+
   /**
    * @brief Infer the element type of a list literal AST node, accounting for
    * the int->float promotion applied at construction.
@@ -874,8 +887,11 @@ public:
    * @param element  AST node used for location info and temp naming
    * @return Symbol expression of the copied list
    */
-  exprt
-  build_shallow_copy_call(const exprt &src_list, const nlohmann::json &element);
+  /// With @p model "__ESBMC_list_reversed", the copy is reversed().
+  exprt build_shallow_copy_call(
+    const exprt &src_list,
+    const nlohmann::json &element,
+    const std::string &model = "__ESBMC_list_copy_shallow_sz");
 
   /// tuple(x) of a list: a shallow copy marked as a tuple (#8777).
   exprt
@@ -1052,6 +1068,15 @@ public:
     codet &target_block);
 
 private:
+  /// `in`, count(), index() and remove() call __eq__ on the items they
+  /// compare, and a set's lookup calls __hash__ first; the models compare
+  /// without them.
+  void refuse_skipped_eq(
+    const exprt &list,
+    const exprt &item,
+    const std::string &operation,
+    const locationt &loc);
+
   // Helpers of the typed-list lowerings in typed_list.cpp.
   typet typed_int_type() const;
   exprt typed_int_type_id() const;

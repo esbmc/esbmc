@@ -4,6 +4,7 @@
 #define __STDC_LIMIT_MACROS
 #define __STDC_FORMAT_MACROS
 
+#include <util/base/filesystem.h>
 #include <util/symtab/context.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
@@ -32,6 +33,7 @@ class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
 class CastExpr;
+class CXXBaseSpecifier;
 class NamedDecl;
 class PresumedLoc;
 class SourceLocation;
@@ -120,6 +122,11 @@ protected:
    *  thus means file scope.
    */
   code_blockt *current_block;
+
+  /** Set while converting a constructor's mem-initializers, which have no
+   *  enclosing block but run per object, so a compound literal there is
+   *  automatic, not static. */
+  bool in_ctor_initializer = false;
 
   /** A block-scope VLA's size, bound to a local just before its declarator
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
@@ -307,6 +314,22 @@ protected:
 
   bool get_cast_expr(const clang::CastExpr &cast, exprt &new_expr);
 
+  /// Convert `expr` to its base subobject along the cast path [path_begin,
+  /// path_end). `checked` maps a null pointer to null (CK_DerivedToBase);
+  /// `operand_is_pure` allows `expr` to be read twice for that check.
+  void convert_derived_to_base(
+    exprt &expr,
+    const typet &type,
+    const clang::CXXBaseSpecifier *const *path_begin,
+    const clang::CXXBaseSpecifier *const *path_end,
+    bool checked,
+    bool operand_is_pure);
+
+  virtual bool get_base_to_derived_member_pointer(
+    const clang::CastExpr &cast,
+    exprt &expr,
+    const typet &type);
+
   void get_default_symbol(
     symbolt &symbol,
     irep_idt module_name,
@@ -338,11 +361,6 @@ protected:
   void get_presumed_location(
     const clang::SourceLocation &loc,
     clang::PresumedLoc &PLoc);
-
-  std::string get_filename_from_path(std::string path);
-  std::string get_modulename_from_path(std::string path);
-
-  void convert_expression_to_code(exprt &expr);
 
   bool convert_character_literal(
     const clang::CharacterLiteral &char_literal,
@@ -469,7 +487,7 @@ protected:
     std::string &name,
     std::string &id) const;
 
-  bool is_unlowered_math_builtin(const std::string &name) const;
+  bool is_unlowered_libc_builtin(const std::string &name) const;
 };
 
 #endif /* CLANG_C_FRONTEND_CLANG_C_CONVERT_H_ */

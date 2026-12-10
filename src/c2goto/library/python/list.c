@@ -9,7 +9,8 @@ int __python_scalar_eq_obj(
   const PyObject *a,
   const PyObject *b,
   size_t num_type_id,
-  size_t bool_type_id);
+  size_t bool_type_id,
+  size_t float_type_id);
 
 // Allocate a Python object instance. The frontend emits a call to this for
 // `ClassName(...)` so class instances get CPython reference semantics (a
@@ -206,6 +207,15 @@ static inline void *__ESBMC_copy_value(
     struct __ESBMC_pointer_cell *cell =
       __ESBMC_alloca(sizeof(struct __ESBMC_pointer_cell));
     cell->ptr = *(void *const *)value;
+    return cell;
+  }
+
+  // Under --ir a byte-typed copy keeps only the low 64 bits of an int payload;
+  // an int64_t-typed cell keeps its unbounded value (#10543).
+  if (ptr_free == 1 && size == 8)
+  {
+    int64_t *cell = __ESBMC_alloca(sizeof(int64_t));
+    *cell = *(const int64_t *)value;
     return cell;
   }
 
@@ -687,7 +697,8 @@ bool __ESBMC_list_eq_tagged(
   const PyListObject *l1,
   const PyListObject *l2,
   size_t num_type_id,
-  size_t bool_type_id)
+  size_t bool_type_id,
+  size_t float_type_id)
 {
   if (!l1 || !l2)
     return false;
@@ -698,7 +709,11 @@ bool __ESBMC_list_eq_tagged(
 
   for (size_t i = 0; i < l1->size; ++i)
     if (!__python_scalar_eq_obj(
-          &l1->items[i], &l2->items[i], num_type_id, bool_type_id))
+          &l1->items[i],
+          &l2->items[i],
+          num_type_id,
+          bool_type_id,
+          float_type_id))
       return false;
   return true;
 }
@@ -1810,9 +1825,14 @@ size_t __ESBMC_list_try_find_index(
   {
     const PyObject *elem = &l->items[i];
 
+    // The sizes are equal here; compare at whichever one symex knows, so
+    // memcmp's byte loop stays bounded. A key that is a str on one path and
+    // an int on another has a symbolic item_size (#10339); an element of a
+    // nondet list has a symbolic stored size.
     if (elem->type_id == item_type_id && elem->size == item_size)
     {
-      if (__ESBMC_key_equal(elem->value, item, item_size))
+      size_t size = __builtin_constant_p(item_size) ? item_size : elem->size;
+      if (__ESBMC_key_equal(elem->value, item, size))
         return i;
     }
 
@@ -2024,6 +2044,26 @@ PyListObject *__ESBMC_list_copy(const PyListObject *l)
 // elem_size: statically-known scalar element byte size (0 if unknown); passed
 // through to the per-element copy so it can take the constant-size fast path
 // instead of the symbolic o->size memcpy loop. 0 preserves prior behaviour.
+// reversed(l): the items of l in reverse order, copied as
+// __ESBMC_list_copy_shallow_sz copies them.
+PyListObject *__ESBMC_list_reversed(
+  PyListObject *l,
+  size_t list_type_id,
+  size_t elem_size,
+  size_t float_type_id)
+{
+  __ESBMC_assert(l != NULL, "list_reversed: list is null");
+  PyListObject *reversed = __ESBMC_list_create();
+  size_t i = l->size;
+  while (i > 0)
+  {
+    i--;
+    __ESBMC_list_push_shallow_sz(
+      reversed, &l->items[i], list_type_id, elem_size, float_type_id);
+  }
+  return reversed;
+}
+
 PyListObject *__ESBMC_list_copy_shallow_sz(
   PyListObject *l,
   size_t list_type_id,

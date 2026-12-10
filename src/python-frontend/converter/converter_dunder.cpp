@@ -4,12 +4,14 @@
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/function_call/builder.h>
 #include <python-frontend/model_path.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
 #include <util/lang/python_types.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -88,13 +90,38 @@ std::string python_converter::keyed_dunder_name(
     return dunder;
   const std::string variant =
     dunder.substr(0, dunder.size() - 2) + "_" + kind + "__";
-  const symbolt *method = find_dunder_method(class_name, variant);
+  return is_model_dunder(class_name, variant) ? variant : dunder;
+}
+
+bool python_converter::is_model_dunder(
+  const std::string &class_name,
+  const std::string &name)
+{
+  const symbolt *method = find_dunder_method(class_name, name);
+  return method &&
+         model_path::in_models(
+           model_path::normalised(method->location.get_file().as_string()));
+}
+
+std::optional<nlohmann::json> python_converter::model_slice_bounds(
+  const std::string &class_name,
+  const std::string &variant,
+  const nlohmann::json &key_node)
+{
   if (
-    !method ||
-    !model_path::in_models(
-      model_path::normalised(method->location.get_file().as_string())))
-    return dunder;
-  return variant;
+    key_node.value("_type", "") != "Slice" ||
+    (key_node.contains("step") && !key_node["step"].is_null()) ||
+    !is_model_dunder(class_name, variant))
+    return std::nullopt;
+  auto bound = [&](const char *field, long long omitted) {
+    if (key_node.contains(field) && !key_node[field].is_null())
+      return key_node[field];
+    nlohmann::json constant = {{"_type", "Constant"}, {"value", omitted}};
+    copy_location_fields_from_decl(key_node, constant);
+    return constant;
+  };
+  return nlohmann::json::array(
+    {bound("lower", 0), bound("upper", std::numeric_limits<long long>::max())});
 }
 
 std::string
@@ -232,9 +259,17 @@ init_stored_value(const nlohmann::json &class_def, const std::string &attr)
 nlohmann::json
 python_converter::fixed_attribute_value(const nlohmann::json &attribute)
 {
+  return fixed_attribute_value(
+    attribute, instance_class_name(attribute["value"]));
+}
+
+/// As above, for an owner of class @p owner.
+nlohmann::json python_converter::fixed_attribute_value(
+  const nlohmann::json &attribute,
+  const std::string &owner)
+{
   if (python_file() != main_python_filename())
     return nullptr;
-  const std::string owner = instance_class_name(attribute["value"]);
   const std::string attr = attribute.value("attr", "");
   const nlohmann::json owner_def =
     json_utils::find_class((*ast_json)["body"], owner);
@@ -442,6 +477,92 @@ void python_converter::refuse_list_of_instance(const typet &t)
     throw std::runtime_error(
       "list() of an instance of class '" + class_name_of(cls) +
       "' is not supported here");
+}
+
+bool python_converter::refuse_skipped_dunder(
+  const typet &t,
+  const std::vector<std::string> &dunders,
+  const std::string &operation,
+  const locationt &loc)
+{
+  const typet &cls = t.is_pointer() ? t.subtype() : t;
+  if (!is_user_class_struct_type(cls))
+    return false;
+  const std::string name = class_name_of(cls);
+  const auto defined = std::find_if(
+    dunders.begin(), dunders.end(), [&](const std::string &dunder) {
+      const std::optional<std::string> owner =
+        family_method_owner(name, dunder);
+      return owner ? *owner != std::string()
+                   : imported_family_may_define(name, dunder);
+    });
+  if (defined == dunders.end())
+    return false;
+  const std::string message = "Unsupported: " + operation + " does not call " +
+                              *defined + " of class '" + name + "'";
+  if (!can_emit_runtime_guard())
+    throw std::runtime_error(message);
+  end_path_as_unsupported(message, loc);
+  return true;
+}
+
+// Every base of @p class_name, followed within @p body, is a class @p body
+// defines or `object`.
+static bool bases_defined_in(
+  const nlohmann::json &body,
+  const std::string &class_name,
+  std::set<std::string> &seen)
+{
+  if (!seen.insert(class_name).second)
+    return true;
+  const nlohmann::json cls = json_utils::find_class(body, class_name);
+  if (cls.is_null())
+    return false;
+  for (const auto &base : cls.value("bases", nlohmann::json::array()))
+  {
+    const std::string id = base.value("id", std::string());
+    if (id != "object" && (id.empty() || !bases_defined_in(body, id, seen)))
+      return false;
+  }
+  return true;
+}
+
+// Classes imported from another module have no MRO here, so look in the
+// module they come from (#10967).
+bool python_converter::imported_family_may_define(
+  const std::string &class_name,
+  const std::string &m) const
+{
+  const nlohmann::json *module = find_imported_class_module(class_name).first;
+  std::set<std::string> seen;
+  if (!module || !bases_defined_in((*module)["body"], class_name, seen))
+    return true;
+  const std::set<std::string> family = subclasses(class_name);
+  return std::any_of(family.begin(), family.end(), [&](const std::string &c) {
+    return class_defines_method(c, m);
+  });
+}
+
+bool python_converter::refuse_skipped_hash(
+  const typet &t,
+  const std::string &operation,
+  const locationt &loc)
+{
+  // Defining __eq__ alone leaves a class unhashable, a TypeError.
+  return refuse_skipped_dunder(t, {"__hash__", "__eq__"}, operation, loc);
+}
+
+bool python_converter::refuse_skipped_element_dunder(
+  const std::string &container_id,
+  const std::vector<std::string> &dunders,
+  const std::string &operation,
+  const locationt &loc)
+{
+  const auto *recorded = element_type_registry_.find(container_id);
+  return recorded &&
+         std::any_of(recorded->begin(), recorded->end(), [&](const auto &e) {
+           return refuse_skipped_dunder(e.second, dunders, operation, loc);
+         });
 }
 
 bool python_converter::is_class_instance(const nlohmann::json &value_node)
@@ -668,6 +789,38 @@ static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
                                             : arg;
 }
 
+// The class of the owner of the attribute @p attribute reads, from the AST
+// or else from the type of the converted @p member, as for `hs[0].box`.
+std::string python_converter::attribute_owner_class(
+  const nlohmann::json &attribute,
+  const exprt &member)
+{
+  const std::string named = instance_class_name(attribute["value"]);
+  if (!named.empty() || !member.is_member())
+    return named;
+  const typet owner =
+    resolve_operand_type(to_member_expr(member).struct_op(), symbol_table_, ns);
+  return owner.is_struct() && is_user_class_struct_type(owner)
+           ? class_name_of(owner)
+           : std::string();
+}
+
+// Whether the attribute @p attribute reads, converted as @p member, holds
+// the one value its class stores: on every path, or wherever a presence flag
+// lets the read succeed (#10417).
+bool python_converter::holds_fixed_value(
+  const nlohmann::json &attribute,
+  const exprt &member)
+{
+  const std::string owner = attribute_owner_class(attribute, member);
+  if (!fixed_attribute_value(attribute, owner).is_null())
+    return true;
+  return python_file() == main_python_filename() &&
+         presence_flag_of(member).is_not_nil() && !owner.empty() &&
+         !json_utils::has_subclass(owner, *ast_json) &&
+         attribute_writes(*ast_json, attribute.value("attr", "")) == 1;
+}
+
 // `boxes[1][i]` or `self.data[i] = v`: the AST names no class for the
 // receiver, but its type does. A class instance must not be indexed as a list.
 std::optional<exprt> python_converter::dispatch_item_dunder_by_type(
@@ -682,16 +835,34 @@ std::optional<exprt> python_converter::dispatch_item_dunder_by_type(
     !is_user_class_struct_type(t))
     return std::nullopt;
   const std::string cls = class_name_of(t);
-  // The static type names the runtime class only when no subclass exists
-  // and an attribute holds a value on every path.
-  if (
-    json_utils::has_subclass(cls, *ast_json) ||
-    (receiver_node.value("_type", "") == "Attribute" &&
-     fixed_attribute_value(receiver_node).is_null()))
-    return std::nullopt;
-
   const std::runtime_error unsupported(
     "subscripting an instance of class '" + cls + "' is not supported here");
+  // The static type names the runtime class only when no subclass exists
+  // and an attribute holds a value on every path, or raises AttributeError
+  // where it holds none. An item of a list whose items are known to share
+  // one class has that class.
+  if (json_utils::has_subclass(cls, *ast_json))
+  {
+    if (receiver_node.value("_type", "") != "Subscript")
+      return std::nullopt;
+    std::string element_class;
+    try
+    {
+      element_class = function_call_builder(*this, receiver_node)
+                        .subscript_receiver_class(receiver_node);
+    }
+    catch (const std::runtime_error &)
+    {
+      throw unsupported;
+    }
+    if (element_class != cls)
+      throw unsupported;
+  }
+  else if (
+    receiver_node.value("_type", "") == "Attribute" &&
+    !holds_fixed_value(receiver_node, receiver))
+    return std::nullopt;
+
   const symbolt *method = find_dunder_method(cls, dunder);
   // Only the class body can give a plain class the method.
   if (!method && is_plain_user_class(cls))

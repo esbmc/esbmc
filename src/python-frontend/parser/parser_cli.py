@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import glob
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
@@ -101,21 +102,32 @@ class _ResolverCallbacksDeps:
 
 def _read_ast_from_file(filename: str) -> ast.Module:
     """Read and parse a Python source file into an AST module."""
-    with open(filename, "r", encoding="utf-8") as source:
+    with open(filename, "rb") as source:
         return ast.parse(source.read())
 
 
 _FLAGS = ("--deadlock-check", "--typecheck", "--typed-lists")
+_SIZE_FLAG = "--nondet-collection-size="
+
+
+def apply_nondet_collection_size(preprocessor_cls: Any) -> None:
+    """Set the default nondet collection bound from --nondet-collection-size=N.
+
+    Called before any Preprocessor exists, so imported modules get it too.
+    """
+    for flag in sys.argv[3:]:
+        if flag.startswith(_SIZE_FLAG):
+            preprocessor_cls.nondet_collection_size = int(flag[len(_SIZE_FLAG):])
 
 
 def check_usage() -> None:
     """Validate CLI args and fail with usage message when invalid."""
     if len(sys.argv) < 3:
         print("Usage: python parser/__main__.py <file path> <output directory> "
-              f"[{'] ['.join(_FLAGS)}]")
+              f"[{'] ['.join(_FLAGS)}] [{_SIZE_FLAG}N]")
         sys.exit(2)
     for flag in sys.argv[3:]:
-        if flag not in _FLAGS:
+        if flag not in _FLAGS and not re.fullmatch(rf"{_SIZE_FLAG}\d+", flag):
             print(f"Unknown flag: {flag}")
             sys.exit(2)
 
@@ -163,7 +175,7 @@ def _emit_model_jsons(
         if import_resolver.is_imported_model(module_name) and module_name != "typing":
             continue
 
-        with open(python_file, encoding="utf-8") as model:
+        with open(python_file, "rb") as model:
             model_tree = ast.parse(model.read())
             generate_ast_json_fn(model_tree, filename, None, output_dir)
 
@@ -178,6 +190,7 @@ def main(*, deps: CliDeps) -> int | None:
     filename = sys.argv[1]
     output_dir = sys.argv[2]
     deadlock_check = "--deadlock-check" in sys.argv[3:]
+    apply_nondet_collection_size(deps.preprocessor_cls)
 
     # Opt-in: the report is advisory -- it never reaches the AST or the
     # verdict -- and a cold mypy cache costs about half the run.

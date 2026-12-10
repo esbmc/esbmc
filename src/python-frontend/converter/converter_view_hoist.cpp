@@ -14,18 +14,8 @@ namespace
 {
 using json_pointer = nlohmann::json::json_pointer;
 
-bool is_name(const nlohmann::json &node)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.contains("id");
-}
-
-bool is_named_call(const nlohmann::json &node)
-{
-  return node.is_object() && node.value("_type", "") == "Call" &&
-         node.contains("func") && is_name(node["func"]) &&
-         node.contains("args") && node["args"].is_array();
-}
+using json_utils::is_name;
+using json_utils::is_named_call;
 
 // The expression a simple statement evaluates; "" for any other statement.
 std::string statement_expression_key(const nlohmann::json &statement)

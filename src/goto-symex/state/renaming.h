@@ -268,6 +268,15 @@ public:
   void rename(expr2tc &expr) override;
   virtual void rename(expr2tc &expr, unsigned count) = 0;
 
+  /// Whether @p entry carries a constant reads may fold to. A carried
+  /// `(integer)p#k` must still denote the current generation of `p`: a value
+  /// set is per object, so a read after `p` was reassigned would resolve
+  /// against the new set.
+  bool has_usable_constant(const valuet &entry) const;
+  /// Each arm of an `if` checked as the value itself.
+  bool is_usable_value(const expr2tc &value) const;
+  bool all_l2_symbols_current(const expr2tc &expr) const;
+
   void get_ident_name(expr2tc &symbol) const override;
 
   void remove(const expr2tc &symbol) override

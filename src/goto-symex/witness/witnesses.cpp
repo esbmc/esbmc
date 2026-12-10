@@ -110,13 +110,13 @@ void yamlt::generate_yaml(
   YAML::Emitter yaml_emitter;
   /* An absent thread_id means thread 0, so the two racing targets would both
      claim the main thread. Format 2.4 is the first to allow `thread_id: any`
-     on a target (#10747). */
+     on a target (#10747); 2.1 has no thread_id at all. */
   if (this->witness_type == yamlt::VIOLATION)
     create_violation_yaml_emitter(
       this->verified_file,
       options,
       yaml_emitter,
-      racing_target ? "2.4" : "2.1");
+      racing_target || thread_ids ? "2.4" : "2.1");
   else
     create_correctness_yaml_emitter(this->verified_file, options, yaml_emitter);
 
@@ -216,6 +216,9 @@ void create_waypoint(
   else if (wp.type == waypoint::assumption)
     waypoint << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted
              << "assumption";
+  else if (wp.type == waypoint::function_enter)
+    waypoint << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted
+             << "function_enter";
   else if (wp.type == waypoint::function_return)
     waypoint << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted
              << "function_return";
@@ -267,6 +270,8 @@ void create_waypoint(
 
   if (any_thread)
     waypoint << YAML::Key << "thread_id" << YAML::Value << "any";
+  else if (wp.thread_nr != 0)
+    waypoint << YAML::Key << "thread_id" << YAML::Value << wp.thread_nr;
 
   waypoint << YAML::EndMap;
   waypoint << YAML::EndMap;
@@ -1085,15 +1090,18 @@ BigInt get_line_number(
   return line_count;
 }
 
-std::optional<locationt> nondet_call_rparen(const locationt &call)
+/* The source lines of @p call's file, with @p line and @p column set to where
+   @p call starts in them, 0-based; null when there is no such position. */
+static const std::vector<std::string> *
+source_at(const locationt &call, size_t &line, size_t &column)
 {
   // One cached copy per source file, never freed; witnesses read few files.
   static std::unordered_map<std::string, std::vector<std::string>> files;
   const std::string file = call.get_file().as_string();
-  const size_t line = std::atoi(call.get_line().c_str());
-  const size_t column = std::atoi(call.get_column().c_str());
+  line = std::atoi(call.get_line().c_str());
+  column = std::atoi(call.get_column().c_str());
   if (file.empty() || line == 0 || column == 0)
-    return std::nullopt;
+    return nullptr;
   auto [it, fresh] = files.try_emplace(file);
   if (fresh)
   {
@@ -1103,29 +1111,94 @@ std::optional<locationt> nondet_call_rparen(const locationt &call)
   }
   const std::vector<std::string> &lines = it->second;
   if (line > lines.size() || column > lines[line - 1].size())
+    return nullptr;
+  --line;
+  --column;
+  return &lines;
+}
+
+static locationt moved_to(const locationt &call, size_t line, size_t column)
+{
+  locationt l = call;
+  l.set_line(line + 1);
+  l.set_column(column + 1);
+  return l;
+}
+
+std::optional<locationt> nondet_call_rparen(const locationt &call)
+{
+  size_t line, column;
+  const std::vector<std::string> *lines = source_at(call, line, column);
+  if (lines == nullptr)
     return std::nullopt;
 
   static const std::regex head(R"(^\w*nondet\w*\s*\()");
   std::smatch m;
-  const std::string rest = lines[line - 1].substr(column - 1);
+  const std::string rest = (*lines)[line].substr(column);
   if (!std::regex_search(rest, m, head))
     return std::nullopt;
 
   // The calls take no arguments: the ')' is the next non-blank character.
-  size_t c = column - 1 + m.length(0);
-  for (size_t l = line - 1; l < lines.size(); ++l, c = 0)
+  size_t c = column + m.length(0);
+  for (size_t l = line; l < lines->size(); ++l, c = 0)
   {
-    const size_t p = lines[l].find_first_not_of(" \t", c);
+    const size_t p = (*lines)[l].find_first_not_of(" \t", c);
     if (p == std::string::npos)
       continue;
-    if (lines[l][p] != ')')
+    if ((*lines)[l][p] != ')')
       return std::nullopt;
-    locationt rparen = call;
-    rparen.set_line(l + 1);
-    rparen.set_column(p + 1);
-    return rparen;
+    return moved_to(call, l, p);
   }
   return std::nullopt;
+}
+
+/* The line and column of the ')' that closes a '(' just before @p column on
+   @p line, skipping literals. A comment could hold either, so give up on one.
+ */
+static std::optional<std::pair<size_t, size_t>>
+closing_paren(const std::vector<std::string> &lines, size_t line, size_t column)
+{
+  size_t depth = 1;
+  char quote = 0;
+  for (size_t l = line, c = column; l < lines.size(); ++l, c = 0)
+    for (; c < lines[l].size(); ++c)
+    {
+      const char ch = lines[l][c];
+      const char next = c + 1 < lines[l].size() ? lines[l][c + 1] : 0;
+      if (quote)
+      {
+        c += ch == '\\';
+        quote = ch == quote ? 0 : quote;
+      }
+      else if (ch == '"' || ch == '\'')
+        quote = ch;
+      else if (ch == '/' && (next == '/' || next == '*'))
+        return std::nullopt;
+      else if (ch == '(')
+        ++depth;
+      else if (ch == ')' && --depth == 0)
+        return std::make_pair(l, c);
+    }
+  return std::nullopt;
+}
+
+std::optional<locationt> call_rparen(const locationt &call)
+{
+  size_t line, column;
+  const std::vector<std::string> *lines = source_at(call, line, column);
+  if (lines == nullptr)
+    return std::nullopt;
+
+  static const std::regex head(R"(^(?:\(\s*void\s*\)\s*)?\w+\s*\()");
+  std::smatch m;
+  const std::string rest = (*lines)[line].substr(column);
+  if (!std::regex_search(rest, m, head))
+    return std::nullopt;
+
+  const auto rparen = closing_paren(*lines, line, column + m.length(0));
+  if (!rparen)
+    return std::nullopt;
+  return moved_to(call, rparen->first, rparen->second);
 }
 
 std::string read_line(std::string file, BigInt line_number)
@@ -1356,11 +1429,134 @@ bool find_nondet_in_expr(const expr2tc &expr)
 #include <util/lang/c_types.h>
 #include <util/expr/type_byte_size.h>
 #include <algorithm>
+#include <climits>
 #include <optional>
 #include <boost/property_tree/detail/xml_parser_writer_settings.hpp>
 #include <cassert>
 #include <goto-symex/equation/slice.h>
 #include <irep2/irep2_utils.h>
+
+static expr2tc zero_fill_aggregate(
+  const type2tc &expected_type,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  smt_convt &smt_conv);
+
+/// row_stride if it is a constant, 0 otherwise.
+static uint64_t constant_stride(const type2tc &row)
+{
+  const expr2tc stride = row_stride(row);
+  return is_constant_int2t(stride) &&
+             to_constant_int2t(stride).value.is_uint64()
+           ? to_constant_int2t(stride).value.to_uint64()
+           : 0;
+}
+
+/// Whether the solver can read one element of the array `root`: it has no term
+/// for a struct in an array, whose value smt_convt::get would rebuild in full
+/// for each element.
+static bool can_read_element(expr2tc root)
+{
+  bool in_member = false;
+  for (;;)
+  {
+    if (is_member2t(root))
+    {
+      in_member = true;
+      root = to_member2t(root).source_value;
+    }
+    else if (is_index2t(root) && !in_member)
+      root = to_index2t(root).source_value;
+    else
+      return is_symbol2t(root);
+  }
+}
+
+/// The model's values for the elements of the array `root_expr`, whose `value`
+/// is a flat row of padded rows, cut short if it is large (#11249). An element
+/// `value` lacks is read on its own; a row it lacks is nil.
+static std::vector<expr2tc> read_flattened_elements(
+  const array_type2t &at,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  uint64_t stride,
+  smt_convt &smt_conv)
+{
+  std::vector<expr2tc> flat;
+  if (value && is_constant_array2t(value))
+    flat = to_constant_array2t(value).datatype_members;
+  std::vector<expr2tc> elems(
+    to_constant_int2t(at.array_size).value.to_uint64());
+  const size_t present = std::min<uint64_t>(elems.size(), flat.size() / stride);
+  const bool readable = can_read_element(root_expr);
+  if (present < elems.size() && !readable && !is_index2t(root_expr))
+    log_warning(
+      "the model value of {} is incomplete: the rest is shown as zero, and "
+      "witnesses that differ only there may repeat",
+      from_expr(root_expr));
+  // zero_fill_aggregate gives a row, as long as its stride here, its own size.
+  for (size_t i = 0; i < present; ++i)
+    elems[i] =
+      is_array_type(at.subtype)
+        ? constant_array2tc(
+            at.subtype,
+            std::vector<expr2tc>(
+              flat.begin() + i * stride, flat.begin() + (i + 1) * stride))
+        : flat[i];
+  if (!is_array_type(at.subtype) && readable)
+    for (size_t i = present; i < elems.size(); ++i)
+      elems[i] = smt_conv.get(
+        index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i)));
+  return elems;
+}
+
+/// zero_fill_aggregate for an array; nil if the solver gives no value for it.
+static expr2tc zero_fill_array(
+  const type2tc &expected_type,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  smt_convt &smt_conv)
+{
+  const array_type2t &at = to_array_type(expected_type);
+  std::vector<expr2tc> elems;
+  // An array that is an element of another is a row of a flattened array.
+  const bool flattened = (is_array_type(at.subtype) || is_index2t(root_expr)) &&
+                         !at.size_is_infinite &&
+                         is_constant_int2t(at.array_size);
+  const uint64_t stride = flattened ? constant_stride(at.subtype) : 0;
+  if (stride)
+    elems = read_flattened_elements(at, value, root_expr, stride, smt_conv);
+  else
+  {
+    expr2tc effective = value;
+    if (!effective || !is_constant_array2t(effective))
+      effective = smt_conv.get_by_ast(root_expr);
+    if (!effective || !is_constant_array2t(effective))
+      return expr2tc();
+    elems = to_constant_array2t(effective).datatype_members;
+    // For concrete-size arrays the SMT layer (smt_convt::get_array) and
+    // frontend migrators populate one element per declared index, so
+    // datatype_members.size() must match array_size. A shortfall is an
+    // upstream invariant violation and would silently truncate the
+    // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
+    // arrays) cannot be checked here.
+    if (is_constant_int2t(at.array_size))
+    {
+      [[maybe_unused]] const BigInt &n = to_constant_int2t(at.array_size).value;
+      assert(
+        n == BigInt(elems.size()) &&
+        "constant_array2t element count != array_type2t::array_size");
+    }
+  }
+
+  for (size_t i = 0; i < elems.size(); ++i)
+  {
+    expr2tc idx_root =
+      index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
+    elems[i] = zero_fill_aggregate(at.subtype, elems[i], idx_root, smt_conv);
+  }
+  return constant_array2tc(expected_type, elems);
+}
 
 // Replace nil and missing aggregate components with zero (and
 // re-query the solver for partially-resolved aggregates) so every
@@ -1444,38 +1640,9 @@ static expr2tc zero_fill_aggregate(
 
   if (is_array_type(expected_type))
   {
-    const array_type2t &at = to_array_type(expected_type);
-    expr2tc effective = value;
-    if (!effective || !is_constant_array2t(effective))
-      effective = smt_conv.get_by_ast(root_expr);
-    if (effective && is_constant_array2t(effective))
-    {
-      const constant_array2t &ca = to_constant_array2t(effective);
-      // For concrete-size arrays the SMT layer (smt_convt::get_array) and
-      // frontend migrators populate one element per declared index, so
-      // datatype_members.size() must match array_size. A shortfall is an
-      // upstream invariant violation and would silently truncate the
-      // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
-      // arrays) cannot be checked here.
-      if (is_constant_int2t(at.array_size))
-      {
-        [[maybe_unused]] const BigInt &n =
-          to_constant_int2t(at.array_size).value;
-        assert(
-          n == BigInt(ca.datatype_members.size()) &&
-          "constant_array2t element count != array_type2t::array_size");
-      }
-      std::vector<expr2tc> members;
-      members.reserve(ca.datatype_members.size());
-      for (size_t i = 0; i < ca.datatype_members.size(); ++i)
-      {
-        expr2tc idx_root =
-          index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
-        members.push_back(zero_fill_aggregate(
-          at.subtype, ca.datatype_members[i], idx_root, smt_conv));
-      }
-      return constant_array2tc(expected_type, members);
-    }
+    expr2tc filled = zero_fill_array(expected_type, value, root_expr, smt_conv);
+    if (filled)
+      return filled;
   }
 
   // Primitive (or unhandled aggregate) leaf. A nil or non-constant value
@@ -1488,8 +1655,8 @@ static expr2tc zero_fill_aggregate(
 
 // Whether little_endian_bits lays out an object of `type` the way a C compiler
 // does: no complex or vector types, no long double (x87 extended, not the
-// IEEE format ESBMC models), and no nested arrays, whose model values
-// zero_fill_aggregate cannot complete.
+// IEEE format ESBMC models), and no nested arrays, whose model values may be
+// incomplete (read_flattened_elements).
 static bool has_known_byte_layout(const type2tc &type)
 {
   auto all_known = [](const std::vector<type2tc> &members) {
@@ -1680,11 +1847,39 @@ static bool track_on_trace(
   return on_trace;
 }
 
-// Shared nondet collection logic (used by both TestComp and CTest)
-std::vector<collected_nondet_value> collect_nondet_values(
+static collected_nondet_value
+model_value(const expr2tc &nondet_expr, smt_convt &smt_conv)
+{
+  // Get concrete value, model-completing unconstrained aggregate
+  // components to zero so witnesses render with all fields present
+  // and consistent across the witness set. `nondet_expr` is the live
+  // root for re-querying any nested aggregate the backend left
+  // unexpanded (e.g. Z3 returns `{ .c=N, .i=member(sym).i }` for a
+  // struct whose nested `.i` field is itself a struct).
+  collected_nondet_value val;
+  val.symbol_name = to_symbol2t(nondet_expr).thename.as_string();
+  val.symbol_expr = nondet_expr;
+  val.value_expr = zero_fill_aggregate(
+    nondet_expr->type, smt_conv.get(nondet_expr), nondet_expr, smt_conv);
+  val.type = val.value_expr->type;
+  return val;
+}
+
+static bool is_library_source(const std::string &file_path)
+{
+  // System library nondets (stdin, stdout, stderr, etc.), and likewise
+  // nondets from ESBMC's own library and operational models, e.g. the
+  // uninitialised `errno` global in libc/library/stdlib.c.
+  return has_prefix(file_path, "/usr/include/") ||
+         has_prefix(file_path, "/lib/") || has_prefix(file_path, "/opt/") ||
+         file_operations::is_bundled_source(file_path);
+}
+
+static std::vector<collected_nondet_value> collect_trace_nondets(
   const symex_target_equationt &target,
   smt_convt &smt_conv,
-  bool harness_inputs_only)
+  bool harness_inputs_only,
+  std::unordered_set<std::string> &off_trace_names)
 {
   std::vector<collected_nondet_value> results;
   std::unordered_set<std::string> seen_nondets;
@@ -1728,12 +1923,7 @@ std::vector<collected_nondet_value> collect_nondet_values(
         // would shift every following input.
         !(harness_inputs_only &&
           SSA_step.source.pc->location.get_bool("#decl_nondet")) &&
-        // System library nondets (stdin, stdout, stderr, etc.)
-        !has_prefix(file_path, "/usr/include/") &&
-        !has_prefix(file_path, "/lib/") && !has_prefix(file_path, "/opt/") &&
-        // Likewise nondets from ESBMC's own library and operational models,
-        // e.g. the uninitialised `errno` global in libc/library/stdlib.c.
-        !file_operations::is_bundled_source(file_path);
+        !is_library_source(file_path);
 
       // A skipped nondet stays seen: it can reappear in a later struct
       // literal, e.g. a model-set member of a struct the program then writes.
@@ -1750,25 +1940,119 @@ std::vector<collected_nondet_value> collect_nondet_values(
         if (!seen_nondets.insert(name).second)
           continue;
 
-        // Get concrete value, model-completing unconstrained aggregate
-        // components to zero so witnesses render with all fields present
-        // and consistent across the witness set. `nondet_expr` is the live
-        // root for re-querying any nested aggregate the backend left
-        // unexpanded (e.g. Z3 returns `{ .c=N, .i=member(sym).i }` for a
-        // struct whose nested `.i` field is itself a struct).
-        auto concrete_value = zero_fill_aggregate(
-          nondet_expr->type, smt_conv.get(nondet_expr), nondet_expr, smt_conv);
-
-        collected_nondet_value val;
-        val.symbol_name = name;
-        val.symbol_expr = nondet_expr;
-        val.value_expr = concrete_value;
-        val.type = concrete_value->type;
-        results.push_back(val);
+        results.push_back(model_value(nondet_expr, smt_conv));
       }
     }
   }
+  for (const auto &[name, pc] : off_trace)
+    off_trace_names.insert(name);
   return results;
+}
+
+// Shared nondet collection logic (used by both TestComp and CTest)
+std::vector<collected_nondet_value> collect_nondet_values(
+  const symex_target_equationt &target,
+  smt_convt &smt_conv,
+  bool harness_inputs_only)
+{
+  std::unordered_set<std::string> off_trace_names;
+  return collect_trace_nondets(
+    target, smt_conv, harness_inputs_only, off_trace_names);
+}
+
+// Symex numbers its nondets in creation order, i.e. in call order.
+static unsigned long nondet_number(const std::string &name)
+{
+  const size_t digits = name.find_last_not_of("0123456789") + 1;
+  return digits < name.size() ? std::stoul(name.substr(digits)) : ULONG_MAX;
+}
+
+std::vector<collected_nondet_value> collect_enumeration_inputs(
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  // A nondet the first pass skipped as a library input stays eligible: the
+  // program can pass its own input to an operational model, e.g. isdigit(c).
+  std::unordered_set<std::string> seen;
+  std::vector<collected_nondet_value> results =
+    collect_trace_nondets(target, smt_conv, false, seen);
+  for (const collected_nondet_value &v : results)
+    seen.insert(v.symbol_name);
+
+  // Symex can propagate a nondet call's result into the claim and slice away
+  // its only assignment, e.g. a store into an array that is never read whole
+  // (#10920); find such inputs where the formula uses them.
+  // A branch condition reaches the claim only through its guard symbol.
+  std::unordered_set<expr2tc, irep2_hash> symbols;
+  for (const auto &step : target.SSA_steps)
+  {
+    if (
+      step.ignore ||
+      is_library_source(step.source.pc->location.file().as_string()) ||
+      !smt_conv.l_get(step.guard).is_true())
+      continue;
+    if (step.is_assume() || step.is_assert())
+      get_symbols(step.cond, symbols);
+    else if (
+      step.is_assignment() &&
+      to_symbol2t(step.lhs).thename == "goto_symex::guard")
+      get_symbols(step.rhs, symbols);
+  }
+  for (const expr2tc &sym : symbols)
+  {
+    const std::string &name = to_symbol2t(sym).thename.as_string();
+    if (has_prefix(name, "nondet$") && seen.insert(name).second)
+      results.push_back(model_value(sym, smt_conv));
+  }
+  std::stable_sort(
+    results.begin(),
+    results.end(),
+    [](const collected_nondet_value &a, const collected_nondet_value &b) {
+      return nondet_number(a.symbol_name) < nondet_number(b.symbol_name);
+    });
+  return results;
+}
+
+static expr2tc same_value(const expr2tc &sym, const expr2tc &value)
+{
+  if (is_floatbv_type(sym->type))
+  {
+    const constant_floatbv2t *fbv = try_to_constant_floatbv2t(value);
+    if (fbv && fbv->value.is_NaN())
+      return isnan2tc(sym);
+    type2tc bv_type = get_uint_type(sym->type->get_width());
+    return equality2tc(bitcast2tc(bv_type, sym), bitcast2tc(bv_type, value));
+  }
+
+  // An SMT array has more indices than the C array, so a whole-array
+  // disequality can be met outside its bounds (#10920).
+  if (is_array_type(sym->type) && is_constant_array2t(value))
+  {
+    const type2tc &subtype = to_array_type(sym->type).subtype;
+    const std::vector<expr2tc> &elems =
+      to_constant_array2t(value).datatype_members;
+    expr2tc conj = gen_true_expr();
+    for (size_t i = 0; i < elems.size(); ++i)
+      conj = and2tc(
+        conj, same_value(index2tc(subtype, sym, gen_ulong(i)), elems[i]));
+    return conj;
+  }
+
+  if (is_struct_type(sym->type) && is_constant_struct2t(value))
+  {
+    const struct_type2t &st = to_struct_type(sym->type);
+    const std::vector<expr2tc> &members =
+      to_constant_struct2t(value).datatype_members;
+    expr2tc conj = gen_true_expr();
+    for (size_t i = 0; i < members.size(); ++i)
+      conj = and2tc(
+        conj,
+        same_value(
+          member2tc(st.members[i], sym, st.member_names[i]), members[i]));
+    return conj;
+  }
+
+  return equality2tc(sym, value);
 }
 
 expr2tc make_blocking_expr(const std::vector<collected_nondet_value> &nondets)
@@ -1801,25 +2085,7 @@ expr2tc make_blocking_expr(const std::vector<collected_nondet_value> &nondets)
   expr2tc conj;
   for (const auto &n : nondets)
   {
-    expr2tc eq;
-    const constant_floatbv2t *value_fbv =
-      try_to_constant_floatbv2t(n.value_expr);
-    if (
-      is_floatbv_type(n.symbol_expr->type) && value_fbv &&
-      value_fbv->value.is_NaN())
-    {
-      eq = isnan2tc(n.symbol_expr);
-    }
-    else if (is_floatbv_type(n.symbol_expr->type))
-    {
-      type2tc bv_type = get_uint_type(n.symbol_expr->type->get_width());
-      eq = equality2tc(
-        bitcast2tc(bv_type, n.symbol_expr), bitcast2tc(bv_type, n.value_expr));
-    }
-    else
-    {
-      eq = equality2tc(n.symbol_expr, n.value_expr);
-    }
+    expr2tc eq = same_value(n.symbol_expr, n.value_expr);
     conj = conj ? expr2tc(and2tc(conj, eq)) : eq;
   }
   return not2tc(conj);

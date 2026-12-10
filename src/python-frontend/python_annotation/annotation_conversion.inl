@@ -166,6 +166,17 @@ bool python_annotation<Json>::extract_type_info(
   return false;
 }
 
+/// The type of a unary operation on an operand of @p operand_type: `not` is a
+/// bool, and the numeric operators promote a bool to int (-True is -1).
+template <class Json>
+std::string
+unary_result_type(const Json &unary, const std::string &operand_type)
+{
+  if (unary["op"]["_type"] == "Not")
+    return "bool";
+  return operand_type == "bool" ? "int" : operand_type;
+}
+
 /// A bare `Optional` or `Union` head cannot hold None, so the read keeps the
 /// type of the dict it comes from instead.
 inline std::string dict_value_head_type(const std::string &head)
@@ -362,7 +373,8 @@ std::string python_annotation<Json>::resolve_subscript_type(
       !var_node["value"].is_null())
       element_type = get_list_subtype(var_node["value"]);
 
-    if (!element_type.empty())
+    // A list of None literals is a placeholder that later stores fill.
+    if (!element_type.empty() && element_type != "null")
     {
       if (is_multi_result)
         return "list[" + element_type + "]";
@@ -709,6 +721,119 @@ std::string python_annotation<Json>::infer_unpacked_element_type(
   return "Any";
 }
 
+/// Whether @p n is `name[...]` read as a value.
+template <class Json>
+static bool is_element_read(const Json &n, const std::string &name)
+{
+  return n.is_object() && n.value("_type", "") == "Subscript" &&
+         n["ctx"].value("_type", "") == "Load" &&
+         n["value"].value("_type", "") == "Name" &&
+         n["value"].value("id", "") == name;
+}
+
+/// Whether @p body uses @p param only to read its elements whole: no bare
+/// use (alias, call argument), no store into or through an element, and no
+/// attribute of one, any of which could change what an element holds.
+template <class Json>
+static bool
+only_reads_whole_elements(const Json &body, const std::string &param)
+{
+  std::function<bool(const Json &, bool)> walk =
+    [&](const Json &n, bool changed) -> bool {
+    if (!n.is_object() && !n.is_array())
+      return true;
+    if (n.is_object() && n.value("_type", "") == "Name")
+      return n.value("id", "") != param;
+    if (is_element_read(n, param))
+      return !changed && walk(n["slice"], false);
+    const std::string kind = n.is_object() ? n.value("_type", "") : "";
+    if (
+      kind == "Attribute" ||
+      (kind == "Subscript" && n["ctx"].value("_type", "") != "Load"))
+      return walk(n["value"], true) &&
+             (kind == "Attribute" || walk(n["slice"], false));
+    for (const auto &child : n)
+      if (!walk(child, false))
+        return false;
+    return true;
+  };
+  return walk(body, false);
+}
+
+/// Whether every use of @p name in @p ast, apart from at most one binding,
+/// passes one of its elements straight to a module-level function that only
+/// reads that parameter's elements whole. A store, a method call, an alias,
+/// a store into the element itself (`name[1][0] = x`) or one by the callee
+/// could change what the element holds.
+template <class Json>
+static bool only_element_arguments(const Json &ast, const std::string &name)
+{
+  unsigned bindings = 0;
+  auto passed_unchanged = [&](const Json &call, size_t position) {
+    const Json def =
+      json_utils::try_find_function(ast["body"], call["func"].value("id", ""));
+    if (def.empty() || def["args"]["args"].size() <= position)
+      return false;
+    return only_reads_whole_elements(
+      def["body"], def["args"]["args"][position].value("arg", ""));
+  };
+  std::function<bool(const Json &)> walk = [&](const Json &n) -> bool {
+    if (!n.is_object() && !n.is_array())
+      return true;
+    if (n.is_object() && n.value("_type", "") == "Name")
+      return n.value("id", "") != name ||
+             (n["ctx"].value("_type", "") == "Store" && ++bindings == 1);
+    if (n.is_object() && n.value("_type", "") == "Call")
+    {
+      const Json &args = n["args"];
+      for (size_t i = 0; i < args.size(); ++i)
+      {
+        const bool element = is_element_read(args[i], name);
+        if (element && !passed_unchanged(n, i))
+          return false;
+        if (!walk(element ? args[i]["slice"] : args[i]))
+          return false;
+      }
+      return walk(n["func"]) && walk(n["keywords"]);
+    }
+    for (const auto &child : n)
+      if (!walk(child))
+        return false;
+    return true;
+  };
+  return walk(ast);
+}
+
+/// The type of element @p subscript reads from @p value, a list display
+/// bound to @p var_name, when the index is a constant. The element keeps its
+/// own type when the display mixes types, which leaves the list itself
+/// without one (#8914), provided the list's elements are only passed to calls.
+template <class Json>
+std::string python_annotation<Json>::fixed_element_type(
+  const Json &subscript,
+  const Json &value,
+  const std::string &var_name)
+{
+  const Json &index = subscript["slice"];
+  if (
+    value.value("_type", "") != "List" ||
+    index.value("_type", "") != "Constant" ||
+    !index["value"].is_number_unsigned())
+    return "";
+  const Json &elts = value["elts"];
+  const size_t i = index["value"].template get<size_t>();
+  // A starred element shifts every position after it.
+  if (
+    i >= elts.size() ||
+    std::any_of(
+      elts.begin(),
+      elts.end(),
+      [](const Json &e) { return e.value("_type", "") == "Starred"; }) ||
+    !only_element_arguments(ast_, var_name))
+    return "";
+  return get_argument_type(elts[i]);
+}
+
 /// The type a subscript of a `container`-typed value yields, or empty.
 inline std::string
 subscript_result_type(const std::string &container, bool is_slice)
@@ -772,9 +897,11 @@ std::string python_annotation<Json>::list_copy_type(
   const std::string &func_name,
   const Json &call)
 {
+  // reversed() gives the elements of a list in reverse order.
+  const bool reverses = func_name == "reversed";
   if (
-    (func_name != "list" && func_name != "tuple") || !call.contains("args") ||
-    call["args"].size() != 1)
+    (func_name != "list" && func_name != "tuple" && !reverses) ||
+    !call.contains("args") || call["args"].size() != 1)
     return "";
   const Json &iterable = call["args"][0];
   const std::string source = get_argument_type(iterable);
@@ -782,7 +909,7 @@ std::string python_annotation<Json>::list_copy_type(
     return "list[int]";
   if (source.rfind("list[", 0) == 0)
     return source;
-  return dict_view_list_type(iterable);
+  return reverses ? "" : dict_view_list_type(iterable);
 }
 
 /// `list[K]` or `list[V]` for `d.keys()` or `d.values()` on a `dict[K, V]`,
@@ -1050,7 +1177,10 @@ std::string python_annotation<Json>::specialised_call_type(
   catch (std::runtime_error &)
   {
   }
-  params = saved_params;
+  // Element by element: a caller up the stack may be annotating one of these
+  // parameters through a reference, which replacing the array would free.
+  for (size_t i = 0; i < params.size(); ++i)
+    params[i] = saved_params[i];
   (*func)["returns"] = saved_returns;
   return type;
 }
@@ -1092,7 +1222,9 @@ python_annotation<Json>::subscript_annotation_type(const Json &annotation)
 {
   const std::string full = json_utils::render_annotation_type(annotation);
   const auto &container = annotation["value"]["id"];
-  if ((container == "dict" || container == "list") && !full.empty())
+  if (
+    (container == "dict" || container == "list" || container == "tuple") &&
+    !full.empty())
     return full;
   return json_utils::get_annotation_type_name(annotation);
 }
@@ -1230,18 +1362,24 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
         !var_node.empty() && var_node.contains("value") &&
         !var_node["value"].is_null())
       {
-        return subscript_result_type(get_argument_type(val), is_slice);
+        const std::string container = get_argument_type(val);
+        if (!container.empty() || is_slice)
+          return subscript_result_type(container, is_slice);
+        return fixed_element_type(arg, var_node["value"], var_name);
       }
     }
+    if (
+      val["_type"] == "Attribute" && arg["slice"].value("_type", "") != "Slice")
+      return attribute_element_class(
+        ast_, val["attr"].template get<std::string>());
     return "";
   }
   else if (arg["_type"] == "Slice")
     return "slice";
   else if (arg["_type"] == "UnaryOp")
   {
-    // Handle unary operations like -5, +3, not True
     if (arg.contains("operand"))
-      return get_argument_type(arg["operand"]);
+      return unary_result_type(arg, get_argument_type(arg["operand"]));
   }
   else if (arg["_type"] == "Name")
   {
@@ -1857,6 +1995,10 @@ python_annotation<Json>::get_list_type_from_literal(const Json &list_arg)
   for (size_t i = 1; i < list_arg["elts"].size(); ++i)
   {
     std::string current_type = get_argument_type(list_arg["elts"][i]);
+    // An element of unknown type, such as a function, beside an inner list
+    // need not be a list (#10691).
+    if (current_type.empty() && element_type.rfind("list", 0) == 0)
+      return "";
     if (current_type.empty())
       continue;
     if (current_type == "float")
@@ -1919,10 +2061,128 @@ std::string python_annotation<Json>::bare_list_subscript_type(
   bool is_slice)
 {
   if (!is_empty_list_literal(var_node))
+  {
+    const std::string through_alias =
+      comprehension_alias_subscript_type(var_node, var_name, is_slice);
+    if (!through_alias.empty())
+      return through_alias;
     return homogeneous_literal_subscript_type(var_node, var_name, is_slice);
+  }
   const std::string elem =
     subscript_result_type(recover_list_type_from_appends(var_name), is_slice);
   return elem.empty() ? "Any" : elem;
+}
+
+/// Element type of `name[...]` when @p var_node is `name = tmp`, the result
+/// list of a comprehension (#11144), and every use of `name` in the function
+/// keeps that type. "" otherwise.
+template <class Json>
+std::string python_annotation<Json>::comprehension_alias_subscript_type(
+  const Json &var_node,
+  const std::string &var_name,
+  bool is_slice)
+{
+  const Json &value = var_node.value("value", Json());
+  if (
+    current_func == nullptr || !value.is_object() ||
+    value.value("_type", "") != "Name" ||
+    value.value("id", "").rfind("ESBMC_listcomp_", 0) != 0)
+    return "";
+  const std::string tmp = value["id"].template get<std::string>();
+  if (!is_empty_list_literal(find_var_node_for_inference(tmp)))
+    return "";
+  const std::string elem =
+    subscript_result_type(recover_list_type_from_appends(tmp), false);
+  if (
+    elem.empty() || elem == "Any" ||
+    !keeps_element_type((*current_func)["body"], var_name, elem))
+    return "";
+  return is_slice ? "list[" + elem + "]" : elem;
+}
+
+/// The type of @p value stored into an item of the list @p name, whose
+/// elements are @p elem: for a method called on one of its elements, what the
+/// method returns, provided no class deriving from @p elem overrides it.
+template <class Json>
+std::string python_annotation<Json>::stored_element_type(
+  const Json &value,
+  const std::string &name,
+  const std::string &elem)
+{
+  const Json &func = value.value("func", Json());
+  const Json &receiver =
+    func.is_object() ? func.value("value", Json()) : Json();
+  if (
+    value.value("_type", "") != "Call" ||
+    func.value("_type", "") != "Attribute" ||
+    receiver.value("_type", "") != "Subscript" ||
+    receiver["value"].value("_type", "") != "Name" ||
+    receiver["value"].value("id", "") != name)
+    return get_argument_type(value);
+
+  const std::string method = func["attr"].template get<std::string>();
+  for (const Json &stmt : ast_["body"])
+  {
+    if (stmt.value("_type", "") != "ClassDef" || stmt["name"] == elem)
+      continue;
+    const std::vector<std::string> bases =
+      get_class_ancestors(stmt["name"].template get<std::string>());
+    if (
+      std::find(bases.begin(), bases.end(), elem) != bases.end() &&
+      !json_utils::try_find_function(stmt["body"], method).empty())
+      return "";
+  }
+  for (const std::string &cls : get_class_ancestors(elem))
+  {
+    const Json class_node = json_utils::find_class(ast_["body"], cls);
+    if (class_node.empty())
+      return "";
+    const Json def = json_utils::try_find_function(class_node["body"], method);
+    if (!def.empty())
+      return method_return_type(def, cls);
+  }
+  return "";
+}
+
+/// Whether every use of the list @p name under @p node reads an item, binds
+/// the name, or stores an item of type @p elem, so its elements stay @p elem.
+template <class Json>
+bool python_annotation<Json>::keeps_element_type(
+  const Json &node,
+  const std::string &name,
+  const std::string &elem)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    const auto indexes = [&](const Json &n) {
+      return n.value("_type", "") == "Subscript" &&
+             n["value"].value("_type", "") == "Name" &&
+             n["value"].value("id", "") == name;
+    };
+    if (
+      kind == "AnnAssign" && node["target"].value("_type", "") == "Name" &&
+      node["target"]["id"] == name)
+      return keeps_element_type(node["value"], name, elem);
+    if (kind == "Assign" && node["targets"].size() == 1)
+    {
+      const Json &target = node["targets"][0];
+      if (target.value("_type", "") == "Name" && target["id"] == name)
+        return keeps_element_type(node["value"], name, elem);
+      if (indexes(target))
+        return stored_element_type(node["value"], name, elem) == elem &&
+               keeps_element_type(target["slice"], name, elem) &&
+               keeps_element_type(node["value"], name, elem);
+    }
+    if (indexes(node) && node["ctx"].value("_type", "") == "Load")
+      return keeps_element_type(node["slice"], name, elem);
+    if (kind == "Name" && node.value("id", "") == name)
+      return false;
+  }
+  for (const Json &child : node)
+    if (child.is_structured() && !keeps_element_type(child, name, elem))
+      return false;
+  return true;
 }
 
 /// Whether every read of @p name under @p node indexes it (`name[i]`), so no
@@ -2454,6 +2714,35 @@ static std::size_t name_store_count(const Json &node, const std::string &name)
   return stores;
 }
 
+/// Whether `arg` is a result of the function `func`: a call of it, or a name
+/// that `body` binds once, to such a call.
+template <class Json>
+static bool
+is_own_result(const Json &arg, const std::string &func, const Json &body)
+{
+  const auto calls_func = [&func](const Json &e) {
+    return e.is_object() && e.value("_type", std::string()) == "Call" &&
+           e["func"].value("id", std::string()) == func;
+  };
+  if (calls_func(arg))
+    return true;
+  const std::string name = arg.value("id", std::string());
+  if (
+    arg.value("_type", std::string()) != "Name" ||
+    name_store_count(body, name) != 1)
+    return false;
+  for (const Json &stmt : body)
+  {
+    const Json &target =
+      stmt.contains("targets") ? stmt["targets"][0] : stmt.value("target", Json());
+    if (
+      target.is_object() && target.value("id", std::string()) == name &&
+      stmt.contains("value"))
+      return calls_func(stmt["value"]);
+  }
+  return false;
+}
+
 /// Whether `operand` is a NumPy array: a constructor or sized random call, or
 /// a name annotated as the list such a call is.
 template <class Json>
@@ -2941,6 +3230,21 @@ std::string python_annotation<Json>::get_function_return_type(
   throw std::runtime_error(oss.str());
 }
 
+/// Whether an `except ... as` clause under @p node binds @p name.
+template <class Json>
+static bool binds_handler_name(const Json &node, const std::string &name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "ExceptHandler" &&
+    node.contains("name") && node["name"] == name)
+    return true;
+  if (node.is_structured())
+    for (const auto &child : node)
+      if (binds_handler_name(child, name))
+        return true;
+  return false;
+}
+
 template <class Json>
 std::string python_annotation<Json>::get_type_from_rhs_variable(
   const Json &element,
@@ -3112,6 +3416,11 @@ std::string python_annotation<Json>::get_type_from_rhs_variable(
     // A name read from an import is left to the converter, which types it as
     // it does the name used directly (#8366).
     if (reads_import(rhs_var_name, element["value"]))
+      return "";
+
+    // An `except ... as` name is left to the converter, which types it as it
+    // does in a function body, where handlers are not annotated (#11467).
+    if (binds_handler_name(ast_["body"], rhs_var_name))
       return "";
 
     const auto &lineno = element["lineno"].template get<int>();
@@ -3529,6 +3838,20 @@ python_annotation<Json>::get_type_from_literal_method(const Json &call)
 }
 
 template <class Json>
+std::string python_annotation<Json>::random_choice_type(const Json &call)
+{
+  if (!call.contains("args") || call["args"].size() != 1)
+    return "Any";
+  const std::string seq = get_argument_type(call["args"][0]);
+  if (seq.rfind("list[", 0) != 0 || seq.back() != ']')
+    return "Any";
+  const std::string elem = seq.substr(5, seq.size() - 6);
+  return elem == "int" || elem == "float" || elem == "bool" || elem == "str"
+           ? elem
+           : "Any";
+}
+
+template <class Json>
 std::string python_annotation<Json>::get_type_from_method(const Json &call)
 {
   std::string type("");
@@ -3536,7 +3859,8 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   // random.choice / random.sample resolve to the models/random.py variant
   // matching the argument's element type, so the base model's `-> int` is not
   // this call's return type. Defer to the argument, as min/max/sum do by being
-  // "Any" in builtin_functions() (issue #7673).
+  // "Any" in builtin_functions() (issue #7673). A choice from a list of one
+  // scalar type is an element of that type (#10373).
   if (
     call["func"].contains("value") && call["func"]["value"].is_object() &&
     call["func"]["value"].value("_type", std::string()) == "Name" &&
@@ -3545,7 +3869,7 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   {
     const std::string &method = call["func"]["attr"];
     if (method == "choice")
-      return "Any";
+      return random_choice_type(call);
     if (method == "sample")
       return "list";
   }
@@ -4534,9 +4858,7 @@ InferResult python_annotation<Json>::infer_type(
     else
     {
       // Any other operand, e.g. -c.speed in a sort key (#7745): infer the
-      // operand (an unknown one leaves the assignment to the converter), then
-      // the operator's result. `not` is always a bool, and a numeric operator
-      // promotes a bool to int.
+      // operand (an unknown one leaves the assignment to the converter).
       const Json operand_stmt = {
         {"_type", "Assign"}, {"value", operand}, {"lineno", current_line_}};
       std::string operand_inferred;
@@ -4544,24 +4866,31 @@ InferResult python_annotation<Json>::infer_type(
         infer_type(operand_stmt, body, operand_inferred);
       if (operand_result != InferResult::OK)
         return operand_result;
-      if (stmt["value"]["op"]["_type"] == "Not")
-        inferred_type = "bool";
-      else
-        inferred_type = operand_inferred == "bool" ? "int" : operand_inferred;
+      inferred_type = operand_inferred;
     }
+    inferred_type = unary_result_type(stmt["value"], inferred_type);
   }
 
   // Get type from RHS variable
   else if (value_type == "Name" || value_type == "Subscript")
   {
     // If RHS is a function name (e.g. g = f), skip annotation so the
-    // converter can infer the function-pointer type directly.
-    if (
-      value_type == "Name" && stmt["value"].contains("id") &&
-      !json_utils::try_find_function(
-         ast_["body"], stmt["value"]["id"].template get<std::string>())
-         .empty())
-      return InferResult::UNKNOWN;
+    // converter can infer the function-pointer type directly. The def may
+    // also be nested in this function or the enclosing one.
+    if (value_type == "Name" && stmt["value"].contains("id"))
+    {
+      const std::string id = stmt["value"]["id"].template get<std::string>();
+      const auto defines = [&](const Json *scope) {
+        return scope && (*scope).contains("body") &&
+               !json_utils::try_find_function((*scope)["body"], id).empty();
+      };
+      const Json function =
+        json_utils::try_find_function(ast_["body"], get_current_func_name());
+      if (
+        defines(&ast_) || defines(&function) || defines(current_func) ||
+        defines(parent_func))
+        return InferResult::UNKNOWN;
+    }
 
     inferred_type = get_type_from_rhs_variable(stmt, body);
     if (inferred_type.empty() && value_type == "Name")
@@ -4851,14 +5180,37 @@ static bool all_pointer_sized_scalars(const std::set<std::string> &types)
          });
 }
 
+// Whether `store` assigns the `self.<attr>` that `returned` reads.
+template <class Json>
+static bool stores_returned_attribute(const Json &store, const Json &returned)
+{
+  const auto is_self_attr = [](const Json &node) {
+    return node.is_object() && node.value("_type", "") == "Attribute" &&
+           node["value"].value("_type", "") == "Name" &&
+           node["value"].value("id", "") == "self";
+  };
+  const std::string type = store.value("_type", "");
+  const Json *target = nullptr;
+  if (type == "AnnAssign")
+    target = &store["target"];
+  else if (type == "Assign" && store["targets"].size() == 1)
+    target = &store["targets"][0];
+  return target && is_self_attr(*target) && is_self_attr(returned) &&
+         store.contains("value") && store["value"].is_object() &&
+         (*target)["attr"] == returned["attr"];
+}
+
 template <class Json>
 void python_annotation<Json>::collect_return_types(
   const Json &body,
   const std::string &func_name,
   std::set<std::string> &types)
 {
+  const Json *previous = nullptr;
   for (const Json &stmt : body)
   {
+    const Json *before = previous;
+    previous = &stmt;
     // A nested function or class owns its own `return` statements: Python
     // scopes them to the nested definition, so they must not leak into the
     // enclosing function's inferred return type. Without this guard, an
@@ -4875,7 +5227,12 @@ void python_annotation<Json>::collect_return_types(
     // Found a return statement
     if (stmt["_type"] == "Return" && !stmt["value"].is_null())
     {
-      const Json &return_val = stmt["value"];
+      // `self.x = v` then `return self.x` returns v, not what the attribute
+      // was first bound to (#11153).
+      const Json &return_val = before && stores_returned_attribute(
+                                            *before, stmt["value"])
+                                 ? (*before)["value"]
+                                 : stmt["value"];
 
       // Skip self-recursive returns. A bare `return f(...)` or a compound
       // expression embedding a recursive call (e.g. `return f(n-1) + f(n-2)`)
@@ -5482,7 +5839,8 @@ std::string python_annotation<Json>::resolve_expr_in_enclosing_func(
   if (t == "Name" && elt.contains("id"))
     return resolve_name_in_enclosing_func(elt["id"], enclosing_func);
   if (t == "UnaryOp" && elt.contains("operand"))
-    return resolve_expr_in_enclosing_func(elt["operand"], enclosing_func);
+    return unary_result_type(
+      elt, resolve_expr_in_enclosing_func(elt["operand"], enclosing_func));
   if (t == "BinOp" && elt.contains("left") && elt.contains("right"))
   {
     std::string l = resolve_expr_in_enclosing_func(elt["left"], enclosing_func);
@@ -5823,7 +6181,9 @@ std::string python_annotation<Json>::infer_parameter_type_at_call_sites(
 
 /// Whether @p func_name can be specialized on @p call_types, the types its
 /// call sites show, after adding those passed by calls made in another
-/// function. Not if one of those passes a value of unknown type.
+/// function. Not if one of those passes a value of unknown type. One passing
+/// Any is left to the original, which a list specialization keeps typed from
+/// all its calls, such as the call in the original of a specialised caller.
 template <class Json>
 bool python_annotation<Json>::specializable_at_call_sites(
   const std::string &func_name,
@@ -5832,16 +6192,20 @@ bool python_annotation<Json>::specializable_at_call_sites(
   const Json &search_context,
   const std::string &call_site_context)
 {
+  bool passes_any = false;
   for (const std::string &type : caller_arg_types(
          func_name, param_index, search_context, call_site_context))
   {
     if (type.empty())
       return false;
+    passes_any |= type == "Any";
     if (
+      type != "Any" &&
       std::find(call_types.begin(), call_types.end(), type) == call_types.end())
       call_types.push_back(type);
   }
-  return are_specializable_types(call_types);
+  return (!passes_any || are_scalar_list_types(call_types)) &&
+         are_specializable_types(call_types);
 }
 
 template <class Json>
@@ -6067,10 +6431,8 @@ void python_annotation<Json>::infer_parameter_types(Json &function_element)
         // Extract current annotation
         if (param["annotation"].contains("id"))
           current_type = param["annotation"]["id"];
-        // Check if it's a generic container without element type
-        if (
-          current_type == "list" || current_type == "dict" ||
-          current_type == "set")
+        // A bare container, or a class a call site may pass a subclass of
+        if (is_refinable_annotation(current_type))
         {
           has_partial_annotation = true;
           needs_inference = true; // Try to refine with element type
@@ -6855,17 +7217,21 @@ bool python_annotation<Json>::annotate_from_call_sites(
   const std::set<std::string> &top_level_funcs)
 {
   const bool has_unresolved = types.erase(unresolved_arg_type()) != 0;
+  const bool has_own_result = types.erase(own_result_arg_type()) != 0;
   if (types.size() != 1)
     return false;
   const Json unannotated = param;
   add_parameter_annotation(param, *types.begin());
-  if (!has_unresolved)
+  if (!has_unresolved && !has_own_result)
     return true;
 
   std::map<std::pair<std::string, size_t>, std::set<std::string>> rechecked;
   std::set<std::pair<std::string, size_t>> dynamically_typed;
   collect_function_call_arg_types(
     root, rechecked, top_level_funcs, dynamically_typed);
+  // An own result is typed by the function's return, which is inferred only
+  // once its parameters are annotated (#8918).
+  rechecked[key].erase(own_result_arg_type());
   if (rechecked[key] == types)
     return true;
   param = unannotated;
@@ -6918,6 +7284,14 @@ void python_annotation<Json>::collect_function_call_arg_types(
           }
 
           std::string arg_type = get_argument_type(arg_node);
+          if (
+            (arg_type.find("Any") != std::string::npos || arg_type == "list" ||
+             arg_type == "dict" || arg_type == "set") &&
+            is_own_result(arg_node, func_name, enclosing_scope_body))
+          {
+            param_types[{func_name, i}].insert(own_result_arg_type());
+            continue;
+          }
           // Ambiguous / under-specified types: NoneType is `bool*` in the
           // operational model (issue #3796) and Any leaves the type
           // uninformative; both would lock in a misleading annotation for
@@ -7297,8 +7671,12 @@ void python_annotation<Json>::annotate_class(Json &class_element)
       // Add type annotations within the class member function
       annotate_function(class_member);
     }
-    // Process unannotated class attributes (e.g., species = "Homo sapiens")
-    else if (class_member["_type"] == "Assign")
+    // Process unannotated class attributes (e.g., species = "Homo sapiens");
+    // unpacking is left to the converter, as at module scope
+    else if (
+      class_member["_type"] == "Assign" &&
+      class_member["targets"][0]["_type"] != "Tuple" &&
+      class_member["targets"][0]["_type"] != "List")
     {
       std::string inferred_type;
 
@@ -7438,21 +7816,64 @@ void python_annotation<Json>::infer_loop_variable_types(
 }
 
 /// T for an iterable annotated list[T]. The preprocessor annotates the
-/// iterable `self.attr` as list[Any], so take T from the attribute's binding.
+/// iterable `self.attr`, or a call of a module function, as list[Any], so take
+/// T from the attribute's binding or the function's return type.
 template <class Json>
 Json python_annotation<Json>::list_element_annotation(const Json &iter_node)
 {
   const Json &elem = iter_node["annotation"]["slice"];
   const Json &value = iter_node.value("value", Json());
-  if (
-    elem.value("id", "") != "Any" || !value.is_object() ||
-    value.value("_type", "") != "Attribute" ||
-    value["value"].value("id", "") != "self")
+  if (elem.value("id", "") != "Any" || !value.is_object())
     return elem;
 
-  const Json attr_elem =
-    self_attr_list_element(value["attr"].template get<std::string>());
-  return attr_elem.is_null() ? elem : attr_elem;
+  if (
+    value.value("_type", "") == "Attribute" &&
+    value["value"].value("id", "") == "self")
+  {
+    const Json attr_elem =
+      self_attr_list_element(value["attr"].template get<std::string>());
+    return attr_elem.is_null() ? elem : attr_elem;
+  }
+
+  if (value.value("_type", "") == "Call")
+  {
+    const std::string type = returned_list_element_type(value);
+    if (!type.empty())
+    {
+      const int line = iter_node.value("lineno", 0);
+      return create_annotation_from_type(
+        type, line, iter_node.value("col_offset", 0), line);
+    }
+  }
+  return elem;
+}
+
+/// T when @p call names a module function whose return type is list[T], for
+/// a T other than Any; empty otherwise.
+template <class Json>
+std::string
+python_annotation<Json>::returned_list_element_type(const Json &call)
+{
+  const std::string func_name = call["func"].value("id", "");
+  if (
+    call["func"].value("_type", "") != "Name" ||
+    json_utils::try_find_function(ast_["body"], func_name).empty())
+    return "";
+  std::string type;
+  try
+  {
+    type = get_function_return_type(func_name, ast_);
+  }
+  catch (const std::runtime_error &)
+  {
+    return "";
+  }
+  const std::string prefix = "list[";
+  if (type.rfind(prefix, 0) != 0 || type.back() != ']')
+    return "";
+  const std::string element =
+    type.substr(prefix.size(), type.size() - prefix.size() - 1);
+  return element == "Any" ? "" : element;
 }
 
 /// T when the current class binds `self.<attr>` exactly once, in __init__, to
@@ -7582,6 +8003,23 @@ void python_annotation<Json>::add_annotation(Json &body)
       continue;
     }
 
+    // A class defined in a function: its constructor seeds only annotated
+    // class attributes, so `x = 1` is typed as at module scope. Any other
+    // value is left to the converter, which refuses it: a class body reads a
+    // name from the globals, not the enclosing function (#10222).
+    if (stmt_type == "ClassDef")
+    {
+      for (Json &member : element["body"])
+        if (
+          member["_type"] == "Assign" && member["targets"].size() == 1 &&
+          member["targets"][0]["_type"] == "Name" &&
+          member["value"]["_type"] == "Constant" &&
+          !get_type_from_constant(member["value"]).empty())
+          update_assignment_node(
+            member, get_type_from_constant(member["value"]));
+      continue;
+    }
+
     if (annotating_function_entry_point_)
     {
       if (
@@ -7640,8 +8078,9 @@ void python_annotation<Json>::add_annotation(Json &body)
     if (infer_type(element, body, inferred_type) == InferResult::UNKNOWN)
     {
       // The first store of an Optional name must declare it as one, even when
-      // a method its receiver's class lacks leaves that store untyped (#9338).
-      if (is_missing_method_call(element["value"]))
+      // a method its receiver's class lacks (#9338) or a method result not yet
+      // annotated (#11153) leaves that store untyped.
+      if (element["value"].value("_type", "") == "Call")
       {
         const std::string optional = widen_to_optional_scalar(element, "");
         if (!optional.empty())
@@ -7791,7 +8230,18 @@ std::string python_annotation<Json>::optional_scalar_of(
     if (stores_none(store))
       type = "NoneType";
     else if (!is_missing_method_call((*store)["value"]))
+    {
       infer_type(*store, scope, type);
+      // A method result has no annotation yet, but the values its class was
+      // constructed with may give its kind (#11153).
+      if (type.empty() && (*store)["value"].value("_type", "") == "Call")
+      {
+        const std::string kind =
+          dynamic_type_detail::classify_literal_value_kind(
+            (*store)["value"], ast_["body"]);
+        type = kind == "num" ? "int" : kind;
+      }
+    }
     else
       continue;
     types.insert(type);

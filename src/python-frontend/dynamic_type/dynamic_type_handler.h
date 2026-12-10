@@ -299,9 +299,16 @@ private:
    */
   exprt build_literal_compare_call(
     const std::string &num_func_name,
+    const std::string &float_func_name,
     const std::string &str_func_name,
     const exprt &tagged,
     const exprt &literal);
+
+  exprt float_type_id() const;
+  // Whether `tagged` holds an int, a bool or a float, as a C int argument.
+  exprt is_number_arg(const exprt &tagged) const;
+  // Whether `tagged`, which holds a number, is zero, read as a float or int.
+  exprt tagged_is_zero(const exprt &tagged) const;
 
   exprt build_eq_literal(const exprt &tagged, const exprt &literal);
   exprt build_ordered_literal(
@@ -352,10 +359,10 @@ private:
 
   /**
    * @brief Emits a catchable ZeroDivisionError raise, guarded so it only
-   * fires when `type_ok` holds and `divisor` is zero
+   * fires when `type_ok` and `is_zero` hold
    */
   void guard_zero_division(
-    const exprt &divisor,
+    const exprt &is_zero,
     const exprt &type_ok,
     const locationt &location);
 

@@ -3,8 +3,7 @@
 #include <util/symtab/context.h>
 #include <util/symtab/symbol.h>
 #include <util/lang/c_types.h>
-#include <util/irep/std_types.h>
-#include <util/expr/expr_util.h>
+#include <irep2/irep2_utils.h>
 
 namespace
 {
@@ -22,7 +21,7 @@ namespace
 /// move_symbol_to_context adopts this real definition over the extern decl
 /// (its `s->is_extern && !symbol.is_extern` replace rule), so no manual upgrade
 /// is needed.
-void add_global(contextt &context, const char *id, const typet &type)
+void add_global(contextt &context, const char *id, const type2tc &type)
 {
   symbolt sym;
   sym.id = id;
@@ -38,10 +37,7 @@ void add_global(contextt &context, const char *id, const typet &type)
   context.move_symbol_to_context(sym);
 }
 
-void add_extern_function(
-  contextt &context,
-  const char *id,
-  const code_typet &type)
+void add_extern_function(contextt &context, const char *id, const type2tc &type)
 {
   if (context.find_symbol(id))
     return;
@@ -62,16 +58,16 @@ void add_extern_function(
 
 void create_exception_state_symbols(contextt &context)
 {
-  add_global(context, exception_globals::thrown_id, bool_typet());
-  add_global(context, exception_globals::typeid_id, size_type());
+  add_global(context, exception_globals::thrown_id, get_bool_type());
+  add_global(context, exception_globals::typeid_id, size_type2());
   add_global(
-    context, exception_globals::value_id, pointer_typet(empty_typet()));
-  add_global(context, exception_globals::uncaught_count_id, size_type());
-  add_global(context, exception_globals::site_id, size_type());
-  add_global(context, exception_globals::terminate_reason_id, size_type());
+    context, exception_globals::value_id, pointer_type2tc(get_empty_type()));
+  add_global(context, exception_globals::uncaught_count_id, size_type2());
+  add_global(context, exception_globals::site_id, size_type2());
+  add_global(context, exception_globals::terminate_reason_id, size_type2());
 
-  code_typet void_fn;
-  void_fn.return_type() = empty_typet();
+  const type2tc void_fn = code_type2tc(
+    std::vector<type2tc>(), get_empty_type(), std::vector<irep_idt>(), false);
   add_extern_function(context, exception_globals::push_handled_id, void_fn);
   add_extern_function(context, exception_globals::pop_handled_id, void_fn);
   add_extern_function(context, exception_globals::rethrow_current_id, void_fn);

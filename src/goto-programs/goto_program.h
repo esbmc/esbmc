@@ -180,6 +180,27 @@ public:
     // user-visible text rather than an interface.
     bool loop_invariant_havoc;
 
+    // Set by goto_k_induction on the back edge of a loop whose havoc covers
+    // every state the loop reaches. The inductive step then assumes that
+    // loop exits at the unwinding bound, despite --partial-loops (#1320).
+    bool exits_at_bound;
+
+    // Set by goto_k_induction on a claim it restates at a loop head for the
+    // inductive step, and on each copy: the node the claim first occupied,
+    // whose property both report as. Compared, never dereferenced.
+    const instructiont *restates = nullptr;
+
+    // The pass that placed a LOOP_INVARIANT marker, if one did. Such a marker
+    // sits immediately before its own loop head, so the extractor binds it
+    // only there (#7690).
+    enum class invariant_ownert : unsigned char
+    {
+      user,
+      synthesis,
+      cbmc_contract
+    };
+    invariant_ownert invariant_owner;
+
     // Set by convert_switch: decimal strings of all case constants whose
     // target is this GOTO, used by witness waypoint matching.  Contains more
     // than one entry when multiple case labels fall through to the same body.
@@ -203,6 +224,9 @@ public:
       inductive_assertion = false;
       flipped_guard = false;
       loop_invariant_havoc = false;
+      exits_at_bound = false;
+      restates = nullptr;
+      invariant_owner = invariant_ownert::user;
     }
 
     inline void make_goto()
@@ -383,6 +407,8 @@ public:
         inductive_assertion(false),
         flipped_guard(false),
         loop_invariant_havoc(false),
+        exits_at_bound(false),
+        invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
         pragma_unroll_count(0),
@@ -398,6 +424,8 @@ public:
         inductive_assertion(false),
         flipped_guard(false),
         loop_invariant_havoc(false),
+        exits_at_bound(false),
+        invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
         pragma_unroll_count(0),
@@ -425,6 +453,9 @@ public:
         inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
+        exits_at_bound(other.exits_at_bound),
+        restates(other.restates),
+        invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
         location_number(other.location_number),
         loop_number(other.loop_number),
@@ -457,6 +488,9 @@ public:
         inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
+        exits_at_bound(other.exits_at_bound),
+        restates(other.restates),
+        invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
         location_number(other.location_number),
         loop_number(other.loop_number),
@@ -496,6 +530,9 @@ public:
       std::swap(inductive_assertion, instruction.inductive_assertion);
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
+      std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(restates, instruction.restates);
+      std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
       // Swap location_number too — same copy-assign-through-swap
       // reasoning as for labels.

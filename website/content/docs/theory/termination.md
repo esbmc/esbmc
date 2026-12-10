@@ -42,6 +42,13 @@ The two k-induction obligations then read directly as termination verdicts:
 
 Anything still open at the maximum *k* is reported as `UNKNOWN`.
 
+The inductive step assumes that each loop of the user's program is entered.
+Loops inside ESBMC's library models, such as the byte loop behind `memcpy` and
+`memset`, are exempt: their exits count only when the loop is entered, so a
+call that runs such a loop zero times, like `memset(NULL, 0, 0)`, is not
+reported as non-termination
+([#10863](https://github.com/esbmc/esbmc/pull/10863)).
+
 ## The three-pass pipeline {#pipeline}
 
 The marker reduction above is the fallback. Two cheaper structural analyses run
@@ -76,7 +83,18 @@ returns a definite verdict:
 3. **k-induction on the markers.** If neither structural pass settles the loop,
    ESBMC falls back to the marker-and-havoc reduction of the previous section and
    lets the incremental [k-induction](/docs/theory/verification-algorithms#k-induction)
-   loop discharge it as an ordinary safety property.
+   loop discharge it as an ordinary safety property. At each *k*, between the
+   forward condition and the inductive step, a base case on a copy of the
+   program taken before the havoc also looks for a **recurrent state**: each
+   loop head saves the loop's state on a nondeterministically chosen visit and
+   asserts that no later visit repeats it. A reachable state that the loop
+   returns to, such as that of a counter that resets, means the loop can run
+   forever, and ESBMC reports `Recurrent state shows a non-terminating execution
+   (k = N)`. Loops whose writes cannot be named (through a pointer, a function
+   pointer or recursion, or into an array of non-constant size), loops that
+   share a head or are entered past their head, programs that create threads,
+   and runs validating a violation witness are not checked this way
+   ([#10865](https://github.com/esbmc/esbmc/pull/10865)).
 
 The ordering is deliberate: the structural detectors are cheap and each covers a
 distinct shape (live controller loops; loops with an obvious decreasing measure),
@@ -123,8 +141,9 @@ esbmc file.c --termination --max-inductive-step 3 --interval-analysis
 With `--witness-output-yaml` (or `--witness-output`), a termination verdict
 writes a witness whose specification is `F end` (`LTL(F end)` in GraphML):
 
-- **Non-termination.** A verdict from the recurrent-set pass or the inductive
-  step writes a violation witness with one `cycle` waypoint at the head of the
+- **Non-termination.** A verdict from the recurrent-set pass, the
+  recurrent-state check or the inductive step writes a violation witness with
+  one `cycle` waypoint at the head of the
   loop that can run forever.
 - **Termination by a ranking function.** The ranking pass writes a correctness
   witness. Each top-level loop of `main` gets a `loop_transition_invariant`

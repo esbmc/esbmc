@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a mutex kind that may be recursive or error-checking yet, at file .*main\.c line 18 column 3 function main$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

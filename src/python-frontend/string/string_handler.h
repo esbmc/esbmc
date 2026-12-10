@@ -127,6 +127,11 @@ public:
     const exprt &length,
     int buffer_size,
     const locationt &location);
+  void assume_nul_at(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
   void assume_no_nul_before(
     const exprt &array,
     const exprt &length,
@@ -1028,6 +1033,9 @@ private:
   exprt try_len_fast_path_from_name_arg(const nlohmann::json &arg_json);
   bool is_single_binding(const std::string &var_name);
   exprt recorded_length(const nlohmann::json &arg_json, const exprt &arg_expr);
+  exprt type_or_parameter_length(
+    const nlohmann::json &call_json,
+    const exprt &arg_expr);
 
   /**
    * @brief Convert float bits to string representation

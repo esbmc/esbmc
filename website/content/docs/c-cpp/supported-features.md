@@ -17,7 +17,7 @@ supported, see [Limitations](/docs/c-cpp/limitations).
 | C++14 | Full | `std::make_unique` | `regression/esbmc-cpp14` |
 | C++17 | Full | `std::optional`, `std::variant`, `std::any`, `std::string_view` | `regression/esbmc-cpp17` |
 | C++20 | Broad | `std::span`, `<compare>`, `std::source_location`, `<concepts>`, `<numbers>`, `<latch>`, `<semaphore>`, `<stop_token>` | `regression/esbmc-cpp20` |
-| C++23 | Selected | `std::expected`, `<flat_map>`, `<flat_set>`, `<mdspan>` | `regression/esbmc-cpp20` |
+| C++23 | Selected | `std::expected`, `<flat_map>`, `<flat_set>`, `<mdspan>` | `regression/esbmc-cpp23`, `regression/esbmc-cpp` |
 
 The default is C++17. Select a different standard with `--std`, for example
 `--std c++20` or `--std c++03`.
@@ -82,7 +82,7 @@ State 5 file shape.cpp line 25 column 3 function main thread 0
 ----------------------------------------------------
 Violated property:
   file shape.cpp line 25 column 3 function main
-  assertion main
+  assertion s->area() > n
   !((_Bool)((signed long int)(!(return_value$ > n))))
 
 VERIFICATION FAILED
@@ -131,6 +131,9 @@ then produce ambiguity errors at parse time.
 - Under `--std c++14` and earlier, the copy clang elides in `C c = C::make();`
   and `return C(x);` is elided, as it is natively
 - Unions, including anonymous unions
+- A data member of empty class type occupies one byte ([intro.object]/8), so
+  a write through its address stays inside the enclosing object. A
+  `[[no_unique_address]]` member is not given the byte
 - `typeid` on a polymorphic glvalue reports the *dynamic* type, and the
   `type_info` name string is NUL-terminated
 
@@ -159,9 +162,10 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
 - Move constructors and move assignment operators
 - Address-of distributes over a conditional lvalue; class-typed conditionals
   elide their temporaries; a reference parameter binds to the selected arm
-- An lvalue conditional over reference-returning calls stays a reference rather
-  than being copied into a temporary, so a write through it — `(c ? get(v) :
-  get(w)).x = 2;` — reaches the selected object
+- An lvalue conditional over reference-returning calls or reference variables
+  stays a reference rather than being copied into a temporary, so a write
+  through it — `(c ? get(v) : get(w)).x = 2;` or `(c ? ra : rb).x = 2;` —
+  reaches the selected object
 
 ### Lambdas
 
@@ -197,6 +201,11 @@ case. See [Limitations](/docs/c-cpp/limitations#constructor-and-destructor-order
   base subobject rather than the derived object's leading storage
 - Virtual dispatch through a non-arrow member expression — `(*p).f()` and
   `ref.f()` dispatch virtually
+- `&Base::f` converted to a pointer to member function of a derived class binds
+  `this` to the `Base` subobject ([conv.mem]/2), so the call is correct when
+  `Base` is not the first base. See
+  [Limitations](/docs/c-cpp/limitations#inheritance-and-polymorphism) for the
+  conversions that still do not adjust `this`
 
 ### Memory management
 
@@ -340,9 +349,9 @@ members are `constexpr`, and `char_traits<char>` compares as `unsigned char`
 | `<type_traits>` | Classification traits and the `_t` / `_v` forms, including `is_trivial`, `is_standard_layout`, `is_aggregate`, `is_assignable` and the copy/move/destructible variants, `remove_cvref`, `aligned_storage`, `invoke_result`, and the logical traits `conjunction` / `disjunction` / `negation`. Also `is_object`, `is_scalar`, `is_compound`, `is_fundamental`, `rank`, `add_cv`, `add_volatile`, `has_virtual_destructor`, `is_member_object_pointer`, `is_member_function_pointer`, `is_default_constructible`, `is_move_constructible` / `is_move_assignable`, and the `is_nothrow_*` and `is_trivially_*_constructible` families. `is_convertible` is defined by copy-initialization rather than `static_cast`, so an explicit constructor no longer makes it `true` ([meta.rel]). The `_t` aliases that were missing from [meta.trans] are there — `add_volatile_t`, `add_cv_t` and `add_rvalue_reference_t` alongside the traits themselves — and `remove_all_extents` is modelled, with `type_identity` gated on C++20 as P0887R1 specifies |
 | `<utility>` | Including `index_sequence_for` and C++23 `std::unreachable` |
 | `<functional>`, `<memory>`, `<initializer_list>` | `<functional>` has the transparent operation functors (`plus<>`, `less<>`, …), `std::reference_wrapper` with `ref`/`cref` and its call operator, `std::placeholders`, and a `std::function` whose call target is templated on its signature; `<memory>` has `std::allocate_shared`, a correct default-constructed `unique_ptr`, `shared_ptr<void>` and `unique_ptr<void, D>`, the `uninitialized_copy` / `uninitialized_fill` family, and an `allocator_traits` that works with a minimal allocator — `rebind_alloc`, the nothrow copy traits, and `construct`/`destroy` templated on the pointee |
-| `<tuple>` | `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v` |
+| `<tuple>` | `std::tie`, `std::ignore`, structured binding over a tuple, `tuple_size_v`; `tuple_size` and `tuple_element` of a cv-qualified tuple, `pair` or `array`, so `const auto [a, b] = t` binds ([#11181](https://github.com/esbmc/esbmc/pull/11181)) |
 | `<optional>` | `emplace`, `swap`, `std::make_optional`; comparison and ordering against a bare value as well as another `optional` |
-| `<variant>`, `<any>` | `std::visit` calls the visitor on the currently held alternative; the converting constructor does not hijack copies |
+| `<variant>`, `<any>` | `std::visit` calls the visitor on the currently held alternative; the converting constructor does not hijack copies; an alternative need not be default-constructible or copy-assignable, so move-only alternatives work ([#11346](https://github.com/esbmc/esbmc/pull/11346)) |
 | `<expected>` | C++23 |
 | `<compare>` | Includable before C++20 |
 | `<source_location>`, `<span>`, `<bit>` | C++20 |

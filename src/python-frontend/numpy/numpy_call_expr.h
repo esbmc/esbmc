@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <array>
 #include <functional>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -45,11 +46,34 @@ struct eigen_bounds
 };
 
 // The same bounds as expressions, which constrain nothing when `excused`.
+// The coefficients q[j][c] of vector c over a basis of a space, as
+// numpy_call_expr::turn makes them, and whether the last vector is flipped.
+struct space_turn
+{
+  std::vector<std::vector<exprt>> q;
+  exprt flip;
+};
+
+// The numpy.linalg routes over a matrix known only at run time. Each models
+// matrices up to its own order: what one supports implies nothing about
+// another, though they share runtime_linalg.
+enum class runtime_route
+{
+  det,
+  inverse,
+  eigenvalues,
+  eigen_pairs,
+  singular_values,
+  svd_factors
+};
+
 struct eigen_relation
 {
   exprt residual;
   exprt norm;
   exprt excused;
+  // A real matrix's real eigenvalues have real vectors.
+  bool real_vectors = true;
 };
 
 class numpy_call_expr : public function_call_expr
@@ -437,7 +461,9 @@ private:
     const std::string &function,
     const std::vector<std::vector<exprt>> &m,
     const std::vector<exprt> &b = {});
+  runtime_route runtime_route_of(const std::string &function) const;
   exprt runtime_decomposition(
+    runtime_route route,
     const std::string &function,
     const std::vector<std::vector<exprt>> &m);
   exprt runtime_solve(
@@ -456,6 +482,8 @@ private:
   exprt eigenvalues(const std::vector<std::vector<double>> &m);
   exprt eigen_decomposition(const std::vector<std::vector<double>> &m);
   std::vector<exprt> in_any_order(const std::vector<exprt> &values);
+  std::vector<exprt>
+  symmetric_eigenvalues(const std::vector<std::vector<double>> &m);
   std::vector<exprt> permutation_slots(std::size_t n);
   std::vector<exprt> with_any_sign(const std::vector<exprt> &v);
   exprt selected_box(
@@ -468,6 +496,19 @@ private:
     const std::vector<double> &radii);
   std::vector<exprt>
   dense_eigenvalues(const std::vector<std::vector<double>> &m);
+  std::vector<exprt> squared_eigenvalues(
+    const dense_spectrum::eigenvalue_squares &squares,
+    const std::vector<exprt> &slots);
+  exprt squared_eigen_pairs(const std::vector<std::vector<double>> &m);
+  std::vector<exprt> squared_column(
+    const dense_spectrum::eigenvalue_squares &squares,
+    const std::map<std::size_t, dense_spectrum::eigenvector_space> &spaces,
+    const exprt &slot,
+    const exprt &lambda,
+    const std::vector<exprt> &previous);
+  void assume_conjugate_pairs(
+    const std::vector<exprt> &re,
+    const std::vector<exprt> &im);
   void dense_eigen_pairs(
     const std::vector<std::vector<double>> &m,
     std::vector<exprt> &values,
@@ -490,7 +531,43 @@ private:
     const dense_spectrum::singular_system &system,
     const std::array<exprt, 3> &factors,
     const std::pair<double, double> &radii,
-    const std::vector<double> &sign_free);
+    const std::array<std::vector<bool>, 2> &boxed);
+  void relate_near(const exprt &sum, double target, double bound);
+  void relate_orthogonality(
+    const exprt &factor,
+    bool columns,
+    const dense_spectrum::matrix &vectors,
+    const std::vector<bool> &boxed,
+    double radius);
+  void relate_singular_vectors(
+    const std::vector<std::vector<double>> &m,
+    const std::array<exprt, 3> &factors,
+    const std::vector<std::size_t> &columns);
+  void relate_free_vectors(
+    const std::vector<std::vector<double>> &m,
+    const exprt &factor,
+    bool columns,
+    std::size_t count,
+    std::size_t rank);
+  std::vector<std::vector<exprt>> vectors_past_rank(
+    const dense_spectrum::matrix &vectors,
+    const dense_spectrum::matrix &rest,
+    std::size_t rank,
+    double radius);
+  space_turn turn(std::size_t dimension, std::size_t count);
+  std::vector<std::vector<exprt>> space_vectors(
+    const dense_spectrum::matrix &basis,
+    std::size_t count,
+    double tilt,
+    const space_turn &turn);
+  void determined_vectors(
+    const dense_spectrum::singular_system &system,
+    const std::vector<bool> &pairs,
+    double radius,
+    std::vector<std::vector<exprt>> &us,
+    std::vector<std::vector<exprt>> &vs,
+    std::array<std::vector<bool>, 2> &boxed,
+    std::vector<std::size_t> &free_columns);
   exprt linalg_decomposition(
     const std::string &function,
     const std::vector<std::vector<double>> &m);
@@ -518,7 +595,20 @@ private:
   runtime_eigenvalues(const std::vector<std::vector<exprt>> &m);
   std::vector<std::pair<exprt, exprt>>
   runtime_eigenvalues_3x3(const std::vector<std::vector<exprt>> &m);
+  std::vector<std::pair<exprt, exprt>>
+  runtime_spectrum(const std::vector<std::vector<exprt>> &m);
   exprt runtime_eigen_pairs(const std::vector<std::vector<exprt>> &m);
+  void bind_backward_residual(
+    const std::vector<std::vector<exprt>> &m,
+    const std::vector<exprt> &x,
+    const std::vector<exprt> &b,
+    const std::pair<exprt, exprt> &norms);
+  exprt clustered_eigen_pairs(const std::vector<std::vector<double>> &m);
+  std::vector<exprt> separated_column(
+    const std::vector<std::vector<double>> &m,
+    const dense_spectrum::symmetric_system &system,
+    const exprt &re,
+    const exprt &im);
   exprt runtime_singular_values(const std::vector<std::vector<exprt>> &m);
   exprt runtime_singular_values_of(const std::vector<std::vector<exprt>> &m);
   exprt runtime_svd_factors(const std::vector<std::vector<exprt>> &m);
@@ -531,12 +621,20 @@ private:
   exprt complex_spectrum(
     const std::vector<std::vector<double>> &m,
     bool with_vectors);
+  exprt complex_input_spectrum(
+    const dense_spectrum::complex_matrix &m,
+    bool with_vectors);
+  exprt spectrum_result(
+    const dense_spectrum::complex_matrix &m,
+    const dense_spectrum::complex_eigen_system &system,
+    bool with_vectors,
+    bool real_input);
   std::vector<exprt> spectrum_order(
     const std::vector<std::vector<std::size_t>> &orders,
     const std::vector<bool> &is_second,
     std::vector<exprt> &second);
   std::vector<std::vector<exprt>> eigenvector_columns(
-    const std::vector<std::vector<double>> &m,
+    const dense_spectrum::complex_matrix &m,
     const dense_spectrum::complex_eigen_system &system,
     const std::vector<exprt> &slots,
     const std::vector<exprt> &second,

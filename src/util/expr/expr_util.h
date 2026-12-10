@@ -1,6 +1,7 @@
 #include <util/irep/expr.h>
 #include <util/irep/std_types.h>
 #include <util/symtab/symbol.h>
+#include <set>
 
 //
 // WARNING: The following functions are depreciated, and will
@@ -40,3 +41,13 @@ void gen_or(exprt &expr);
 exprt symbol_expr(const symbolt &symbol);
 
 bool expr_has_floatbv(const exprt &src);
+
+/// Whether a "sideeffect" expression occurs in @p expr.
+bool has_side_effect(const exprt &expr);
+
+/// Whether a symbol named in @p ids occurs in @p e.
+bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids);
+
+/// The constructor-call side effect in @p e, looking into the initializer of
+/// a `temporary_object`; nullptr if there is none.
+const exprt *find_constructor_call(const exprt &e);

@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order
+^ *FAILED +\[main\.assertion\.1\] +line +23 +assertion a \+ b == 0$

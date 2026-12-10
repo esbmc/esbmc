@@ -1,5 +1,6 @@
 #pragma once
 
+#include <python-frontend/attribute_elements.h>
 #include <python-frontend/dynamic_type/literal_divergence.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/module/global_scope.h>
@@ -90,6 +91,13 @@ public:
     static const std::string s = "<unresolved>";
     return s;
   }
+  /// Sentinel for an argument that is the called function's own result and
+  /// whose type is not settled yet, as in `f(f(x))`.
+  static const std::string &own_result_arg_type()
+  {
+    static const std::string s = "<own result>";
+    return s;
+  }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
   std::string
@@ -158,6 +166,10 @@ private:
   std::string get_list_subtype(const Json &list);
   std::string get_list_type_from_literal(const Json &list_arg);
   std::string common_literal_element_type(const Json &value);
+  std::string fixed_element_type(
+    const Json &subscript,
+    const Json &value,
+    const std::string &var_name);
   std::string subscript_annotation_type(const Json &annotation);
   std::string
   container_literal_type(const std::string &base_type, const Json &value);
@@ -202,6 +214,18 @@ private:
 
   // Whether @p body appends to the list @p name an item whose type is known
   // and differs from @p element_type.
+  std::string comprehension_alias_subscript_type(
+    const Json &var_node,
+    const std::string &var_name,
+    bool is_slice);
+  std::string stored_element_type(
+    const Json &value,
+    const std::string &name,
+    const std::string &elem);
+  bool keeps_element_type(
+    const Json &node,
+    const std::string &name,
+    const std::string &elem);
   bool list_gains_other_type(
     const std::string &name,
     const std::string &element_type,
@@ -261,6 +285,7 @@ private:
   std::string get_type_from_call(const Json &element);
   std::optional<std::string> get_type_from_literal_method(const Json &call);
   std::string get_type_from_method(const Json &call);
+  std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
   InferResult infer_type_from_ifexp(
     const Json &ifexp_node,
@@ -355,6 +380,7 @@ private:
 
   // ----- class inheritance and specialisation (annotation_symbolic.inl) -----
   bool are_all_user_classes(const std::vector<std::string> &types) const;
+  bool is_refinable_annotation(const std::string &type) const;
   bool are_specializable_types(const std::vector<std::string> &types) const;
   static bool are_scalar_list_types(const std::vector<std::string> &types);
   bool is_specialization_pending(
@@ -461,6 +487,7 @@ private:
   void annotate_class(Json &class_element);
   void infer_loop_variable_types(Json &while_stmt, bool synthesized_only);
   Json list_element_annotation(const Json &iter_node);
+  std::string returned_list_element_type(const Json &call);
   Json self_attr_list_element(const std::string &attr);
   void annotate_branch_blocks(Json &element);
   void add_annotation(Json &body);

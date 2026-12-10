@@ -161,6 +161,32 @@ static void report_base_case_end(
 }
 #endif
 
+/// Returns -1 when the child process can start its steps, otherwise the exit
+/// code it ends with.
+int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
+{
+  get_command_line_options(options);
+
+  if (get_goto_program(options, goto_functions))
+    return 6;
+
+  if (cmdline.isset("show-claims"))
+  {
+    const namespacet ns(context);
+    show_claims(ns, goto_functions);
+    return 0;
+  }
+
+  if (set_claims(goto_functions))
+    return 7;
+
+  if (
+    options.get_bool_option("partial-order") &&
+    prepare_partial_order(options, goto_functions))
+    return 1;
+  return -1;
+}
+
 // This is the parallel version of k-induction algorithm.
 // This is an old implementation and should be revisited sometime in the
 // future.
@@ -228,22 +254,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
   if (process_type != PARENT)
   {
-    // Get full set of options
-    get_command_line_options(options);
-
-    // Generate goto functions and set claims
-    if (get_goto_program(options, goto_functions))
-      return 6;
-
-    if (cmdline.isset("show-claims"))
-    {
-      const namespacet ns(context);
-      show_claims(ns, goto_functions);
-      return 0;
-    }
-
-    if (set_claims(goto_functions))
-      return 7;
+    const int status = build_k_induction_child_program(options);
+    if (status >= 0)
+      return status;
   }
 
   // Get max number of iterations
@@ -758,6 +771,8 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("no-unwinding-assertions", true);
   options.set_option("partial-loops", false);
   options.set_option("unwind", integer2string(k_step));
+  options.set_option("kind-base-cut-loops", "");
+  options.set_option("kind-base-cut-loops-running", "");
 
   bmct bmc(goto_functions, options, context);
 
@@ -769,10 +784,21 @@ tvt esbmc_parseoptionst::is_base_case_violated(
     // UNSAT for the exit code; it does not refute the base case.
     if (bmc.violates_only_the_abstraction())
       break;
+    // Lets the inductive step at this k use the claims as its hypothesis
+    // (see goto-symex/engine/inductive_claims.cpp).
+    options.set_option(
+      "kind-base-cut-loops",
+      integer2string(k_step) + ":" +
+        options.get_option("kind-base-cut-loops-running"));
     return tvt(tvt::TV_FALSE);
 
-  case P_SMTLIB:
   case P_ERROR:
+    // A larger k only needs more memory, so no later base case can finish.
+    if (bmc.ran_out_of_memory)
+      options.set_option("base-case-out-of-memory", true);
+    break;
+
+  case P_SMTLIB:
     break;
 
   case P_SATISFIABLE:
@@ -923,6 +949,86 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   }
 
   return tvt(tvt::TV_UNKNOWN);
+}
+
+// A base case of the program goto_recurrent_state instrumented: a failed check
+// is a loop state that comes back at its head, so the loop can run forever.
+// Returns that loop.
+std::optional<locationt> esbmc_parseoptionst::find_recurrent_state(
+  const optionst &options,
+  uint64_t k_step)
+{
+  // Witness validation must confirm the witness's own cycle, not any.
+  if (
+    recurrent_state_loops.empty() ||
+    options.get_bool_option("validate-violation-witness"))
+    return {};
+
+  // Symex assumes its dereference checks rather than dropping them, as a path
+  // past an invalid access crashes instead of looping. A run that fails
+  // another claim it still raises shows no recurrent state. The
+  // non-termination report writes the witness and the other outputs.
+  optionst run = options;
+  run.set_option("no-pointer-check", false);
+  run.set_option("no-bounds-check", false);
+  run.set_option("conv-assert-to-assume", true);
+  run.set_option("base-case", true);
+  run.set_option("forward-condition", false);
+  run.set_option("inductive-step", false);
+  run.set_option("no-unwinding-assertions", true);
+  run.set_option("partial-loops", false);
+  run.set_option("unwind", integer2string(k_step));
+  for (const char *unwanted :
+       {"memory-leak-check",
+        "data-races-check",
+        "deadlock-check",
+        "overflow-check",
+        "printf-check",
+        "struct-fields-check",
+        "volatile-check",
+        "unknown-method-args-check",
+        "generate-testcase",
+        "generate-json-report"})
+    run.set_option(unwanted, false);
+  for (const char *output :
+       {"witness-output-yaml",
+        "witness-output-graphml",
+        "sarif-output",
+        "cex-output"})
+    run.set_option(output, "");
+
+  // Quiet, as the wrapper reads any "VERIFICATION FAILED" in the output as
+  // the verdict, and a failure this check rejects is none.
+  auto fails = [&] {
+    log_progress("Checking for a recurrent state, k = {:d}", k_step);
+    const VerbosityLevel verbosity = messaget::state.verbosity;
+    messaget::state.verbosity = std::min(verbosity, VerbosityLevel::Error);
+    bmct bmc(recurrent_state_program, run, context);
+    const bool failed = do_bmc(bmc) == P_SATISFIABLE;
+    messaget::state.verbosity = verbosity;
+    return failed && bmc.violated_claim == "recurrent state";
+  };
+  if (!fails())
+    return {};
+  if (recurrent_state_loops.size() == 1)
+    return recurrent_state_loops.front().head;
+
+  // Name the loop: the one whose check fails on its own.
+  std::vector<expr2tc> guards;
+  for (const recurrent_state_loopt &loop : recurrent_state_loops)
+    guards.push_back(loop.check->guard);
+  std::optional<locationt> found;
+  for (size_t i = 0; !found && i < guards.size(); i++)
+  {
+    for (size_t j = 0; j < guards.size(); j++)
+      recurrent_state_loops[j].check->guard =
+        i == j ? guards[j] : gen_true_expr();
+    if (fails())
+      found = recurrent_state_loops[i].head;
+  }
+  for (size_t j = 0; j < guards.size(); j++)
+    recurrent_state_loops[j].check->guard = guards[j];
+  return found;
 }
 
 // When k-induction exhausts all k-steps without a definitive result, run one

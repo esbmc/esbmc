@@ -1,4 +1,5 @@
 #include "python_list_internal.h"
+#include <util/irep/migrate.h>
 
 using namespace python_expr;
 
@@ -253,7 +254,7 @@ static typet function_element_type(
     return fallback;
   const symbolt *func = converter.find_symbol(
     symbol_id(converter.python_file(), "", elem.value("id", "")).to_string());
-  if (!func || !func->get_type().is_code())
+  if (!func || !is_code_type(migrate_symbol_type(*func)))
     return fallback;
   return pointer_typet(func->get_type());
 }
@@ -304,7 +305,7 @@ typet python_list::literal_or_bound_element_type(
         ? converter_.find_symbol(
             converter_.resolve_name_symbol_id(elem.value("id", "")))
         : nullptr;
-    if (!bound || bound->get_type().is_code())
+    if (!bound || is_code_type(migrate_symbol_type(*bound)))
       throw;
     return bound->get_type();
   }

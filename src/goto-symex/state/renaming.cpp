@@ -3,6 +3,7 @@
 #include <utility>
 #include <langapi/language_util.h>
 #include <irep2/irep2.h>
+#include <irep2/irep2_utils.h>
 #include <util/message/message.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
@@ -152,6 +153,49 @@ void renaming::level1t::rename(expr2tc &expr)
   }
 }
 
+bool renaming::level2t::has_usable_constant(const valuet &entry) const
+{
+  return !is_nil_expr(entry.constant) && is_usable_value(entry.constant);
+}
+
+bool renaming::level2t::is_usable_value(const expr2tc &value) const
+{
+  if (is_if2t(value))
+    return is_usable_value(to_if2t(value).true_value) &&
+           is_usable_value(to_if2t(value).false_value);
+  if (
+    !is_typecast2t(value) || !is_number_type(value) ||
+    value->type->get_width() != config.ansi_c.pointer_width())
+    return true;
+  const expr2tc &from = to_typecast2t(value).from;
+  return !is_pointer_type(from) || all_l2_symbols_current(from);
+}
+
+bool renaming::level2t::all_l2_symbols_current(const expr2tc &expr) const
+{
+  if (is_symbol2t(expr))
+  {
+    const symbol2t &sym = to_symbol2t(expr);
+    if (
+      sym.rlevel != symbol_renaming_level::level2 &&
+      sym.rlevel != symbol_renaming_level::level2_global)
+      return true;
+    expr2tc l1 = expr;
+    symbol2t &key = to_symbol2t(l1);
+    key.rlevel = key.rlevel == symbol_renaming_level::level2_global
+                   ? symbol_renaming_level::level1_global
+                   : symbol_renaming_level::level1;
+    const valuet *cur = current_names.find(name_record(key));
+    return cur != nullptr && cur->count == key.level2_num &&
+           cur->node_id == key.node_num;
+  }
+  bool current = true;
+  expr->foreach_operand([this, &current](const expr2tc &e) {
+    current = current && all_l2_symbols_current(e);
+  });
+  return current;
+}
+
 void renaming::level2t::rename(expr2tc &expr)
 {
   // rename all the symbols with their last known value
@@ -189,7 +233,7 @@ void renaming::level2t::rename(expr2tc &expr)
       else
         lev = symbol_renaming_level::level2;
 
-      if (!is_nil_expr(it->constant))
+      if (has_usable_constant(*it))
         expr = it->constant; // sym is now invalid reference
       else
         expr = symbol2tc(

@@ -306,11 +306,8 @@ static int count_name_assignments_in_node(
   return count;
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &id)
-{
-  return node.is_object() && node.contains("_type") &&
-         node["_type"] == "Name" && node.contains("id") && node["id"] == id;
-}
+using json_utils::is_name;
+using json_utils::is_none_literal;
 
 struct list_use_scan
 {
@@ -323,7 +320,7 @@ struct list_use_scan
 
 static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
@@ -411,7 +408,7 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   if (!node.is_object() || !node.contains("_type"))
     return false;
 
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
@@ -440,17 +437,11 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
          (node["_type"] == "List" || node["_type"] == "Tuple");
 }
 
-bool is_none_constant(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
-
 // A char-typed value is a 1-char str, and a value of unknown type may still
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_constant(elem) || type.is_bool() || type.is_floatbv() ||
+  return is_none_literal(elem) || type.is_bool() || type.is_floatbv() ||
          (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
 }
 
@@ -640,6 +631,8 @@ string_handler::fstring_repr_of_constant(const nlohmann::json &operand)
     return {};
 
   const nlohmann::json &literal = operand["value"];
+  if (literal.is_boolean())
+    return literal.get<bool>() ? "True" : "False";
   if (literal.is_number_integer())
     return std::to_string(literal.get<long long>());
 
@@ -667,7 +660,9 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
-  if (type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv())
+  if (
+    type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv() ||
+    type == type_handler_.get_list_type())
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
     return nil_exprt();
@@ -788,6 +783,34 @@ void string_handler::assume_length_in_buffer(
   }
 }
 
+/// Assume @p array holds a NUL at @p length, and store one in its last byte.
+/// Assumed at each constant index rather than stored at the symbolic one: such
+/// a store leaves no constant terminator, so a scan without --unwind never
+/// stops, and its bounds checks become unreachable coverage goals (#10455).
+void string_handler::assume_nul_at(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  code_assignt last_nul(
+    build_index(array, from_integer(buffer_size - 1, size_type())),
+    from_integer(0, char_type()));
+  last_nul.location() = location;
+  converter_.add_instruction(last_nul);
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    exprt elsewhere("notequal", bool_type());
+    elsewhere.copy_to_operands(length, index);
+    code_assumet term_assume(or_exprt(
+      elsewhere,
+      equality_exprt(build_index(array, index), from_integer(0, char_type()))));
+    term_assume.location() = location;
+    converter_.add_instruction(term_assume);
+  }
+}
+
 /// Assume the bytes of @p array before @p length are not NUL, so strlen of
 /// the string agrees with @p length (#9955).
 void string_handler::assume_no_nul_before(
@@ -833,14 +856,6 @@ exprt string_handler::build_nondet_string(const locationt &location)
   nondet_assign.location() = location;
   converter_.add_instruction(nondet_assign);
 
-  // Ensure null terminator at the last position
-  exprt last_elem = build_index(
-    symbol_expr(nondet_str_symbol),
-    from_integer(max_str_length - 1, size_type()));
-  code_assignt null_assign(last_elem, from_integer(0, char_type()));
-  null_assign.location() = location;
-  converter_.add_instruction(null_assign);
-
   // A length symbol, as input() has, lets len() answer without scanning the
   // buffer, so a guard such as len(s) <= 4 bounds every later scan.
   symbolt &len_sym = converter_.create_tmp_symbol(
@@ -856,22 +871,11 @@ exprt string_handler::build_nondet_string(const locationt &location)
   len_assign.location().set("#decl_nondet", true);
   converter_.add_instruction(len_assign);
   assume_length_in_buffer(symbol_expr(len_sym), max_str_length, location);
-  // Assumed at each constant index rather than stored at the symbolic one:
-  // such a store leaves no constant terminator, so a scan without --unwind
-  // never stops, and its bounds checks become unreachable coverage goals.
-  for (int i = 0; i + 1 < max_str_length; ++i)
-  {
-    const exprt index = from_integer(i, size_type());
-    exprt elsewhere("notequal", bool_type());
-    elsewhere.copy_to_operands(symbol_expr(len_sym), index);
-    code_assumet term_assume(or_exprt(
-      elsewhere,
-      equality_exprt(
-        build_index(symbol_expr(nondet_str_symbol), index),
-        from_integer(0, char_type()))));
-    term_assume.location() = location;
-    converter_.add_instruction(term_assume);
-  }
+  assume_nul_at(
+    symbol_expr(nondet_str_symbol),
+    symbol_expr(len_sym),
+    max_str_length,
+    location);
   assume_no_nul_before(
     symbol_expr(nondet_str_symbol),
     symbol_expr(len_sym),
@@ -1008,7 +1012,7 @@ BigInt string_handler::get_string_size(const exprt &expr)
     if (expr.is_symbol())
     {
       const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
-      if (symbol && symbol->get_type().is_array())
+      if (symbol && is_array_type(migrate_symbol_type(*symbol)))
       {
         const auto &arr_type = to_array_type(symbol->get_type());
         return binary2integer(arr_type.size().value().as_string(), false);
@@ -1709,9 +1713,10 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
   if (symbol == nullptr)
     return nil_exprt();
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
   if (
-    symbol->get_type().is_array() &&
-    symbol->get_type().subtype() == char_type())
+    is_array_type(symbol_type) &&
+    to_array_type(symbol_type).subtype == migrate_type(char_type()))
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
   if (foldable != nullptr && foldable->get_value().is_constant())
@@ -1723,6 +1728,8 @@ exprt string_handler::symbol_to_string(const exprt &expr)
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
+  if (expr.type() == type_handler_.get_list_type())
+    return converter_.get_string_builder().build_runtime_list_repr_call(expr);
   if (expr.type().subtype().id() == typet::t_symbol)
     return build_nondet_string_fallback(expr.location());
 
@@ -2915,7 +2922,8 @@ exprt string_handler::handle_ord_conversion(
   if (!ord_symbol)
     throw std::runtime_error("__python_ord function not found in symbol table");
 
-  exprt ord_call = build_call_expr(*ord_symbol, int_type(), {str_addr});
+  exprt ord_call =
+    build_call_expr(*ord_symbol, long_long_int_type(), {str_addr});
   ord_call.location() = location;
   return ord_call;
 }
@@ -2975,7 +2983,40 @@ exprt string_handler::try_handle_len_string_fast_path(
   if (exprt length = recorded_length(arg_json, arg_expr); !length.is_nil())
     return length;
 
-  return char_array_type_length(arg_expr);
+  return type_or_parameter_length(call_json, arg_expr);
+}
+
+/// The length a char array's type gives @p arg_expr or, for a str parameter or
+/// any char pointer of a program with non-ASCII text, its code points counted
+/// at run time rather than the UTF-8 bytes strlen counts (#7552, #11690); nil
+/// otherwise. A parameter's binding is not in the body, so the folds above
+/// never apply to it.
+exprt string_handler::type_or_parameter_length(
+  const nlohmann::json &call_json,
+  const exprt &arg_expr)
+{
+  if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
+    return length;
+  if (
+    arg_expr.is_code() || !arg_expr.type().is_pointer() ||
+    !type_utils::is_char_storage(arg_expr.type().subtype()))
+    return nil_exprt();
+  const symbolt *param =
+    arg_expr.is_symbol()
+      ? converter_.find_symbol(
+          to_symbol_expr(arg_expr).get_identifier().as_string())
+      : nullptr;
+  if (
+    !converter_.has_non_ascii_str_literal() && (!param || !param->is_parameter))
+    return nil_exprt();
+  symbolt *count_symbol =
+    find_cached_c_function_symbol("c:@F@__python_str_codepoint_len");
+  if (!count_symbol)
+    throw std::runtime_error(
+      "__python_str_codepoint_len function not found in symbol table");
+  exprt call = build_call_expr(*count_symbol, size_type(), {arg_expr});
+  call.location() = converter_.get_location_from_decl(call_json);
+  return call;
 }
 
 /// The length symbol recorded for the string @p arg_expr names, or nil. The
@@ -2985,8 +3026,10 @@ exprt string_handler::recorded_length(
   const nlohmann::json &arg_json,
   const exprt &arg_expr)
 {
+  // The symbol counts bytes, so it is the length only while a str index does.
   if (
-    !arg_expr.is_symbol() || arg_json.value("_type", "") != "Name" ||
+    converter_.has_non_ascii_str_literal() || !arg_expr.is_symbol() ||
+    arg_json.value("_type", "") != "Name" ||
     !is_single_binding(arg_json["id"].get<std::string>()))
     return nil_exprt();
   const auto &len_map = converter_.input_str_to_len_sym_;
@@ -3273,6 +3316,17 @@ exprt string_handler::read_tagged_str_receiver(
     converter_.get_location_from_decl(call_json));
 }
 
+/// Whether @p e reads a member chain of a symbol, as `self.b` does: reading it
+/// twice reads the same value.
+static bool is_member_of_symbol(const exprt &e)
+{
+  if (e.is_symbol())
+    return true;
+  if (e.is_member() || e.id() == "dereference")
+    return is_member_of_symbol(e.op0());
+  return false;
+}
+
 exprt string_handler::held_tagged_receiver(
   const exprt &receiver,
   const nlohmann::json &call_json,
@@ -3281,7 +3335,7 @@ exprt string_handler::held_tagged_receiver(
   // The receiver is read twice, so one that is not a symbol, such as the
   // result of `f().strip()`, is first held in a temporary where the call is
   // evaluated. A type probe is discarded, so it only needs the type.
-  if (receiver.is_symbol() || converter_.in_type_probe())
+  if (is_member_of_symbol(receiver) || converter_.in_type_probe())
     return receiver;
   if (!converter_.can_emit_operand_statement())
     throw std::runtime_error(refusal);
@@ -4002,7 +4056,7 @@ exprt string_handler::convert_join_items(
         "TypeError",
         "sequence item " + std::to_string(elem_exprs.size()) +
           ": expected str instance, " +
-          (is_none_constant(elem)
+          (is_none_literal(elem)
              ? std::string("NoneType")
              : type_handler_.get_python_type_name(elem_expr.type())) +
           " found");

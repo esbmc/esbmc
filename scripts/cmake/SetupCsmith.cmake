@@ -31,6 +31,9 @@ if(ENABLE_CSMITH)
 
     endfunction()
 
+    add_test(NAME "csmith-driver"
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/test_run_csmith.py)
+
     # incremental: default sv-comp arguments
     create_csmith_test(incremental "${CSMITH_ESBMC_DEFAULT_ARGS} --incremental-bmc --no-div-by-zero-check --force-malloc-success --state-hashing --no-align-check --k-step 2 --floatbv --unlimited-k-steps --context-bound 3 --32 --no-pointer-check --no-bounds-check --interval-analysis ")
     # k-induction: default sv-comp arguments

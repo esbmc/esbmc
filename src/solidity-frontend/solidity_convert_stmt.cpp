@@ -7,7 +7,7 @@
 /// the solc JSON AST into ESBMC's GOTO-level code representation.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -534,7 +534,7 @@ bool solidity_convertert::get_statement(
     if (get_expr(implicit_cast_expr, literal_type, rhs))
       return true;
 
-    solidity_gen_typecast(ns, rhs, return_type);
+    c_implicit_typecast(rhs, return_type, ns);
     ret_expr.return_value() = rhs;
 
     new_expr = ret_expr;
@@ -559,8 +559,10 @@ bool solidity_convertert::get_statement(
     convert_expression_to_code(init);
 
     // 2. annotate condition
+    // get_expr turns a null or empty node into a nil condition; an omitted
+    // condition is true.
     exprt cond = true_exprt();
-    if (stmt.contains("condition"))
+    if (!stmt.value("condition", nlohmann::json()).empty())
       if (get_expr(stmt["condition"], cond))
         return true;
 

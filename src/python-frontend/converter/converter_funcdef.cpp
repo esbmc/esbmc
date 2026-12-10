@@ -260,7 +260,8 @@ bool is_cell_type(const typet &type)
   return type.is_bool() || type.is_signedbv() || type.is_unsignedbv() ||
          type.is_floatbv() || type.is_fixedbv() ||
          (type.is_pointer() &&
-          (type.subtype().is_code() || type.subtype().is_empty()));
+          (type.subtype().is_code() || type.subtype().is_empty())) ||
+         type_utils::is_string_type(type);
 }
 
 /// Whether @p node, outside any nested scope, holds `return <lambda>`.
@@ -1850,6 +1851,25 @@ void python_converter::refine_any_param_to_list(
     return;
   if (elem_type != typet())
     element_type_registry_.record(param_id, "", elem_type);
+  else
+    record_call_site_displays(param_id, func_name, param_index);
+}
+
+/// Records the element types of the list displays every call of \p func_name
+/// passes as parameter \p param_index, such as `items` in k(*d) over
+/// t([1, [[60, 10]]]), where each is an element of a list parameter (#8914).
+void python_converter::record_call_site_displays(
+  const std::string &param_id,
+  const std::string &func_name,
+  size_t param_index)
+{
+  std::vector<nlohmann::json> literals;
+  bool direct = true;
+  if (
+    call_site_list_literals(func_name, param_index, literals, direct, 0) &&
+    direct && !literals.empty() &&
+    param_keeps_positions(func_name, param_index, true))
+    record_literal_elements(param_id, literals, false);
 }
 
 /// Whether an unannotated parameter should be refined to the list model.
@@ -1918,12 +1938,6 @@ void python_converter::seed_list_param_element_type(
     element_type_registry_.record(arg_id, "", elem_type);
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
-
 static bool is_unsigned_constant(const nlohmann::json &node)
 {
   return node.is_object() && node.value("_type", "") == "Constant" &&
@@ -1946,14 +1960,14 @@ static bool reads_fixed_position(
   const std::string kind = node.value("_type", "");
   const nlohmann::json none = nlohmann::json::object();
   if (kind == "Subscript")
-    return is_name_node(node.value("value", none), name) &&
+    return is_name(node.value("value", none), name) &&
            node.value("ctx", none).value("_type", "") == "Load" &&
            (any_index
               ? only_reads_fixed_positions(node["slice"], name, any_index)
               : is_unsigned_constant(node.value("slice", none)));
   const nlohmann::json args = node.value("args", nlohmann::json::array());
   return kind == "Call" && node.value("func", none).value("id", "") == "len" &&
-         args.size() == 1 && is_name_node(args[0], name);
+         args.size() == 1 && is_name(args[0], name);
 }
 
 /// Whether every use of \p name in \p node reads one element at a
@@ -1967,7 +1981,7 @@ static bool only_reads_fixed_positions(
 {
   if (!node.is_object() && !node.is_array())
     return true;
-  if (is_name_node(node, name))
+  if (is_name(node, name))
     return false;
   if (node.is_object() && reads_fixed_position(node, name, any_index))
     return true;
@@ -1983,7 +1997,7 @@ only_called_directly(const nlohmann::json &node, const std::string &name)
 {
   if (!node.is_object() && !node.is_array())
     return true;
-  if (is_name_node(node, name))
+  if (is_name(node, name))
     return false;
   const bool is_call = node.is_object() && node.value("_type", "") == "Call";
   return std::all_of(node.items().begin(), node.items().end(), [&](auto item) {
@@ -2076,7 +2090,7 @@ bool python_converter::param_elements(
   const nlohmann::json &params = (*def)["args"]["args"];
   const auto param =
     std::find_if(params.begin(), params.end(), [&](const nlohmann::json &p) {
-      return is_name_node(arg["value"], p.value("arg", ""));
+      return is_name(arg["value"], p.value("arg", ""));
     });
   const size_t index = std::distance(params.begin(), param);
   std::vector<nlohmann::json> outer;
@@ -4640,14 +4654,99 @@ static std::size_t called_results(
   return n;
 }
 
+/// Whether every read of `name` in `module` is a call whose result is only
+/// called; true when there is none.
+static bool results_only_called_or_unused(
+  const nlohmann::json &module,
+  const std::string &name)
+{
+  const auto n = count_calls(module, name);
+  return n.first == n.second &&
+         called_results(module, module, name) == n.second;
+}
+
 /// Whether the module function `name` is only ever called, and so is every
 /// value it returns: a constant it returns is then never read as a value.
 static bool
 results_only_called(const nlohmann::json &module, const std::string &name)
 {
-  const auto n = count_calls(module, name);
-  return n.second > 0 && n.first == n.second &&
-         called_results(module, module, name) == n.second;
+  return count_calls(module, name).second > 0 &&
+         results_only_called_or_unused(module, name);
+}
+
+/// The names `module` binds to the function `name` of a module spelled as one
+/// of `spellings`, by `from m import name [as n]`. Returns nullopt when it may
+/// read that function another way: a star import, or `m.name` after
+/// `import m`.
+static std::optional<std::set<std::string>> imported_function_names(
+  const nlohmann::json &module,
+  const std::set<std::string> &spellings,
+  const std::string &name)
+{
+  std::set<std::string> names;
+  bool imports_module = false, reads_name_attribute = false;
+  std::vector<const nlohmann::json *> pending = {&module};
+  while (!pending.empty())
+  {
+    const nlohmann::json &node = *pending.back();
+    pending.pop_back();
+    const std::string kind = node.is_object() ? node.value("_type", "") : "";
+    if (
+      kind == "ImportFrom" && node["module"].is_string() &&
+      spellings.count(node["module"].get<std::string>()))
+      for (const auto &alias : node["names"])
+      {
+        if (alias["name"] == "*")
+          return std::nullopt;
+        if (alias["name"] == name)
+          names.insert(
+            alias["asname"].is_string() ? alias["asname"].get<std::string>()
+                                        : name);
+      }
+    if (kind == "Import")
+      for (const auto &alias : node["names"])
+        imports_module |= spellings.count(alias["name"].get<std::string>()) > 0;
+    reads_name_attribute |=
+      kind == "Attribute" && node.value("attr", "") == name;
+    if (node.is_structured())
+      for (const auto &child : node)
+        pending.push_back(&child);
+  }
+  if (imports_module && reads_name_attribute)
+    return std::nullopt;
+  return names;
+}
+
+/// Whether the function `name` of the imported module being converted is only
+/// ever called, in it and in every module that imports it, and so is every
+/// value it returns (#10313). Its constant results then stand for functions
+/// raising TypeError.
+bool python_converter::imported_results_only_called(const std::string &name)
+{
+  std::set<std::string> spellings;
+  for (const auto &[module, path] : imported_modules)
+    if (path == current_python_file)
+      spellings.insert(module);
+  if (spellings.empty() || !results_only_called_or_unused(*ast_json, name))
+    return false;
+  std::vector<const nlohmann::json *> importers = {entry_ast_};
+  for (const auto &[module, ast] : module_ast_pool_)
+    if (!spellings.count(module))
+      importers.push_back(&ast);
+  std::size_t calls = count_calls(*ast_json, name).second;
+  for (const nlohmann::json *importer : importers)
+  {
+    const auto names = imported_function_names(*importer, spellings, name);
+    if (!names)
+      return false;
+    for (const std::string &local : *names)
+    {
+      if (!results_only_called_or_unused(*importer, local))
+        return false;
+      calls += count_calls(*importer, local).second;
+    }
+  }
+  return calls > 0;
 }
 
 static bool same_node(const nlohmann::json &a, const nlohmann::json &b)
@@ -4852,7 +4951,7 @@ bool python_converter::is_foldable_function(const std::string &name)
     return false;
   const symbolt *fn =
     find_symbol(symbol_id(current_python_file, "", name).to_string());
-  if (!fn || !fn->get_type().is_code())
+  if (!fn || !is_code_type(migrate_symbol_type(*fn)))
     return true;
   const typet &returned = to_code_type(fn->get_type()).return_type();
   return !returned.is_pointer() || !returned.subtype().is_code() ||
@@ -4868,7 +4967,7 @@ python_converter::shared_signature(const std::vector<std::string> &names)
   {
     const symbolt *fn =
       find_symbol(symbol_id(current_python_file, "", name).to_string());
-    if (!fn || !fn->get_type().is_code())
+    if (!fn || !is_code_type(migrate_symbol_type(*fn)))
       return std::nullopt;
     const code_typet &fn_type = to_code_type(fn->get_type());
     if (!signature)
@@ -4897,8 +4996,11 @@ typet python_converter::unannotated_return_type(
 {
   const std::string name = function_node["name"].get<std::string>();
   if (
-    current_python_file != main_python_file || !current_class_name_.empty() ||
-    current_func_name_ != name || !results_only_called(*ast_json, name))
+    !current_class_name_.empty() || current_func_name_ != name ||
+    !(current_python_file == main_python_file
+        ? results_only_called(*ast_json, name)
+        : returned_function_names(function_node).empty() &&
+            imported_results_only_called(name)))
     return infer_return_type_from_body(function_node["body"]);
   const auto signature = shared_signature(
     returned_function_names(function_node, is_truthy_constant));
@@ -6276,7 +6378,7 @@ void python_converter::process_function_arguments(
       {
         const symbolt *cls_sym =
           symbol_table_.find_symbol("tag-" + current_class_name_);
-        if (cls_sym && cls_sym->get_type().is_struct())
+        if (cls_sym && is_struct_type(migrate_symbol_type(*cls_sym)))
         {
           const struct_typet &cs = to_struct_type(cls_sym->get_type());
           for (const std::string &a : stored_attrs)

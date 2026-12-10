@@ -1,0 +1,4 @@
+CORE
+main.c
+--64 --memory-leak-check --no-reachable-memory-leak --no-abnormal-memory-leak --malloc-zero-is-null --k-induction --k-step 2 --max-k-step 10
+^VERIFICATION FAILED$
