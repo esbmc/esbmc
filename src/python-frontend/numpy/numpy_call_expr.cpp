@@ -8803,6 +8803,7 @@ struct norm_request
 {
   norm_order order = norm_order::none;
   std::optional<long long> axis;
+  std::optional<std::pair<long long, long long>> axes;
   bool keepdims = false;
 };
 } // namespace
@@ -8822,6 +8823,19 @@ static norm_request parse_norm_request(const nlohmann::json &call)
       request.keepdims = kw["value"].value("value", nlohmann::json()) == true;
     else if (arg == "axis" && try_extract_numeric_constant(kw["value"], value))
       request.axis = value.int_value;
+    else if (
+      arg == "axis" && kw["value"].value("_type", "") == "Tuple" &&
+      kw["value"].value("elts", nlohmann::json::array()).size() == 2)
+    {
+      const auto &axes = kw["value"]["elts"];
+      numeric_value first, second;
+      if (
+        !try_extract_numeric_constant(axes[0], first) ||
+        !try_extract_numeric_constant(axes[1], second))
+        throw std::runtime_error(
+          "TypeError: numpy.linalg.norm axis must contain constant integers");
+      request.axes = {{first.int_value, second.int_value}};
+    }
     else if (arg != "axis" || !kw["value"]["value"].is_null())
       throw std::runtime_error(
         "TypeError: numpy.linalg.norm keyword '" + arg + "' is not supported");
@@ -9027,11 +9041,26 @@ exprt numpy_call_expr::linalg_norm(
   const auto m = constant_norm_operand(arg, rank);
   if (!m)
   {
-    if (request.axis || request.keepdims)
+    if (request.axis || request.axes || request.keepdims)
       throw std::runtime_error(
         "TypeError: numpy.linalg.norm of a run-time array supports neither "
         "axis nor keepdims");
     return symbolic_norm(call_["args"][0], request.order);
+  }
+  if (request.axes)
+  {
+    if (rank != 2)
+      throw std::runtime_error(
+        "ValueError: Improper number of dimensions to norm");
+    const long long first = checked_norm_axis(request.axes->first, rank);
+    const long long second = checked_norm_axis(request.axes->second, rank);
+    if (first == second)
+      throw std::runtime_error(
+        "ValueError: Duplicate axes not allowed in norm");
+    const exprt value = bounded_norm(matrix_norm(*m, request.order));
+    if (!request.keepdims)
+      return value;
+    return norm_array({{value}}, true);
   }
   const long long axis = checked_norm_axis(request.axis, rank);
   if (rank == 2 && request.axis)
