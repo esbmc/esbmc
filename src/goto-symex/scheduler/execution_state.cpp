@@ -545,9 +545,9 @@ void execution_statet::note_bounded_loop_truncation()
   art1->mark_search_truncated();
 }
 
-void execution_statet::reset_dynamic_counter()
+void execution_statet::reset_dynamic_counter(unsigned value)
 {
-  dynamic_counter = 0;
+  dynamic_counter = value;
 }
 
 unsigned int &execution_statet::get_dynamic_counter()

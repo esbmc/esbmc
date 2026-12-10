@@ -2480,6 +2480,8 @@ regression/esbmc-unix/partial_order_assume_lock_fail
 regression/esbmc-unix/partial_order_falsification_fail
 regression/esbmc-unix/partial_order_incremental_bmc
 regression/esbmc-unix/partial_order_incremental_bmc_fail
+regression/esbmc-unix/partial_order_incremental_heap_rerun
+regression/esbmc-unix/partial_order_incremental_heap_rerun_fail
 regression/esbmc-unix/partial_order_incremental_join
 regression/esbmc-unix/partial_order_incremental_join_fail
 regression/esbmc-unix/partial_order_k_induction

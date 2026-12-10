@@ -5,8 +5,9 @@ items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
 item 4's call results, the leak check, races on array and struct locals
-that threads point to, and thread arguments that point to any function's
-locals merged; fixes for heap objects (#11730) in review. Phase 0 is
+that threads point to, thread arguments that point to any function's locals,
+and the heap-object naming fix for `--incremental-bmc` merged; the other fixes
+for heap objects (#11730) in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -382,7 +383,11 @@ program once no thread's loop passes the bound (`partial_order_incremental_bmc*`
 `partial_order_falsification_fail`). These strategies do not propagate
 arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
 slicer now counts that read, where it had dropped the stores to the array
-(`partial_order_incremental_join*`). `--k-induction` runs too: the spawn
+(`partial_order_incremental_join*`). A pass that runs symex again renumbered
+heap objects from zero, while each k after the first starts above the
+objects the earlier k minted, so the recorded targets named other objects
+and `sssc12` reported a false race at k = 2; a pass now restarts from the
+run's first number (`partial_order_incremental_heap_rerun*`, #11730). `--k-induction` runs too: the spawn
 turns its inductive step off, as in the default mode, so it runs the base case
 and the forward condition (`partial_order_k_induction*`). So does
 `--k-induction-parallel`, whose forked processes each run the scope check on

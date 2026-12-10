@@ -5981,15 +5981,16 @@ Mutation check: forcing either test false makes both new tests report a function
 pointer); the separator mutation also breaks `github_5110_symbolic_split_fail`. No existing test reached the receiver arm.
 Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
 
-## 147. The Python string-slice step test reads the IREP2 type (2026-12-10)
+## 147. The Python extend string-length arm reads the migrated type (2026-12-10)
 
-`python_list::str_slice_step` refused a non-constant step that is not a signed integer with `!step.type().is_signedbv()`;
-it now tests `!is_signedbv_type(migrate_type(step.type()))`. The refusal and the fallback value are unchanged.
+`python_list::build_extend_list_call` migrated `other_list.type()` to `other_type` (section 145) and then tested the legacy
+type again with `is_array()` to choose between the array-size and `strlen` length. The second test now uses
+`is_array_type(other_type)`. The size expression is still read from the legacy array type.
 
-Evidence, Z3: unit tests 1058/1058; the 34 Python regressions matching `github_10467|list_slice|slice|str_slice` pass.
+Evidence, Z3: 26 of 33 `regression/python/list_extend*` tests pass under ctest; the other six (`list_extend5{,_fail}`,
+`list_extend17{,_fail}`, `list_extend_str_len{,_fail}`) are `--bitwuzla` tests, and run by hand with `--z3` they give the
+expected verdicts. No new test: `list_extend_str_array{,_fail}` already reach the array arm.
 
-Mutation check: inverting the predicate fails `github_10467_str`, `github_10467_str_nondet_step`,
-`github_10467_str_nondet_zero_step` and `github_10467_str_param_step`. Two neighbouring sites in `list_access.cpp`
-(`!index.type().is_unsignedbv()` in the list-index normalisation and in `handle_subscript_assign_none`) were tried too;
-inverting them failed none of the 46 tests run, so they stay legacy until a test pins them. No new test. Not run: SV-COMP,
-other solvers, the full suite, GOTO output diff against a base binary.
+Mutation check: forcing the array arm false makes both `list_extend_str_array{,_fail}` report a `strlen` argument type
+mismatch (got array, expected pointer) instead of a verdict. Not run: SV-COMP, other solvers, the full suite, GOTO output
+diff, clang-format 23 (local is 18).
