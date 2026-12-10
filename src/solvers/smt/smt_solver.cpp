@@ -1137,7 +1137,17 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
             bounds = ir_ieee_api->apply_ieee754_rtz_enclosure(
               sqrt_pos, lo_r, hi_r, fbv_type);
 
-          smt_astt sqrt_result = mk_ite(op_nonneg, sqrt_pos, sqrt_nan);
+          // is_int over a symbolic square root stalls Z3, so only a
+          // constant operand is checked for a perfect square.
+          smt_astt sqrt_is_int =
+            is_constant_floatbv2t(to_ieee_sqrt2t(expr).value)
+              ? mk_isint(sqrt_pos)
+              : nullptr;
+          smt_astt sqrt_result = mk_ite(
+            op_nonneg,
+            ir_ieee_api->round_to_format(
+              sqrt_pos, sqrt_is_int, {}, fbv_type, rounding_mode),
+            sqrt_nan);
           smt_astt map_lo = mk_ite(op_nonneg, bounds.first, sqrt_result);
           smt_astt map_hi = mk_ite(op_nonneg, bounds.second, sqrt_result);
           ir_ieee_api->store_interval(sqrt_result, map_lo, map_hi);
