@@ -760,6 +760,7 @@ namespace
 enum class store_kind
 {
   other,
+  none,
   boolean,
   integer,
   floating,
@@ -771,6 +772,9 @@ enum class store_kind
 
 store_kind kind_of(const typet &type, python_converter &converter)
 {
+  // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
+  if (type == none_type())
+    return store_kind::none;
   if (type.is_bool())
     return store_kind::boolean;
   if (type.is_signedbv() || type.is_unsignedbv())

@@ -4943,6 +4943,22 @@ typet python_list::unrecorded_base_elem_type()
   return infer_elem_type_from_call_return(base, converter_);
 }
 
+/// Whether @p value records each element's type: a literal, or a literal
+/// repeated by a constant count.
+static bool records_each_element(const nlohmann::json &value)
+{
+  if (!value.is_object())
+    return false;
+  if (value.contains("elts"))
+    return true;
+  const auto is_int = [](const nlohmann::json &n) {
+    return n.value("_type", "") == "Constant" && n["value"].is_number_integer();
+  };
+  return value.value("_type", "") == "BinOp" &&
+         value["op"].value("_type", "") == "Mult" &&
+         (is_int(value["left"]) || is_int(value["right"]));
+}
+
 /// The list's recorded element type when it is a tagged scalar and the index is
 /// not constant, else \p fallback unchanged. Kept out of handle_index_access so
 /// the dispatch adds no decision point to it.
@@ -4955,8 +4971,8 @@ typet python_list::tagged_elem_type_or(
   // A constant index into a literal-backed list already read its own
   // element's type; into anything else it fell back to one type.
   const bool literal_backed =
-    list_node.is_object() && list_node.contains("value") &&
-    list_node["value"].is_object() && list_node["value"].contains("elts");
+    list_node.is_object() &&
+    records_each_element(list_node.value("value", nlohmann::json()));
   if (
     !array.is_symbol() ||
     (constant_index &&
@@ -5170,11 +5186,16 @@ exprt python_list::index_value(
   return converter_.unwrap_optional_if_needed(optional);
 }
 
-// `xs * n` reads index 0, which misreads a mixed int/float repetition (open
-// defect). `xs + ys` records each operand's element, so it keeps the index
-// (#10491).
-static size_t recorded_type_index(const nlohmann::json &list_node, size_t index)
+// A constant `xs * n` records every element. Past the recorded ones, `xs * n`
+// reads index 0, which misreads a mixed int/float repetition (open defect).
+// `xs + ys` records each operand's element, so it keeps the index (#10491).
+static size_t recorded_type_index(
+  const nlohmann::json &list_node,
+  size_t index,
+  size_t recorded)
 {
+  if (index < recorded)
+    return index;
   const bool repetition = !list_node.is_null() && list_node.contains("value") &&
                           list_node["value"].is_object() &&
                           list_node["value"].contains("_type") &&
@@ -5268,7 +5289,8 @@ exprt python_list::handle_index_access(
         elem_type = unrecorded_base_elem_type();
       else
       {
-        size_t type_index = recorded_type_index(list_node, index);
+        size_t type_index =
+          recorded_type_index(list_node, index, recorded->size());
 
         if (type_index < recorded->size())
           elem_type = (*recorded)[type_index].second;
