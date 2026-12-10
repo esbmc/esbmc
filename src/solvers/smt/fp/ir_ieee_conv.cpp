@@ -3,6 +3,7 @@
 #include <solvers/smt/smt_fp_rounding_utils.h>
 #include <irep2/irep2_type.h>
 #include <util/arith/ieee_float.h>
+#include <util/arith/arith_tools.h>
 
 ir_ieee_convt::ir_ieee_convt(smt_solver_baset *ctx) : ctx(ctx)
 {
@@ -486,6 +487,59 @@ std::pair<smt_astt, smt_astt> ir_ieee_convt::apply_enclosure(
   return apply_ieee754_rtz_enclosure(real_result, lo_r, hi_r, fbv_type);
 }
 
+smt_astt ir_ieee_convt::round_to_format(
+  smt_astt exact,
+  smt_astt exact_is_int,
+  std::initializer_list<smt_astt> operands,
+  const floatbv_type2t &fbv_type,
+  const expr2tc &rounding_mode)
+{
+  smt_astt flushed = ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
+  // Returning the exact value would make every operation exact (#11807):
+  // the result is any real in the rounding enclosure of the point interval.
+  auto [lo, hi] =
+    apply_enclosure(flushed, flushed, flushed, fbv_type, rounding_mode);
+  smt_astt rounded =
+    ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
+  ctx->assert_ast(ctx->mk_le(lo, rounded));
+  ctx->assert_ast(ctx->mk_le(rounded, hi));
+
+  // Only underflow, modelled by the flush, rounds a nonzero value to zero.
+  smt_astt zero = ctx->get_zero_real();
+  ctx->assert_ast(
+    ctx->mk_implies(ctx->mk_lt(zero, flushed), ctx->mk_lt(zero, rounded)));
+  ctx->assert_ast(
+    ctx->mk_implies(ctx->mk_lt(flushed, zero), ctx->mk_lt(rounded, zero)));
+
+  // IEEE 754 returns a representable exact result unchanged. Recognise zero,
+  // an integer within the significand range and the value of an operand.
+  // Values beyond max_normal encode infinity, and stay infinite.
+  smt_astt representable =
+    ctx->mk_or(ctx->mk_eq(flushed, zero), is_inf_real(flushed, fbv_type));
+  if (exact_is_int)
+  {
+    smt_astt max_int =
+      ctx->mk_smt_real(integer2string(power(2, fbv_type.fraction + 1)));
+    representable = ctx->mk_or(
+      representable,
+      ctx->mk_and(
+        exact_is_int,
+        ctx->mk_and(
+          ctx->mk_le(ctx->mk_sub(zero, max_int), flushed),
+          ctx->mk_le(flushed, max_int))));
+  }
+  for (smt_astt op : operands)
+    representable = ctx->mk_or(
+      representable,
+      ctx->mk_or(
+        ctx->mk_eq(flushed, op), ctx->mk_eq(flushed, ctx->mk_sub(zero, op))));
+  ctx->assert_ast(ctx->mk_implies(representable, ctx->mk_eq(rounded, flushed)));
+
+  if (smt_astt neg_zero = get_neg_zero_pred(flushed))
+    store_neg_zero_pred(rounded, neg_zero);
+  return rounded;
+}
+
 static bool is_known_rounding_mode(const expr2tc &rounding_mode)
 {
   return smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode) ||
@@ -533,8 +587,12 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
     smt_astt nan_p = combine_nan_preds(
       combine_nan_preds(get_nan_pred(side1), get_nan_pred(side2)),
       invalid_op_nan);
-    smt_astt flushed =
-      ctx->mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+    smt_astt flushed = round_to_format(
+      real_result,
+      ctx->mk_and(ctx->mk_isint(side1), ctx->mk_isint(side2)),
+      {side1, side2},
+      fbv_type,
+      rounding_mode);
     auto [lo_w, hi_w] = widen_for_flush(bounds.first, bounds.second);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
@@ -573,8 +631,12 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
     smt_astt nan_p = combine_nan_preds(
       combine_nan_preds(get_nan_pred(side1), get_nan_pred(side2)),
       invalid_op_nan);
-    smt_astt flushed =
-      ctx->mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+    smt_astt flushed = round_to_format(
+      real_result,
+      ctx->mk_and(ctx->mk_isint(side1), ctx->mk_isint(side2)),
+      {side1, side2},
+      fbv_type,
+      rounding_mode);
     auto [lo_w, hi_w] = widen_for_flush(bounds.first, bounds.second);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
@@ -646,8 +708,12 @@ smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
     smt_astt nan_p = combine_nan_preds(
       combine_nan_preds(get_nan_pred(side1), get_nan_pred(side2)),
       invalid_op_nan);
-    smt_astt flushed =
-      ctx->mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+    smt_astt flushed = round_to_format(
+      real_result,
+      ctx->mk_and(ctx->mk_isint(side1), ctx->mk_isint(side2)),
+      {side1, side2},
+      fbv_type,
+      rounding_mode);
     auto [lo_w, hi_w] = widen_for_flush(bounds.first, bounds.second);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
@@ -748,8 +814,8 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
 
     auto bounds =
       apply_enclosure(real_result, lo_r, hi_r, fbv_type, rounding_mode);
-    smt_astt flushed =
-      ctx->mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+    smt_astt flushed = round_to_format(
+      real_result, nullptr, {side1, side2}, fbv_type, rounding_mode);
     smt_astt a = ctx->mk_ite(div_by_zero, inf_result, flushed);
     // When div_by_zero fires (denominator flushed to zero), the result is
     // ±sentinel (infinity).  Widen to [−sentinel, sentinel] in that branch;
@@ -865,8 +931,14 @@ smt_astt ir_ieee_convt::encode_ieee_fma(const expr2tc &expr)
       combine_nan_preds(get_nan_pred(val1), get_nan_pred(val2)),
       combine_nan_preds(
         get_nan_pred(val3), combine_nan_preds(mul_nan, add_nan)));
-    smt_astt flushed =
-      ctx->mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+    smt_astt flushed = round_to_format(
+      real_result,
+      ctx->mk_and(
+        ctx->mk_isint(val1),
+        ctx->mk_and(ctx->mk_isint(val2), ctx->mk_isint(val3))),
+      {val1, val2, val3},
+      fbv_type,
+      rounding_mode);
     auto [lo_w, hi_w] = widen_for_flush(bounds.first, bounds.second);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
