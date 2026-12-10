@@ -284,7 +284,7 @@ exprt python_list::build_split_list(
 
   // Argument 1: input string (ensure it's a pointer)
   exprt str_arg = input_expr;
-  if (str_arg.type().is_array())
+  if (is_array_type(migrate_type(str_arg.type())))
   {
     // Get address of first element
     str_arg = converter.get_string_handler().get_array_base_address(str_arg);
@@ -295,7 +295,7 @@ exprt python_list::build_split_list(
   std::string sep_to_use = separator.empty() ? "" : separator;
   exprt sep_expr =
     converter.get_string_builder().build_string_literal(sep_to_use);
-  if (sep_expr.type().is_array())
+  if (is_array_type(migrate_type(sep_expr.type())))
   {
     sep_expr = converter.get_string_handler().get_array_base_address(sep_expr);
   }
