@@ -1599,7 +1599,7 @@ exprt python_list::build_extend_list_call(
 
     // Get string length
     exprt str_len;
-    if (other_list.type().is_array())
+    if (is_array_type(other_type))
     {
       const array_typet &arr_type = to_array_type(other_list.type());
       // Subtract 1 for null terminator. V.3: build the (size - 1) subtraction
