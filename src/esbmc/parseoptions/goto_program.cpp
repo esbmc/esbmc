@@ -47,6 +47,7 @@
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/abstract-interpretation/interval_analysis.h>
 #include <goto-programs/abstract-interpretation/gcse.h>
+#include <goto-programs/goto_statistics.h>
 #include <goto-programs/loop_numbers.h>
 #include <goto-programs/goto_binary_reader.h>
 #include <goto-programs/read_cbmc_goto_object.h>
@@ -157,6 +158,9 @@ bool esbmc_parseoptionst::get_goto_program(
     log_status(
       "GOTO program creation time: {}s",
       time2string(create_stop - create_start));
+
+    if (options.get_bool_option("statistics"))
+      print_goto_statistics(collect_goto_statistics(goto_functions));
 
     if (
       options.get_bool_option("validate-violation-witness") &&
