@@ -14713,6 +14713,32 @@ master binary. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof.
 Q6's open part is still integers with arithmetic between the casts, and the
 layouts.
 
+**The fold, widened to a constant offset inside the object (2026-12-10, Linux
+x86-64, Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `b5f9aa081`).**
+`(T *)((uintptr_t)&x + k)` and `(T *)((uintptr_t)&x - k)`, for a constant `k`,
+built the chain. `typecast2t::do_simplify` now folds them to `(T *)((char *)&x +
+o)` when `x` is a symbol of fixed size and the address lands at byte `o` with
+`0 <= o < sizeof x`, and pushes the offset into a choice of such integers, so
+`(T *)((c ? x : y) + k)` folds per arm. Outside `x`, one past its end included,
+the integer can name another object in some layout, so the chain stays.
+Probe: N `struct S { int a; int b; }` globals with `b` set nondet, C blocks of
+`uintptr_t a = (uintptr_t)&g0;` and N - 1 `if (nondet_int()) a =
+(uintptr_t)&g_k;`, then `s += *(int *)(a + offsetof(struct S, b))`, the
+assertion and flags of the 2026-12-10 choice entry, two runs each, wall time
+master / change, N, C = 16, 4 / 16, 8 / 32, 8: 3.55 to 3.81 / 0.94 to 0.97 s,
+6.53 to 6.91 / 0.93 s, 38.8 to 39.9 / 2.11 to 2.21 s, all `VERIFICATION FAILED`
+both ways; `int_to_ptr` symbols 161 / 321 / 577 on master, 0 with the change.
+`q6_uintptr_offset_fold_formula` has 74 on master and 0 with the change.
+`q6_uintptr_offset_outside_fail` (`(int *)((uintptr_t)&a + 64)` may lie inside
+a following `int b[64]`) reports `VERIFICATION SUCCESSFUL`, a wrong verdict,
+when the bound on `o` is removed. `ctest -R` over the Q5/Q6, `uintptr`, `cast`
+and `github_9221` tests and the unit tests that build: all pass. `ctest -L
+'esbmc/'`, cut at the 10-minute cap after 1,301 tests, fails only the seven
+that fail the same way on the master binary (Boolector, 32-bit headers,
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`). Not done: Bitwuzla, SV-COMP,
+the full corpus, the Mode C proof. Q6's open part is now a non-constant offset,
+an offset from a pointer that is not an address of a symbol, and the layouts.
+
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
   each end below the next start. That is O(N log² N) comparators, and it

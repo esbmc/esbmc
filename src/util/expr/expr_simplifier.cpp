@@ -3905,6 +3905,81 @@ static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
   return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
 }
 
+/// (T *)((uintptr_t)&x + k) and (T *)((uintptr_t)&x - k), for a constant k,
+/// as (T *)((char *)&x + o) when the address lands at byte o inside x, so the
+/// object-by-address chain of convert_typecast_to_ptr is not built (plan §16,
+/// Q6). Outside x, one past its end included, the integer may name another
+/// object in some layout, which only the chain models, so that stays.
+static expr2tc fold_cast_of_address_offset(
+  const type2tc &type,
+  const typecast2t &addr,
+  const BigInt &k,
+  bool add)
+{
+  const unsigned width = config.ansi_c.pointer_width();
+  if (!is_pointer_type(addr.from) || addr.type->get_width() != width)
+    return expr2tc();
+
+  try
+  {
+    expr2tc root;
+    BigInt offset;
+    if (
+      !address_root_and_offset(addr.from, root, offset) || !is_symbol2t(root) ||
+      is_code_type(root))
+      return expr2tc();
+    const BigInt modulus = power(2, width);
+    BigInt at = (add ? offset + k : offset - k) % modulus;
+    if (at < 0)
+      at += modulus;
+    if (at >= type_byte_size(root->type, migrate_namespace_lookup))
+      return expr2tc();
+    const type2tc bytes = pointer_type2tc(get_uint8_type());
+    return typecast2tc(
+      type,
+      add2tc(
+        bytes,
+        typecast2tc(bytes, address_of2tc(root->type, root)),
+        constant_int2tc(ptraddr_type2(), at)));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
+/// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a and a constant
+/// k: folded when a is the integer of an address, or a choice of such
+/// integers, which the offset is pushed into.
+static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
+{
+  const bool add = is_add2t(simp);
+  const expr2tc &l = add ? to_add2t(simp).side_1 : to_sub2t(simp).side_1;
+  const expr2tc &r = add ? to_add2t(simp).side_2 : to_sub2t(simp).side_2;
+  const bool k_on_right = is_constant_int2t(r);
+  if (
+    config.ansi_c.cheri ||
+    simp->type->get_width() != config.ansi_c.pointer_width() ||
+    !(k_on_right || (add && is_constant_int2t(l))))
+    return expr2tc();
+  const expr2tc &a = k_on_right ? l : r;
+  const expr2tc &k = k_on_right ? r : l;
+  if (is_typecast2t(a))
+    return fold_cast_of_address_offset(
+      type, to_typecast2t(a), to_constant_int2t(k).value, add);
+  if (!is_if2t(a))
+    return expr2tc();
+  const if2t &ite = to_if2t(a);
+  const auto offset = [&](const expr2tc &arm) -> expr2tc {
+    if (add)
+      return add2tc(simp->type, arm, k);
+    return sub2tc(simp->type, arm, k);
+  };
+  const expr2tc choice = if2tc(
+    simp->type, ite.cond, offset(ite.true_value), offset(ite.false_value));
+  return fold_typecast_into_if(type, to_if2t(choice));
+}
+
 static expr2tc
 fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
 {
@@ -3912,6 +3987,8 @@ fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
     return fold_nested_typecast(type, to_typecast2t(simp));
   if (is_pointer_type(type) && is_if2t(simp) && is_bv_type(simp))
     return fold_typecast_into_if(type, to_if2t(simp));
+  if (is_pointer_type(type) && (is_add2t(simp) || is_sub2t(simp)))
+    return fold_cast_of_offset(type, simp);
   return expr2tc();
 }
 
