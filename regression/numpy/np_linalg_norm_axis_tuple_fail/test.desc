@@ -1,4 +1,4 @@
 CORE
 main.py
 --incremental-bmc
-^ERROR: ValueError: Duplicate axes not allowed in norm$
+^ERROR: ValueError: Duplicate axes given\.$

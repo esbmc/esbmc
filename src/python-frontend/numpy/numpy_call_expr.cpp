@@ -8823,18 +8823,24 @@ static norm_request parse_norm_request(const nlohmann::json &call)
       request.keepdims = kw["value"].value("value", nlohmann::json()) == true;
     else if (arg == "axis" && try_extract_numeric_constant(kw["value"], value))
       request.axis = value.int_value;
-    else if (
-      arg == "axis" && kw["value"].value("_type", "") == "Tuple" &&
-      kw["value"].value("elts", nlohmann::json::array()).size() == 2)
+    else if (arg == "axis" && kw["value"].value("_type", "") == "Tuple")
     {
-      const auto &axes = kw["value"]["elts"];
-      numeric_value first, second;
-      if (
-        !try_extract_numeric_constant(axes[0], first) ||
-        !try_extract_numeric_constant(axes[1], second))
+      std::vector<long long> axes;
+      for (const auto &axis : kw["value"]["elts"])
+      {
+        if (!try_extract_numeric_constant(axis, value))
+          throw std::runtime_error(
+            "TypeError: numpy.linalg.norm axis must contain constant "
+            "integers");
+        axes.push_back(value.int_value);
+      }
+      if (axes.size() == 1)
+        request.axis = axes[0];
+      else if (axes.size() == 2)
+        request.axes = {{axes[0], axes[1]}};
+      else
         throw std::runtime_error(
-          "TypeError: numpy.linalg.norm axis must contain constant integers");
-      request.axes = {{first.int_value, second.int_value}};
+          "ValueError: Improper number of dimensions to norm.");
     }
     else if (arg != "axis" || !kw["value"]["value"].is_null())
       throw std::runtime_error(
@@ -9075,13 +9081,11 @@ exprt numpy_call_expr::linalg_norm_axes(
   norm_order order,
   bool keepdims)
 {
-  if (rank != 2)
-    throw std::runtime_error(
-      "ValueError: Improper number of dimensions to norm");
+  // Two distinct axes in bounds leave rank 2.
   const long long first = checked_norm_axis(axes.first, rank);
   const long long second = checked_norm_axis(axes.second, rank);
   if (first == second)
-    throw std::runtime_error("ValueError: Duplicate axes not allowed in norm");
+    throw std::runtime_error("ValueError: Duplicate axes given.");
   // axis=(1, 0) takes the norm of the transpose, whose column sums are the
   // rows'.
   static const std::map<norm_order, norm_order> transposed = {
