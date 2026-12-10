@@ -40,6 +40,10 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
+> Phase 3, SV-COMP (§8.65, master `85749da12`, 900 s, one run per side): no
+> verdict flips and the incorrect count stays 22; 42 tasks solved off and 28
+> solved on at the limit (net -14 correct, all `false`), so the gate stays
+> unmet until that is shown to be noise.
 > Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
 > on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
 > code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
@@ -3451,12 +3455,41 @@ With §8.62 and §8.63, the C, C++ and Python suites have run under an
 assert-enabled build with the flag forced on under both Z3 and Bitwuzla. Not
 measured: SV-COMP. The Phase 3 gate stays unmet on it.
 
-### 8.65 Phase 3: SV-COMP run dispatched on master `85749da12`
+### 8.65 Phase 3: SV-COMP run, flag off against flag on, master `85749da12`
 
-`Run Benchexec`, mode Full, `svcomp27-freeze`, 900 s, validation off, on
-master, started 2026-12-05. Without the flag:
+`Run Benchexec`, mode Full, `svcomp27-freeze`, 900 s, validation off, one run
+per side, started 2026-12-05. Without the flag:
 https://github.com/esbmc/esbmc/actions/runs/47495421820. With
 `--field-sensitive-ssa` in `ESBMC_OPTS`:
-https://github.com/esbmc/esbmc/actions/runs/47495423634. Results are not in
-yet; the Phase 3 gate stays unmet on SV-COMP until the per-task diff is
-recorded here.
+https://github.com/esbmc/esbmc/actions/runs/47495423634.
+
+| | off | on |
+|---|---|---|
+| files | 41176 | 41176 |
+| correct (true / false) | 30423 (19899 / 10524) | 30409 (19899 / 10510) |
+| incorrect (true / false) | 22 (0 / 22) | 22 (0 / 22) |
+| unknown | 10731 | 10745 |
+| score | 49970 | 49956 |
+
+Per task, from the two job logs (all 41176 tasks matched by run set and
+name):
+
+- No task changes between `true` and `false`, and none changes from one wrong
+  verdict to another: the incorrect count stays 22. The logs carry no expected
+  verdict, so that the 22 are the same tasks is inferred from the counts and
+  from the absence of any solved-to-solved change, not read off.
+- 70 tasks change status, and every one has a `TIMEOUT` on one side: 42 solved
+  off and timed out on, 28 the other way. Net correct: -14, all `false`
+  (lost 26 false and 16 true, gained 12 false and 16 true).
+- Every changed task has its solved side between 590 s and 899 s of CPU, near
+  the 900 s limit. The same two runs swap 232 tasks between `OUT OF MEMORY`
+  and `TIMEOUT`, which shows the size of the run-to-run noise at this limit.
+- On the 30457 tasks solved with the same verdict on both sides, CPU is 639028
+  s off and 654282 s on (ratio 1.024); 334 of them take more than twice as
+  long and more than 10 s with the flag.
+
+Gate status: no verdict is wrong or flipped, so the soundness half holds on
+this run. The completeness half is not shown: the flag solves 14 fewer
+tasks at the limit, and one run per side cannot separate that from noise.
+SV-COMP stays unmet until a repeat of the "on" side, or the 14 net losses
+are run singly, shows they are noise.
