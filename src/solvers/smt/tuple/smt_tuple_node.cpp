@@ -291,20 +291,7 @@ smt_astt smt_tuple_node_flattener::tuple_array_of(
 
 smt_sortt smt_tuple_node_flattener::mk_struct_sort(const type2tc &type)
 {
-  if (is_array_type(type))
-  {
-    const array_type2t &arrtype = to_array_type(type);
-    assert(
-      !is_array_type(arrtype.subtype) &&
-      "Arrays dimensions should be flattened by the time they reach tuple "
-      "interface");
-    unsigned int dom_width = array_domain_width_or_word_size(arrtype);
-
-    return own_sort(new smt_sort(
-      SMT_SORT_ARRAY, type, dom_width, ctx->convert_sort(arrtype.subtype)));
-  }
-
-  return own_sort(new smt_sort(SMT_SORT_STRUCT, type));
+  return flattened_struct_sort(*ctx, type);
 }
 
 void smt_tuple_node_flattener::add_tuple_constraints_for_solving()
