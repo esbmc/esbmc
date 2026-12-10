@@ -5904,20 +5904,18 @@ that mutation and succeeds on the migrated code. `int_attr_numerator_fail` pins 
 char-storage site is not pinned by a test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against
 a base binary.
 
-## 142. `type_handler` scalar and str tests gain an IREP2 form (2026-12-10)
+## 142. The Python None-receiver guard reads the IREP2 type (2026-12-10)
 
-`type_handler::is_string_type` and `is_numeric_scalar_type` gain `type2tc` overloads with the same rules as the `typet`
-ones (array or pointer to char storage; float, bool, or a signed/unsigned bitvector of at least 16 bits). The two sites
-that classify an existing symbol before a branch-or-loop rebinding to a dynamically typed value,
-`declare_tag_for_binop_result` in `converter_stmt.cpp` and the `existing` check in `dynamic_type_handler.cpp`, now pass
-`migrate_symbol_type(*existing)`. The `typet` overloads stay for their other callers.
+`function_call_builder::raise_if_none_receiver` tested the receiver symbol's legacy type for a pointer, read the pointee
+tag from the legacy `symbol` type, and passed the legacy type to `is_string_type`. It now migrates the symbol type once:
+the pointer test, the pointee tag (`symbol_type2t::symbol_name`) and the `type2tc` `is_string_type` overload (§140) all
+read that value. The guard still fires for exactly the same receivers.
 
-Evidence, Z3: the new unit case compares the two forms on 14 types (char, char array, pointers, 8/16/32/64-bit ints,
-double, bool, empty) and passes. 74 `regression/python` tests matching `rebind|tagged|dynamic_type_` reached within the
-9-minute cap, none fail.
+Evidence, Z3: unit tests 1056/1056. Python regressions matching `none|optional|attr|Optional` and
+`github_3001|class_copy_none|maybe_none`: all pass except `irep2_only_class_attr_append` and `_fail`, which need
+`--bitwuzla` (not built here) and fail before reaching the change. `tagged_attr_store_nested` passes alone (135 s) and
+was killed for memory when run in parallel.
 
-Mutation check: making the `type2tc` `is_string_type` always false fails the unit case and makes the new
-`dynamic_type_str_rebind_binop_branch` (a str rebound to a tagged `x + x` under a branch) stop with the "rebinding ... is
-not yet supported" error; no existing test in the 198 `rebind|dynamic_type_scalar_tag_str|optional` tests failed under
-it. `dynamic_type_str_rebind_binop_branch_fail` pins a false assertion on the same program. The numeric half is pinned
-by the unit case only. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+Mutation check: no existing test pinned the `NoneType` guard, so four tests were added. Disabling the pointee-tag branch
+fails `none_receiver_instance_fail`; replacing the string test with `true` turns `none_receiver_str_fail` into a false
+VERIFICATION SUCCESSFUL. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
