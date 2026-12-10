@@ -8933,6 +8933,21 @@ static norm_value absolute_sum_extreme(
     exact};
 }
 
+static norm_value singular_matrix_norm(
+  const std::vector<std::vector<double>> &m,
+  norm_order order)
+{
+  if (
+    order != norm_order::l2 && order != norm_order::minus_two &&
+    order != norm_order::nuclear)
+    throw std::runtime_error("ValueError: Invalid norm order for matrices.");
+  const std::vector<double> singular = dense_spectrum::singular_values_of(m);
+  if (order == norm_order::nuclear)
+    return {std::accumulate(singular.begin(), singular.end(), 0.0), false};
+  return {
+    order == norm_order::minus_two ? singular.back() : singular.front(), false};
+}
+
 static norm_value
 matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
 {
@@ -8952,15 +8967,7 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
     const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
     return {(std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2, false};
   }
-  if (
-    order != norm_order::l2 && order != norm_order::minus_two &&
-    order != norm_order::nuclear)
-    throw std::runtime_error("ValueError: Invalid norm order for matrices.");
-  const std::vector<double> singular = dense_spectrum::singular_values_of(m);
-  if (order == norm_order::nuclear)
-    return {std::accumulate(singular.begin(), singular.end(), 0.0), false};
-  return {
-    order == norm_order::minus_two ? singular.back() : singular.front(), false};
+  return singular_matrix_norm(m, order);
 }
 
 // The norms along `axis` of a matrix: of each column for axis 0, of each row
@@ -9048,39 +9055,52 @@ exprt numpy_call_expr::linalg_norm(
     return symbolic_norm(call_["args"][0], request.order);
   }
   if (request.axes)
-  {
-    if (rank != 2)
-      throw std::runtime_error(
-        "ValueError: Improper number of dimensions to norm");
-    const long long first = checked_norm_axis(request.axes->first, rank);
-    const long long second = checked_norm_axis(request.axes->second, rank);
-    if (first == second)
-      throw std::runtime_error(
-        "ValueError: Duplicate axes not allowed in norm");
-    const exprt value = bounded_norm(matrix_norm(*m, request.order));
-    if (!request.keepdims)
-      return value;
-    return norm_array({{value}}, true);
-  }
+    return linalg_norm_axes(
+      *m, rank, *request.axes, request.order, request.keepdims);
   const long long axis = checked_norm_axis(request.axis, rank);
   if (rank == 2 && request.axis)
-  {
-    std::vector<exprt> norms;
-    for (const norm_value &norm : axis_norms(*m, axis, request.order))
-      norms.push_back(bounded_norm(norm));
-    if (!request.keepdims || axis == 0)
-      return norm_array({norms}, request.keepdims);
-    std::vector<std::vector<exprt>> column;
-    for (const exprt &norm : norms)
-      column.push_back({norm});
-    return norm_array(column, true);
-  }
+    return linalg_norm_axis(*m, axis, request.order, request.keepdims);
   const exprt value = bounded_norm(
     rank == 1 ? vector_norm(m->front(), request.order)
               : matrix_norm(*m, request.order));
   if (!request.keepdims)
     return value;
   return norm_array({{value}}, rank == 2);
+}
+
+exprt numpy_call_expr::linalg_norm_axes(
+  const std::vector<std::vector<double>> &matrix,
+  std::size_t rank,
+  const std::pair<long long, long long> &axes,
+  norm_order order,
+  bool keepdims)
+{
+  if (rank != 2)
+    throw std::runtime_error(
+      "ValueError: Improper number of dimensions to norm");
+  const long long first = checked_norm_axis(axes.first, rank);
+  const long long second = checked_norm_axis(axes.second, rank);
+  if (first == second)
+    throw std::runtime_error("ValueError: Duplicate axes not allowed in norm");
+  const exprt value = bounded_norm(matrix_norm(matrix, order));
+  return keepdims ? norm_array({{value}}, true) : value;
+}
+
+exprt numpy_call_expr::linalg_norm_axis(
+  const std::vector<std::vector<double>> &matrix,
+  long long axis,
+  norm_order order,
+  bool keepdims)
+{
+  std::vector<exprt> norms;
+  for (const norm_value &norm : axis_norms(matrix, axis, order))
+    norms.push_back(bounded_norm(norm));
+  if (!keepdims || axis == 0)
+    return norm_array({norms}, keepdims);
+  std::vector<std::vector<exprt>> column;
+  for (const exprt &norm : norms)
+    column.push_back({norm});
+  return norm_array(column, true);
 }
 
 // A rounded norm is within lapack_tolerance of the computed one; one every

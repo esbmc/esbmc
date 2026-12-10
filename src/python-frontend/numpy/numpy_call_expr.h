@@ -648,6 +648,17 @@ private:
   exprt symbolic_det(const std::vector<std::vector<exprt>> &m);
   exprt symbolic_norm(const nlohmann::json &arg, norm_order order);
   exprt linalg_norm(const std::function<void(nlohmann::json &)> &unwrap);
+  exprt linalg_norm_axes(
+    const std::vector<std::vector<double>> &matrix,
+    std::size_t rank,
+    const std::pair<long long, long long> &axes,
+    norm_order order,
+    bool keepdims);
+  exprt linalg_norm_axis(
+    const std::vector<std::vector<double>> &matrix,
+    long long axis,
+    norm_order order,
+    bool keepdims);
   exprt norm_array(const std::vector<std::vector<exprt>> &rows, bool as_matrix);
   exprt bounded_norm(const norm_value &norm);
   exprt linalg_solve(
