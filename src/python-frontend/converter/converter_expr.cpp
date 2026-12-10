@@ -2804,7 +2804,8 @@ exprt::operandst python_converter::presence_flag_clears(
     const std::string name = component.get_name().as_string();
     if (name.size() > 4 && name.compare(name.size() - 4, 4, "$set") == 0)
       clears.push_back(code_assignt(
-        member_exprt(dereference_exprt(self, clazz), name, bool_type()),
+        member_exprt(
+          python_expr::build_dereference(self, clazz), name, bool_type()),
         false_exprt()));
   }
   return clears;
