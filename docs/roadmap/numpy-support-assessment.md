@@ -47,7 +47,8 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
 > and `svd(hermitian=True, compute_uv=False)` supports the certified real
 > square path. The remaining list below is authoritative for the next work;
 > factors for hermitian SVD and the solver-limited decomposition gaps remain
-> open.
+> open. The norm lowering is split into focused helpers so the complexity gate
+> remains unchanged while preserving the same conversion contracts.
 
 ---
 
