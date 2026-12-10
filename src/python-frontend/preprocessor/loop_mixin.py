@@ -3182,7 +3182,20 @@ class LoopMixin:
         if isinstance(value, ast.Subscript):
             return self._create_subscript_annotation(value)
         if isinstance(value, ast.Call):
-            return self._create_annotation_from_call(value) or self._dict_copy_annotation(value)
+            return (self._create_annotation_from_call(value) or self._dict_copy_annotation(value)
+                    or self._returned_dict_annotation(value))
+        return None
+
+    def _returned_dict_annotation(self, call_node):
+        """The ``dict[K, V]`` return annotation of the function `call_node` calls,
+        else None. Without it the dict's keys are iterated untyped, and a str key
+        read from them is stored into another dict by its pointer."""
+        if not isinstance(call_node.func, ast.Name):
+            return None
+        ann = self.function_return_annotations.get(call_node.func.id)
+        if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
+                and ann.value.id == "dict"):
+            return copy.deepcopy(ann)
         return None
 
     def _copied_dict_name(self, call_node):
