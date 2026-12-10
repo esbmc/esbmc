@@ -662,6 +662,7 @@ private:
     const std::vector<std::vector<double>> &matrix,
     long long axis,
     norm_order order,
+    double power,
     bool keepdims);
   exprt norm_array(const std::vector<std::vector<exprt>> &rows, bool as_matrix);
   exprt bounded_norm(const norm_value &norm);

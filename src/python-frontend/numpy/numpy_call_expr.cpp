@@ -2031,6 +2031,7 @@ enum class norm_order
   positive_inf,
   negative_inf,
   frobenius,
+  power,
   other
 };
 
@@ -2044,8 +2045,10 @@ static bool is_numpy_inf_attr(const nlohmann::json &node)
          node["value"].value("id", std::string()) == "np";
 }
 
-// `ord` given as None, a string or a number; nullopt for anything else.
-static std::optional<norm_order> constant_norm_order(const nlohmann::json &node)
+// `ord` given as None, a string or a number, the number also in `power`;
+// nullopt for anything else.
+static std::optional<norm_order>
+constant_norm_order(const nlohmann::json &node, double &power)
 {
   if (node.value("_type", "") == "Constant" && node.contains("value"))
   {
@@ -2068,13 +2071,14 @@ static std::optional<norm_order> constant_norm_order(const nlohmann::json &node)
   numeric_value value;
   if (!try_extract_numeric_constant(node, value))
     return std::nullopt;
-  auto order = orders.find(to_double(value));
-  return order == orders.end() ? norm_order::other : order->second;
+  power = to_double(value);
+  auto order = orders.find(power);
+  return order == orders.end() ? norm_order::power : order->second;
 }
 
-static norm_order parse_norm_order(const nlohmann::json &node)
+static norm_order parse_norm_order(const nlohmann::json &node, double &power)
 {
-  if (const std::optional<norm_order> order = constant_norm_order(node))
+  if (const std::optional<norm_order> order = constant_norm_order(node, power))
     return *order;
 
   if (is_numpy_inf_attr(node))
@@ -8851,6 +8855,7 @@ namespace
 struct norm_request
 {
   norm_order order = norm_order::none;
+  double power = 0.0;
   std::optional<long long> axis;
   std::optional<std::pair<long long, long long>> axes;
   bool keepdims = false;
@@ -8861,13 +8866,13 @@ static norm_request parse_norm_request(const nlohmann::json &call)
 {
   norm_request request;
   if (call["args"].size() == 2)
-    request.order = parse_norm_order(call["args"][1]);
+    request.order = parse_norm_order(call["args"][1], request.power);
   for (const auto &kw : call.value("keywords", nlohmann::json::array()))
   {
     const std::string arg = kw.value("arg", "");
     numeric_value value;
     if (arg == "ord")
-      request.order = parse_norm_order(kw["value"]);
+      request.order = parse_norm_order(kw["value"], request.power);
     else if (arg == "keepdims")
       request.keepdims = kw["value"].value("value", nlohmann::json()) == true;
     else if (arg == "axis" && try_extract_numeric_constant(kw["value"], value))
@@ -8943,7 +8948,44 @@ static norm_value two_norm(const std::vector<double> &v)
   return {root, exact};
 }
 
-static norm_value vector_norm(const std::vector<double> &v, norm_order order)
+// NumPy's sum(|x|**p)**(1/p) of a vector, and for p = 0 its count of
+// non-zero entries. Each power, the root and 1/p are within an ulp u and n
+// non-negative terms sum within n u, so NumPy's value and this one are each
+// within (n + 4 + |ln sum|) u / |p| of the exact norm while every non-zero
+// term, the sum and the root are normal. A zero entry makes a negative
+// order's norm exactly 0.
+static norm_value power_norm(const std::vector<double> &v, double p)
+{
+  if (p == 0.0)
+    return {
+      static_cast<double>(v.size() - std::count(v.begin(), v.end(), 0.0)),
+      true};
+  bool normal = true;
+  std::vector<double> terms;
+  for (double x : v)
+  {
+    terms.push_back(std::pow(std::fabs(x), p));
+    normal = normal && (x == 0.0 || std::isnormal(terms.back()));
+  }
+  if (p < 0.0 && std::count(v.begin(), v.end(), 0.0) > 0)
+    return {0.0, true};
+  const double sum = std::accumulate(terms.begin(), terms.end(), 0.0);
+  if (sum == 0.0)
+    return {0.0, true};
+  const double value = std::pow(sum, 1.0 / p);
+  const double error =
+    (static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
+    (DBL_EPSILON / 2) / std::fabs(p);
+  if (
+    !normal || !std::isnormal(value) || sum > DBL_MAX / 2 ||
+    2.0 * error > lapack_tolerance)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm cannot bound this vector's power norm");
+  return {value, false};
+}
+
+static norm_value
+vector_norm(const std::vector<double> &v, norm_order order, double power)
 {
   if (order == norm_order::frobenius || order == norm_order::nuclear)
     throw std::runtime_error(
@@ -8962,6 +9004,10 @@ static norm_value vector_norm(const std::vector<double> &v, norm_order order)
     return {*std::max_element(magnitudes.begin(), magnitudes.end()), true};
   if (order == norm_order::negative_inf)
     return {*std::min_element(magnitudes.begin(), magnitudes.end()), true};
+  if (
+    order == norm_order::minus_one || order == norm_order::minus_two ||
+    order == norm_order::power)
+    return power_norm(v, power);
   throw std::runtime_error(
     "TypeError: numpy.linalg.norm order is not supported");
 }
@@ -9031,7 +9077,8 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
 static std::vector<norm_value> axis_norms(
   const std::vector<std::vector<double>> &m,
   long long axis,
-  norm_order order)
+  norm_order order,
+  double power)
 {
   std::vector<std::vector<double>> lines;
   for (std::size_t k = 0; k < (axis == 0 ? m.front().size() : m.size()); ++k)
@@ -9042,7 +9089,7 @@ static std::vector<norm_value> axis_norms(
   }
   std::vector<norm_value> norms;
   for (const auto &line : lines)
-    norms.push_back(vector_norm(line, order));
+    norms.push_back(vector_norm(line, order, power));
   return norms;
 }
 
@@ -9115,9 +9162,10 @@ exprt numpy_call_expr::linalg_norm(
       *m, rank, *request.axes, request.order, request.keepdims);
   const long long axis = checked_norm_axis(request.axis, rank);
   if (rank == 2 && request.axis)
-    return linalg_norm_axis(*m, axis, request.order, request.keepdims);
+    return linalg_norm_axis(
+      *m, axis, request.order, request.power, request.keepdims);
   const exprt value = bounded_norm(
-    rank == 1 ? vector_norm(m->front(), request.order)
+    rank == 1 ? vector_norm(m->front(), request.order, request.power)
               : matrix_norm(*m, request.order));
   if (!request.keepdims)
     return value;
@@ -9154,10 +9202,11 @@ exprt numpy_call_expr::linalg_norm_axis(
   const std::vector<std::vector<double>> &matrix,
   long long axis,
   norm_order order,
+  double power,
   bool keepdims)
 {
   std::vector<exprt> norms;
-  for (const norm_value &norm : axis_norms(matrix, axis, order))
+  for (const norm_value &norm : axis_norms(matrix, axis, order, power))
     norms.push_back(bounded_norm(norm));
   if (!keepdims || axis == 0)
     return norm_array({norms}, keepdims);
