@@ -180,6 +180,24 @@ static std::string get_classname_from_symbol_id(const std::string &symbol_id)
   return class_name;
 }
 
+/// The first ClassDef named @p name at any depth under @p node, or null.
+static nlohmann::json
+find_class_def(const nlohmann::json &node, const std::string &name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "ClassDef" &&
+    node.value("name", "") == name)
+    return node;
+  if (node.is_object() || node.is_array())
+    for (const auto &child : node)
+    {
+      nlohmann::json found = find_class_def(child, name);
+      if (!found.is_null())
+        return found;
+    }
+  return nlohmann::json();
+}
+
 // Does @p class_name, or any class it transitively derives from, define
 // __init__? Answers whether constructing it has observable effects; a class
 // with no __init__ anywhere has nothing to run, and has no constructor symbol
@@ -187,7 +205,10 @@ static std::string get_classname_from_symbol_id(const std::string &symbol_id)
 static bool
 class_defines_init(const nlohmann::json &ast, const std::string &class_name)
 {
-  const auto class_node = json_utils::find_class(ast["body"], class_name);
+  auto class_node = json_utils::find_class(ast["body"], class_name);
+  // A class defined in a function, which the module body does not list.
+  if (class_node == nlohmann::json())
+    class_node = find_class_def(ast, class_name);
   if (class_node == nlohmann::json())
     return false;
 
