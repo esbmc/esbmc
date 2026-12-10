@@ -738,7 +738,7 @@ private:
     std::vector<irep_idt> exception_list;
     const std::string tag = id2string(sym->id);
     exception_list.emplace_back(tag.substr(4)); // strip "tag-"
-    if (sym->get_type().id() == "struct")
+    if (is_struct_type(migrate_symbol_type(*sym)))
     {
       const struct_typet &st = to_struct_type(sym->get_type());
       const exprt &bases = static_cast<const exprt &>(st.find("bases"));

@@ -412,7 +412,7 @@ bool goto_convertt::try_inline_pure_call(
   exprt &out)
 {
   const exprt &value = fsym.get_value();
-  if (!value.is_code() || fsym.get_type().id() != "code")
+  if (!value.is_code() || !is_code_type(migrate_symbol_type(fsym)))
     return false;
 
   std::vector<const codet *> stmts;
@@ -1010,7 +1010,7 @@ bool goto_convertt::summarize_pure_call(
   summary_reject_reasons.erase(site);
 
   const exprt &value = fsym.get_value();
-  if (!value.is_code() || fsym.get_type().id() != "code")
+  if (!value.is_code() || !is_code_type(migrate_symbol_type(fsym)))
     return false;
 
   const code_typet &ftype = to_code_type(fsym.get_type());
