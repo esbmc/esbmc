@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-10, R54 residual recorded; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-10, R157 fixed; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -47,9 +47,9 @@ traced out of this subsystem into `src/pointer-analysis`.
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
-- Found 2026-12-10, not fixed: a false `invalid pointer` for `(T *)((uintptr_t)&x
+- Found 2026-12-10 and fixed as R157: a false `invalid pointer` for `(T *)((uintptr_t)&x
   + (i & m))` in default configuration, from the value set's `bitand` arm (§16
-  Q6, bounded-offset entry).
+  Q6, bounded-offset entry; §15 M9 (R157)).
 
 Three identifiers each name two rows. **R37** has an "Open" row and a later
 "FIXED" row; the fixed one is current (`ptr_rel_huge_object` is CORE). **R50**
@@ -938,6 +938,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R154** | **High (false FAILED and false SUCCESSFUL, default configuration, C++)** — R65's `$vector-cmp$` residual, §15 M9 (R154); **FIXED**, same entry | **A vector comparison's operand temporary was static in a mem-initializer.** `get_vector_comparison` binds an operand that is not a symbol or constant to a temporary declared in `current_block`, and a mem-initializer has none, so the temporary had static lifetime. `M(int n) : m(splat(n) == (n > 0 ? g(n - 1) : splat(n + 1)))`, with `g` constructing an `M`, read the recursive call's lhs: `g(1)` gave all ones where the program gives zero. | `get_vector_comparison`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/vector_cmp_mem_init_recursive{,_fail}` | — | **Fixed**: the operands are bound to locals of a statement expression, as R65 does for placement new. **Residual**: a compound literal in a mem-initializer is also static, and is initialised once from the parameter: `M(int n) : m(((struct P){n}).a) {}` with `assert(M(3).m == 3)` is a false FAILED. Closed by R156. |
 | **R155** | **Medium–High (no verdict, default configuration)** — found gating R154, §15 M9 (R154); **FIXED**, same entry | **A vector member read by type aborted the counterexample.** `get_by_type` had no vector case, so a failing trace that read a vector member of a struct symbol (`x.m = v;` with `struct M { v4si m; }`) aborted with "Unimplemented type'd expression (7) in smt get" and printed no verdict. | `get_by_type`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/vector_member_trace{,_fail}` | — | **Fixed**: a vector is read through `get_by_ast`, which has a vector case since R60. |
 | **R156** | **High (false FAILED, default configuration, C++)** — R154's residual, §15 M9 (R156); **FIXED**, same entry | **A compound literal in a mem-initializer was static.** The `CompoundLiteralExpr` case took a literal with no `current_block` to be at file scope, and a mem-initializer has none, so the literal got static lifetime and its initializer ran once at program start, from an unconstrained parameter. `M(int n) : m(((struct P){n, n + 1}).a)` gave `M(3).m` any value. The error is in the over-approximating direction, so the `_fail` half passes on master too. | `get_expr` (`CompoundLiteralExprClass`), `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/compound_literal_mem_init{,_fail}` | — | **Fixed**: while a constructor's initializers are converted, such a literal is bound to a local of a statement expression, as R154 binds vector operands. A static local's initializer keeps its static literal. |
+| **R157** | **Medium (false FAILED, default configuration)** — found under §16 Q6, bounded-offset entry; §15 M9 (R157); **FIXED**, same entry | **A mask constant counted as a pointer.** The `bitor`/`bitand`/`bitxor` arm of `get_value_set_rec` read its operands under a dereference, so the constant `8` in `i & 8` became `invalid`. `retire_objectless_operand` only retires a set that is all `unknown`, so in `(uintptr_t)g + (i & 8)` both operands kept objects, the add fell through to `unknown`, and `*(int *)` of the sum reported `invalid pointer`. | `get_value_set_rec`, `src/pointer-analysis/value_set.cpp`; `regression/esbmc/q6_uintptr_bitand_offset{,_fail}`, `q6_uintptr_bitand_wild_fail` | — | **Fixed**: the operands are read as free-standing values, as the add arm reads its own, so a constant adds nothing. A wild `(int *)(i | 16)` still reports `invalid pointer`. |
 
 ---
 
@@ -13023,6 +13024,32 @@ blocks or captured statements must also name their records (e.g. through
 `DeclContext::getNonClosureAncestor`) and expect VERIFICATION FAILED. `ctest -R`
 over R54's tests and these two: 12 of 12 pass. Not run: Bitwuzla, SV-COMP.
 
+### M9 (R157) — 2026-12-10, a bitwise mask made an address unknown
+
+Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `55e4dd5c5`.
+The `bitor`/`bitand`/`bitxor` arm of `get_value_set_rec` read its operands with
+`under_deref` left at its default, so a constant operand became `invalid`, and
+the enclosing add could not retire the operand: `(uintptr_t)g + (i & 8)` lost
+`g`. **Fixed** by reading both operands with `under_deref = false`, as the add
+arm does. The empty set this could leave is not reachable: a non-constant
+operand that is not a pointer yields `unknown`, and two constants fold first.
+
+| Test | master | fix |
+|---|---|---|
+| `q6_uintptr_bitand_offset` | FAILED (`invalid pointer`) | SUCCESSFUL |
+| `q6_uintptr_bitand_offset_fail` | FAILED (`invalid pointer`) | FAILED (`array bounds violated`) |
+| `q6_uintptr_bitand_wild_fail` | FAILED (`invalid pointer`) | FAILED (`invalid pointer`) |
+
+The first two fail their regexes on master. The plan's struct shape
+(`*(int *)((uintptr_t)&g + (i & 8))`, `struct { int a[4]; int b; } g`) is
+SUCCESSFUL both ways, because the cast fold hides it. `ctest -R` over `q5_`,
+`q6_`, `uintptr`, `intptr`, `bitwise`, `align`, `value_set` and `cast`: 326
+regression tests pass, 6 skipped, two unit tests not built. `ctest -L
+'esbmc/'`, cut at the 10-minute cap after 1,055 passes, fails only
+`02_eureka23`, `builtin_clzg_ctzg`, `bundled_headers_from_vfs` and
+`gcc_popcount_01`, which fail the same way with the master binary. Not run:
+Bitwuzla, SV-COMP, the Mode C proof.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -14741,7 +14768,7 @@ Formula count, not wall time: `q6_uintptr_table_symidx_formula` (two-element
 table of `&arr[0]` and `&arr[i]`, four reads and casts) has 41 `int_to_ptr`
 lines on master and 0 with the change, and fails its regex on master.
 `q6_uintptr_table_symidx{,_fail}` keep their verdicts on both;
-`q6_uintptr_table_symidx_stale_fail` (`i` reassigned after the store) keeps
+`q6_uintptr_table_member_stale_fail` (`i` reassigned after the store) keeps
 FAILED. The 86 tests matching `q6_|q5_|ptr_roundtrip|ptr_int|intptr|github_9221|
 github_9785_(push|formula)|github_2673` pass; `ctest -L 'esbmc/'`, cut at the
 10-minute cap after 847 passes, fails only `02_eureka23` and `gcc_popcount_01`,
@@ -14887,7 +14914,8 @@ master for that reason too), but not where the cast is of an integer the fold
 does not see through: `uintptr_t a = (uintptr_t)g + (i & 8); a = a + 0; int *q
 = (int *)(a | 0); *q = 0;` for `int g[4]` is still `VERIFICATION FAILED`, and
 is `VERIFICATION SUCCESSFUL` with `4 * (i % 3)` in place of `i & 8`. Not done:
-Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the value-set fix.
+Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the value-set fix. The
+value-set fix is R157 (§15 M9 (R157)).
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

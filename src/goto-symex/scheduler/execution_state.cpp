@@ -1308,7 +1308,11 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
   if (size == 0 || (element != root->type && size != 1))
     return expr2tc();
   const type2tc index = get_int64_type();
-  expr2tc offset = pointer_offset2tc(index, to_dereference2t(root).value);
+  // The solver encodes an offset at the address width, whatever its type.
+  expr2tc offset = typecast2tc(
+    index,
+    pointer_offset2tc(
+      get_int_type(config.ansi_c.address_width), to_dereference2t(root).value));
   cur_state->rename(offset);
   if (element != root->type)
     return type_byte_size(root->type) == 0

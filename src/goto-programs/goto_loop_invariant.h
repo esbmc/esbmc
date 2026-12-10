@@ -121,9 +121,6 @@ protected:
   // Extract loop assigns targets from LOOP_INVARIANT instructions
   std::vector<expr2tc> extract_loop_assigns(const loopst &loop);
 
-  /** Collect all symbol names reachable from an expression tree. */
-  static void collect_symbols(const expr2tc &expr, std::set<irep_idt> &symbols);
-
   /**
    * Collect DECL/FUNCTION_CALL instructions immediately before LOOP_INVARIANT
    * that define temporaries used in the invariant.  Remove them from the GOTO
