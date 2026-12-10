@@ -332,6 +332,9 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(stored_fp_bits, [this](const auto &kv) {
     return kv.second.second >= ctx_level;
   });
+  std::erase_if(int_mode_fp_bits_of, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   std::erase_if(
     flattened, [this](const auto &kv) { return kv.second.level >= ctx_level; });
   for (auto &[value, flattens] : flattened_values)
@@ -489,6 +492,16 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
 
   if (auto it = fp_bits.find(side2); it != fp_bits.end())
     fp_bits.insert({side1, {it->second.first, ctx_level}});
+
+  if (is_floatbv_type(eq.side_1))
+  {
+    const unsigned width = eq.side_1->type->get_width();
+    if (
+      auto it = int_mode_fp_bits_of.find({side2, width});
+      it != int_mode_fp_bits_of.end())
+      int_mode_fp_bits_of.insert(
+        {{side1, width}, {it->second.first, ctx_level}});
+  }
 
   if (
     is_symbol2t(eq.side_1) && is_with2t(eq.side_2) && is_array_type(eq.side_1))
@@ -1137,7 +1150,17 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
             bounds = ir_ieee_api->apply_ieee754_rtz_enclosure(
               sqrt_pos, lo_r, hi_r, fbv_type);
 
-          smt_astt sqrt_result = mk_ite(op_nonneg, sqrt_pos, sqrt_nan);
+          // is_int over a symbolic square root stalls Z3, so only a
+          // constant operand is checked for a perfect square.
+          smt_astt sqrt_is_int =
+            is_constant_floatbv2t(to_ieee_sqrt2t(expr).value)
+              ? mk_isint(sqrt_pos)
+              : nullptr;
+          smt_astt sqrt_result = mk_ite(
+            op_nonneg,
+            ir_ieee_api->round_to_format(
+              sqrt_pos, sqrt_is_int, {}, fbv_type, rounding_mode),
+            sqrt_nan);
           smt_astt map_lo = mk_ite(op_nonneg, bounds.first, sqrt_result);
           smt_astt map_hi = mk_ite(op_nonneg, bounds.second, sqrt_result);
           ir_ieee_api->store_interval(sqrt_result, map_lo, map_hi);

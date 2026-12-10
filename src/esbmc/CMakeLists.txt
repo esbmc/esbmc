@@ -90,6 +90,7 @@ if(MSVC)
   # default is 1MB, so deeply nested expressions overflow sooner still. The
   # reserve is address space, committed on demand.
   target_link_options(esbmc PRIVATE /STACK:536870912)
+  target_sources(esbmc PRIVATE esbmc.manifest)
 endif()
 # mimalloc (when ENABLE_MIMALLOC resolved to a target): MI_OVERRIDE makes it
 # replace the global allocator for the whole executable, speeding the

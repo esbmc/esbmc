@@ -1,4 +1,5 @@
 #include <solvers/smt/smt_solver.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/expr/type_byte_size.h>
 #include <functional>
 #include <map>
@@ -649,7 +650,10 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
     (is_signedbv_type(new_from) || is_unsignedbv_type(new_from)))
   {
     // Fall back to value-based conversion instead of bit-pattern conversion
-    return convert_ast(typecast2tc(to_type, new_from));
+    smt_astt fp = convert_ast(typecast2tc(to_type, new_from));
+    int_mode_fp_bits_of.insert(
+      {{fp, to_type->get_width()}, {convert_ast(new_from), ctx_level}});
+    return fp;
   }
 
   // from bitvectors should go through the fp api
@@ -809,6 +813,46 @@ static bool is_vector_bitcast(const type2tc &from, const type2tc &to)
          !is_structure_type(from) && !is_structure_type(to);
 }
 
+/** The bits of the real-encoded float @p from, as an unsigned integer. A
+ *  real carries no bit pattern, so only a constant's bits are known; any
+ *  other float gets unconstrained bits, the same for every read of it. */
+smt_astt smt_solver_baset::int_mode_fp_bits(const expr2tc &from)
+{
+  if (is_constant_floatbv2t(from))
+    return mk_smt_int(to_constant_floatbv2t(from).value.pack());
+
+  smt_astt fp = convert_ast(from);
+  const unsigned width = from->type->get_width();
+  if (
+    auto it = int_mode_fp_bits_of.find({fp, width});
+    it != int_mode_fp_bits_of.end())
+    return it->second.first;
+
+  smt_astt zero = mk_smt_int(BigInt(0));
+  smt_astt bits = mk_fresh(mk_int_sort(), "int_mode_fp_bits::", nullptr);
+  assert_ast(mk_le(zero, bits));
+  assert_ast(mk_lt(bits, mk_smt_int(BigInt::power2(width))));
+
+  // Unless the float is a NaN, its sign and whether it is zero still show in
+  // the bits: the sign bit, and a zero magnitude (#2579).
+  smt_astt sign_bit = mk_smt_int(BigInt::power2(width - 1));
+  smt_astt negative = ir_ieee_api->is_negative(fp);
+  smt_astt sign_set = mk_le(sign_bit, bits);
+  smt_astt is_zero = mk_eq(fp, get_zero_real());
+  smt_astt zero_magnitude = mk_eq(mk_mod(bits, sign_bit), zero);
+  smt_astt facts = mk_and(
+    mk_and(mk_implies(negative, sign_set), mk_implies(sign_set, negative)),
+    mk_and(
+      mk_implies(is_zero, zero_magnitude),
+      mk_implies(zero_magnitude, is_zero)));
+  if (smt_astt nan = ir_ieee_api->get_nan_pred(fp))
+    facts = mk_implies(mk_not(nan), facts);
+  assert_ast(facts);
+
+  int_mode_fp_bits_of.insert({{fp, width}, {bits, ctx_level}});
+  return bits;
+}
+
 /** The --ir leg of convert_bitcast to an integer type. Null when bits need
  *  no reinterpreting in integer mode. */
 smt_astt smt_solver_baset::convert_int_mode_bitcast_to_bv(
@@ -818,20 +862,22 @@ smt_astt smt_solver_baset::convert_int_mode_bitcast_to_bv(
   if (!int_encoding)
     return nullptr;
 
-  // Fixed- and floating-point values are real-encoded: cast by value.
-  if (is_fixedbv_type(from) || is_floatbv_type(from))
+  // Fixed-point values are real-encoded: cast by value.
+  if (is_fixedbv_type(from))
     return convert_ast(typecast2tc(to_type, from));
 
   const unsigned width = to_type->get_width();
+  const bool is_float = is_floatbv_type(from);
   if (
-    !is_bv_type(from) || from->type->get_width() != width ||
-    is_signedbv_type(from) == is_signedbv_type(to_type))
+    !is_float && (!is_bv_type(from) || from->type->get_width() != width ||
+                  is_signedbv_type(from) == is_signedbv_type(to_type)))
     return nullptr;
 
   // A typecast would keep the value; a bitcast reads the low bits, which
   // SMT-LIB's Euclidean mod gives as an unsigned value.
   smt_astt modulus = mk_smt_int(BigInt::power2(width));
-  smt_astt low_bits = mk_mod(convert_ast(from), modulus);
+  smt_astt low_bits =
+    mk_mod(is_float ? int_mode_fp_bits(from) : convert_ast(from), modulus);
   if (!is_signedbv_type(to_type))
     return low_bits;
   return mk_ite(

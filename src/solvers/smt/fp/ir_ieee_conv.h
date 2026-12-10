@@ -4,6 +4,7 @@
 #include <solvers/smt/smt_ast.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_type.h>
+#include <initializer_list>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -79,6 +80,11 @@ public:
   /** Integer-encoding path for ieee_fma (fused multiply-add). */
   smt_astt encode_ieee_fma(const expr2tc &expr);
 
+  /** Integer-encoding path for a floatbv-to-floatbv cast. Rounds a narrowing
+   *  cast (double to float) under --ir-ieee; returns nullptr for any other
+   *  cast, format or rounding mode, which then keeps the exact value. */
+  smt_astt encode_fp_narrowing(const typecast2t &cast);
+
   /** Encode ieee_rem2t (IEEE 754 remainder, C's remainder()). Exact, so no
    *  rounding, enclosure or flush; r is pinned as x - n*y through a fresh
    *  integer n nearest x/y, even on ties. */
@@ -148,6 +154,19 @@ public:
     smt_astt outer,
     smt_astt inner,
     smt_astt guard);
+
+  /** The value of an operation whose exact real result is `exact`: a fresh
+   *  real within the rounding enclosure of the subnormal-flushed `exact`, of
+   *  the same sign, and equal to it when it is zero, infinite, the value of
+   *  one of `operands` (negated or not), or an integer in the significand
+   *  range.
+   *  `exact_is_int` (may be nullptr) implies that `exact` is an integer. */
+  smt_astt round_to_format(
+    smt_astt exact,
+    smt_astt exact_is_int,
+    std::initializer_list<smt_astt> operands,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode);
 
   /** Interval-lifted RNE enclosure helper.
    *  Input: exact real result and pre-computed interval endpoints [lo_r, hi_r].
