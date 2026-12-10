@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-09; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-10; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14682,6 +14682,36 @@ to 0), same flags and `--no-slice`, wall time, one run each, N, C = 16, 4 / 16,
 (that run reported `VERIFICATION FAILED`), so compare the times, not the
 verdicts. No engine change. Q6's open part is the casts of integers that are not
 a table read, and the layouts. Not done: Bitwuzla, SV-COMP, the corpus.
+
+**The fold, widened to a choice of addresses (2026-12-10, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `87ca24371`).** An
+integer picked by `c ? (uintptr_t)&x : (uintptr_t)&y`, or by an `if`/`else`
+that assigns one address on each path (the phi has the same `if`), was not
+carried, so `(T *)a` built the chain. `propagated_value` now carries an `if`
+whose arms are each a carried `(uintptr_t)` read or a propagatable cast of an
+address, `has_usable_constant` checks the currency of each arm, and
+`(T *)(c ? x : y)` simplifies to `c ? (T *)x : (T *)y` when both arms fold.
+Probe: N `int` globals set nondet, C blocks of `uintptr_t a = (uintptr_t)&g0;`
+followed by N - 1 `if (nondet_int()) a = (uintptr_t)&g_k;`, then `s += *(int
+*)a`, `s != 123456789 || nondet_int()` asserted, flags of section 16.6 with
+`--no-slice`, two runs each, wall time master / change, N, C = 16, 4 / 16, 8 /
+32, 8: 1.51 to 1.56 / 0.76 to 0.85 s, 6.16 to 6.45 / 0.76 to 0.77 s, 33.7 to
+35.1 / 1.63 to 1.70 s, all `VERIFICATION FAILED` both ways; `int_to_ptr`
+symbols 161 / 321 / 577 on master, 0 with the change.
+`q6_uintptr_choice_fold_formula` has 57 on master and 0 with the change, and
+fails its regex on master. `q6_uintptr_choice_stale_fail` (the pointer arm
+reassigned after the cast) reports `VERIFICATION SUCCESSFUL`, a wrong verdict,
+when the per-arm currency check is removed. `ctest -R` over `q6_|q5_|
+ptr_roundtrip|ptr_int|intptr|github_9221|github_9785_(push|formula)|
+github_2673|struct_arm|uintptr|cast`: all pass apart from two skipped and two
+unbuilt unit tests (21 of 21 `typecast` pass once built). `ctest -L 'esbmc/'`,
+cut at the 10-minute cap after 1,303 tests, fails only `02_eureka23`,
+`gcc_popcount_01`, `github_10913{,_two_inputs}` (need Boolector),
+`builtin_clzg_ctzg`, `bundled_headers_from_vfs`, `github_10789_overflow_32` (no
+32-bit headers here) and `github_11421_fail`; each fails the same way on the
+master binary. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C proof.
+Q6's open part is still integers with arithmetic between the casts, and the
+layouts.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
