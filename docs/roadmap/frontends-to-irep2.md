@@ -5937,7 +5937,23 @@ VERIFICATION FAILED. Disabling the branch entirely changes no verdict, because t
 so the branch's selection is not pinned, only its size. Not run: SV-COMP, other solvers, the full suite, GOTO output
 diff against a base binary.
 
-## 144. The Python list-extend string test reads the IREP2 type (2026-12-10)
+## 144. Four goto-programs symbol-type tests read the IREP2 type (2026-12-10)
+
+`try_inline_pure_call` and `summarize_pure_call` tested `fsym.get_type().id() != "code"`; they now test
+`!is_code_type(migrate_symbol_type(fsym))`. `resolve_class_type` (`destructor.cpp`) and the `std::bad_cast` lookup in
+`remove_exceptions.cpp` tested a type symbol's legacy id for `"struct"`; they now test `is_struct_type(migrate_symbol_type(..))`.
+The struct sites still read the legacy type afterwards, for `methods` and `bases`, which IREP2 struct types do not store.
+
+Evidence, Z3: unit tests 1058/1058; `esbmc-cpp/destructors` and `esbmc-cpp/try_catch` 206/206; tests matching
+`quantif|forall|exists|inline` 113/114. The one failure, `goto-transcoder/cbmc_kani_forall_tuple_fail` (Z3 error while
+building the trace), fails identically on unchanged `origin/master`.
+
+Mutation check: inverting the two `goto_sideeffects.cpp` predicates fails five `regression/z3/github_6154_*` tests.
+Inverting the `destructor.cpp` and `remove_exceptions.cpp` predicates fails none of the 206 destructor and try/catch tests,
+and a `catch (std::exception &)` handler for a failing `dynamic_cast<T&>` still passes under the mutation, so those two
+sites are not pinned by any test and no test was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff.
+
+## 145. The Python list-extend string test reads the IREP2 type (2026-12-10)
 
 `python_list::build_extend_list_call` decided whether `other_list` is a string with `type().is_array()` /
 `is_pointer()` and `is_char_storage(subtype())` on the legacy type. It now migrates the type once and applies

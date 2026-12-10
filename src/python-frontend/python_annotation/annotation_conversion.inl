@@ -2714,6 +2714,35 @@ static std::size_t name_store_count(const Json &node, const std::string &name)
   return stores;
 }
 
+/// Whether `arg` is a result of the function `func`: a call of it, or a name
+/// that `body` binds once, to such a call.
+template <class Json>
+static bool
+is_own_result(const Json &arg, const std::string &func, const Json &body)
+{
+  const auto calls_func = [&func](const Json &e) {
+    return e.is_object() && e.value("_type", std::string()) == "Call" &&
+           e["func"].value("id", std::string()) == func;
+  };
+  if (calls_func(arg))
+    return true;
+  const std::string name = arg.value("id", std::string());
+  if (
+    arg.value("_type", std::string()) != "Name" ||
+    name_store_count(body, name) != 1)
+    return false;
+  for (const Json &stmt : body)
+  {
+    const Json &target =
+      stmt.contains("targets") ? stmt["targets"][0] : stmt.value("target", Json());
+    if (
+      target.is_object() && target.value("id", std::string()) == name &&
+      stmt.contains("value"))
+      return calls_func(stmt["value"]);
+  }
+  return false;
+}
+
 /// Whether `operand` is a NumPy array: a constructor or sized random call, or
 /// a name annotated as the list such a call is.
 template <class Json>
@@ -7188,17 +7217,21 @@ bool python_annotation<Json>::annotate_from_call_sites(
   const std::set<std::string> &top_level_funcs)
 {
   const bool has_unresolved = types.erase(unresolved_arg_type()) != 0;
+  const bool has_own_result = types.erase(own_result_arg_type()) != 0;
   if (types.size() != 1)
     return false;
   const Json unannotated = param;
   add_parameter_annotation(param, *types.begin());
-  if (!has_unresolved)
+  if (!has_unresolved && !has_own_result)
     return true;
 
   std::map<std::pair<std::string, size_t>, std::set<std::string>> rechecked;
   std::set<std::pair<std::string, size_t>> dynamically_typed;
   collect_function_call_arg_types(
     root, rechecked, top_level_funcs, dynamically_typed);
+  // An own result is typed by the function's return, which is inferred only
+  // once its parameters are annotated (#8918).
+  rechecked[key].erase(own_result_arg_type());
   if (rechecked[key] == types)
     return true;
   param = unannotated;
@@ -7251,6 +7284,14 @@ void python_annotation<Json>::collect_function_call_arg_types(
           }
 
           std::string arg_type = get_argument_type(arg_node);
+          if (
+            (arg_type.find("Any") != std::string::npos || arg_type == "list" ||
+             arg_type == "dict" || arg_type == "set") &&
+            is_own_result(arg_node, func_name, enclosing_scope_body))
+          {
+            param_types[{func_name, i}].insert(own_result_arg_type());
+            continue;
+          }
           // Ambiguous / under-specified types: NoneType is `bool*` in the
           // operational model (issue #3796) and Any leaves the type
           // uninformative; both would lock in a misleading annotation for
