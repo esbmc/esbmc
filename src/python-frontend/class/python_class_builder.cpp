@@ -514,6 +514,9 @@ void python_class_builder::gen_ctor(bool has_ud_base, struct_typet &st)
       body.copy_to_operands(assign);
     }
   conv_.current_func_name_ = saved_func;
+  for (const exprt &clear :
+       python_converter::presence_flag_clears(st, symbol_expr(self_sym)))
+    body.copy_to_operands(clear);
 
   symbolt ctor = conv_.create_symbol(
     mod, conv_.current_class_name_, sid.to_string(), loc, f);

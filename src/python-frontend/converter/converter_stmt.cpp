@@ -9654,6 +9654,7 @@ void python_converter::store_compound_result(
   }
 
   mark_augassign_list_escaped(lhs, rhs);
+  set_presence_flag(lhs, target, target_block);
   target_block.copy_to_operands(get_compound_store(lhs, rhs, loc));
 }
 

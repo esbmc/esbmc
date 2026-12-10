@@ -3473,14 +3473,19 @@ private:
   std::string user_class_of(const typet &type);
   void
   add_presence_flags(const nlohmann::json &class_node, struct_typet &clazz);
+  std::vector<std::string>
+  outside_stored_class_attrs(const nlohmann::json &class_node) const;
   exprt presence_flag_of(const exprt &member) const;
   void clear_presence_flags(const code_typet &type, exprt &body) const;
+  static exprt::operandst
+  presence_flag_clears(const struct_typet &clazz, const exprt &self);
   exprt
   guard_presence_flagged_read(const nlohmann::json &element, const exprt &expr);
   void set_presence_flag(
     const exprt &lhs,
     const nlohmann::json &ast_node,
-    codet &target_block) const;
+    codet &target_block);
+  exprt read_unless_shadowed(const exprt &member, const exprt &flag);
   void reject_attribute_added_on_some_paths(
     const std::string &receiver,
     const std::string &class_name,
