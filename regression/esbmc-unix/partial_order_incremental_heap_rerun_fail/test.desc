@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check-only --incremental-bmc
+W/W data race on symex_dynamic::
+^VERIFICATION FAILED$
