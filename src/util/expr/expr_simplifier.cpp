@@ -3905,24 +3905,24 @@ static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
   return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
 }
 
-/// An upper bound \p hi on the bit-vector \p e, which is then known to lie in
-/// [0, hi] without wrapping: built from non-negative constants, `%` and `&`
+/// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
+/// in them without wrapping: built from non-negative constants, `%` and `&`
 /// by a constant, and `+`, `*` and casts of operands so bounded. False when
-/// no such bound is known.
-static bool non_negative_bound(const expr2tc &e, BigInt &hi)
+/// no such bounds are known.
+static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
 {
   if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
     return false;
   const unsigned width = e->type->get_width();
   const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
-  BigInt a, b;
+  BigInt alo, ahi, blo, bhi;
   switch (e->expr_id)
   {
   case expr2t::constant_int_id:
-    hi = to_constant_int2t(e).value;
+    lo = hi = to_constant_int2t(e).value;
     return hi >= 0 && hi <= max;
   case expr2t::typecast_id:
-    return non_negative_bound(to_typecast2t(e).from, hi) && hi <= max;
+    return non_negative_bound(to_typecast2t(e).from, lo, hi) && hi <= max;
   case expr2t::modulus_id:
   {
     const modulus2t &mod = to_modulus2t(e);
@@ -3930,29 +3930,33 @@ static bool non_negative_bound(const expr2tc &e, BigInt &hi)
       !is_constant_int2t(mod.side_2) ||
       to_constant_int2t(mod.side_2).value <= 0)
       return false;
+    lo = 0;
     hi = to_constant_int2t(mod.side_2).value - 1;
     // A signed dividend may be negative, and so may its remainder.
-    return is_unsignedbv_type(e) || non_negative_bound(mod.side_1, a);
+    return is_unsignedbv_type(e) || non_negative_bound(mod.side_1, alo, ahi);
   }
   case expr2t::bitand_id:
   {
     const bitand2t &band = to_bitand2t(e);
-    return non_negative_bound(band.side_1, hi) ||
-           non_negative_bound(band.side_2, hi);
+    lo = 0;
+    return non_negative_bound(band.side_1, alo, hi) ||
+           non_negative_bound(band.side_2, alo, hi);
   }
   case expr2t::add_id:
     if (
-      !non_negative_bound(to_add2t(e).side_1, a) ||
-      !non_negative_bound(to_add2t(e).side_2, b))
+      !non_negative_bound(to_add2t(e).side_1, alo, ahi) ||
+      !non_negative_bound(to_add2t(e).side_2, blo, bhi))
       return false;
-    hi = a + b;
+    lo = alo + blo;
+    hi = ahi + bhi;
     return hi <= max;
   case expr2t::mul_id:
     if (
-      !non_negative_bound(to_mul2t(e).side_1, a) ||
-      !non_negative_bound(to_mul2t(e).side_2, b))
+      !non_negative_bound(to_mul2t(e).side_1, alo, ahi) ||
+      !non_negative_bound(to_mul2t(e).side_2, blo, bhi))
       return false;
-    hi = a * b;
+    lo = alo * blo;
+    hi = ahi * bhi;
     return hi <= max;
   default:
     return false;
@@ -3970,10 +3974,10 @@ static expr2tc position_in_object(
 {
   if (!is_constant_int2t(k))
   {
-    BigInt hi;
+    BigInt lo, hi;
     if (
-      !non_negative_bound(k, hi) || offset >= size ||
-      (add ? offset + hi >= size : hi > offset))
+      !non_negative_bound(k, lo, hi) ||
+      (add ? offset + hi >= size : hi > offset || offset - lo >= size))
       return expr2tc();
     const expr2tc o = constant_int2tc(ptraddr_type2(), offset);
     const expr2tc moved = typecast2tc(ptraddr_type2(), k);
