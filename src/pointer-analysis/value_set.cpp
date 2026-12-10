@@ -1124,12 +1124,14 @@ void value_sett::get_value_set_rec(
     assert(expr->get_num_sub_exprs() == 2);
     // A bitwise operation on an address, e.g. aligning it with a mask, moves
     // it by an amount that depends on the address itself, so the operand's
-    // offset no longer holds (#677).
+    // offset no longer holds (#677). A constant operand is a mask, not a
+    // pointer: read under a dereference it became `invalid`, which kept an
+    // enclosing add from retiring this operand and lost the other's object.
     object_mapt operand_set;
     get_value_set_rec_cached(
-      *expr->get_sub_expr(0), operand_set, suffix, original_type);
+      *expr->get_sub_expr(0), operand_set, suffix, original_type, false);
     get_value_set_rec_cached(
-      *expr->get_sub_expr(1), operand_set, suffix, original_type);
+      *expr->get_sub_expr(1), operand_set, suffix, original_type, false);
     offset_pointer_arith_objects(operand_set, expr, std::nullopt, dest);
     return;
   }
