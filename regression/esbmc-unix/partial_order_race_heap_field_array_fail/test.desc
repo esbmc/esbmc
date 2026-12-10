@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check --unwind 3
+^VERIFICATION FAILED$
+W/W data race on symex_dynamic::dynamic_2_value
