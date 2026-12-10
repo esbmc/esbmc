@@ -33,8 +33,11 @@ extern "C"
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
 #include <util/base/signal_catcher.h>
+#include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <limits>
 #include <util/expr/expr_util.h>
 #include <iostream>
@@ -193,6 +196,21 @@ void timeout_handler(int)
   file_operations::remove_registered_tmps_from_signal();
   // Use _exit to avoid atexit handlers that may deadlock the allocator
   _exit(1);
+}
+#endif
+
+#ifdef _WIN32
+// No SIGALRM on Windows: a detached thread ends the run as timeout_handler
+// does, without the POSIX-only cleanup of solver groups and temporaries
+// (#11788).
+static void timeout_thread(uint64_t seconds)
+{
+  std::this_thread::sleep_for(std::chrono::seconds(seconds));
+  std::fputs("ERROR: Timed out\n", stderr);
+  if (goto_functionst::property_verdicts.has_violation())
+    std::fputs("VERIFICATION FAILED\n", stderr);
+  std::fflush(stderr);
+  std::_Exit(1);
 }
 #endif
 
@@ -795,12 +813,10 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   if (cmdline.isset("timeout"))
   {
+    const uint64_t timeout = read_time_spec(cmdline.getval("timeout"));
 #ifdef _WIN32
-    log_error("Timeout unimplemented on Windows, sorry");
-    abort();
+    std::thread(timeout_thread, timeout).detach();
 #else
-    const char *time = cmdline.getval("timeout");
-    uint64_t timeout = read_time_spec(time);
     signal(SIGALRM, timeout_handler);
     alarm(timeout);
 #endif
