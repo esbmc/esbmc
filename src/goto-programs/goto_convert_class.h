@@ -226,6 +226,9 @@ protected:
   /// active, so the clause states nothing. Split out so the clause handling
   /// adds no branching to do_function_call_symbol.
   bool drop_inactive_contract_clause(bool is_clause) const;
+  bool is_unread_annotation(
+    const symbolt &function,
+    const exprt::operandst &arguments) const;
 
   virtual void do_function_call_symbol(
     const exprt &lhs,

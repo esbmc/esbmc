@@ -85,3 +85,12 @@ bool optionst::contracts_enabled() const
          get_bool_option("enforce-all-contracts") ||
          get_bool_option("replace-all-contracts");
 }
+
+// Whether a mode reads LOOP_INVARIANT instructions; symex skips them.
+bool optionst::loop_invariants_used() const
+{
+  return get_bool_option("loop-invariant") ||
+         get_bool_option("loop-invariant-check") ||
+         get_bool_option("synthesise-loop-invariants") ||
+         get_bool_option("goto2c");
+}
