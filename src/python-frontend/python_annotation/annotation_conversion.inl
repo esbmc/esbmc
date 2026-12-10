@@ -7962,6 +7962,23 @@ void python_annotation<Json>::add_annotation(Json &body)
       continue;
     }
 
+    // A class defined in a function: its constructor seeds only annotated
+    // class attributes, so `x = 1` is typed as at module scope. Any other
+    // value is left to the converter, which refuses it: a class body reads a
+    // name from the globals, not the enclosing function (#10222).
+    if (stmt_type == "ClassDef")
+    {
+      for (Json &member : element["body"])
+        if (
+          member["_type"] == "Assign" && member["targets"].size() == 1 &&
+          member["targets"][0]["_type"] == "Name" &&
+          member["value"]["_type"] == "Constant" &&
+          !get_type_from_constant(member["value"]).empty())
+          update_assignment_node(
+            member, get_type_from_constant(member["value"]));
+      continue;
+    }
+
     if (annotating_function_entry_point_)
     {
       if (
