@@ -700,8 +700,8 @@ bool dynamic_type_handler::joins_divergent_kinds(
     existing && migrate_symbol_type(*existing) == migrate_type(any_type());
   if (
     existing && !declared_any &&
-    !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
-    !type_handler_.is_string_type(existing->get_type()))
+    !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
+    !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     return false;
   // `C.v` is tagged only at module level, where its store is a global one.
   if (
