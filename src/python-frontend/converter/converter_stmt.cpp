@@ -7373,8 +7373,8 @@ void python_converter::declare_tag_for_binop_result(
   if (
     !on_spine && existing &&
     migrate_symbol_type(*existing) != migrate_type(any_type()) &&
-    !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
-    !type_handler_.is_string_type(existing->get_type()))
+    !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
+    !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     throw std::runtime_error(
       "rebinding '" + name +
       "' from a value of another type to a dynamically typed value under a "
