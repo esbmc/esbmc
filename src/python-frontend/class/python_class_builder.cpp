@@ -308,12 +308,16 @@ void python_class_builder::get_members(
       get_unpacked_attrs(n, st, out, has_ud_base);
     else if (kind == "AnnAssign")
     {
-      // class-level annotated attribute
+      // class-level annotated attribute, keyed by class alone as for a
+      // module-level class, where attribute reads look it up
+      const std::string saved_func_name = conv_.current_func_name_;
+      conv_.current_func_name_.clear();
       build_annotation_class(n, out);
       conv_.get_var_assign(n, out);
 
       const std::string attr_name = n["target"]["id"].get<std::string>();
       symbol_id sid = conv_.create_symbol_id();
+      conv_.current_func_name_ = saved_func_name;
       sid.set_object(attr_name);
       auto *sym = conv_.symbol_table_.find_symbol(sid.to_string());
       if (!sym)
