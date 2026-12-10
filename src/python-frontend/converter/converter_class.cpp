@@ -244,6 +244,16 @@ typet python_converter::shared_tuple_struct(
   const std::unordered_map<std::string, nlohmann::json> &param_annotations)
 {
   const auto values = assigned_values(value, method);
+  // `self.pos = pos` with `pos: tuple[int, int]`, as the annotator also
+  // writes from the call sites, and never rebound: the parameter's shape.
+  const auto param = value.is_object()
+                       ? param_annotations.find(value.value("id", ""))
+                       : param_annotations.end();
+  if (values.front() == &value && param != param_annotations.end())
+  {
+    const typet type = get_type_from_annotation(param->second, value);
+    return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
+  }
   const typet shape =
     infer_tuple_struct_from_value(*values.front(), param_annotations);
   for (auto it = std::next(values.begin()); it != values.end(); ++it)

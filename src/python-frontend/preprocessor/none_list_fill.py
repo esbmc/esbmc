@@ -1,4 +1,4 @@
-"""Build a `[None] * n` list filled by a following loop as a comprehension (#10355).
+"""Build a `[None] * n` or `n * [None]` list filled by a following loop as a comprehension (#10355).
 
     points = [None] * n                 points = [Point(i) for i in range(n)]
     for i in range(n):
@@ -23,12 +23,15 @@ _BINDING = (ast.NamedExpr, ast.Lambda, ast.Yield, ast.YieldFrom, ast.Await)
 
 
 def _none_list(stmt):
-    """The name and length of `name = [None] * length`, else None."""
+    """The name and length of `name = [None] * length` or `name = length * [None]`, else
+    None."""
     if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.BinOp)
             and isinstance(stmt.value.op, ast.Mult)):
         return None
     left, right = stmt.value.left, stmt.value.right
+    if isinstance(right, ast.List):
+        left, right = right, left
     if not (isinstance(left, ast.List) and len(left.elts) == 1
             and isinstance(left.elts[0], ast.Constant) and left.elts[0].value is None
             and isinstance(right, (ast.Name, ast.Constant))):

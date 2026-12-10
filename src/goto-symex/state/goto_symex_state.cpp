@@ -1215,6 +1215,22 @@ static bool is_address_table_read(const expr2tc &e)
          is_carried_index(read->index);
 }
 
+/// `c ? x : y` over pointer-width integers whose arms are each `(uintptr_t)`
+/// of an address or of a pointer read, or such a choice, so that `(T *)a`
+/// folds into the arms.
+static bool
+is_pointer_width_int_choice(const goto_symex_statet &state, const expr2tc &e)
+{
+  if (!is_if2t(e))
+    return is_pointer_width_int_of_pointer_read(e) ||
+           (is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from) &&
+            e->type->get_width() == config.ansi_c.pointer_width() &&
+            state.constant_propagation(e));
+  const if2t &ite = to_if2t(e);
+  return is_bv_type(e) && is_pointer_width_int_choice(state, ite.true_value) &&
+         is_pointer_width_int_choice(state, ite.false_value);
+}
+
 /// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
 /// with the @p updates to carry over the name it defines instead.
 static expr2tc propagated_value(
@@ -1224,7 +1240,8 @@ static expr2tc propagated_value(
   std::vector<const with2t *> &updates)
 {
   if (
-    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs)) &&
+    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs) ||
+     (is_if2t(rhs) && is_pointer_width_int_choice(state, rhs))) &&
     state.propagation_enabled())
     return rhs;
   if (!state.constant_propagation(rhs))

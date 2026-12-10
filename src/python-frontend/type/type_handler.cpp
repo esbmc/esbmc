@@ -1362,6 +1362,23 @@ bool type_handler::is_numeric_scalar_type(const typet &t) const
   return false;
 }
 
+bool type_handler::is_string_type(const type2tc &t) const
+{
+  if (is_array_type(t))
+    return type_utils::is_char_storage(to_array_type(t).subtype);
+  return is_pointer_type(t) &&
+         type_utils::is_char_storage(to_pointer_type(t).subtype);
+}
+
+bool type_handler::is_numeric_scalar_type(const type2tc &t) const
+{
+  if (is_floatbv_type(t) || is_bool_type(t))
+    return true;
+  if (is_signedbv_type(t) || is_unsignedbv_type(t))
+    return t->get_width() >= 16;
+  return false;
+}
+
 typet type_handler::get_list_element_type() const
 {
   return get_tagged_object_type();

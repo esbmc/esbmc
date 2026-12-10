@@ -519,6 +519,19 @@ static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
   return rhs_type.is_array() && !lhs_type.is_array() && !lhs_type.is_pointer();
 }
 
+// The lvalue a constructor call on the RHS builds its instance into. A None
+// list slot holds no object to build into: the instance is built apart, and
+// the store replaces the slot with it.
+static exprt *constructor_target(
+  const nlohmann::json &ast_node,
+  exprt &lhs,
+  bool is_ctor_call)
+{
+  const bool into_none_slot = is_ctor_call && lhs.type() == none_type() &&
+                              assignment_target_is_subscript(ast_node);
+  return into_none_slot ? nullptr : &lhs;
+}
+
 static bool emit_list_element_replacement(
   python_converter &converter,
   const nlohmann::json &ast_node,
@@ -7373,8 +7386,8 @@ void python_converter::declare_tag_for_binop_result(
   if (
     !on_spine && existing &&
     migrate_symbol_type(*existing) != migrate_type(any_type()) &&
-    !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
-    !type_handler_.is_string_type(existing->get_type()))
+    !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
+    !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     throw std::runtime_error(
       "rebinding '" + name +
       "' from a value of another type to a dynamically typed value under a "
@@ -8827,7 +8840,7 @@ void python_converter::get_var_assign(
     lhs_symbol,
     lhs,
     target_block);
-  current_lhs = &lhs;
+  current_lhs = constructor_target(ast_node, lhs, is_ctor_call);
   is_converting_lhs = false;
 
   // A bare `a = ...` rebind is invisible to reject_unsafe_numpy_view_target
