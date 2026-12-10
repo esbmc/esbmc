@@ -7285,7 +7285,8 @@ void python_annotation<Json>::collect_function_call_arg_types(
 
           std::string arg_type = get_argument_type(arg_node);
           if (
-            arg_type.find("Any") != std::string::npos &&
+            (arg_type.find("Any") != std::string::npos || arg_type == "list" ||
+             arg_type == "dict" || arg_type == "set") &&
             is_own_result(arg_node, func_name, enclosing_scope_body))
           {
             param_types[{func_name, i}].insert(own_result_arg_type());
