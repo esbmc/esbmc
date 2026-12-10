@@ -5919,3 +5919,20 @@ was killed for memory when run in parallel.
 Mutation check: no existing test pinned the `NoneType` guard, so four tests were added. Disabling the pointee-tag branch
 fails `none_receiver_instance_fail`; replacing the string test with `true` turns `none_receiver_str_fail` into a false
 VERIFICATION SUCCESSFUL. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 143. The Python list-retype guard reads the IREP2 type (2026-12-10)
+
+`python_converter::handle_assignment_type_adjustments` decides whether an array-typed right-hand side is incompatible
+with the left-hand symbol. Its last condition compared the symbol's legacy type with `get_list_type()`; it now compares
+`migrate_symbol_type(*lhs_symbol)` with `migrate_type(get_list_type())`, as the `any_type()` tests of §139 do. The
+`id().empty()` and `is_nil()` tests beside it stay legacy: a nil or empty legacy type has no IREP2 counterpart to test.
+
+Evidence, Z3: unit tests 1058/1058. Python regressions matching `python/(list|retype|str_assign)`: 233 pass; 9 fail
+(`list-depth-exceed`, `list-reverse1`, `list-slice-step-reverse`, `list_comprehension4`, `list_depth_test`,
+`list_extend17{,_fail}`, `list_extend5{,_fail}`), all because their `test.desc` passes `--bitwuzla`, which is not built
+here. The run stopped at the 9-minute cap with 242 of 421 reached. `--goto-functions-only` output is identical
+between a base binary and this change on four hand-written programs that assign a string to a list-typed local or
+attribute, after dropping timings.
+
+Mutation check: removing the list condition entirely gives the same verdicts and the same GOTO output on those
+programs, so no test pins the site and none is added. Not run: SV-COMP, other solvers, the full suite.
