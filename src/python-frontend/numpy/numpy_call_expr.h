@@ -648,6 +648,9 @@ private:
   exprt stored(const exprt &value);
   exprt symbolic_det(const std::vector<std::vector<exprt>> &m);
   exprt symbolic_norm(const nlohmann::json &arg, norm_order order);
+  exprt runtime_spectral_norm(
+    const std::vector<std::vector<exprt>> &m,
+    norm_order order);
   exprt linalg_norm(const std::function<void(nlohmann::json &)> &unwrap);
   exprt linalg_norm_axes(
     const std::vector<std::vector<double>> &matrix,

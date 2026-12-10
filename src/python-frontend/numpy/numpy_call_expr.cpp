@@ -8793,12 +8793,16 @@ exprt numpy_call_expr::symbolic_norm(
   std::optional<std::vector<int>> shape;
   const std::vector<std::vector<exprt>> m = runtime_entries(arg, shape);
   const std::size_t rank = shape.value_or(std::vector<int>()).size();
+  static const std::set<norm_order> spectral_orders = {
+    norm_order::l2, norm_order::minus_two, norm_order::nuclear};
+  static const std::set<norm_order> vector_orders = {
+    norm_order::l1, norm_order::positive_inf, norm_order::negative_inf};
+  if (rank == 2 && spectral_orders.count(order))
+    return runtime_spectral_norm(m, order);
   const bool sum_of_squares =
     order == norm_order::none ||
     order == (rank == 1 ? norm_order::l2 : norm_order::frobenius);
-  const bool vector_order = order == norm_order::l1 ||
-                            order == norm_order::positive_inf ||
-                            order == norm_order::negative_inf;
+  const bool vector_order = vector_orders.count(order) > 0;
   if (m.empty() || !(sum_of_squares || (rank == 1 && vector_order)))
     throw std::runtime_error(
       "TypeError: numpy.linalg.norm currently supports only constant "
@@ -8814,6 +8818,32 @@ exprt numpy_call_expr::symbolic_norm(
   return within_radius(
     value,
     ieee_op("ieee_mul", from_double(lapack_tolerance, double_type()), value));
+}
+
+// norm(ord=2, -2 or 'nuc') of a matrix known only at run time: the largest,
+// the smallest or the sum of the run-time singular values, which raise
+// NumPy's LinAlgError for a non-finite matrix.
+exprt numpy_call_expr::runtime_spectral_norm(
+  const std::vector<std::vector<exprt>> &m,
+  norm_order order)
+{
+  if (m.empty())
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm currently supports only constant "
+      "numeric arrays");
+  if (std::max(m.size(), m[0].size()) > largest_runtime_order)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm orders 2, -2 and 'nuc' support only "
+      "run-time matrices up to 3x3");
+  const exprt s =
+    stored(runtime_decomposition(runtime_route::singular_values, "norm", m));
+  const std::size_t k = std::min(m.size(), m[0].size());
+  if (order != norm_order::nuclear)
+    return element(s, order == norm_order::l2 ? 0 : k - 1);
+  exprt sum = element(s, 0);
+  for (std::size_t j = 1; j < k; ++j)
+    sum = ieee_op("ieee_add", sum, element(s, j));
+  return sum;
 }
 
 namespace
