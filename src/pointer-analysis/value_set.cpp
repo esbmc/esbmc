@@ -1674,6 +1674,14 @@ static bool type_has_pointer(const type2tc &type)
   return type_has_pointer(type, seen);
 }
 
+bool value_sett::ignores_assignment_to(const type2tc &lhs_type)
+{
+  const type2tc *t = &lhs_type;
+  while (is_array_type(*t))
+    t = &to_array_type(*t).subtype;
+  return (is_struct_type(*t) || is_union_type(*t)) && !type_has_pointer(*t);
+}
+
 void value_sett::assign_struct_union(
   const expr2tc &lhs,
   const expr2tc &rhs,
