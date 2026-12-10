@@ -40,7 +40,7 @@ host and made no wrong one, so the Phase 2 gate is met on soundness. It is
 not met on timing: the flag costs about 14-18% CPU where it splits a struct,
 and three near-limit tasks may time out under suite load (§8.37). Phase 3
 may start with that exception recorded.**
-> Phase 3, SV-COMP (§8.65, master `85749da12`, 900 s, one run per side): no
+> Phase 3, SV-COMP (§8.65, master `06690fbb02`, 900 s, one run per side): no
 > verdict flips and the incorrect count stays 22; 42 tasks solved off and 28
 > solved on at the limit (net -14 correct, all `false`), so the gate stays
 > unmet until that is shown to be noise.
@@ -3455,13 +3455,17 @@ With §8.62 and §8.63, the C, C++ and Python suites have run under an
 assert-enabled build with the flag forced on under both Z3 and Bitwuzla. Not
 measured: SV-COMP. The Phase 3 gate stays unmet on it.
 
-### 8.65 Phase 3: SV-COMP run, flag off against flag on, master `85749da12`
+### 8.65 Phase 3: SV-COMP run, flag off against flag on, master `06690fbb02`
 
-`Run Benchexec`, mode Full, `svcomp27-freeze`, 900 s, validation off, one run
-per side, started 2026-12-05. Without the flag:
-https://github.com/esbmc/esbmc/actions/runs/47495421820. With
-`--field-sensitive-ssa` in `ESBMC_OPTS`:
-https://github.com/esbmc/esbmc/actions/runs/47495423634.
+`Run Benchexec`, mode Full, `svcomp27-freeze`, 900 s, `-s kinduction`,
+validation off, one run per side, started 2026-12-05; both built master
+`06690fbb02` and ran on the same host model (Intel Xeon E5-2620 v4, 32 cores).
+Without the flag: https://github.com/esbmc/esbmc/actions/runs/47495421820.
+With `--field-sensitive-ssa` in `ESBMC_OPTS`:
+https://github.com/esbmc/esbmc/actions/runs/47495423634. `ESBMC_OPTS` does not
+show on the logged command line; the task logs of the second run print
+`Field-sensitive SSA splits N struct object(s)` 147342 times and those of the
+first run never do, so the flag reached ESBMC.
 
 | | off | on |
 |---|---|---|
@@ -3476,9 +3480,10 @@ from the sandbox; all 41176 tasks matched by run set and name, which
 supersedes a count made by name alone):
 
 - No task changes between `true` and `false`, and none changes from one wrong
-  verdict to another: the incorrect count stays 22. The logs carry no expected
-  verdict, so that the 22 are the same tasks is inferred from the counts and
-  from the absence of any solved-to-solved change, not read off.
+  verdict to another: the incorrect count stays 22. The `esbmc-result`
+  artifacts, downloaded since (41105 task/property pairs, the same set on both
+  sides), confirm that the 22 are the same tasks and give the same 42 and 28
+  changes below.
 - 70 tasks change status, and every one has a `TIMEOUT` on one side: 42 solved
   off and timed out on, 28 the other way. Net correct: -14, all `false`
   (lost 26 false and 16 true, gained 12 false and 16 true).
