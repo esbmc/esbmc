@@ -1083,6 +1083,28 @@ class CPythonReplayTest(unittest.TestCase):
         self.assertEqual(verdict, "Unknown")
         self.assertEqual(len(self.ir_calls(calls)), 0)
 
+    # A proof under 64-bit ints is re-checked with --ir (#11078).
+    WIDE = HEADER + "x = _sv_verifier.nondet_int()\nassert x <= 9223372036854775807\n"
+
+    def test_a_proof_that_a_replayed_ir_violation_refutes_is_false(self):
+        verdict, calls = self.verify(
+            wrapper.Property.py_assertion, self.PASSED, self.WIDE,
+            "witness = [\n    {'arg0': 9223372036854775808},\n]\n",
+            ir=PY_ASSERTION, values_run=PY_ASSERTION)
+        self.assertEqual(verdict, "FALSE")
+        self.assertEqual(len(self.ir_calls(calls)), 1)
+
+    def test_a_proof_stays_true_when_the_replay_does_not_fail(self):
+        verdict, _ = self.verify(
+            wrapper.Property.py_assertion, self.PASSED, self.WIDE,
+            "witness = [\n    {'arg0': 0},\n]\n", ir=PY_ASSERTION, values_run=PY_ASSERTION)
+        self.assertEqual(verdict, "TRUE")
+
+    def test_a_proof_the_ir_rerun_also_proves_stays_true(self):
+        verdict, calls = self.verify(wrapper.Property.py_assertion, self.PASSED, self.WIDE, None)
+        self.assertEqual(verdict, "TRUE")
+        self.assertEqual(len(calls), 2)
+
     def test_the_wrapper_is_one_file_holding_the_replay_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             written = wrapper.write_replay_files(os.path.join(directory, "replay"))
