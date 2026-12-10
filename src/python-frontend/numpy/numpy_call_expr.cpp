@@ -1282,20 +1282,6 @@ static scalar_kind get_scalar_kind(const nlohmann::json &node)
   return scalar_kind::int_like;
 }
 
-[[maybe_unused]] static std::string scalar_kind_to_dtype(scalar_kind kind)
-{
-  switch (kind)
-  {
-  case scalar_kind::int_like:
-    return "int64";
-  case scalar_kind::float_like:
-    return "float64";
-  case scalar_kind::complex_like:
-    return "complex128";
-  }
-  return "float64";
-}
-
 static nlohmann::json make_numeric_constant_json(
   const scalar_value &value,
   scalar_kind kind,
