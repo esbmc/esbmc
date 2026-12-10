@@ -1,5 +1,5 @@
-/* A void * variable names no pointee type, so nothing is havocked and the
- * caller keeps x == 7 although wipe zeroes it (#7067). */
+/* A void * variable names no pointee type, so the havoc must follow its
+ * value set: wipe zeroes x and the caller must not keep x == 7 (#7067). */
 void wipe(void *p)
 {
   __ESBMC_assigns(p);

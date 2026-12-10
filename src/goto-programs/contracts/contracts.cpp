@@ -3,6 +3,7 @@
 #include <map>
 #include <goto-programs/contracts/contracts.h>
 #include <util/expr/type_byte_size.h>
+#include <goto-programs/goto_loops.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/expr/base_type.h>
 #include <util/lang/c_types.h>
@@ -1029,6 +1030,26 @@ static expr2tc havoc_through_pointer(const expr2tc &place, const namespacet &ns)
     return expr2tc();
 
   return dereference2tc(pointee, place);
+}
+
+// A void * argument names no pointee type, so havoc each object it may point
+// to, which symex resolves against its value set (#7067).
+static bool havoc_void_pointee(
+  const expr2tc &place,
+  const locationt &location,
+  goto_programt &dest)
+{
+  if (
+    !is_pointer_type(place) ||
+    !is_empty_type(to_pointer_type(place->type).subtype))
+    return false;
+
+  goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
+  t->code = code_function_call2tc(
+    expr2tc(), havoc_object_function(), std::vector<expr2tc>{place});
+  t->location = location;
+  t->location.comment("contract havoc assigns");
+  return true;
 }
 
 expr2tc code_contractst::instantiate_assigns_target(
@@ -5844,6 +5865,9 @@ void code_contractst::generate_replacement_at_call(
 
       if (target_is_pointer_param && !names_place_directly)
       {
+        if (havoc_void_pointee(instantiated_target, call_location, replacement))
+          continue;
+
         instantiated_target = havoc_through_pointer(instantiated_target, ns);
         if (is_nil_expr(instantiated_target))
         {
