@@ -41,6 +41,14 @@ and its stages, ADR-NP-004 the SMT-array scalability decision, and "principle
 | Views / strides | Views passed to lambdas used as callbacks, through `**kwargs` or to other modules' functions; views passed to multi-statement functions outside the subset whose layout is read from the call sites (see the shared-buffer view model row); views stored by mutation, in attributes or globals; `reshape`/`ravel` of N-D views with a run-time stride; arrays whose shape has no static upper bound (`np.zeros(n)` with `n` unconstrained). |
 | Iteration | `np.nditer` supports the flags `multi_index`, `c_index`, `f_index`, `external_loop`, `buffered`, `grow_inner`, `zerosize_ok` and `refs_ok`; several operands with broadcasting; per-operand `readonly`/`readwrite`/`writeonly`; `op_dtypes` with `casting`; `op_axes`; the orders C, F, A and K; the protocol (`next`, `iternext`, `iter(it)` in a loop, `value`, `finished`, `iterindex`, `index`, `multi_index`, `shape`, `ndim`, `itersize`, `nop`, `operands`, `reset`, `close` and `with`); and buffered write-back through a cast at exhaustion or close. Missing, each rejected: an iterator used as a value (passed to a function, `list(it)`, `iter(it) is it`); the flags `ranged`, `reduce_ok`, `common_dtype`, `copy_if_overlap` and `delay_bufalloc`; a buffered cast write over more than 64 elements or a layout known only at run time; `reset` with buffered writes pending; `shape`/`ndim` of an iterator tracking an index without a multi-index; rebinding an operand's source inside a branch or loop while the iterator is alive. |
 
+> **Status note:** the linear-algebra row above predates the current follow-up.
+> In the current implementation, bounded real `norm` supports `nuc`, `-2`,
+> matrix `2` and constant two-axis tuples; `solve` supports bounded 2-D RHS;
+> and `svd(hermitian=True, compute_uv=False)` supports the certified real
+> square path. The remaining list below is authoritative for the next work;
+> factors for hermitian SVD and the solver-limited decomposition gaps remain
+> open.
+
 ---
 
 ## Soundness / performance concerns
@@ -278,13 +286,14 @@ reject, each pinned by a `CORE` test:
 
 ## Prioritised next steps
 
-1. **Linear algebra remainder** — run-time `eigvals`, `eig` and `svd` past
-   3x3, for which no relation tried keeps a 4x4 counterexample under 120 s;
-   reconstruction relations for square dense `svd` factors past 2x2 that
-   keep counterexamples fast; orthonormality kept for three or more
-   repeated singular values or null-space dimensions; tighter squares for
-   non-symmetric clusters of large norm; and run-time `inv`/`solve` results
-   near singularity, which no certificate bounds yet.
+1. **Linear algebra remainder** — factors for `svd(hermitian=True)`,
+   run-time `eigvals`, `eig` and `svd` past 3x3, for which no relation tried
+   keeps a 4x4 counterexample under 120 s; reconstruction relations for
+   square dense `svd` factors past 2x2 that keep counterexamples fast;
+   orthonormality kept for three or more repeated singular values or
+   null-space dimensions; tighter squares for non-symmetric clusters of large
+   norm; and run-time `inv`/`solve` results near singularity, which no
+   certificate bounds yet.
 
 The residual view forms in the table above (lambdas passed on, `**kwargs`, a
 per-type copy of a callee) are narrow and each needs something outside the
@@ -294,12 +303,17 @@ view model; they stay rejected.
 
 ## Suggested next PRs
 
-The next linear algebra PR, the highest priority left:
+The next linear algebra PR should target the remaining certified gaps without
+reopening the measured 4x4 encodings:
 
-1. **Run-time decompositions past 3x3** — an encoding of a 4x4 spectrum or
-   of singular values whose counterexamples fit 120 s (power sums and
-   Cauchy-Binet relations do not), then `eig` and `svd` factors over it;
-   cheaper dense `svd` reconstruction meets the same solver limit.
+1. **Hermitian SVD factors and cheaper dense relations** — extend the already
+   supported real `compute_uv=False` path only when NumPy's lower-triangular
+   convention, factor shapes and sign/base freedom can be modeled without
+   excluding valid results.
+2. **Runtime and clustered spectra** — investigate a new encoding for 4x4
+   counterexamples under 120 s, repeated or ill-conditioned clusters and
+   near-singular `inv`/`solve`; retain the 3x3 limit when the solver budget is
+   exceeded.
 
 ---
 
