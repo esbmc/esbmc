@@ -122,6 +122,9 @@ public:
    *  negative-zero metadata is recorded for t. */
   smt_astt get_neg_zero_pred(smt_astt t) const;
 
+  /** True iff the real t stands for a negative value, -0.0 included. */
+  smt_astt is_negative(smt_astt t) const;
+
   /** Propagate a negative-zero predicate from rhs to lhs after an SSA
    *  assignment. Called from smt_solver_baset::convert_assign alongside
    *  propagate_interval and propagate_nan_pred.
