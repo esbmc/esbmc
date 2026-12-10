@@ -57,9 +57,8 @@ class Preprocessor(
     def __init__(self, module_name: str, pytype_module_name=None, is_entry_module: bool = False):
         super().__init__()
         self._init_preprocessor_state(module_name)
-        self.pytype_module_name = (pytype_module_name if pytype_module_name is not None
-        else module_name)
-        
+        self.pytype_module_name = (pytype_module_name
+                                   if pytype_module_name is not None else module_name)
 
     def visit(self, node):
         # The frame that rejects the program is inside ESBMC, in a temp
