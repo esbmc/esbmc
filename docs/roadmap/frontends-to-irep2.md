@@ -5980,3 +5980,17 @@ Evidence, Z3: unit tests 1058/1058; 114 of 114 `regression/python/` tests matchi
 Mutation check: forcing either test false makes both new tests report a function-call type mismatch (array passed for
 pointer); the separator mutation also breaks `github_5110_symbolic_split_fail`. No existing test reached the receiver arm.
 Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 147. The Python extend string-length arm reads the migrated type (2026-12-10)
+
+`python_list::build_extend_list_call` migrated `other_list.type()` to `other_type` (section 145) and then tested the legacy
+type again with `is_array()` to choose between the array-size and `strlen` length. The second test now uses
+`is_array_type(other_type)`. The size expression is still read from the legacy array type.
+
+Evidence, Z3: 26 of 33 `regression/python/list_extend*` tests pass under ctest; the other six (`list_extend5{,_fail}`,
+`list_extend17{,_fail}`, `list_extend_str_len{,_fail}`) are `--bitwuzla` tests, and run by hand with `--z3` they give the
+expected verdicts. No new test: `list_extend_str_array{,_fail}` already reach the array arm.
+
+Mutation check: forcing the array arm false makes both `list_extend_str_array{,_fail}` report a `strlen` argument type
+mismatch (got array, expected pointer) instead of a verdict. Not run: SV-COMP, other solvers, the full suite, GOTO output
+diff, clang-format 23 (local is 18).
