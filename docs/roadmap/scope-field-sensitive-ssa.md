@@ -3471,8 +3471,9 @@ https://github.com/esbmc/esbmc/actions/runs/47495423634.
 | unknown | 10731 | 10745 |
 | score | 49970 | 49956 |
 
-Per task, from the two job logs (all 41176 tasks matched by run set and
-name):
+Per task, from the two job logs (the result artifacts are not downloadable
+from the sandbox; all 41176 tasks matched by run set and name, which
+supersedes a count made by name alone):
 
 - No task changes between `true` and `false`, and none changes from one wrong
   verdict to another: the incorrect count stays 22. The logs carry no expected
