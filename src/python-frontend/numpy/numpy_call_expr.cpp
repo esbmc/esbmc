@@ -9082,6 +9082,16 @@ exprt numpy_call_expr::linalg_norm_axes(
   const long long second = checked_norm_axis(axes.second, rank);
   if (first == second)
     throw std::runtime_error("ValueError: Duplicate axes not allowed in norm");
+  // axis=(1, 0) takes the norm of the transpose, whose column sums are the
+  // rows'.
+  static const std::map<norm_order, norm_order> transposed = {
+    {norm_order::l1, norm_order::positive_inf},
+    {norm_order::positive_inf, norm_order::l1},
+    {norm_order::minus_one, norm_order::negative_inf},
+    {norm_order::negative_inf, norm_order::minus_one}};
+  const auto swapped = transposed.find(order);
+  if (first > second && swapped != transposed.end())
+    order = swapped->second;
   const exprt value = bounded_norm(matrix_norm(matrix, order));
   return keepdims ? norm_array({{value}}, true) : value;
 }
