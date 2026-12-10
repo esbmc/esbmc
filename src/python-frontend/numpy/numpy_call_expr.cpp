@@ -8431,6 +8431,26 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
+// svd(hermitian=True, compute_uv=False) of a square matrix known only at run
+// time: the singular values of the lower triangle mirrored, which is what
+// eigvalsh reads. eigvalsh raises nothing for a non-finite triangle and
+// returns NaN or arbitrary values, so those are any values.
+exprt numpy_call_expr::runtime_hermitian_values(
+  const std::vector<std::vector<exprt>> &m)
+{
+  std::vector<std::vector<exprt>> lower = m;
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = 0; j < m.size(); ++j)
+      lower[i][j] = m[std::max(i, j)][std::min(i, j)];
+  const exprt finite = entries_finite(lower);
+  for (auto &row : lower)
+    for (exprt &entry : row)
+      entry = if_exprt(finite, entry, gen_zero(entry.type()));
+  const exprt values = m.size() == 2 ? runtime_singular_values(lower)
+                                     : runtime_singular_values_of(lower);
+  return if_exprt(finite, values, nondet_value(values.type(), "$linalg$"));
+}
+
 // svd's (U, S, Vh) of a matrix known only at run time, up to 3x3: S as
 // runtime_singular_values_of bounds it, and factors whose entries LAPACK's
 // backward stability ties to m: U[:, :k] diag(S) Vh[:k, :] within
@@ -8524,7 +8544,7 @@ exprt numpy_call_expr::linalg_unary(
   nlohmann::json arg = call_["args"][0];
   resolve(arg);
   unwrap_linalg_operand(arg);
-  const bool square = function != "svd";
+  const bool square = function != "svd" || svd_flag("hermitian", false);
   if (const std::optional<linalg_fault> fault = literal_fault(arg, square))
     return raise_linalg_fault(fault->type, fault->message);
   std::vector<std::vector<scalar_value>> matrix;
@@ -8556,12 +8576,6 @@ numpy_call_expr::runtime_route_of(const std::string &function) const
     return runtime_route::eigenvalues;
   if (function == "eig")
     return runtime_route::eigen_pairs;
-  // The run-time routes read the whole matrix, where hermitian=True reads
-  // only its lower triangle.
-  if (function == "svd" && svd_flag("hermitian", false))
-    throw std::runtime_error(
-      "TypeError: numpy.linalg.svd(hermitian=True) supports only constant "
-      "matrices");
   if (function == "svd")
     return svd_values_only() ? runtime_route::singular_values
                              : runtime_route::svd_factors;
@@ -8610,6 +8624,8 @@ exprt numpy_call_expr::runtime_decomposition(
 {
   if (route == runtime_route::svd_factors)
     return runtime_svd_factors(m);
+  if (route == runtime_route::singular_values && svd_flag("hermitian", false))
+    return runtime_hermitian_values(m);
   if (route == runtime_route::singular_values)
     return m.size() == 2 && m[0].size() == 2 ? runtime_singular_values(m)
                                              : runtime_singular_values_of(m);
