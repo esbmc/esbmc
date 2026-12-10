@@ -7826,13 +7826,19 @@ Json python_annotation<Json>::list_element_annotation(const Json &iter_node)
   if (elem.value("id", "") != "Any" || !value.is_object())
     return elem;
 
-  if (
-    value.value("_type", "") == "Attribute" &&
-    value["value"].value("id", "") == "self")
+  if (value.value("_type", "") == "Attribute")
   {
-    const Json attr_elem =
-      self_attr_list_element(value["attr"].template get<std::string>());
-    return attr_elem.is_null() ? elem : attr_elem;
+    const std::string attr = value["attr"].template get<std::string>();
+    const Json attr_elem = value["value"].value("id", "") == "self"
+                             ? self_attr_list_element(attr)
+                             : Json();
+    if (!attr_elem.is_null())
+      return attr_elem;
+    const std::string type = appended_attr_element_type(attr);
+    const int line = iter_node.value("lineno", 0);
+    return type.empty() ? elem
+                        : create_annotation_from_type(
+                            type, line, iter_node.value("col_offset", 0), line);
   }
 
   if (value.value("_type", "") == "Call")
@@ -7935,6 +7941,95 @@ Json python_annotation<Json>::self_attr_list_element(const std::string &attr)
     return param.empty() ? Json() : list_slice(param["annotation"]);
   }
   return Json();
+}
+
+/// T when the program fills `<x>.<attr>` only by appending a T: the attribute
+/// is bound once, nothing else stores into it, and it is read only by a method
+/// that adds nothing, a subscript, len(), a for loop or the lowered loop's
+/// iterator copy, so no alias can add another type (#8915). Empty otherwise.
+template <class Json>
+std::string
+python_annotation<Json>::appended_attr_element_type(const std::string &attr)
+{
+  static const std::set<std::string> methods{
+    "append", "count", "index", "copy", "pop", "remove", "clear", "reverse"};
+  const auto is_attr = [&attr](const Json &node) {
+    return node.is_object() && node.value("_type", std::string()) == "Attribute" &&
+           node.value("attr", std::string()) == attr;
+  };
+  const auto is_iter_copy = [](const Json &target) {
+    return target.is_object() &&
+           target.value("id", std::string()).rfind("ESBMC_iter_", 0) == 0;
+  };
+  // Whether the attribute may stand as the child `key` of `parent`.
+  const auto allowed = [&](const Json &parent, const std::string &key) {
+    const std::string kind = parent.value("_type", std::string());
+    if (kind == "Attribute" && key == "value")
+      return methods.count(parent.value("attr", std::string())) != 0;
+    if (kind == "Subscript" && key == "value")
+      return parent["ctx"].value("_type", std::string()) == "Load";
+    if (kind == "Assign" && key == "value")
+      return parent["targets"].size() == 1 && is_iter_copy(parent["targets"][0]);
+    if (kind == "AnnAssign" && key == "value")
+      return is_iter_copy(parent["target"]);
+    if (kind == "Call" && key == "args")
+      return parent["func"].value("id", std::string()) == "len";
+    return kind == "For" && key == "iter";
+  };
+
+  std::set<std::string> types;
+  std::size_t stores = 0;
+  bool escapes = false;
+  std::function<void(Json &, bool)> walk = [&](Json &node, bool attr_ok) {
+    if (node.is_array())
+    {
+      for (Json &child : node)
+        walk(child, attr_ok);
+      return;
+    }
+    if (!node.is_object())
+      return;
+    if (is_attr(node))
+    {
+      if (node["ctx"].value("_type", std::string()) != "Load")
+        ++stores;
+      else
+        escapes |= !attr_ok;
+    }
+    const Json &func = node.value("func", Json());
+    if (
+      node.value("_type", std::string()) == "Call" &&
+      func.value("attr", std::string()) == "append" &&
+      is_attr(func.value("value", Json())) && node["args"].size() == 1)
+      types.insert(get_argument_type(node["args"][0]));
+
+    const bool is_function = node.value("_type", std::string()) == "FunctionDef";
+    const bool is_class = node.value("_type", std::string()) == "ClassDef";
+    const std::string saved_ctx = current_func_name_context_;
+    const std::string saved_class = current_class_name_;
+    Json *saved_current = current_func;
+    Json *saved_parent = parent_func;
+    if (is_function)
+    {
+      current_func_name_context_ = node["name"].template get<std::string>();
+      parent_func = saved_current;
+      current_func = &node;
+    }
+    if (is_class)
+      current_class_name_ = node["name"].template get<std::string>();
+    for (auto &kv : node.items())
+      walk(kv.value(), allowed(node, kv.key()));
+    current_func_name_context_ = saved_ctx;
+    current_class_name_ = saved_class;
+    current_func = saved_current;
+    parent_func = saved_parent;
+  };
+  walk(ast_, false);
+
+  if (stores != 1 || escapes || types.size() != 1)
+    return "";
+  const std::string type = *types.begin();
+  return is_unresolved_arg_type(type) ? "" : type;
 }
 
 /// Annotates the else block of an if, and the else and finally blocks of a

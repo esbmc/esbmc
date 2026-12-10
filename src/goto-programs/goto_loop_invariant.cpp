@@ -550,27 +550,6 @@ goto_loop_invariantt::extract_loop_assigns(const loopst &loop)
   return {targets.begin(), targets.end()};
 }
 
-void goto_loop_invariantt::collect_symbols(
-  const expr2tc &expr,
-  std::set<irep_idt> &symbols)
-{
-  if (!expr)
-    return;
-
-  if (is_symbol2t(expr))
-  {
-    symbols.insert(to_symbol2t(expr).get_symbol_name());
-    return;
-  }
-
-  for (size_t i = 0; i < expr->get_num_sub_exprs(); ++i)
-  {
-    const expr2tc *sub = expr->get_sub_expr(i);
-    if (sub && *sub)
-      collect_symbols(*sub, symbols);
-  }
-}
-
 /// Return true if \p expr is a trivial RHS (constant 0/1, constant bool, or
 /// NONDET). We skip collecting such assignments when tracing back from the
 /// invariant so that we only pull in the "real" definition (e.g. from a

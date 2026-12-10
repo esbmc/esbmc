@@ -332,6 +332,9 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(stored_fp_bits, [this](const auto &kv) {
     return kv.second.second >= ctx_level;
   });
+  std::erase_if(int_mode_fp_bits_of, [this](const auto &kv) {
+    return kv.second.second >= ctx_level;
+  });
   std::erase_if(
     flattened, [this](const auto &kv) { return kv.second.level >= ctx_level; });
   for (auto &[value, flattens] : flattened_values)
@@ -489,6 +492,16 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
 
   if (auto it = fp_bits.find(side2); it != fp_bits.end())
     fp_bits.insert({side1, {it->second.first, ctx_level}});
+
+  if (is_floatbv_type(eq.side_1))
+  {
+    const unsigned width = eq.side_1->type->get_width();
+    if (
+      auto it = int_mode_fp_bits_of.find({side2, width});
+      it != int_mode_fp_bits_of.end())
+      int_mode_fp_bits_of.insert(
+        {{side1, width}, {it->second.first, ctx_level}});
+  }
 
   if (
     is_symbol2t(eq.side_1) && is_with2t(eq.side_2) && is_array_type(eq.side_1))

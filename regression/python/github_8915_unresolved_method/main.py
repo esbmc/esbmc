@@ -1,5 +1,5 @@
-# #8915: `neighbour` is read from a list attribute filled by append, so its
-# class is not known and the call to the user method head() is refused.
+# #8915: `neighbour` is read from a list attribute filled only by appending
+# Squares, so head() resolves on it.
 class Square:
     def __init__(self):
         self.timestamp = 1
