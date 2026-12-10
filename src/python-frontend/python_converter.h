@@ -3371,6 +3371,12 @@ private:
     const nlohmann::json &ast_node,
     const exprt &value,
     codet &target_block);
+  typet annotated_tuple_member_elem_type(const exprt &value);
+  bool record_annotated_tuple_member(const exprt &value, const exprt &target);
+  exprt hold_annotated_tuple_member_list(
+    const nlohmann::json &ast_node,
+    const exprt &value,
+    codet &target_block);
 
   bool record_param_tuple_member(
     const exprt &tuple,
