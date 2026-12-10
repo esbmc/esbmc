@@ -123,6 +123,11 @@ protected:
    */
   code_blockt *current_block;
 
+  /** Set while converting a constructor's mem-initializers, which have no
+   *  enclosing block but run per object, so a compound literal there is
+   *  automatic, not static. */
+  bool in_ctor_initializer = false;
+
   /** A block-scope VLA's size, bound to a local just before its declarator
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
    *  expression typed by that declarator shares. */

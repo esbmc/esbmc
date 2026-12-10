@@ -17,6 +17,7 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Index/USRGeneration.h>
 #include <clang/Frontend/ASTUnit.h>
 #include <llvm/Support/Regex.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/raw_os_ostream.h>
 #include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
@@ -559,6 +560,7 @@ bool clang_c_convertert::get_static_var_init(
    * function's scope. */
   const clang::Stmt *stmt = &elided_copy_source(*vd.getInit());
   code_blockt *orig = current_block;
+  llvm::SaveAndRestore<bool> static_init(in_ctor_initializer, false);
   if (!dynamic_local_init)
     current_block = nullptr;
 
@@ -2835,14 +2837,30 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     get_default_symbol(
       cl, get_modulename_from_path(path), t, cl.name, cl.id, location);
 
-    cl.static_lifetime = !current_block || compound.isFileScope();
+    cl.static_lifetime =
+      compound.isFileScope() || (!current_block && !in_ctor_initializer);
     cl.is_extern = false;
     cl.file_local = true;
     cl.set_value(initializer);
 
     new_expr = symbol_expr(cl);
 
-    if (!cl.static_lifetime)
+    if (!cl.static_lifetime && !current_block)
+    {
+      /* A mem-initializer: bind to a local of a statement expression, so
+       * each constructor call gets its own object (R154 residual). */
+      code_declt decl(new_expr);
+      decl.copy_to_operands(initializer);
+      decl.location() = location;
+      code_expressiont value;
+      value.op0() = new_expr;
+      code_blockt binding;
+      binding.move_to_operands(decl, value);
+      side_effect_exprt stmt_expr("statement_expression", t);
+      stmt_expr.move_to_operands(binding);
+      new_expr.swap(stmt_expr);
+    }
+    else if (!cl.static_lifetime)
     {
       /* The underlying storage is automatic here, i.e., local. In order for
        * it to be recognized as being local in ESBMC, it requires a declaration,
