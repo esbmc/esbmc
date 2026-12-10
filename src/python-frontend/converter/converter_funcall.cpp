@@ -2040,6 +2040,10 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       // Check if this is a dict type
       if (dict_handler_->is_dict_type(obj_expr.type()))
       {
+        // A view of a call's result reads a member of that result, not of the
+        // call statement.
+        obj_expr = store_call_result(
+          obj_expr, get_location_from_decl(element), "dict_view_of");
         typet list_type = type_handler_.get_list_type();
         // V.3: IREP2 member access (exact round-trip of member_exprt);
         // `obj_expr` is dict-typed (is_dict_type ⇒ struct), so the member2t
