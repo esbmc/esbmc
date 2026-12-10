@@ -1,4 +1,5 @@
-# Issue #8915: an int is appended too, so the element class is not known.
+# Issue #8915: an int is appended too (then popped, so CPython runs), so the
+# element class is not known.
 class Square:
 
     def __init__(self):
@@ -16,4 +17,5 @@ def useful(square):
 a = Square()
 a.neighbours.append(a)
 a.neighbours.append(3)
+a.neighbours.pop()
 useful(a)
