@@ -91,6 +91,13 @@ public:
     static const std::string s = "<unresolved>";
     return s;
   }
+  /// Sentinel for an argument that is the called function's own result and
+  /// whose type is not settled yet, as in `f(f(x))`.
+  static const std::string &own_result_arg_type()
+  {
+    static const std::string s = "<own result>";
+    return s;
+  }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
   std::string
