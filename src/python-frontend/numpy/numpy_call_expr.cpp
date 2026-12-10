@@ -8646,11 +8646,19 @@ solve_rhs_fault(const std::vector<int> &shape, std::size_t n)
       "ValueError",
       "solve: Input operand 1 does not have enough dimensions (has 0, gufunc "
       "core with signature (m,m),(m,n)->(m,n) requires 2)"};
-  if (shape.size() > 1)
+  if (shape.size() > 2)
     throw std::runtime_error(
-      "TypeError: numpy.linalg.solve supports only a 1D right-hand side");
+      "TypeError: numpy.linalg.solve supports only 1D or 2D right-hand "
+      "sides");
   if (static_cast<std::size_t>(shape[0]) == n)
     return std::nullopt;
+  if (shape.size() == 2)
+    return linalg_fault{
+      "ValueError",
+      "solve: Input operand 1 has a mismatch in its core dimension 0, with "
+      "gufunc signature (m,m),(m,n)->(m,n) (size " +
+        std::to_string(shape[0]) + " is different from " + std::to_string(n) +
+        ")"};
   return linalg_fault{
     "ValueError",
     "solve1: Input operand 1 has a mismatch in its core dimension 0, with "
@@ -8687,17 +8695,31 @@ exprt numpy_call_expr::linalg_solve_call(
     runtime_entries(original_b, b_shape);
     return raise_linalg_fault(literal->type, literal->message);
   }
-  if (
-    !try_extract_scalar_2d_list(a, matrix) ||
-    !try_extract_scalar_1d_list(b, rhs))
+  if (!try_extract_scalar_2d_list(a, matrix))
     return runtime_solve(original_a, original_b);
   const std::vector<std::vector<double>> real =
     checked_square_matrix("solve", matrix);
+  if (try_extract_scalar_1d_list(b, rhs))
+  {
+    if (
+      const std::optional<linalg_fault> fault =
+        solve_rhs_fault({static_cast<int>(rhs.size())}, real.size()))
+      return raise_linalg_fault(fault->type, fault->message);
+    return linalg_solve("solve", real, real_parts(rhs));
+  }
+  std::vector<std::vector<scalar_value>> rhs_matrix;
+  if (!try_extract_scalar_2d_list(b, rhs_matrix))
+    return runtime_solve(original_a, original_b);
   if (
-    const std::optional<linalg_fault> fault =
-      solve_rhs_fault({static_cast<int>(rhs.size())}, real.size()))
+    const std::optional<linalg_fault> fault = solve_rhs_fault(
+      {static_cast<int>(rhs_matrix.size()),
+       rhs_matrix.empty() ? 0 : static_cast<int>(rhs_matrix.front().size())},
+      real.size()))
     return raise_linalg_fault(fault->type, fault->message);
-  return linalg_solve("solve", real, real_parts(rhs));
+  std::vector<std::vector<double>> real_rhs;
+  for (const auto &row : rhs_matrix)
+    real_rhs.push_back(real_parts(row));
+  return linalg_solve_matrix(real, real_rhs);
 }
 
 // solve over operands known only at run time.
@@ -8719,6 +8741,26 @@ exprt numpy_call_expr::runtime_solve(
     return raise_linalg_fault(fault->type, fault->message);
   if (!b_shape)
     reject_linalg_operand("solve");
+  if (b_shape->size() == 2)
+  {
+    std::vector<exprt> columns;
+    for (std::size_t j = 0; j < v.front().size(); ++j)
+    {
+      std::vector<exprt> column;
+      for (const auto &row : v)
+        column.push_back(row[j]);
+      columns.push_back(runtime_linalg("solve", m, column));
+    }
+    std::vector<exprt> result_rows;
+    for (std::size_t i = 0; i < m.size(); ++i)
+    {
+      std::vector<exprt> row;
+      for (const exprt &column : columns)
+        row.push_back(element(column, i));
+      result_rows.push_back(double_array(row));
+    }
+    return double_array(result_rows);
+  }
   return runtime_linalg("solve", m, v.front());
 }
 
@@ -9147,6 +9189,33 @@ exprt numpy_call_expr::linalg_solve(
     raise_singular_matrix();
     return lapack_vector(std::vector<double>(b.size()), 0.0);
   }
+}
+
+exprt numpy_call_expr::linalg_solve_matrix(
+  const std::vector<std::vector<double>> &m,
+  const std::vector<std::vector<double>> &b)
+{
+  const std::size_t columns = b.empty() ? 0 : b.front().size();
+  std::vector<exprt> solved;
+  for (std::size_t column = 0; column < columns; ++column)
+  {
+    std::vector<double> rhs;
+    for (const auto &row : b)
+      rhs.push_back(row[column]);
+    solved.push_back(linalg_solve("solve", m, rhs));
+  }
+  std::vector<std::vector<exprt>> rows;
+  for (std::size_t i = 0; i < m.size(); ++i)
+  {
+    std::vector<exprt> row;
+    for (const exprt &column : solved)
+      row.push_back(element(column, i));
+    rows.push_back(row);
+  }
+  std::vector<exprt> result_rows;
+  for (const auto &row : rows)
+    result_rows.push_back(double_array(row));
+  return double_array(result_rows);
 }
 
 exprt numpy_call_expr::bounded_solve(

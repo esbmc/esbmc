@@ -654,6 +654,9 @@ private:
     const std::string &function,
     const std::vector<std::vector<double>> &m,
     const std::vector<double> &b);
+  exprt linalg_solve_matrix(
+    const std::vector<std::vector<double>> &m,
+    const std::vector<std::vector<double>> &b);
   exprt svd_factors(const std::vector<std::vector<double>> &m);
   exprt lapack_vector(const std::vector<double> &exact, double radius);
   exprt
