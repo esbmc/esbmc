@@ -3961,7 +3961,7 @@ static bool non_negative_bound(const expr2tc &e, BigInt &hi)
 
 /// The byte position, inside the object \p size bytes long, of the address
 /// \p offset bytes into it moved by \p k: a constant, or nil when the result
-/// may fall outside. A non-constant \p k must be added and bounded.
+/// may fall outside. A non-constant \p k must be bounded.
 static expr2tc position_in_object(
   const BigInt &offset,
   const expr2tc &k,
@@ -3971,12 +3971,15 @@ static expr2tc position_in_object(
   if (!is_constant_int2t(k))
   {
     BigInt hi;
-    if (!add || !non_negative_bound(k, hi) || offset + hi >= size)
+    if (
+      !non_negative_bound(k, hi) || offset >= size ||
+      (add ? offset + hi >= size : hi > offset))
       return expr2tc();
-    return add2tc(
-      ptraddr_type2(),
-      constant_int2tc(ptraddr_type2(), offset),
-      typecast2tc(ptraddr_type2(), k));
+    const expr2tc o = constant_int2tc(ptraddr_type2(), offset);
+    const expr2tc moved = typecast2tc(ptraddr_type2(), k);
+    if (add)
+      return add2tc(ptraddr_type2(), o, moved);
+    return sub2tc(ptraddr_type2(), o, moved);
   }
   const BigInt modulus = power(2, config.ansi_c.pointer_width());
   const BigInt &kv = to_constant_int2t(k).value;
@@ -3989,7 +3992,7 @@ static expr2tc position_in_object(
 }
 
 /// (T *)((uintptr_t)&x + k) and (T *)((uintptr_t)&x - k), for a constant k or
-/// an added k bounded by non_negative_bound, as (T *)((char *)&x + o) when the
+/// a k bounded by non_negative_bound, as (T *)((char *)&x + o) when the
 /// address lands at byte o inside x, so the object-by-address chain of
 /// convert_typecast_to_ptr is not built (plan §16, Q6). Outside x, one past its
 /// end included, the integer may name another object in some layout, which
