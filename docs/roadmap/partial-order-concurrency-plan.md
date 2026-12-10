@@ -3,10 +3,10 @@
 **Status (2026-12-10):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
-and item 4's call results merged; the leak check, races on array and struct
-locals that threads point to, and thread arguments that point to any
-function's locals in review. Phase 0 is
+decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
+item 4's call results, the leak check, races on array and struct locals
+that threads point to, and thread arguments that point to any function's
+locals merged; fixes for heap objects (#11730) in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -735,6 +735,11 @@ Fixed: under `--32`, an access of another type to a heap object's bytes
 took its offset as a 64-bit value, which the solver encodes at the address
 width, and Z3 rejected the formula, as on `thread-join-binomial`
 (`partial_order_byte_view_32bit*`, #11730).
+
+Fixed: an access through a pointer to a field of a shared heap struct, such
+as `pthread_create`'s store through `&t->tid`, wrote the whole struct, and
+raced with another thread's write to `t->data`. It now names the field its
+value set's offset selects (`partial_order_race_heap_field_*`, #11730).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational

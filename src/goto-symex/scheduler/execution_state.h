@@ -605,10 +605,11 @@ public:
    *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
 
-  /** --partial-order: the element of the array \p pointee that \p root, a
-   *  dereference of the element type, names by its pointer's offset, or
-   *  nil. */
+  /** --partial-order: the element of the array \p pointee, or the field of
+   *  the struct \p pointee, that \p root, a dereference of its type, names
+   *  by its pointer's offset, or nil. */
   expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
+  expr2tc pointee_field(const expr2tc &root, const expr2tc &pointee);
 
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */
