@@ -5646,6 +5646,50 @@ exprt python_converter::hold_param_tuple_member_list(
   return symbol_expr(held);
 }
 
+// The root name of @p value, a name or a chain of subscripts of one; empty
+// otherwise.
+static std::string subscript_root(const nlohmann::json &value)
+{
+  const nlohmann::json *node = &value;
+  while (node->value("_type", "") == "Subscript")
+    node = &(*node)["value"];
+  return node->value("_type", "") == "Name" ? node->value("id", "") : "";
+}
+
+// Whether every read of @p name under @p node unpacks it, or copies out a
+// member its annotation types as a scalar, so nothing can change a list it
+// holds after the annotation was written for it.
+static bool only_unpacked(
+  const nlohmann::json &node,
+  const std::string &name,
+  python_converter &converter)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    if (
+      (kind == "Assign" || kind == "AnnAssign") &&
+      subscript_root(node["value"]) == name)
+    {
+      const nlohmann::json &target =
+        kind == "Assign" ? node["targets"][0] : node["target"];
+      const std::string target_kind = target.value("_type", "");
+      return target_kind == "Tuple" || target_kind == "List" ||
+             python_list_detail::value_annotation(node["value"], converter)
+                 .value("_type", "") == "Name";
+    }
+    if (
+      kind == "Name" && node.value("id", "") == name &&
+      node["ctx"].value("_type", "") == "Load")
+      return false;
+  }
+  if (node.is_structured())
+    for (const auto &child : node)
+      if (!only_unpacked(child, name, converter))
+        return false;
+  return true;
+}
+
 // T for a list read through tuple members of a variable `t`, as
 // `t.element_i`, whose annotation is tuple[..., list[T], ...] at position i;
 // nil otherwise (#10234).
@@ -5668,6 +5712,8 @@ typet python_converter::annotated_tuple_member_elem_type(const exprt &value)
     tuple->name.as_string(), current_function_name(), ast());
   nlohmann::json member;
   member["annotation"] = tuple_decl.value("annotation", nlohmann::json());
+  if (!only_unpacked(ast(), tuple->name.as_string(), *this))
+    return typet();
   nlohmann::json index;
   index["slice"]["_type"] = "Constant";
   for (auto it = members.rbegin(); it != members.rend(); ++it)
