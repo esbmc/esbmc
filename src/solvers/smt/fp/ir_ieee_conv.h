@@ -80,6 +80,11 @@ public:
   /** Integer-encoding path for ieee_fma (fused multiply-add). */
   smt_astt encode_ieee_fma(const expr2tc &expr);
 
+  /** Integer-encoding path for a floatbv-to-floatbv cast. Rounds a narrowing
+   *  cast (double to float) under --ir-ieee; returns nullptr for any other
+   *  cast, format or rounding mode, which then keeps the exact value. */
+  smt_astt encode_fp_narrowing(const typecast2t &cast);
+
   /** Encode ieee_rem2t (IEEE 754 remainder, C's remainder()). Exact, so no
    *  rounding, enclosure or flush; r is pinned as x - n*y through a fresh
    *  integer n nearest x/y, even on ties. */
