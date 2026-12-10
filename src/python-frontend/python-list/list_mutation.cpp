@@ -857,9 +857,13 @@ bool python_list::store_replaces_element(
 
 std::optional<exprt> python_list::build_element_replacement(
   const exprt &lhs,
-  const exprt &rhs,
+  const exprt &value,
   const nlohmann::json &op)
 {
+  // An instance built apart for a None slot is a stack value; the slot keeps
+  // a reference to it, so it lives on the heap as a list literal's does.
+  const exprt rhs =
+    lhs.type() == none_type() ? as_object_reference(op, value) : value;
   if (!store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 

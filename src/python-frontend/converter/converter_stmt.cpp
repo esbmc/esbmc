@@ -519,6 +519,19 @@ static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
   return rhs_type.is_array() && !lhs_type.is_array() && !lhs_type.is_pointer();
 }
 
+// The lvalue a constructor call on the RHS builds its instance into. A None
+// list slot holds no object to build into: the instance is built apart, and
+// the store replaces the slot with it.
+static exprt *constructor_target(
+  const nlohmann::json &ast_node,
+  exprt &lhs,
+  bool is_ctor_call)
+{
+  const bool into_none_slot = is_ctor_call && lhs.type() == none_type() &&
+                              assignment_target_is_subscript(ast_node);
+  return into_none_slot ? nullptr : &lhs;
+}
+
 static bool emit_list_element_replacement(
   python_converter &converter,
   const nlohmann::json &ast_node,
@@ -8827,7 +8840,7 @@ void python_converter::get_var_assign(
     lhs_symbol,
     lhs,
     target_block);
-  current_lhs = &lhs;
+  current_lhs = constructor_target(ast_node, lhs, is_ctor_call);
   is_converting_lhs = false;
 
   // A bare `a = ...` rebind is invisible to reject_unsafe_numpy_view_target
