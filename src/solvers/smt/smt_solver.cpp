@@ -2461,6 +2461,12 @@ void smt_solver_baset::assert_nondet_float_representable(
     mk_fresh(mk_bool_sort(), "ir_ieee::nondet_nan::", nullptr);
   ir_ieee_api->store_nan_pred(sym_ast, nan_pred);
 
+  // A nondet zero may be -0.0 (#11809).
+  smt_astt neg_zero_pred =
+    mk_fresh(mk_bool_sort(), "ir_ieee::nondet_neg_zero::", nullptr);
+  assert_ast(mk_implies(neg_zero_pred, mk_eq(sym_ast, get_zero_real())));
+  ir_ieee_api->store_neg_zero_pred(sym_ast, neg_zero_pred);
+
   // The other half of representability: a magnitude strictly between
   // max_normal and the infinity sentinel is a value no operation can
   // produce, and the two readings of "infinite" disagree there --
