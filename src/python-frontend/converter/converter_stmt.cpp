@@ -5588,8 +5588,11 @@ void python_converter::unpack_nested_target(
     return;
   }
 
-  const exprt param_list =
+  exprt param_list =
     hold_param_tuple_member_list(ast_node, value, target_block);
+  if (param_list.is_nil())
+    param_list =
+      hold_annotated_tuple_member_list(ast_node, value, target_block);
   if (param_list.is_not_nil())
   {
     python_list(*this, ast_node["value"])
@@ -5640,6 +5643,76 @@ exprt python_converter::hold_param_tuple_member_list(
   code_declt decl(symbol_expr(held));
   decl.copy_to_operands(value);
   target_block.copy_to_operands(decl);
+  return symbol_expr(held);
+}
+
+// T for a list read through tuple members of a variable `t`, as
+// `t.element_i`, whose annotation is tuple[..., list[T], ...] at position i;
+// nil otherwise (#10234).
+typet python_converter::annotated_tuple_member_elem_type(const exprt &value)
+{
+  if (value.type() != type_handler_.get_list_type())
+    return typet();
+  std::vector<std::size_t> members;
+  const exprt *root = &value;
+  for (; root->id() == "member" &&
+         tuple_handler_->is_tuple_type(ns.follow(root->op0().type()));
+       root = &root->op0())
+    members.push_back(to_struct_type(ns.follow(root->op0().type()))
+                        .component_number(root->get("component_name")));
+  const symbolt *tuple =
+    root->is_symbol() ? find_symbol(root->identifier().as_string()) : nullptr;
+  if (members.empty() || !tuple)
+    return typet();
+  const nlohmann::json tuple_decl = json_utils::find_var_decl(
+    tuple->name.as_string(), current_function_name(), ast());
+  nlohmann::json member;
+  member["annotation"] = tuple_decl.value("annotation", nlohmann::json());
+  nlohmann::json index;
+  index["slice"]["_type"] = "Constant";
+  for (auto it = members.rbegin(); it != members.rend(); ++it)
+  {
+    index["slice"]["value"] = *it;
+    member["annotation"] =
+      python_list_detail::subscript_annotation(member["annotation"], index);
+  }
+  const nlohmann::json &list = member["annotation"];
+  if (
+    !list.is_object() || list.value("_type", "") != "Subscript" ||
+    list["value"].value("id", "") != "list")
+    return typet();
+  return python_list_detail::get_elem_type_from_annotation(
+    member, type_handler_);
+}
+
+// Records for list @p target the element type annotated_tuple_member_elem_type
+// gives @p value, when it gives one.
+bool python_converter::record_annotated_tuple_member(
+  const exprt &value,
+  const exprt &target)
+{
+  const typet elem_type = annotated_tuple_member_elem_type(value);
+  if (elem_type == typet() || !target.is_symbol())
+    return false;
+  element_type_registry_.assign(target.identifier().as_string(), elem_type);
+  return true;
+}
+
+// A list read through annotated tuple members, held in a temporary that takes
+// the annotated element type.
+exprt python_converter::hold_annotated_tuple_member_list(
+  const nlohmann::json &ast_node,
+  const exprt &value,
+  codet &target_block)
+{
+  if (annotated_tuple_member_elem_type(value) == typet())
+    return nil_exprt();
+  symbolt &held =
+    create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
+  code_declt decl(symbol_expr(held));
+  decl.copy_to_operands(value);
+  target_block.copy_to_operands(decl);
+  record_annotated_tuple_member(value, symbol_expr(held));
   return symbol_expr(held);
 }
 

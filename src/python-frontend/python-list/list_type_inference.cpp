@@ -81,6 +81,60 @@ static std::string container_spelling(const nlohmann::json &slice)
   return base;
 }
 
+nlohmann::json
+subscript_annotation(const nlohmann::json &ann, const nlohmann::json &subscript)
+{
+  if (
+    !ann.is_object() || ann.value("_type", "") != "Subscript" ||
+    !ann.contains("slice"))
+    return nlohmann::json();
+  const nlohmann::json &slice = ann["slice"];
+  const std::string base = ann["value"].value("id", "");
+  if ((base != "tuple" && base != "Tuple") || !slice.contains("elts"))
+    return slice;
+  const nlohmann::json &elts = slice["elts"];
+  // tuple[T, ...]
+  if (
+    elts.size() == 2 && elts[1].value("_type", "") == "Constant" &&
+    elts[1].contains("value") && elts[1]["value"].is_null())
+    return elts[0];
+  const nlohmann::json &index = subscript.value("slice", nlohmann::json());
+  if (
+    index.value("_type", "") != "Constant" ||
+    !index["value"].is_number_integer())
+    return nlohmann::json();
+  const long i = index["value"].get<long>();
+  return i >= 0 && static_cast<size_t>(i) < elts.size() ? elts[i]
+                                                        : nlohmann::json();
+}
+
+nlohmann::json
+value_annotation(const nlohmann::json &value, python_converter &converter)
+{
+  std::vector<const nlohmann::json *> subscripts;
+  const nlohmann::json *base = &value;
+  while (base->value("_type", "") == "Subscript")
+  {
+    subscripts.push_back(base);
+    base = &(*base)["value"];
+  }
+  if (!base->contains("id") || !(*base)["id"].is_string())
+    return nlohmann::json();
+  const nlohmann::json decl = json_utils::find_var_decl(
+    (*base)["id"].get<std::string>(),
+    converter.current_function_name(),
+    converter.ast());
+  if (decl.is_null() || !decl.contains("annotation"))
+    return nlohmann::json();
+  // Peel one layer per Subscript node, innermost first.
+  nlohmann::json annotation = decl["annotation"];
+  for (auto it = subscripts.rbegin();
+       it != subscripts.rend() && !annotation.is_null();
+       ++it)
+    annotation = subscript_annotation(annotation, **it);
+  return annotation;
+}
+
 // Extract element type from annotation
 typet get_elem_type_from_annotation(
   const nlohmann::json &node,
