@@ -2026,6 +2026,8 @@ enum class norm_order
   l2,
   l1,
   minus_one,
+  minus_two,
+  nuclear,
   positive_inf,
   negative_inf,
   frobenius,
@@ -2050,12 +2052,19 @@ static std::optional<norm_order> constant_norm_order(const nlohmann::json &node)
     if (node["value"].is_null())
       return norm_order::none;
     if (node["value"].is_string())
-      return node["value"] == "fro" ? norm_order::frobenius : norm_order::other;
+    {
+      if (node["value"] == "fro")
+        return norm_order::frobenius;
+      if (node["value"] == "nuc")
+        return norm_order::nuclear;
+      return norm_order::other;
+    }
   }
   static const std::map<double, norm_order> orders = {
     {1.0, norm_order::l1},
     {2.0, norm_order::l2},
-    {-1.0, norm_order::minus_one}};
+    {-1.0, norm_order::minus_one},
+    {-2.0, norm_order::minus_two}};
   numeric_value value;
   if (!try_extract_numeric_constant(node, value))
     return std::nullopt;
@@ -8882,14 +8891,20 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
     return absolute_sum_extreme(m, false, order == norm_order::l1);
   if (order == norm_order::positive_inf || order == norm_order::negative_inf)
     return absolute_sum_extreme(m, true, order == norm_order::positive_inf);
-  if (order != norm_order::l2)
+  if (order == norm_order::l2 && m.size() == 2 && m[0].size() == 2)
+  {
+    const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
+    return {(std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2, false};
+  }
+  if (
+    order != norm_order::l2 && order != norm_order::minus_two &&
+    order != norm_order::nuclear)
     throw std::runtime_error("ValueError: Invalid norm order for matrices.");
-  if (m.size() != 2 || m[0].size() != 2)
-    throw std::runtime_error(
-      "TypeError: numpy.linalg.norm ord=2 of a matrix supports only 2x2 "
-      "matrices");
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
-  return {(std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2, false};
+  const std::vector<double> singular = dense_spectrum::singular_values_of(m);
+  if (order == norm_order::nuclear)
+    return {std::accumulate(singular.begin(), singular.end(), 0.0), false};
+  return {
+    order == norm_order::minus_two ? singular.back() : singular.front(), false};
 }
 
 // The norms along `axis` of a matrix: of each column for axis 0, of each row
