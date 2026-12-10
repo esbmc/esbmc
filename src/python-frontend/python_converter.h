@@ -1972,6 +1972,12 @@ private:
   typet infer_tuple_struct_from_value(
     const nlohmann::json &value_node,
     const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+  typet tuple_element_type(
+    const nlohmann::json &elt,
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+  typet tuple_binop_type(
+    const nlohmann::json &binop,
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
 
   /// infer_tuple_struct_from_value over every value that can reach `value` in
   /// `method`, or empty_typet when their shapes differ.
