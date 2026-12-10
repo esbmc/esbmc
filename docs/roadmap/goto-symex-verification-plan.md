@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-10; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-10, R54 residual recorded; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -33,7 +33,7 @@ traced out of this subsystem into `src/pointer-analysis`.
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R54, R60, R64, R68/R74, the
+- Residuals recorded in the rows of R60, R64, R68/R74, the
   second R69, R70 and R75. R65's residuals are closed (R81, R154), and so
   is R154's (R156). R61's residual was closed by R82 and is pinned
   (§15 M9 (R61 residual)). The first R69's "nondet count with struct
@@ -47,6 +47,9 @@ traced out of this subsystem into `src/pointer-analysis`.
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
+- Found 2026-12-10, not fixed: a false `invalid pointer` for `(T *)((uintptr_t)&x
+  + (i & m))` in default configuration, from the value set's `bitand` arm (§16
+  Q6, bounded-offset entry).
 
 Three identifiers each name two rows. **R37** has an "Open" row and a later
 "FIXED" row; the fixed one is current (`ptr_rel_huge_object` is CORE). **R50**
@@ -882,7 +885,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R61** | **High (false SUCCESSFUL, default configuration; aborts)** — found by the H-C1 slicing census, §15 M9 (R61); **FIXED**, same entry | **A flattened VLA's stride is computed in whatever type its sizes have.** `flatten_array_type` multiplied the level sizes in the second level's type, and a VLA size keeps its own (`int`, `long`), while a constant level over a variably-modified element is an `int`. Where the widths differed (`int a[2][m][3]`, `int a[2][3][m]` with `long m`) the multiplication tripped `assert_arith_2ops_consistency` on a symbolic index, or under `--no-slice` on the declaration alone; where they agreed at 32 bits the stride wrapped silently: `int a[2][3][m]` with `3 * m == 2^32 + 2` makes `a[1][0][0]` alias `a[0][0][2]`, a false SUCCESSFUL. | `flatten_array_type`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/vla_{middle_dim,two_dims_flat,middle_dim_decl,stride_wrap_inner,stride_wrap_middle,long_size_truncation}{,_fail}` | — | **Fixed**: the product is taken in `size_t`. Its residual, a deep VLA size left unrenamed, was fixed by R82 and is pinned by `vla_deep_flat_read{,_fail}` (§15 M9 (R61 residual)). |
 | **R60** | **Medium–High (no verdict, default configuration; an abort)** — found by the H-C1 slicing census, §15 M9 (R60); **FIXED**, same entry | **An array of GCC vectors aborts the SMT layer.** `__attribute__((vector_size(16))) int a[1]; a[0][0] = c;` trips the `mk_store` width assertion on Bitwuzla and Z3: the array's range was the vector's element while each store wrote a whole vector. Behind it, a subscript into a vector read out of an array was lowered as another array dimension (`mk_eq` abort), and a counterexample over such an array aborted in `smt get` and in `get_index_value`. | `get_flattened_array_subtype`, `convert_array_index`, `get_index_value`, `get_by_ast`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/array_of_vector_{store,symbolic,vla}{,_fail}`, `array_of_vector_{ops,trace_fail}` | — | **Fixed**: a vector inside an array is the element, not a dimension, and a vector model is read back as a finite array of its elements. `--array-flattener` and Boolector residuals in §15. |
 | **R53** | **High (false SUCCESSFUL, default configuration)** — found by the G14 re-measure of self-verification, §15 M9 (G14, R53); **FIXED**, same entry | **Template specialisations that differ only in a member-pointer argument share one symbol.** Functions, methods, parameters and variables take clang's USR as their id, and the USR spells a member-pointer type argument as nothing: `get<int A::*>` and `get<long B::*>` are both `c:@F@get<# >#S0_#`, so the last body converted wins for both. A trait read through `get` returns the wrong specialisation's value, and `assert(get(&A::b) == 2)` reports **SUCCESSFUL** under Bitwuzla and Z3 where the native binary aborts. Members of `W<int A::*>` and `W<long B::*>` collide the same way, and so do plain overloads `f(int A::*)` and `f(long B::*)` (`c:@F@f# #`). Records are unaffected: their ids are fully qualified names, which spell `int A::*`. | `clang_cpp_convertert::get_decl_name`, `src/clang-cpp-frontend/clang_cpp_convert.cpp`; `regression/esbmc-cpp/cpp/member_pointer_{,class_}template_arg{,_fail}`, `member_pointer_overload{,_fail}`, `member_pointer_var_template{,_fail}`, `member_pointer_make_tuple`, `nullptr_template_arg{,_fail}` | §13 G14 | **Fixed**: a USR-derived id whose enclosing template arguments or function types print a member pointer gets that text appended; every other id is unchanged. A `nullptr` template argument, spelled as nothing too, is covered by recording its type. |
-| **R54** | **High (false SUCCESSFUL, default configuration, C and C++)** — found while chasing G18, §15 M9 (R54); **FIXED**, same entry | **Same-named local classes share one record.** A named record takes its id from `getFullyQualifiedName`, which omits the enclosing function, so `struct S` in `f` and `struct S` in `g` are one `tag-struct S`, and the second definition is read through the first's layout. In C, two local `struct S` with their members in opposite orders make `*(int *)&s = 7; return s.a;` return 7 in both functions, and a program that aborts natively reports **SUCCESSFUL** under Bitwuzla and Z3. Other layouts abort in `assert_type_compat_for_with` (`irep2_expr.cpp:333`) or `member2t`. A class template specialised on such a class, `Box<S>`, collides the same way. | `clang_c_convertert::get_decl_name`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc/local_struct_{same_tag,nested_macro}{,_fail}`, `regression/esbmc-cpp/cpp/local_{class,enum,member_pointer}_template_arg{,_fail}` | — | **Fixed**: a local record's name gains its enclosing function's id and the definition's line, column and, inside a macro, the raw encoding of its macro location. A record that is, or is a member of, a class template specialisation gains the ids of the function-local declarations among its arguments: records, enums and declaration arguments, through packs, pointers, references, arrays, function types, member pointers and nested specialisations. The suffix is identifier-shaped for goto2c. **Residuals**: locals of blocks and captured regions; two same-named *variables* in one macro expansion, whose clang USRs share the expansion location. |
+| **R54** | **High (false SUCCESSFUL, default configuration, C and C++)** — found while chasing G18, §15 M9 (R54); **FIXED**, same entry | **Same-named local classes share one record.** A named record takes its id from `getFullyQualifiedName`, which omits the enclosing function, so `struct S` in `f` and `struct S` in `g` are one `tag-struct S`, and the second definition is read through the first's layout. In C, two local `struct S` with their members in opposite orders make `*(int *)&s = 7; return s.a;` return 7 in both functions, and a program that aborts natively reports **SUCCESSFUL** under Bitwuzla and Z3. Other layouts abort in `assert_type_compat_for_with` (`irep2_expr.cpp:333`) or `member2t`. A class template specialised on such a class, `Box<S>`, collides the same way. | `clang_c_convertert::get_decl_name`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc/local_struct_{same_tag,nested_macro}{,_fail}`, `regression/esbmc-cpp/cpp/local_{class,enum,member_pointer}_template_arg{,_fail}` | — | **Fixed**: a local record's name gains its enclosing function's id and the definition's line, column and, inside a macro, the raw encoding of its macro location. A record that is, or is a member of, a class template specialisation gains the ids of the function-local declarations among its arguments: records, enums and declaration arguments, through packs, pointers, references, arrays, function types, member pointers and nested specialisations. The suffix is identifier-shaped for goto2c. **Residuals**: two same-named *variables* in one macro expansion became R56 (fixed). Locals of blocks and captured regions have no enclosing `FunctionDecl`, but every such input stops at a CONVERSION ERROR before naming (§15 M9 (R54 residual), 2026-12-10); `local_struct_{block,captured}_same_tag` break when either converts. |
 | **R55** | **High (false SUCCESSFUL, default configuration, C++)** — the root cause of G18, found by reducing it, §15 M9 (G18, R55); **FIXED**, same entry | **A function-local static's dynamic initializer ran before `main`.** `get_var` hoisted every static initializer into `static_lifetime_init`, which is right for C, where it is a constant expression, and wrong for C++, where it runs on the first pass through the declaration ([stmt.dcl]/3). `int bump() { return ++g; } void n() { static int c = bump(); }` never calls `n`, yet `assert(g == 1)` in `main` reports **SUCCESSFUL**; calling `n` twice made correct programs FAILED, and a class-typed static was constructed before `main` from whatever its arguments held then. | `clang_c_convertert::get_var`, `src/clang-c-frontend/clang_c_convert.cpp`; `goto_convertt::convert_decl`; `regression/esbmc-cpp/cpp/static_local_*` | — | **Fixed**: such a static is zero-initialised, the frontend adds an `<id>$init_guard` symbol, and `convert_decl` lowers the declaration to `atomic { if (!guard) { init; guard = 1; } }`, constructing in place through `convert_decl_initializer`. **Residuals**: arrays keep the hoisted form; `--clang-cpp-irep2-adjust-only` keeps it too; exit-time destructors of statics are not modelled, before or after. |
 | **R84** | **High (false SUCCESSFUL, default configuration, C++)** — R55's array residual, §15 M9 (R84); **FIXED**, same entry | **A function-local static array's dynamic initializer still ran before `main`.** `has_dynamic_local_init` excluded every array, so `static int a[2] = {bump(), bump()};` in a function never called left `assert(g == 2)` in `main` **SUCCESSFUL**, and calling the function twice made correct programs FAILED. A second gap hid behind it: `Expr::isConstantInitializer` does not look at an `InitListExpr`'s array filler, so `static T a[2] = {}` over a constructor that is not `constexpr` read as a constant initializer and was hoisted too. | `clang_c_convertert::has_dynamic_local_init`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/static_local_array_dynamic_init{,_fail}`, `regression/esbmc-cpp/cpp/static_local_array_filler{,_fail}` | — | **Fixed**: an array takes the guarded path unless one constructor call builds it, and the test is `VarDecl::hasConstantInitialization`, [basic.start.static]/2's constant initialization. **Residual**: `static T a[2];` with a non-trivial constructor keeps the hoisted form, because only `static_lifetime_init` expands that call per element; fixed as R107. |
 | **R107** | **High (false SUCCESSFUL and false FAILED, default configuration, C++)** — R84's residual, §15 M9 (R107); **FIXED**, same entry | **A function-local static array of a class was built before `main`.** `static T a[2];` with a constructor that is not `constexpr` is dynamic initialization, run the first time control passes the declaration ([stmt.dcl]/3). `has_dynamic_local_init` excluded an array built by one constructor call, so the elements were constructed in `static_lifetime_init`: in a function never called, `assert(g == 2)` in `main` was **SUCCESSFUL**, and `assert(g == 0)` before the first call FAILED. | `clang_c_convertert::has_dynamic_local_init`, `src/clang-c-frontend/clang_c_convert.cpp`; `goto_convertt::construct_array_elements`, `src/goto-programs/goto_convert.cpp`; `regression/esbmc-cpp/cpp/static_local_class_array{,_fail}` | — | **Fixed**: the array takes the guarded path, and `convert_dynamic_static_init` runs the one constructor call on every element, recursing through nested arrays. |
@@ -13001,6 +13004,25 @@ and `github_7897`: 59 of 59 pass. `ctest -L 'esbmc-cpp/cpp/'`, cut at the
 `ch9_7` (104 s against a 60 s `--timeout`, under memory pressure). Not run:
 Bitwuzla, SV-COMP.
 
+### M9 (R54 residual) — 2026-12-10, records in blocks and captured regions are unreachable
+
+R54's row left "locals of blocks and captured regions" open: such a record's
+`getParentFunctionOrMethod()` is a `BlockDecl` or `CapturedDecl`, not a
+`FunctionDecl`, so `get_decl_name` adds no function suffix. Probed on master
+`75e17376c` (Linux x86-64, Release, Z3 4.8.12, LLVM 18) with R54's two-function
+shape (`struct S { int a; int b; }` in `f`, the members swapped in `g`): `-fblocks`
+in C and C++ stops at `unsupported clang expr: "BlockExpr"`; `-fopenmp` at
+`OMPParallelDirective`, `#pragma omp simd` (`-fopenmp`, `-fopenmp-simd`) at
+`OMPSimdDirective`, and `#pragma clang __debug captured` at `CapturedStmt`, each
+a CONVERSION ERROR before any record is named. Without `-fopenmp` the pragma is
+ignored and the verdict is FAILED, as it should be; the lambda shape also
+reports FAILED. So no supported input reaches the collision, and no engine code
+changed. `local_struct_block_same_tag` and `local_struct_captured_same_tag` pin
+the conversion error and carry the shape, so the first change that converts
+blocks or captured statements must also name their records (e.g. through
+`DeclContext::getNonClosureAncestor`) and expect VERIFICATION FAILED. `ctest -R`
+over R54's tests and these two: 12 of 12 pass. Not run: Bitwuzla, SV-COMP.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
@@ -14832,6 +14854,40 @@ that fail the same way on the master binary (Boolector, 32-bit headers,
 `builtin_clzg_ctzg`, `bundled_headers_from_vfs`). Not done: Bitwuzla, SV-COMP,
 the full corpus, the Mode C proof. Q6's open part is now a non-constant offset,
 an offset from a pointer that is not an address of a symbol, and the layouts.
+
+**The fold, widened to a bounded offset (2026-12-10, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, LLVM 18, master `ab583c332`).** `(T *)((uintptr_t)&x
++ k)` with a non-constant `k` now folds to `(T *)((char *)&x + (o + k))` when
+`non_negative_bound` (`expr_simplifier.cpp`) bounds `k` to `[0, hi]` without
+wrapping, from constants, `%` and `&` by a constant, `+`, `*` and casts, and
+`o + hi < sizeof x`. A subtracted `k` still needs a constant. Probe: N `int
+g_k[4]` globals set nondet, C blocks of `uintptr_t a = (uintptr_t)g_k; s +=
+*(int *)(a + 4 * (nondet_uint() % 4));`, `s != 123456789 || nondet_int()`
+asserted, `--no-slice` and the three flags of section 16.6, two runs each,
+"Runtime decision procedure" master / change, N, C = 16, 4 / 16, 8 / 32, 8:
+0.30 to 0.38 / 0.05 s, 2.86 to 2.92 / 0.13 to 0.17 s, 2.19 to 2.66 / 0.14 s;
+wall 0.80 to 0.95 / 0.57 s, 3.45 to 3.47 / 0.63 to 0.73 s, 2.71 to 3.21 / 0.69
+to 0.74 s, all `VERIFICATION FAILED` both ways; `int_to_ptr` symbols 65 / 193 /
+193 on master, 0 with the change. `q6_uintptr_bounded_offset_formula` has 145
+on master and 0 with the change. `q6_uintptr_bounded_offset_outside_fail` (`a +
+4 * (i % 32)` for `int a[16]`, which may land in `b`) keeps its chain and its
+`VERIFICATION FAILED`, and reports `VERIFICATION SUCCESSFUL`, a wrong verdict,
+when the `o + hi < sizeof x` test is removed. `ctest -R` over the Q5/Q6,
+`uintptr`, `cast`, `simplif` and `github_9221` tests: 460 pass, 3 skipped.
+`ctest -L 'esbmc/'`, cut at the 10-minute cap after 1,150 tests, fails only
+`02_eureka23`, `gcc_popcount_01` (Boolector), `builtin_clzg_ctzg` and
+`bundled_headers_from_vfs`, as on master. **Found on the way, not fixed:** master reports a false
+`dereference failure: invalid pointer` for `*(int *)((uintptr_t)&g + (i & 8))`
+into `struct { int a[4]; int b; } g`. The value set of the sum is `unknown`
+alone: the `bitand` arm of `get_value_set_rec` returns a set that
+`retire_objectless_operand` does not treat as object-less, so the add falls
+through and `g` is lost. `i % 4 * 4` and a plain `i` do not lose it. This
+change hides it where the cast folds (`q6_uintptr_bounded_offset` fails on
+master for that reason too), but not where the cast is of an integer the fold
+does not see through: `uintptr_t a = (uintptr_t)g + (i & 8); a = a + 0; int *q
+= (int *)(a | 0); *q = 0;` for `int g[4]` is still `VERIFICATION FAILED`, and
+is `VERIFICATION SUCCESSFUL` with `4 * (i % 3)` in place of `i & 8`. Not done:
+Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the value-set fix.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
