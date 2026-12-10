@@ -5919,3 +5919,20 @@ was killed for memory when run in parallel.
 Mutation check: no existing test pinned the `NoneType` guard, so four tests were added. Disabling the pointee-tag branch
 fails `none_receiver_instance_fail`; replacing the string test with `true` turns `none_receiver_str_fail` into a false
 VERIFICATION SUCCESSFUL. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 143. The Python list-element size selection reads the IREP2 type (2026-12-10)
+
+`python_list::get_list_element_info` compared the temporary element symbol's legacy type with the list-pointer type and
+followed a `symbol` type through the legacy `namespace::follow` to test for a struct. It now compares the migrated
+types and uses the `type2tc` `namespace::follow`, which returns a non-symbol type unchanged, so a direct struct and a
+tag-referenced struct take the same branch as before. `type_byte_size` receives the followed `type2tc` directly.
+
+Evidence, Z3: unit tests 1058/1058. The Python regressions matching
+`list_append|append|nested_list|list_of|tuple` all pass except `irep2_only_class_attr_append{,_fail}`, which need
+`--bitwuzla` (not built here). The new `list_append_tuple_elem_{success,fail}` append tuple (struct) elements and read
+both fields back.
+
+Mutation check: replacing the struct branch's `total_size` with 1 turns `list_append_tuple_elem_success` into
+VERIFICATION FAILED. Disabling the branch entirely changes no verdict, because the generic path handles these elements;
+so the branch's selection is not pinned, only its size. Not run: SV-COMP, other solvers, the full suite, GOTO output
+diff against a base binary.

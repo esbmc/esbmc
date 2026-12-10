@@ -184,7 +184,7 @@ list_elem_info python_list::get_list_element_info(
     elem_size = from_integer(BigInt(0), size_type());
   }
   // For list pointers (PyListObj*), use pointer size
-  else if (elem_symbol.get_type() == list_type)
+  else if (migrate_symbol_type(elem_symbol) == migrate_type(list_type))
   {
     // This is a pointer to PyListObj: use pointer size
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
@@ -193,15 +193,11 @@ list_elem_info python_list::get_list_element_info(
   // Handle struct types (such as dictionaries and user-defined classes).
   // The element type may be a symbol_typet reference (e.g. "tag-A") rather
   // than a plain struct_typet, so follow the type before checking is_struct().
-  else if (
-    is_struct_type(migrate_symbol_type(elem_symbol)) ||
-    (elem_symbol.get_type().id() == "symbol" &&
-     converter_.name_space().follow(elem_symbol.get_type()).is_struct()))
+  else if (is_struct_type(
+             converter_.name_space().follow(migrate_symbol_type(elem_symbol))))
   {
-    const typet &resolved =
-      elem_symbol.get_type().is_struct()
-        ? elem_symbol.get_type()
-        : converter_.name_space().follow(elem_symbol.get_type());
+    const type2tc resolved =
+      converter_.name_space().follow(migrate_symbol_type(elem_symbol));
 
     // Measure the struct by its true byte size via the canonical computation.
     // A hand-rolled component sum mistakes array- and struct-typed components
@@ -213,8 +209,7 @@ list_elem_info python_list::get_list_element_info(
     BigInt total_size;
     try
     {
-      total_size =
-        type_byte_size(migrate_type(resolved), &converter_.name_space());
+      total_size = type_byte_size(resolved, &converter_.name_space());
     }
     catch (const array_type2t::array_size_excp &)
     {
