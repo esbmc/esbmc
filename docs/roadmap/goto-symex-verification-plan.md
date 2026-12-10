@@ -14741,7 +14741,7 @@ Formula count, not wall time: `q6_uintptr_table_symidx_formula` (two-element
 table of `&arr[0]` and `&arr[i]`, four reads and casts) has 41 `int_to_ptr`
 lines on master and 0 with the change, and fails its regex on master.
 `q6_uintptr_table_symidx{,_fail}` keep their verdicts on both;
-`q6_uintptr_table_symidx_stale_fail` (`i` reassigned after the store) keeps
+`q6_uintptr_table_member_stale_fail` (`i` reassigned after the store) keeps
 FAILED. The 86 tests matching `q6_|q5_|ptr_roundtrip|ptr_int|intptr|github_9221|
 github_9785_(push|formula)|github_2673` pass; `ctest -L 'esbmc/'`, cut at the
 10-minute cap after 847 passes, fails only `02_eureka23` and `gcc_popcount_01`,
