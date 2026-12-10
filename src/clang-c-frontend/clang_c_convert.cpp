@@ -5001,11 +5001,11 @@ bool clang_c_convertert::get_binary_operator_expr(
 // Clang types a vector comparison as a vector of lane masks: all ones where the
 // relation holds, zero elsewhere (#7897). Relations are boolean, so compare
 // lane by lane. A lane reads its operand again, so anything but a symbol or a
-// constant is first assigned to a temporary, declared in the enclosing block
-// like a compound literal: replicating a call would evaluate it once per lane
-// (also for a `pure` callee, which clang reports as side-effect free), and
-// replicating a dereference puts an index over it that the dereference
-// machinery rejects.
+// constant is first bound to a local of a statement expression: replicating a
+// call would evaluate it once per lane (also for a `pure` callee, which clang
+// reports as side-effect free), and replicating a dereference puts an index
+// over it that the dereference machinery rejects. A local of the enclosing
+// block would be static in a mem-initializer and shared by recursive calls.
 void clang_c_convertert::get_vector_comparison(
   const clang::BinaryOperator &binop,
   irep_idt relation,
@@ -5017,7 +5017,7 @@ void clang_c_convertert::get_vector_comparison(
   locationt location;
   get_start_location_from_stmt(binop, location);
 
-  std::vector<exprt> bindings;
+  code_blockt bindings;
   auto bind = [&](exprt &op) {
     if (op.is_symbol() || op.is_constant())
       return;
@@ -5033,14 +5033,12 @@ void clang_c_convertert::get_vector_comparison(
       tmp.name,
       tmp.id,
       location);
-    tmp.static_lifetime = !current_block;
     tmp.file_local = true;
-    if (current_block)
-      current_block->copy_to_operands(code_declt(symbol_expr(tmp)));
 
-    side_effect_exprt assign("assign", op.type());
-    assign.copy_to_operands(symbol_expr(tmp), op);
-    bindings.push_back(assign);
+    code_declt decl(symbol_expr(tmp));
+    decl.copy_to_operands(op);
+    decl.location() = location;
+    bindings.move_to_operands(decl);
     op = symbol_expr(tmp);
   };
   bind(lhs);
@@ -5064,12 +5062,15 @@ void clang_c_convertert::get_vector_comparison(
     new_expr.operands()[i] = if_exprt(holds, set, gen_zero(mask_type));
   }
 
-  for (auto it = bindings.rbegin(); it != bindings.rend(); ++it)
-  {
-    exprt comma("comma", type);
-    comma.copy_to_operands(*it, new_expr);
-    new_expr.swap(comma);
-  }
+  if (bindings.operands().empty())
+    return;
+
+  code_expressiont value;
+  value.op0() = new_expr;
+  bindings.move_to_operands(value);
+  side_effect_exprt stmt_expr("statement_expression", type);
+  stmt_expr.move_to_operands(bindings);
+  new_expr.swap(stmt_expr);
 }
 
 bool clang_c_convertert::get_compound_assign_expr(

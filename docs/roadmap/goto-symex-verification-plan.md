@@ -33,8 +33,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R54, R60, R64, R65, R68/R74, the
-  second R69, R70 and R75. R61's residual was closed by R82 and is pinned
+- Residuals recorded in the rows of R54, R60, R64, R68/R74, the
+  second R69, R70, R75 and R154. R65's residuals are closed (R81, R154). R61's residual was closed by R82 and is pinned
   (§15 M9 (R61 residual)). The first R69's "nondet count with struct
   elements" residual does not reproduce on master 2026-12-03 (§15 M9 (R80)). Each row says what is left. Re-probed on master
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
@@ -931,6 +931,8 @@ this document** — each is a prioritised target for the cited harness.
 | **R137** | **High (false SUCCESSFUL and false FAILED, default configuration)** — R121's open note on `vsprintf` and `vsnprintf`, §15 M9 (R137); **FIXED** for a format that takes no argument, same entry | **`vsprintf` and `vsnprintf` never wrote their destination.** `symex_sprintf_store` stored only `sprintf` and `snprintf` output, so after `vsprintf(b, "xy", ap)` the buffer kept its old text and `char b[4]; vsprintf(b, "hello", ap);` raised no bounds violation. | `symex_sprintf_store` and `format_printf_output`, `src/goto-symex/engine/builtin_functions/io.cpp`; `regression/esbmc/vsprintf_stores_output{,_fail}` | — | **Fixed** when the format is constant and needs no argument: the output is stored as for `sprintf`. A conversion that reads the `va_list` still leaves the destination unchanged. |
 | **R152** | **Low (counterexample omits a step, default configuration)** — found tracing §16 Q5's doubled casts, §15 M9 (R152); **FIXED**, same entry | **An assignment's SSA step recorded its guard unrenamed.** `symex_assign_symbol` renamed the rhs, which carries the guard, but appended the guard to the step as it was, with L1 names (`SAME-OBJECT(p?1!0, &a)`). Those names are free in the formula, so the trace builder read the step's guard from unconstrained symbols: after `int *p = nondet_int() ? &a : &b; *p = 5;` the counterexample of `assert(a != 5)` showed `p = &a` and no `*p = 5`. `begin_step` also encoded the guard as a second term, so each guarded store through an integer-derived pointer converted its casts twice. | `symex_assign_symbol`, `src/goto-symex/engine/symex_assign.cpp`; `regression/esbmc/guarded_store_trace{,_fail}` | — | **Fixed**: the guard is renamed and simplified in the state before the write, as the rhs reads it. The guard also feeds the pointer-flatten ties of `record_flattened_pointer`; no verdict changed by that is known. |
 | **R153** | **High (false FAILED and false SUCCESSFUL, default configuration, C++)** — R87's open note on an exception a try does not catch, §15 M9 (R153); **FIXED**, same entry | **A try that took no handler skipped the locals around it.** A throw, or a call that throws, destroys the objects constructed since the nearest enclosing try. When that try has no handler for the exception, it leaves the try, and the objects between it and the next enclosing try, or the function's start, were never destroyed: `D outer; try { D inner; thrower(); } catch (Caught &) {}` ran `~D` once, so a program that counts destructors was a false FAILED and one whose destructor frees was a missed double free. | `goto_convertt::convert_catch`, `src/goto-programs/goto_convert.cpp`; `regression/esbmc-cpp/try_catch/try_uncaught_inner_dtor{,_fail}` | — | **Fixed**: a try with destructors in that range and no `catch (...)` gets a final catch-all that destroys them and rethrows. |
+| **R154** | **High (false FAILED and false SUCCESSFUL, default configuration, C++)** — R65's `$vector-cmp$` residual, §15 M9 (R154); **FIXED**, same entry | **A vector comparison's operand temporary was static in a mem-initializer.** `get_vector_comparison` binds an operand that is not a symbol or constant to a temporary declared in `current_block`, and a mem-initializer has none, so the temporary had static lifetime. `M(int n) : m(splat(n) == (n > 0 ? g(n - 1) : splat(n + 1)))`, with `g` constructing an `M`, read the recursive call's lhs: `g(1)` gave all ones where the program gives zero. | `get_vector_comparison`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/vector_cmp_mem_init_recursive{,_fail}` | — | **Fixed**: the operands are bound to locals of a statement expression, as R65 does for placement new. **Residual**: a compound literal in a mem-initializer is also static, and is initialised once from the parameter: `M(int n) : m(((struct P){n}).a) {}` with `assert(M(3).m == 3)` is a false FAILED. |
+| **R155** | **Medium–High (no verdict, default configuration)** — found gating R154, §15 M9 (R154); **FIXED**, same entry | **A vector member read by type aborted the counterexample.** `get_by_type` had no vector case, so a failing trace that read a vector member of a struct symbol (`x.m = v;` with `struct M { v4si m; }`) aborted with "Unimplemented type'd expression (7) in smt get" and printed no verdict. | `get_by_type`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/vector_member_trace{,_fail}` | — | **Fixed**: a vector is read through `get_by_ast`, which has a vector case since R60. |
 
 ---
 
@@ -9278,8 +9280,9 @@ memory. The 43 existing placement-new tests and the C++ suites pass apart from
 local pre-existing failures.
 
 Not fixed: an array placement new (`new (slot()) int[2]{1, 2}`) is wrong on
-master and here, and the C frontend's `$vector-cmp$` binding pushes its local
-into `current_block` the same way the first version did.
+master and here (fixed as R81), and the C frontend's `$vector-cmp$` binding
+pushes its local into `current_block` the same way the first version did
+(fixed as R154).
 ### M9 (R66) — 2026-09-27, R59's anchor on an array of byte arrays
 
 The review of R65 found ESBMC dying with SIGBUS on a placement new into
@@ -12935,6 +12938,42 @@ headers, which an ESBMC build already requires. `github_6063*`,
 1,045 `esbmc-cpp/cpp` tests ran with no failure before the 10-minute cap. This
 does not move WI-4's gate: the driver still stops at immer's HAMT (2026-12-05).
 Not run: Bitwuzla, the rest of the corpus, SV-COMP.
+
+### M9 (R154) — 2026-12-10, R65's `$vector-cmp$` binding
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `87ca24371`.
+R65 left `get_vector_comparison` declaring its operand temporaries in
+`current_block`. The label shape R65 found for placement new does not reproduce
+in C: goto-convert re-declares the temporaries on the path that jumps over
+them. The mem-initializer shape does. With no enclosing block the temporary is
+static, so in `M(int n) : m(splat(n) == (n > 0 ? g(n - 1) : splat(n + 1)))`,
+where `g(n)` constructs an `M` and returns `m`, the recursive call overwrites
+the caller's lhs between its binding and the lane reads. `g(1)` is `{0, 0, 0,
+0}` natively and all ones under ESBMC.
+
+**Fixed** by binding the operands to locals of a statement expression, so each
+evaluation gets its own. Gating the fix found **R155**: the `_fail` half
+reached its violation but aborted building the trace, because `get_by_type`
+had no vector case; a plain C struct with a vector member does the same.
+
+| Test | master | R154 only | R155 only | both |
+|---|---|---|---|---|
+| `vector_cmp_mem_init_recursive` | abort (false FAILED) | pass | fail (false FAILED) | pass |
+| `vector_cmp_mem_init_recursive_fail` | abort | abort | fail (false SUCCESSFUL) | pass |
+| `vector_member_trace_fail` | abort | abort | pass | pass |
+| `vector_member_trace` | pass | pass | pass | pass |
+
+`ctest` over the C vector, SIMD and `github_7897` tests: 43 of 44 pass;
+`shufflevector_nonconstant` fails on master too (an `irep2_cast_error` on a
+`neg` lane index). 34 C++ tests over `github_7897`, member initialisers and
+placement new pass. `ctest -L 'esbmc/'`, cut at the 10-minute cap after 779
+tests, fails `02_eureka23` and `gcc_popcount_01` (need Boolector),
+`builtin_clzg_ctzg` and `bundled_headers_from_vfs`, as on 2026-12-09.
+
+**Not fixed.** A compound literal in a mem-initializer goes the same way: it is
+static and its initializer runs once at program start, so `M(int n) :
+m(((struct P){n}).a) {}` with `M x(3); assert(x.m == 3);` is a false FAILED
+with no recursion. Not run: Bitwuzla, SV-COMP.
 
 ## 16. Scale: the quadratic costs
 
