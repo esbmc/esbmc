@@ -8556,6 +8556,12 @@ numpy_call_expr::runtime_route_of(const std::string &function) const
     return runtime_route::eigenvalues;
   if (function == "eig")
     return runtime_route::eigen_pairs;
+  // The run-time routes read the whole matrix, where hermitian=True reads
+  // only its lower triangle.
+  if (function == "svd" && svd_flag("hermitian", false))
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.svd(hermitian=True) supports only constant "
+      "matrices");
   if (function == "svd")
     return svd_values_only() ? runtime_route::singular_values
                              : runtime_route::svd_factors;
