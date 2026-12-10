@@ -8896,9 +8896,10 @@ static norm_value two_norm(const std::vector<double> &v)
 
 static norm_value vector_norm(const std::vector<double> &v, norm_order order)
 {
-  if (order == norm_order::frobenius)
+  if (order == norm_order::frobenius || order == norm_order::nuclear)
     throw std::runtime_error(
-      "ValueError: Invalid norm order 'fro' for vectors");
+      std::string("ValueError: Invalid norm order '") +
+      (order == norm_order::nuclear ? "nuc" : "fro") + "' for vectors");
   if (v.empty() || order == norm_order::none || order == norm_order::l2)
     return two_norm(v);
   std::vector<double> magnitudes;
