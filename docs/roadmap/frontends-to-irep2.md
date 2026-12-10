@@ -5936,3 +5936,18 @@ Mutation check: replacing the struct branch's `total_size` with 1 turns `list_ap
 VERIFICATION FAILED. Disabling the branch entirely changes no verdict, because the generic path handles these elements;
 so the branch's selection is not pinned, only its size. Not run: SV-COMP, other solvers, the full suite, GOTO output
 diff against a base binary.
+
+## 144. The Python list-extend string test reads the IREP2 type (2026-12-10)
+
+`python_list::build_extend_list_call` decided whether `other_list` is a string with `type().is_array()` /
+`is_pointer()` and `is_char_storage(subtype())` on the legacy type. It now migrates the type once and applies
+`is_array_type` / `is_pointer_type` with the `type2tc` `is_char_storage` overload (§137). The two branches below the test
+still build legacy expressions and are unchanged.
+
+Evidence, Z3: `list_extend_str_array{,_fail}` (array path, literal string) pass; the existing `list_extend*` tests that
+use Z3 pass except `list_extend11_fail`, `list_extend_elem_size` and `dynamic_type_scalar_tag_list_extend`, which give no
+verdict within 150 s on the unmodified source either, so they were not compared. Tests needing `--bitwuzla` were not run.
+
+Mutation check: forcing the array arm of the test false makes both new tests report a function-call type mismatch
+(array passed for pointer) instead of a verdict. The pointer arm is pinned by the existing `list_extend10{,_fail}`. Not
+run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.

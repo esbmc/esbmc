@@ -1587,11 +1587,12 @@ exprt python_list::build_extend_list_call(
   }
 
   // Check if other_list is a string (array or pointer to char)
+  const type2tc other_type = migrate_type(other_list.type());
   if (
-    (other_list.type().is_array() &&
-     type_utils::is_char_storage(other_list.type().subtype())) ||
-    (other_list.type().is_pointer() &&
-     type_utils::is_char_storage(other_list.type().subtype())))
+    (is_array_type(other_type) &&
+     type_utils::is_char_storage(to_array_type(other_type).subtype)) ||
+    (is_pointer_type(other_type) &&
+     type_utils::is_char_storage(to_pointer_type(other_type).subtype)))
   {
     // Convert string to list of single-character strings
     symbolt &temp_list = create_list();
