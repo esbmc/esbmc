@@ -47,6 +47,9 @@ traced out of this subsystem into `src/pointer-analysis`.
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
+- Found 2026-12-10, not fixed: a false `invalid pointer` for `(T *)((uintptr_t)&x
+  + (i & m))` in default configuration, from the value set's `bitand` arm (§16
+  Q6, bounded-offset entry).
 
 Three identifiers each name two rows. **R37** has an "Open" row and a later
 "FIXED" row; the fixed one is current (`ptr_rel_huge_object` is CORE). **R50**
@@ -14832,6 +14835,40 @@ that fail the same way on the master binary (Boolector, 32-bit headers,
 `builtin_clzg_ctzg`, `bundled_headers_from_vfs`). Not done: Bitwuzla, SV-COMP,
 the full corpus, the Mode C proof. Q6's open part is now a non-constant offset,
 an offset from a pointer that is not an address of a symbol, and the layouts.
+
+**The fold, widened to a bounded offset (2026-12-10, Linux x86-64, Release, Z3
+4.8.12 only, Ubuntu 24.04, LLVM 18, master `ab583c332`).** `(T *)((uintptr_t)&x
++ k)` with a non-constant `k` now folds to `(T *)((char *)&x + (o + k))` when
+`non_negative_bound` (`expr_simplifier.cpp`) bounds `k` to `[0, hi]` without
+wrapping, from constants, `%` and `&` by a constant, `+`, `*` and casts, and
+`o + hi < sizeof x`. A subtracted `k` still needs a constant. Probe: N `int
+g_k[4]` globals set nondet, C blocks of `uintptr_t a = (uintptr_t)g_k; s +=
+*(int *)(a + 4 * (nondet_uint() % 4));`, `s != 123456789 || nondet_int()`
+asserted, `--no-slice` and the three flags of section 16.6, two runs each,
+"Runtime decision procedure" master / change, N, C = 16, 4 / 16, 8 / 32, 8:
+0.30 to 0.38 / 0.05 s, 2.86 to 2.92 / 0.13 to 0.17 s, 2.19 to 2.66 / 0.14 s;
+wall 0.80 to 0.95 / 0.57 s, 3.45 to 3.47 / 0.63 to 0.73 s, 2.71 to 3.21 / 0.69
+to 0.74 s, all `VERIFICATION FAILED` both ways; `int_to_ptr` symbols 65 / 193 /
+193 on master, 0 with the change. `q6_uintptr_bounded_offset_formula` has 145
+on master and 0 with the change. `q6_uintptr_bounded_offset_outside_fail` (`a +
+4 * (i % 32)` for `int a[16]`, which may land in `b`) keeps its chain and its
+`VERIFICATION FAILED`, and reports `VERIFICATION SUCCESSFUL`, a wrong verdict,
+when the `o + hi < sizeof x` test is removed. `ctest -R` over the Q5/Q6,
+`uintptr`, `cast`, `simplif` and `github_9221` tests: 460 pass, 3 skipped.
+`ctest -L 'esbmc/'`, cut at the 10-minute cap after 1,150 tests, fails only
+`02_eureka23`, `gcc_popcount_01` (Boolector), `builtin_clzg_ctzg` and
+`bundled_headers_from_vfs`, as on master. **Found on the way, not fixed:** master reports a false
+`dereference failure: invalid pointer` for `*(int *)((uintptr_t)&g + (i & 8))`
+into `struct { int a[4]; int b; } g`. The value set of the sum is `unknown`
+alone: the `bitand` arm of `get_value_set_rec` returns a set that
+`retire_objectless_operand` does not treat as object-less, so the add falls
+through and `g` is lost. `i % 4 * 4` and a plain `i` do not lose it. This
+change hides it where the cast folds (`q6_uintptr_bounded_offset` fails on
+master for that reason too), but not where the cast is of an integer the fold
+does not see through: `uintptr_t a = (uintptr_t)g + (i & 8); a = a + 0; int *q
+= (int *)(a | 0); *q = 0;` for `int g[4]` is still `VERIFICATION FAILED`, and
+is `VERIFICATION SUCCESSFUL` with `4 * (i % 3)` in place of `i & 8`. Not done:
+Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the value-set fix.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
