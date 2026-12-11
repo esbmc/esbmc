@@ -2035,6 +2035,12 @@ enum class norm_order
   other
 };
 
+// The orders whose matrix norm reads the singular values.
+static const std::set<norm_order> spectral_norm_orders = {
+  norm_order::l2,
+  norm_order::minus_two,
+  norm_order::nuclear};
+
 static bool is_numpy_inf_attr(const nlohmann::json &node)
 {
   return node.is_object() &&
@@ -8797,11 +8803,9 @@ exprt numpy_call_expr::symbolic_norm(
   std::optional<std::vector<int>> shape;
   const std::vector<std::vector<exprt>> m = runtime_entries(arg, shape);
   const std::size_t rank = shape.value_or(std::vector<int>()).size();
-  static const std::set<norm_order> spectral_orders = {
-    norm_order::l2, norm_order::minus_two, norm_order::nuclear};
   static const std::set<norm_order> vector_orders = {
     norm_order::l1, norm_order::positive_inf, norm_order::negative_inf};
-  if (rank == 2 && spectral_orders.count(order))
+  if (rank == 2 && spectral_norm_orders.count(order))
     return runtime_spectral_norm(m, order);
   const bool sum_of_squares =
     order == norm_order::none ||
@@ -8839,9 +8843,18 @@ exprt numpy_call_expr::runtime_spectral_norm(
     throw std::runtime_error(
       "TypeError: numpy.linalg.norm orders 2, -2 and 'nuc' support only "
       "run-time matrices up to 3x3");
-  const exprt s =
-    stored(runtime_decomposition(runtime_route::singular_values, "norm", m));
-  const std::size_t k = std::min(m.size(), m[0].size());
+  return spectral_norm(
+    stored(runtime_decomposition(runtime_route::singular_values, "norm", m)),
+    std::min(m.size(), m[0].size()),
+    order);
+}
+
+// The largest, the smallest or the sum of the k singular values s.
+exprt numpy_call_expr::spectral_norm(
+  const exprt &s,
+  std::size_t k,
+  norm_order order)
+{
   if (order != norm_order::nuclear)
     return element(s, order == norm_order::l2 ? 0 : k - 1);
   exprt sum = element(s, 0);
@@ -9035,21 +9048,6 @@ static norm_value absolute_sum_extreme(
     exact};
 }
 
-static norm_value singular_matrix_norm(
-  const std::vector<std::vector<double>> &m,
-  norm_order order)
-{
-  if (
-    order != norm_order::l2 && order != norm_order::minus_two &&
-    order != norm_order::nuclear)
-    throw std::runtime_error("ValueError: Invalid norm order for matrices.");
-  const std::vector<double> singular = dense_spectrum::singular_values_of(m);
-  if (order == norm_order::nuclear)
-    return {std::accumulate(singular.begin(), singular.end(), 0.0), false};
-  return {
-    order == norm_order::minus_two ? singular.back() : singular.front(), false};
-}
-
 static norm_value
 matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
 {
@@ -9064,12 +9062,20 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
     return absolute_sum_extreme(m, false, order == norm_order::l1);
   if (order == norm_order::positive_inf || order == norm_order::negative_inf)
     return absolute_sum_extreme(m, true, order == norm_order::positive_inf);
-  if (order == norm_order::l2 && m.size() == 2 && m[0].size() == 2)
-  {
-    const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
-    return {(std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2, false};
-  }
-  return singular_matrix_norm(m, order);
+  throw std::runtime_error("ValueError: Invalid norm order for matrices.");
+}
+
+// A constant matrix's norm. Orders 2, -2 and 'nuc' read singular_values,
+// whose rounding scales with the Frobenius norm: a radius relative to the
+// result itself would make a singular matrix's -2 norm exactly 0.
+exprt numpy_call_expr::constant_matrix_norm(
+  const std::vector<std::vector<double>> &m,
+  norm_order order)
+{
+  if (spectral_norm_orders.count(order))
+    return spectral_norm(
+      stored(singular_values(m)), std::min(m.size(), m[0].size()), order);
+  return bounded_norm(matrix_norm(m, order));
 }
 
 // The norms along `axis` of a matrix: of each column for axis 0, of each row
@@ -9164,9 +9170,10 @@ exprt numpy_call_expr::linalg_norm(
   if (rank == 2 && request.axis)
     return linalg_norm_axis(
       *m, axis, request.order, request.power, request.keepdims);
-  const exprt value = bounded_norm(
-    rank == 1 ? vector_norm(m->front(), request.order, request.power)
-              : matrix_norm(*m, request.order));
+  const exprt value =
+    rank == 1
+      ? bounded_norm(vector_norm(m->front(), request.order, request.power))
+      : constant_matrix_norm(*m, request.order);
   if (!request.keepdims)
     return value;
   return norm_array({{value}}, rank == 2);
@@ -9194,7 +9201,7 @@ exprt numpy_call_expr::linalg_norm_axes(
   const auto swapped = transposed.find(order);
   if (first > second && swapped != transposed.end())
     order = swapped->second;
-  const exprt value = bounded_norm(matrix_norm(matrix, order));
+  const exprt value = constant_matrix_norm(matrix, order);
   return keepdims ? norm_array({{value}}, true) : value;
 }
 

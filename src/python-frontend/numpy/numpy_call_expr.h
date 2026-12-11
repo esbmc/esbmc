@@ -651,6 +651,10 @@ private:
   exprt runtime_spectral_norm(
     const std::vector<std::vector<exprt>> &m,
     norm_order order);
+  exprt spectral_norm(const exprt &s, std::size_t k, norm_order order);
+  exprt constant_matrix_norm(
+    const std::vector<std::vector<double>> &m,
+    norm_order order);
   exprt linalg_norm(const std::function<void(nlohmann::json &)> &unwrap);
   exprt linalg_norm_axes(
     const std::vector<std::vector<double>> &matrix,
