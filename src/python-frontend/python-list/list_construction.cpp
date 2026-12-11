@@ -404,7 +404,7 @@ void python_list::set_list_symbolic_size(
   const exprt &size_expr,
   const nlohmann::json &element)
 {
-  if (!list_expr.type().is_pointer())
+  if (!is_pointer_type(migrate_type(list_expr.type())))
     return;
 
   typet pointee_type = list_expr.type().subtype();

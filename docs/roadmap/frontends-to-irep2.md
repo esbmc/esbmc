@@ -5995,7 +5995,19 @@ Mutation check: forcing the array arm false makes both `list_extend_str_array{,_
 mismatch (got array, expected pointer) instead of a verdict. Not run: SV-COMP, other solvers, the full suite, GOTO output
 diff, clang-format 23 (local is 18).
 
-## 148. The Python str buffer-width helper reads the IREP2 type (2026-12-10)
+## 148. The Python symbolic-size guard reads the IREP2 type (2026-12-10)
+
+`python_list::set_list_symbolic_size` returned early when the list expression was not a pointer, testing
+`list_expr.type().is_pointer()`. It now tests `is_pointer_type(migrate_type(list_expr.type()))`. The early return and the
+rest of the function are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; the seven Python regressions `github_6261_sized`, `github_9421{,_fail,_nondet,_step_zero_fail}`,
+`range35` and `range36-nondet` pass.
+
+Mutation check: inverting the guard fails `github_9421`, `github_9421_fail`, `github_9421_nondet` and `range36-nondet`.
+No new test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
+
+## 149. The Python str buffer-width helper reads the IREP2 type (2026-12-10)
 
 `str_buffer_width` (`list_mutation.cpp`), which gives the fixed width of a char-array `str` for the NUL-padded size chain in
 `python_list::get_list_element_info`, took a legacy `typet` and parsed the constant size string with `binary2integer`. It now
