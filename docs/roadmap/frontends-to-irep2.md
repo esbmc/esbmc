@@ -6037,3 +6037,15 @@ Mutation check: inverting the `build_list_at_call` test fails seven existing tes
 `list-neg-index-after-append`, `list-neg-index-after-insert`, `typed_list_index_error`, ...). Inverting the
 `handle_subscript_assign_none` test fails no existing test; it fails `list_assign_none_neg_var`. Not run: SV-COMP, other
 solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
+
+## 151. The Python symbolic-fill size signedness test reads the IREP2 type (2026-12-11)
+
+`python_list::build_symbolic_fill_list` (`list_construction.cpp`), reached from `np.zeros`/`np.ones`/`np.full` with a
+symbolic size, tested `size.type().is_unsignedbv()` twice: to emit the negative-dimensions `ValueError` guard and to skip the
+cast to `size_type()`. Both now use one `size_is_unsigned = is_unsignedbv_type(migrate_type(size.type()))`. A non-integer size
+type is not unsigned under either representation, so the guard and the cast apply to the same sizes.
+
+Evidence, Z3: `symbolic_shape_zeros_signed_guard{,_fail}` are new (`nondet_int()` size assumed in `[1,3]`, and in `[-2,3]`).
+
+Mutation check: forcing `size_is_unsigned = true` removes the guard; `symbolic_shape_zeros_signed_guard_fail` then reports
+VERIFICATION UNKNOWN instead of the `ValueError` failure. Not run: SV-COMP, other solvers, GOTO output diff, clang-format 23.
