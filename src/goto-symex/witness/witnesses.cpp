@@ -183,14 +183,6 @@ int generate_sha256_hash_for_file(const char *path, std::string &output)
   return 0;
 }
 
-std::string read_file(const std::string &path)
-{
-  std::ifstream t(path.c_str());
-  std::string str(
-    (std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
-  return str;
-}
-
 std::string trim(const std::string &str)
 {
   const std::string whitespace_characters = " \t\r\n";
