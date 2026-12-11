@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-11, Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-11, residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -41,7 +41,13 @@ traced out of this subsystem into `src/pointer-analysis`.
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
-  so no R52 residual remains.
+  so no R52 residual remains. Re-probed on master 2026-12-11 (Linux x86-64,
+  Release, Z3, build of `399b7d8c6`): `new char[4]{"ab"}` (R70's residual,
+  fixed as R80) reads `p[1] == 'b'` and zero-fills the rest; an array of
+  `vector_size(16)` ints written at lane 0 verifies under the default and
+  `--array-flattener` (R60); a union of `v4i a[2]` read through its bytes
+  verifies (R75). No residual of R60, R70 or R75 reproduces. Q5 item 2 is the
+  only scale item with a step left (Q6 has #11874 open, Q7 waits on SV-COMP).
 - Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure was ESBMC's
   empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
