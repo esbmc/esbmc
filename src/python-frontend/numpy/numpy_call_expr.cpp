@@ -8962,10 +8962,11 @@ static norm_value two_norm(const std::vector<double> &v)
 }
 
 // NumPy's sum(|x|**p)**(1/p) of a vector, and for p = 0 its count of
-// non-zero entries. Each power, the root and 1/p are within an ulp u and n
-// non-negative terms sum within n u, so NumPy's value and this one are each
-// within (n + 4 + |ln sum|) u / |p| of the exact norm while every non-zero
-// term, the sum and the root are normal. A zero entry makes a negative
+// non-zero entries. Each power and 1/p are within an ulp u and n
+// non-negative terms sum within n u, errors the root divides by |p|, and the
+// root adds its own u, so NumPy's value and this one are each within
+// (n + 4 + |ln sum|) u / |p| + u of the exact norm while every non-zero term,
+// the sum and the root are normal. A zero entry makes a negative
 // order's norm exactly 0.
 static norm_value power_norm(const std::vector<double> &v, double p)
 {
@@ -8988,7 +8989,8 @@ static norm_value power_norm(const std::vector<double> &v, double p)
   const double value = std::pow(sum, 1.0 / p);
   const double error =
     (static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
-    (DBL_EPSILON / 2) / std::fabs(p);
+      (DBL_EPSILON / 2) / std::fabs(p) +
+    DBL_EPSILON / 2;
   if (
     !normal || !std::isnormal(value) || sum > DBL_MAX / 2 ||
     2.0 * error > lapack_tolerance)
