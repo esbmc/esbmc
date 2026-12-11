@@ -6,10 +6,11 @@ item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
 item 4's call results, the leak check, races on array and struct locals
 that threads point to, thread arguments that point to any function's locals,
-and the fixes for heap objects (#11730) and for a thread argument and a
-field footprint loaded through a pointer (#11872) so far merged; the fix
-for a heap object's size read by a thread spawned before its allocator
-halts in review. Phase 0 is done, with the measurements below (§4), and the
+and the fixes for heap objects (#11730), for a thread argument and a
+field footprint loaded through a pointer (#11872) and for a heap object's
+size read by a thread spawned before its allocator halts (#11878) so far
+merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
+Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
@@ -796,6 +797,16 @@ bound after spawning the thread, that state merged away the allocation and
 the bounds check failed, as on `per-thread-struct-tid`. Only the allocating
 thread now reads that state; any other reads the hidden size object
 (`partial_order_heap_size_halt*`, #11730).
+
+The 14 tasks #11730 lists (`09-regions_03-list2_rc`,
+`28-race_reach_8{1..5}`, `sssc12`, the four `per-thread-*`,
+`thread-join-binomial`, `singleton` and `singleton_with-uninit-problems`)
+were run again on master `5d0ada1c6` (Z3 4.8.12, `--32`, the wrapper's
+`no-data-race` options, 2026-12-11). At `--unwind 2` and `--unwind 3
+--no-unwinding-assertions` every verdict is right: `list2_rc` is FAILED and
+the 13 race-free tasks SUCCESSFUL, in at most 60 s each. With
+`--incremental-bmc`, the 11 tasks other than `list2_rc` and the two
+`singleton` tasks reach no verdict in 120 s; none reports a race.
 
 Done, item 4, seventh part: a global pointer may be assigned a call's
 result. Symex records the pointer's targets at the call's return as at any
