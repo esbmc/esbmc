@@ -6022,3 +6022,18 @@ Mutation check: making the helper always return 0 turns `list_str_buffer_width_f
 `github_3560*`, `list_in*`, `list_contains*`, `tuple_*`, `github_5571*` and `github_10376*` tests noticed it, which is why the
 pair was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary, clang-format 23
 (local is 18; the touched hunks were formatted by hand).
+
+## 150. The Python list index signedness tests read the IREP2 type (2026-12-11)
+
+`python_list::build_list_at_call` (negative-index normalisation guard) and `handle_subscript_assign_none` (size-call guard)
+tested `index.type().is_unsignedbv()` on the legacy type. Both now test `is_unsignedbv_type(migrate_type(..))`. A non-integer
+index type is not unsigned under either representation, so the guards fire for exactly the same indices.
+
+Evidence, Z3: unit tests 1058/1058; 271 of 271 Python regressions matching
+`neg|index|setitem|list_assign|slice_assign|list_set`. `list_assign_none_neg_var{,_fail}` are new (`m[i] = None` with
+`i: int = -1`, then reading the other elements and the length).
+
+Mutation check: inverting the `build_list_at_call` test fails seven existing tests (`github_7296-negative-index`,
+`list-neg-index-after-append`, `list-neg-index-after-insert`, `typed_list_index_error`, ...). Inverting the
+`handle_subscript_assign_none` test fails no existing test; it fails `list_assign_none_neg_var`. Not run: SV-COMP, other
+solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
