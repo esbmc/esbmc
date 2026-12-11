@@ -6,8 +6,9 @@ item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
 item 4's call results, the leak check, races on array and struct locals
 that threads point to, thread arguments that point to any function's locals,
-and the fixes for heap objects (#11730) so far merged; the fix for a join on
-a thread id loaded from a byte array in review. Phase 0 is done, with the measurements below (§4), and the maintainer decided **go** on
+and the fixes for heap objects (#11730) so far merged; the fix for a heap
+object's size read by a thread spawned before its allocator halts in
+review. Phase 0 is done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
@@ -778,6 +779,13 @@ model's size of the object is in the allocating thread's state alone, so
 the allocation also writes a hidden size object, which main writes nondet at
 its start, and a bounds check that symex runs before the allocation reads
 it as an event (`partial_order_*_heap_thread*`).
+
+Fixed: a thread read the size of a heap object that main had allocated from
+the operational model in main's final state. If main halted at its loop
+bound after spawning the thread, that state merged away the allocation and
+the bounds check failed, as on `per-thread-struct-tid`. Only the allocating
+thread now reads that state; any other reads the hidden size object
+(`partial_order_heap_size_halt*`, #11730).
 
 Done, item 4, seventh part: a global pointer may be assigned a call's
 result. Symex records the pointer's targets at the call's return as at any

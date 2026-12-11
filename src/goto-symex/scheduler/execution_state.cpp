@@ -1643,7 +1643,7 @@ void execution_statet::record_allocations(size_t before)
     pointers.heap_objects[id] = object;
     if (!pointers.heap.count(id))
       continue;
-    pointers.allocated.insert(id);
+    pointers.allocated.emplace(id, active_thread);
     // A thread that symex ran earlier reads the size from this write; the
     // operational model's size is in this thread's state alone.
     const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
@@ -1708,12 +1708,16 @@ void execution_statet::record_heap_initial_writes()
 
 expr2tc execution_statet::shared_heap_size(const expr2tc &object)
 {
-  const auto &pointers = art1->partial_order_pointers;
-  // Once symex has run the allocation, the operational model holds the size.
   if (
     !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
-    !pointers.heap.count(to_symbol2t(object).thename) ||
-    pointers.allocated.count(to_symbol2t(object).thename))
+    !art1->partial_order_pointers.heap.count(to_symbol2t(object).thename))
+    return expr2tc();
+  // Only the allocating thread's state holds the operational model's size:
+  // another thread sees the state its predecessor ended in, which lacks the
+  // allocation if that predecessor later halted on the allocation's path.
+  const auto &allocated = art1->partial_order_pointers.allocated;
+  const auto it = allocated.find(to_symbol2t(object).thename);
+  if (it != allocated.end() && it->second == active_thread)
     return expr2tc();
   const expr2tc size =
     fresh_shared_value(size_object(to_symbol2t(object).thename));

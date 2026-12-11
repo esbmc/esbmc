@@ -416,7 +416,7 @@ public:
   expr2tc shared_heap_live(const expr2tc &object) override;
 
   /** --partial-order: the size of a heap object that threads share, read
-   *  from a hidden event object if symex has not run its allocation yet. */
+   *  from a hidden event object outside the thread that allocated it. */
   expr2tc shared_heap_size(const expr2tc &object) override;
 
   /** --partial-order: freeing a heap object that threads share also writes
