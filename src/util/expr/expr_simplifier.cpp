@@ -935,6 +935,21 @@ address_root_and_offset(const expr2tc &e, expr2tc &root, BigInt &offset)
   expr2tc addr = e;
   while (is_typecast2t(addr))
     addr = to_typecast2t(addr).from;
+  if (is_add2t(addr) && is_pointer_type(addr))
+  {
+    const add2t &sum = to_add2t(addr);
+    const expr2tc &step = sum.side_2;
+    if (
+      !is_pointer_type(sum.side_1) || !is_constant_int2t(step) ||
+      is_empty_type(to_pointer_type(sum.side_1->type).subtype) ||
+      !address_root_and_offset(sum.side_1, root, offset))
+      return false;
+    offset += to_constant_int2t(step).value *
+              type_byte_size(
+                to_pointer_type(sum.side_1->type).subtype,
+                migrate_namespace_lookup);
+    return offset >= 0;
+  }
   if (!is_address_of2t(addr))
     return false;
 
