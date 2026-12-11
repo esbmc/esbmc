@@ -130,6 +130,8 @@ ignored_dirs=(
   "github_10455_input_claims"
   "github_10455_input_len"
   "github_10455_input_len_fail"
+  "list_str_buffer_width"
+  "list_str_buffer_width_fail"
   "str_str_arith_typeerror_fail"
   "harness_os_listdir"
   "github_3712"

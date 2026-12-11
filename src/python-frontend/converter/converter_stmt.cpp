@@ -10373,6 +10373,12 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     // at each iteration of the lowered loop.
     symbolt cond_symbol =
       create_return_temp_variable(bool_type(), call_location, "while_cond");
+    // k-induction havocs no '$'-named Python symbol with the loop
+    // (check_var_name), and the inductive step needs the condition havocked.
+    std::string cond_id = id2string(cond_symbol.id);
+    std::replace(
+      cond_id.begin() + cond_id.rfind('@') + 1, cond_id.end(), '$', '_');
+    cond_symbol.id = cond_symbol.name = cond_id;
     symbol_table_.add(cond_symbol);
     exprt cond_tmp = symbol_expr(cond_symbol);
 
@@ -10380,10 +10386,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     cond_decl.location() = call_location;
     transformed.copy_to_operands(cond_decl);
 
-    code_blockt loop_body;
+    code_blockt call_stmts;
 
     code_blockt *saved_block = current_block;
-    current_block = &loop_body;
+    current_block = &call_stmts;
     exprt *saved_lhs = current_lhs;
     current_lhs = nullptr;
     exprt func_call = get_expr(call_node);
@@ -10394,10 +10400,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     {
       if (!func_call.type().is_empty())
         func_call.op0() = cond_tmp;
-      loop_body.copy_to_operands(func_call);
+      call_stmts.copy_to_operands(func_call);
     }
     else
-      loop_body.copy_to_operands(
+      call_stmts.copy_to_operands(
         assign_or_raise(cond_tmp, func_call, call_location));
 
     exprt overall_cond = cond_tmp;
@@ -10409,19 +10415,6 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       overall_cond = migrate_expr_back(not2tc(ct2));
     }
 
-    // V.3: build the break guard !cond in IREP2.
-    expr2tc oc2;
-    migrate_expr(overall_cond, oc2);
-    exprt break_cond = migrate_expr_back(not2tc(oc2));
-
-    code_breakt break_stmt;
-    break_stmt.location() = location;
-    code_ifthenelset break_if;
-    break_if.cond() = break_cond;
-    break_if.then_case() = break_stmt;
-    break_if.location() = location;
-    loop_body.copy_to_operands(break_if);
-
     exprt body_expr;
     if (ast_node["body"].is_array())
       body_expr = get_block(
@@ -10431,15 +10424,17 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     else
       body_expr = get_expr(ast_node["body"]);
     body_expr.location() = location;
-    loop_body.copy_to_operands(body_expr);
 
-    codet while_code;
-    while_code.set_statement("while");
-    while_code.location() = location;
-    // V.3: build the `while True` condition in IREP2.
-    while_code.copy_to_operands(migrate_expr_back(gen_true_expr()), loop_body);
-
-    transformed.copy_to_operands(while_code);
+    // `for (call; cond; call) body`, which `continue` reaches through the
+    // step. The inductive step proves this loop, but not `while True` with the
+    // call and a break at the top of its body (#11852).
+    code_fort for_code;
+    for_code.init() = call_stmts;
+    for_code.cond() = overall_cond;
+    for_code.iter() = call_stmts;
+    for_code.body() = to_code(body_expr);
+    for_code.location() = location;
+    transformed.copy_to_operands(for_code);
     current_element_type = t;
     return transformed;
   }
