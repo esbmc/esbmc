@@ -19,7 +19,9 @@ known-bug check to run before investigating any issue.
   words: what was wrong, what changed, and how it is tested. For a change
   under 20 lines, one or two sentences. Do not restate the diff, list touched
   files, or add Summary / Impact / Scope / Validation headings, bold, or
-  tables.
+  tables. When it reports how the change was tested, it names both solvers
+  (Bitwuzla and Z3); a run on one is reported as incomplete
+  (`docs/agents/regression-tests.md`).
 - If you fix a bug in the same change that finds it, open only the PR. Do not
   create an issue first: the regression test is the reproducer and the PR
   description is the report.
