@@ -9441,12 +9441,8 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
-  if (svd_flag("hermitian", false))
+  if (svd_values_only() && svd_flag("hermitian", false))
   {
-    if (svd_flag("compute_uv", true))
-      throw std::runtime_error(
-        "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
-        "supported");
     if (m.size() != m[0].size())
       return raise_linalg_fault(
         "LinAlgError", "Last 2 dimensions of the array must be square");
