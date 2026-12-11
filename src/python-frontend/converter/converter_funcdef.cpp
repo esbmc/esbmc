@@ -5549,7 +5549,8 @@ bool python_converter::infer_dynamic_param_forwarded(
   collect_call_contexts(module_body, nullptr, "", call_sites);
   const nlohmann::json callables = kind_module_body();
 
-  // A parameter of the call's own function that is tagged in turn.
+  // A parameter of the call's own function that is tagged in turn, or a local
+  // bound to an element of one fed mixed lists.
   auto forwards_tagged_param =
     [&](const nlohmann::json &arg, const call_context &site) {
       const std::string name = arg.value("id", "");
@@ -5559,7 +5560,8 @@ bool python_converter::infer_dynamic_param_forwarded(
           return count_bindings(*site.function, name) <= 1 &&
                  infer_dynamic_param_forwarded(
                    callee_name_of(site), name, i, visiting);
-      return false;
+      return reads_mixed_param_element(
+        name, *site.function, callee_name_of(site));
     };
 
   auto diverges_at_site =
@@ -5571,11 +5573,7 @@ bool python_converter::infer_dynamic_param_forwarded(
       return dynamic_type_handler_.scope_assigns_divergent_literal_types(
                value_node.value("id", ""), scope_body, callables) ||
              (site.function != nullptr &&
-              (forwards_tagged_param(value_node, site) ||
-               reads_mixed_param_element(
-                 value_node.value("id", ""),
-                 *site.function,
-                 callee_name_of(site))));
+              forwards_tagged_param(value_node, site));
     };
 
   bool tagged = false;
