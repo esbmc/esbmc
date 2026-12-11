@@ -2707,70 +2707,96 @@ smt_astt smt_solver_baset::round_real_to_int(smt_astt a)
 smt_astt smt_solver_baset::round_int_to_fp(
   smt_astt int_val,
   const floatbv_type2t &fbv_type,
-  unsigned int source_width)
+  unsigned int source_width,
+  const expr2tc &rounding_mode)
 {
-  // IEEE 754 round-to-nearest-even for integer-to-float casts under
-  // --ir-ieee.  Integers with |i| < 2^S are exactly representable (S is the
-  // total significand width).  For larger values, we compute the RNE-rounded
-  // result exactly using SMT integer div/mod, building a cascaded ITE over
-  // binade ranges [2^(S-1+k), 2^(S+k)) for k = 1..max_k.
+  // Integers with |i| < 2^S are exactly representable (S is the total
+  // significand width). Above that, binade [2^(S-1+k), 2^(S+k)) has ulp 2^k
+  // and the rounded value is found exactly with SMT integer div/mod.
   const unsigned int S = fbv_type.fraction + 1;
-
-  // All source values fit within the significand: exact lift suffices.
   if (source_width <= S)
     return mk_int2real(int_val);
 
-  // max_k: the highest binade index we need to cover.
-  // For a W-bit source the maximum |i| is 2^(W-1) (signed, from INT_MIN) or
-  // 2^W - 1 (unsigned), both of which sit in binade k = W - S.
-  const unsigned int max_k = source_width - S;
+  // Under integer encoding the source is unbounded whatever its declared
+  // width, so every finite binade of the target is covered, up to 2^bias.
+  const BigInt bias = power(BigInt(2), BigInt(fbv_type.exponent - 1)) - 1;
+  const unsigned int max_k = (bias - fbv_type.fraction).to_uint64();
 
   smt_astt zero_i = mk_smt_int(BigInt(0));
   smt_astt is_neg = mk_lt(int_val, zero_i);
   smt_astt abs_val = mk_ite(is_neg, mk_neg(int_val), int_val);
-
-  // Base: exact conversion for values below the precision threshold.
-  smt_astt result_abs = abs_val;
-
   smt_astt two = mk_smt_int(BigInt(2));
 
-  // Build ITEs from k = 1 up to max_k.  Each step wraps the previous result:
-  //   result_abs = ite(abs_val >= lo_k, quantized_k, result_abs)
-  // When expanded, the outermost true condition dominates, so the highest
-  // matching k (the correct binade) determines the final value.
+  // A symbolic mode (fesetround) selects among all five at run time.
+  auto mode_is = [&](ieee_floatt::rounding_modet m) {
+    if (is_nil_expr(rounding_mode))
+      return mk_smt_bool(m == ieee_floatt::ROUND_TO_EVEN);
+    if (is_constant_int2t(rounding_mode))
+      return mk_smt_bool(to_constant_int2t(rounding_mode).value == BigInt(m));
+    return mk_eq(convert_ast(rounding_mode), mk_smt_int(BigInt(m)));
+  };
+  smt_astt rne = mode_is(ieee_floatt::ROUND_TO_EVEN);
+  smt_astt rna = mode_is(ieee_floatt::ROUND_TO_AWAY);
+  smt_astt rup = mode_is(ieee_floatt::ROUND_TO_PLUS_INF);
+  smt_astt rdn = mode_is(ieee_floatt::ROUND_TO_MINUS_INF);
+  // Whether a directed mode rounds the magnitude up, away from zero.
+  smt_astt directed_away =
+    mk_or(mk_and(rup, mk_not(is_neg)), mk_and(rdn, is_neg));
+
+  // abs = floor + rem with floor a multiple of ulp, the ulp of abs's binade;
+  // one implication per binade keeps every term linear.
+  smt_sortt int_sort = mk_int_sort();
+  smt_astt q = mk_fresh(int_sort, "ir_ieee::i2f_q::", nullptr);
+  smt_astt rem = mk_fresh(int_sort, "ir_ieee::i2f_rem::", nullptr);
+  smt_astt ulp = mk_fresh(int_sort, "ir_ieee::i2f_ulp::", nullptr);
+  smt_astt half = mk_fresh(int_sort, "ir_ieee::i2f_half::", nullptr);
+  assert_ast(mk_implies(
+    mk_lt(abs_val, mk_smt_int(power(BigInt(2), BigInt(S)))),
+    mk_and(
+      mk_and(mk_eq(q, abs_val), mk_eq(rem, zero_i)),
+      mk_and(mk_eq(ulp, mk_smt_int(BigInt(1))), mk_eq(half, zero_i)))));
   for (unsigned int k = 1; k <= max_k; k++)
   {
-    BigInt lo = power(BigInt(2), BigInt(S - 1 + k)); // lower bound of binade
-    BigInt ulp = power(BigInt(2), BigInt(k));        // unit of least precision
-    BigInt half_u = power(BigInt(2), BigInt(k - 1)); // ulp / 2
-
-    smt_astt lo_expr = mk_smt_int(lo);
-    smt_astt ulp_expr = mk_smt_int(ulp);
-    smt_astt half_expr = mk_smt_int(half_u);
-
-    smt_astt remainder = mk_mod(abs_val, ulp_expr);
-    smt_astt floor_val = mk_sub(abs_val, remainder); // round down
-    smt_astt ceil_val = mk_add(floor_val, ulp_expr); // round up
-
-    // Tie-breaking: when remainder == ulp/2, choose the even neighbour
-    // (the one whose index floor_val/ulp is even).
-    smt_astt quotient = mk_div(floor_val, ulp_expr);
-    smt_astt floor_even = mk_eq(mk_mod(quotient, two), zero_i);
-    smt_astt tie_val = mk_ite(floor_even, floor_val, ceil_val);
-
-    smt_astt quantized = mk_ite(
-      mk_eq(remainder, zero_i),
-      abs_val, // exactly on a representable value
-      mk_ite(
-        mk_lt(remainder, half_expr),
-        floor_val, // closer to floor
-        mk_ite(mk_gt(remainder, half_expr), ceil_val, tie_val)));
-
-    result_abs = mk_ite(mk_le(lo_expr, abs_val), quantized, result_abs);
+    const BigInt lo = power(BigInt(2), BigInt(S - 1 + k));
+    const BigInt step = power(BigInt(2), BigInt(k));
+    smt_astt in_binade = mk_le(mk_smt_int(lo), abs_val);
+    if (k < max_k)
+      in_binade = mk_and(in_binade, mk_lt(abs_val, mk_smt_int(lo * 2)));
+    smt_astt step_expr = mk_smt_int(step);
+    assert_ast(mk_implies(
+      in_binade,
+      mk_and(
+        mk_and(
+          mk_eq(abs_val, mk_add(mk_mul(q, step_expr), rem)),
+          mk_and(mk_le(zero_i, rem), mk_lt(rem, step_expr))),
+        mk_and(
+          mk_eq(ulp, step_expr),
+          mk_eq(half, mk_smt_int(power(BigInt(2), BigInt(k - 1))))))));
   }
 
-  smt_astt signed_result = mk_ite(is_neg, mk_neg(result_abs), result_abs);
-  return mk_int2real(signed_result);
+  smt_astt floor_val = mk_sub(abs_val, rem);
+  smt_astt floor_odd = mk_eq(mk_mod(q, two), mk_smt_int(BigInt(1)));
+  smt_astt nearest_up =
+    mk_or(mk_gt(rem, half), mk_and(mk_eq(rem, half), mk_or(rna, floor_odd)));
+  smt_astt up = mk_and(
+    mk_not(mk_eq(rem, zero_i)),
+    mk_ite(mk_or(rne, rna), nearest_up, directed_away));
+  smt_astt result_abs = mk_ite(up, mk_add(floor_val, ulp), floor_val);
+
+  // Overflow, IEEE 754-2019 7.4: a magnitude that rounds past max_normal is
+  // infinite, except under a mode rounding it toward zero, which stops at
+  // max_normal. Past the top binade the cascade's result exceeds it too.
+  const BigInt max_normal =
+    power(BigInt(2), bias + 1) - power(BigInt(2), bias - fbv_type.fraction);
+  smt_astt overflow = mk_lt(mk_smt_int(max_normal), result_abs);
+  smt_astt toward_zero = mk_and(mk_not(mk_or(rne, rna)), mk_not(directed_away));
+  smt_astt inf = fbv_type.fraction == 23 ? get_single_inf_sentinel()
+                                         : get_double_inf_sentinel();
+  smt_astt magnitude = mk_ite(
+    overflow,
+    mk_ite(toward_zero, mk_smt_real(integer2string(max_normal)), inf),
+    mk_int2real(result_abs));
+  return mk_ite(is_neg, mk_neg(magnitude), magnitude);
 }
 
 smt_astt smt_solver_baset::round_fixedbv_to_int(

@@ -1,0 +1,4 @@
+regression/floats/ir-ieee-int-to-double-rounding-mode
+regression/floats/ir-ieee-int-to-double-rounding-mode_fail
+regression/python/ir_ieee_big_int_float_compare
+regression/python/ir_ieee_big_int_float_compare_fail
