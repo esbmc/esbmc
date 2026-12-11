@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-11, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14415,6 +14415,25 @@ Pointer members cannot take the route (`bitcast` of a pointer to an aggregate
 is refused), and `is_flat_integer_struct` admits them, so it needs a narrower
 variant. Not done: the prototype, a build to compare `intptr_struct_store{,_fail}`
 and `github_9785_*`, Bitwuzla, SV-COMP.
+
+**Item 2, baseline re-measured on master, nothing changed (2026-12-11, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`5d0ada1c6`).** `scripts/perf/s9785_probe.py` (eight stores, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`),
+one run each, "Symex completed" / "Encoding to solver time", `int` M = 128 /
+256 / 512: 0.10 / 0.25 / 0.80 s and 0.05 / 0.14 / 0.57 s; `arr`: 0.84 / 1.19 /
+3.50 s and 0.47 / 1.33 / 2.62 s. 40 assignments throughout. Growth per doubling
+is still x2.5 to x3.2, so Q5 stays open. Item 2's blocker is recorded above and
+did not move: a word or byte store that is O(1) in symex reaches Z3 as a shift
+or as `ite(off == start_k, ...)` per member and solves 10x to 190x slower than
+the arm form. A further prototype needs a solver-side idea (the 2026-12-04
+entry's untested split over a member's constant byte positions), not another
+route through `symex_assign_if`. The build recipe of 2026-12-05 works as
+written with Ubuntu's Boost 1.83 and `-DENABLE_Z3=On
+-DENABLE_BUNDLE_LIBC_32BIT=Off`; the 1,216 targets took about 35 minutes. Not
+done: item 2, Bitwuzla, SV-COMP, the Mode C proof. Next run: take Q6's open
+part (casts of an integer that is not a table read, or the layouts) unless a
+solver-side design for item 2 exists.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
