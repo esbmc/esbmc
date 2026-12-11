@@ -1,5 +1,4 @@
-# Returning an attribute that holds a str or an int from a function typed by
-# its first kind (#8974).
+# A function returns an attribute that holds a str or an int by path (#8974).
 class A:
 
     def __init__(self):

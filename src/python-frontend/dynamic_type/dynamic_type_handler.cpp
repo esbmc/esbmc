@@ -1845,7 +1845,39 @@ bool dynamic_type_handler::parameter_call_returns_tagged(
 bool dynamic_type_handler::detect_dynamic_return_type(
   const nlohmann::json &function_node) const
 {
-  return returns_dynamic_value(function_node, converter_.ast()["body"], 0);
+  return returns_dynamic_value(function_node, converter_.ast()["body"], 0) ||
+         returns_tagged_attribute(function_node);
+}
+
+bool dynamic_type_handler::returns_tagged_attribute(
+  const nlohmann::json &function_node) const
+{
+  auto reads_tagged_attribute = [&](const nlohmann::json &value) {
+    if (
+      value.value("_type", "") != "Attribute" ||
+      value["value"].value("_type", "") != "Name")
+      return false;
+    const std::string owner = value["value"].value("id", "");
+    const nlohmann::json *bound =
+      count_bindings(function_node, owner) == 1
+        ? dynamic_type_detail::assigned_value_in(function_node, owner)
+        : nullptr;
+    if (
+      bound == nullptr || bound->value("_type", "") != "Call" ||
+      (*bound)["func"].value("_type", "") != "Name")
+      return false;
+    const symbolt *tag = converter_.symbol_table().find_symbol(
+      "tag-" + (*bound)["func"].value("id", ""));
+    if (tag == nullptr || !tag->get_type().is_struct())
+      return false;
+    const struct_typet &clazz = to_struct_type(tag->get_type());
+    const irep_idt attr = value.value("attr", "");
+    return clazz.has_component(attr) && type_handler_.is_tagged_scalar_type(
+                                          clazz.get_component(attr).type());
+  };
+  std::vector<nlohmann::json> returns;
+  json_utils::collect_return_values(function_node["body"], returns);
+  return std::any_of(returns.begin(), returns.end(), reads_tagged_attribute);
 }
 
 bool dynamic_type_handler::scope_assigns_divergent_literal_types(
