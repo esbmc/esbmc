@@ -3,16 +3,11 @@
 **Status (2026-12-11):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
-and item 4's call results merged; the heap-object naming fix for
-`--incremental-bmc` and the array fix for flattened tuples (#11730) in
-review. Phase 0 is
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
 item 4's call results, the leak check, races on array and struct locals
 that threads point to, thread arguments that point to any function's locals,
-and the heap-object naming fix for `--incremental-bmc` merged; the other fixes
-for heap objects (#11730) in review. Phase 0 is
-done, with the measurements below (§4), and the maintainer decided **go** on
+and the fixes for heap objects (#11730) so far merged; the fix for a join on
+a thread id loaded from a byte array in review. Phase 0 is done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
@@ -768,6 +763,14 @@ targets that was itself loaded through a pointer, such as `*ps[i]` or
 `ts[i]->tid`, claimed `same_object` on the undereferenced load, and the
 solver aborted on `per-thread-struct-tid`. The load is now dereferenced
 first (`partial_order_race_pointer_loaded*`, #11730).
+
+Fixed: a join on a thread id read through a pointer loaded from a byte
+array, as `pthread_join(*ts[0], 0)` with `ts = malloc(1 * sizeof(*ts))`,
+failed a dereference check. The JOIN constraint, which comes before the
+allocations in the equation, converted the cast from bytes to a pointer
+before the allocated object was known, so the cast could name the invalid
+object. A symbolic id is now assigned to a hidden symbol at the join
+(`partial_order_join_byte_array*`).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
