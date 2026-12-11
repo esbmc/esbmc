@@ -97,12 +97,6 @@ public:
   /// an assigns target.
   expr2tc in_pre_state(const expr2tc &expr) const;
 
-  /// \brief Get the active snapshots (for debugging/inspection)
-  const std::vector<snapshot_entryt> &get_active_snapshots() const
-  {
-    return active_snapshots;
-  }
-
   /// \brief Collect all accessible global variables from the symbol table.
   /// Returns symbol2tc expressions for all static-lifetime lvalue symbols,
   /// excluding __ESBMC_* internal symbols, functions, and types.
