@@ -1788,6 +1788,10 @@ private:
     const std::string &param_name,
     size_t param_index,
     std::set<std::string> &visiting) const;
+  bool reads_mixed_param_element(
+    const std::string &name,
+    const nlohmann::json &function,
+    const std::string &callee) const;
 
   /// The entry module imports \p callee of the module being converted by
   /// name and passes it, at \p param_index, a name that holds an int or a
@@ -2403,9 +2407,7 @@ private:
     const std::string &id,
     const std::vector<nlohmann::json> &literals,
     bool positional);
-  bool mixes_str_and_number(
-    const std::string &probe,
-    const std::vector<typet> &kinds);
+  bool mixes_str_and_number(const std::vector<typet> &kinds) const;
   bool param_tuple_member_displays(
     const std::string &param_name,
     size_t member,
