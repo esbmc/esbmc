@@ -143,6 +143,7 @@ public:
   bool mixes_str_and_number(
     const std::string &id,
     type_slot slot = type_slot::elements) const;
+  static bool mixes_str_and_number(const std::vector<typet> &types);
 
   /// True when @p a and @p b are both recorded with the same element types, and
   /// every recorded element of one pairs with an equally recorded element of

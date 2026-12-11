@@ -203,6 +203,15 @@ bool element_type_registry::mixes_str_and_number(
   const entries *e = find(id, slot);
   if (!e)
     return false;
+  std::vector<typet> types;
+  for (const entry &elem : *e)
+    types.push_back(elem.second);
+  return mixes_str_and_number(types);
+}
+
+bool element_type_registry::mixes_str_and_number(
+  const std::vector<typet> &types)
+{
   auto is_str = [](const typet &t) {
     return (t.is_array() || t.is_pointer()) && t.subtype() == char_type();
   };
@@ -210,12 +219,8 @@ bool element_type_registry::mixes_str_and_number(
     return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() ||
            t.is_bool();
   };
-  auto any = [&](auto pred) {
-    return std::any_of(e->begin(), e->end(), [&](const entry &elem) {
-      return pred(elem.second);
-    });
-  };
-  return any(is_str) && any(is_number);
+  return std::any_of(types.begin(), types.end(), is_str) &&
+         std::any_of(types.begin(), types.end(), is_number);
 }
 
 bool element_type_registry::same_element_types(
