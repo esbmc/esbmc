@@ -667,6 +667,9 @@ public:
    *  defines the returned symbol, which the UNLOCK event carries. */
   expr2tc claim_held(const expr2tc &cond);
 
+  /** --partial-order: a hidden symbol, assigned \p value at this step. */
+  expr2tc name_here(const expr2tc &value);
+
   /** The current guard, conjoined with \p cond unless that is true. */
   expr2tc and_guard(const expr2tc &cond) const;
 
@@ -1020,8 +1023,8 @@ protected:
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
   unsigned try_locks = 0;
-  /** --partial-order: how many joins name their symbolic thread id. */
-  unsigned join_ids = 0;
+  /** --partial-order: how many values name_here has named. */
+  unsigned named_values = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
 

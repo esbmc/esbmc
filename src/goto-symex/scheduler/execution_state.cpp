@@ -188,7 +188,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   shared_locals = ex.shared_locals;
   lock_waits = ex.lock_waits;
   try_locks = ex.try_locks;
-  join_ids = ex.join_ids;
+  named_values = ex.named_values;
   held_claims = ex.held_claims;
 
   CS_number = ex.CS_number;
@@ -1369,12 +1369,18 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
   if (size == 0 || (element != root->type && size != 1))
     return expr2tc();
   const type2tc index = get_int64_type();
+  // Renaming does not dereference a pointer loaded through another, such as
+  // ts[i] in ts[i]->tid.
+  expr2tc ptr = to_dereference2t(root).value;
+  if (has_dereference(ptr))
+    dereference(ptr, dereferencet::READ, true);
   // The solver encodes an offset at the address width, whatever its type.
   expr2tc offset = typecast2tc(
-    index,
-    pointer_offset2tc(
-      get_int_type(config.ansi_c.address_width), to_dereference2t(root).value));
+    index, pointer_offset2tc(get_int_type(config.ansi_c.address_width), ptr));
   cur_state->rename(offset);
+  simplify(offset);
+  if (!is_constant_int2t(offset))
+    offset = name_here(offset);
   if (element != root->type)
     return type_byte_size(root->type) == 0
              ? expr2tc()
@@ -1562,6 +1568,8 @@ void execution_statet::share_thread_arg_targets(
   expr2tc arg = thread_arg_pointer(instruction);
   if (is_nil_expr(arg) || cur_state->guard.is_false())
     return;
+  if (has_dereference(arg))
+    dereference(arg, dereferencet::READ, true);
   cur_state->top().level1.rename(arg);
   value_setst::valuest objects;
   cur_state->value_set.get_value_set(arg, objects);
@@ -2283,6 +2291,29 @@ expr2tc execution_statet::claim_held(const expr2tc &cond)
   return held;
 }
 
+expr2tc execution_statet::name_here(const expr2tc &value)
+{
+  // The memory model's constraints come first in the equation, and a
+  // pointer cast from an integer converted there may not yet name the
+  // objects allocated before this step.
+  expr2tc name = symbol2tc(
+    value->type, "__ESBMC_po_value$" + std::to_string(named_values++));
+  // An L2 name, which no phi function sees.
+  cur_state->rename(name);
+  target->assignment(
+    gen_true_expr(),
+    name,
+    name,
+    value,
+    value,
+    cur_state->source,
+    cur_state->gen_stack_trace(),
+    true,
+    0,
+    expr2tc());
+  return name;
+}
+
 expr2tc execution_statet::and_guard(const expr2tc &cond) const
 {
   const expr2tc guard = cur_state->guard.as_expr();
@@ -2416,27 +2447,7 @@ bool execution_statet::partial_order_join(
     cur_state->rename(tid);
     simplify(tid);
     if (!is_constant_int2t(tid))
-    {
-      // The memory model's constraints come first in the equation, and a
-      // pointer cast from an integer converted there may not yet name the
-      // objects allocated before the join, so the id is named here.
-      expr2tc id = symbol2tc(
-        tid->type, "__ESBMC_po_join_tid$" + std::to_string(join_ids++));
-      // An L2 name, which no phi function sees.
-      cur_state->rename(id);
-      target->assignment(
-        gen_true_expr(),
-        id,
-        id,
-        tid,
-        tid,
-        cur_state->source,
-        cur_state->gen_stack_trace(),
-        true,
-        0,
-        expr2tc());
-      tid = id;
-    }
+      tid = name_here(tid);
     // A symbolic id may name a thread that a later thread spawns, so the
     // memory model matches it against the threads once all have run.
     record_thread_event(
