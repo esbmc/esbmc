@@ -173,7 +173,8 @@ exprt python_list::build_list_at_call(
   // and an unreachable IndexError guard on every loop iteration that indexes
   // a list this way -- each one otherwise becomes its own extra symbolic-
   // execution step purely to prove what the index's type already guarantees.
-  const bool index_may_be_negative = !index.type().is_unsignedbv();
+  const bool index_may_be_negative =
+    !is_unsignedbv_type(migrate_type(index.type()));
 
   // A contract clause lowers to one ASSUME/ASSERT, which can hold neither the
   // size call nor the IndexError branch below (#7629). An index out of range
@@ -4615,7 +4616,7 @@ void python_list::handle_subscript_assign_none(
   {
     const symbolt *size_func =
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
-    if (size_func && !idx_expr.type().is_unsignedbv())
+    if (size_func && !is_unsignedbv_type(migrate_type(idx_expr.type())))
     {
       symbolt &size_var = converter_.create_tmp_symbol(
         slice_node, "$list_size$", size_type(), gen_zero(size_type()));
