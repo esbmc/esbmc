@@ -131,6 +131,11 @@ protected:
     goto_functionst &goto_functions,
     const uint64_t &k_step);
 
+  void record_base_case_cut_loops(
+    optionst &options,
+    goto_functionst &goto_functions,
+    uint64_t k_step);
+
   tvt does_forward_condition_hold(
     optionst &options,
     goto_functionst &goto_functions,

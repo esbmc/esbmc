@@ -7,6 +7,11 @@ decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
 and item 4's call results merged; the heap-object naming fix for
 `--incremental-bmc` and the array fix for flattened tuples (#11730) in
 review. Phase 0 is
+decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
+item 4's call results, the leak check, races on array and struct locals
+that threads point to, thread arguments that point to any function's locals,
+and the heap-object naming fix for `--incremental-bmc` merged; the other fixes
+for heap objects (#11730) in review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -745,6 +750,11 @@ Fixed: under `--32`, an access of another type to a heap object's bytes
 took its offset as a 64-bit value, which the solver encodes at the address
 width, and Z3 rejected the formula, as on `thread-join-binomial`
 (`partial_order_byte_view_32bit*`, #11730).
+
+Fixed: an access through a pointer to a field of a shared heap struct, such
+as `pthread_create`'s store through `&t->tid`, wrote the whole struct, and
+raced with another thread's write to `t->data`. It now names the field its
+value set's offset selects (`partial_order_race_heap_field_*`, #11730).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
