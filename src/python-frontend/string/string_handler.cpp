@@ -1374,8 +1374,26 @@ exprt string_handler::apply_format_specification(
     }
     // When the rendered text cannot be read at conversion time, returning
     // the unpadded body would be a wrong value whenever the width exceeds
-    // the runtime length — fall back to a sound nondet string instead.
+    // the runtime length. Model decimal padding and use a nondet string for
+    // other specifications.
     auto unfoldable_padding = [&]() {
+      const typet int_type = long_long_int_type();
+      if (
+        rest == "d" && width < 1000000 && expr.type().is_signedbv() &&
+        !type_utils::is_char_type(expr.type()) &&
+        bv_width(expr.type()) <= bv_width(int_type) &&
+        (align == '\0' || zero_pad))
+      {
+        if (
+          symbolt *decimal =
+            find_cached_c_function_symbol("c:@F@__python_decimal_with_width"))
+          return build_call_expr(
+            *decimal,
+            gen_pointer_type(char_type()),
+            {build_typecast(expr, int_type),
+             from_integer(width, size_type()),
+             from_integer(fill, char_type())});
+      }
       log_warning(
         "f-string format spec '{}' on a value not foldable at conversion "
         "time: using a nondet string",
