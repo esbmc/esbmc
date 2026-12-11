@@ -755,6 +755,13 @@ Fixed: an access through a pointer to a field of a shared heap struct, such
 as `pthread_create`'s store through `&t->tid`, wrote the whole struct, and
 raced with another thread's write to `t->data`. It now names the field its
 value set's offset selects (`partial_order_race_heap_field_*`, #11730).
+It still wrote the whole struct when the struct's pointer was an element of
+a local array, as in `pthread_create(&ts[i]->tid, ...)`: the array's value
+set holds an unknown target and every element's object, and a write through
+a pointer with several targets had no footprint. Unknown targets are now
+skipped, as the dereference skips them, and each target gets its own
+footprint (`partial_order_race_heap_field_array*`,
+`partial_order_heap_field_array_value*`).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational

@@ -1306,8 +1306,17 @@ execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
   std::optional<BigInt> offset;
   for (const expr2tc &obj : dest)
   {
-    if (!is_object_descriptor2t(obj))
+    switch (obj->expr_id)
+    {
+    case expr2t::object_descriptor_id:
+      break;
+    // Dereference turns these into an invalid object, never the pointee.
+    case expr2t::unknown_id:
+    case expr2t::invalid_id:
+      continue;
+    default:
       return expr2tc();
+    }
     const object_descriptor2t &desc = to_object_descriptor2t(obj);
     const expr2tc object = whole_object(desc.object);
     if (
@@ -1818,11 +1827,6 @@ expr2tc execution_statet::fresh_shared_value(expr2tc sym)
   return sym;
 }
 
-static expr2tc sole_element(const std::set<expr2tc> &s)
-{
-  return s.size() == 1 ? *s.begin() : expr2tc();
-}
-
 std::set<expr2tc> execution_statet::updated_objects(const expr2tc &target)
 {
   const expr2tc pointer = assigned_pointer(target);
@@ -1873,19 +1877,17 @@ bool execution_statet::partial_order_update(
   };
   snapshot_operands(lhs);
   const expr2tc value = materialise_old_snapshot(assign.source, guard);
-  // A write through a pointer to the whole of one object names the same
-  // fields as a write to the object itself.
-  const expr2tc part =
-    footprint(strip_lvalue_casts(lhs), sole_element(written));
-
   // A write through a pointer to one of several objects leaves the others
-  // with their old value, so it updates each of them.
-  std::vector<std::pair<expr2tc, expr2tc>> updates;
+  // with their old value, so it updates each of them. Through a pointer to
+  // the whole of an object, it names the same fields as a write to the
+  // object itself.
+  std::vector<std::tuple<expr2tc, expr2tc, expr2tc>> updates;
   if (!cur_state->guard.is_false())
     for (const expr2tc &sym : written)
     {
       claim_local_live(pointer, sym);
-      updates.emplace_back(sym, fresh_shared_value(sym));
+      const expr2tc part = footprint(strip_lvalue_casts(lhs), sym);
+      updates.emplace_back(sym, fresh_shared_value(sym), part);
     }
   share_stored_heap_objects(assign.source);
   // Before the assignment, so the pointer names the object it wrote.
@@ -1894,7 +1896,7 @@ bool execution_statet::partial_order_update(
     for (const expr2tc &sym : written)
       touches[sym] = points_to(pointer, sym);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
-  for (auto &[sym, old] : updates)
+  for (auto &[sym, old, part] : updates)
   {
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
