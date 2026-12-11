@@ -1020,6 +1020,8 @@ protected:
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
   unsigned try_locks = 0;
+  /** --partial-order: how many joins name their symbolic thread id. */
+  unsigned join_ids = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
 

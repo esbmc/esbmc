@@ -188,6 +188,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   shared_locals = ex.shared_locals;
   lock_waits = ex.lock_waits;
   try_locks = ex.try_locks;
+  join_ids = ex.join_ids;
   held_claims = ex.held_claims;
 
   CS_number = ex.CS_number;
@@ -2410,6 +2411,28 @@ bool execution_statet::partial_order_join(
     dereference(tid, dereferencet::READ);
     cur_state->rename(tid);
     simplify(tid);
+    if (!is_constant_int2t(tid))
+    {
+      // The memory model's constraints come first in the equation, and a
+      // pointer cast from an integer converted there may not yet name the
+      // objects allocated before the join, so the id is named here.
+      expr2tc id = symbol2tc(
+        tid->type, "__ESBMC_po_join_tid$" + std::to_string(join_ids++));
+      // An L2 name, which no phi function sees.
+      cur_state->rename(id);
+      target->assignment(
+        gen_true_expr(),
+        id,
+        id,
+        tid,
+        tid,
+        cur_state->source,
+        cur_state->gen_stack_trace(),
+        true,
+        0,
+        expr2tc());
+      tid = id;
+    }
     // A symbolic id may name a thread that a later thread spawns, so the
     // memory model matches it against the threads once all have run.
     record_thread_event(
