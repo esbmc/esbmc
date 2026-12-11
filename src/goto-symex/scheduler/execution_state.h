@@ -416,7 +416,7 @@ public:
   expr2tc shared_heap_live(const expr2tc &object) override;
 
   /** --partial-order: the size of a heap object that threads share, read
-   *  from a hidden event object if symex has not run its allocation yet. */
+   *  from a hidden event object outside the thread that allocated it. */
   expr2tc shared_heap_size(const expr2tc &object) override;
 
   /** --partial-order: freeing a heap object that threads share also writes
@@ -666,6 +666,9 @@ public:
    *  --lock-order-check and --deadlock-check asserts. The memory model
    *  defines the returned symbol, which the UNLOCK event carries. */
   expr2tc claim_held(const expr2tc &cond);
+
+  /** --partial-order: a hidden symbol, assigned \p value at this step. */
+  expr2tc name_here(const expr2tc &value);
 
   /** The current guard, conjoined with \p cond unless that is true. */
   expr2tc and_guard(const expr2tc &cond) const;
@@ -1020,6 +1023,8 @@ protected:
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
   unsigned try_locks = 0;
+  /** --partial-order: how many values name_here has named. */
+  unsigned named_values = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
 

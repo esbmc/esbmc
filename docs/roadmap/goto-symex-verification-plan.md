@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-11, Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -41,7 +41,14 @@ traced out of this subsystem into `src/pointer-analysis`.
   2026-11-30: the residuals of R44 (fixed as R59), R49 (R88) and R55 (R84) are
   closed, and R54's lambda, block-local and same-macro shapes give correct
   verdicts. R52's `--ssa-trace` text was closed by #11275 (§15 M9 (R52 text)),
-  so no R52 residual remains.
+  so no R52 residual remains. Re-probed on master 2026-12-11 (Linux x86-64,
+  Release, Z3, build of `399b7d8c6`): `new char[4]{"ab"}` (R70's residual,
+  fixed as R80) reads `p[1] == 'b'` and zero-fills the rest; an array of
+  `vector_size(16)` ints written at lane 0 verifies under the default and
+  `--array-flattener` (R60); a union of `v4i a[2]` read through its bytes
+  verifies (R75). No residual of R60, R70 or R75 reproduces. Q5 item 2 is the
+  only scale item with a step left (Q6's #11874 merged and its open part is the layouts; Q7 waits on
+  SV-COMP).
 - Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure was ESBMC's
   empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
@@ -14391,6 +14398,43 @@ binary too, and `github_8694_32bit_member_offset`. No growth gate: the formula
 does not change. Not done: item 2, Bitwuzla, SV-COMP, the Mode C proof of the
 new branch.
 
+**Item 2, what the call site has to keep (2026-12-11, read at master
+`ae17e7baf`; nothing was built or measured).** A byte-update route cannot be
+wired in `symex_assign_if` alone: the `if` chain it receives carries no
+offset, only the per-arm tests `off % W == c`, so the offset and width must
+come from `dereferencet::construct_from_dyn_struct_offset`, which builds the
+chain. A byte access already takes the other route there (`bitcast` of the
+struct to an integer, then `construct_from_dyn_offset`, and
+`symex_assign_byte_extract` turns the write into a `byte_update`), so a
+flat-integer store could reuse it. What that route drops, and so what a
+prototype must reproduce: the alignment and member-boundary failures
+`skips_member` reports per member, the spanning arms of `add_arms_from` (a byte
+update straddles members for free, but then a misaligned store is no longer a
+failure), and the failed-symbol arm that carries the out-of-bounds claim.
+Pointer members cannot take the route (`bitcast` of a pointer to an aggregate
+is refused), and `is_flat_integer_struct` admits them, so it needs a narrower
+variant. Not done: the prototype, a build to compare `intptr_struct_store{,_fail}`
+and `github_9785_*`, Bitwuzla, SV-COMP.
+
+**Item 2, baseline re-measured on master, nothing changed (2026-12-11, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`5d0ada1c6`).** `scripts/perf/s9785_probe.py` (eight stores, `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`),
+one run each, "Symex completed" / "Encoding to solver time", `int` M = 128 /
+256 / 512: 0.10 / 0.25 / 0.80 s and 0.05 / 0.14 / 0.57 s; `arr`: 0.84 / 1.19 /
+3.50 s and 0.47 / 1.33 / 2.62 s. 40 assignments throughout. Growth per doubling
+is still x2.5 to x3.2, so Q5 stays open. Item 2's blocker is recorded above and
+did not move: a word or byte store that is O(1) in symex reaches Z3 as a shift
+or as `ite(off == start_k, ...)` per member and solves 10x to 190x slower than
+the arm form. A further prototype needs a solver-side idea (the 2026-12-04
+entry's untested split over a member's constant byte positions), not another
+route through `symex_assign_if`. The build recipe of 2026-12-05 works as
+written with Ubuntu's Boost 1.83 and `-DENABLE_Z3=On
+-DENABLE_BUNDLE_LIBC_32BIT=Off`; the 1,216 targets took about 35 minutes. Not
+done: item 2, Bitwuzla, SV-COMP, the Mode C proof. Next run: take Q6's open
+part (casts of an integer that is not a table read, or the layouts) unless a
+solver-side design for item 2 exists.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -15038,6 +15082,22 @@ passes, fails `02_eureka23`, `gcc_popcount_01` (Boolector),
 `builtin_clzg_ctzg` and `bundled_headers_from_vfs`, each failing on the master
 binary too. Not done: `g + k` as an address, Bitwuzla,
 SV-COMP, the full corpus, the Mode C proof.
+
+**The fold, widened to a pointer sum (2026-12-11, Linux x86-64, Release, Z3
+only, Ubuntu 24.04, LLVM 18, master `399b7d8c6`).** `address_root_and_offset`
+now reads `p + k` for a pointer `p` it can decompose and a constant `k`, so
+`(uintptr_t)(g + 4)` followed by a cast back to a pointer folds as `(uintptr_t)&g[4]`
+does; a negative resulting offset is refused. Pointer-difference folding uses the
+same helper and so also folds `(g + 4) - (g + 1)`. `q6_uintptr_ptr_sum_formula`
+has 13 `int_to_ptr` symbols on master and 0 with the change, and fails its
+regex on master. `q6_uintptr_ptr_sum` (verdict) and
+`q6_uintptr_ptr_sum_outside_fail` (`a + 8` plus up to 124 bytes may land in
+`b`, chain kept, `VERIFICATION FAILED`) pass both ways. `ctest -R` over
+`q6_|q5_|uintptr|cast|simplif|intptr|ptr_roundtrip|github_9221|address_diff|
+ptr_diff|pointer_sub`: 479 pass. `ctest -L 'esbmc/' -j4`, cut at the 10-minute
+cap: 936 passed, no failure before the cut. No timing was measured. Not done:
+Bitwuzla, SV-COMP, the full corpus, the Mode C proof, a mutation run of the
+new offset check.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

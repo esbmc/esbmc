@@ -294,15 +294,6 @@ public:
     void dump() const;
   };
 
-  unsigned count_ignored_SSA_steps() const
-  {
-    unsigned i = 0;
-    for (const auto &SSA_step : SSA_steps)
-      if (SSA_step.ignore)
-        i++;
-    return i;
-  }
-
   typedef std::list<SSA_stept> SSA_stepst;
   SSA_stepst SSA_steps;
 
@@ -375,17 +366,6 @@ public:
   void for_each_step(Held &&held, Cut &&cut) const
   {
     visit_steps(*this, held, cut);
-  }
-
-  SSA_stepst::iterator get_SSA_step(unsigned s)
-  {
-    SSA_stepst::iterator it = SSA_steps.begin();
-    for (; s != 0; s--)
-    {
-      assert(it != SSA_steps.end());
-      it++;
-    }
-    return it;
   }
 
   void output(std::ostream &out) const;

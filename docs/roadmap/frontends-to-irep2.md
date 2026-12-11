@@ -6022,3 +6022,95 @@ Mutation check: making the helper always return 0 turns `list_str_buffer_width_f
 `github_3560*`, `list_in*`, `list_contains*`, `tuple_*`, `github_5571*` and `github_10376*` tests noticed it, which is why the
 pair was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary, clang-format 23
 (local is 18; the touched hunks were formatted by hand).
+
+## 150. The Python list index signedness tests read the IREP2 type (2026-12-11)
+
+`python_list::build_list_at_call` (negative-index normalisation guard) and `handle_subscript_assign_none` (size-call guard)
+tested `index.type().is_unsignedbv()` on the legacy type. Both now test `is_unsignedbv_type(migrate_type(..))`. A non-integer
+index type is not unsigned under either representation, so the guards fire for exactly the same indices.
+
+Evidence, Z3: unit tests 1058/1058; 271 of 271 Python regressions matching
+`neg|index|setitem|list_assign|slice_assign|list_set`. `list_assign_none_neg_var{,_fail}` are new (`m[i] = None` with
+`i: int = -1`, then reading the other elements and the length).
+
+Mutation check: inverting the `build_list_at_call` test fails seven existing tests (`github_7296-negative-index`,
+`list-neg-index-after-append`, `list-neg-index-after-insert`, `typed_list_index_error`, ...). Inverting the
+`handle_subscript_assign_none` test fails no existing test; it fails `list_assign_none_neg_var`. Not run: SV-COMP, other
+solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
+
+## 151. The Python single-character string-method dispatch reads the IREP2 type (2026-12-11)
+
+Seven guards in `string_method_handler.cpp` choose the single-character routine when the receiver is an integer-typed
+expression: `isspace` dispatch, `handle_string_isdigit`, `handle_string_isascii`, `handle_string_isalpha`,
+`handle_string_islower`, `handle_string_lower` and `handle_string_upper`. Each tested
+`type().is_unsignedbv() || type().is_signedbv()` on the legacy type. All now test `is_bv_type(migrate_type(..))`, which is
+the same two type ids; any other receiver type still takes the string routine.
+
+Evidence, Z3: unit tests 1058/1058; 125 of 125 Python regressions matching
+`isdigit|isalpha|isascii|islower|lower|upper|isspace|str_is|str_char|string_|str_method|python_str`.
+
+The verdict does not distinguish the two routines on a one-character string, so `str_char_receiver_bv_dispatch` pins the
+dispatch through `--goto-functions-only`: one regex per site (`__python_char_isalpha`, `_isdigit`, `_islower`, `_upper`,
+`_lower`, `isspace` calls on `(signed int)c` and the `(unsigned char)c < 128` test). `str_char_receiver_bv{,_fail}` check
+the verdicts of the same loop (`for c in "aB1 "`).
+
+Mutation check: negating each of the seven guards in turn fails `str_char_receiver_bv_dispatch` and no other test of the
+three; the verdict tests still pass because the string routine gives the same answer for a one-character string. Not run:
+SV-COMP, other solvers, the full suite, GOTO output diff against a base binary, clang-format 23 (local is 18; the two
+unrelated hunks it reformatted were reverted).
+## 152. The Python symbolic-fill size signedness test reads the IREP2 type (2026-12-11)
+
+`python_list::build_symbolic_fill_list` (`list_construction.cpp`), reached from `np.zeros`/`np.ones`/`np.full` with a
+symbolic size, tested `size.type().is_unsignedbv()` twice: to emit the negative-dimensions `ValueError` guard and to skip the
+cast to `size_type()`. Both now use one `size_is_unsigned = is_unsignedbv_type(migrate_type(size.type()))`. A non-integer size
+type is not unsigned under either representation, so the guard and the cast apply to the same sizes.
+
+Evidence, Z3: `symbolic_shape_zeros_signed_guard{,_fail}` are new (`nondet_int()` size assumed in `[1,3]`, and in `[-2,3]`).
+
+Mutation check: forcing `size_is_unsigned = true` removes the guard; `symbolic_shape_zeros_signed_guard_fail` then reports
+VERIFICATION UNKNOWN instead of the `ValueError` failure. Not run: SV-COMP, other solvers, GOTO output diff, clang-format 23.
+
+## 153. The Python dunder `Any`-parameter argument test reads the IREP2 type (2026-12-11)
+
+`dunder_other_arg` (`converter_dunder.cpp`) passes an integer operand by value to an unannotated (`Any`) method parameter,
+as in `A() + 5` against `def __add__(self, other)`. The operand test was `type().is_signedbv() || type().is_unsignedbv()`; it
+is now `is_bv_type(migrate_type(..))`, the same two type ids. Any other operand still goes by reference.
+
+Evidence, Z3: `dunder_any_param_int_arg{,_fail}` check the verdicts; `dunder_any_param_int_arg_dispatch` pins the call
+`b=__add__(a, (void *)5)` through `--goto-functions-only`.
+
+Mutation check: negating the guard turns the call into `(void *)(&5)`; the dispatch test fails and the two verdict tests
+still pass. Not run: SV-COMP, other solvers, the full regression suite, clang-format 23 (local is 18).
+
+Surveyed and left alone: the three single-character arms of `compare_constants_internal` (`converter_compare.cpp`). No
+Python source reached them in the 250 comparison-related tests and the single-character-literal tests probed, so a
+migration there could not be mutation-checked.
+
+## 154. The Python item-dunder `Any`-parameter argument test reads the IREP2 type (2026-12-11)
+
+`item_dunder_arg` (`converter_dunder.cpp`) passes an integer subscript to an unannotated (`Any`) `__getitem__` or
+`__setitem__` parameter by value. The test was `type().is_signedbv() || type().is_unsignedbv()`; it is now
+`is_bv_type(migrate_type(..))`, the same two type ids. It is reached only when the receiver's class is not named by the
+AST, as in `boxes[0][3]` with `boxes` a list of instances.
+
+Evidence, Z3: `dunder_getitem_any_param{,_fail}` check the verdicts; `dunder_getitem_any_param_dispatch` pins the call
+`x=__getitem__(.., (void *)3)` through `--goto-functions-only`. The 110 python tests that mention `__getitem__` or
+`__setitem__` pass.
+
+Mutation check: negating the guard makes the dispatch throw "subscripting an instance of class 'A' is not supported
+here", so all three new tests fail. Not run: SV-COMP, other solvers, the full python label (it ran out of memory here),
+clang-format 23 (local is 18).
+
+## 155. The Python symbolic padding-width guard reads the IREP2 type (2026-12-11)
+
+`guard_symbolic_padding_width` (`string_method_handler.cpp`), reached from `ljust`, `rjust`, `center` and `zfill` with a
+non-constant width, tested `type().is_signedbv() || type().is_unsignedbv()` to choose between the `width <= len` assertion
+and an unconditional refusal. It is now `is_bv_type(migrate_type(..))`, the same two type ids.
+
+Evidence, Z3: `padding_width_bv_guard` (width in `[0,2]` verifies), `padding_width_bv_guard_fail` (width that may need
+padding is refused) and `padding_width_bv_guard_dispatch` (pins `ASSERT n <= 2` through `--goto-functions-only`). The 32
+string-padding and `github_10495` tests pass.
+
+Mutation check: negating the test fails the dispatch test, `padding_width_bv_guard` and six `github_10495` tests; the `_fail`
+test still passes, since the refusal is an assertion failure either way. Not run: SV-COMP, other solvers, the full python
+label, clang-format 23 (local is 18).

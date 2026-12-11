@@ -1374,13 +1374,10 @@ exprt string_handler::apply_format_specification(
     }
     // When the rendered text cannot be read at conversion time, returning
     // the unpadded body would be a wrong value whenever the width exceeds
-    // the runtime length — fall back to a sound nondet string instead.
+    // the runtime length. Model decimal padding and use a nondet string for
+    // other specifications.
     auto unfoldable_padding = [&]() {
-      log_warning(
-        "f-string format spec '{}' on a value not foldable at conversion "
-        "time: using a nondet string",
-        format);
-      return build_nondet_string_fallback(expr.location());
+      return format_runtime_padding(expr, format, rest, width, align, zero_pad);
     };
     if (!body.type().is_array() || body.type().subtype() != char_type())
       return width > 0 ? unfoldable_padding() : body;
@@ -1574,6 +1571,37 @@ exprt string_handler::apply_format_specification(
   }
 
   return format_runtime_value(expr, format);
+}
+
+exprt string_handler::format_runtime_padding(
+  const exprt &expr,
+  const std::string &format,
+  const std::string &presentation,
+  int width,
+  char align,
+  bool zero_pad)
+{
+  const typet int_type = long_long_int_type();
+  if (
+    presentation == "d" && width < 1000000 && expr.type().is_signedbv() &&
+    !type_utils::is_char_type(expr.type()) &&
+    bv_width(expr.type()) <= bv_width(int_type) && (align == '\0' || zero_pad))
+  {
+    if (
+      symbolt *decimal =
+        find_cached_c_function_symbol("c:@F@__python_decimal_with_width"))
+      return build_call_expr(
+        *decimal,
+        gen_pointer_type(char_type()),
+        {build_typecast(expr, int_type),
+         from_integer(width, size_type()),
+         from_integer(zero_pad ? '0' : ' ', char_type())});
+  }
+  log_warning(
+    "f-string format spec '{}' on a value not foldable at conversion "
+    "time: using a nondet string",
+    format);
+  return build_nondet_string_fallback(expr.location());
 }
 
 // The precision of a bare "f" or ".<digits>f" spec of at most 15 digits.

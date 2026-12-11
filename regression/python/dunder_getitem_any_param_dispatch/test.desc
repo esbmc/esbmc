@@ -1,0 +1,4 @@
+CORE
+main.py
+--goto-functions-only
+FUNCTION_CALL:\s+x=__getitem__\(.*, \(void \*\)3\)

@@ -86,7 +86,7 @@ static void guard_symbolic_padding_width(
     throw std::runtime_error(message);
 
   const exprt no_padding =
-    width_arg.type().is_signedbv() || width_arg.type().is_unsignedbv()
+    is_bv_type(migrate_type(width_arg.type()))
       ? build_less_equal(
           width_arg, from_integer(unpadded_width, width_arg.type()))
       : not_exprt(true_exprt());
@@ -1395,7 +1395,7 @@ std::optional<exprt> dispatch_spacing_and_padding_methods(
 
     exprt obj_expr = get_receiver_expr();
     locationt loc = get_location();
-    if (obj_expr.type().is_unsignedbv() || obj_expr.type().is_signedbv())
+    if (is_bv_type(migrate_type(obj_expr.type())))
       return self.handle_char_isspace(obj_expr, loc);
     return self.handle_string_isspace(obj_expr, loc);
   }
@@ -1813,7 +1813,7 @@ exprt string_handler::handle_string_isdigit(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version
     symbolt *isdigit_symbol =
@@ -1854,7 +1854,7 @@ exprt string_handler::handle_string_isascii(
   const exprt &string_obj,
   const locationt &location)
 {
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     exprt byte = typecast_exprt(string_obj, unsignedbv_typet(8));
     exprt result("<", bool_type());
@@ -1882,7 +1882,7 @@ exprt string_handler::handle_string_isalpha(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version (not C's isalpha)
     symbolt *isalpha_symbol =
@@ -2456,7 +2456,7 @@ exprt string_handler::handle_string_islower(
   const locationt &location)
 {
   // Check if this is a single character
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     // Call Python's single-character version
     symbolt *islower_symbol =
@@ -2494,7 +2494,7 @@ exprt string_handler::handle_string_lower(
   const locationt &location)
 {
   // For single characters, handle directly
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     symbolt *lower_symbol =
       find_cached_c_function_symbol("c:@F@__python_char_lower");
@@ -2531,7 +2531,7 @@ exprt string_handler::handle_string_upper(
   const locationt &location)
 {
   // For single characters, handle directly
-  if (string_obj.type().is_unsignedbv() || string_obj.type().is_signedbv())
+  if (is_bv_type(migrate_type(string_obj.type())))
   {
     symbolt *upper_symbol =
       find_cached_c_function_symbol("c:@F@__python_char_upper");

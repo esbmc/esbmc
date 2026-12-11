@@ -43,7 +43,13 @@ may start with that exception recorded.**
 > Phase 3, SV-COMP (§8.65, master `06690fbb02`, 900 s, one run per side): no
 > verdict flips and the incorrect count stays 22; 42 tasks solved off and 28
 > solved on at the limit (net -14 correct, all `false`), so the gate stays
-> unmet until that is shown to be noise.
+> unmet until that is shown to be noise. Run singly (§8.66, 53 tasks, one core
+> each), the flag solves 29 and no flag 30: net -1, no verdict flip.
+> Phase 3, the Phase 2 timing exception rerun (§8.67, 313 tasks, one core
+> each, one binary): all 313 solved on both sides with no verdict flip; CPU
+> with the flag is 1.106x (2.539x in §8.65) but 75 tasks are still above 2x
+> and 10 s, so the timing half of the gate is not met. The maintainer
+> accepted it as a recorded exception and skipped a same-host rerun.
 > Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
 > on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
 > code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
@@ -3499,3 +3505,76 @@ this run. The completeness half is not shown: the flag solves 14 fewer
 tasks at the limit, and one run per side cannot separate that from noise.
 SV-COMP stays unmet until a repeat of the "on" side, or the 14 net losses
 are run singly, shows they are noise.
+
+### 8.66 Phase 3: the 53 changed SV-COMP tasks run again, flag off and on
+
+The 53 `unreach-call` tasks whose status differed between the two runs of
+§8.65 were run as a custom set, one core per task, 900 s, `-s kinduction`, on
+the branch `feat/field-sensitive-ssa-phase3-svcomp-rerun` (`c08131acc2`),
+which builds the same ESBMC for both sides. Without the flag:
+https://github.com/esbmc/esbmc/actions/runs/48486602036. With
+`--field-sensitive-ssa` in `ESBMC_OPTS` (the job log prints it):
+https://github.com/esbmc/esbmc/actions/runs/48486605146. Statuses are from the
+`run-benchexec` job logs; the result artifacts are not downloadable from the
+sandbox.
+
+| | off | on |
+|---|---|---|
+| solved | 30 | 29 |
+| `TIMEOUT` | 23 | 24 |
+
+- 25 tasks are solved on both sides and 19 time out on both. No task solved on
+  both sides has a different verdict.
+- On only: `gcd_4+newton_2_5` (893.5 s) and the three `btor2c-lazyMod`
+  tasks `lamport.6.prop1-func-interl`, `peg_solitaire.6.prop1-back-serstep`
+  and `peg_solitaire.6.prop1-func-interl`.
+- Off only: `Problem06_label24`, `04_fuzzle_60x60` (898.0 s),
+  `hardness_wrappers_wrapper_ap_file-128`, `hardness_wrappers_wrapper_ap_file-52`
+  and `shift_register_top_w8_d16_e0`.
+- Nine tasks swap sides between two runs of the same binary pair, and the
+  swap goes both ways: net -1 here against -14 in §8.65. The set was selected
+  for differing in the first runs, so this bounds the §8.65 loss as noise
+  of that size; it does not repeat the 30457 tasks that agreed.
+
+Gate status: the completeness half of §8.65 ("shown to be noise") holds on
+this set. The Phase 2 timing exception is rerun in §8.67 (313 tasks, not the 334
+first counted from the job logs).
+
+### 8.67 Phase 3: the slow SV-COMP tasks run again, flag off and on
+
+From the `esbmc-result` artifacts of §8.65, matching tasks by run set and
+name: of the 30457 tasks solved with the same verdict on both sides, 313 take
+more than twice as long and more than 10 s of CPU with the flag (§8.65 counted
+334 from the job logs; the artifacts give 313 and reproduce its totals of
+639028 s off and 654282 s on). They are 4 `unreach-call`, 202 `no-overflow` and
+107 `valid-memsafety` tasks, run as three custom sets on branch
+`feat/field-sensitive-ssa-phase3-svcomp-timing` (`a19ffd4ade`), one core per
+task, 900 s, `-s kinduction`, validation off, 22 parallel runs, Intel Xeon
+E5-2620 v4. Both sides build the same commit. Without the flag:
+https://github.com/esbmc/esbmc/actions/runs/48822095434. With
+`--field-sensitive-ssa` in `ESBMC_OPTS`:
+https://github.com/esbmc/esbmc/actions/runs/48822120410. The off side ran on
+host `fm09-benchexec` and the on side on `fm04-benchexec`; 307 of the 313
+on-side logs print `Field-sensitive SSA splits` and no off-side log does.
+
+| property | tasks | solved off / on | CPU off (s) | CPU on (s) | on / off | §8.65 on / off | still >2x and >10 s |
+|---|---|---|---|---|---|---|---|
+| `unreach-call` | 4 | 4 / 4 | 90.1 | 272.6 | 3.026 | 3.175 | 3 |
+| `no-overflow` | 202 | 202 / 202 | 17561.9 | 18452.5 | 1.051 | 2.549 | 43 |
+| `valid-memsafety` | 107 | 107 / 107 | 1414.4 | 2364.0 | 1.671 | 2.401 | 29 |
+| all | 313 | 313 / 313 | 19066.4 | 21089.0 | 1.106 | 2.539 | 75 |
+
+- No task times out on either side and no verdict differs.
+- On the same 313 tasks, §8.65 gave 11385.6 s off and 28913.2 s on. Between
+  the two measurements the off side rose by 7681 s and the on side fell by
+  7824 s, and the two sides ran on different hosts each time, so host and load
+  noise is large relative to the effect.
+
+Gate status: the soundness and completeness halves hold on every SV-COMP
+measurement so far. The timing half is not met: 75 of the 313 tasks are still
+above 2x and 10 s, 3 of 4 `unreach-call` among them. Whether those are
+slowdowns or host noise needs the two sides on one host.
+
+Decision (2026-12-11): the maintainer skipped the same-host rerun of the 75
+tasks and accepted the timing half as a recorded exception, as for Phase 2
+(§8.37). The timing gate is not met; it is waived, not measured away.

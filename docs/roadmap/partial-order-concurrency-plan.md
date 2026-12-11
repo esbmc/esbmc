@@ -6,12 +6,13 @@ item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
 item 4's call results, the leak check, races on array and struct locals
 that threads point to, thread arguments that point to any function's locals,
-the heap-object naming fix for `--incremental-bmc` and the array fix for
-flattened tuples merged; the other fixes for heap objects (#11730) and the
-removal of #11284's encoding (part of the SV-COMP wrapper's PR) in review.
-Phase 0 is
-done, with the measurements below (§4), and the maintainer decided **go** on
-2026-11-24. `--partial-order` verifies programs on global scalars, and
+and the fixes for heap objects (#11730), for a thread argument and a
+field footprint loaded through a pointer (#11872) and for a heap object's
+size read by a thread spawned before its allocator halts (#11878) so far
+merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
+The removal of #11284's encoding (part of the SV-COMP wrapper's PR) is in
+review. Phase 0 is done, with the measurements below (§4), and the
+maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals or heap objects, with threads created
@@ -778,6 +779,36 @@ Fixed: an access through a pointer to a field of a shared heap struct, such
 as `pthread_create`'s store through `&t->tid`, wrote the whole struct, and
 raced with another thread's write to `t->data`. It now names the field its
 value set's offset selects (`partial_order_race_heap_field_*`, #11730).
+It still wrote the whole struct when the struct's pointer was an element of
+a local array, as in `pthread_create(&ts[i]->tid, ...)`: the array's value
+set holds an unknown target and every element's object, and a write through
+a pointer with several targets had no footprint. Unknown targets are now
+skipped, as the dereference skips them, and each target gets its own
+footprint (`partial_order_race_heap_field_array*`,
+`partial_order_heap_field_array_value*`).
+
+Fixed: under `--data-races-check`, an access through a pointer with several
+targets that was itself loaded through a pointer, such as `*ps[i]` or
+`ts[i]->tid`, claimed `same_object` on the undereferenced load, and the
+solver aborted on `per-thread-struct-tid`. The load is now dereferenced
+first (`partial_order_race_pointer_loaded*`, #11730).
+
+Fixed: a join on a thread id read through a pointer loaded from a byte
+array, as `pthread_join(*ts[0], 0)` with `ts = malloc(1 * sizeof(*ts))`,
+failed a dereference check. The JOIN constraint, which comes before the
+allocations in the equation, converted the cast from bytes to a pointer
+before the allocated object was known, so the cast could name the invalid
+object. A symbolic id is now assigned to a hidden symbol at the join
+(`partial_order_join_byte_array*`).
+
+Fixed: a thread argument loaded through a pointer, as `ts[0]` with `ts`
+malloc'd, had an unknown value set at the spawn, so the struct it points to
+was not shared and a race on it was missed. And a field access through such
+a pointer into a malloc'd struct, as `ts[i]->tid`, took the whole struct as
+its footprint and raced with a write to another field
+(`per-thread-struct-tid`). Both now dereference the load first, and the
+field's offset is assigned to a hidden symbol at the access, as a join's id
+is (`partial_order_race_heap_field_loaded*`).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
@@ -785,6 +816,23 @@ model's size of the object is in the allocating thread's state alone, so
 the allocation also writes a hidden size object, which main writes nondet at
 its start, and a bounds check that symex runs before the allocation reads
 it as an event (`partial_order_*_heap_thread*`).
+
+Fixed: a thread read the size of a heap object that main had allocated from
+the operational model in main's final state. If main halted at its loop
+bound after spawning the thread, that state merged away the allocation and
+the bounds check failed, as on `per-thread-struct-tid`. Only the allocating
+thread now reads that state; any other reads the hidden size object
+(`partial_order_heap_size_halt*`, #11730).
+
+The 14 tasks #11730 lists (`09-regions_03-list2_rc`,
+`28-race_reach_8{1..5}`, `sssc12`, the four `per-thread-*`,
+`thread-join-binomial`, `singleton` and `singleton_with-uninit-problems`)
+were run again on master `5d0ada1c6` (Z3 4.8.12, `--32`, the wrapper's
+`no-data-race` options, 2026-12-11). At `--unwind 2` and `--unwind 3
+--no-unwinding-assertions` every verdict is right: `list2_rc` is FAILED and
+the 13 race-free tasks SUCCESSFUL, in at most 60 s each. With
+`--incremental-bmc`, the 11 tasks other than `list2_rc` and the two
+`singleton` tasks reach no verdict in 120 s; none reports a race.
 
 Done, item 4, seventh part: a global pointer may be assigned a call's
 result. Symex records the pointer's targets at the call's return as at any
