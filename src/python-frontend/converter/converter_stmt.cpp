@@ -10428,12 +10428,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     // `for (call; cond; call) body`, which `continue` reaches through the
     // step. The inductive step proves this loop, but not `while True` with the
     // call and a break at the top of its body (#11852).
-    codet steps("decl-block");
-    steps.operands() = call_stmts.operands();
     code_fort for_code;
-    for_code.init() = steps;
+    for_code.init() = call_stmts;
     for_code.cond() = overall_cond;
-    for_code.iter() = steps;
+    for_code.iter() = call_stmts;
     for_code.body() = to_code(body_expr);
     for_code.location() = location;
     transformed.copy_to_operands(for_code);
