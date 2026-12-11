@@ -6,8 +6,10 @@ item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
 item 4's call results, the leak check, races on array and struct locals
 that threads point to, thread arguments that point to any function's locals,
-and the fixes for heap objects (#11730) so far merged; the fix for a join on
-a thread id loaded from a byte array in review. Phase 0 is done, with the measurements below (§4), and the maintainer decided **go** on
+and the fixes for heap objects (#11730) so far merged; the fixes for a join
+on a thread id loaded from a byte array and for a thread argument loaded
+through a pointer in review. Phase 0 is done, with the measurements below
+(§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
@@ -771,6 +773,15 @@ allocations in the equation, converted the cast from bytes to a pointer
 before the allocated object was known, so the cast could name the invalid
 object. A symbolic id is now assigned to a hidden symbol at the join
 (`partial_order_join_byte_array*`).
+
+Fixed: a thread argument loaded through a pointer, as `ts[0]` with `ts`
+malloc'd, had an unknown value set at the spawn, so the struct it points to
+was not shared and a race on it was missed. And a field access through such
+a pointer into a malloc'd struct, as `ts[i]->tid`, took the whole struct as
+its footprint and raced with a write to another field
+(`per-thread-struct-tid`). Both now dereference the load first, and the
+field's offset is assigned to a hidden symbol at the access, as a join's id
+is (`partial_order_race_heap_field_loaded*`).
 
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
