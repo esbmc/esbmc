@@ -6069,3 +6069,19 @@ Evidence, Z3: `symbolic_shape_zeros_signed_guard{,_fail}` are new (`nondet_int()
 
 Mutation check: forcing `size_is_unsigned = true` removes the guard; `symbolic_shape_zeros_signed_guard_fail` then reports
 VERIFICATION UNKNOWN instead of the `ValueError` failure. Not run: SV-COMP, other solvers, GOTO output diff, clang-format 23.
+
+## 153. The Python dunder `Any`-parameter argument test reads the IREP2 type (2026-12-11)
+
+`dunder_other_arg` (`converter_dunder.cpp`) passes an integer operand by value to an unannotated (`Any`) method parameter,
+as in `A() + 5` against `def __add__(self, other)`. The operand test was `type().is_signedbv() || type().is_unsignedbv()`; it
+is now `is_bv_type(migrate_type(..))`, the same two type ids. Any other operand still goes by reference.
+
+Evidence, Z3: `dunder_any_param_int_arg{,_fail}` check the verdicts; `dunder_any_param_int_arg_dispatch` pins the call
+`b=__add__(a, (void *)5)` through `--goto-functions-only`.
+
+Mutation check: negating the guard turns the call into `(void *)(&5)`; the dispatch test fails and the two verdict tests
+still pass. Not run: SV-COMP, other solvers, the full regression suite, clang-format 23 (local is 18).
+
+Surveyed and left alone: the three single-character arms of `compare_constants_internal` (`converter_compare.cpp`). No
+Python source reached them in the 250 comparison-related tests and the single-character-literal tests probed, so a
+migration there could not be mutation-checked.

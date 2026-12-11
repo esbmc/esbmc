@@ -9,6 +9,8 @@
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
 #include <util/lang/python_types.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 
 #include <algorithm>
 #include <limits>
@@ -405,9 +407,7 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (
-    param_type == any_type() &&
-    (operand.type().is_signedbv() || operand.type().is_unsignedbv()))
+  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
