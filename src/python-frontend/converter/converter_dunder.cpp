@@ -783,8 +783,7 @@ static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
     is_number(param_type) ||
-    (param_type == any_type() &&
-     (arg.type().is_signedbv() || arg.type().is_unsignedbv()));
+    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }
