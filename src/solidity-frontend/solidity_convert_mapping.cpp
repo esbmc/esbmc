@@ -7,7 +7,7 @@
 /// symbols for mapping state variables.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -245,7 +245,7 @@ void solidity_convertert::gen_mapping_key_typecast(
       str2uint_call);
     str2uint_call.arguments().push_back(pos);
     pos = str2uint_call;
-    solidity_gen_typecast(ns, pos, unsignedbv_typet(256));
+    c_implicit_typecast(pos, unsignedbv_typet(256), ns);
     return;
   }
   // bytesN: use bytes_static_to_mapping_key
@@ -287,7 +287,7 @@ void solidity_convertert::gen_mapping_key_typecast(
     return;
   }
   // fallback for all others: keep old logic
-  solidity_gen_typecast(ns, pos, unsignedbv_typet(256));
+  c_implicit_typecast(pos, unsignedbv_typet(256), ns);
 }
 
 void solidity_convertert::xor_fold_key_to_64bit(exprt &key)
@@ -428,7 +428,7 @@ bool solidity_convertert::get_new_mapping_index_access(
       f_get_name, "c:@F@" + f_get_name, value_t, location, get_call);
     get_call.arguments().push_back(address_of_exprt(array));
     get_call.arguments().push_back(pos);
-    solidity_gen_typecast(ns, get_call, aux_type);
+    c_implicit_typecast(get_call, aux_type, ns);
     added_sym.set_value(migrate_expr(get_call));
     decl.operands().push_back(get_call);
     move_to_front_block(decl);
@@ -486,7 +486,7 @@ bool solidity_convertert::get_new_mapping_index_access(
   else
   {
     // e.g. (int8)map_int_get(&arr, 1);
-    solidity_gen_typecast(ns, call, value_t);
+    c_implicit_typecast(call, value_t, ns);
     new_expr = call;
   }
 
@@ -557,7 +557,7 @@ void solidity_convertert::get_mapping_struct_function(
   code_declt decl(symbol_expr(added_sym));
   // for typcast
   side_effect_expr_function_callt temp_call = gen_call;
-  solidity_gen_typecast(ns, temp_call, aux_type);
+  c_implicit_typecast(temp_call, aux_type, ns);
   added_sym.set_value(temp_call);
   decl.operands().push_back(temp_call);
   // move to func body

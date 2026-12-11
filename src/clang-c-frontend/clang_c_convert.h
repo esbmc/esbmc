@@ -4,6 +4,7 @@
 #define __STDC_LIMIT_MACROS
 #define __STDC_FORMAT_MACROS
 
+#include <util/base/filesystem.h>
 #include <util/symtab/context.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
@@ -121,6 +122,11 @@ protected:
    *  thus means file scope.
    */
   code_blockt *current_block;
+
+  /** Set while converting a constructor's mem-initializers, which have no
+   *  enclosing block but run per object, so a compound literal there is
+   *  automatic, not static. */
+  bool in_ctor_initializer = false;
 
   /** A block-scope VLA's size, bound to a local just before its declarator
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
@@ -355,11 +361,6 @@ protected:
   void get_presumed_location(
     const clang::SourceLocation &loc,
     clang::PresumedLoc &PLoc);
-
-  std::string get_filename_from_path(std::string path);
-  std::string get_modulename_from_path(std::string path);
-
-  void convert_expression_to_code(exprt &expr);
 
   bool convert_character_literal(
     const clang::CharacterLiteral &char_literal,

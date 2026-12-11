@@ -1,3 +1,4 @@
+#include <boost/algorithm/string/predicate.hpp>
 #include <cassert>
 #include <cstring>
 #include <langapi/mode.h>
@@ -84,15 +85,10 @@ language_idt language_id_by_name(const std::string &name)
   }
 }
 
-language_idt language_id_by_path(const std::string &path)
+/// The language one of whose extensions matches @p ext under @p same.
+template <class Same>
+static language_idt language_id_by_extension(std::string_view ext, Same same)
 {
-  const char *dot = strrchr(path.c_str(), '.');
-
-  if (dot == nullptr)
-    return language_idt::NONE;
-
-  std::string_view ext(dot + 1);
-
   for (int i = 0;; i++)
   {
     language_idt lid = static_cast<language_idt>(i);
@@ -100,9 +96,27 @@ language_idt language_id_by_path(const std::string &path)
     if (!desc)
       return language_idt::NONE;
     for (const char *const *e = desc->filename_extensions; *e; e++)
-      if (*e == ext)
+      if (same(*e, ext))
         return lid;
   }
+}
+
+language_idt language_id_by_path(const std::string &path)
+{
+  const char *dot = strrchr(path.c_str(), '.');
+  if (dot == nullptr)
+    return language_idt::NONE;
+  std::string_view ext(dot + 1);
+  // An exact match first, so `.C` stays C++ and `.c` C; then any case, as
+  // CPython runs `main.PY` (#11786).
+  const language_idt exact = language_id_by_extension(
+    ext, [](std::string_view e, std::string_view x) { return e == x; });
+  if (exact != language_idt::NONE)
+    return exact;
+  return language_id_by_extension(
+    ext, [](std::string_view e, std::string_view x) {
+      return boost::iequals(e, x);
+    });
 }
 
 static int get_mode(language_idt lang)

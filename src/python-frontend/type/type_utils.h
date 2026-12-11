@@ -476,6 +476,16 @@ public:
     return type == char_type() && !is_numpy_numeric_element(type);
   }
 
+  static bool is_char_storage(const type2tc &type)
+  {
+    if (type != migrate_type(char_type()))
+      return false;
+    const irep_idt &spelling = is_signedbv_type(type)
+                                 ? to_signedbv_type(type).cpp_type
+                                 : to_unsignedbv_type(type).cpp_type;
+    return spelling != "numpy_numeric";
+  }
+
   /// The scalar type at the leaves of the (possibly nested) array @p type.
   static typet array_scalar_type(const typet &type)
   {
@@ -509,6 +519,29 @@ public:
     }
 
     return false;
+  }
+
+  static bool is_string_type(const type2tc &type)
+  {
+    if (is_array_type(type))
+      return is_char_storage(to_array_type(type).subtype);
+
+    if (!is_pointer_type(type))
+      return false;
+
+    const type2tc &subtype = to_pointer_type(type).subtype;
+    if (is_char_storage(subtype))
+      return true;
+    return is_array_type(subtype) &&
+           is_char_storage(to_array_type(subtype).subtype);
+  }
+
+  static bool has_string_elements(const type2tc &type)
+  {
+    if (is_array_type(type))
+      return is_string_type(to_array_type(type).subtype);
+    return is_pointer_type(type) &&
+           is_string_type(to_pointer_type(type).subtype);
   }
 
   static bool is_dict_subscript(const nlohmann::json &element)

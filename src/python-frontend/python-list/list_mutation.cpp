@@ -177,14 +177,14 @@ list_elem_info python_list::get_list_element_info(
   typet list_type = converter_.get_type_handler().get_list_type();
   // None type: store pointer directly without copying
   // Set size to 0 so memcpy is skipped and NULL is preserved
-  if (
-    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
-    elem_symbol.get_type().subtype() == bool_type())
+  if (const type2tc sym_type = migrate_symbol_type(elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
   {
     elem_size = from_integer(BigInt(0), size_type());
   }
   // For list pointers (PyListObj*), use pointer size
-  else if (elem_symbol.get_type() == list_type)
+  else if (migrate_symbol_type(elem_symbol) == migrate_type(list_type))
   {
     // This is a pointer to PyListObj: use pointer size
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
@@ -194,14 +194,11 @@ list_elem_info python_list::get_list_element_info(
   // The element type may be a symbol_typet reference (e.g. "tag-A") rather
   // than a plain struct_typet, so follow the type before checking is_struct().
   else if (
-    is_struct_type(migrate_symbol_type(elem_symbol)) ||
-    (elem_symbol.get_type().id() == "symbol" &&
-     converter_.name_space().follow(elem_symbol.get_type()).is_struct()))
+    is_struct_type(
+      converter_.name_space().follow(migrate_symbol_type(elem_symbol))))
   {
-    const typet &resolved =
-      elem_symbol.get_type().is_struct()
-        ? elem_symbol.get_type()
-        : converter_.name_space().follow(elem_symbol.get_type());
+    const type2tc resolved =
+      converter_.name_space().follow(migrate_symbol_type(elem_symbol));
 
     // Measure the struct by its true byte size via the canonical computation.
     // A hand-rolled component sum mistakes array- and struct-typed components
@@ -213,8 +210,7 @@ list_elem_info python_list::get_list_element_info(
     BigInt total_size;
     try
     {
-      total_size =
-        type_byte_size(migrate_type(resolved), &converter_.name_space());
+      total_size = type_byte_size(resolved, &converter_.name_space());
     }
     catch (const array_type2t::array_size_excp &)
     {
@@ -229,17 +225,19 @@ list_elem_info python_list::get_list_element_info(
   // pointer_typet has no width() attribute, so we must use pointer_width here
   // rather than falling to the generic else branch which calls width().
   else if (
-    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
-    !type_utils::is_char_storage(elem_symbol.get_type().subtype()) &&
-    elem_symbol.get_type().subtype() != bool_type())
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    !type_utils::is_char_storage(to_pointer_type(sym_type).subtype) &&
+    to_pointer_type(sym_type).subtype != migrate_type(bool_type()))
   {
     const size_t pointer_size_bytes = config.ansi_c.pointer_width() / 8;
     elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   // For string pointers (char*), calculate length at runtime using strlen
   else if (
-    is_pointer_type(migrate_symbol_type(elem_symbol)) &&
-    type_utils::is_char_storage(elem_symbol.get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     // Call strlen to get actual string length
     const symbolt *strlen_symbol =
@@ -612,9 +610,8 @@ exprt python_list::build_push_list_call(
   // For other types (including other pointers such None/bool*), we must pass
   // the address
   exprt element_arg;
-  if (
-    is_empty_user_class_object_type(
-      elem_info.elem_symbol->get_type(), converter_.name_space()))
+  if (is_empty_user_class_object_type(
+        elem_info.elem_symbol->get_type(), converter_.name_space()))
   {
     // Python list stores object references. For class objects, store a pointer
     // to the object (not a byte copy of the struct payload).
@@ -637,15 +634,16 @@ exprt python_list::build_push_list_call(
     elem_info.elem_size = from_integer(BigInt(pointer_size_bytes), size_type());
   }
   else if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
   {
     // For string type (char*), we must pass the pointer value itself
     element_arg = build_symbol(*elem_info.elem_symbol);
   }
-  else if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    elem_info.elem_symbol->get_type().subtype() == bool_type())
+  else if (const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+           is_pointer_type(sym_type) &&
+           to_pointer_type(sym_type).subtype == migrate_type(bool_type()))
   {
     // For None type (_Bool*), pass the pointer value itself
     // This allows direct NULL checks without dereferencing
@@ -758,6 +756,7 @@ namespace
 enum class store_kind
 {
   other,
+  none,
   boolean,
   integer,
   floating,
@@ -769,6 +768,9 @@ enum class store_kind
 
 store_kind kind_of(const typet &type, python_converter &converter)
 {
+  // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
+  if (type == none_type())
+    return store_kind::none;
   if (type.is_bool())
     return store_kind::boolean;
   if (type.is_signedbv() || type.is_unsignedbv())
@@ -851,9 +853,13 @@ bool python_list::store_replaces_element(
 
 std::optional<exprt> python_list::build_element_replacement(
   const exprt &lhs,
-  const exprt &rhs,
+  const exprt &value,
   const nlohmann::json &op)
 {
+  // An instance built apart for a None slot is a stack value; the slot keeps
+  // a reference to it, so it lives on the heap as a list literal's does.
+  const exprt rhs =
+    lhs.type() == none_type() ? as_object_reference(op, value) : value;
   if (!store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
@@ -1581,18 +1587,19 @@ exprt python_list::build_extend_list_call(
   }
 
   // Check if other_list is a string (array or pointer to char)
+  const type2tc other_type = migrate_type(other_list.type());
   if (
-    (other_list.type().is_array() &&
-     type_utils::is_char_storage(other_list.type().subtype())) ||
-    (other_list.type().is_pointer() &&
-     type_utils::is_char_storage(other_list.type().subtype())))
+    (is_array_type(other_type) &&
+     type_utils::is_char_storage(to_array_type(other_type).subtype)) ||
+    (is_pointer_type(other_type) &&
+     type_utils::is_char_storage(to_pointer_type(other_type).subtype)))
   {
     // Convert string to list of single-character strings
     symbolt &temp_list = create_list();
 
     // Get string length
     exprt str_len;
-    if (other_list.type().is_array())
+    if (is_array_type(other_type))
     {
       const array_typet &arr_type = to_array_type(other_list.type());
       // Subtract 1 for null terminator. V.3: build the (size - 1) subtraction
@@ -1954,7 +1961,8 @@ exprt python_list::build_is_tuple_call(const exprt &list)
 
 exprt python_list::build_shallow_copy_call(
   const exprt &src_list,
-  const nlohmann::json &element)
+  const nlohmann::json &element,
+  const std::string &model)
 {
   // list(l) or l.copy() of a typed list, whose result the gate left untyped.
   if (reads_typed(element))
@@ -1964,10 +1972,9 @@ exprt python_list::build_shallow_copy_call(
   const typet list_type = converter_.get_type_handler().get_list_type();
 
   const symbolt *copy_func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_copy_shallow_sz");
+    converter_.symbol_table().find_symbol("c:@F@" + model);
   if (!copy_func)
-    throw std::runtime_error(
-      "__ESBMC_list_copy_shallow_sz not found in symbol table");
+    throw std::runtime_error(model + " not found in symbol table");
 
   // Materialize a list-returning call into a temporary so it can be passed
   // to the model by value (same pattern as handle_slice_assignment's RHS).
@@ -2081,8 +2088,9 @@ exprt python_list::build_remove_list_call(
 
   exprt element_arg;
   if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else if (is_struct_type(migrate_symbol_type(*elem_info.elem_symbol)))
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));

@@ -282,6 +282,11 @@ public:
     return *tuple_handler_;
   }
 
+  /// Whether a str literal in the user's files, other than a str expression
+  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
+  /// which are its code points (#11690).
+  bool has_non_ascii_str_literal() const;
+
   const nlohmann::json &ast() const
   {
     return *ast_json;
@@ -480,6 +485,8 @@ public:
     code_blockt &effects);
   /// Refuses @p value, an arm of @p ifexp joined into @p result_type, where
   /// it is an int a lambda returns as a float.
+  void
+  widen_char_ifexp_arm(exprt &arm, const exprt &other, code_blockt &effects);
   void refuse_int_ifexp_arm(
     const nlohmann::json &ifexp,
     const exprt &value,
@@ -801,6 +808,8 @@ public:
   }
 
   exprt once_bound_int(const nlohmann::json &node, const exprt &value) const;
+
+  static std::string extract_class_name_from_tag(const std::string &tag_name);
 
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
@@ -1195,8 +1204,6 @@ private:
   typet clean_attribute_type(const typet &attr_type);
 
   std::string create_normalized_self_key(const std::string &class_tag);
-
-  std::string extract_class_name_from_tag(const std::string &tag_name);
 
   /// The class-level symbol for `attr_name` on `class_name` or one of its
   /// direct bases, or null if none is declared.
@@ -1964,6 +1971,12 @@ private:
    */
   typet infer_tuple_struct_from_value(
     const nlohmann::json &value_node,
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+  typet tuple_element_type(
+    const nlohmann::json &elt,
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+  typet tuple_binop_type(
+    const nlohmann::json &binop,
     const std::unordered_map<std::string, nlohmann::json> &param_annotations);
 
   /// infer_tuple_struct_from_value over every value that can reach `value` in
@@ -2741,6 +2754,7 @@ private:
   const std::vector<numpy_param_call_site> &numpy_call_sites() const;
   mutable std::vector<numpy_param_call_site> numpy_call_sites_cache_;
   mutable bool numpy_call_sites_cached_ = false;
+  mutable std::optional<bool> non_ascii_str_literal_;
 
   // True when some top-level statement in `module_body` binds `arg_name` to
   // a numpy array constructor call with a non-literal shape. Split out of
@@ -3357,6 +3371,17 @@ private:
     const nlohmann::json &ast_node,
     const exprt &value,
     codet &target_block);
+  typet annotated_tuple_member_elem_type(const exprt &value);
+  bool record_annotated_tuple_member(const exprt &value, const exprt &target);
+  exprt hold_annotated_tuple_member_list(
+    const nlohmann::json &ast_node,
+    const exprt &value,
+    codet &target_block);
+
+  bool record_param_tuple_member(
+    const exprt &tuple,
+    std::size_t i,
+    const exprt &list);
 
   /**
    * Desugar a tuple/list unpacking whose targets include lvalues (a[i],
@@ -3454,14 +3479,19 @@ private:
   std::string user_class_of(const typet &type);
   void
   add_presence_flags(const nlohmann::json &class_node, struct_typet &clazz);
+  std::vector<std::string>
+  outside_stored_class_attrs(const nlohmann::json &class_node) const;
   exprt presence_flag_of(const exprt &member) const;
   void clear_presence_flags(const code_typet &type, exprt &body) const;
+  static exprt::operandst
+  presence_flag_clears(const struct_typet &clazz, const exprt &self);
   exprt
   guard_presence_flagged_read(const nlohmann::json &element, const exprt &expr);
   void set_presence_flag(
     const exprt &lhs,
     const nlohmann::json &ast_node,
-    codet &target_block) const;
+    codet &target_block);
+  exprt read_unless_shadowed(const exprt &member, const exprt &flag);
   void reject_attribute_added_on_some_paths(
     const std::string &receiver,
     const std::string &class_name,

@@ -7,7 +7,7 @@
 /// returns.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>

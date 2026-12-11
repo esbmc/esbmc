@@ -28,6 +28,22 @@ inline const exprt *raised_condition(const exprt &cond)
   return nullptr;
 }
 
+// True when `expr` (or any of its operands) is a `cpp-throw` marker, i.e. a
+// probe build hit an error path instead of producing a usable value.
+inline bool contains_cpp_throw(const exprt &expr)
+{
+  if (expr.statement() == "cpp-throw")
+    return true;
+
+  for (const auto &op : expr.operands())
+  {
+    if (contains_cpp_throw(op))
+      return true;
+  }
+
+  return false;
+}
+
 // Python AST statement-id (e.g. "If", "Return") -> internal StatementType.
 inline StatementType get_statement_type(const nlohmann::json &element)
 {

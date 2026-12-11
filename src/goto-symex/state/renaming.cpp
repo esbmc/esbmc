@@ -155,9 +155,14 @@ void renaming::level1t::rename(expr2tc &expr)
 
 bool renaming::level2t::has_usable_constant(const valuet &entry) const
 {
-  const expr2tc &value = entry.constant;
-  if (is_nil_expr(value))
-    return false;
+  return !is_nil_expr(entry.constant) && is_usable_value(entry.constant);
+}
+
+bool renaming::level2t::is_usable_value(const expr2tc &value) const
+{
+  if (is_if2t(value))
+    return is_usable_value(to_if2t(value).true_value) &&
+           is_usable_value(to_if2t(value).false_value);
   if (
     !is_typecast2t(value) || !is_number_type(value) ||
     value->type->get_width() != config.ansi_c.pointer_width())

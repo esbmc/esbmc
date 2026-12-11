@@ -520,19 +520,6 @@ symbolt python_converter::create_return_temp_variable(
   return temp_symbol;
 }
 
-const nlohmann::json &get_return_statement(const nlohmann::json &function)
-{
-  for (const auto &stmt : function["body"])
-  {
-    if (python_frontend::get_statement_type(stmt) == StatementType::RETURN)
-      return stmt;
-  }
-
-  throw std::runtime_error(
-    "Function " + function["name"].get<std::string>() +
-    " has no return statement");
-}
-
 bool python_converter::function_has_missing_return_paths(
   const nlohmann::json &function_node)
 {
@@ -1938,12 +1925,6 @@ void python_converter::seed_list_param_element_type(
     element_type_registry_.record(arg_id, "", elem_type);
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
-
 static bool is_unsigned_constant(const nlohmann::json &node)
 {
   return node.is_object() && node.value("_type", "") == "Constant" &&
@@ -1966,14 +1947,14 @@ static bool reads_fixed_position(
   const std::string kind = node.value("_type", "");
   const nlohmann::json none = nlohmann::json::object();
   if (kind == "Subscript")
-    return is_name_node(node.value("value", none), name) &&
+    return is_name(node.value("value", none), name) &&
            node.value("ctx", none).value("_type", "") == "Load" &&
            (any_index
               ? only_reads_fixed_positions(node["slice"], name, any_index)
               : is_unsigned_constant(node.value("slice", none)));
   const nlohmann::json args = node.value("args", nlohmann::json::array());
   return kind == "Call" && node.value("func", none).value("id", "") == "len" &&
-         args.size() == 1 && is_name_node(args[0], name);
+         args.size() == 1 && is_name(args[0], name);
 }
 
 /// Whether every use of \p name in \p node reads one element at a
@@ -1987,7 +1968,7 @@ static bool only_reads_fixed_positions(
 {
   if (!node.is_object() && !node.is_array())
     return true;
-  if (is_name_node(node, name))
+  if (is_name(node, name))
     return false;
   if (node.is_object() && reads_fixed_position(node, name, any_index))
     return true;
@@ -2003,7 +1984,7 @@ only_called_directly(const nlohmann::json &node, const std::string &name)
 {
   if (!node.is_object() && !node.is_array())
     return true;
-  if (is_name_node(node, name))
+  if (is_name(node, name))
     return false;
   const bool is_call = node.is_object() && node.value("_type", "") == "Call";
   return std::all_of(node.items().begin(), node.items().end(), [&](auto item) {
@@ -2096,7 +2077,7 @@ bool python_converter::param_elements(
   const nlohmann::json &params = (*def)["args"]["args"];
   const auto param =
     std::find_if(params.begin(), params.end(), [&](const nlohmann::json &p) {
-      return is_name_node(arg["value"], p.value("arg", ""));
+      return is_name(arg["value"], p.value("arg", ""));
     });
   const size_t index = std::distance(params.begin(), param);
   std::vector<nlohmann::json> outer;

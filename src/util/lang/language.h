@@ -58,10 +58,9 @@ public:
     return from_type(type, code, ns, default_flags(target));
   }
 
-  virtual unsigned default_flags(presentationt /* target */) const
-  {
-    return 0;
-  }
+  /* The C printer's flags. from_expr and from_type below print C as well; a
+   * language with a syntax of its own overrides those two. */
+  virtual unsigned default_flags(presentationt target) const;
 
   virtual languaget *new_language() const = 0;
 
@@ -72,13 +71,13 @@ protected:
     const exprt &expr,
     std::string &code,
     const namespacet &ns,
-    unsigned flags) = 0;
+    unsigned flags);
 
   virtual bool from_type(
     const typet &type,
     std::string &code,
     const namespacet &ns,
-    unsigned flags) = 0;
+    unsigned flags);
 };
 
 #endif

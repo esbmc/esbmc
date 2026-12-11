@@ -1759,7 +1759,7 @@ arms carried it and seven did not —
 
 | carried it | did not (fixed here) | correctly exempt |
 |---|---|---|
-| assign lhs, assign rhs, expression, decl init, return, assert, assume | call callee, assign call args, standalone call args, `if` cond, `do`/`while` cond, `for` cond, `switch` value | `while` cond — `generate_conditional_branch` gates on `has_sideeffect` itself |
+| assign lhs, assign rhs, expression, decl init, return, assert, assume | call callee, assign call args, standalone call args, `if` cond, `do`/`while` cond, `for` cond, `switch` value | `while` cond — `generate_conditional_branch` gates on `has_side_effect` itself |
 
 The four control-flow arms were invisible to the sweep for an incidental reason:
 the C frontend wraps a control-flow condition in a `(_Bool)` typecast, so
@@ -5716,3 +5716,293 @@ restored change passes those. Individual sites were not shown to be pinned separ
 
 Not changed: the `converter_stmt.cpp` array/pointer/nil guard at the `rhs.type().is_array()` test, because
 `is_nil()` has no IREP2 counterpart on a symbol type. Not run: SV-COMP, other solvers, the full suite.
+
+## 132. Six more Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Six legacy type tests on looked-up symbols now read `is_*_type(migrate_symbol_type(*sym))`:
+`converter_stmt.cpp` (the `id() == "empty"` tuple-assignment guard, and the `is_array()`, `is_pointer()` and
+`id() != "empty"` tests in the scalar-to-array incompatibility guard), `function_call/builder.cpp` (the
+`id() == "struct"` tuple-variable test) and `class/python_class_builder.cpp` (the model-stub `id() == "struct"`
+test). Guards and short-circuit order are unchanged; the `id().empty()` and `is_nil()` tests stay legacy because
+a nil type has no IREP2 counterpart check to substitute. These run on the Python frontend's own context (§117).
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 250 of 250
+`python/*` programs matching `tuple|class[0-9]|lambda|unpack|array|struct|dataclass|list_of` after masking
+timings, addresses and temporary paths. Unit tests 1050/1050. 47 of 49 Python regressions matching
+`tuple[0-9]|class[0-9]+|unpack` pass; `class10` and `class12` need `--bitwuzla` (not built here).
+
+Mutation check: inverting the predicates fails `tuple4`, which the restored change passes. Not every site is
+pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 133. Six more Python symbol-type tests read the IREP2 type (2026-12-08)
+
+Six legacy type tests on looked-up symbols now read `is_*_type(migrate_symbol_type(*sym))`:
+`python_converter.cpp` (static-lifetime initialiser, `!is_code()`), `python2goto.cpp` (the two `is_code()` tests
+that clear and restore function bodies), `python_adjust.cpp` (exception-base `tag` struct test),
+`python-list/list_type_inference.cpp` (bound-name `is_code()` test) and `type/type_handler.cpp`
+(`names_class_type`, `id() == "struct"`). Guards and short-circuit order are unchanged. The
+`list_mutation.cpp` test that follows a `symbol` type through the namespace stays legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 398 of 400 `python/*`
+programs (two outputs too short to be informative) after masking timings, addresses and temporary paths. Unit
+tests 1052/1052. 71 of 73 Python regressions matching `exception_base|class[0-9]+|tuple[0-9]|list_index|global|raise`
+pass; `class10` and `class12` need `--bitwuzla` (not built here).
+
+Mutation check: inverting the four predicates in `python_converter.cpp`, `python_adjust.cpp`,
+`list_type_inference.cpp` and `type_handler.cpp` fails `raise_lookup_error_instance_fail`; the restored change
+passes it. The two `python2goto.cpp` sites were not mutated, and the sites are not pinned individually. No new
+test. Not run: SV-COMP, other solvers, the full suite.
+
+## 134. Two more Python symbol-type tests read the IREP2 type (2026-12-09)
+
+In the attribute-read path of `converter_expr.cpp`, the union test (`is_array()` with a char-storage subtype) and
+the struct-tag test (`id() == "struct"`) on a looked-up symbol's type now read `is_array_type` / `is_struct_type`
+of the migrated symbol type, taking the pointer subtype from `to_pointer_type` when the symbol is a pointer. The
+`typet` is still used for `reject_function_name_read`, `is_char_storage`, `to_struct_type` and `get_named_sub`;
+those stay legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 2548 of the 10207
+`regression/python/*` programs (every fourth), after masking addresses, temporary paths and timings. Unit tests
+1052/1052. Python regressions matching `class|attr|exception_base|tuple|union`: 95 of 97 pass; `class10` and
+`class12` need `--bitwuzla`, not built here.
+
+Mutation check: inverting the struct test fails ten of those regressions (`class3`, `class5`, `class6`,
+`class11`, `class13`, `attr_set_on_other_instance_fail` among them). Inverting the union test fails none, so
+that site is not pinned by any test run here. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 135. One Python function-pointer subtype test reads the IREP2 type (2026-12-09)
+
+In `function_call_expr::try_indirect_variable_call` (`function_call/expr.cpp`), the fallback that takes a call's
+return type from a variable's pointee read `var_symbol->get_type().subtype().is_code()`. It now tests
+`is_code_type(to_pointer_type(var_type).subtype)` on the migrated type already computed a few lines above. The
+pointer guard is unchanged, and `to_code_type(...)` on the legacy type is still used for the return type.
+
+Evidence, Z3: unit and build clean; Python regressions matching `lambda|callable|func_ptr|higher|closure`: 190 of
+190 pass.
+
+Mutation check: inverting the new test fails none of those 190, and a probe printed nothing for 292 Python
+regressions mentioning `Callable` or `lambda` or for four hand-written programs (a function returned from a
+function, a `Callable` parameter, a reassigned local, an attribute holding a function). The branch is not reached
+by any test run here, so it is not pinned, and no test is added. Not run: SV-COMP, other solvers, the full suite.
+
+## 136. Eleven Python pointer-subtype tests read the IREP2 type (2026-12-09)
+
+Eleven `X.get_type().subtype() == char_type()` and `== bool_type()` tests, each already behind an
+`is_pointer_type(migrate_symbol_type(X))` guard, now bind the migrated type once and compare
+`to_pointer_type(t).subtype == migrate_type(char_type())` (or `bool_type()`): `dict_access.cpp` (four),
+`dict_methods.cpp` (four), `list_set_ops.cpp` (one) and `list_mutation.cpp` (two, the `elem_size` choice and the
+`None` element-pointer test). Legacy `operator==` ignores comments and `cpp_type` is unreflected on the IREP2
+bitvector kinds, so a char spelled with `#cpp_type` compares as before. The `is_char_storage(...subtype())` and
+`!= bool_type()` tests in `list_mutation.cpp` stay legacy: the first takes a `typet`, and the second shares its
+condition with it.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 439 of 439 programs from
+`regression/python` matching `dict|set|list|opt|none` (every fourth) after masking temporary paths and
+pointer-valued names; one program (`param_dict_tuple_comp_fail`) differs only in a `compvar` counter that also
+differs between two runs of the base binary. Unit tests 1054/1054. Python regressions matching `dict`: 405 of 405
+reached pass within the 10-minute cap (525 total); matching `none|optional|set_|_set`, all pass except
+`set_intersection_fail`, which needs `--bitwuzla` (not built here) and fails identically on the base binary.
+
+Mutation check: inverting all eleven comparisons fails `dict15`, `dict18`, `dict19`, `dict34{,_fail}`,
+`dict_function_value_assign` and others (20 of the first 216 dict tests). Inverting only `list_set_ops.cpp` fails
+`github_10967_imported_class_set`; inverting only `list_mutation.cpp` fails `none4{,_fail}`, `list_assign_none`,
+`github_9837_nonempty` and six more. Every file is pinned by existing tests, so no new test. Not run: SV-COMP,
+other solvers, the full suite.
+
+## 137. Seven Python char-storage pointee tests read the IREP2 type (2026-12-09)
+
+`type_utils::is_char_storage` gains a `type2tc` overload: the type equals the migrated `char_type()` and its
+`cpp_type` spelling is not `numpy_numeric` (§10 carries the spelling on both bitvector kinds). Seven
+`is_char_storage(sym.get_type().subtype())` tests behind an `is_pointer_type(migrate_symbol_type(sym))` guard now
+bind the migrated type once and pass `to_pointer_type(t).subtype`: `list_query.cpp` (three) and `list_mutation.cpp`
+(four). The `!= bool_type()` test that shares one of those conditions moves with it. The legacy overload stays for
+its other callers.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 330 of 330 programs from
+`regression/python` matching `list|numpy|str|index|count|remove|insert` (every sixth), after masking temporary paths
+and pointer-valued names; ten outputs were too short to be informative. Unit tests 1054/1054 plus the new case.
+Python regressions matching `list_(index|count|remove|insert|append)|none` and similar: 236 pass, none fail.
+
+Mutation check: no regression test reaches the `numpy_numeric` exclusion. Replacing it with `true` fails none of
+825 `regression/numpy` tests run, and a hand-written program (a list holding an `int8` array) never gives a
+pointer-to-`int8` element symbol. The overload is therefore pinned by a unit case in `irep2_type_roundtrip_test.cpp`
+that compares it with the legacy overload on six types and fails with the exclusion removed. Not run: SV-COMP, other
+solvers, the full suite.
+
+## 138. Two Python array/pointer subtype tests read the IREP2 type (2026-12-09)
+
+`string_handler::symbol_to_string` compared `symbol->get_type().subtype() == char_type()` behind an
+`is_array_type(migrate_symbol_type(*symbol))` guard; it now compares `to_array_type(t).subtype` with
+`migrate_type(char_type())`. `type_handler::scalar_array_element_type` tested the subtype of an array or pointer
+symbol with `is_signedbv()`, `is_unsignedbv()`, `is_floatbv()`, `is_bool()` and `is_char_storage`; it now migrates
+the symbol type once and applies the IREP2 predicates and the `type2tc` `is_char_storage` overload (§137) to the
+array or pointer subtype. The function still returns the legacy subtype.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 285 of 285
+`regression/python/*` programs matching `numpy|str|array|view|slice|nditer` (every fourth), after masking addresses,
+temporary paths and timings; 105 outputs were under 300 bytes. Unit tests 1055/1055. Python regressions matching
+`numpy_.*array|str_|list_of|nditer|view`: 173 reached within the 9-minute cap, none fail.
+
+Mutation check: inverting the `string_handler.cpp` comparison and the `type_handler.cpp` predicates fails none of 178
+regressions run, and two hand-written programs (a list of numpy-array elements, a list of `list[int]` and `str`
+subscripts) give the same GOTO output as the base binary. Neither site is pinned by a test here, so no test is added.
+`symbol_to_string` is only called after `convert_to_string` has returned for a char-array expression type, which
+makes its array branch hard to reach. Not run: SV-COMP, other solvers, the full suite.
+
+## 139. Five Python `Any`-typed symbol tests read the IREP2 type (2026-12-09)
+
+Five whole-type equality tests against `any_type()` on looked-up symbols now compare `migrate_symbol_type(*sym)` with
+`migrate_type(any_type())`: `function_call/builder.cpp` (two: the contract-clause `Any` refusal and the receiver
+`Any` test), `dynamic_type/dynamic_type_handler.cpp` (two: `declared_any` and the alias copy skip) and
+`converter_stmt.cpp` (the declared-`Any` refusal in the dynamic-type spine check). `any_type()` is `void*`, which
+migrates to a pointer to the empty type, so the IREP2 equality matches the legacy one. The `is_numeric_scalar_type`
+and `is_string_type` tests beside the last site stay legacy.
+
+Evidence, Z3: `--goto-functions-only --no-library` output is identical before and after on 204 of 204
+`regression/python/*` programs matching `any|union|if|global|class|dyn|branch|loop` (every fifth), after masking
+addresses, temporary paths and timings; 40 outputs were under 300 bytes. Unit tests 1055/1055. Python regressions
+matching `any|clause|union|dyn_|dynamic_type_[a-c]`: 74 pass, none fail. `dynamic_type_branch_join_add` exceeds
+120 s on the base binary too and was left out.
+
+Mutation check: inverting the four `==`/`!=` tests fails `dynamic_type_elif_join`, `dynamic_type_elif_join_deep` and
+`dynamic_type_float_tag_isinstance_param_fail` among the first 28 tests run. The restored change passes them. The
+sites are not pinned individually. No new test. Not run: SV-COMP, other solvers, the full suite.
+
+## 140. One Python numpy-string-array test reads the IREP2 type (2026-12-09)
+
+`type_utils::is_string_type` gains a `type2tc` overload: an array of char storage, a pointer to char storage, or a
+pointer to an array of char storage (§137's `is_char_storage` overload decides the element). The `typet` overload stays
+for its other callers. `try_get_numpy_subscript_pointer_view_len` tested `is_string_type(source->get_type().subtype())`
+on a numpy array symbol; it now migrates the symbol type once and applies the overload to the array or pointer element.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after on 289 of 291 programs (every sixth
+`regression/numpy` matching `len|view|str|slice`, every sixtieth `regression/python`), after masking temporary paths,
+timings and pointer-valued names; the two others (`github_4671`, `math29_success`) differ only in `ESBMC_unpack_temp_<address>`
+names. Unit tests 1056/1056 including the new `is_string_type` case, which compares the two overloads on nine types.
+Numpy regressions matching `len|view|str_|slice`: 570 of 846 reached within the 9-minute cap, none fail.
+
+Mutation check: inverting the element test in `converter_funcall.cpp` fails the new
+`regression/numpy/string_array_row_len_success` (`len(s[0])` on `np.array(["ab", "cde"])`) and no existing test in the
+sample. `string_array_row_len_fail` pins the same path with a wrong expected length. A first candidate, the constant-return
+conditions in `get_function_constant_return`/`resolve_function_call`, was dropped: a marker placed in the migrated
+predicate was not reached by about 1 700 `regression/python` programs or by hand-written forward-reference programs, so
+those sites cannot be pinned by a test and stay as they are. Not run: SV-COMP, other solvers, the full suite.
+
+## 141. Python numeric attribute and char-storage subtype tests read the IREP2 type (2026-12-09)
+
+In `converter_expr.cpp`, the `.real`/`.imag`/`.numerator`/`.denominator` branch classified a symbol with
+`is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` on its legacy type; it now tests the migrated symbol type. The
+char-storage test on an array attribute base read `symbol_type.subtype()`; it now reads
+`to_array_type(value_type2).subtype`, which is the same element for both an array and a pointer to an array. The
+legacy type is still used to build the result expression.
+
+Evidence, Z3: 41 of 41 `regression/python/` tests matching `real|imag|numerator|denominator|union` pass.
+
+Mutation check: forcing `is_int` to false passed all nine existing real/imag/numerator tests, so
+`int_attr_numerator` (int `.numerator`, `.denominator`, `.real`, `.imag`) was added; it fails 1 of 6 properties under
+that mutation and succeeds on the migrated code. `int_attr_numerator_fail` pins a false `.denominator` claim. The
+char-storage site is not pinned by a test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against
+a base binary.
+
+## 142. The Python None-receiver guard reads the IREP2 type (2026-12-10)
+
+`function_call_builder::raise_if_none_receiver` tested the receiver symbol's legacy type for a pointer, read the pointee
+tag from the legacy `symbol` type, and passed the legacy type to `is_string_type`. It now migrates the symbol type once:
+the pointer test, the pointee tag (`symbol_type2t::symbol_name`) and the `type2tc` `is_string_type` overload (§140) all
+read that value. The guard still fires for exactly the same receivers.
+
+Evidence, Z3: unit tests 1056/1056. Python regressions matching `none|optional|attr|Optional` and
+`github_3001|class_copy_none|maybe_none`: all pass except `irep2_only_class_attr_append` and `_fail`, which need
+`--bitwuzla` (not built here) and fail before reaching the change. `tagged_attr_store_nested` passes alone (135 s) and
+was killed for memory when run in parallel.
+
+Mutation check: no existing test pinned the `NoneType` guard, so four tests were added. Disabling the pointee-tag branch
+fails `none_receiver_instance_fail`; replacing the string test with `true` turns `none_receiver_str_fail` into a false
+VERIFICATION SUCCESSFUL. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 143. The Python list-element size selection reads the IREP2 type (2026-12-10)
+
+`python_list::get_list_element_info` compared the temporary element symbol's legacy type with the list-pointer type and
+followed a `symbol` type through the legacy `namespace::follow` to test for a struct. It now compares the migrated
+types and uses the `type2tc` `namespace::follow`, which returns a non-symbol type unchanged, so a direct struct and a
+tag-referenced struct take the same branch as before. `type_byte_size` receives the followed `type2tc` directly.
+
+Evidence, Z3: unit tests 1058/1058. The Python regressions matching
+`list_append|append|nested_list|list_of|tuple` all pass except `irep2_only_class_attr_append{,_fail}`, which need
+`--bitwuzla` (not built here). The new `list_append_tuple_elem_{success,fail}` append tuple (struct) elements and read
+both fields back.
+
+Mutation check: replacing the struct branch's `total_size` with 1 turns `list_append_tuple_elem_success` into
+VERIFICATION FAILED. Disabling the branch entirely changes no verdict, because the generic path handles these elements;
+so the branch's selection is not pinned, only its size. Not run: SV-COMP, other solvers, the full suite, GOTO output
+diff against a base binary.
+
+## 144. Four goto-programs symbol-type tests read the IREP2 type (2026-12-10)
+
+`try_inline_pure_call` and `summarize_pure_call` tested `fsym.get_type().id() != "code"`; they now test
+`!is_code_type(migrate_symbol_type(fsym))`. `resolve_class_type` (`destructor.cpp`) and the `std::bad_cast` lookup in
+`remove_exceptions.cpp` tested a type symbol's legacy id for `"struct"`; they now test `is_struct_type(migrate_symbol_type(..))`.
+The struct sites still read the legacy type afterwards, for `methods` and `bases`, which IREP2 struct types do not store.
+
+Evidence, Z3: unit tests 1058/1058; `esbmc-cpp/destructors` and `esbmc-cpp/try_catch` 206/206; tests matching
+`quantif|forall|exists|inline` 113/114. The one failure, `goto-transcoder/cbmc_kani_forall_tuple_fail` (Z3 error while
+building the trace), fails identically on unchanged `origin/master`.
+
+Mutation check: inverting the two `goto_sideeffects.cpp` predicates fails five `regression/z3/github_6154_*` tests.
+Inverting the `destructor.cpp` and `remove_exceptions.cpp` predicates fails none of the 206 destructor and try/catch tests,
+and a `catch (std::exception &)` handler for a failing `dynamic_cast<T&>` still passes under the mutation, so those two
+sites are not pinned by any test and no test was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff.
+
+## 145. The Python list-extend string test reads the IREP2 type (2026-12-10)
+
+`python_list::build_extend_list_call` decided whether `other_list` is a string with `type().is_array()` /
+`is_pointer()` and `is_char_storage(subtype())` on the legacy type. It now migrates the type once and applies
+`is_array_type` / `is_pointer_type` with the `type2tc` `is_char_storage` overload (§137). The two branches below the test
+still build legacy expressions and are unchanged.
+
+Evidence, Z3: `list_extend_str_array{,_fail}` (array path, literal string) pass; the existing `list_extend*` tests that
+use Z3 pass except `list_extend11_fail`, `list_extend_elem_size` and `dynamic_type_scalar_tag_list_extend`, which give no
+verdict within 150 s on the unmodified source either, so they were not compared. Tests needing `--bitwuzla` were not run.
+
+Mutation check: forcing the array arm of the test false makes both new tests report a function-call type mismatch
+(array passed for pointer) instead of a verdict. The pointer arm is pinned by the existing `list_extend10{,_fail}`. Not
+run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 146. The Python split call's array-to-pointer tests read the IREP2 type (2026-12-10)
+
+`python_list::build_split_list` (runtime `__python_str_split` call) decided with `type().is_array()` whether to take the
+base address of the receiver and of the separator literal. Both tests now apply `is_array_type` to the migrated type; the
+address-of expressions are still built as legacy `exprt`.
+
+Evidence, Z3: unit tests 1058/1058; 114 of 114 `regression/python/` tests matching `github_3560|split` pass (before the new pair), and the new pair plus `github_3560*`, `github_5110*` and `string-split*` pass 83 of 83.
+`str_split_maxsplit_array{,_fail}` (a conditional-literal receiver that stays an array, `maxsplit` given) are new.
+
+Mutation check: forcing either test false makes both new tests report a function-call type mismatch (array passed for
+pointer); the separator mutation also breaks `github_5110_symbolic_split_fail`. No existing test reached the receiver arm.
+Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 147. The Python extend string-length arm reads the migrated type (2026-12-10)
+
+`python_list::build_extend_list_call` migrated `other_list.type()` to `other_type` (section 145) and then tested the legacy
+type again with `is_array()` to choose between the array-size and `strlen` length. The second test now uses
+`is_array_type(other_type)`. The size expression is still read from the legacy array type.
+
+Evidence, Z3: 26 of 33 `regression/python/list_extend*` tests pass under ctest; the other six (`list_extend5{,_fail}`,
+`list_extend17{,_fail}`, `list_extend_str_len{,_fail}`) are `--bitwuzla` tests, and run by hand with `--z3` they give the
+expected verdicts. No new test: `list_extend_str_array{,_fail}` already reach the array arm.
+
+Mutation check: forcing the array arm false makes both `list_extend_str_array{,_fail}` report a `strlen` argument type
+mismatch (got array, expected pointer) instead of a verdict. Not run: SV-COMP, other solvers, the full suite, GOTO output
+diff, clang-format 23 (local is 18).
+
+## 148. The Python symbolic-size guard reads the IREP2 type (2026-12-10)
+
+`python_list::set_list_symbolic_size` returned early when the list expression was not a pointer, testing
+`list_expr.type().is_pointer()`. It now tests `is_pointer_type(migrate_type(list_expr.type()))`. The early return and the
+rest of the function are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; the seven Python regressions `github_6261_sized`, `github_9421{,_fail,_nondet,_step_zero_fail}`,
+`range35` and `range36-nondet` pass.
+
+Mutation check: inverting the guard fails `github_9421`, `github_9421_fail`, `github_9421_nondet` and `range36-nondet`.
+No new test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).

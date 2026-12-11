@@ -110,11 +110,7 @@ std::string canonical_name(const std::string &name)
   return name;
 }
 
-bool is_none(const nlohmann::json &node)
-{
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
-}
+using json_utils::is_none_literal;
 
 bool is_numpy_random_function(
   const nlohmann::json &func,
@@ -211,11 +207,11 @@ const nlohmann::json *dimensions_of(
   if (call.contains("keywords"))
     for (const auto &kw : call["keywords"])
       if (kw["arg"].is_string() && kw["arg"] == "size")
-        return is_none(kw["value"]) ? nullptr : &kw["value"];
+        return is_none_literal(kw["value"]) ? nullptr : &kw["value"];
   const auto &args = call["args"];
   for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
     if (params[i] == "size")
-      return is_none(args[i]) ? nullptr : &args[i];
+      return is_none_literal(args[i]) ? nullptr : &args[i];
   return nullptr;
 }
 
@@ -531,7 +527,7 @@ void numpy_random::bind(const std::string &param, const nlohmann::json &arg)
     read_shape(arg);
   else if (
     param == "seed" && (name_ == "default_rng" || name_ == "seed") &&
-    is_none(arg))
+    is_none_literal(arg))
   {
     bound_.insert(param);
     return;
@@ -695,7 +691,7 @@ bool numpy_random::read_replace(const nlohmann::json &arg) const
 // p= is evaluated like any argument; its value is never read.
 bool numpy_random::read_probabilities(const nlohmann::json &arg)
 {
-  if (is_none(arg))
+  if (is_none_literal(arg))
     return false;
   const std::string kind = arg.value("_type", "");
   if ((kind != "List" && kind != "Tuple") || !arg.contains("elts"))
@@ -748,7 +744,7 @@ void numpy_random::bind_dimensions()
 
 void numpy_random::read_shape(const nlohmann::json &size)
 {
-  if (is_none(size))
+  if (is_none_literal(size))
     return;
   const bool tuple = size.value("_type", "") == "Tuple";
   for (const auto &dim : tuple ? size["elts"] : nlohmann::json::array({size}))

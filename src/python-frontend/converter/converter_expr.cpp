@@ -35,19 +35,7 @@
 
 using namespace json_utils;
 
-static bool contains_cpp_throw(const exprt &expr)
-{
-  if (expr.statement() == "cpp-throw")
-    return true;
-
-  for (const auto &op : expr.operands())
-  {
-    if (contains_cpp_throw(op))
-      return true;
-  }
-
-  return false;
-}
+using python_frontend::contains_cpp_throw;
 
 static exprt build_shape_tuple_expr(
   python_converter &converter,
@@ -170,18 +158,9 @@ static typet stored_member_type(const typet &value_type)
   return value_type;
 }
 
-// True for a bare `:` slice, i.e. Slice(lower=None, upper=None, step=None).
-// Used to recognize the two 2-D slicing patterns this frontend supports,
-// `a[:, j]` and `a[i, :]`; any other slice (bounded or stepped) inside a
-// tuple subscript is still rejected by throw_numpy_multidim_index_error.
-static bool is_full_slice_node(const nlohmann::json &node)
+static const type2tc &pointee_or_self(const type2tc &type, bool is_pointer)
 {
-  if (!(node.contains("_type") && node["_type"] == "Slice"))
-    return false;
-  auto is_absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return is_absent("lower") && is_absent("upper") && is_absent("step");
+  return is_pointer ? to_pointer_type(type).subtype : type;
 }
 
 static void throw_numpy_too_many_indices_error(
@@ -2694,6 +2673,8 @@ void python_converter::add_presence_flags(
   for (const std::string &attr :
        class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
     add_flag(attr);
+  for (const std::string &attr : outside_stored_class_attrs(class_node))
+    add_flag(attr);
   for (const std::string &attr : nested)
   {
     if (top.count(attr) || elsewhere.count(attr))
@@ -2738,15 +2719,12 @@ exprt python_converter::guard_presence_flagged_read(
   const exprt flag = presence_flag_of(expr);
   if (flag.is_nil() || in_rhs_type_probe_)
     return expr;
+  const exprt shadowed = read_unless_shadowed(expr, flag);
+  if (shadowed.is_not_nil())
+    return shadowed;
   const typet object_type = ns.follow(to_member_expr(expr).struct_op().type());
   const std::string class_name =
     extract_class_name_from_tag(to_struct_type(object_type).tag().as_string());
-  // An instance that has not shadowed a class attribute reads it (#10588).
-  symbol_id class_attr(current_python_file, class_name, "");
-  class_attr.set_object(element.value("attr", ""));
-  if (const symbolt *shadowed = find_symbol(class_attr.to_string()))
-    return if_exprt(
-      flag, expr, typecast_exprt(symbol_expr(*shadowed), expr.type()));
   emit_guarded_raise(
     not_exprt(flag),
     "AttributeError",
@@ -2756,17 +2734,44 @@ exprt python_converter::guard_presence_flagged_read(
   return expr;
 }
 
-// Sets the presence flag of an attribute store.
+// `flag ? member : C.attr` for the class attribute C.attr an instance that
+// has not shadowed it reads (#10588), or nil when the class has none.
+exprt python_converter::read_unless_shadowed(
+  const exprt &member,
+  const exprt &flag)
+{
+  const typet object_type =
+    ns.follow(to_member_expr(member).struct_op().type());
+  const symbolt *shadowed = find_class_attribute_symbol(
+    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string()),
+    to_member_expr(member).get_component_name().as_string());
+  return shadowed ? exprt(if_exprt(
+                      flag,
+                      member,
+                      typecast_exprt(symbol_expr(*shadowed), member.type())))
+                  : exprt(nil_exprt());
+}
+
+// Sets the presence flag of an attribute store. The field first takes the
+// value a read gives, as the stored value may read it (#8267).
 void python_converter::set_presence_flag(
   const exprt &lhs,
   const nlohmann::json &ast_node,
-  codet &target_block) const
+  codet &target_block)
 {
   const exprt flag = presence_flag_of(lhs);
   if (flag.is_nil())
     return;
+  const locationt location = get_location_from_decl(ast_node);
+  const exprt current = read_unless_shadowed(lhs, flag);
+  if (current.is_not_nil())
+  {
+    code_assignt materialise(lhs, current);
+    materialise.location() = location;
+    target_block.copy_to_operands(materialise);
+  }
   code_assignt assign(flag, true_exprt());
-  assign.location() = get_location_from_decl(ast_node);
+  assign.location() = location;
   target_block.copy_to_operands(assign);
 }
 
@@ -2780,19 +2785,30 @@ void python_converter::clear_presence_flags(const code_typet &type, exprt &body)
   const symbolt *cls = symbol_table_.find_symbol("tag-" + current_class_name_);
   if (!cls || !is_struct_type(migrate_symbol_type(*cls)))
     return;
-  const struct_typet &clazz = to_struct_type(cls->get_type());
-  const exprt self = symbol_exprt(
-    type.arguments().front().get_identifier(), type.arguments().front().type());
+  const exprt::operandst clears = presence_flag_clears(
+    to_struct_type(cls->get_type()),
+    symbol_exprt(
+      type.arguments().front().get_identifier(),
+      type.arguments().front().type()));
+  body.operands().insert(body.operands().begin(), clears.begin(), clears.end());
+}
+
+// Assignments that clear each presence flag of @p clazz in `*self`.
+exprt::operandst python_converter::presence_flag_clears(
+  const struct_typet &clazz,
+  const exprt &self)
+{
   exprt::operandst clears;
   for (const auto &component : clazz.components())
   {
     const std::string name = component.get_name().as_string();
     if (name.size() > 4 && name.compare(name.size() - 4, 4, "$set") == 0)
       clears.push_back(code_assignt(
-        member_exprt(dereference_exprt(self, clazz), name, bool_type()),
+        member_exprt(
+          python_expr::build_dereference(self, clazz), name, bool_type()),
         false_exprt()));
   }
-  body.operands().insert(body.operands().begin(), clears.begin(), clears.end());
+  return clears;
 }
 
 // A store `obj.attr = v` from outside the class, of an attribute the class
@@ -3663,8 +3679,10 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       // Rational), so those fall through to the AttributeError below.
       {
         const typet &num_t = symbol->get_type();
-        const bool is_int = num_t.is_signedbv() || num_t.is_unsignedbv();
-        const bool is_float = num_t.is_floatbv();
+        const type2tc num_t2 = migrate_symbol_type(*symbol);
+        const bool is_int =
+          is_signedbv_type(num_t2) || is_unsignedbv_type(num_t2);
+        const bool is_float = is_floatbv_type(num_t2);
         if (is_int || is_float)
         {
           if (attr_name == "real" || (is_int && attr_name == "numerator"))
@@ -3684,15 +3702,17 @@ exprt python_converter::get_expr(const nlohmann::json &element)
 
       // Get object type name from symbol. e.g.: tag-MyClass
       std::string obj_type_name;
-      const typet &symbol_type = is_pointer_type(migrate_symbol_type(*symbol))
-                                   ? symbol->get_type().subtype()
-                                   : symbol->get_type();
+      const type2tc symbol_type2 = migrate_symbol_type(*symbol);
+      const bool symbol_is_ptr = is_pointer_type(symbol_type2);
+      const typet &symbol_type =
+        symbol_is_ptr ? symbol->get_type().subtype() : symbol->get_type();
+      const type2tc &value_type2 = pointee_or_self(symbol_type2, symbol_is_ptr);
       reject_function_name_read(symbol_type, attr_name);
 
       // Handle union types
       if (
-        symbol_type.is_array() &&
-        type_utils::is_char_storage(symbol_type.subtype()))
+        is_array_type(value_type2) &&
+        type_utils::is_char_storage(to_array_type(value_type2).subtype))
       {
         // For union types, we need to infer which concrete type to use.
         // Strategy: Look for isinstance checks in the current scope to
@@ -3749,7 +3769,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         break;
       }
 
-      if (symbol_type.id() == "struct")
+      if (is_struct_type(value_type2))
       {
         // Struct types store class name in "tag" field
         const struct_typet &struct_type = to_struct_type(symbol_type);

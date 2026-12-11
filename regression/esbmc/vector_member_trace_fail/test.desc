@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  x.m = \{ -?[0-9]+, 1, 2, 3 \}$
+^VERIFICATION FAILED$

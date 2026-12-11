@@ -21,10 +21,7 @@ bool is_load(const json &name)
   return name.contains("ctx") && kind(name["ctx"]) == "Load";
 }
 
-bool is_name(const json &node, const std::string &id)
-{
-  return kind(node) == "Name" && node.value("id", "") == id;
-}
+using json_utils::is_name;
 
 /// Whether a node of this kind opens a scope for its `body`.
 bool is_scope(const std::string &k)
@@ -91,19 +88,7 @@ bool contains(const json &node, const json *target)
   return false;
 }
 
-/// Whether any string in `node` is `name`: an identifier, attribute or
-/// import of it, or a string naming it.
-bool mentions(const json &node, const std::string &name)
-{
-  if (node.is_string())
-    return node.get_ref<const std::string &>() == name;
-  if (!node.is_structured())
-    return false;
-  for (const json &child : node)
-    if (mentions(child, name))
-      return true;
-  return false;
-}
+using json_utils::mentions;
 
 /// How many loads of `name` there are under `node`, and how many of them
 /// are the `field` of a node of kind `parent`.

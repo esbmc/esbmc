@@ -550,6 +550,9 @@ void value_sett::get_constant_union_value_set(
   const type2tc &original_type) const
 {
   const constant_union2t &cu = to_constant_union2t(expr);
+  // A member-less union's constant holds nothing that can point (#7498).
+  if (cu.datatype_members.empty())
+    return;
   std::string rest = suffix;
 
   if (!rest.empty() && rest[0] == '.')
@@ -1121,12 +1124,14 @@ void value_sett::get_value_set_rec(
     assert(expr->get_num_sub_exprs() == 2);
     // A bitwise operation on an address, e.g. aligning it with a mask, moves
     // it by an amount that depends on the address itself, so the operand's
-    // offset no longer holds (#677).
+    // offset no longer holds (#677). A constant operand is a mask, not a
+    // pointer: read under a dereference it became `invalid`, which kept an
+    // enclosing add from retiring this operand and lost the other's object.
     object_mapt operand_set;
     get_value_set_rec_cached(
-      *expr->get_sub_expr(0), operand_set, suffix, original_type);
+      *expr->get_sub_expr(0), operand_set, suffix, original_type, false);
     get_value_set_rec_cached(
-      *expr->get_sub_expr(1), operand_set, suffix, original_type);
+      *expr->get_sub_expr(1), operand_set, suffix, original_type, false);
     offset_pointer_arith_objects(operand_set, expr, std::nullopt, dest);
     return;
   }
@@ -1669,6 +1674,14 @@ static bool type_has_pointer(const type2tc &type)
 {
   std::unordered_set<const type2t *> seen;
   return type_has_pointer(type, seen);
+}
+
+bool value_sett::ignores_assignment_to(const type2tc &lhs_type)
+{
+  const type2tc *t = &lhs_type;
+  while (is_array_type(*t))
+    t = &to_array_type(*t).subtype;
+  return (is_struct_type(*t) || is_union_type(*t)) && !type_has_pointer(*t);
 }
 
 void value_sett::assign_struct_union(
@@ -2218,11 +2231,8 @@ value_sett::make_member(const expr2tc &src, const irep_idt &component_name)
   if (is_constant_union2t(src))
   {
     const constant_union2t &un = to_constant_union2t(src);
-    if (un.init_field == component_name)
-    {
-      assert(un.datatype_members.size() == 1);
+    if (un.init_field == component_name && !un.datatype_members.empty())
       return un.datatype_members[0];
-    }
   }
   if (is_with2t(src))
   {

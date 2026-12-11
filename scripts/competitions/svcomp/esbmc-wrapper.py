@@ -1266,6 +1266,25 @@ def at_violation_bound(esbmc_command_line, search_flags, the_output):
     search_flags, "--unwind " + bounds[-1] + " --no-unwinding-assertions ")
 
 
+def refuted_by_integer_encoding(esbmc_command_line, prop, benchmark, started, search_flags):
+  """The violation a --ir re-run of a proved task finds, when a CPython replay
+  of its counterexample confirms it, else None. The first run draws ints from
+  64 bits, so its proof says nothing about larger inputs (#11078)."""
+  budget = min(IR_RERUN_TIMEOUT, TOTAL_BUDGET - (time.monotonic() - started))
+  if budget < MIN_RERUN_BUDGET or not replay_possible(benchmark):
+    return None
+  ir_command_line = esbmc_command_line + "--ir --z3 "
+  output = run(ir_command_line, budget).decode()
+  res = parse_result(output, prop)
+  if res != Result.fail_python:
+    return None
+  ir_command_line = at_violation_bound(ir_command_line, search_flags, output)
+  if confirmed_by_cpython(ir_command_line, prop, benchmark, time.monotonic() - started, started):
+    print("CPython replay of the --ir counterexample refutes the proof")
+    return res
+  return None
+
+
 def verify_python(esbmc_command_line, prop, benchmark, started, search_flags):
   """One run of a Python task. A FALSE stays FALSE when replaying ESBMC's
   counterexample in CPython ends with the property's exception, or else when a
@@ -1273,6 +1292,9 @@ def verify_python(esbmc_command_line, prop, benchmark, started, search_flags):
   output = run(esbmc_command_line)
   elapsed = time.monotonic() - started
   res = parse_result(output.decode(), prop)
+  if res == Result.success:
+    return refuted_by_integer_encoding(esbmc_command_line, prop, benchmark, started,
+                                       search_flags) or res
   if res != Result.fail_python:
     return res
   esbmc_command_line = at_violation_bound(esbmc_command_line, search_flags, output.decode())

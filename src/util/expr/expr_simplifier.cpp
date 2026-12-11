@@ -2,6 +2,7 @@
 #include <limits>
 #include <optional>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include <util/arith/arith_tools.h>
@@ -62,6 +63,56 @@ static expr2tc resimplify_rewrite(
   return is_nil_expr(resimplified) ? top : resimplified;
 }
 
+namespace
+{
+/** Simplified constant aggregates, live for one outermost simplify() call. An
+ *  aggregate shared by many subterms, such as a struct initialiser read at a
+ *  nondet member through one arm per member, is otherwise walked once per
+ *  reference. Each entry holds its key, so no address is reused while the
+ *  table is live. */
+struct aggregate_memot
+{
+  std::unordered_map<const expr2t *, std::pair<expr2tc, expr2tc>> by_node[2];
+  unsigned depth = 0;
+};
+thread_local aggregate_memot aggregate_memo;
+
+struct aggregate_memo_scopet
+{
+  aggregate_memo_scopet()
+  {
+    ++aggregate_memo.depth;
+  }
+  ~aggregate_memo_scopet()
+  {
+    if (--aggregate_memo.depth == 0)
+    {
+      aggregate_memo.by_node[0].clear();
+      aggregate_memo.by_node[1].clear();
+    }
+  }
+};
+
+bool is_constant_aggregate(const expr2tc &e)
+{
+  return is_constant_struct2t(e) || is_constant_array2t(e) ||
+         is_constant_array_of2t(e) || is_constant_vector2t(e) ||
+         is_constant_union2t(e);
+}
+
+expr2tc simplify_operand(const expr2tc &e, bool suppress_reassoc)
+{
+  if (!is_constant_aggregate(e))
+    return e->simplify(suppress_reassoc);
+  auto &table = aggregate_memo.by_node[suppress_reassoc];
+  if (auto hit = table.find(e.get()); hit != table.end())
+    return hit->second.second;
+  expr2tc result = e->simplify(suppress_reassoc);
+  table.emplace(e.get(), std::make_pair(e, result));
+  return result;
+}
+} // namespace
+
 expr2tc expr2t::simplify() const
 {
   return simplify(/*suppress_reassoc=*/false);
@@ -73,6 +124,7 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
   // API caller (e.g. simplify_no_reassoc): true means peephole-only
   // walk over the whole subtree, false means normal simplification.
   // It propagates unchanged into recursive simplify() calls below.
+  const aggregate_memo_scopet memo_scope;
   try
   {
     // Corner case! Don't even try to simplify address of's operands, might end
@@ -158,7 +210,7 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
 
       if (!is_nil_expr(e))
       {
-        tmp = e->simplify(suppress_reassoc);
+        tmp = simplify_operand(e, suppress_reassoc);
         if (!is_nil_expr(tmp))
           changed = true;
       }
@@ -3886,6 +3938,195 @@ fold_nested_typecast(const type2tc &type, const typecast2t &inner)
   return expr2tc();
 }
 
+/// (T *)(c ? x : y) as c ? (T *)x : (T *)y, when both arms fold to something
+/// other than an integer-to-pointer cast, so the object-by-address chain of
+/// convert_typecast_to_ptr is not built (plan §16, Q6).
+static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
+{
+  const auto fold = [&type](const expr2tc &arm) {
+    expr2tc cast = typecast2tc(type, arm);
+    simplify(cast);
+    const bool int_to_ptr =
+      is_typecast2t(cast) && !is_pointer_type(to_typecast2t(cast).from);
+    return int_to_ptr ? expr2tc() : cast;
+  };
+  expr2tc t = fold(ite.true_value);
+  if (is_nil_expr(t))
+    return t;
+  expr2tc f = fold(ite.false_value);
+  return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
+}
+
+/// An upper bound \p hi on the bit-vector \p e, which is then known to lie in
+/// [0, hi] without wrapping: built from non-negative constants, `%` and `&`
+/// by a constant, and `+`, `*` and casts of operands so bounded. False when
+/// no such bound is known.
+static bool non_negative_bound(const expr2tc &e, BigInt &hi)
+{
+  if (!is_unsignedbv_type(e) && !is_signedbv_type(e))
+    return false;
+  const unsigned width = e->type->get_width();
+  const BigInt max = power(2, is_unsignedbv_type(e) ? width : width - 1) - 1;
+  BigInt a, b;
+  switch (e->expr_id)
+  {
+  case expr2t::constant_int_id:
+    hi = to_constant_int2t(e).value;
+    return hi >= 0 && hi <= max;
+  case expr2t::typecast_id:
+    return non_negative_bound(to_typecast2t(e).from, hi) && hi <= max;
+  case expr2t::modulus_id:
+  {
+    const modulus2t &mod = to_modulus2t(e);
+    if (
+      !is_constant_int2t(mod.side_2) ||
+      to_constant_int2t(mod.side_2).value <= 0)
+      return false;
+    hi = to_constant_int2t(mod.side_2).value - 1;
+    // A signed dividend may be negative, and so may its remainder.
+    return is_unsignedbv_type(e) || non_negative_bound(mod.side_1, a);
+  }
+  case expr2t::bitand_id:
+  {
+    const bitand2t &band = to_bitand2t(e);
+    return non_negative_bound(band.side_1, hi) ||
+           non_negative_bound(band.side_2, hi);
+  }
+  case expr2t::add_id:
+    if (
+      !non_negative_bound(to_add2t(e).side_1, a) ||
+      !non_negative_bound(to_add2t(e).side_2, b))
+      return false;
+    hi = a + b;
+    return hi <= max;
+  case expr2t::mul_id:
+    if (
+      !non_negative_bound(to_mul2t(e).side_1, a) ||
+      !non_negative_bound(to_mul2t(e).side_2, b))
+      return false;
+    hi = a * b;
+    return hi <= max;
+  default:
+    return false;
+  }
+}
+
+/// The byte position, inside the object \p size bytes long, of the address
+/// \p offset bytes into it moved by \p k: a constant, or nil when the result
+/// may fall outside. A non-constant \p k must be bounded.
+static expr2tc position_in_object(
+  const BigInt &offset,
+  const expr2tc &k,
+  bool add,
+  const BigInt &size)
+{
+  if (!is_constant_int2t(k))
+  {
+    BigInt hi;
+    if (
+      !non_negative_bound(k, hi) || offset >= size ||
+      (add ? offset + hi >= size : hi > offset))
+      return expr2tc();
+    const expr2tc o = constant_int2tc(ptraddr_type2(), offset);
+    const expr2tc moved = typecast2tc(ptraddr_type2(), k);
+    if (add)
+      return add2tc(ptraddr_type2(), o, moved);
+    return sub2tc(ptraddr_type2(), o, moved);
+  }
+  const BigInt modulus = power(2, config.ansi_c.pointer_width());
+  const BigInt &kv = to_constant_int2t(k).value;
+  BigInt at = (add ? offset + kv : offset - kv) % modulus;
+  if (at < 0)
+    at += modulus;
+  if (at >= size)
+    return expr2tc();
+  return constant_int2tc(ptraddr_type2(), at);
+}
+
+/// (T *)((uintptr_t)&x + k) and (T *)((uintptr_t)&x - k), for a constant k or
+/// a k bounded by non_negative_bound, as (T *)((char *)&x + o) when the
+/// address lands at byte o inside x, so the object-by-address chain of
+/// convert_typecast_to_ptr is not built (plan §16, Q6). Outside x, one past its
+/// end included, the integer may name another object in some layout, which
+/// only the chain models, so that stays.
+static expr2tc fold_cast_of_address_offset(
+  const type2tc &type,
+  const typecast2t &addr,
+  const expr2tc &k,
+  bool add)
+{
+  const unsigned width = config.ansi_c.pointer_width();
+  if (!is_pointer_type(addr.from) || addr.type->get_width() != width)
+    return expr2tc();
+
+  try
+  {
+    expr2tc root;
+    BigInt offset;
+    if (
+      !address_root_and_offset(addr.from, root, offset) || !is_symbol2t(root) ||
+      is_code_type(root))
+      return expr2tc();
+    const expr2tc at = position_in_object(
+      offset, k, add, type_byte_size(root->type, migrate_namespace_lookup));
+    if (is_nil_expr(at))
+      return expr2tc();
+    const type2tc bytes = pointer_type2tc(get_uint8_type());
+    return typecast2tc(
+      type,
+      add2tc(bytes, typecast2tc(bytes, address_of2tc(root->type, root)), at));
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return expr2tc();
+  }
+}
+
+/// (T *)(a + k) or (T *)(a - k) for a pointer-width integer a: folded when a
+/// is the integer of an address, or a choice of such integers, which the
+/// offset is pushed into.
+static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
+{
+  const bool add = is_add2t(simp);
+  const expr2tc &l = add ? to_add2t(simp).side_1 : to_sub2t(simp).side_1;
+  const expr2tc &r = add ? to_add2t(simp).side_2 : to_sub2t(simp).side_2;
+  if (
+    config.ansi_c.cheri ||
+    simp->type->get_width() != config.ansi_c.pointer_width())
+    return expr2tc();
+  // Only a sum may carry the address on its right.
+  const bool k_on_right =
+    !add || is_if2t(l) ||
+    (is_typecast2t(l) && is_pointer_type(to_typecast2t(l).from));
+  const expr2tc &a = k_on_right ? l : r;
+  const expr2tc &k = k_on_right ? r : l;
+  if (is_typecast2t(a))
+    return fold_cast_of_address_offset(type, to_typecast2t(a), k, add);
+  if (!is_if2t(a))
+    return expr2tc();
+  const if2t &ite = to_if2t(a);
+  const auto offset = [&](const expr2tc &arm) -> expr2tc {
+    if (add)
+      return add2tc(simp->type, arm, k);
+    return sub2tc(simp->type, arm, k);
+  };
+  const expr2tc choice = if2tc(
+    simp->type, ite.cond, offset(ite.true_value), offset(ite.false_value));
+  return fold_typecast_into_if(type, to_if2t(choice));
+}
+
+static expr2tc
+fold_cast_of_cast_or_choice(const type2tc &type, const expr2tc &simp)
+{
+  if (is_typecast2t(simp))
+    return fold_nested_typecast(type, to_typecast2t(simp));
+  if (is_pointer_type(type) && is_if2t(simp) && is_bv_type(simp))
+    return fold_typecast_into_if(type, to_if2t(simp));
+  if (is_pointer_type(type) && (is_add2t(simp) || is_sub2t(simp)))
+    return fold_cast_of_offset(type, simp);
+  return expr2tc();
+}
+
 expr2tc typecast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -3924,14 +4165,13 @@ expr2tc typecast2t::do_simplify() const
     return folded;
   else if (is_pointer_type(type) && is_pointer_type(simp))
     return simplify_pointer_to_pointer(type, simp);
-  else if (is_pointer_type(type) && is_index2t(simp))
+  else if (is_pointer_type(type) && (is_index2t(simp) || is_member2t(simp)))
   {
-    const index2t &read = to_index2t(simp);
-    if (expr2tc table = address_table_as_pointers(type, read.source_value))
-      return index2tc(type, table, read.index);
+    if (expr2tc folded = address_table_read_as_pointers(type, simp))
+      return folded;
   }
-  else if (is_typecast2t(simp))
-    return fold_nested_typecast(type, to_typecast2t(simp));
+  else
+    return fold_cast_of_cast_or_choice(type, simp);
 
   return expr2tc();
 }

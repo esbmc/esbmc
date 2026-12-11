@@ -342,9 +342,9 @@ the call's absence proves nothing.
 Note that the monitor now advances one automaton step per monitored assignment,
 so a program has to be long enough for the automaton to reach a decisive state.
 A run too short for that leaves every path infeasible and produces no verdict —
-`regression/ltl/basic-func` and `basic-success` needed a second loop iteration
-for this reason, and an explicit `--unwind` bound has to cover the monitor's
-steps as well as the program's.
+`regression/ltl/basic-success` needed a second loop iteration for this reason,
+and an explicit `--unwind` bound has to cover the monitor's steps as well as the
+program's.
 
 ### A missing assertion reports `VERIFICATION UNKNOWN`
 
@@ -493,10 +493,9 @@ VERIFICATION FAILED
 The **lowest failing claim** in the order `LTL_BAD` → `LTL_FAILING` →
 `LTL_SUCCEEDING` is the lattice verdict, and all three passing means ⊤. This
 reproduces the `--ltl` outcome on each of the shipped tests — `LTL_FAILING` for
-`basic` and `basic-func`, `LTL_SUCCEEDING` for `basic-success`. Without
-`--multi-property` ESBMC stops at the first violated assertion, which need not
-be the lowest one, so the exit code is usable but the reported claim is not the
-verdict.
+`basic`, `LTL_SUCCEEDING` for `basic-success`. Without `--multi-property` ESBMC
+stops at the first violated assertion, which need not be the lowest one, so the
+exit code is usable but the reported claim is not the verdict.
 
 ## Regression tests
 
@@ -506,8 +505,7 @@ against the program in [Limitations](#violations-were-missed-fixed-in-840).
 
 | Test | Monitor | Expected outcome |
 | --- | --- | --- |
-| `regression/ltl/basic` | automaton for the formula, propositions inlined as C expressions | `LTL_FAILING`, `VERIFICATION FAILED` |
-| `regression/ltl/basic-func` | same automaton, propositions via `_ltl2ba_cexpr_N_status()` accessors | `LTL_FAILING`, `VERIFICATION FAILED` |
+| `regression/ltl/basic` | automaton for the formula, propositions via `_ltl2ba_cexpr_N_status()` accessors | `LTL_FAILING`, `VERIFICATION FAILED` |
 | `regression/ltl/basic-success` | automaton for the negated formula | `LTL_SUCCEEDING`, `VERIFICATION SUCCESSFUL` |
 | `regression/ltl/github_6546` | automaton for `F {s != 0}` | `LTL_BAD`, `VERIFICATION FAILED` |
 | `regression/ltl/github_6582` | a v2.1-style monitor, switch calls commented out | warning naming the missing call, then `VERIFICATION UNKNOWN` |

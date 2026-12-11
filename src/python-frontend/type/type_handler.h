@@ -324,10 +324,12 @@ public:
 
   // A Python str is a char array or char*.
   bool is_string_type(const typet &t) const;
+  bool is_string_type(const type2tc &t) const;
 
   // A Python numeric scalar is an int (>=16-bit bitvector, excluding the
   // 8-bit char that backs a 1-character string), float, or bool.
   bool is_numeric_scalar_type(const typet &t) const;
+  bool is_numeric_scalar_type(const type2tc &t) const;
 
   /*
    * Gets the generic dictionary type from the symbol table.

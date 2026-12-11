@@ -12,9 +12,11 @@ one class and each value computed from it has that branch's type.
 The module is left as it was, and the refusal stands, in these cases:
 
 - the split does not clear the refusal
-- a copy of the name is passed, stored or read other than as the receiver of
-  an attribute, by isinstance, type or hasattr, in an identity test or to
-  copy it to another name
+- a copy of the name is stored or read other than as the receiver of an
+  attribute, by isinstance, type or hasattr, in an identity test, to copy it
+  to another name or as a positional argument of a receiver function, a
+  module-level function that reads each parameter only in those ways but the
+  copy
 - the branches call anything but a builtin, a class, a method with no
   arguments or a function that calls only builtins, since a lambda or a
   decorated function would see values of each branch's type
@@ -79,10 +81,21 @@ def _conditional_binding(stmt, receivers):
     return stmt
 
 
+def _rebind_targets(stmt):
+    """The ids of the names `stmt` rebinds by `_str_rebind`, which need no split
+    of their own."""
+    return {
+        id(n.targets[0])
+        for n in _own_nodes([stmt]) if isinstance(n, ast.Assign) and len(n.targets) == 1
+        and isinstance(n.targets[0], ast.Name) and _str_rebind(n.targets[0].id, n.value)
+    }
+
+
 def _binds(stmt, names):
+    rebinds = _rebind_targets(stmt)
     return any(
         isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) and _base(n.id) in names
-        for n in _own_nodes([stmt]))
+        and id(n) not in rebinds for n in _own_nodes([stmt]))
 
 
 def _stored(arm):
@@ -176,15 +189,37 @@ def _copies(module, receivers):
     return copies
 
 
+def _receiver_functions(module, bound):
+    """The module-level functions that are undecorated, define nothing and
+    read each parameter only as `_inspected` allows but a copy. The annotator
+    converts such a function again for each class its call sites pass."""
+    found = set()
+    for fn in module.body:
+        if (not isinstance(fn, ast.FunctionDef) or fn.decorator_list or bound[fn.name] != 1 or any(
+                isinstance(n, _NESTED + (ast.Global, ast.Nonlocal))
+                for n in ast.walk(fn) if n is not fn)):
+            continue
+        params = {a.arg for a in fn.args.posonlyargs + fn.args.args}
+        if all(
+                _inspected(node, parent) and not isinstance(parent, ast.Assign)
+                for parent in ast.walk(fn) for node in ast.iter_child_nodes(parent)
+                if isinstance(node, ast.Name) and node.id in params):
+            found.add(fn.name)
+    return found
+
+
 def _passes_receiver(module, receivers):
     """Whether the split module reads a copy of a receiver other than as
-    `_inspected` allows. A parameter or an attribute would then hold
-    instances of different classes, which the split does not separate."""
+    `_inspected` allows or as a positional argument of a receiver function.
+    A parameter or an attribute would then hold instances of different
+    classes, which the split does not separate."""
     copies = _copies(module, receivers)
+    functions = _receiver_functions(module, binding_sites(module))
     return any(
         isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in copies
-        and not _inspected(node, parent) for parent in ast.walk(module)
-        for node in ast.iter_child_nodes(parent))
+        and not _inspected(node, parent) and not (isinstance(parent, ast.Call) and isinstance(
+            parent.func, ast.Name) and parent.func.id in functions and node in parent.args)
+        for parent in ast.walk(module) for node in ast.iter_child_nodes(parent))
 
 
 def _is_builtin_call(call, bound):
@@ -224,12 +259,12 @@ def _bound_methods(module, copies):
 
 def _calls_known(module, classes, receivers):
     """Whether every call in the split statement of `module` is of a builtin,
-    `_sv_verifier`, a plain function, a class of `classes` or a method with no
-    arguments. A lambda, a decorated function or a function value has one body
+    `_sv_verifier`, a plain or receiver function, a class of `classes` or a
+    method with no arguments. A lambda, a decorated function or a function value has one body
     for every call, so the split must not call one with values of each
     branch's type."""
     bound = binding_sites(module)
-    plain = _plain_functions(module, bound) | set(classes)
+    plain = _plain_functions(module, bound) | _receiver_functions(module, bound) | set(classes)
     methods = _bound_methods(module, _copies(module, receivers))
     return all(
         _is_builtin_call(n, bound) or isinstance(n.func, ast.Name) and n.func.id in plain
@@ -421,6 +456,22 @@ def _call_kinds(value, returns):
     return None
 
 
+def _param_kinds(fn):
+    """The kinds of the parameters of `fn` annotated `int` or `float` that its
+    body never rebinds, when it defines no function whose returns `ast.walk`
+    would mix with its own. The frontend refuses a float passed to an int
+    parameter (#8417)."""
+    nodes = list(ast.walk(fn))[1:]
+    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) for n in nodes):
+        return {}
+    stored = {n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+    return {
+        a.arg: {a.annotation.id}
+        for a in fn.args.args if isinstance(a.annotation, ast.Name) and a.annotation.id in (
+            "int", "float") and a.arg not in stored
+    }
+
+
 def _return_kinds(module):
     """The builtin types each plain function returns, when it ends in a
     `return` and every `return` in it gives a value of known type."""
@@ -429,8 +480,9 @@ def _return_kinds(module):
     for fn in module.body:
         if isinstance(fn, ast.FunctionDef) and fn.name in plain and isinstance(
                 fn.body[-1], ast.Return):
+            params = _param_kinds(fn)
             kinds = [
-                _kinds(r.value, {}, {}) if r.value else None for r in ast.walk(fn)
+                _kinds(r.value, params, {}) if r.value else None for r in ast.walk(fn)
                 if isinstance(r, ast.Return)
             ]
             if None not in kinds:
@@ -459,16 +511,35 @@ def _random_kinds(module):
     return {f"random.{name}": kinds for name, kinds in _RANDOM_KINDS.items()}
 
 
+# The str methods that return a str.
+_STR_TO_STR = {
+    "capitalize", "casefold", "center", "expandtabs", "ljust", "lower", "lstrip", "replace",
+    "rjust", "rstrip", "strip", "swapcase", "title", "upper", "zfill"
+}
+
+
+def _str_rebind(name, value):
+    """Whether `value` is `name.m(...)` for a str method `m` that returns a str.
+    It keeps `name` a str, and raises AttributeError where it holds an int."""
+    return (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and isinstance(value.func.value, ast.Name) and value.func.value.id == name
+            and value.func.attr in _STR_TO_STR)
+
+
 def _number_kinds(module):
     """The builtin types of each module-level name bound only to values of
-    known types, through at most one copy to another name."""
-    bindings = {}
+    known types, through at most one copy to another name. A str method that
+    rebinds a name that may hold a str adds no type (#10344)."""
+    bindings, rebound = {}, set()
     for node in _own_nodes(module.body):
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             bindings.setdefault(node.id, [])
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)):
-            bindings.setdefault(node.targets[0].id, []).append(node.value)
+            if _str_rebind(node.targets[0].id, node.value):
+                rebound.add(node.targets[0].id)
+            else:
+                bindings.setdefault(node.targets[0].id, []).append(node.value)
     returns = _return_kinds(module) | _random_kinds(module)
     known = {}
     for _ in range(2):
@@ -476,7 +547,7 @@ def _number_kinds(module):
             name: set().union(*kinds)
             for name, values in bindings.items()
             for kinds in [[_kinds(v, known, returns) for v in values]]
-            if values and None not in kinds
+            if values and None not in kinds and (name not in rebound or {"str"} in kinds)
         }
     return known
 
@@ -485,11 +556,14 @@ def _names_of_kinds(module, kinds):
     """The module-level names bound to values of each of `kinds` on some
     paths, all by one top-level statement. A binding outside it would stay on
     the module's own path, where the converter gives each binding its own
-    symbol."""
+    symbol. A later str method rebinding is copied into the arms with the rest
+    of the module, so it does not count."""
     statements = {}
     for stmt in module.body:
+        rebinds = _rebind_targets(stmt)
         for node in _own_nodes([stmt]):
-            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            if (isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+                    and id(node) not in rebinds):
                 statements.setdefault(node.id, set()).add(id(stmt))
     return {
         name
@@ -570,9 +644,10 @@ def _numeric_lambdas(module, bound):
 
 def _calls_nothing_split(call, bound, closed, lambdas, randoms):
     """Whether `call` calls a builtin, `_sv_verifier`, a `random` function of
-    `randoms`, a function of `closed` with no arguments or a lambda of
-    `lambdas` with positional arguments, so that it sees no copy of a split
-    name but those it is passed."""
+    `randoms`, a function of `closed` with arguments that name no copy, or a
+    lambda of `lambdas` with positional arguments, so that it sees no copy of
+    a split name but those it is passed. The converter converts a function
+    once, so it would take two copies as one parameter."""
     if _is_builtin_call(call, bound):
         return True
     if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
@@ -581,7 +656,9 @@ def _calls_nothing_split(call, bound, closed, lambdas, randoms):
         return False
     if call.func.id in lambdas:
         return not any(isinstance(a, ast.Starred) for a in call.args)
-    return call.func.id in closed and not call.args
+    return call.func.id in closed and not any(
+        isinstance(n, ast.Starred) or isinstance(n, ast.Name) and n.id.startswith(_PREFIX)
+        for a in call.args for n in ast.walk(a))
 
 
 def _numbers_only(module, receivers):

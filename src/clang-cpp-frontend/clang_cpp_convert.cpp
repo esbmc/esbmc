@@ -18,6 +18,7 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/AST/ParentMapContext.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/STLExtras.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/raw_os_ostream.h>
 #include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
@@ -334,7 +335,10 @@ void clang_cpp_convertert::get_decl_name(
   clang::SmallString<128> DeclUSR;
   if (!clang::index::generateUSRForDecl(&nd, DeclUSR))
   {
-    id = DeclUSR.str().str() + usr_gap_suffix(nd, *ASTContext) + id_suffix;
+    // A parameter follows its function: the internal-linkage instantiations
+    // over two lambdas of one function share a USR (#11769).
+    id = DeclUSR.str().str() + usr_gap_suffix(nd, *ASTContext) +
+         header_internal_suffix(nd) + id_suffix;
     return;
   }
 
@@ -2842,6 +2846,7 @@ bool clang_cpp_convertert::get_function_body(
     // `init` type is clang::CXXCtorInitializer
     // Where each initializer's code starts in `initializers`.
     std::vector<std::size_t> starts;
+    llvm::SaveAndRestore<bool> ctor_init(in_ctor_initializer, true);
     for (auto init : cxxcd.inits())
     {
       starts.push_back(initializers.size());

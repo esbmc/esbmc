@@ -925,36 +925,62 @@ typet python_converter::infer_tuple_struct_from_value(
 
   for (const auto &elt : value_node["elts"])
   {
-    typet elem_type;
-    const std::string elt_kind = elt.value("_type", "");
-
-    if (elt_kind == "Constant" && elt.contains("value"))
-    {
-      const auto &v = elt["value"];
-      if (v.is_boolean())
-        elem_type = bool_type();
-      else if (v.is_number_integer())
-        elem_type = long_long_int_type();
-      else if (v.is_number_float())
-        elem_type = double_type();
-      else if (v.is_string())
-        elem_type = gen_pointer_type(char_type());
-    }
-    else if (elt_kind == "Name" && elt.contains("id"))
-    {
-      const std::string name = elt["id"].get<std::string>();
-      auto it = param_annotations.find(name);
-      if (it != param_annotations.end())
-        elem_type = get_type_from_annotation(it->second, elt);
-    }
-
-    if (elem_type.is_nil() || elem_type.id().as_string().empty())
-      elem_type = any_type();
-
-    elem_types.push_back(elem_type);
+    const typet elem_type = tuple_element_type(elt, param_annotations);
+    elem_types.push_back(
+      elem_type.is_nil() || elem_type.id().empty() ? any_type() : elem_type);
   }
 
   return tuple_handler_->create_tuple_struct_type(elem_types);
+}
+
+/// The type of a tuple literal's element @p elt, or an empty typet when it is
+/// not known from the literal and @p param_annotations alone.
+typet python_converter::tuple_element_type(
+  const nlohmann::json &elt,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+{
+  const std::string kind = elt.value("_type", "");
+  if (kind == "Constant" && elt.contains("value"))
+  {
+    const auto &v = elt["value"];
+    if (v.is_boolean())
+      return bool_type();
+    if (v.is_number_integer())
+      return long_long_int_type();
+    if (v.is_number_float())
+      return double_type();
+    if (v.is_string())
+      return gen_pointer_type(char_type());
+    return typet();
+  }
+  if (kind == "Name")
+  {
+    auto it = param_annotations.find(elt.value("id", ""));
+    return it == param_annotations.end()
+             ? typet()
+             : get_type_from_annotation(it->second, elt);
+  }
+  return kind == "BinOp" ? tuple_binop_type(elt, param_annotations) : typet();
+}
+
+/// `(a, a + 1)`: arithmetic on numbers has the type Python gives it. A slot
+/// left Any instead stores the number through a pointer, which the solver
+/// handles far more slowly (#8918's hexiom).
+typet python_converter::tuple_binop_type(
+  const nlohmann::json &binop,
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+{
+  const typet l = tuple_element_type(binop["left"], param_annotations);
+  const typet r = tuple_element_type(binop["right"], param_annotations);
+  const std::string op = binop["op"].value("_type", "");
+  const auto is_number = [](const typet &t) {
+    return t.is_signedbv() || t.is_floatbv();
+  };
+  if (!is_number(l) || !is_number(r) || op == "Pow" || op == "MatMult")
+    return typet();
+  if (op == "Div" || l.is_floatbv() || r.is_floatbv())
+    return double_type();
+  return l;
 }
 
 /// A str operand of any length decays to a char pointer, as in an IfExp.

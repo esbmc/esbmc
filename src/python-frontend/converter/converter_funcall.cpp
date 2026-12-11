@@ -1,3 +1,4 @@
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/function_call/builder.h>
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/exception/python_exception_handler.h>
@@ -640,7 +641,7 @@ std::optional<exprt> python_converter::try_get_numpy_subscript_pointer_view_len(
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
   // The characters of a numpy string array are not one of its axes.
-  if (!source || type_utils::is_string_type(source->get_type().subtype()))
+  if (!source || type_utils::has_string_elements(migrate_symbol_type(*source)))
     return std::nullopt;
 
   const namespacet ns(symbol_table_);
@@ -1309,13 +1310,6 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
   if (type.is_array() && !ns.follow(type.subtype()).is_array())
     elements = build_numpy_descriptor_materialized_list(arg, true);
   return elements ? *elements : get_expr(arg);
-}
-
-// Whether `node` is the name `name`.
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
 }
 
 // Append every value of a dict literal, or `value` itself when it is not one.
@@ -2046,6 +2040,10 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       // Check if this is a dict type
       if (dict_handler_->is_dict_type(obj_expr.type()))
       {
+        // A view of a call's result reads a member of that result, not of the
+        // call statement.
+        obj_expr = store_call_result(
+          obj_expr, get_location_from_decl(element), "dict_view_of");
         typet list_type = type_handler_.get_list_type();
         // V.3: IREP2 member access (exact round-trip of member_exprt);
         // `obj_expr` is dict-typed (is_dict_type ⇒ struct), so the member2t
@@ -2934,19 +2932,6 @@ static bool used_as_value(const nlohmann::json &node, const std::string &name)
   return false;
 }
 
-/// Whether any string in @p node is @p name.
-static bool mentions(const nlohmann::json &node, const std::string &name)
-{
-  if (node.is_string())
-    return node.get_ref<const std::string &>() == name;
-  if (!node.is_structured())
-    return false;
-  for (const auto &child : node)
-    if (mentions(child, name))
-      return true;
-  return false;
-}
-
 /// The modules of @p pool and @p entry other than @p module that name it, so
 /// may bind or call what it holds.
 static std::vector<const nlohmann::json *> modules_naming(
@@ -3036,16 +3021,6 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 }
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
-
-static bool has_side_effect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  for (const exprt &sub : e.operands())
-    if (has_side_effect(sub))
-      return true;
-  return false;
-}
 
 void python_converter::guard_tagged_callee(
   const exprt &call,

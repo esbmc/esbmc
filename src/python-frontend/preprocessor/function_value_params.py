@@ -105,10 +105,11 @@ def _passed_function(module, fn, index):
     return target, calls
 
 
-def _specialise(module, fn, index):
-    """Drop parameter `index` of `fn` when all its calls pass one module-level function."""
+def _specialise(module, fn, index, late):
+    """Drop parameter `index` of `fn` when all its calls pass one module-level function, not one
+    of `late`."""
     passed = _passed_function(module, fn, index)
-    if passed is None:
+    if passed is None or passed[0] in late:
         return False
     target, calls = passed
     param = fn.args.args[index].arg
@@ -121,26 +122,30 @@ def _specialise(module, fn, index):
     return True
 
 
-def specialise_function_parameters(module):
-    """Make the calls through constant function parameters of module-level defs direct."""
+def specialise_function_parameters(module, late=frozenset()):
+    """Make the calls through constant function parameters of module-level defs direct, except
+    those passing a def of `late`."""
     changed = False
     for fn in [s for s in module.body if isinstance(s, ast.FunctionDef) and _is_plain(s)]:
         for index in reversed(range(len(fn.args.args))):
-            changed = _specialise(module, fn, index) or changed
+            changed = _specialise(module, fn, index, late) or changed
     return changed
 
 
 def specialise_function_parameters_in_order(module):
-    """specialise_function_parameters, when every def precedes the module code that can call it.
+    """specialise_function_parameters, for the defs passed that precede the module code that can
+    call them.
 
-    A call made before a def raises NameError in CPython, but would read the function once the
-    parameter is dropped (#8369)."""
+    A call made before the passed def raises NameError in CPython, but would read the function
+    once the parameter is dropped (#8369). A late def of the callee keeps its name, so a call
+    before it still raises."""
+    late = set()
     ran = False
     for stmt in module.body:
         if ran and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return False
+            late.add(stmt.name)
         ran = ran or _runs_code(stmt)
-    return specialise_function_parameters(module)
+    return specialise_function_parameters(module, late)
 
 
 def _def_alias(stmt, sites, defs):

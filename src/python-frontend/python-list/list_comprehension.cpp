@@ -341,55 +341,14 @@ void python_list::handle_list_var_unpacking(
 
   // Subscript-chain fallback: e.g. `w, v = items[i-1]` where the RHS is a
   // Subscript whose base Name carries a list[list[T]]-style annotation.
-  // Walk down the chain and peel one extra annotation layer (the unpacked
-  // tuple/list is the element of the innermost subscript).
   if (
-    elem_type == typet() && ast_node["value"].is_object() &&
-    ast_node["value"].contains("_type") &&
-    ast_node["value"]["_type"] == "Subscript")
+    elem_type == typet() && ast_node["value"].value("_type", "") == "Subscript")
   {
-    size_t subscript_depth = 0;
-    const nlohmann::json *cur = &ast_node["value"];
-    while (cur->is_object() && cur->contains("value") &&
-           (*cur)["value"].is_object() && (*cur)["value"].contains("_type") &&
-           (*cur)["value"]["_type"] == "Subscript")
-    {
-      ++subscript_depth;
-      cur = &(*cur)["value"];
-    }
-    if (
-      cur->is_object() && cur->contains("value") &&
-      (*cur)["value"].is_object() && (*cur)["value"].contains("id") &&
-      (*cur)["value"]["id"].is_string())
-    {
-      const std::string base_name = (*cur)["value"]["id"].get<std::string>();
-      nlohmann::json base_decl = json_utils::find_var_decl(
-        base_name, converter_.current_function_name(), converter_.ast());
-      if (!base_decl.is_null() && base_decl.contains("annotation"))
-      {
-        nlohmann::json drilled = base_decl["annotation"];
-        // Peel one layer per Subscript node plus one more for the unpacked
-        // element itself.
-        for (size_t k = 0; k <= subscript_depth; ++k)
-        {
-          if (
-            !drilled.is_object() || !drilled.contains("_type") ||
-            drilled["_type"] != "Subscript" || !drilled.contains("slice"))
-          {
-            drilled = nlohmann::json();
-            break;
-          }
-          drilled = drilled["slice"];
-        }
-        if (!drilled.is_null())
-        {
-          nlohmann::json synth;
-          synth["annotation"] = drilled;
-          elem_type =
-            get_elem_type_from_annotation(synth, converter_.get_type_handler());
-        }
-      }
-    }
+    nlohmann::json synth;
+    synth["annotation"] = value_annotation(ast_node["value"], converter_);
+    if (!synth["annotation"].is_null())
+      elem_type =
+        get_elem_type_from_annotation(synth, converter_.get_type_handler());
   }
 
   if (elem_type == typet())

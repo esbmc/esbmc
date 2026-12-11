@@ -1,4 +1,5 @@
 #include <python-frontend/tuple/tuple_handler.h>
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
@@ -8,6 +9,7 @@
 #include <python-frontend/python-list/python_list.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
@@ -620,16 +622,6 @@ exprt tuple_handler::handle_tuple_subscript(
   return result;
 }
 
-static bool has_side_effect(const exprt &expr)
-{
-  if (expr.id() == "sideeffect")
-    return true;
-  for (const auto &op : expr.operands())
-    if (has_side_effect(op))
-      return true;
-  return false;
-}
-
 exprt tuple_handler::prepare_rhs_for_unpacking(
   const nlohmann::json &ast_node,
   exprt &rhs,
@@ -778,11 +770,15 @@ void tuple_handler::handle_tuple_unpacking(
       member_access,
       converter_.get_location_from_decl(ast_node),
       target_block);
-    // A list taken out of a tuple literal keeps its element types (#8928).
+    // A list taken out of a tuple literal keeps its element types (#8928),
+    // one out of a tuple parameter those its calls pass, and one out of an
+    // annotated tuple its annotation's (#10234).
     const exprt source = unpacked_list_source(rhs, i);
     if (source.is_symbol())
       converter_.get_element_type_registry().assign_from(
         source.identifier().as_string(), target.identifier().as_string());
+    else if (!converter_.record_param_tuple_member(rhs, i, target))
+      converter_.record_annotated_tuple_member(member_access, target);
   }
 }
 

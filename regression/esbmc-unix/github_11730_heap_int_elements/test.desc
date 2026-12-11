@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --data-races-check-only --no-pointer-check --unwind 3
+^VERIFICATION SUCCESSFUL$

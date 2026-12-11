@@ -338,10 +338,13 @@ t1.start(); t2.start(); t1.join(); t2.join()
 `__ESBMC_requires` / `__ESBMC_ensures` clauses at the top of a function body
 are lowered for `--enforce-contract` and `--replace-call-with-contract`, with
 `__ESBMC_return_value` typed from the return annotation; the clauses are inert
-under a plain BMC run. Malformed clauses (calls or subscripts inside the
-condition, untypeable references, `__ESBMC_return_value` in `requires` or on a
-`-> None` function) are rejected with a named diagnostic. `__ESBMC_assigns(...)`
-declares the modification frame over module globals and attributes. See
+under a plain BMC run. A clause may take `len` of a list and index a list with a
+constant (`l[0]`, `l[-1]`). Any other call, `len` of a `str`, an index that is
+not a constant, an untypeable reference, or `__ESBMC_return_value` in `requires`
+or on a `-> None` function is rejected with a diagnostic naming the clause and
+line. `__ESBMC_old(...)` is available over scalars and module globals, and
+`__ESBMC_assigns(...)` declares the modification frame over module globals and
+attributes. See
 [Function Contracts](/docs/function-contracts#contracts-in-python).
 
 ## Cover Properties and Reachability

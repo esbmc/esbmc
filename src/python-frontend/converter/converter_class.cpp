@@ -244,6 +244,16 @@ typet python_converter::shared_tuple_struct(
   const std::unordered_map<std::string, nlohmann::json> &param_annotations)
 {
   const auto values = assigned_values(value, method);
+  // `self.pos = pos` with `pos: tuple[int, int]`, as the annotator also
+  // writes from the call sites, and never rebound: the parameter's shape.
+  const auto param = value.is_object()
+                       ? param_annotations.find(value.value("id", ""))
+                       : param_annotations.end();
+  if (values.front() == &value && param != param_annotations.end())
+  {
+    const typet type = get_type_from_annotation(param->second, value);
+    return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
+  }
   const typet shape =
     infer_tuple_struct_from_value(*values.front(), param_annotations);
   for (auto it = std::next(values.begin()); it != values.end(); ++it)
@@ -289,6 +299,54 @@ static bool rebinds_class_attribute(
   return false;
 }
 
+// Whether some statement under @p node stores `x.attr` through a name other
+// than `self` and @p class_name.
+static bool stores_attribute_outside(
+  const nlohmann::json &node,
+  const std::string &class_name,
+  const std::string &attr_name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "Attribute" &&
+    node.value("attr", "") == attr_name && node.contains("ctx") &&
+    node["ctx"].value("_type", "") != "Load")
+  {
+    const std::string receiver = node["value"].value("id", "");
+    if (receiver != "self" && receiver != class_name)
+      return true;
+  }
+  for (const auto &child : node)
+    if (
+      child.is_structured() &&
+      stores_attribute_outside(child, class_name, attr_name))
+      return true;
+  return false;
+}
+
+// The class attributes of @p class_node that code outside the class stores on
+// an instance. An instance that skipped the store reads the class attribute as
+// it is then, not as the constructor seeded it, so each needs a presence flag
+// (#8267).
+std::vector<std::string> python_converter::outside_stored_class_attrs(
+  const nlohmann::json &class_node) const
+{
+  const std::string class_name = class_node.value("name", "");
+  std::vector<std::string> attrs;
+  for (const auto &stmt : class_node["body"])
+  {
+    const std::string attr = stmt.value("_type", "") == "AnnAssign"
+                               ? stmt["target"].value("id", "")
+                               : "";
+    if (
+      !attr.empty() &&
+      (!seeds_class_attributes(class_node) ||
+       rebinds_class_attribute(*ast_json, class_name, attr)) &&
+      stores_attribute_outside(*ast_json, class_name, attr))
+      attrs.push_back(attr);
+  }
+  return attrs;
+}
+
 void python_converter::reject_maybe_unset_instance_attr(
   bool instance_written,
   const symbolt &symbol,
@@ -313,6 +371,11 @@ void python_converter::reject_maybe_unset_instance_attr(
   class_sid.set_object(attr_name);
   if (!symbol_table_.find_symbol(class_sid.to_string()))
     return;
+  const symbolt *tag = symbol_table_.find_symbol(obj_type_name);
+  if (
+    tag && tag->get_type().is_struct() &&
+    to_struct_type(tag->get_type()).has_component(attr_name + "$set"))
+    return;
 
   // The generated constructor seeds the field with the class body's value,
   // which is right until something rebinds the class attribute.
@@ -330,11 +393,7 @@ void python_converter::reject_maybe_unset_instance_attr(
     attr_name + "'");
 }
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 static bool is_load(const nlohmann::json &node)
 {
@@ -1198,11 +1257,7 @@ python_converter::reachable_module_bodies() const
 
 namespace
 {
-bool is_attribute_named(const nlohmann::json &n, const std::string &attr_name)
-{
-  return n.is_object() && n.value("_type", "") == "Attribute" &&
-         n.value("attr", "") == attr_name;
-}
+using json_utils::is_attribute_named;
 
 /// The value `n` stores into an attribute named `attr_name`, if `n` is a
 /// single-target assignment to one; nullptr otherwise.

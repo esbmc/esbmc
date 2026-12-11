@@ -1198,20 +1198,37 @@ static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
          e->type->get_width() == config.ansi_c.pointer_width();
 }
 
-/// `table[i]` for a small address table, which level2t::rename carries so that
+/// `table[i]` or `table[i].m` for a small address table, which level2t::rename
+/// carries so that
 /// `(T *)a` folds to a read of a pointer table. Everything in it is an address
 /// or null, so no generation can go stale.
 static bool is_address_table_read(const expr2tc &e)
 {
-  if (!is_index2t(e) || e->type->get_width() != config.ansi_c.pointer_width())
-    return false;
-  const index2t &read = to_index2t(e);
-  if (!is_array_type(read.source_value->type))
+  std::optional<unsigned> field;
+  const index2t *read = address_table_index_read(e, field);
+  if (!read || e->type->get_width() != config.ansi_c.pointer_width())
     return false;
   const std::optional<BigInt> elems =
-    array_element_count(read.source_value->type);
+    array_element_count(read->source_value->type);
   return elems && *elems <= pinned_array_bound &&
-         is_address_table(read.source_value) && is_carried_index(read.index);
+         is_address_table(read->source_value, field) &&
+         is_carried_index(read->index);
+}
+
+/// `c ? x : y` over pointer-width integers whose arms are each `(uintptr_t)`
+/// of an address or of a pointer read, or such a choice, so that `(T *)a`
+/// folds into the arms.
+static bool
+is_pointer_width_int_choice(const goto_symex_statet &state, const expr2tc &e)
+{
+  if (!is_if2t(e))
+    return is_pointer_width_int_of_pointer_read(e) ||
+           (is_typecast2t(e) && is_pointer_type(to_typecast2t(e).from) &&
+            e->type->get_width() == config.ansi_c.pointer_width() &&
+            state.constant_propagation(e));
+  const if2t &ite = to_if2t(e);
+  return is_bv_type(e) && is_pointer_width_int_choice(state, ite.true_value) &&
+         is_pointer_width_int_choice(state, ite.false_value);
 }
 
 /// The value reads of @p lhs fold to once it is assigned @p rhs, nil for none,
@@ -1223,7 +1240,8 @@ static expr2tc propagated_value(
   std::vector<const with2t *> &updates)
 {
   if (
-    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs)) &&
+    (is_pointer_width_int_of_pointer_read(rhs) || is_address_table_read(rhs) ||
+     (is_if2t(rhs) && is_pointer_width_int_choice(state, rhs))) &&
     state.propagation_enabled())
     return rhs;
   if (!state.constant_propagation(rhs))
@@ -1286,7 +1304,11 @@ void goto_symex_statet::assignment(
         renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))),
         pinned);
 
-  if (use_value_set && update_value_set)
+  // #9785: the rhs of a merged store into a wide struct is Theta(members),
+  // and mapping it back to original names would be its third walk.
+  if (
+    use_value_set && update_value_set &&
+    !value_sett::ignores_assignment_to(l1_lhs->type))
   {
     // update value sets
     expr2tc l1_rhs = shallow_array_update(rhs, l1_lhs);

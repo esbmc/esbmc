@@ -545,9 +545,9 @@ void execution_statet::note_bounded_loop_truncation()
   art1->mark_search_truncated();
 }
 
-void execution_statet::reset_dynamic_counter()
+void execution_statet::reset_dynamic_counter(unsigned value)
 {
-  dynamic_counter = 0;
+  dynamic_counter = value;
 }
 
 unsigned int &execution_statet::get_dynamic_counter()
@@ -1241,16 +1241,24 @@ void execution_statet::record_shared_reads(
   std::map<expr2tc, std::set<expr2tc>> reads;
   std::vector<expr2tc> dereferences;
   partial_order_reads(instruction, ns, shared_locals, reads, dereferences);
+  // Per object, the pointers a read may reach it through, nil for one that
+  // always does.
+  std::map<expr2tc, std::vector<expr2tc>> through;
   for (const auto &[sym, parts] : reads)
+  {
+    through[sym].emplace_back();
     if (is_pointer_type(sym->type))
       widen_pointer_value_set(sym);
+  }
   for (const expr2tc &access : dereferences)
   {
     const expr2tc &ptr = to_dereference2t(whole_object(access)).value;
-    for (const expr2tc &sym : shared_pointees(ptr))
+    const std::set<expr2tc> pointees = shared_pointees(ptr);
+    for (const expr2tc &sym : pointees)
     {
       reads[sym].insert(access);
       claim_local_live(ptr, sym);
+      through[sym].push_back(pointees.size() > 1 ? ptr : expr2tc());
     }
   }
 
@@ -1282,7 +1290,8 @@ void execution_statet::record_shared_reads(
       *value++,
       cur_state->source,
       expr2tc(),
-      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc());
+      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc(),
+      reached_through(through[sym], sym));
 }
 
 expr2tc
@@ -1293,14 +1302,22 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
     !is_array_type(pointee->type))
     return expr2tc();
   const type2tc &element = to_array_type(pointee->type).subtype;
-  if (element != root->type)
-    return expr2tc();
   const BigInt size = type_byte_size(element);
-  if (size == 0)
+  // A malloc'd object is an array of bytes: an access of another type names
+  // the bytes from its offset, the memory model's byte view (#11730).
+  if (size == 0 || (element != root->type && size != 1))
     return expr2tc();
   const type2tc index = get_int64_type();
-  expr2tc offset = pointer_offset2tc(index, to_dereference2t(root).value);
+  // The solver encodes an offset at the address width, whatever its type.
+  expr2tc offset = typecast2tc(
+    index,
+    pointer_offset2tc(
+      get_int_type(config.ansi_c.address_width), to_dereference2t(root).value));
   cur_state->rename(offset);
+  if (element != root->type)
+    return type_byte_size(root->type) == 0
+             ? expr2tc()
+             : index2tc(root->type, pointee, offset);
   return index2tc(
     element, pointee, div2tc(index, offset, constant_int2tc(index, size)));
 }
@@ -1439,6 +1456,22 @@ void execution_statet::share_heap_object(const irep_idt &heap)
   // Accesses made before it was known to be shared were not events.
   if (art1->partial_order_pointers.heap.insert(heap).second)
     art1->partial_order_pointers.stale = true;
+}
+
+void execution_statet::share_stored_heap_objects(const expr2tc &value)
+{
+  if (cur_state->guard.is_false() || !is_pointer_type(value->type))
+    return;
+  expr2tc ptr = value;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(ptr, objects);
+  for (const expr2tc &object : objects)
+    if (
+      is_object_descriptor2t(object) &&
+      is_heap_object(to_object_descriptor2t(object).object))
+      share_heap_object(
+        to_symbol2t(to_object_descriptor2t(object).object).thename);
 }
 
 /// The pointer a user call to pthread_create or thrd_create passes its
@@ -1672,12 +1705,37 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
   }
 }
 
+expr2tc execution_statet::points_to(const expr2tc &ptr, const expr2tc &object)
+{
+  expr2tc same = same_object2tc(ptr, address_of2tc(object->type, object));
+  cur_state->rename(same);
+  return same;
+}
+
+expr2tc execution_statet::reached_through(
+  const std::vector<expr2tc> &pointers,
+  const expr2tc &object)
+{
+  std::vector<expr2tc> reached;
+  for (const expr2tc &ptr : pointers)
+  {
+    if (is_nil_expr(ptr))
+      return expr2tc();
+    reached.push_back(points_to(ptr, object));
+  }
+  return disjunction(reached);
+}
+
 std::set<expr2tc> execution_statet::shared_pointees(const expr2tc &ptr)
 {
   std::set<expr2tc> pointees;
   expr2tc tmp = ptr;
   if (!is_pointer_type(tmp->type))
     return pointees;
+  // A pointer loaded from a heap object is a member of a byte array until
+  // dereferenced, and the value set keeps its targets under the array's name.
+  if (has_dereference(tmp))
+    dereference(tmp, dereferencet::READ, true);
   // The value set is keyed by L1 names.
   cur_state->top().level1.rename(tmp);
   value_setst::valuest dest;
@@ -1778,9 +1836,16 @@ bool execution_statet::partial_order_update(
       claim_local_live(pointer, sym);
       updates.emplace_back(sym, fresh_shared_value(sym));
     }
+  share_stored_heap_objects(assign.source);
+  // Before the assignment, so the pointer names the object it wrote.
+  std::map<expr2tc, expr2tc> touches;
+  if (!is_nil_expr(pointer) && written.size() > 1)
+    for (const expr2tc &sym : written)
+      touches[sym] = points_to(pointer, sym);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old] : updates)
   {
+    const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
     target->event(
@@ -1789,7 +1854,8 @@ bool execution_statet::partial_order_update(
       sym,
       cur_state->source,
       old,
-      part);
+      part,
+      reached);
   }
   return true;
 }
@@ -1867,10 +1933,8 @@ void execution_statet::claim_local_live(
     symex_targett::SHARED_READ,
     live,
     cur_state->source);
-  expr2tc points_to = same_object2tc(ptr, address_of2tc(local->type, local));
-  cur_state->rename(points_to);
   claim(
-    or2tc(not2tc(points_to), live),
+    or2tc(not2tc(points_to(ptr, local)), live),
     "dereference failure: accessed expired variable pointer `" +
       get_pretty_name(sym.thename.as_string()) + "'");
 }

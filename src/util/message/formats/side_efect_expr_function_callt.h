@@ -8,17 +8,8 @@
 // side_effect_expr_function_callt Specialization
 #include <util/irep/std_code.h>
 template <>
-struct fmt::formatter<side_effect_expr_function_callt>
+struct fmt::formatter<side_effect_expr_function_callt> : esbmc_unformatted_parse
 {
-  // side_effect_expr_function_callt does not support any specific format
-  constexpr auto parse(format_parse_context &ctx)
-  {
-    auto it = ctx.begin(), end = ctx.end();
-    if (it != end && *it != '}')
-      throw format_error("invalid format");
-    return it;
-  }
-
   // This will teach fmt how to convert side_effect_expr_function_callt into a
   // str.
   template <typename FormatContext>

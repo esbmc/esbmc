@@ -17,6 +17,7 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Index/USRGeneration.h>
 #include <clang/Frontend/ASTUnit.h>
 #include <llvm/Support/Regex.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/raw_os_ostream.h>
 #include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
@@ -559,6 +560,7 @@ bool clang_c_convertert::get_static_var_init(
    * function's scope. */
   const clang::Stmt *stmt = &elided_copy_source(*vd.getInit());
   code_blockt *orig = current_block;
+  llvm::SaveAndRestore<bool> static_init(in_ctor_initializer, false);
   if (!dynamic_local_init)
     current_block = nullptr;
 
@@ -2835,14 +2837,30 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     get_default_symbol(
       cl, get_modulename_from_path(path), t, cl.name, cl.id, location);
 
-    cl.static_lifetime = !current_block || compound.isFileScope();
+    cl.static_lifetime =
+      compound.isFileScope() || (!current_block && !in_ctor_initializer);
     cl.is_extern = false;
     cl.file_local = true;
     cl.set_value(initializer);
 
     new_expr = symbol_expr(cl);
 
-    if (!cl.static_lifetime)
+    if (!cl.static_lifetime && !current_block)
+    {
+      /* A mem-initializer: bind to a local of a statement expression, so
+       * each constructor call gets its own object (R154 residual). */
+      code_declt decl(new_expr);
+      decl.copy_to_operands(initializer);
+      decl.location() = location;
+      code_expressiont value;
+      value.op0() = new_expr;
+      code_blockt binding;
+      binding.move_to_operands(decl, value);
+      side_effect_exprt stmt_expr("statement_expression", t);
+      stmt_expr.move_to_operands(binding);
+      new_expr.swap(stmt_expr);
+    }
+    else if (!cl.static_lifetime)
     {
       /* The underlying storage is automatic here, i.e., local. In order for
        * it to be recognized as being local in ESBMC, it requires a declaration,
@@ -5001,11 +5019,11 @@ bool clang_c_convertert::get_binary_operator_expr(
 // Clang types a vector comparison as a vector of lane masks: all ones where the
 // relation holds, zero elsewhere (#7897). Relations are boolean, so compare
 // lane by lane. A lane reads its operand again, so anything but a symbol or a
-// constant is first assigned to a temporary, declared in the enclosing block
-// like a compound literal: replicating a call would evaluate it once per lane
-// (also for a `pure` callee, which clang reports as side-effect free), and
-// replicating a dereference puts an index over it that the dereference
-// machinery rejects.
+// constant is first bound to a local of a statement expression: replicating a
+// call would evaluate it once per lane (also for a `pure` callee, which clang
+// reports as side-effect free), and replicating a dereference puts an index
+// over it that the dereference machinery rejects. A local of the enclosing
+// block would be static in a mem-initializer and shared by recursive calls.
 void clang_c_convertert::get_vector_comparison(
   const clang::BinaryOperator &binop,
   irep_idt relation,
@@ -5017,7 +5035,7 @@ void clang_c_convertert::get_vector_comparison(
   locationt location;
   get_start_location_from_stmt(binop, location);
 
-  std::vector<exprt> bindings;
+  code_blockt bindings;
   auto bind = [&](exprt &op) {
     if (op.is_symbol() || op.is_constant())
       return;
@@ -5033,14 +5051,12 @@ void clang_c_convertert::get_vector_comparison(
       tmp.name,
       tmp.id,
       location);
-    tmp.static_lifetime = !current_block;
     tmp.file_local = true;
-    if (current_block)
-      current_block->copy_to_operands(code_declt(symbol_expr(tmp)));
 
-    side_effect_exprt assign("assign", op.type());
-    assign.copy_to_operands(symbol_expr(tmp), op);
-    bindings.push_back(assign);
+    code_declt decl(symbol_expr(tmp));
+    decl.copy_to_operands(op);
+    decl.location() = location;
+    bindings.move_to_operands(decl);
     op = symbol_expr(tmp);
   };
   bind(lhs);
@@ -5064,12 +5080,15 @@ void clang_c_convertert::get_vector_comparison(
     new_expr.operands()[i] = if_exprt(holds, set, gen_zero(mask_type));
   }
 
-  for (auto it = bindings.rbegin(); it != bindings.rend(); ++it)
-  {
-    exprt comma("comma", type);
-    comma.copy_to_operands(*it, new_expr);
-    new_expr.swap(comma);
-  }
+  if (bindings.operands().empty())
+    return;
+
+  code_expressiont value;
+  value.op0() = new_expr;
+  bindings.move_to_operands(value);
+  side_effect_exprt stmt_expr("statement_expression", type);
+  stmt_expr.move_to_operands(bindings);
+  new_expr.swap(stmt_expr);
 }
 
 bool clang_c_convertert::get_compound_assign_expr(
@@ -6044,36 +6063,6 @@ void clang_c_convertert::set_location(
   last_loc_filename = filename;
   last_loc_function = function_name;
   last_loc_valid = true;
-}
-
-std::string clang_c_convertert::get_modulename_from_path(std::string path)
-{
-  std::string filename = get_filename_from_path(path);
-
-  if (filename.find_last_of('.') != std::string::npos)
-    return filename.substr(0, filename.find_last_of('.'));
-
-  return filename;
-}
-
-std::string clang_c_convertert::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
-}
-
-void clang_c_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
 }
 
 const clang::Decl *

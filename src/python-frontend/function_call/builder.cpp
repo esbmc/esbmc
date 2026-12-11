@@ -41,20 +41,7 @@ tagged_scalar_method_class()
   return class_by_method;
 }
 
-// True for a bare `:` slice, i.e. Slice(lower=None, upper=None, step=None).
-// Mirrors converter_expr.cpp's helper of the same name: used here to tell
-// whether a Tuple-sliced Subscript (`a[i, j]`) is one of the two supported
-// 2-D slicing patterns (which produce an array) or a fully scalar multi-index
-// (which does not), so len() dispatch doesn't misroute the latter.
-static bool is_full_slice_node(const nlohmann::json &node)
-{
-  if (!(node.contains("_type") && node["_type"] == "Slice"))
-    return false;
-  auto is_absent = [&](const char *key) {
-    return !node.contains(key) || node[key].is_null();
-  };
-  return is_absent("lower") && is_absent("upper") && is_absent("step");
-}
+using json_utils::is_full_slice_node;
 
 static typet normalize_pylist_candidate_type(typet type, const namespacet &ns)
 {
@@ -537,7 +524,7 @@ void function_call_builder::check_clause_name(
   }
 
   const symbolt *sym = clause_name_symbol(name);
-  if (sym && sym->get_type() == any_type())
+  if (sym && migrate_symbol_type(*sym) == migrate_type(any_type()))
     throw std::runtime_error(
       fmt::format(
         "{} clause at line {} references '{}', whose type could not be "
@@ -708,11 +695,7 @@ struct list_name_uses
 };
 } // namespace
 
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 static void scan_list_uses(
   const nlohmann::json &node,
@@ -1658,7 +1641,7 @@ symbol_id function_call_builder::build_function_id() const
       // Check if this is a tuple by looking up the variable's type
       if (var_type == "tuple" || var_type.empty())
       {
-        if (var_symbol && var_symbol->get_type().id() == "struct")
+        if (var_symbol && is_struct_type(migrate_symbol_type(*var_symbol)))
         {
           const struct_typet &struct_type =
             to_struct_type(var_symbol->get_type());
@@ -2009,16 +1992,20 @@ void function_call_builder::raise_if_none_receiver() const
   symbol_id sid = converter_.create_symbol_id();
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  if (!symbol || !is_pointer_type(migrate_symbol_type(*symbol)))
+  if (!symbol)
+    return;
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
+  if (!is_pointer_type(symbol_type))
     return;
 
-  const typet &pointee = symbol->get_type().subtype();
-  const std::string tag =
-    pointee.id() == "symbol" ? pointee.identifier().as_string() : "";
+  const type2tc &pointee = to_pointer_type(symbol_type).subtype;
+  const std::string tag = is_symbol_type(pointee)
+                            ? to_symbol_type(pointee).symbol_name.as_string()
+                            : "";
   const bool is_instance =
     boost::starts_with(tag, "tag-") &&
     json_utils::is_class(tag.substr(4), converter_.ast());
-  if (!is_instance && !type_utils::is_string_type(symbol->get_type()))
+  if (!is_instance && !type_utils::is_string_type(symbol_type))
     return;
 
   const exprt ref = symbol_expr(*symbol);
@@ -2095,7 +2082,7 @@ bool function_call_builder::receiver_is_untyped_name() const
     converter_.current_function_name());
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  return symbol && symbol->get_type() == any_type();
+  return symbol && migrate_symbol_type(*symbol) == migrate_type(any_type());
 }
 
 exprt function_call_builder::build_method_call_on_receiver() const

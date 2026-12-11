@@ -10,6 +10,7 @@
 #include <python-frontend/exception/python_exception_handler.h>
 #include <util/arith/arith_tools.h>
 #include <util/config/config.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
@@ -695,11 +696,12 @@ bool dynamic_type_handler::joins_divergent_kinds(
   std::unordered_set<std::string> &kinds,
   bool keeps_value) const
 {
-  const bool declared_any = existing && existing->get_type() == any_type();
+  const bool declared_any =
+    existing && migrate_symbol_type(*existing) == migrate_type(any_type());
   if (
     existing && !declared_any &&
-    !type_handler_.is_numeric_scalar_type(existing->get_type()) &&
-    !type_handler_.is_string_type(existing->get_type()))
+    !type_handler_.is_numeric_scalar_type(migrate_symbol_type(*existing)) &&
+    !type_handler_.is_string_type(migrate_symbol_type(*existing)))
     return false;
   // `C.v` is tagged only at module level, where its store is a global one.
   if (
@@ -841,7 +843,9 @@ void dynamic_type_handler::declare_dynamic_type_names(
       // Initialize from the pre-existing value, in case something reads the
       // alias before a branch's assign() runs.
       // A name declared Any holds no scalar to copy, and both arms assign it.
-      if (!copy_existing || existing_symbol->get_type() == any_type())
+      if (
+        !copy_existing ||
+        migrate_symbol_type(*existing_symbol) == migrate_type(any_type()))
         continue;
       exprt existing_value = build_symbol(*existing_symbol);
       for (const codet &instr : build_tag_field_assigns(
@@ -1266,6 +1270,8 @@ exprt dynamic_type_handler::handle_comparison(
     return op == "NotEq" ? build_not(equal) : equal;
   }
 
+  const exprt &tagged = lhs_tagged ? lhs : rhs;
+  const exprt &other = lhs_tagged ? rhs : lhs;
   if (ordered)
   {
     // Comparison isn't symmetric like ==, so a literal on the left (e.g.
@@ -1273,14 +1279,20 @@ exprt dynamic_type_handler::handle_comparison(
     static const std::unordered_map<std::string, std::string> mirrored_op = {
       {"Lt", "Gt"}, {"Gt", "Lt"}, {"LtE", "GtE"}, {"GtE", "LtE"}};
     const std::string effective_op = lhs_tagged ? op : mirrored_op.at(op);
-    return lhs_tagged ? build_ordered_literal(effective_op, lhs, rhs)
-                      : build_ordered_literal(effective_op, rhs, lhs);
+    return build_ordered_literal(effective_op, tagged, other);
   }
 
-  exprt result =
-    lhs_tagged ? build_eq_literal(lhs, rhs) : build_eq_literal(rhs, lhs);
-
-  return op == "NotEq" ? build_not(result) : result;
+  // A tagged value is never None, so it equals an Optional only when the
+  // Optional holds an equal value (#11153).
+  const bool optional_other = type_utils::is_optional_struct(other.type()) &&
+                              (other.is_symbol() || other.id() == "member");
+  const exprt equal =
+    optional_other
+      ? build_and(
+          build_not(build_member(other, "is_none", bool_type())),
+          build_eq_literal(tagged, converter_.unwrap_optional_if_needed(other)))
+      : build_eq_literal(tagged, other);
+  return op == "NotEq" ? build_not(equal) : equal;
 }
 
 exprt dynamic_type_handler::build_ordered_literal(

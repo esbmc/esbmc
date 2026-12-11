@@ -2659,11 +2659,13 @@ class LoopMixin:
         """Mark @p read as needing no bounds check when the loop condition has
         just re-read the length of the list the name still holds, or read the
         code-point length, at most its byte length, of the str it holds
-        (#10259)."""
+        (#10259). @p read is the first statement's value, a read only when the
+        loop assigns its target."""
         holds_str = (isinstance(node.iter, ast.Name)
                      and self.known_variable_types.get(iter_var_name) == "str")
-        if bounded or ((self._holds_iterated_list(node, iter_var_name) or holds_str)
-                       and self._loop_keeps_name(node, iter_var_name)):
+        if isinstance(read, ast.Subscript) and (bounded or (
+            (self._holds_iterated_list(node, iter_var_name) or holds_str)
+                and self._loop_keeps_name(node, iter_var_name))):
             read.esbmc_in_bounds = True
 
     @staticmethod
@@ -2922,10 +2924,9 @@ class LoopMixin:
         )
         self.ensure_all_locations(index_increment, node)
 
-        # Combine with original body (include unpack assignments when needed)
-        if unpack_assigns:
-            return [target_assign] + unpack_assigns + [index_increment] + node.body
-        return [target_assign, index_increment] + node.body
+        # A target no code reads is not assigned, so no element is read (#8919).
+        head = [] if getattr(node, "esbmc_unread_target", False) else [target_assign]
+        return head + unpack_assigns + [index_increment] + node.body
 
     def _create_index_increment(self, node, index_var="ESBMC_index"):
         """Create index increment statement with custom index variable name."""

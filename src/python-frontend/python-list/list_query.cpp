@@ -1047,8 +1047,9 @@ exprt python_list::build_count_index_list_call(
 
   exprt element_arg;
   if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
@@ -1096,8 +1097,9 @@ exprt python_list::build_index_list_call(
 
   exprt element_arg;
   if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));
@@ -1161,8 +1163,9 @@ exprt python_list::build_index_range_list_call(
 
   exprt element_arg;
   if (
-    is_pointer_type(migrate_symbol_type(*elem_info.elem_symbol)) &&
-    type_utils::is_char_storage(elem_info.elem_symbol->get_type().subtype()))
+    const type2tc sym_type = migrate_symbol_type(*elem_info.elem_symbol);
+    is_pointer_type(sym_type) &&
+    type_utils::is_char_storage(to_pointer_type(sym_type).subtype))
     element_arg = build_symbol(*elem_info.elem_symbol);
   else
     element_arg = build_address_of(build_symbol(*elem_info.elem_symbol));

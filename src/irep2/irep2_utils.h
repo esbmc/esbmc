@@ -370,14 +370,30 @@ expr2tc gen_zero(const type2tc &type, bool array_as_array_of = false);
 
 /** Whether @p e is a table of addresses: a constant array, an array of one
  *  value or a `with` chain over either, whose elements are null or
- *  `(uintptr_t)&symbol`. */
-bool is_address_table(const expr2tc &e);
+ *  `(uintptr_t)&symbol`. With @p field, @p e is an array of struct literals
+ *  and the table is their member number @p field. */
+bool is_address_table(
+  const expr2tc &e,
+  std::optional<unsigned> field = std::nullopt);
 
 /** @p table, an address table, with its elements cast to @p pointer_type, or
  *  nil. A pointer cast of a read of it is the same read of this table, so no
  *  integer-to-pointer chain is needed (plan section 16, Q6). */
+expr2tc address_table_as_pointers(
+  const type2tc &pointer_type,
+  const expr2tc &table,
+  std::optional<unsigned> field = std::nullopt);
+
+/** The `t[i]` of @p e, either `t[i]` or `t[i].m`, with @p field set to the
+ *  number of `m` in the struct elements of `t` for the second form. Null when
+ *  @p e has neither shape. */
+const index2t *
+address_table_index_read(const expr2tc &e, std::optional<unsigned> &field);
+
+/** @p e, a read of an address table, as the same read of the table of
+ *  pointers, or nil. */
 expr2tc
-address_table_as_pointers(const type2tc &pointer_type, const expr2tc &table);
+address_table_read_as_pointers(const type2tc &pointer_type, const expr2tc &e);
 
 /** Build the canonical one value of @p type. Defined for bool, BV
  *  (any width), fixedbv, floatbv. Aborts on aggregate types — "one"

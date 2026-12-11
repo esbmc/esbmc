@@ -1,5 +1,6 @@
 #include <goto-programs/goto_check.h>
 #include <cctype>
+#include <unordered_map>
 #include <util/lang/c_builtins.h>
 #include <util/lang/c_expr2string.h>
 #include <util/lang/c_types.h>
@@ -154,7 +155,8 @@ protected:
 
   expr2tc build_python_is_none_check(const expr2tc &value_expr) const;
 
-  bool python_should_skip_type_assertion(const typet &annotated_type) const;
+  /// The Optional struct @p value_expr is, or points to, or nil.
+  expr2tc python_optional_struct(const expr2tc &value_expr) const;
 
   typet resolve_python_effective_type(const typet &annotated_type) const;
 
@@ -169,6 +171,9 @@ protected:
 
   goto_programt new_code;
   std::set<expr2tc> assertions;
+  /// A divisor that every way into the current instruction has tested
+  /// nonzero, or nil.
+  expr2tc nonzero_divisor;
 
   bool disable_bounds_check;
   bool disable_pointer_arith_check;
@@ -202,6 +207,9 @@ void goto_checkt::div_by_zero_check(
     side_2 = to_div2t(expr).side_2;
   else
     side_2 = to_modulus2t(expr).side_2;
+
+  if (side_2 == nonzero_divisor)
+    return;
 
   expr2tc zero = gen_zero(side_2->type);
   assert(!is_nil_expr(zero));
@@ -949,6 +957,23 @@ expr2tc goto_checkt::build_python_type_assertion(
   const expr2tc &value_expr,
   const symbolt &symbol) const
 {
+  // An Optional[T] holds its T in `value`; the struct itself is no T.
+  const expr2tc optional = python_optional_struct(value_expr);
+  expr2tc held = value_expr;
+  if (!is_nil_expr(optional))
+  {
+    const type2tc followed = ns.follow(optional->type);
+    const unsigned value =
+      *struct_union_get_component_number(followed, "value");
+    held =
+      member2tc(to_struct_type(followed).members[value], optional, "value");
+    // A literal casts its value to T; check the value as written.
+    if (is_constant_struct2t(optional))
+      held = to_constant_struct2t(optional).datatype_members[value];
+    if (is_constant_struct2t(optional) && is_typecast2t(held))
+      held = to_typecast2t(held).from;
+  }
+
   std::vector<expr2tc> checks;
   bool allow_none = false;
   for (const auto &annot_type : symbol.python_annotation_types)
@@ -959,7 +984,7 @@ expr2tc goto_checkt::build_python_type_assertion(
       continue;
     }
 
-    expr2tc check = build_python_isinstance_check(value_expr, annot_type);
+    expr2tc check = build_python_isinstance_check(held, annot_type);
     if (!is_nil_expr(check))
       checks.push_back(check);
   }
@@ -984,7 +1009,7 @@ expr2tc goto_checkt::build_python_isinstance_check(
   const expr2tc &value_expr,
   const typet &annotated_type) const
 {
-  if (python_should_skip_type_assertion(annotated_type))
+  if (should_skip_type_assertion(annotated_type))
     return expr2tc();
 
   typet effective = resolve_python_effective_type(annotated_type);
@@ -995,69 +1020,40 @@ expr2tc goto_checkt::build_python_isinstance_check(
   return isinstance2tc(value_expr, type_operand);
 }
 
+static bool is_optional_struct(const type2tc &type)
+{
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().rfind("tag-Optional_", 0) == 0;
+}
+
+expr2tc goto_checkt::python_optional_struct(const expr2tc &value_expr) const
+{
+  const type2tc resolved_type = ns.follow(value_expr->type);
+  if (is_optional_struct(resolved_type))
+    return value_expr;
+  if (!is_pointer_type(resolved_type))
+    return expr2tc();
+  const type2tc subtype = ns.follow(to_pointer_type(resolved_type).subtype);
+  return is_optional_struct(subtype) ? dereference2tc(subtype, value_expr)
+                                     : expr2tc();
+}
+
 expr2tc goto_checkt::build_python_is_none_check(const expr2tc &value_expr) const
 {
   const type2tc &original_type = value_expr->type;
   type2tc resolved_type = ns.follow(original_type);
 
-  auto is_optional_struct = [](const type2tc &type) -> bool {
-    if (!is_struct_type(type))
-      return false;
-
-    const struct_type2t &struct_type = to_struct_type(type);
-    const std::string &tag = struct_type.name.as_string();
-    return tag.rfind("tag-Optional_", 0) == 0;
-  };
-
-  if (is_optional_struct(resolved_type))
-    return member2tc(get_bool_type(), value_expr, "is_none");
+  const expr2tc optional = python_optional_struct(value_expr);
+  if (!is_nil_expr(optional))
+    return member2tc(get_bool_type(), optional, "is_none");
 
   if (is_pointer_type(resolved_type))
-  {
-    const type2tc &subtype = to_pointer_type(resolved_type).subtype;
-    type2tc followed_subtype = ns.follow(subtype);
-    if (is_optional_struct(followed_subtype))
-    {
-      expr2tc deref = dereference2tc(followed_subtype, value_expr);
-      return member2tc(get_bool_type(), deref, "is_none");
-    }
-
-    expr2tc null_expr = gen_zero(original_type);
-    return equality2tc(value_expr, null_expr);
-  }
+    return equality2tc(value_expr, gen_zero(original_type));
 
   if (resolved_type == migrate_type(none_type()))
     return gen_true_expr();
 
   return expr2tc();
-}
-
-bool goto_checkt::python_should_skip_type_assertion(
-  const typet &annotated_type) const
-{
-  if (annotated_type.is_nil() || annotated_type.id().empty())
-    return true;
-
-  // Empty type represents unknown/unsupported annotation (e.g., Any, invalid or
-  // unresolved types). We cannot sensibly build an isinstance check for this,
-  // and attempting to do so leads to gen_zero on an empty type, which fails.
-  if (annotated_type.id() == "empty")
-    return true;
-
-  if (
-    annotated_type.id() == "pointer" &&
-    annotated_type.subtype().id() == "empty")
-    return true;
-
-  if (annotated_type.id() == "struct")
-  {
-    const struct_typet &struct_type = to_struct_type(annotated_type);
-    const std::string &tag = struct_type.tag().as_string();
-    if (tag.rfind("tag-Optional_", 0) == 0)
-      return true;
-  }
-
-  return false;
 }
 
 typet goto_checkt::resolve_python_effective_type(
@@ -1584,8 +1580,76 @@ static goto_programt::instructionst::iterator skip_inductive_step(
   return it;
 }
 
+using incoming_jumpst = std::unordered_map<
+  const goto_programt::instructiont *,
+  std::vector<const goto_programt::instructiont *>>;
+
+/// The jumps into each instruction of a Python @p program; none otherwise.
+static incoming_jumpst incoming_jumps(const goto_programt &program)
+{
+  incoming_jumpst jumps;
+  if (config.language.lid != language_idt::PYTHON)
+    return jumps;
+  for (const goto_programt::instructiont &i : program.instructions)
+    if (i.is_goto())
+      for (const goto_programt::targett &t : i.targets)
+        jumps[&*t].push_back(&i);
+  return jumps;
+}
+
+/// `d` of a jump guard `!(d == 0)` or `d != 0`, or nil.
+static expr2tc nonzero_operand(const expr2tc &guard)
+{
+  expr2tc side_1, side_2;
+  if (is_notequal2t(guard))
+  {
+    side_1 = to_notequal2t(guard).side_1;
+    side_2 = to_notequal2t(guard).side_2;
+  }
+  else if (is_not2t(guard) && is_equality2t(to_not2t(guard).value))
+  {
+    side_1 = to_equality2t(to_not2t(guard).value).side_1;
+    side_2 = to_equality2t(to_not2t(guard).value).side_2;
+  }
+  else
+    return expr2tc();
+  if (is_false(side_2))
+    return side_1;
+  return is_false(side_1) ? side_2 : expr2tc();
+}
+
+/// The divisor that every jump into @p it tests nonzero, when nothing falls
+/// through into it, or nil. The Python frontend lowers a division to
+/// `IF !(d == 0) THEN GOTO it`, a ZeroDivisionError raise ending in a jump, and
+/// the division at `it`; its C division-by-zero claim cannot fail (#10455).
+static expr2tc guarded_divisor(
+  goto_programt::const_targett it,
+  const goto_programt &program,
+  const incoming_jumpst &jumps)
+{
+  const auto found = jumps.find(&*it);
+  if (found == jumps.end() || it == program.instructions.begin())
+    return expr2tc();
+  const goto_programt::instructiont &previous = *std::prev(it);
+  if (!previous.is_goto() || !is_true(previous.guard))
+    return expr2tc();
+  expr2tc divisor;
+  for (const goto_programt::instructiont *jump : found->second)
+  {
+    // A jump that claims were inserted before has moved; its node holds them.
+    if (!jump->is_goto())
+      return expr2tc();
+    const expr2tc tested = nonzero_operand(jump->guard);
+    if (is_nil_expr(tested) || (!is_nil_expr(divisor) && tested != divisor))
+      return expr2tc();
+    divisor = tested;
+  }
+  return divisor;
+}
+
 void goto_checkt::goto_check(goto_programt &goto_program)
 {
+  const incoming_jumpst jumps = incoming_jumps(goto_program);
   const goto_programt::instructionst::iterator end =
     goto_program.instructions.end();
   // Not a ranged loop because we need it to be an iterator :/
@@ -1599,6 +1663,7 @@ void goto_checkt::goto_check(goto_programt &goto_program)
 
     new_code.clear();
     assertions.clear();
+    nonzero_divisor = guarded_divisor(it, goto_program, jumps);
 
     check(i.guard, loc);
 

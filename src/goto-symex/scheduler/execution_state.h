@@ -323,11 +323,11 @@ public:
   /** Like get_dynamic_counter, but with nondet symbols. */
   unsigned int &get_nondet_counter() override;
 
-  /** Zero the dynamic-object counter. Called once per exploration from
-   *  reachability_treet::setup_for_new_explore -- never from this class's
-   *  constructor, which the reachability tree runs per interleaving and where
-   *  a reset would mint colliding object names (R15). */
-  static void reset_dynamic_counter();
+  /** Set the dynamic-object counter, zero by default. Called once per
+   *  exploration from reachability_treet::setup_for_new_explore -- never from
+   *  this class's constructor, which the reachability tree runs per
+   *  interleaving and where a reset would mint colliding object names (R15). */
+  static void reset_dynamic_counter(unsigned value = 0);
 
   /**
    *  Fetch name of current execution guard.
@@ -560,6 +560,10 @@ public:
    *  it was not one. */
   void share_heap_object(const irep_idt &heap);
 
+  /** --partial-order: share the heap objects \p value may point to, as it is
+   *  stored in an event object where another thread can load it (#11730). */
+  void share_stored_heap_objects(const expr2tc &value);
+
   /** --partial-order: if \p instruction is a pthread_create whose argument
    *  is a pointer, share the heap objects it may point to. Aborts if it may
    *  point to anything but null, a heap object or an event object. */
@@ -586,6 +590,14 @@ public:
   /** --partial-order: the shared globals, at L0, that dereferencing \p ptr
    *  may reach. */
   std::set<expr2tc> shared_pointees(const expr2tc &ptr);
+
+  /** Whether \p ptr, renamed, points into \p object. */
+  expr2tc points_to(const expr2tc &ptr, const expr2tc &object);
+
+  /** When an access through one of \p pointers reaches \p object, or nil
+   *  if one of them is nil, an access that always reaches it. */
+  expr2tc
+  reached_through(const std::vector<expr2tc> &pointers, const expr2tc &object);
 
   /** --partial-order: the element or field \p part of a shared global, with
    *  its indices renamed, or nil if \p part is the whole object. A part

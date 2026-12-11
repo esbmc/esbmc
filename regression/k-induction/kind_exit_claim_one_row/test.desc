@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --max-k-step 5
+^\*\* 0 of 2 properties failed, 2 passed$
+^VERIFICATION SUCCESSFUL$

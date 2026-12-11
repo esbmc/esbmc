@@ -951,6 +951,7 @@ public:
   convert_bitcast_to_struct(const expr2tc &from, const type2tc &to_type);
   smt_astt
   convert_int_mode_bitcast_to_bv(const expr2tc &from, const type2tc &to_type);
+  smt_astt int_mode_fp_bits(const expr2tc &from);
   /** Flatten a pointer to the machine representation a bitcast reinterprets,
    *  and rebuild it from one; see the comment on the definitions in
    *  smt_bitcast.cpp. */
@@ -1099,8 +1100,19 @@ public:
   void track_pointer_provenance();
   void note_pointer_provenance(const expr2tc &lhs, const expr2tc &rhs);
 
-  /** Operand pairs of every division seen by note_division_operands. */
-  std::set<std::pair<expr2tc, expr2tc>> divided_operand_pairs;
+  struct operand_pair_hash
+  {
+    size_t operator()(const std::pair<expr2tc, expr2tc> &p) const
+    {
+      size_t seed = p.first.crc();
+      esbmct::hash_combine(seed, p.second.crc());
+      return seed;
+    }
+  };
+  /** Operand pairs of every division seen by note_division_operands. Hashed:
+   *  ordering them by expr2t::lt walked each operand tree per comparison. */
+  std::unordered_set<std::pair<expr2tc, expr2tc>, operand_pair_hash>
+    divided_operand_pairs;
   /** Assert that object @p obj_num overlaps none of the lower-numbered
    *  objects. A freeable one among @p registered is kept apart only while
    *  @p valid_objects, the `__ESBMC_alloc` version @p obj_num was registered
@@ -1403,6 +1415,10 @@ public:
    *  The read is a select, not the float itself, so fp_bits misses it. */
   std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
     stored_fp_bits;
+  /** fp_bits under --ir, keyed by the float's real and its width: a widening
+   *  cast keeps the real, but not the bits. Pruned on pop_ctx like fp_bits. */
+  std::map<std::pair<smt_astt, unsigned int>, std::pair<smt_astt, unsigned int>>
+    int_mode_fp_bits_of;
   /** The most flattens one rebuilt pointer is defined over; see
    *  decode_pointer_repr(). */
   static constexpr size_t max_rebuild_sources = 32;
