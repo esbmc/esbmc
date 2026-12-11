@@ -1295,11 +1295,62 @@ void execution_statet::record_shared_reads(
 }
 
 expr2tc
+execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
+{
+  // Symex does not propagate a pointer to a field into the callee it is
+  // passed to, so take the offset from the value set.
+  expr2tc ptr = to_dereference2t(root).value;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest dest;
+  cur_state->value_set.get_reference_set(dereference2tc(root->type, ptr), dest);
+  std::optional<BigInt> offset;
+  for (const expr2tc &obj : dest)
+  {
+    if (!is_object_descriptor2t(obj))
+      return expr2tc();
+    const object_descriptor2t &desc = to_object_descriptor2t(obj);
+    const expr2tc object = whole_object(desc.object);
+    if (
+      !is_symbol2t(object) ||
+      to_symbol2t(object).thename != to_symbol2t(pointee).thename)
+      continue;
+    if (
+      !is_constant_int2t(desc.offset) ||
+      (offset && *offset != to_constant_int2t(desc.offset).value))
+      return expr2tc();
+    offset = to_constant_int2t(desc.offset).value;
+  }
+  if (!offset)
+    return expr2tc();
+  const std::vector<std::string> paths =
+    member_paths_at_offset(pointee->type, *offset, root->type, ns);
+  if (paths.size() != 1 || paths[0].find('[') != std::string::npos)
+    return expr2tc();
+  expr2tc field = pointee;
+  std::istringstream names(paths[0].substr(1));
+  for (std::string name; std::getline(names, name, '.');)
+  {
+    const std::optional<unsigned int> n =
+      is_struct_type(field->type)
+        ? struct_union_get_component_number(field->type, name)
+        : std::nullopt;
+    if (!n)
+      return expr2tc();
+    field = member2tc(to_struct_type(field->type).members[*n], field, name);
+  }
+  return field;
+}
+
+expr2tc
 execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
 {
-  if (
-    is_nil_expr(pointee) || !is_dereference2t(root) ||
-    !is_array_type(pointee->type))
+  if (is_nil_expr(pointee) || !is_dereference2t(root))
+    return expr2tc();
+  // A pointer into a struct, as `&t->tid` passed to pthread_create, names
+  // the field at its offset.
+  if (is_struct_type(pointee->type) && root->type != pointee->type)
+    return pointee_field(root, pointee);
+  if (!is_array_type(pointee->type))
     return expr2tc();
   const type2tc &element = to_array_type(pointee->type).subtype;
   const BigInt size = type_byte_size(element);
