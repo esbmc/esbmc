@@ -6085,3 +6085,18 @@ still pass. Not run: SV-COMP, other solvers, the full regression suite, clang-fo
 Surveyed and left alone: the three single-character arms of `compare_constants_internal` (`converter_compare.cpp`). No
 Python source reached them in the 250 comparison-related tests and the single-character-literal tests probed, so a
 migration there could not be mutation-checked.
+
+## 154. The Python item-dunder `Any`-parameter argument test reads the IREP2 type (2026-12-11)
+
+`item_dunder_arg` (`converter_dunder.cpp`) passes an integer subscript to an unannotated (`Any`) `__getitem__` or
+`__setitem__` parameter by value. The test was `type().is_signedbv() || type().is_unsignedbv()`; it is now
+`is_bv_type(migrate_type(..))`, the same two type ids. It is reached only when the receiver's class is not named by the
+AST, as in `boxes[0][3]` with `boxes` a list of instances.
+
+Evidence, Z3: `dunder_getitem_any_param{,_fail}` check the verdicts; `dunder_getitem_any_param_dispatch` pins the call
+`x=__getitem__(.., (void *)3)` through `--goto-functions-only`. The 110 python tests that mention `__getitem__` or
+`__setitem__` pass.
+
+Mutation check: negating the guard makes the dispatch throw "subscripting an instance of class 'A' is not supported
+here", so all three new tests fail. Not run: SV-COMP, other solvers, the full python label (it ran out of memory here),
+clang-format 23 (local is 18).
