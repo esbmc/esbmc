@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-10, R157 fixed, Q6 subtracted offset folded, its lower bound added; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-11, Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14326,6 +14326,70 @@ byte-identical for both kinds. `ctest -R` over `q1_`, `q3_`, `q5_`,
 What is left of Q5 is the simplify and rename walks of the merged value, which
 only item 2's word store removes. Not done: item 2, Bitwuzla, SV-COMP, the
 Mode C proof.
+
+**The read walked the shared initialiser once per arm (2026-12-10, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`5f9bfefa5`).** The read alone (`s9785_probe.py --stores 0`) was still
+superlinear. `--program-only` at M = 4 shows each of its arms reading
+`member(index(ports, div), mK)` with `ports` renamed to its constant
+initialiser, one node shared by every arm, and gdb samples put the time in one
+`simplify` of the rhs descending the arm chain. `simplify` walked that M-member
+constant once per reference: Θ(M) per arm. `expr2t::simplify` now memoises the
+result for a constant struct, array, array-of, vector or union operand for the
+length of the outermost call, by node, each entry holding its key. The
+2026-12-06 memo was the same idea, measured on the eight-store probe, where the
+read is a small share. "Symex completed", `--no-pointer-check
+--no-bounds-check --no-align-check --no-slice --unwind 1 --smt-formula-only`,
+three runs each, before / after: read alone `arr` M = 512 / 1024 / 2048 0.36 to
+0.38 / 1.01 to 1.06 / 4.38 to 4.44 s and 0.24 to 0.25 / 0.55 to 0.64 / 1.51 to
+1.61 s; `int` M = 1024 / 2048 0.20 to 0.21 / 0.67 to 0.69 s and 0.14 to 0.15 /
+0.35 to 0.45 s. Eight stores at M = 512: `int` 0.77 to 0.81 s both, `arr` 4.95
+to 5.01 / 4.60 to 4.74 s. The `--output` SMT-LIB text is byte-identical at
+M = 256 (read alone) and M = 128 (eight stores) for both kinds. The read still
+grows about x2.7 per doubling; callgrind at M = 512 / 1024 puts the growth in
+allocation and in `type2t::cmp` of equal, distinct M-member struct types under
+the type-size cache, as the 2026-12-02 entry found. `q5_shared_table_read{,_fail}`
+pin the verdicts of a nondet-offset read of a constant table and pass on master
+and with the change. `ctest -R` over `q5_`, `q6_`, `struct_arm`,
+`intptr_struct`, `array_of`, `constant_struct` 107/107; a wider set over
+`union`, `member`, `simplif`, `byte_update`, `q1_`, `q3_`, `github_9221` fails
+only `github_8692_bitint_member_32`, `github_8694_32bit_member_offset` and
+`tuple_const_array_{member_reads,struct_member}{,_fail}`, which fail with the
+master binary too. The `simplify2t`, `simplification_equivalence`,
+`value-set-union` and `loop-members` unit tests pass. `ctest -L 'esbmc/'`, cut
+at the 10-minute cap after 1,128 tests, fails only the four tests the entry
+above records. No growth gate: the formula does not change. Not done: item 2,
+Bitwuzla, SV-COMP, the Mode C proof of the new branch.
+
+**The record-size cache compared every member on a hit (2026-12-11, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`87519aa6e`).** Callgrind of the read alone (`s9785_probe.py --stores 0`, `arr`
+M = 1024, flags of the 2026-12-08 entry) puts 0.42 G of 8.9 G instructions
+(4.8%; 14% of symex) in `generic_cmp_type<struct_type2t>`, reached from 2,078
+`record_sizes` lookups: the probe asks for the size of a struct type node that
+is equal to the cached key but not the same node, so each hit compares all M
+members. That is the 2026-12-02 entry's `type2t::cmp` growth. `type_byte_size.cpp`
+now looks a record type up by node first (`record_sizes_by_node`, each entry
+holding its node), and falls back to the structural lookup once per node.
+Symex instructions (callgrind `--toggle-collect=goto_symext::symex_step*`),
+before / after: read alone `arr` M = 1024 / 2048 3.05 / 7.45 G and 2.62 / 5.78 G
+(-14% / -22%, growth per doubling x2.45 to x2.20); `int` M = 2048 1.86 / 1.49 G
+(-20%); eight stores `arr` M = 512 13.67 / 12.72 G (-7%). "Symex completed",
+three runs each, read alone `arr` M = 2048: 1.06 to 1.35 / 0.90 to 1.07 s;
+smaller sizes move inside noise. Peak RSS is unchanged (261 MB at `arr`
+M = 2048, 469 / 470 MB on the eight-store probe). The `--output` SMT-LIB text is
+byte-identical for both kinds at M = 128 (eight stores) and M = 512 (read
+alone). `ctest -R` over `q5_`, `q6_`, `struct_arm`, `intptr_struct`,
+`github_9221`, `byte_update`, `union`, `sizeof`, `offsetof`, `member_offset`,
+`packed`, `bitfield`: of 328, two fail, `github_8694_32bit_member_offset`
+(this build has no 32-bit libc, so master fails it too) and the unbuilt
+`value-set-union` unit test.
+`type_byte_size_test` passes. `ctest -L 'esbmc/' -j4`, cut at the 10-minute cap
+after 1,129 tests, fails `02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs` and `gcc_popcount_01`, which fail with the master
+binary too, and `github_8694_32bit_member_offset`. No growth gate: the formula
+does not change. Not done: item 2, Bitwuzla, SV-COMP, the Mode C proof of the
+new branch.
 
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 

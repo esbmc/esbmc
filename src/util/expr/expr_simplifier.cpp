@@ -2,6 +2,7 @@
 #include <limits>
 #include <optional>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include <util/arith/arith_tools.h>
@@ -62,6 +63,56 @@ static expr2tc resimplify_rewrite(
   return is_nil_expr(resimplified) ? top : resimplified;
 }
 
+namespace
+{
+/** Simplified constant aggregates, live for one outermost simplify() call. An
+ *  aggregate shared by many subterms, such as a struct initialiser read at a
+ *  nondet member through one arm per member, is otherwise walked once per
+ *  reference. Each entry holds its key, so no address is reused while the
+ *  table is live. */
+struct aggregate_memot
+{
+  std::unordered_map<const expr2t *, std::pair<expr2tc, expr2tc>> by_node[2];
+  unsigned depth = 0;
+};
+thread_local aggregate_memot aggregate_memo;
+
+struct aggregate_memo_scopet
+{
+  aggregate_memo_scopet()
+  {
+    ++aggregate_memo.depth;
+  }
+  ~aggregate_memo_scopet()
+  {
+    if (--aggregate_memo.depth == 0)
+    {
+      aggregate_memo.by_node[0].clear();
+      aggregate_memo.by_node[1].clear();
+    }
+  }
+};
+
+bool is_constant_aggregate(const expr2tc &e)
+{
+  return is_constant_struct2t(e) || is_constant_array2t(e) ||
+         is_constant_array_of2t(e) || is_constant_vector2t(e) ||
+         is_constant_union2t(e);
+}
+
+expr2tc simplify_operand(const expr2tc &e, bool suppress_reassoc)
+{
+  if (!is_constant_aggregate(e))
+    return e->simplify(suppress_reassoc);
+  auto &table = aggregate_memo.by_node[suppress_reassoc];
+  if (auto hit = table.find(e.get()); hit != table.end())
+    return hit->second.second;
+  expr2tc result = e->simplify(suppress_reassoc);
+  table.emplace(e.get(), std::make_pair(e, result));
+  return result;
+}
+} // namespace
+
 expr2tc expr2t::simplify() const
 {
   return simplify(/*suppress_reassoc=*/false);
@@ -73,6 +124,7 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
   // API caller (e.g. simplify_no_reassoc): true means peephole-only
   // walk over the whole subtree, false means normal simplification.
   // It propagates unchanged into recursive simplify() calls below.
+  const aggregate_memo_scopet memo_scope;
   try
   {
     // Corner case! Don't even try to simplify address of's operands, might end
@@ -158,7 +210,7 @@ expr2tc expr2t::simplify(bool suppress_reassoc) const
 
       if (!is_nil_expr(e))
       {
-        tmp = e->simplify(suppress_reassoc);
+        tmp = simplify_operand(e, suppress_reassoc);
         if (!is_nil_expr(tmp))
           changed = true;
       }

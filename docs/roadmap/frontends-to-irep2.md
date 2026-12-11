@@ -5994,3 +5994,31 @@ expected verdicts. No new test: `list_extend_str_array{,_fail}` already reach th
 Mutation check: forcing the array arm false makes both `list_extend_str_array{,_fail}` report a `strlen` argument type
 mismatch (got array, expected pointer) instead of a verdict. Not run: SV-COMP, other solvers, the full suite, GOTO output
 diff, clang-format 23 (local is 18).
+
+## 148. The Python symbolic-size guard reads the IREP2 type (2026-12-10)
+
+`python_list::set_list_symbolic_size` returned early when the list expression was not a pointer, testing
+`list_expr.type().is_pointer()`. It now tests `is_pointer_type(migrate_type(list_expr.type()))`. The early return and the
+rest of the function are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; the seven Python regressions `github_6261_sized`, `github_9421{,_fail,_nondet,_step_zero_fail}`,
+`range35` and `range36-nondet` pass.
+
+Mutation check: inverting the guard fails `github_9421`, `github_9421_fail`, `github_9421_nondet` and `range36-nondet`.
+No new test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
+
+## 149. The Python str buffer-width helper reads the IREP2 type (2026-12-10)
+
+`str_buffer_width` (`list_mutation.cpp`), which gives the fixed width of a char-array `str` for the NUL-padded size chain in
+`python_list::get_list_element_info`, took a legacy `typet` and parsed the constant size string with `binary2integer`. It now
+takes the migrated symbol type and reads `array_size` as a `constant_int2t`; any other size still gives 0. The ITE chain it
+feeds is still built as legacy `exprt`.
+
+Evidence, Z3: unit tests 1058/1058; `list_str_buffer_width{,_fail}` are new (a `input()` string appended to a list, then
+`count`, under `--no-unwinding-assertions --unwind 3`).
+
+Mutation check: making the helper always return 0 turns `list_str_buffer_width_fail` into a false `VERIFICATION SUCCESSFUL`
+(the `strlen` fallback is cut short by the unwind bound, the `github_3560_2_fail` failure mode). None of the 35
+`github_3560*`, `list_in*`, `list_contains*`, `tuple_*`, `github_5571*` and `github_10376*` tests noticed it, which is why the
+pair was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary, clang-format 23
+(local is 18; the touched hunks were formatted by hand).
