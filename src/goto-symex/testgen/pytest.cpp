@@ -1556,11 +1556,7 @@ void pytest_generator::generate_single(
 
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
-      if (
-        var_name.empty() || var_name == "nondet_str" ||
-        var_name == "nondet_list" || var_name == "nondet_dict" ||
-        var_name == "nondet_int" || var_name == "nondet_float" ||
-        var_name == "nondet_bool")
+      if (is_generic_input_name(var_name))
       {
         // Generic nondet name - use argN format
         final_var_name = "arg" + std::to_string(current_param_names.size());
