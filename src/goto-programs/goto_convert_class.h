@@ -52,15 +52,11 @@ protected:
   void new_name(symbolt &symbol);
 
   symbolt &new_tmp_symbol(const typet &type);
-  symbolt &new_cftest_symbol(const typet &type);
 
   //
   // side effect removal
   //
   void make_temp_symbol(exprt &expr, goto_programt &dest);
-
-  // this produces if(guard) dest;
-  void guard_program(const guard2tc &guard, goto_programt &dest);
 
   void remove_sideeffects(
     exprt &expr,
@@ -84,8 +80,6 @@ protected:
   // (__ESBMC_requires / __ESBMC_ensures), hoisting side effects (e.g.
   // __ESBMC_old()) only at the leaves so no conjunct is dropped (#6298).
   void flatten_contract_clause(exprt &clause, goto_programt &dest);
-
-  void address_of_replace_objects(exprt &expr, goto_programt &dest);
 
   bool rewrite_vla_decl(typet &var_type, goto_programt &dest);
   bool rewrite_vla_decl_size(exprt &size, goto_programt &dest);
@@ -658,22 +652,12 @@ protected:
     std::size_t expr_arg);
 
   // some built-in functions
-  void do_abort(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
   void do_atomic_begin(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,
     goto_programt &dest);
   void do_atomic_end(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
-  void do_create_thread(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,
