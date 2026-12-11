@@ -9443,9 +9443,6 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigenvalues(m);
   if (svd_values_only() && svd_flag("hermitian", false))
   {
-    if (m.size() != m[0].size())
-      return raise_linalg_fault(
-        "LinAlgError", "Last 2 dimensions of the array must be square");
     std::vector<std::vector<double>> effective = m;
     for (std::size_t i = 0; i < m.size(); ++i)
       for (std::size_t j = i + 1; j < m.size(); ++j)
