@@ -972,27 +972,12 @@ void runtime_encoded_equationt::convert(
     mode == assertion_modet::Violated &&
     "runtime_encoded_equationt::convert supports only the default mode");
 
-  // Passes such as the --partial-order memory model splice constraints in
-  // front of the steps symex already encoded. They constrain fresh symbols,
-  // so asserting them outright equals assuming them in every claim.
-  for (auto it = SSA_steps.begin();
-       cvt_progress != SSA_steps.end() && it != cvt_first;
-       ++it)
-  {
-    ::convert_internal_step(
-      ns,
-      ssa_trace,
-      ssa_smt_trace,
-      output_count,
-      conv,
-      solver_state->states.back(),
-      *it,
-      assertion_modet::Violated);
-    if (it->is_assume() && !it->ignore)
-      smt_conv.assert_expr(it->cond);
-  }
-  if (cvt_progress != SSA_steps.end())
-    cvt_first = SSA_steps.begin();
+  // The --partial-order memory model splices its constraints in front of the
+  // steps symex made, so it rejects every flag that flushes during symex
+  // (#11196); a step spliced before the flushed ones would be dropped.
+  assert(
+    (cvt_progress == SSA_steps.end() || cvt_first == SSA_steps.begin()) &&
+    "a step was spliced in front of the steps already encoded");
 
   // Don't actually convert. We've already done most of the conversion by now
   // (probably), instead flush all unconverted instructions. We don't push
