@@ -43,7 +43,8 @@ may start with that exception recorded.**
 > Phase 3, SV-COMP (§8.65, master `06690fbb02`, 900 s, one run per side): no
 > verdict flips and the incorrect count stays 22; 42 tasks solved off and 28
 > solved on at the limit (net -14 correct, all `false`), so the gate stays
-> unmet until that is shown to be noise.
+> unmet until that is shown to be noise. Run singly (§8.66, 53 tasks, one core
+> each), the flag solves 29 and no flag 30: net -1, no verdict flip.
 > Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
 > on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
 > code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
@@ -3499,3 +3500,37 @@ this run. The completeness half is not shown: the flag solves 14 fewer
 tasks at the limit, and one run per side cannot separate that from noise.
 SV-COMP stays unmet until a repeat of the "on" side, or the 14 net losses
 are run singly, shows they are noise.
+
+### 8.66 Phase 3: the 53 changed SV-COMP tasks run again, flag off and on
+
+The 53 `unreach-call` tasks whose status differed between the two runs of
+§8.65 were run as a custom set, one core per task, 900 s, `-s kinduction`, on
+the branch `feat/field-sensitive-ssa-phase3-svcomp-rerun` (`c08131acc2`),
+which builds the same ESBMC for both sides. Without the flag:
+https://github.com/esbmc/esbmc/actions/runs/48486602036. With
+`--field-sensitive-ssa` in `ESBMC_OPTS` (the job log prints it):
+https://github.com/esbmc/esbmc/actions/runs/48486605146. Statuses are from the
+`run-benchexec` job logs; the result artifacts are not downloadable from the
+sandbox.
+
+| | off | on |
+|---|---|---|
+| solved | 30 | 29 |
+| `TIMEOUT` | 23 | 24 |
+
+- 25 tasks are solved on both sides and 19 time out on both. No task solved on
+  both sides has a different verdict.
+- On only: `gcd_4+newton_2_5` (893.5 s) and the three `btor2c-lazyMod`
+  tasks `lamport.6.prop1-func-interl`, `peg_solitaire.6.prop1-back-serstep`
+  and `peg_solitaire.6.prop1-func-interl`.
+- Off only: `Problem06_label24`, `04_fuzzle_60x60` (898.0 s),
+  `hardness_wrappers_wrapper_ap_file-128`, `hardness_wrappers_wrapper_ap_file-52`
+  and `shift_register_top_w8_d16_e0`.
+- Nine tasks swap sides between two runs of the same binary pair, and the
+  swap goes both ways: net -1 here against -14 in §8.65. The set was selected
+  for differing in the first runs, so this bounds the §8.65 loss as noise
+  of that size; it does not repeat the 30457 tasks that agreed.
+
+Gate status: the completeness half of §8.65 ("shown to be noise") holds on
+this set. The Phase 2 timing exception stays: 334 tasks took more than twice as
+long and more than 10 s with the flag in §8.65, and that was not rerun.
