@@ -711,6 +711,54 @@ class LoopMixin:
         return isinstance(elt, ast.Constant) or (isinstance(elt, ast.UnaryOp) and isinstance(
             elt.op, (ast.UAdd, ast.USub)) and isinstance(elt.operand, ast.Constant))
 
+    _SCALAR_LITERAL_TYPES = ("int", "float", "bool", "str")
+
+    def _scalar_constant_type(self, elt):
+        """The type name of @p elt when it is an int, float, bool or str
+        constant, else None."""
+        if not self._is_constant_element(elt):
+            return None
+        value = elt.value if isinstance(elt, ast.Constant) else elt.operand.value
+        name = type(value).__name__
+        return name if name in self._SCALAR_LITERAL_TYPES else None
+
+    def _literal_member_annotation(self, member):
+        """The annotation of @p member of a tuple literal: a scalar constant, a
+        list of constants of one scalar type, or such a tuple; else None."""
+        if isinstance(member, ast.Tuple):
+            return self._tuple_literal_annotation(member)
+        if isinstance(member, ast.List):
+            names = {self._scalar_constant_type(e) for e in member.elts}
+            if len(names) != 1 or None in names:
+                return None
+            return ast.Subscript(value=ast.Name(id="list", ctx=ast.Load()),
+                                 slice=ast.Name(id=names.pop(), ctx=ast.Load()),
+                                 ctx=ast.Load())
+        name = self._scalar_constant_type(member)
+        return ast.Name(id=name, ctx=ast.Load()) if name else None
+
+    def _tuple_literal_annotation(self, elt):
+        """``tuple[A, B, ...]`` for a tuple literal every member of which
+        _literal_member_annotation types, else None. A list in the tuple then
+        keeps its element type through the unpacking of a loop variable bound
+        to it (#10234)."""
+        if not isinstance(elt, ast.Tuple) or not elt.elts:
+            return None
+        members = [self._literal_member_annotation(m) for m in elt.elts]
+        if None in members:
+            return None
+        return ast.Subscript(value=ast.Name(id="tuple", ctx=ast.Load()),
+                             slice=ast.Tuple(elts=members, ctx=ast.Load()),
+                             ctx=ast.Load())
+
+    @staticmethod
+    def _bind(name, value, annotation):
+        """`name: annotation = value`, or `name = value` without an annotation."""
+        target = ast.Name(id=name, ctx=ast.Store())
+        if annotation is None:
+            return ast.Assign(targets=[target], value=value)
+        return ast.AnnAssign(target=target, annotation=annotation, value=value, simple=1)
+
     def _unroll_list_literal_for(self, node, list_literal):
         """Unroll `for` over a tracked list literal variable into straight-line code.
 
@@ -741,29 +789,21 @@ class LoopMixin:
                 temp_name = f"__esbmc_unrolled_item_{counter}_{idx}"
                 temp_names.append(temp_name)
                 if not any(isinstance(n, ast.Call) for n in ast.walk(elt)):
-                    snap_assign = ast.Assign(
-                        targets=[ast.Name(id=temp_name, ctx=ast.Store())],
-                        value=copy.deepcopy(elt),
-                    )
+                    snap_assign = self._bind(temp_name, copy.deepcopy(elt),
+                                             self._tuple_literal_annotation(elt))
                 else:
                     # Read the bound list: re-evaluating the element would
                     # repeat its calls (#8416). Inference types `xs[i]` as it
                     # would a user-written read, but refuses a literal mixing
                     # constants with other elements, so annotate that one Any,
                     # as the generic iteration path does.
-                    snap_assign = ast.Assign(
-                        targets=[ast.Name(id=temp_name, ctx=ast.Store())],
-                        value=ast.Subscript(value=ast.Name(id=node.iter.id, ctx=ast.Load()),
-                                            slice=ast.Constant(value=idx),
-                                            ctx=ast.Load()),
-                    )
-                    if any(map(self._is_constant_element, list_literal.elts)):
-                        snap_assign = ast.AnnAssign(
-                            target=snap_assign.targets[0],
-                            annotation=ast.Name(id="Any", ctx=ast.Load()),
-                            value=snap_assign.value,
-                            simple=1,
-                        )
+                    mixed = any(map(self._is_constant_element, list_literal.elts))
+                    snap_assign = self._bind(
+                        temp_name,
+                        ast.Subscript(value=ast.Name(id=node.iter.id, ctx=ast.Load()),
+                                      slice=ast.Constant(value=idx),
+                                      ctx=ast.Load()),
+                        ast.Name(id="Any", ctx=ast.Load()) if mixed else None)
                 self.ensure_all_locations(snap_assign, node)
                 unrolled.append(snap_assign)
 
@@ -781,18 +821,9 @@ class LoopMixin:
                 # zero type-id, so a later attribute access on a read-back
                 # element dereferences an invalid pointer (#4805).
                 elem_class = self._element_instance_class(elt)
-                if elem_class:
-                    target_assign = ast.AnnAssign(
-                        target=ast.Name(id=node.target.id, ctx=ast.Store()),
-                        annotation=ast.Name(id=elem_class, ctx=ast.Load()),
-                        value=rhs,
-                        simple=1,
-                    )
-                else:
-                    target_assign = ast.Assign(
-                        targets=[ast.Name(id=node.target.id, ctx=ast.Store())],
-                        value=rhs,
-                    )
+                elem_ann = (ast.Name(id=elem_class, ctx=ast.Load())
+                            if elem_class else self._tuple_literal_annotation(elt))
+                target_assign = self._bind(node.target.id, rhs, elem_ann)
             else:
                 # Tuple/list unpacking: keep the RHS as the original literal so
                 # the converter's tuple-unpacking path can still extract elts.
