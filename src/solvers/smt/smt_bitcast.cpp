@@ -650,7 +650,12 @@ smt_astt smt_solver_baset::convert_bitcast_to_fp(
     (is_signedbv_type(new_from) || is_unsignedbv_type(new_from)))
   {
     // Fall back to value-based conversion instead of bit-pattern conversion
-    smt_astt fp = convert_ast(typecast2tc(to_type, new_from));
+    // The two-argument typecast reads the global rounding mode, which symex
+    // never renamed here; round to nearest as the value conversion always has.
+    smt_astt fp = convert_ast(typecast2tc(
+      to_type,
+      new_from,
+      constant_int2tc(get_int32_type(), BigInt(ieee_floatt::ROUND_TO_EVEN))));
     int_mode_fp_bits_of.insert(
       {{fp, to_type->get_width()}, {convert_ast(new_from), ctx_level}});
     return fp;

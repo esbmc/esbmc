@@ -2710,41 +2710,36 @@ smt_astt smt_solver_baset::round_int_to_fp(
   unsigned int source_width,
   const expr2tc &rounding_mode)
 {
-  // Integers with |i| < 2^S are exactly representable (S is the total
-  // significand width). Above that, binade [2^(S-1+k), 2^(S+k)) has ulp 2^k
-  // and the rounded value is found exactly with SMT integer div/mod.
+  // Binade [2^(S-1+k), 2^(S+k)) has ulp 2^k, S the significand width. A
+  // source wider than S is rounded exactly within its width and enclosed
+  // within one ulp beyond it, where an int-encoded value (Python's int) goes.
   const unsigned int S = fbv_type.fraction + 1;
+  const BigInt bias = power(BigInt(2), BigInt(fbv_type.exponent - 1)) - 1;
+  const unsigned int top_k = (bias - fbv_type.fraction).to_uint64();
+  const unsigned int max_k = std::min(source_width - S, top_k);
+
   if (source_width <= S)
     return mk_int2real(int_val);
-
-  // Under integer encoding the source is unbounded whatever its declared
-  // width, so every finite binade of the target is covered, up to 2^bias.
-  const BigInt bias = power(BigInt(2), BigInt(fbv_type.exponent - 1)) - 1;
-  const unsigned int max_k = (bias - fbv_type.fraction).to_uint64();
 
   smt_astt zero_i = mk_smt_int(BigInt(0));
   smt_astt is_neg = mk_lt(int_val, zero_i);
   smt_astt abs_val = mk_ite(is_neg, mk_neg(int_val), int_val);
-  smt_astt two = mk_smt_int(BigInt(2));
 
-  // A symbolic mode (fesetround) selects among all five at run time.
+  // A symbolic mode (fesetround on some paths) selects among all five.
   auto mode_is = [&](ieee_floatt::rounding_modet m) {
-    if (is_nil_expr(rounding_mode))
-      return mk_smt_bool(m == ieee_floatt::ROUND_TO_EVEN);
     if (is_constant_int2t(rounding_mode))
       return mk_smt_bool(to_constant_int2t(rounding_mode).value == BigInt(m));
     return mk_eq(convert_ast(rounding_mode), mk_smt_int(BigInt(m)));
   };
-  smt_astt rne = mode_is(ieee_floatt::ROUND_TO_EVEN);
+  smt_astt nearest = mk_or(
+    mode_is(ieee_floatt::ROUND_TO_EVEN), mode_is(ieee_floatt::ROUND_TO_AWAY));
   smt_astt rna = mode_is(ieee_floatt::ROUND_TO_AWAY);
-  smt_astt rup = mode_is(ieee_floatt::ROUND_TO_PLUS_INF);
-  smt_astt rdn = mode_is(ieee_floatt::ROUND_TO_MINUS_INF);
   // Whether a directed mode rounds the magnitude up, away from zero.
-  smt_astt directed_away =
-    mk_or(mk_and(rup, mk_not(is_neg)), mk_and(rdn, is_neg));
+  smt_astt directed_away = mk_or(
+    mk_and(mode_is(ieee_floatt::ROUND_TO_PLUS_INF), mk_not(is_neg)),
+    mk_and(mode_is(ieee_floatt::ROUND_TO_MINUS_INF), is_neg));
 
-  // abs = floor + rem with floor a multiple of ulp, the ulp of abs's binade;
-  // one implication per binade keeps every term linear.
+  // abs = q * ulp + rem; one implication per binade keeps every term linear.
   smt_sortt int_sort = mk_int_sort();
   smt_astt q = mk_fresh(int_sort, "ir_ieee::i2f_q::", nullptr);
   smt_astt rem = mk_fresh(int_sort, "ir_ieee::i2f_rem::", nullptr);
@@ -2760,7 +2755,7 @@ smt_astt smt_solver_baset::round_int_to_fp(
     const BigInt lo = power(BigInt(2), BigInt(S - 1 + k));
     const BigInt step = power(BigInt(2), BigInt(k));
     smt_astt in_binade = mk_le(mk_smt_int(lo), abs_val);
-    if (k < max_k)
+    if (k < top_k)
       in_binade = mk_and(in_binade, mk_lt(abs_val, mk_smt_int(lo * 2)));
     smt_astt step_expr = mk_smt_int(step);
     assert_ast(mk_implies(
@@ -2775,28 +2770,80 @@ smt_astt smt_solver_baset::round_int_to_fp(
   }
 
   smt_astt floor_val = mk_sub(abs_val, rem);
-  smt_astt floor_odd = mk_eq(mk_mod(q, two), mk_smt_int(BigInt(1)));
+  smt_astt floor_odd =
+    mk_eq(mk_mod(q, mk_smt_int(BigInt(2))), mk_smt_int(BigInt(1)));
   smt_astt nearest_up =
     mk_or(mk_gt(rem, half), mk_and(mk_eq(rem, half), mk_or(rna, floor_odd)));
   smt_astt up = mk_and(
-    mk_not(mk_eq(rem, zero_i)),
-    mk_ite(mk_or(rne, rna), nearest_up, directed_away));
-  smt_astt result_abs = mk_ite(up, mk_add(floor_val, ulp), floor_val);
+    mk_not(mk_eq(rem, zero_i)), mk_ite(nearest, nearest_up, directed_away));
+  smt_astt exact_abs = mk_ite(up, mk_add(floor_val, ulp), floor_val);
 
-  // Overflow, IEEE 754-2019 7.4: a magnitude that rounds past max_normal is
-  // infinite, except under a mode rounding it toward zero, which stops at
-  // max_normal. Past the top binade the cascade's result exceeds it too.
+  // Overflow, IEEE 754-2019 7.4: the nearest modes round to infinity from
+  // max_normal + ulp/2 on, a directed mode only away from zero; toward zero
+  // the magnitude stops at max_normal. Every result is an integer, so it is
+  // built in Int: the int-encoded narrowings stay cheap on an int2real.
   const BigInt max_normal =
     power(BigInt(2), bias + 1) - power(BigInt(2), bias - fbv_type.fraction);
-  smt_astt overflow = mk_lt(mk_smt_int(max_normal), result_abs);
-  smt_astt toward_zero = mk_and(mk_not(mk_or(rne, rna)), mk_not(directed_away));
-  smt_astt inf = fbv_type.fraction == 23 ? get_single_inf_sentinel()
-                                         : get_double_inf_sentinel();
-  smt_astt magnitude = mk_ite(
-    overflow,
-    mk_ite(toward_zero, mk_smt_real(integer2string(max_normal)), inf),
-    mk_int2real(result_abs));
-  return mk_ite(is_neg, mk_neg(magnitude), magnitude);
+  smt_astt max_i = mk_smt_int(max_normal);
+  // get_double_inf_sentinel(), the infinity of every float width.
+  smt_astt inf_i = mk_smt_int(
+    (power(BigInt(2), BigInt(53)) - 1) * power(BigInt(2), BigInt(971)) + 1);
+  smt_astt overflowed = mk_ite(mk_or(nearest, directed_away), inf_i, max_i);
+  smt_astt magnitude = exact_abs;
+  if (max_k == top_k)
+    // The top binade is open, so the exact value itself can overflow.
+    magnitude = mk_ite(mk_lt(max_i, exact_abs), overflowed, exact_abs);
+  else
+  {
+    // The exact range ends below 2^bias; past it the value is enclosed by a
+    // rounding function per float type and rule, read at |x| so that equal
+    // values round alike: nearest within ulp/2 <= |x| / 2^S of |x|, directed
+    // within one ulp on its side of |x|.
+    smt_astt beyond =
+      mk_le(mk_smt_int(power(BigInt(2), BigInt(S + max_k))), abs_val);
+    smt_astt half_way =
+      mk_smt_int(max_normal + power(BigInt(2), bias - fbv_type.fraction - 1));
+    smt_astt scale = mk_smt_int(power(BigInt(2), BigInt(S)));
+    smt_astt scaled_abs = mk_mul(abs_val, scale);
+    smt_astt two_abs = mk_add(abs_val, abs_val);
+    smt_sortt table_sort = mk_array_sort(int_sort, int_sort);
+    auto rounded = [&](const std::string &rule) {
+      return mk_select(
+        mk_smt_symbol(
+          "ir_ieee::i2f_" + rule + "_" + std::to_string(fbv_type.exponent) +
+            "_" + std::to_string(fbv_type.fraction),
+          table_sort),
+        abs_val);
+    };
+    smt_astt even = rounded("even"), away = rounded("away");
+    smt_astt mag_up = rounded("up"), mag_down = rounded("down");
+    auto within = [&](smt_astt v, smt_astt lo, smt_astt hi) {
+      smt_astt scaled = mk_mul(v, scale);
+      return mk_and(
+        mk_and(mk_le(lo, scaled), mk_le(scaled, hi)), mk_le(v, max_i));
+    };
+    // Each table is bounded only where its rule does not overflow, which
+    // keeps the bound below max_normal satisfiable.
+    smt_astt nearest_finite = mk_lt(abs_val, half_way);
+    smt_astt directed_finite = mk_le(abs_val, max_i);
+    smt_astt near_lo = mk_sub(scaled_abs, abs_val);
+    smt_astt near_hi = mk_add(scaled_abs, abs_val);
+    assert_ast(mk_implies(
+      mk_and(beyond, nearest_finite),
+      mk_and(within(even, near_lo, near_hi), within(away, near_lo, near_hi))));
+    assert_ast(mk_implies(
+      mk_and(beyond, directed_finite),
+      mk_and(
+        within(mag_up, scaled_abs, mk_add(scaled_abs, two_abs)),
+        within(mag_down, mk_sub(scaled_abs, two_abs), scaled_abs))));
+    smt_astt enclosed = mk_ite(
+      nearest,
+      mk_ite(nearest_finite, mk_ite(rna, away, even), overflowed),
+      mk_ite(
+        directed_finite, mk_ite(directed_away, mag_up, mag_down), overflowed));
+    magnitude = mk_ite(beyond, enclosed, exact_abs);
+  }
+  return mk_int2real(mk_ite(is_neg, mk_neg(magnitude), magnitude));
 }
 
 smt_astt smt_solver_baset::round_fixedbv_to_int(

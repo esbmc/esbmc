@@ -1201,10 +1201,9 @@ public:
   /** Round a fixedbv to an integer. */
   smt_astt
   round_fixedbv_to_int(smt_astt a, unsigned int width, unsigned int towidth);
-  /** Round an SMT integer to \p fbv_type under \p rounding_mode (nil is
-   *  round-to-nearest-even), overflowing to the infinity sentinel. Used for
-   *  int->fp casts under --ir-ieee. A \p source_width within the significand
-   *  is lifted exactly. */
+  /** Round an SMT integer from a \p source_width-bit type to \p fbv_type
+   *  under \p rounding_mode, overflowing to the infinity sentinel. Used for
+   *  int->fp casts under --ir-ieee. */
   smt_astt round_int_to_fp(
     smt_astt int_val,
     const floatbv_type2t &fbv_type,
