@@ -1,4 +1,4 @@
 CORE
 main.c
---partial-order --unwind 3
+--partial-order --z3 --unwind 3
 ^VERIFICATION SUCCESSFUL$
