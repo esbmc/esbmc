@@ -48,7 +48,8 @@ may start with that exception recorded.**
 > Phase 3, the Phase 2 timing exception rerun (§8.67, 313 tasks, one core
 > each, one binary): all 313 solved on both sides with no verdict flip; CPU
 > with the flag is 1.106x (2.539x in §8.65) but 75 tasks are still above 2x
-> and 10 s, so the timing half of the gate stays unmet.
+> and 10 s, so the timing half of the gate is not met. The maintainer
+> accepted it as a recorded exception and skipped a same-host rerun.
 > Phase 3, assert-enabled full C, C++ and Python suites under Bitwuzla 0.9.0
 > on master `81420c913`: 14494 tests, no assert trips, no verdict or exit
 > code changes, and the one flag-only timeout (`cbrt_model`) is a 20 s
@@ -3573,3 +3574,7 @@ Gate status: the soundness and completeness halves hold on every SV-COMP
 measurement so far. The timing half is not met: 75 of the 313 tasks are still
 above 2x and 10 s, 3 of 4 `unreach-call` among them. Whether those are
 slowdowns or host noise needs the two sides on one host.
+
+Decision (2026-12-11): the maintainer skipped the same-host rerun of the 75
+tasks and accepted the timing half as a recorded exception, as for Phase 2
+(§8.37). The timing gate is not met; it is waived, not measured away.
