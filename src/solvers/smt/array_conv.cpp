@@ -36,6 +36,15 @@ void array_convt::convert_array_assign(const array_ast *src, smt_astt sym)
   array_ast *destination = const_cast<array_ast *>(array_downcast(sym));
   const array_ast *source = src;
 
+  // Copying would leave the elements already read from the destination
+  // unconstrained. An unbounded array's equality is encoded only once its
+  // indexes are known, so it keeps the copy.
+  if (destination->read && !is_unbounded_array(destination->sort))
+  {
+    ctx->assert_ast(mk_bounded_array_equality(source, destination));
+    return;
+  }
+
   // Copying into a pre-existing destination is only safe while the destination
   // is current-level: array_fields would otherwise outlive the ASTs it names
   // once pop_ctx runs, and base_array_id would index the containers
@@ -1408,6 +1417,7 @@ smt_astt
 array_ast::eq(smt_solver_baset *ctx [[maybe_unused]], smt_astt sym) const
 {
   const array_ast *other = array_downcast(sym);
+  read = other->read = true;
 
   if (is_unbounded_array(sort))
   {
@@ -1429,6 +1439,7 @@ smt_astt array_ast::update(
   unsigned int idx,
   const expr2tc &idx_expr) const
 {
+  read = true;
   const expr2tc &idx_resolved =
     is_nil_expr(idx_expr)
       ? constant_int2tc(get_uint_type(sort->get_domain_width()), BigInt(idx))
@@ -1440,6 +1451,7 @@ smt_astt array_ast::select(
   smt_solver_baset *ctx [[maybe_unused]],
   const expr2tc &idx) const
 {
+  read = true;
   // Look up the array subtype sort. If we're unbounded, use the base array id
   // to do that, otherwise pull the subtype out of an element.
   smt_sortt s;
@@ -1456,5 +1468,6 @@ smt_astt array_ast::ite(
   smt_astt cond,
   smt_astt falseop) const
 {
+  read = array_downcast(falseop)->read = true;
   return array_ctx->array_ite(cond, this, array_downcast(falseop), sort);
 }

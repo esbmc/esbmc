@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-10, R157 fixed, Q6 subtracted offset folded, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-11, Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -14361,6 +14361,36 @@ at the 10-minute cap after 1,128 tests, fails only the four tests the entry
 above records. No growth gate: the formula does not change. Not done: item 2,
 Bitwuzla, SV-COMP, the Mode C proof of the new branch.
 
+**The record-size cache compared every member on a hit (2026-12-11, Linux
+x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`87519aa6e`).** Callgrind of the read alone (`s9785_probe.py --stores 0`, `arr`
+M = 1024, flags of the 2026-12-08 entry) puts 0.42 G of 8.9 G instructions
+(4.8%; 14% of symex) in `generic_cmp_type<struct_type2t>`, reached from 2,078
+`record_sizes` lookups: the probe asks for the size of a struct type node that
+is equal to the cached key but not the same node, so each hit compares all M
+members. That is the 2026-12-02 entry's `type2t::cmp` growth. `type_byte_size.cpp`
+now looks a record type up by node first (`record_sizes_by_node`, each entry
+holding its node), and falls back to the structural lookup once per node.
+Symex instructions (callgrind `--toggle-collect=goto_symext::symex_step*`),
+before / after: read alone `arr` M = 1024 / 2048 3.05 / 7.45 G and 2.62 / 5.78 G
+(-14% / -22%, growth per doubling x2.45 to x2.20); `int` M = 2048 1.86 / 1.49 G
+(-20%); eight stores `arr` M = 512 13.67 / 12.72 G (-7%). "Symex completed",
+three runs each, read alone `arr` M = 2048: 1.06 to 1.35 / 0.90 to 1.07 s;
+smaller sizes move inside noise. Peak RSS is unchanged (261 MB at `arr`
+M = 2048, 469 / 470 MB on the eight-store probe). The `--output` SMT-LIB text is
+byte-identical for both kinds at M = 128 (eight stores) and M = 512 (read
+alone). `ctest -R` over `q5_`, `q6_`, `struct_arm`, `intptr_struct`,
+`github_9221`, `byte_update`, `union`, `sizeof`, `offsetof`, `member_offset`,
+`packed`, `bitfield`: of 328, two fail, `github_8694_32bit_member_offset`
+(this build has no 32-bit libc, so master fails it too) and the unbuilt
+`value-set-union` unit test.
+`type_byte_size_test` passes. `ctest -L 'esbmc/' -j4`, cut at the 10-minute cap
+after 1,129 tests, fails `02_eureka23`, `builtin_clzg_ctzg`,
+`bundled_headers_from_vfs` and `gcc_popcount_01`, which fail with the master
+binary too, and `github_8694_32bit_member_offset`. No growth gate: the formula
+does not change. Not done: item 2, Bitwuzla, SV-COMP, the Mode C proof of the
+new branch.
+
 #### Q6. Object layouts and integer-to-pointer casts are pairwise (P1, encoder)
 
 Two constructions grow with the number of registered objects N:
@@ -14979,6 +15009,35 @@ Q5/Q6, `uintptr`, `cast`, `simplif` and `github_9221` tests: 429 pass.
 `github_10789_overflow_32`, all failing with the master binary too. Not done:
 a lower bound on `k` (for `&x[N] - k`), Bitwuzla, SV-COMP, the full corpus, the
 Mode C proof.
+
+**The fold, given a lower bound on the offset (2026-12-10, Linux x86-64,
+Release, Z3 4.8.12 only, Ubuntu 24.04, LLVM 18, master `a0b3a71ff`).** The
+previous entry kept the chain for `(T *)((uintptr_t)&x[N] - k)`, one past the
+end, because `non_negative_bound` gave no lower end. It now returns `[lo, hi]`
+(`lo` from constants, `+` and `*`; `%` and `&` give 0), and a subtracted `k`
+folds when `hi <= o` and `o - lo < sizeof x`. Probe: N `int g_k[4]` globals set
+nondet, C blocks of `uintptr_t a = (uintptr_t)&g_k[4]; s += *(int *)(a - 4 *
+(1 + nondet_uint() % 4));` with `k = 7c mod N`, the assertion and flags of the
+bounded-offset entry, two runs each, "Runtime decision procedure" master /
+change, N, C = 16, 4 / 16, 8 / 32, 8: 0.46 to 0.50 / 0.08 to 0.09 s, 2.96 to
+3.21 / 0.27 to 0.31 s, 2.16 to 2.21 / 0.29 to 0.38 s; wall 1.13 / 0.71 to 0.80
+s, 3.76 to 4.09 / 0.88 to 1.03 s, 2.98 to 3.02 / 0.97 to 1.14 s, all
+`VERIFICATION FAILED` both ways; `int_to_ptr` symbols 65 / 193 / 193 on master,
+0 with the change. `q6_uintptr_end_offset_formula` has 25 on master and 0 with
+the change. `q6_uintptr_end_offset_outside_fail` (`&a[32] - 4 * (1 + i % 4)`
+for `int a[16]`, which may land in `b`) keeps its chain and its `VERIFICATION
+FAILED`, and reports `VERIFICATION SUCCESSFUL`, a wrong verdict, when the `o -
+lo < sizeof x` test is removed. One past the end alone cannot show that test:
+ESBMC's layouts never place an object at another's end (`(uintptr_t)&a[16] !=
+(uintptr_t)b` verifies). `(uintptr_t)(g + 4)`, a pointer sum rather than an
+address of an element, is not read by `address_root_and_offset` and still
+builds the chain. `ctest -R` over the Q5/Q6, `uintptr`, `cast`, `simplif`,
+`intptr`, `ptr_roundtrip` and `github_9221` tests, unit tests included: 454
+pass, 3 skipped. `ctest -L 'esbmc/' -j4`, cut at the 10-minute cap after 1,136
+passes, fails `02_eureka23`, `gcc_popcount_01` (Boolector),
+`builtin_clzg_ctzg` and `bundled_headers_from_vfs`, each failing on the master
+binary too. Not done: `g + k` as an address, Bitwuzla,
+SV-COMP, the full corpus, the Mode C proof.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
