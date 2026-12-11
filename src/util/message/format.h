@@ -38,6 +38,19 @@ constexpr auto underlying(Enum e) -> std::underlying_type_t<Enum>
 
 #define ESBMC_FORMATS_START_ASSERTION
 
+/// parse() for the specializations below that accept no format spec: only
+/// "{}" is valid.
+struct esbmc_unformatted_parse
+{
+  constexpr auto parse(fmt::format_parse_context &ctx)
+  {
+    auto it = ctx.begin(), end = ctx.end();
+    if (it != end && *it != '}')
+      throw fmt::format_error("invalid format");
+    return it;
+  }
+};
+
 // For more in-depth for how this specialization work look at
 // https://fmt.dev/latest/api.html#format-api
 

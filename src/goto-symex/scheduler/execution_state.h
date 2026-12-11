@@ -323,11 +323,11 @@ public:
   /** Like get_dynamic_counter, but with nondet symbols. */
   unsigned int &get_nondet_counter() override;
 
-  /** Zero the dynamic-object counter. Called once per exploration from
-   *  reachability_treet::setup_for_new_explore -- never from this class's
-   *  constructor, which the reachability tree runs per interleaving and where
-   *  a reset would mint colliding object names (R15). */
-  static void reset_dynamic_counter();
+  /** Set the dynamic-object counter, zero by default. Called once per
+   *  exploration from reachability_treet::setup_for_new_explore -- never from
+   *  this class's constructor, which the reachability tree runs per
+   *  interleaving and where a reset would mint colliding object names (R15). */
+  static void reset_dynamic_counter(unsigned value = 0);
 
   /**
    *  Fetch name of current execution guard.
@@ -416,7 +416,7 @@ public:
   expr2tc shared_heap_live(const expr2tc &object) override;
 
   /** --partial-order: the size of a heap object that threads share, read
-   *  from a hidden event object if symex has not run its allocation yet. */
+   *  from a hidden event object outside the thread that allocated it. */
   expr2tc shared_heap_size(const expr2tc &object) override;
 
   /** --partial-order: freeing a heap object that threads share also writes
@@ -605,10 +605,11 @@ public:
    *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
 
-  /** --partial-order: the element of the array \p pointee that \p root, a
-   *  dereference of the element type, names by its pointer's offset, or
-   *  nil. */
+  /** --partial-order: the element of the array \p pointee, or the field of
+   *  the struct \p pointee, that \p root, a dereference of its type, names
+   *  by its pointer's offset, or nil. */
   expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
+  expr2tc pointee_field(const expr2tc &root, const expr2tc &pointee);
 
   /** --partial-order: give the shared global \p sym a fresh, unconstrained
    *  L2 name and return it. */
@@ -665,6 +666,9 @@ public:
    *  --lock-order-check and --deadlock-check asserts. The memory model
    *  defines the returned symbol, which the UNLOCK event carries. */
   expr2tc claim_held(const expr2tc &cond);
+
+  /** --partial-order: a hidden symbol, assigned \p value at this step. */
+  expr2tc name_here(const expr2tc &value);
 
   /** The current guard, conjoined with \p cond unless that is true. */
   expr2tc and_guard(const expr2tc &cond) const;
@@ -1019,6 +1023,8 @@ protected:
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
   unsigned try_locks = 0;
+  /** --partial-order: how many values name_here has named. */
+  unsigned named_values = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
 

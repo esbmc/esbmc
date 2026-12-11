@@ -5952,3 +5952,136 @@ Mutation check: inverting the two `goto_sideeffects.cpp` predicates fails five `
 Inverting the `destructor.cpp` and `remove_exceptions.cpp` predicates fails none of the 206 destructor and try/catch tests,
 and a `catch (std::exception &)` handler for a failing `dynamic_cast<T&>` still passes under the mutation, so those two
 sites are not pinned by any test and no test was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff.
+
+## 145. The Python list-extend string test reads the IREP2 type (2026-12-10)
+
+`python_list::build_extend_list_call` decided whether `other_list` is a string with `type().is_array()` /
+`is_pointer()` and `is_char_storage(subtype())` on the legacy type. It now migrates the type once and applies
+`is_array_type` / `is_pointer_type` with the `type2tc` `is_char_storage` overload (§137). The two branches below the test
+still build legacy expressions and are unchanged.
+
+Evidence, Z3: `list_extend_str_array{,_fail}` (array path, literal string) pass; the existing `list_extend*` tests that
+use Z3 pass except `list_extend11_fail`, `list_extend_elem_size` and `dynamic_type_scalar_tag_list_extend`, which give no
+verdict within 150 s on the unmodified source either, so they were not compared. Tests needing `--bitwuzla` were not run.
+
+Mutation check: forcing the array arm of the test false makes both new tests report a function-call type mismatch
+(array passed for pointer) instead of a verdict. The pointer arm is pinned by the existing `list_extend10{,_fail}`. Not
+run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 146. The Python split call's array-to-pointer tests read the IREP2 type (2026-12-10)
+
+`python_list::build_split_list` (runtime `__python_str_split` call) decided with `type().is_array()` whether to take the
+base address of the receiver and of the separator literal. Both tests now apply `is_array_type` to the migrated type; the
+address-of expressions are still built as legacy `exprt`.
+
+Evidence, Z3: unit tests 1058/1058; 114 of 114 `regression/python/` tests matching `github_3560|split` pass (before the new pair), and the new pair plus `github_3560*`, `github_5110*` and `string-split*` pass 83 of 83.
+`str_split_maxsplit_array{,_fail}` (a conditional-literal receiver that stays an array, `maxsplit` given) are new.
+
+Mutation check: forcing either test false makes both new tests report a function-call type mismatch (array passed for
+pointer); the separator mutation also breaks `github_5110_symbolic_split_fail`. No existing test reached the receiver arm.
+Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary.
+
+## 147. The Python extend string-length arm reads the migrated type (2026-12-10)
+
+`python_list::build_extend_list_call` migrated `other_list.type()` to `other_type` (section 145) and then tested the legacy
+type again with `is_array()` to choose between the array-size and `strlen` length. The second test now uses
+`is_array_type(other_type)`. The size expression is still read from the legacy array type.
+
+Evidence, Z3: 26 of 33 `regression/python/list_extend*` tests pass under ctest; the other six (`list_extend5{,_fail}`,
+`list_extend17{,_fail}`, `list_extend_str_len{,_fail}`) are `--bitwuzla` tests, and run by hand with `--z3` they give the
+expected verdicts. No new test: `list_extend_str_array{,_fail}` already reach the array arm.
+
+Mutation check: forcing the array arm false makes both `list_extend_str_array{,_fail}` report a `strlen` argument type
+mismatch (got array, expected pointer) instead of a verdict. Not run: SV-COMP, other solvers, the full suite, GOTO output
+diff, clang-format 23 (local is 18).
+
+## 148. The Python symbolic-size guard reads the IREP2 type (2026-12-10)
+
+`python_list::set_list_symbolic_size` returned early when the list expression was not a pointer, testing
+`list_expr.type().is_pointer()`. It now tests `is_pointer_type(migrate_type(list_expr.type()))`. The early return and the
+rest of the function are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; the seven Python regressions `github_6261_sized`, `github_9421{,_fail,_nondet,_step_zero_fail}`,
+`range35` and `range36-nondet` pass.
+
+Mutation check: inverting the guard fails `github_9421`, `github_9421_fail`, `github_9421_nondet` and `range36-nondet`.
+No new test. Not run: SV-COMP, other solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
+
+## 149. The Python str buffer-width helper reads the IREP2 type (2026-12-10)
+
+`str_buffer_width` (`list_mutation.cpp`), which gives the fixed width of a char-array `str` for the NUL-padded size chain in
+`python_list::get_list_element_info`, took a legacy `typet` and parsed the constant size string with `binary2integer`. It now
+takes the migrated symbol type and reads `array_size` as a `constant_int2t`; any other size still gives 0. The ITE chain it
+feeds is still built as legacy `exprt`.
+
+Evidence, Z3: unit tests 1058/1058; `list_str_buffer_width{,_fail}` are new (a `input()` string appended to a list, then
+`count`, under `--no-unwinding-assertions --unwind 3`).
+
+Mutation check: making the helper always return 0 turns `list_str_buffer_width_fail` into a false `VERIFICATION SUCCESSFUL`
+(the `strlen` fallback is cut short by the unwind bound, the `github_3560_2_fail` failure mode). None of the 35
+`github_3560*`, `list_in*`, `list_contains*`, `tuple_*`, `github_5571*` and `github_10376*` tests noticed it, which is why the
+pair was added. Not run: SV-COMP, other solvers, the full suite, GOTO output diff against a base binary, clang-format 23
+(local is 18; the touched hunks were formatted by hand).
+
+## 150. The Python list index signedness tests read the IREP2 type (2026-12-11)
+
+`python_list::build_list_at_call` (negative-index normalisation guard) and `handle_subscript_assign_none` (size-call guard)
+tested `index.type().is_unsignedbv()` on the legacy type. Both now test `is_unsignedbv_type(migrate_type(..))`. A non-integer
+index type is not unsigned under either representation, so the guards fire for exactly the same indices.
+
+Evidence, Z3: unit tests 1058/1058; 271 of 271 Python regressions matching
+`neg|index|setitem|list_assign|slice_assign|list_set`. `list_assign_none_neg_var{,_fail}` are new (`m[i] = None` with
+`i: int = -1`, then reading the other elements and the length).
+
+Mutation check: inverting the `build_list_at_call` test fails seven existing tests (`github_7296-negative-index`,
+`list-neg-index-after-append`, `list-neg-index-after-insert`, `typed_list_index_error`, ...). Inverting the
+`handle_subscript_assign_none` test fails no existing test; it fails `list_assign_none_neg_var`. Not run: SV-COMP, other
+solvers, the full suite, GOTO output diff, clang-format 23 (local is 18).
+
+## 151. The Python single-character string-method dispatch reads the IREP2 type (2026-12-11)
+
+Seven guards in `string_method_handler.cpp` choose the single-character routine when the receiver is an integer-typed
+expression: `isspace` dispatch, `handle_string_isdigit`, `handle_string_isascii`, `handle_string_isalpha`,
+`handle_string_islower`, `handle_string_lower` and `handle_string_upper`. Each tested
+`type().is_unsignedbv() || type().is_signedbv()` on the legacy type. All now test `is_bv_type(migrate_type(..))`, which is
+the same two type ids; any other receiver type still takes the string routine.
+
+Evidence, Z3: unit tests 1058/1058; 125 of 125 Python regressions matching
+`isdigit|isalpha|isascii|islower|lower|upper|isspace|str_is|str_char|string_|str_method|python_str`.
+
+The verdict does not distinguish the two routines on a one-character string, so `str_char_receiver_bv_dispatch` pins the
+dispatch through `--goto-functions-only`: one regex per site (`__python_char_isalpha`, `_isdigit`, `_islower`, `_upper`,
+`_lower`, `isspace` calls on `(signed int)c` and the `(unsigned char)c < 128` test). `str_char_receiver_bv{,_fail}` check
+the verdicts of the same loop (`for c in "aB1 "`).
+
+Mutation check: negating each of the seven guards in turn fails `str_char_receiver_bv_dispatch` and no other test of the
+three; the verdict tests still pass because the string routine gives the same answer for a one-character string. Not run:
+SV-COMP, other solvers, the full suite, GOTO output diff against a base binary, clang-format 23 (local is 18; the two
+unrelated hunks it reformatted were reverted).
+## 152. The Python symbolic-fill size signedness test reads the IREP2 type (2026-12-11)
+
+`python_list::build_symbolic_fill_list` (`list_construction.cpp`), reached from `np.zeros`/`np.ones`/`np.full` with a
+symbolic size, tested `size.type().is_unsignedbv()` twice: to emit the negative-dimensions `ValueError` guard and to skip the
+cast to `size_type()`. Both now use one `size_is_unsigned = is_unsignedbv_type(migrate_type(size.type()))`. A non-integer size
+type is not unsigned under either representation, so the guard and the cast apply to the same sizes.
+
+Evidence, Z3: `symbolic_shape_zeros_signed_guard{,_fail}` are new (`nondet_int()` size assumed in `[1,3]`, and in `[-2,3]`).
+
+Mutation check: forcing `size_is_unsigned = true` removes the guard; `symbolic_shape_zeros_signed_guard_fail` then reports
+VERIFICATION UNKNOWN instead of the `ValueError` failure. Not run: SV-COMP, other solvers, GOTO output diff, clang-format 23.
+
+## 153. The Python dunder `Any`-parameter argument test reads the IREP2 type (2026-12-11)
+
+`dunder_other_arg` (`converter_dunder.cpp`) passes an integer operand by value to an unannotated (`Any`) method parameter,
+as in `A() + 5` against `def __add__(self, other)`. The operand test was `type().is_signedbv() || type().is_unsignedbv()`; it
+is now `is_bv_type(migrate_type(..))`, the same two type ids. Any other operand still goes by reference.
+
+Evidence, Z3: `dunder_any_param_int_arg{,_fail}` check the verdicts; `dunder_any_param_int_arg_dispatch` pins the call
+`b=__add__(a, (void *)5)` through `--goto-functions-only`.
+
+Mutation check: negating the guard turns the call into `(void *)(&5)`; the dispatch test fails and the two verdict tests
+still pass. Not run: SV-COMP, other solvers, the full regression suite, clang-format 23 (local is 18).
+
+Surveyed and left alone: the three single-character arms of `compare_constants_internal` (`converter_compare.cpp`). No
+Python source reached them in the 250 comparison-related tests and the single-character-literal tests probed, so a
+migration there could not be mutation-checked.

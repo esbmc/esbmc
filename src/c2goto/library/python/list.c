@@ -158,10 +158,10 @@ size_t __ESBMC_list_size(const PyListObject *l)
   return l->size;
 }
 
-// ptr_free=1: payload has no pointer field, so we can reinterpret it as
-// uint64_t and use the 16/24/32-byte fast paths below. Pass 0 for opaque or
-// pointer-bearing structs — writing through a uint64_t lvalue would lose the
-// pointer object under ESBMC's byte-encoding. ptr_free=2: the payload is one
+// ptr_free=1: payload has no pointer field. Pass 0 for opaque or
+// pointer-bearing structs. Both take the word-wise 16/24/32-byte paths below:
+// memcpy's byte copy cannot rebuild a pointer field, such as the list in a
+// tuple nested in a tuple (#10234). ptr_free=2: the payload is one
 // pointer (a nested list or an object reference), copied as a pointer so the
 // element still names its object; an 8-byte integer copy would rebuild it
 // from bytes and every later read through it would range over all objects.
@@ -238,13 +238,13 @@ static inline void *__ESBMC_copy_value(
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
   }
-  else if (ptr_free == 1 && size == 24)
+  else if (ptr_free != 3 && size == 24)
   {
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
     ((uint64_t *)copied)[2] = ((const uint64_t *)value)[2];
   }
-  else if (ptr_free == 1 && size == 32)
+  else if (ptr_free != 3 && size == 32)
   {
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];

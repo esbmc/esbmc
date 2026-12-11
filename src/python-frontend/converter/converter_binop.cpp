@@ -239,6 +239,17 @@ void reject_str_operand(
       std::string("%") + c + " format: a real number is required, not str");
 }
 
+constexpr int max_percent_field = 1000000;
+
+int percent_digits(const std::string &fmt, size_t &i, int limit)
+{
+  int value = 0;
+  while (i + 1 < fmt.size() &&
+         std::isdigit(static_cast<unsigned char>(fmt[i + 1])))
+    value = std::min(limit, value * 10 + (fmt[++i] - '0'));
+  return value;
+}
+
 // Constant-fold a printf-style ``str % args`` formatting, matching CPython for
 // the supported conversions. Throws std::runtime_error for any unsupported
 // conversion, flag/width/precision, or non-constant argument, so the caller
@@ -296,7 +307,6 @@ std::string py_percent_format(
     // Parse an optional conversion spec: %[flags][width][.precision]<conv>.
     // Cap width/precision so a pathological digit run cannot overflow int
     // (signed-overflow UB); any field this wide is rejected below.
-    constexpr int kMaxField = 1000000;
     bool left = false, zero = false, plus = false, space = false;
     for (; i + 1 < fmt.size(); ++i)
     {
@@ -315,20 +325,14 @@ std::string py_percent_format(
       else
         break;
     }
-    int width = 0;
-    while (i + 1 < fmt.size() &&
-           std::isdigit(static_cast<unsigned char>(fmt[i + 1])))
-      width = std::min(kMaxField, width * 10 + (fmt[++i] - '0'));
+    const int width = percent_digits(fmt, i, max_percent_field);
     int prec = -1;
     if (i + 1 < fmt.size() && fmt[i + 1] == '.')
     {
       ++i;
-      prec = 0;
-      while (i + 1 < fmt.size() &&
-             std::isdigit(static_cast<unsigned char>(fmt[i + 1])))
-        prec = std::min(kMaxField, prec * 10 + (fmt[++i] - '0'));
+      prec = percent_digits(fmt, i, max_percent_field);
     }
-    if (width >= kMaxField || prec >= kMaxField)
+    if (width >= max_percent_field || prec >= max_percent_field)
       throw std::runtime_error(
         "unsupported: excessively large width/precision in str % formatting");
     if (i + 1 >= fmt.size())
@@ -616,16 +620,57 @@ int percent_precision(const std::string &fmt, size_t &i)
   if (i + 1 >= fmt.size() || fmt[i + 1] != '.')
     return -1;
   ++i;
-  int precision = 0;
-  while (i + 1 < fmt.size() &&
-         std::isdigit(static_cast<unsigned char>(fmt[i + 1])))
-    precision = std::min(100, precision * 10 + (fmt[++i] - '0'));
-  return precision;
+  return percent_digits(fmt, i, 100);
+}
+
+struct percent_field
+{
+  char conversion;
+  int width;
+  int precision;
+  bool has_width;
+  bool zero_pad;
+};
+
+percent_field read_percent_field(const std::string &fmt, size_t &i)
+{
+  const size_t start = i;
+  const int width = percent_digits(fmt, i, max_percent_field);
+  const bool has_width = i != start;
+  const int precision = percent_precision(fmt, i);
+  const char conversion = i + 1 < fmt.size() ? fmt[++i] : '\0';
+  return {
+    conversion,
+    width,
+    precision,
+    has_width,
+    has_width && fmt[start + 1] == '0'};
+}
+
+std::optional<nlohmann::json> formatted_percent_part(
+  const percent_field &field,
+  const nlohmann::json &value,
+  const typet &type,
+  const typet &list_type)
+{
+  if (
+    field.has_width &&
+    ((field.conversion != 'd' && field.conversion != 'i') ||
+     field.precision >= 0 || field.width >= max_percent_field))
+    return std::nullopt;
+  auto part =
+    formatted_part(field.conversion, value, type, field.precision, list_type);
+  if (part && field.width > 0)
+  {
+    (*part)["format_spec"] = ast_node("Constant", value);
+    (*part)["format_spec"]["value"] =
+      (field.zero_pad ? "0" : "") + std::to_string(field.width) + "d";
+  }
+  return part;
 }
 
 // `"id %d" % i` with a non-constant `i` as the f-string `f"id {int(i)}"`
-// (#8224). Only flag-free %s/%d/%i/%f/%.<digits>f/%c/%% are rewritten; %c of
-// an int is chr() of it.
+// (#8224). Decimal %d/%i also accept a width with optional zero padding.
 std::optional<nlohmann::json> percent_format_as_fstring(
   const nlohmann::json &left,
   const std::vector<nlohmann::json> &args,
@@ -655,9 +700,8 @@ std::optional<nlohmann::json> percent_format_as_fstring(
       literal.push_back(fmt[i]);
       continue;
     }
-    const int precision = percent_precision(fmt, i);
-    const char c = i + 1 < fmt.size() ? fmt[++i] : '\0';
-    if (c == '%' && precision < 0)
+    const percent_field field = read_percent_field(fmt, i);
+    if (field.conversion == '%' && field.precision < 0 && !field.has_width)
     {
       literal.push_back('%');
       continue;
@@ -665,7 +709,7 @@ std::optional<nlohmann::json> percent_format_as_fstring(
     if (argi >= args.size())
       return std::nullopt;
     std::optional<nlohmann::json> part =
-      formatted_part(c, args[argi], arg_types[argi], precision, list_type);
+      formatted_percent_part(field, args[argi], arg_types[argi], list_type);
     if (!part)
       return std::nullopt;
     ++argi;

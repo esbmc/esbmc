@@ -1776,20 +1776,10 @@ void goto_convertt::remove_sideeffects(
     {
       const symbolt *fsym = ns.lookup(expr.op0().identifier());
 
-      // In non-contract mode, drop all contract annotation calls entirely so
-      // they have zero effect on the GOTO program (no FUNCTION_CALL step, no
-      // side-effect processing of the argument).  The declarations remain in
-      // the unconditional intrinsics section so annotated files still compile.
-      if (fsym && !options.contracts_enabled())
+      if (fsym && is_unread_annotation(*fsym, expr.op1().operands()))
       {
-        const std::string &fname = id2string(fsym->name);
-        if (
-          fname == "__ESBMC_requires" || fname == "__ESBMC_ensures" ||
-          fname == "__ESBMC_assigns_impl")
-        {
-          expr.make_nil();
-          return;
-        }
+        expr.make_nil();
+        return;
       }
       if (fsym && fsym->name == "__ESBMC_loop_invariant")
       {
@@ -2182,42 +2172,10 @@ static bool is_promoted_to_int(const typet &type)
   return bv_width(type) < bv_width(int_type());
 }
 
-void goto_convertt::remove_pre(
-  exprt &expr,
-  goto_programt &dest,
-  bool result_is_used)
+// Fills the operands and type of the +/- step `rhs` for `expr`, a pre/post
+// increment or decrement.
+static void step_incdec_rhs(exprt &rhs, const exprt &expr, const namespacet &ns)
 {
-  const irep_idt statement = expr.statement();
-
-  assert(statement == "preincrement" || statement == "predecrement");
-
-  if (expr.operands().size() != 1)
-  {
-    std::ostringstream str;
-    str << statement << " takes one argument\n";
-    str << "Location: " << expr.location();
-    log_error("{}", str.str());
-    abort();
-  }
-
-  exprt rhs;
-  rhs.location() = expr.location();
-
-  if (statement == "preincrement")
-  {
-    if (expr.type().is_floatbv())
-      rhs.id("ieee_add");
-    else
-      rhs.id("+");
-  }
-  else
-  {
-    if (expr.type().is_floatbv())
-      rhs.id("ieee_sub");
-    else
-      rhs.id("-");
-  }
-
   const typet &op_type = ns.follow(expr.op0().type());
 
   if (op_type.is_bool() || is_bool_bitfield(op_type))
@@ -2254,6 +2212,45 @@ void goto_convertt::remove_pre(
     rhs.move_to_operands(constant);
     rhs.type() = expr.op0().type();
   }
+}
+
+void goto_convertt::remove_pre(
+  exprt &expr,
+  goto_programt &dest,
+  bool result_is_used)
+{
+  const irep_idt statement = expr.statement();
+
+  assert(statement == "preincrement" || statement == "predecrement");
+
+  if (expr.operands().size() != 1)
+  {
+    std::ostringstream str;
+    str << statement << " takes one argument\n";
+    str << "Location: " << expr.location();
+    log_error("{}", str.str());
+    abort();
+  }
+
+  exprt rhs;
+  rhs.location() = expr.location();
+
+  if (statement == "preincrement")
+  {
+    if (expr.type().is_floatbv())
+      rhs.id("ieee_add");
+    else
+      rhs.id("+");
+  }
+  else
+  {
+    if (expr.type().is_floatbv())
+      rhs.id("ieee_sub");
+    else
+      rhs.id("-");
+  }
+
+  step_incdec_rhs(rhs, expr, ns);
 
   // C11 pre-increment/decrement on _Atomic is a sequentially-consistent RMW:
   // the load and store must be indivisible.
@@ -2299,42 +2296,7 @@ void goto_convertt::remove_post(
     expr.type().is_floatbv()));
   rhs.location() = expr.location();
 
-  const typet &op_type = ns.follow(expr.op0().type());
-
-  if (op_type.is_bool() || is_bool_bitfield(op_type))
-    make_bool_step(rhs, expr.op0(), op_type);
-  else if (
-    op_type.id() == "c_enum" || op_type.id() == "incomplete_c_enum" ||
-    is_promoted_to_int(op_type))
-  {
-    rhs.copy_to_operands(expr.op0(), gen_one(int_type()));
-    rhs.op0().make_typecast(int_type());
-    rhs.type() = int_type();
-    rhs.make_typecast(op_type);
-  }
-  else
-  {
-    typet constant_type;
-
-    if (op_type.is_pointer())
-      constant_type = index_type();
-    else if (is_number(op_type))
-      constant_type = op_type;
-    else
-    {
-      log_error(
-        "no constant one of type {}\nLocation: {}",
-        op_type.to_string(),
-        expr.location());
-      abort();
-    }
-
-    exprt constant = gen_one(constant_type);
-
-    rhs.copy_to_operands(expr.op0());
-    rhs.move_to_operands(constant);
-    rhs.type() = expr.op0().type();
-  }
+  step_incdec_rhs(rhs, expr, ns);
 
   // C11 post-increment/decrement on _Atomic is a sequentially-consistent RMW.
   // The old value and the store must be captured inside a single atomic section

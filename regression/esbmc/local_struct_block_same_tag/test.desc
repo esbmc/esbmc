@@ -1,0 +1,5 @@
+CORE
+main.c
+-fblocks
+Conversion of unsupported clang expr: "BlockExpr"
+^ERROR: CONVERSION ERROR$

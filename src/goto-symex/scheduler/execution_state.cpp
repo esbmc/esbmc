@@ -188,6 +188,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   shared_locals = ex.shared_locals;
   lock_waits = ex.lock_waits;
   try_locks = ex.try_locks;
+  named_values = ex.named_values;
   held_claims = ex.held_claims;
 
   CS_number = ex.CS_number;
@@ -545,9 +546,9 @@ void execution_statet::note_bounded_loop_truncation()
   art1->mark_search_truncated();
 }
 
-void execution_statet::reset_dynamic_counter()
+void execution_statet::reset_dynamic_counter(unsigned value)
 {
-  dynamic_counter = 0;
+  dynamic_counter = value;
 }
 
 unsigned int &execution_statet::get_dynamic_counter()
@@ -1295,11 +1296,71 @@ void execution_statet::record_shared_reads(
 }
 
 expr2tc
+execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
+{
+  // Symex does not propagate a pointer to a field into the callee it is
+  // passed to, so take the offset from the value set.
+  expr2tc ptr = to_dereference2t(root).value;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest dest;
+  cur_state->value_set.get_reference_set(dereference2tc(root->type, ptr), dest);
+  std::optional<BigInt> offset;
+  for (const expr2tc &obj : dest)
+  {
+    switch (obj->expr_id)
+    {
+    case expr2t::object_descriptor_id:
+      break;
+    // Dereference turns these into an invalid object, never the pointee.
+    case expr2t::unknown_id:
+    case expr2t::invalid_id:
+      continue;
+    default:
+      return expr2tc();
+    }
+    const object_descriptor2t &desc = to_object_descriptor2t(obj);
+    const expr2tc object = whole_object(desc.object);
+    if (
+      !is_symbol2t(object) ||
+      to_symbol2t(object).thename != to_symbol2t(pointee).thename)
+      continue;
+    if (
+      !is_constant_int2t(desc.offset) ||
+      (offset && *offset != to_constant_int2t(desc.offset).value))
+      return expr2tc();
+    offset = to_constant_int2t(desc.offset).value;
+  }
+  if (!offset)
+    return expr2tc();
+  const std::vector<std::string> paths =
+    member_paths_at_offset(pointee->type, *offset, root->type, ns);
+  if (paths.size() != 1 || paths[0].find('[') != std::string::npos)
+    return expr2tc();
+  expr2tc field = pointee;
+  std::istringstream names(paths[0].substr(1));
+  for (std::string name; std::getline(names, name, '.');)
+  {
+    const std::optional<unsigned int> n =
+      is_struct_type(field->type)
+        ? struct_union_get_component_number(field->type, name)
+        : std::nullopt;
+    if (!n)
+      return expr2tc();
+    field = member2tc(to_struct_type(field->type).members[*n], field, name);
+  }
+  return field;
+}
+
+expr2tc
 execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
 {
-  if (
-    is_nil_expr(pointee) || !is_dereference2t(root) ||
-    !is_array_type(pointee->type))
+  if (is_nil_expr(pointee) || !is_dereference2t(root))
+    return expr2tc();
+  // A pointer into a struct, as `&t->tid` passed to pthread_create, names
+  // the field at its offset.
+  if (is_struct_type(pointee->type) && root->type != pointee->type)
+    return pointee_field(root, pointee);
+  if (!is_array_type(pointee->type))
     return expr2tc();
   const type2tc &element = to_array_type(pointee->type).subtype;
   const BigInt size = type_byte_size(element);
@@ -1308,8 +1369,18 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
   if (size == 0 || (element != root->type && size != 1))
     return expr2tc();
   const type2tc index = get_int64_type();
-  expr2tc offset = pointer_offset2tc(index, to_dereference2t(root).value);
+  // Renaming does not dereference a pointer loaded through another, such as
+  // ts[i] in ts[i]->tid.
+  expr2tc ptr = to_dereference2t(root).value;
+  if (has_dereference(ptr))
+    dereference(ptr, dereferencet::READ, true);
+  // The solver encodes an offset at the address width, whatever its type.
+  expr2tc offset = typecast2tc(
+    index, pointer_offset2tc(get_int_type(config.ansi_c.address_width), ptr));
   cur_state->rename(offset);
+  simplify(offset);
+  if (!is_constant_int2t(offset))
+    offset = name_here(offset);
   if (element != root->type)
     return type_byte_size(root->type) == 0
              ? expr2tc()
@@ -1497,6 +1568,8 @@ void execution_statet::share_thread_arg_targets(
   expr2tc arg = thread_arg_pointer(instruction);
   if (is_nil_expr(arg) || cur_state->guard.is_false())
     return;
+  if (has_dereference(arg))
+    dereference(arg, dereferencet::READ, true);
   cur_state->top().level1.rename(arg);
   value_setst::valuest objects;
   cur_state->value_set.get_value_set(arg, objects);
@@ -1578,7 +1651,7 @@ void execution_statet::record_allocations(size_t before)
     pointers.heap_objects[id] = object;
     if (!pointers.heap.count(id))
       continue;
-    pointers.allocated.insert(id);
+    pointers.allocated.emplace(id, active_thread);
     // A thread that symex ran earlier reads the size from this write; the
     // operational model's size is in this thread's state alone.
     const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
@@ -1643,12 +1716,16 @@ void execution_statet::record_heap_initial_writes()
 
 expr2tc execution_statet::shared_heap_size(const expr2tc &object)
 {
-  const auto &pointers = art1->partial_order_pointers;
-  // Once symex has run the allocation, the operational model holds the size.
   if (
     !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
-    !pointers.heap.count(to_symbol2t(object).thename) ||
-    pointers.allocated.count(to_symbol2t(object).thename))
+    !art1->partial_order_pointers.heap.count(to_symbol2t(object).thename))
+    return expr2tc();
+  // Only the allocating thread's state holds the operational model's size:
+  // another thread sees the state its predecessor ended in, which lacks the
+  // allocation if that predecessor later halted on the allocation's path.
+  const auto &allocated = art1->partial_order_pointers.allocated;
+  const auto it = allocated.find(to_symbol2t(object).thename);
+  if (it != allocated.end() && it->second == active_thread)
     return expr2tc();
   const expr2tc size =
     fresh_shared_value(size_object(to_symbol2t(object).thename));
@@ -1703,7 +1780,12 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
 
 expr2tc execution_statet::points_to(const expr2tc &ptr, const expr2tc &object)
 {
-  expr2tc same = same_object2tc(ptr, address_of2tc(object->type, object));
+  // Renaming does not dereference a pointer loaded through another, such as
+  // ts[i] in ts[i]->tid, and the solver cannot encode a dereference.
+  expr2tc loaded = ptr;
+  if (has_dereference(loaded))
+    dereference(loaded, dereferencet::READ, true);
+  expr2tc same = same_object2tc(loaded, address_of2tc(object->type, object));
   cur_state->rename(same);
   return same;
 }
@@ -1763,11 +1845,6 @@ expr2tc execution_statet::fresh_shared_value(expr2tc sym)
   return sym;
 }
 
-static expr2tc sole_element(const std::set<expr2tc> &s)
-{
-  return s.size() == 1 ? *s.begin() : expr2tc();
-}
-
 std::set<expr2tc> execution_statet::updated_objects(const expr2tc &target)
 {
   const expr2tc pointer = assigned_pointer(target);
@@ -1818,19 +1895,17 @@ bool execution_statet::partial_order_update(
   };
   snapshot_operands(lhs);
   const expr2tc value = materialise_old_snapshot(assign.source, guard);
-  // A write through a pointer to the whole of one object names the same
-  // fields as a write to the object itself.
-  const expr2tc part =
-    footprint(strip_lvalue_casts(lhs), sole_element(written));
-
   // A write through a pointer to one of several objects leaves the others
-  // with their old value, so it updates each of them.
-  std::vector<std::pair<expr2tc, expr2tc>> updates;
+  // with their old value, so it updates each of them. Through a pointer to
+  // the whole of an object, it names the same fields as a write to the
+  // object itself.
+  std::vector<std::tuple<expr2tc, expr2tc, expr2tc>> updates;
   if (!cur_state->guard.is_false())
     for (const expr2tc &sym : written)
     {
       claim_local_live(pointer, sym);
-      updates.emplace_back(sym, fresh_shared_value(sym));
+      const expr2tc part = footprint(strip_lvalue_casts(lhs), sym);
+      updates.emplace_back(sym, fresh_shared_value(sym), part);
     }
   share_stored_heap_objects(assign.source);
   // Before the assignment, so the pointer names the object it wrote.
@@ -1839,7 +1914,7 @@ bool execution_statet::partial_order_update(
     for (const expr2tc &sym : written)
       touches[sym] = points_to(pointer, sym);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
-  for (auto &[sym, old] : updates)
+  for (auto &[sym, old, part] : updates)
   {
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
@@ -2216,6 +2291,29 @@ expr2tc execution_statet::claim_held(const expr2tc &cond)
   return held;
 }
 
+expr2tc execution_statet::name_here(const expr2tc &value)
+{
+  // The memory model's constraints come first in the equation, and a
+  // pointer cast from an integer converted there may not yet name the
+  // objects allocated before this step.
+  expr2tc name = symbol2tc(
+    value->type, "__ESBMC_po_value$" + std::to_string(named_values++));
+  // An L2 name, which no phi function sees.
+  cur_state->rename(name);
+  target->assignment(
+    gen_true_expr(),
+    name,
+    name,
+    value,
+    value,
+    cur_state->source,
+    cur_state->gen_stack_trace(),
+    true,
+    0,
+    expr2tc());
+  return name;
+}
+
 expr2tc execution_statet::and_guard(const expr2tc &cond) const
 {
   const expr2tc guard = cur_state->guard.as_expr();
@@ -2348,6 +2446,8 @@ bool execution_statet::partial_order_join(
     dereference(tid, dereferencet::READ);
     cur_state->rename(tid);
     simplify(tid);
+    if (!is_constant_int2t(tid))
+      tid = name_here(tid);
     // A symbolic id may name a thread that a later thread spawns, so the
     // memory model matches it against the threads once all have run.
     record_thread_event(

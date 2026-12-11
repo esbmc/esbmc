@@ -31,6 +31,9 @@ esbmc main.py --unwind 10
 | `--unwind N` | Set the global loop unwind bound to N iterations |
 | `--incremental-bmc` | Increase the unwind bound incrementally until a bug is found or the bound is reached |
 | `--multi-property` | Continue verification after the first failure, reporting all violated properties |
+| `--k-induction` | Prove the properties for any number of loop iterations rather than up to a bound (see [Proving properties with k-induction](#proving-properties-with-k-induction)) |
+| `--enforce-contract NAME` | Check that function `NAME` satisfies its `__ESBMC_requires` / `__ESBMC_ensures` / `__ESBMC_assigns` clauses (see [Function Contracts](/docs/python/supported-features#function-contracts)) |
+| `--replace-call-with-contract NAME` | Replace each call to `NAME` with its contract: check `requires` at the call, then assume `ensures` |
 | `--strict-types` | Enable strict type checking for function arguments at verification time |
 | `--python-typecheck` | Type-check the input with `mypy --strict` and print the report. The check is opt-in: it used to run on every verification whether or not it was wanted |
 | `--python-no-fold` | Disable NumPy constant folding in the Python frontend, forcing SMT encoding (useful for differential testing of the folding paths) |
@@ -71,6 +74,61 @@ x: int = __VERIFIER_nondet_int()
 if x > 0:
     __ESBMC_cover(x > 100)   # Is this branch reachable?
 ```
+
+## Proving properties with k-induction
+
+Bounded model checking only covers runs up to the unwind bound. `--k-induction`
+proves a property for every number of loop iterations. It increases k from 1
+and at each k checks a base case (no violation in the first k iterations), a
+forward condition (no loop runs more than k times) and an inductive step (k
+iterations that satisfy the property are always followed by one more that does),
+stopping at the first that settles the property
+([k-induction](/docs/theory/verification-algorithms#k-induction)). `--max-k-step
+N` caps k (default 50), and `--unlimited-k-steps` removes the cap.
+
+```python
+def main() -> None:
+    n: int = nondet_int()
+    i: int = 0
+    x: int = 0
+    while i < n:
+        assert x % 2 == 0
+        x = x + 2
+        if x > 100:
+            x = 0
+        i = i + 1
+    assert x % 2 == 0
+
+
+main()
+```
+
+`esbmc main.py --k-induction` reports `Solution found by the inductive step (k =
+2)` and `VERIFICATION SUCCESSFUL`, which holds for every `n`. A violation is found
+by the base case and reported with a counterexample, as under plain BMC.
+`VERIFICATION UNKNOWN` means no k up to the cap settled the property; it does
+not mean the property fails.
+
+- The inductive step starts the loop from an arbitrary state, so an assertion
+  placed only after the loop is rarely proved. Without the `assert` inside the
+  loop above, the result is `VERIFICATION UNKNOWN`. State the invariant inside
+  the loop body.
+- A loop whose condition contains a call, such as `while nondet_bool():` or
+  `while more(i, n):`, is converted to `while True:` with the call and a `break`
+  at the top of the body. The inductive step then cannot prove an assertion
+  after the loop, even with the invariant asserted inside it. Evaluate the
+  condition into a variable before the loop and again at the end of the body:
+
+  ```python
+  go: bool = nondet_bool()
+  while go:
+      assert x % 2 == 0
+      x = x + 2
+      if x > 100:
+          x = 0
+      go = nondet_bool()
+  assert x % 2 == 0
+  ```
 
 ---
 

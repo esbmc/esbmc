@@ -2057,6 +2057,29 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+char *__python_decimal_with_width(long long v, size_t width, char fill)
+{
+__ESBMC_HIDE:;
+  int negative = v < 0;
+  unsigned long long mag =
+    negative ? -(unsigned long long)v : (unsigned long long)v;
+  char digits[20];
+  size_t n = __python_emit_decimal(digits, mag);
+  size_t len = n + negative;
+  size_t pad = width > len ? width - len : 0;
+  char *buffer = __ESBMC_alloca(width + sizeof digits + 2);
+
+  size_t prefix = negative && fill == '0';
+  for (size_t i = 0; i < width && i < pad; ++i)
+    buffer[prefix + i] = fill;
+  if (negative)
+    buffer[prefix ? 0 : pad] = '-';
+  for (size_t i = 0; i < sizeof digits && i < n; ++i)
+    buffer[pad + negative + i] = digits[i];
+  buffer[pad + len] = '\0';
+  return buffer;
+}
+
 // Python bin(int) -> str. Matches the canonical "0b" prefix; emits "-0b…"
 // for negatives. Buffer holds the widest case: '-' + "0b" + 64 binary
 // digits + NUL = 68 bytes.

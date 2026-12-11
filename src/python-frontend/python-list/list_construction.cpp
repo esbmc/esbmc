@@ -76,7 +76,8 @@ exprt python_list::build_symbolic_fill_list(
   size_decl.location() = location;
   converter_.add_instruction(size_decl);
 
-  if (!size.type().is_unsignedbv())
+  const bool size_is_unsigned = is_unsignedbv_type(migrate_type(size.type()));
+  if (!size_is_unsigned)
   {
     exprt raise = converter_.get_exception_handler().gen_exception_raise(
       "ValueError", "negative dimensions are not allowed");
@@ -91,7 +92,7 @@ exprt python_list::build_symbolic_fill_list(
   }
 
   exprt size_as_unsigned =
-    size.type().is_unsignedbv() ? size : build_typecast(size, size_type());
+    size_is_unsigned ? size : build_typecast(size, size_type());
   code_assignt size_assign(build_symbol(size_sym), size_as_unsigned);
   size_assign.location() = location;
   converter_.add_instruction(size_assign);
@@ -404,7 +405,7 @@ void python_list::set_list_symbolic_size(
   const exprt &size_expr,
   const nlohmann::json &element)
 {
-  if (!list_expr.type().is_pointer())
+  if (!is_pointer_type(migrate_type(list_expr.type())))
     return;
 
   typet pointee_type = list_expr.type().subtype();

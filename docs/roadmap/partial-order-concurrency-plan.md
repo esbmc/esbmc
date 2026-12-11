@@ -1,14 +1,16 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-07):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-11):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
-and item 4's call results merged; the leak check, races on array and struct
-locals that threads point to, and thread arguments that point to any
-function's locals in review. Phase 0 is
-done, with the measurements below (§4), and the maintainer decided **go** on
-2026-11-24. `--partial-order` verifies programs on global scalars, and
+decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
+item 4's call results, the leak check, races on array and struct locals
+that threads point to, thread arguments that point to any function's locals,
+and the fixes for heap objects (#11730) and for a thread argument and a
+field footprint loaded through a pointer (#11872) so far merged; the fix
+for a heap object's size read by a thread spawned before its allocator
+halts in review. Phase 0 is done, with the measurements below (§4), and the
+maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals or heap objects, with threads created
@@ -44,7 +46,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-07.
+**Last updated:** 2026-12-11.
 
 ## 1. Goal
 
@@ -382,7 +384,11 @@ program once no thread's loop passes the bound (`partial_order_incremental_bmc*`
 `partial_order_falsification_fail`). These strategies do not propagate
 arrays, so a join on `id[j]` reads the ids' array in its event's guard; the
 slicer now counts that read, where it had dropped the stores to the array
-(`partial_order_incremental_join*`). `--k-induction` runs too: the spawn
+(`partial_order_incremental_join*`). A pass that runs symex again renumbered
+heap objects from zero, while each k after the first starts above the
+objects the earlier k minted, so the recorded targets named other objects
+and `sssc12` reported a false race at k = 2; a pass now restarts from the
+run's first number (`partial_order_incremental_heap_rerun*`, #11730). `--k-induction` runs too: the spawn
 turns its inductive step off, as in the default mode, so it runs the base case
 and the forward condition (`partial_order_k_induction*`). So does
 `--k-induction-parallel`, whose forked processes each run the scope check on
@@ -731,12 +737,65 @@ write before the allocation it forced the reading thread's access after the
 allocation and hid violations. Main now writes nondet contents and "not
 live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
 
+Fixed: with flattened tuples, as Bitwuzla encodes them, an array assignment
+made its target share the source's elements, so an element read that the
+memory model's constraints placed before the assignment was left free. A
+join on `ts[0]->tid` then failed an alignment check on a null `ts[0]`. Such
+an assignment is now an equality (`partial_order_join_array_flattened*`).
+
+Fixed: under `--32`, an access of another type to a heap object's bytes
+took its offset as a 64-bit value, which the solver encodes at the address
+width, and Z3 rejected the formula, as on `thread-join-binomial`
+(`partial_order_byte_view_32bit*`, #11730).
+
+Fixed: an access through a pointer to a field of a shared heap struct, such
+as `pthread_create`'s store through `&t->tid`, wrote the whole struct, and
+raced with another thread's write to `t->data`. It now names the field its
+value set's offset selects (`partial_order_race_heap_field_*`, #11730).
+It still wrote the whole struct when the struct's pointer was an element of
+a local array, as in `pthread_create(&ts[i]->tid, ...)`: the array's value
+set holds an unknown target and every element's object, and a write through
+a pointer with several targets had no footprint. Unknown targets are now
+skipped, as the dereference skips them, and each target gets its own
+footprint (`partial_order_race_heap_field_array*`,
+`partial_order_heap_field_array_value*`).
+
+Fixed: under `--data-races-check`, an access through a pointer with several
+targets that was itself loaded through a pointer, such as `*ps[i]` or
+`ts[i]->tid`, claimed `same_object` on the undereferenced load, and the
+solver aborted on `per-thread-struct-tid`. The load is now dereferenced
+first (`partial_order_race_pointer_loaded*`, #11730).
+
+Fixed: a join on a thread id read through a pointer loaded from a byte
+array, as `pthread_join(*ts[0], 0)` with `ts = malloc(1 * sizeof(*ts))`,
+failed a dereference check. The JOIN constraint, which comes before the
+allocations in the equation, converted the cast from bytes to a pointer
+before the allocated object was known, so the cast could name the invalid
+object. A symbolic id is now assigned to a hidden symbol at the join
+(`partial_order_join_byte_array*`).
+
+Fixed: a thread argument loaded through a pointer, as `ts[0]` with `ts`
+malloc'd, had an unknown value set at the spawn, so the struct it points to
+was not shared and a race on it was missed. And a field access through such
+a pointer into a malloc'd struct, as `ts[i]->tid`, took the whole struct as
+its footprint and raced with a write to another field
+(`per-thread-struct-tid`). Both now dereference the load first, and the
+field's offset is assigned to a hidden symbol at the access, as a join's id
+is (`partial_order_race_heap_field_loaded*`).
+
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
 model's size of the object is in the allocating thread's state alone, so
 the allocation also writes a hidden size object, which main writes nondet at
 its start, and a bounds check that symex runs before the allocation reads
 it as an event (`partial_order_*_heap_thread*`).
+
+Fixed: a thread read the size of a heap object that main had allocated from
+the operational model in main's final state. If main halted at its loop
+bound after spawning the thread, that state merged away the allocation and
+the bounds check failed, as on `per-thread-struct-tid`. Only the allocating
+thread now reads that state; any other reads the hidden size object
+(`partial_order_heap_size_halt*`, #11730).
 
 Done, item 4, seventh part: a global pointer may be assigned a call's
 result. Symex records the pointer's targets at the call's return as at any

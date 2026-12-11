@@ -53,15 +53,15 @@ list_elem_info python_list::get_tagged_element_info(
 }
 
 // The width of a str held in a fixed char buffer, or 0 for any other type.
-static size_t str_buffer_width(const typet &type)
+static size_t str_buffer_width(const type2tc &type)
 {
   if (
-    !type.is_array() || !type_utils::is_char_storage(type.subtype()) ||
-    !to_array_type(type).size().is_constant())
+    !is_array_type(type) ||
+    !type_utils::is_char_storage(to_array_type(type).subtype))
     return 0;
-  return binary2integer(
-           to_constant_expr(to_array_type(type).size()).value().c_str(), false)
-    .to_uint64();
+  const expr2tc &size = to_array_type(type).array_size;
+  return is_constant_int2t(size) ? to_constant_int2t(size).value.to_uint64()
+                                 : 0;
 }
 
 // The pointer p in `(*p).type_id == ...`, the condition of the read that
@@ -279,7 +279,8 @@ list_elem_info python_list::get_list_element_info(
   // garbage under --no-unwinding-assertions with a small --unwind (the
   // github_3560_2_fail false-SUCCESSFUL). Content without a NUL (e.g. a
   // fully symbolic buffer) keeps the full width, the pre-#5571 behaviour.
-  else if (const size_t width = str_buffer_width(elem_symbol.get_type()))
+  else if (
+    const size_t width = str_buffer_width(migrate_symbol_type(elem_symbol)))
   {
     exprt sz = from_integer(BigInt(width), size_type());
     for (size_t i = width; i-- > 0;)
@@ -1587,18 +1588,19 @@ exprt python_list::build_extend_list_call(
   }
 
   // Check if other_list is a string (array or pointer to char)
+  const type2tc other_type = migrate_type(other_list.type());
   if (
-    (other_list.type().is_array() &&
-     type_utils::is_char_storage(other_list.type().subtype())) ||
-    (other_list.type().is_pointer() &&
-     type_utils::is_char_storage(other_list.type().subtype())))
+    (is_array_type(other_type) &&
+     type_utils::is_char_storage(to_array_type(other_type).subtype)) ||
+    (is_pointer_type(other_type) &&
+     type_utils::is_char_storage(to_pointer_type(other_type).subtype)))
   {
     // Convert string to list of single-character strings
     symbolt &temp_list = create_list();
 
     // Get string length
     exprt str_len;
-    if (other_list.type().is_array())
+    if (is_array_type(other_type))
     {
       const array_typet &arr_type = to_array_type(other_list.type());
       // Subtract 1 for null terminator. V.3: build the (size - 1) subtraction
