@@ -6100,3 +6100,20 @@ Evidence, Z3: `dunder_getitem_any_param{,_fail}` check the verdicts; `dunder_get
 Mutation check: negating the guard makes the dispatch throw "subscripting an instance of class 'A' is not supported
 here", so all three new tests fail. Not run: SV-COMP, other solvers, the full python label (it ran out of memory here),
 clang-format 23 (local is 18).
+
+## 155. The NumPy scalar-crossing width test reads the IREP2 type (2026-12-11)
+
+`python_converter::reject_numpy_scalar_crossing` (`converter_numpy_dtype.cpp`) exempts a signed 64-bit element, which has
+the model of a Python integer. The test was `type.is_signedbv() && to_signedbv_type(type).get_width() == 64`; it is now
+`is_signedbv_type(type2) && type2->get_width() == 64` on `migrate_type(type)`, the same type id and width.
+
+Evidence, Z3: `numpy_scalar_crossing_{int32,uint64}_str_fail` pin the `TypeError` for a narrow signed and a 64-bit
+unsigned element (`str(a[0])`). The 89 `advanced_dtype*` and new tests pass.
+
+Mutation check: negating the exemption fails the `uint64` test; dropping the width comparison fails the `int32` test.
+`int64` is not rejected under either mutation, so no `int64` test was added. Not run: SV-COMP, other solvers, the full
+suite, clang-format 23 (local is 18).
+
+Surveyed and left alone: the bv guards in `converter_funcall.cpp` (`resolve_function_call`,
+`get_function_constant_return`). No probe program and none of 600 sampled Python regressions reached them, so a migration
+there could not be mutation-checked.

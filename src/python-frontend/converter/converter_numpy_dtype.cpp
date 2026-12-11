@@ -5,6 +5,8 @@
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/type/type_utils.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 
 #include <algorithm>
 #include <cctype>
@@ -78,8 +80,9 @@ void python_converter::reject_numpy_scalar_crossing(
   const std::string &action) const
 {
   // A signed 64-bit element has the model of a Python integer.
+  const type2tc type2 = migrate_type(type);
   const bool python_integer_width =
-    type.is_signedbv() && to_signedbv_type(type).get_width() == 64;
+    is_signedbv_type(type2) && type2->get_width() == 64;
   if (type_utils::is_numpy_scalar_type(type) && !python_integer_width)
     throw std::runtime_error(
       "TypeError: " + action +
