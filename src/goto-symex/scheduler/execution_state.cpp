@@ -1767,7 +1767,12 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
 
 expr2tc execution_statet::points_to(const expr2tc &ptr, const expr2tc &object)
 {
-  expr2tc same = same_object2tc(ptr, address_of2tc(object->type, object));
+  // Renaming does not dereference a pointer loaded through another, such as
+  // ts[i] in ts[i]->tid, and the solver cannot encode a dereference.
+  expr2tc loaded = ptr;
+  if (has_dereference(loaded))
+    dereference(loaded, dereferencet::READ, true);
+  expr2tc same = same_object2tc(loaded, address_of2tc(object->type, object));
   cur_state->rename(same);
   return same;
 }

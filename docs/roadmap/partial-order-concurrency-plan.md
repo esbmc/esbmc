@@ -763,6 +763,12 @@ skipped, as the dereference skips them, and each target gets its own
 footprint (`partial_order_race_heap_field_array*`,
 `partial_order_heap_field_array_value*`).
 
+Fixed: under `--data-races-check`, an access through a pointer with several
+targets that was itself loaded through a pointer, such as `*ps[i]` or
+`ts[i]->tid`, claimed `same_object` on the undereferenced load, and the
+solver aborted on `per-thread-struct-tid`. The load is now dereferenced
+first (`partial_order_race_pointer_loaded*`, #11730).
+
 Done, item 4, sixth part: a heap object that a spawned thread allocates may
 be shared, through a global pointer or a thread argument. The operational
 model's size of the object is in the allocating thread's state alone, so
