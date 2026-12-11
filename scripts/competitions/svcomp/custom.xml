@@ -13,6 +13,14 @@
     <includesfile>$HOME/sv-benchmarks/c/custom-reach.set</includesfile>
     <propertyfile>$HOME/sv-benchmarks/c/properties/unreach-call.prp</propertyfile>
   </tasks>
+  <tasks name="Custom-NoOverflow">
+    <includesfile>$HOME/sv-benchmarks/c/custom-overflow.set</includesfile>
+    <propertyfile>$HOME/sv-benchmarks/c/properties/no-overflow.prp</propertyfile>
+  </tasks>
+  <tasks name="Custom-MemSafety">
+    <includesfile>$HOME/sv-benchmarks/c/custom-memsafety.set</includesfile>
+    <propertyfile>$HOME/sv-benchmarks/c/properties/valid-memsafety.prp</propertyfile>
+  </tasks>
 </rundefinition>
 
 

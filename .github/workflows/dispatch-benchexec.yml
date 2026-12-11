@@ -174,7 +174,7 @@ jobs:
           path: esbmc-src
       - name: Set up the custom runset
         if: ${{ inputs.mode == 'RunSet' && inputs.runset == 'Custom' }}
-        run: cp ./esbmc-src/scripts/competitions/svcomp/custom-reach.set $HOME/sv-benchmarks/c/ && mv ./esbmc-src/scripts/competitions/svcomp/custom.xml ./esbmc-src/scripts/competitions/svcomp/esbmc.xml
+        run: cp ./esbmc-src/scripts/competitions/svcomp/custom-reach.set ./esbmc-src/scripts/competitions/svcomp/custom-overflow.set ./esbmc-src/scripts/competitions/svcomp/custom-memsafety.set $HOME/sv-benchmarks/c/ && mv ./esbmc-src/scripts/competitions/svcomp/custom.xml ./esbmc-src/scripts/competitions/svcomp/esbmc.xml
       - name: Set up the Concurrency runset
         if: ${{ inputs.mode == 'RunSet' && inputs.runset == 'SV-COMP27_ConcurrencySafety' }}
         run: mv ./esbmc-src/scripts/competitions/svcomp/ConcurrencySafety.xml ./esbmc-src/scripts/competitions/svcomp/esbmc.xml
