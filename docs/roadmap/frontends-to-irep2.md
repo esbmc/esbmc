@@ -6100,3 +6100,17 @@ Evidence, Z3: `dunder_getitem_any_param{,_fail}` check the verdicts; `dunder_get
 Mutation check: negating the guard makes the dispatch throw "subscripting an instance of class 'A' is not supported
 here", so all three new tests fail. Not run: SV-COMP, other solvers, the full python label (it ran out of memory here),
 clang-format 23 (local is 18).
+
+## 155. The Python symbolic padding-width guard reads the IREP2 type (2026-12-11)
+
+`guard_symbolic_padding_width` (`string_method_handler.cpp`), reached from `ljust`, `rjust`, `center` and `zfill` with a
+non-constant width, tested `type().is_signedbv() || type().is_unsignedbv()` to choose between the `width <= len` assertion
+and an unconditional refusal. It is now `is_bv_type(migrate_type(..))`, the same two type ids.
+
+Evidence, Z3: `padding_width_bv_guard` (width in `[0,2]` verifies), `padding_width_bv_guard_fail` (width that may need
+padding is refused) and `padding_width_bv_guard_dispatch` (pins `ASSERT n <= 2` through `--goto-functions-only`). The 32
+string-padding and `github_10495` tests pass.
+
+Mutation check: negating the test fails the dispatch test, `padding_width_bv_guard` and six `github_10495` tests; the `_fail`
+test still passes, since the refusal is an assertion failure either way. Not run: SV-COMP, other solvers, the full python
+label, clang-format 23 (local is 18).

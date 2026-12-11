@@ -86,7 +86,7 @@ static void guard_symbolic_padding_width(
     throw std::runtime_error(message);
 
   const exprt no_padding =
-    width_arg.type().is_signedbv() || width_arg.type().is_unsignedbv()
+    is_bv_type(migrate_type(width_arg.type()))
       ? build_less_equal(
           width_arg, from_integer(unpadded_width, width_arg.type()))
       : not_exprt(true_exprt());
