@@ -1,11 +1,12 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-10):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-11):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; item 5 awaits the maintainer's
 decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`
 and item 4's call results merged; the heap-object naming fix for
-`--incremental-bmc` (#11730) in review. Phase 0 is
+`--incremental-bmc` and the array fix for flattened tuples (#11730) in
+review. Phase 0 is
 done, with the measurements below (§4), and the maintainer decided **go** on
 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
@@ -43,7 +44,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-10.
+**Last updated:** 2026-12-11.
 
 ## 1. Goal
 
@@ -733,6 +734,12 @@ its thread's guard, not only where the pointer names the object, so with no
 write before the allocation it forced the reading thread's access after the
 allocation and hid violations. Main now writes nondet contents and "not
 live" to each such object at its start (`partial_order_pointer_heap_before_alloc*`).
+
+Fixed: with flattened tuples, as Bitwuzla encodes them, an array assignment
+made its target share the source's elements, so an element read that the
+memory model's constraints placed before the assignment was left free. A
+join on `ts[0]->tid` then failed an alignment check on a null `ts[0]`. Such
+an assignment is now an equality (`partial_order_join_array_flattened*`).
 
 Fixed: under `--32`, an access of another type to a heap object's bytes
 took its offset as a 64-bit value, which the solver encodes at the address
