@@ -218,6 +218,9 @@ ignored_dirs=(
   "sklearn_predict_array_eq_fail"
   "sklearn_decision_function_truth_fail"
   "sklearn_linear_coef_2d_fail"
+  # Under CPython the score's sign depends on the BLAS kernel's summation
+  # order, so the _fail half fails only on some libraries and CPUs.
+  "sklearn_logistic_order_fail"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for
