@@ -159,6 +159,8 @@ class LinearRegression:
         return _FloatArray(outputs)
 
     def _outputs(self, X: list[list[float]]) -> list[float]:
+        if not isinstance(self.intercept_, float) and not isinstance(self.intercept_, int):
+            raise NotImplementedError("LinearRegression is modelled with a scalar intercept_")
         n: int = len(self.coef_)
         if len(X) == 0 or n == 0:
             raise ValueError("X needs at least one sample and one feature")
