@@ -1,5 +1,11 @@
 # Scope: field-sensitive SSA in goto-symex (#7521)
 
+> Phase 4, first part (this branch): `--field-sensitive-ssa` is on by
+> default and `--no-field-sensitive-ssa` turns it off (§8.68). Multithreaded
+> programs stay an explicit exclusion and `--scalarize-structs` is kept. The
+> gate is not met: the SV-COMP run with witness validation was skipped at the
+> maintainer's request, and Z3, k-induction and assert-enabled runs are not
+> measured.
 > **Status at 2026-11-21: Phase 0 merged (#10773); Phase 1 merged (#10778),
 > with the trace fixes #10799 (§8.7) and #10808 (§8.8) and the whole-read fix
 > #10839 (§8.13). On master `48d5f770e` with the flag forced on, the full
@@ -3578,3 +3584,26 @@ slowdowns or host noise needs the two sides on one host.
 Decision (2026-12-11): the maintainer skipped the same-host rerun of the 75
 tasks and accepted the timing half as a recorded exception, as for Phase 2
 (§8.37). The timing gate is not met; it is waived, not measured away.
+
+### 8.68 Phase 4: the flag on by default, first measurements
+
+Build: master `70f4f6c9b4` plus this branch, RelWithDebInfo, Bitwuzla 0.9.0 (no Z3
+test run, no Boolector in the build), no flag given on any command line.
+
+| suite | tests run | failures |
+|---|---|---|
+| `regression/esbmc` (label `esbmc/`) | 4184 | 5 real under Bitwuzla, the rest need Boolector or NEON |
+| `esbmc-cpp` labels | 3713 | 0 |
+| `python/` | 10444 | 2, both `--boolector` |
+
+The five C differences are `counterexample_aggregate_component_fail`,
+`counterexample_unresolved_component_fail` and `vector_member_trace_fail`
+(trace text, no verdict change) plus tests that request Boolector. The first
+two fall under the §8.6 rows for a member write and a reassembled struct.
+`vector_member_trace_fail` drops the `x.m = { -1, 1, 2, 3 }` step with the flag
+on (17 sliced assignments against 15); the verdict and violated property are
+unchanged. The three tests now pass `--no-field-sensitive-ssa`.
+
+Not measured: Z3, k-induction suites, assert-enabled build, trace-text
+classification of the whole suite, `witnesses_validate`, and the 900 s SV-COMP
+run (skipped at the maintainer's request).
