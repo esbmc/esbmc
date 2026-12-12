@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15150,6 +15150,27 @@ still building the chain on this master: `(uintptr_t)p + 4 * k` for a heap or
 parameter pointer `p`, `a & ~7`, and `(uintptr_t)g + 4 * i` with `i` bounded
 only by a path guard. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C
 proof, the shapes just listed.
+
+**Layout ablation re-measured, the 2026-11-30 conclusion no longer holds
+(2026-12-12, Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18,
+master `2a7539427`).** `obj_N_C.c` as in §16.6 with the three flags and
+`--no-slice`, "Runtime decision procedure", layouts kept / the `assert_expr` in
+`finalize_pointer_chain`'s eager arm removed (unsound, local only, not
+committed). N, C = 16, 8: 0.54 to 0.77 / 0.69 s; 32, 8: 7.0 to 7.3 / 2.9 to 3.1
+s; 64, 8: 47.0 and 51.3 / 5.3 s; 32, 16: 55.5 / 24.8 s; two runs each except
+the last, all `VERIFICATION FAILED` both ways. The table read folds now, so the
+formula of `obj_32_8` has 0 `int_to_ptr` symbols, and what is left is the
+layouts: all N(N-1)/2 are asserted eagerly (the debug log shows 32 `layout:
+object` lines and no deferred constraint), although no address is ever read
+as an integer. At N = 64 the layouts are 90% of the solve time. The
+2026-11-30 entry ("the layouts cost the solver nothing measurable") was taken
+before the casts folded, when the chains dominated, and it no longer holds, so
+Q6's layout half is open again. Two options, neither tried: defer a layout
+until some address-dependent term (an `int_to_ptr`, a pointer-to-integer
+compare or arithmetic) reaches the solver, which would remove them from this
+probe altogether, or the Batcher network under "Fix". The first is smaller and
+removes the cost where nothing observes the layout; the network only shrinks
+it. Not done: either change, Bitwuzla, SV-COMP. Next run: take the deferral.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
