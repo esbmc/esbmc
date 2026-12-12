@@ -14,6 +14,7 @@
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/config/options.h>
+#include <util/expr/simplify_assumptions.h>
 #include <util/irep/std_types.h>
 
 class reachability_treet; // Forward dec
@@ -176,6 +177,21 @@ public:
    *  path_guard_decides.
    */
   void record_guard_definition(const expr2tc &guard_expr, const expr2tc &rhs);
+
+  /**
+   *  Pass \p visit each branch condition among the latest conjuncts of the
+   *  path guard, with guard symbols replaced by what they stand for.
+   */
+  void for_each_path_condition(
+    const std::function<void(const expr2tc &)> &visit) const;
+
+  /** The branch conditions of the path guard as simplifier assumptions. */
+  simplify_assumptions::sourcet path_conditions() const
+  {
+    return [this](const simplify_assumptions::visitort &visit) {
+      for_each_path_condition(visit);
+    };
+  }
 
   /**
    *  A path-guard conjunct rewritten onto the canonical basis

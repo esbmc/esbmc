@@ -131,6 +131,45 @@ void goto_symext::record_guard_definition(
     irep_idt(to_symbol2t(guard_expr).get_symbol_name()), new_rhs);
 }
 
+void goto_symext::for_each_path_condition(
+  const std::function<void(const expr2tc &)> &visit) const
+{
+  // The newest conjuncts bound a loop's index, and a scan of the whole guard
+  // per use would be quadratic.
+  constexpr size_t max_scanned = 32;
+  const guard_seq &conjuncts = cur_state->guard.guard_list;
+  const size_t end = conjuncts.size();
+  const std::function<void(const expr2tc &)> split =
+    [&](const expr2tc &cond) {
+      if (is_and2t(cond))
+      {
+        split(to_and2t(cond).side_1);
+        split(to_and2t(cond).side_2);
+      }
+      else
+        visit(cond);
+    };
+  for (size_t i = end > max_scanned ? end - max_scanned : 0; i < end; ++i)
+  {
+    expr2tc cond = conjuncts[i];
+    const bool negated = is_not2t(cond);
+    const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
+    if (!is_symbol2t(leaf))
+    {
+      split(cond);
+      continue;
+    }
+    const expr2tc *def = guard_definitions.find(
+      irep_idt(to_symbol2t(leaf).get_symbol_name()));
+    if (!def)
+      continue;
+    cond = negated ? not2tc(*def) : *def;
+    if (negated)
+      simplify(cond);
+    split(cond);
+  }
+}
+
 /// Whether the accumulated path guard already decides @p new_guard:
 /// TV_TRUE when a conjunct matches it, TV_FALSE when one matches its
 /// negation, TV_UNKNOWN otherwise. Conjuncts are usually guard SYMBOLS

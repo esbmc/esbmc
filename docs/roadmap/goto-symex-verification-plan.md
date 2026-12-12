@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 address-of-element fold; 2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 offset bounded by the path guard; Q6 address-of-element fold; 2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15121,6 +15121,36 @@ still building the chain on this master: `(uintptr_t)p + 4 * k` for a heap or
 parameter pointer `p`, `a & ~7`, and `(uintptr_t)g + 4 * i` with `i` bounded
 only by a path guard. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C
 proof, the shapes just listed.
+
+**The fold, bounded by the path guard (2026-12-12, Linux x86-64, Release, Z3
+only, Ubuntu 24.04, LLVM 22 bundled, master `f886d5eb4`).**
+`if (i < 8) *(int *)(base + 4 * i)` for a nondet `i` still built the chain,
+because `non_negative_bound` knew nothing of the guard. Symex now opens a
+`simplify_assumptions` scope around `symex_assign_symbol` and
+`goto_symext::dereference`: `non_negative_bound` asks it for a symbol's bounds,
+and `goto_symext::for_each_path_condition` answers from the newest 32 conjuncts
+of the path guard, replacing each guard symbol by its `guard_definitions`
+entry. An unsigned symbol needs only an upper comparison with a constant, a
+signed one both; the symbol is an L2 name, so a later write to `i` cannot
+change what the bound says. Probe: `if (i < N) s += *(int *)((uintptr_t)g + 4 *
+i)` for C blocks, `g` of N nondet ints, `s != 123456789 || nondet_int()`
+asserted, `--no-pointer-check --no-bounds-check --no-align-check --no-slice`,
+"Runtime decision procedure" and wall time, two runs each, master / change,
+N, C = 16, 8: 1.15 to 1.22 s / 0.12 s and 1.86 to 1.96 s / 0.78 to 0.80 s;
+N, C = 32, 8: 0.74 to 0.75 s / 0.16 to 0.17 s and 1.36 to 1.38 s / 0.81 to
+0.85 s; `VERIFICATION FAILED` both ways; `int_to_ptr` symbols 81 / 0 at 32, 8.
+`q6_uintptr_guard_bound_formula` has 53 `int_to_ptr` symbols on master and 0
+with the change, and fails its regex on master. `q6_uintptr_guard_bound{,_fail}`
+pass both ways. `q6_uintptr_guard_bound_outside_fail` (`i < 32` over `int
+a[16]`, which may land in `b`) keeps its chain; `q6_uintptr_guard_bound_escape_fail`
+(a second read of `base + 4 * i` after the `if`) keeps its `invalid pointer`.
+Boundary strictness (`<` against `<=`) is not observable through a verdict
+here, since one past the end is never another object's start. Not done:
+Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the simplifier
+equivalence checker (`ENABLE_SIMPLIFIER_EQUIVALENCE_CHECK`, which compares a
+rewrite without the assumption and so would flag this one), a guard bound
+through a copy chain or a typecast of `i`, `(uintptr_t)p + 4 * k` for a heap or
+parameter pointer, `a & ~7`.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
