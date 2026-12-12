@@ -6172,3 +6172,18 @@ Evidence, Z3: `str_repeat_int_count` (`"ab" * n`), `str_repeat_lhs_count` (`n * 
 Mutation check: negating the right-operand test makes the first three tests and `string-repeat-fresh-target` report
 `Unsupported string repetition type` or a typecast error; negating the left-operand test fails `str_repeat_lhs_count`.
 Not run: SV-COMP, Bitwuzla, unit tests, the full python label, clang-format 23 (local is 18).
+
+## 161. The Python unary bool-promotion test reads the IREP2 type (2026-12-12)
+
+`python_converter::get_unary_operator_expr` (`converter_unop.cpp`) promotes a bool operand to int for every unary
+operator but `not`, with `unary_sub.type().is_bool()`. It now reads `is_bool_type(migrate_type(unary_sub.type()))`: the
+same type id.
+
+Evidence, Z3: `github_7551_unary_on_bool` (`-True`, `~True`, `-x`, `~b`, `-(1 == 1)`) and
+`github_7551_unary_on_bool_fail` pass; the 23 unary and `not` tests pass.
+
+Mutation check: negating the test fails both `github_7551` tests. Not migrated: the `!value.type().is_bool() &&
+str_truth.type().is_bool()` guard in the `not <str>` path of the same file. Negating either operand leaves every
+`unary_not_string*`, `github_9661*`, `list_not_truthiness*` and `dict_condition_truthiness*` test passing (for a bool
+`value` the branch returns the same `not` as the fall-through), so no test can pin it. Not run: SV-COMP, Bitwuzla (not
+built here), the full python label, clang-format 23 (local is 18).
