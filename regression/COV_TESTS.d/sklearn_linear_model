@@ -20,7 +20,7 @@ regression/python/sklearn_logistic_multiclass
 regression/python/sklearn_logistic_multiclass_fail
 regression/python/sklearn_logistic_nonfinite
 regression/python/sklearn_logistic_nonfinite_fail
+regression/python/sklearn_logistic_order
+regression/python/sklearn_logistic_order_fail
 regression/python/sklearn_logistic_robust
 regression/python/sklearn_logistic_robust_fail
-regression/python/sklearn_logistic_tie
-regression/python/sklearn_logistic_tie_fail

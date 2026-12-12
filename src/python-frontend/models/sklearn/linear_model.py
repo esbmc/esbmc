@@ -1,17 +1,43 @@
-# pylint: disable=invalid-name,unused-argument,missing-class-docstring,missing-function-docstring
+# pylint: disable=invalid-name,unused-argument,missing-class-docstring,missing-function-docstring,undefined-variable
 # Argument names follow the scikit-learn API (X, y), and fit keeps its
-# signature though it only raises.
+# signature though it only raises. `nondet_float` and `__ESBMC_assume` are
+# ESBMC intrinsics with no Python binding.
 """Inference of scikit-learn 1.7.2 linear models with parameters the program
 assigns (coef_, intercept_, classes_); training is not modelled.
 
 Inputs holding NaN or infinity raise ValueError, as scikit-learn's
 validate_data does; LogisticRegression covers binary models only.
 
-A score is X @ coef_ + intercept_ as scikit-learn writes it: the products
-summed in feature order, then the intercept. A BLAS that sums in another
-order may round differently. Each class sums in its own method: the
+scikit-learn scores X @ coef_ + intercept_ with BLAS, whose summation order
+and use of FMA depend on the library and the CPU. A score is therefore any
+double within the rounding error bound of a dot product summed in any order
+(Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., sec. 3.1),
+around the products summed in feature order; it is unconstrained when a sum
+in some order could overflow. Each class sums in its own method: the
 frontend cannot pass a NumPy row to a function.
 """
+
+
+def _any_order_score(s: float, a: float, b: float, n: int) -> float:
+    """A double that BLAS may compute for d + b, where d is the dot product
+    that sums to s in feature order and a is the sum of its products'
+    magnitudes.
+
+    Each product and sum is rounded to nearest, with error at most
+    2**-53 relative or 2**-1075 absolute (subnormal). Both s and any BLAS
+    result lie within gamma_n * a of the exact dot product, gamma_n =
+    n * 2**-53 / (1 - n * 2**-53), and the intercept adds one rounding each.
+    (n + 3) * 2**-52 * (a + |b|) covers twice that, the rounding of a and of
+    the bound itself; (4n + 4) * 2**-1074 covers the subnormal terms.
+    """
+    z: float = nondet_float()
+    size: float = a + abs(b)
+    # Below DBL_MAX / 2, no partial sum in any order overflows.
+    if size < 8.98846567431158e307:
+        bound: float = (n + 3) * 2.220446049250313e-16 * size + (4 * n + 4) * 5e-324
+        t: float = s + b
+        __ESBMC_assume(t - bound <= z <= t + bound)
+    return z
 
 
 class LogisticRegression:
@@ -33,15 +59,19 @@ class LogisticRegression:
             # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
             if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                 raise ValueError("Input X contains NaN or infinity")
-            s: float = self.coef_[0][0] * x
+            p: float = self.coef_[0][0] * x
+            s: float = p
+            a: float = abs(p)
             i: int = 1
             while i < n:
                 x = row[i]
                 if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                     raise ValueError("Input X contains NaN or infinity")
-                s = s + self.coef_[0][i] * x
+                p = self.coef_[0][i] * x
+                s = s + p
+                a = a + abs(p)
                 i = i + 1
-            scores.append(s + self.intercept_[0])
+            scores.append(_any_order_score(s, a, self.intercept_[0], n))
         return scores
 
     def predict(self, X: list[list[float]]) -> list[int]:
@@ -80,15 +110,19 @@ class LinearRegression:
             # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
             if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                 raise ValueError("Input X contains NaN or infinity")
-            s: float = self.coef_[0] * x
+            p: float = self.coef_[0] * x
+            s: float = p
+            a: float = abs(p)
             i: int = 1
             while i < n:
                 x = row[i]
                 if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                     raise ValueError("Input X contains NaN or infinity")
-                s = s + self.coef_[i] * x
+                p = self.coef_[i] * x
+                s = s + p
+                a = a + abs(p)
                 i = i + 1
-            outputs.append(s + self.intercept_)
+            outputs.append(_any_order_score(s, a, self.intercept_, n))
         return outputs
 
     def fit(self, X: list[list[float]], y: list[float]) -> None:
