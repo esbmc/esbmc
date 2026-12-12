@@ -20,8 +20,11 @@ regression/python/sklearn_fit
 regression/python/sklearn_fit_fail
 regression/python/sklearn_linear_bounds
 regression/python/sklearn_linear_bounds_fail
+regression/python/sklearn_linear_coef_2d_fail
 regression/python/sklearn_linear_empty
 regression/python/sklearn_linear_empty_fail
+regression/python/sklearn_linear_float_coef
+regression/python/sklearn_linear_int_coef_fail
 regression/python/sklearn_linear_intercept_array_fail
 regression/python/sklearn_linear_intercept_scalar
 regression/python/sklearn_linear_nonfinite
@@ -32,6 +35,7 @@ regression/python/sklearn_logistic_features
 regression/python/sklearn_logistic_features_fail
 regression/python/sklearn_logistic_float_classes
 regression/python/sklearn_logistic_float_classes_fail
+regression/python/sklearn_logistic_int_coef_fail
 regression/python/sklearn_logistic_intercept_shape
 regression/python/sklearn_logistic_intercept_shape_fail
 regression/python/sklearn_logistic_multiclass

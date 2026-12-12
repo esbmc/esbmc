@@ -208,8 +208,8 @@ ignored_dirs=(
   "reraise_handler_var_reassigned"
   "reraise_handler_var_shadowed"
   # The scikit-learn model refuses fit, multiclass models, float classes_, an
-  # intercept_ array for LinearRegression, and comparing a prediction or
-  # taking its truth value, all of which scikit-learn itself supports.
+  # intercept_ array or a 2-D coef_ for LinearRegression, and comparing a
+  # prediction or taking its truth value, all of which scikit-learn supports.
   "sklearn_fit"
   "sklearn_fit_fail"
   "sklearn_logistic_multiclass"
@@ -217,6 +217,7 @@ ignored_dirs=(
   "sklearn_linear_intercept_array_fail"
   "sklearn_predict_array_eq_fail"
   "sklearn_decision_function_truth_fail"
+  "sklearn_linear_coef_2d_fail"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for

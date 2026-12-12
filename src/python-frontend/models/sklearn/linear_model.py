@@ -12,10 +12,12 @@ models only.
 predict and decision_function return an object in place of the NumPy array:
 len(), indexing and a for loop over it are modelled. ==, != and its truth
 value, which NumPy computes elementwise, raise NotImplementedError; sum(),
-max() and `in` over it do not terminate. LogisticRegression takes integer
-classes_ and LinearRegression a scalar intercept_, the shape scikit-learn
-gives a single target; a scalar intercept_ for LogisticRegression is refused
-at conversion, and a coef_ that is not a NumPy array does not terminate.
+max() and `in` over it do not terminate. coef_ must hold floats;
+LogisticRegression takes integer classes_ and one intercept_, and
+LinearRegression a 1-D coef_ and a scalar intercept_, the shapes
+scikit-learn gives a single target. A 1-D coef_ or a scalar intercept_ for
+LogisticRegression is refused at conversion. A coef_ that is not a NumPy
+array, or two instances whose coef_ differ in width, do not terminate.
 
 scikit-learn scores X @ coef_ + intercept_ with BLAS, whose summation order
 and use of FMA depend on the library and the CPU. A score is therefore any
@@ -113,6 +115,9 @@ class LogisticRegression:
         n: int = len(self.coef_[0])
         if len(X) == 0 or n == 0:
             raise ValueError("X needs at least one sample and one feature")
+        # Integer coefficients make NumPy compute in int64, which wraps.
+        if not isinstance(self.coef_[0][0], float):
+            raise NotImplementedError("LogisticRegression is modelled with float coef_")
         scores: list[float] = []
         for row in X:
             if len(row) != n:
@@ -168,6 +173,10 @@ class LinearRegression:
         n: int = len(self.coef_)
         if len(X) == 0 or n == 0:
             raise ValueError("X needs at least one sample and one feature")
+        # Integer coefficients make NumPy compute in int64, which wraps; a
+        # 2-D coef_ is a multi-target model.
+        if not isinstance(self.coef_[0], float):
+            raise NotImplementedError("LinearRegression is modelled with a 1-D float coef_")
         outputs: list[float] = []
         for row in X:
             if len(row) != n:
