@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15246,6 +15246,28 @@ encoder pass that knows a cast's integer value is never read (a taint on the
 SSA symbol, not designed). Not done: either, Bitwuzla, SV-COMP, the regression
 subset (no change was kept). Next run: the network, or Q5 item 2 if a
 solver-side design exists.
+
+**Layout network tried, not kept (2026-12-12, Linux x86-64, Release, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `88205a733`).** The prototype
+sorts the (start, end) pairs of every non-heap object but object 1 with
+Batcher's odd-even merge sort (a comparator is one `<=` and four `if` over
+`ptraddr` words) and asserts `end[k] < start[k+1]` for the sorted order. It
+replaced the pairs among those objects in `lay_out_objects` when no object was
+laid out yet and none was lazy, so it applied to the first batch of `obj_N_C.c`.
+Flags of §16.6 plus `--z3`, wall time, one run each, pairs / network, `obj_16_4`,
+`obj_16_8`, `obj_32_8`: 0.82 / 25.8 s, 1.86 / 49.4 s, 7.87 / over 280 s
+(killed). All three ended `VERIFICATION FAILED` where they finished. Not kept:
+the network is 30x or more slower at N = 16 and 32, in line with the
+2026-11-30 ablation, where removing the layouts altogether saved nothing at
+N = 32, C = 8 (54.9 / 54.6 s). The solver searches a permutation it never needs
+when the pairwise form is already cheap, so the layouts are not Q6's cost at
+these sizes and a smaller encoding of them cannot help. Not done: N above 32
+(by the counts above the network is about even only near N = 32, so it would
+need N >= 128, which needs about 6 GB), heap objects, the regression subset
+(no change was kept), Bitwuzla, SV-COMP. The layouts half of Q6 is closed as
+not worth building at the sizes measured; reopen it only with a probe where
+the ablation shows layouts dominating. Next run: Q5 item 2 if a solver-side
+design exists, else WI-4/5/6.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
