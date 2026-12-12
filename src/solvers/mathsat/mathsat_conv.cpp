@@ -195,9 +195,8 @@ expr2tc mathsat_convt::get_array_elem(
   size_t orig_w = array->sort->get_domain_width();
   const mathsat_smt_ast *mast = to_solver_smt_ast<mathsat_smt_ast>(array);
 
-  smt_astt tmpast = int_encoding
-                      ? mk_smt_int(BigInt(index))
-                      : mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
+  smt_astt tmpast = int_encoding ? mk_smt_int(BigInt(index))
+                                 : mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
   const mathsat_smt_ast *tmpa = to_solver_smt_ast<mathsat_smt_ast>(tmpast);
 
   msat_term t = msat_make_array_read(env, mast->a, tmpa->a);
