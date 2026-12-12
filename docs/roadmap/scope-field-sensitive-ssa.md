@@ -3592,13 +3592,13 @@ test run, no Boolector in the build), no flag given on any command line.
 
 | suite | tests run | failures |
 |---|---|---|
-| `regression/esbmc` (label `esbmc/`) | 4184 | 5 real under Bitwuzla, the rest need Boolector or NEON |
+| `regression/esbmc` (label `esbmc/`) | 4184 | 3 trace-text differences, the other failures need Boolector or NEON |
 | `esbmc-cpp` labels | 3713 | 0 |
 | `python/` | 10444 | 2, both `--boolector` |
 
-The five C differences are `counterexample_aggregate_component_fail`,
+The three C differences are `counterexample_aggregate_component_fail`,
 `counterexample_unresolved_component_fail` and `vector_member_trace_fail`
-(trace text, no verdict change) plus tests that request Boolector. The first
+(trace text, no verdict change). The first
 two fall under the §8.6 rows for a member write and a reassembled struct.
 `vector_member_trace_fail` drops the `x.m = { -1, 1, 2, 3 }` step with the flag
 on (17 sliced assignments against 15); the verdict and violated property are
