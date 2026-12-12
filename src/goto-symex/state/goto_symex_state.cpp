@@ -1193,7 +1193,11 @@ static bool is_pointer_width_int_of_pointer_read(const expr2tc &e)
   if (!is_typecast2t(e) || !is_scalar_type(e) || is_pointer_type(e))
     return false;
   const expr2tc &from = to_typecast2t(e).from;
-  return is_pointer_type(from) && is_carried_pointer_read(from) &&
+  const bool carried =
+    is_address_of2t(from)
+      ? is_carried_pointer_read(to_address_of2t(from).ptr_obj)
+      : is_carried_pointer_read(from);
+  return is_pointer_type(from) && carried &&
          config.ansi_c.cheri == configt::ansi_ct::CHERI_OFF &&
          e->type->get_width() == config.ansi_c.pointer_width();
 }

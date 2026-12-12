@@ -1792,6 +1792,10 @@ private:
     const std::string &name,
     const nlohmann::json &function,
     const std::string &callee) const;
+  bool infer_nested_dynamic_param(
+    const std::string &callee,
+    const std::string &param_name,
+    size_t param_index) const;
 
   /// The entry module imports \p callee of the module being converted by
   /// name and passes it, at \p param_index, a name that holds an int or a

@@ -1,0 +1,5 @@
+CORE
+main.c
+--ir-ieee --z3
+^VERIFICATION FAILED$
+assertion up == 9007199254740992\.0$
