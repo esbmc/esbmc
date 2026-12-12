@@ -5,6 +5,7 @@
 /// Snapshot)" mechanism. See frame_enforcer.h for detailed documentation.
 
 #include "frame_enforcer.h"
+#include <algorithm>
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
@@ -168,7 +169,35 @@ frame_enforcert::classified_assignst frame_enforcert::classify_assigns_targets(
       }
       else
       {
-        result.direct_targets.push_back(target);
+        // A member of a member, `l->end.v` or `g.end.v`: record the path under
+        // `l` or `g`, so the check spares end.v and still holds end's other
+        // fields. Left in direct_targets it matched nothing, and l->end (or
+        // all of g) was asserted unchanged, which the named write falsifies
+        // (#11939).
+        std::vector<irep_idt> path;
+        expr2tc base = target;
+        while (is_member2t(base))
+        {
+          path.push_back(to_member2t(base).member);
+          base = to_member2t(base).source_value;
+        }
+        if (is_dereference2t(base) && is_symbol2t(to_dereference2t(base).value))
+        {
+          const irep_idt &ptr =
+            to_symbol2t(to_dereference2t(base).value).thename;
+          std::reverse(path.begin(), path.end());
+          result.ptr_field_targets[ptr];
+          result.ptr_nested_targets[ptr].push_back(path);
+        }
+        else if (is_symbol2t(base))
+        {
+          const irep_idt &sym = to_symbol2t(base).thename;
+          std::reverse(path.begin(), path.end());
+          result.struct_field_targets[sym];
+          result.struct_nested_targets[sym].push_back(path);
+        }
+        else
+          result.direct_targets.push_back(target);
       }
     }
     else
@@ -363,9 +392,61 @@ static bool emit_array_elem_frame(
   return true;
 }
 
-// Assert only that the struct fields NOT in the assigns clause are unchanged.
+// Assert only that the struct fields NOT in the assigns clause are unchanged,
+// descending into a field the clause names only part of.
 // Example: __ESBMC_assigns(global_pt.x) allows global_pt.x to change but holds
 // global_pt.y, global_pt.z, ... to their pre-state.
+static void emit_unnamed_fields(
+  goto_programt &dest,
+  const locationt &loc,
+  frame_modet mode,
+  const expr2tc &var,
+  const expr2tc &snap,
+  const struct_type2t &stype,
+  const std::string &label,
+  const std::vector<std::vector<irep_idt>> &paths)
+{
+  for (size_t i = 0; i < stype.member_names.size(); ++i)
+  {
+    const irep_idt &field = stype.member_names[i];
+    bool whole = false;
+    std::vector<std::vector<irep_idt>> below;
+    for (const auto &path : paths)
+      if (path.front() == field)
+      {
+        if (path.size() == 1)
+          whole = true;
+        else
+          below.emplace_back(path.begin() + 1, path.end());
+      }
+    if (whole)
+      continue; // This field is explicitly assigned — skip
+
+    const type2tc &ftype = stype.members[i];
+    const std::string field_label = label + "." + id2string(field);
+    if (!below.empty() && is_struct_type(ftype))
+    {
+      emit_unnamed_fields(
+        dest,
+        loc,
+        mode,
+        member2tc(ftype, var, field),
+        member2tc(ftype, snap, field),
+        to_struct_type(ftype),
+        field_label,
+        below);
+      continue;
+    }
+
+    emit_frame_instruction(
+      dest,
+      loc,
+      equality2tc(member2tc(ftype, var, field), member2tc(ftype, snap, field)),
+      mode,
+      field_label);
+  }
+}
+
 static bool emit_struct_field_frame(
   goto_programt &dest,
   const locationt &loc,
@@ -382,24 +463,22 @@ static bool emit_struct_field_frame(
   if (sit == classified.struct_field_targets.end())
     return false;
 
-  const struct_type2t &stype = to_struct_type(var->type);
-  for (size_t i = 0; i < stype.member_names.size(); ++i)
-  {
-    const irep_idt &field = stype.member_names[i];
-    if (sit->second.count(field))
-      continue; // This field is explicitly assigned — skip
+  std::vector<std::vector<irep_idt>> named;
+  for (const irep_idt &field : sit->second)
+    named.push_back({field});
+  auto nit = classified.struct_nested_targets.find(sym_name);
+  if (nit != classified.struct_nested_targets.end())
+    named.insert(named.end(), nit->second.begin(), nit->second.end());
 
-    const type2tc &ftype = stype.members[i];
-    expr2tc field_guard =
-      equality2tc(member2tc(ftype, var, field), member2tc(ftype, snap, field));
-
-    emit_frame_instruction(
-      dest,
-      loc,
-      field_guard,
-      mode,
-      id2string(sym_name) + "." + id2string(field));
-  }
+  emit_unnamed_fields(
+    dest,
+    loc,
+    mode,
+    var,
+    snap,
+    to_struct_type(var->type),
+    id2string(sym_name),
+    named);
   return true;
 }
 
