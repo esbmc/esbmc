@@ -3973,14 +3973,18 @@ static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
   return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
 }
 
-thread_local const simplify_assumptions::sourcet *simplify_assumptions::current =
-  nullptr;
+thread_local const simplify_assumptions::sourcet
+  *simplify_assumptions::current = nullptr;
 
 /// The bound `e <= v` (\p upper) or `e >= v` that the ordering \p cmp gives
 /// \p e, which is compared with \p kv on its left or right; false for any
 /// other expression.
-static bool
-ordering_bound(const expr2tc &cmp, bool e_left, const BigInt &kv, bool &upper, BigInt &v)
+static bool ordering_bound(
+  const expr2tc &cmp,
+  bool e_left,
+  const BigInt &kv,
+  bool &upper,
+  BigInt &v)
 {
   bool less, strict;
   switch (cmp->expr_id)

@@ -139,16 +139,15 @@ void goto_symext::for_each_path_condition(
   constexpr size_t max_scanned = 32;
   const guard_seq &conjuncts = cur_state->guard.guard_list;
   const size_t end = conjuncts.size();
-  const std::function<void(const expr2tc &)> split =
-    [&](const expr2tc &cond) {
-      if (is_and2t(cond))
-      {
-        split(to_and2t(cond).side_1);
-        split(to_and2t(cond).side_2);
-      }
-      else
-        visit(cond);
-    };
+  const std::function<void(const expr2tc &)> split = [&](const expr2tc &cond) {
+    if (is_and2t(cond))
+    {
+      split(to_and2t(cond).side_1);
+      split(to_and2t(cond).side_2);
+    }
+    else
+      visit(cond);
+  };
   for (size_t i = end > max_scanned ? end - max_scanned : 0; i < end; ++i)
   {
     expr2tc cond = conjuncts[i];
@@ -159,8 +158,8 @@ void goto_symext::for_each_path_condition(
       split(cond);
       continue;
     }
-    const expr2tc *def = guard_definitions.find(
-      irep_idt(to_symbol2t(leaf).get_symbol_name()));
+    const expr2tc *def =
+      guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()));
     if (!def)
       continue;
     cond = negated ? not2tc(*def) : *def;
