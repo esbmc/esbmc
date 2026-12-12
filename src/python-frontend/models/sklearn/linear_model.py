@@ -110,19 +110,15 @@ class LogisticRegression:
         for row in X:
             if len(row) != n:
                 raise ValueError("X has a different number of features than the model")
-            x: float = row[0]
-            # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
-            if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
-                raise ValueError("Input X contains NaN or infinity")
-            p: float = self.coef_[0][0] * x
-            s: float = p
-            a: float = abs(p)
-            i: int = 1
+            s: float = 0.0
+            a: float = 0.0
+            i: int = 0
             while i < n:
-                x = row[i]
+                x: float = row[i]
+                # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
                 if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                     raise ValueError("Input X contains NaN or infinity")
-                p = self.coef_[0][i] * x
+                p: float = self.coef_[0][i] * x
                 s = s + p
                 a = a + abs(p)
                 i = i + 1
@@ -167,19 +163,15 @@ class LinearRegression:
         for row in X:
             if len(row) != n:
                 raise ValueError("X has a different number of features than the model")
-            x: float = row[0]
-            # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
-            if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
-                raise ValueError("Input X contains NaN or infinity")
-            p: float = self.coef_[0] * x
-            s: float = p
-            a: float = abs(p)
-            i: int = 1
+            s: float = 0.0
+            a: float = 0.0
+            i: int = 0
             while i < n:
-                x = row[i]
+                x: float = row[i]
+                # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
                 if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                     raise ValueError("Input X contains NaN or infinity")
-                p = self.coef_[i] * x
+                p: float = self.coef_[i] * x
                 s = s + p
                 a = a + abs(p)
                 i = i + 1
