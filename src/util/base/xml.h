@@ -40,27 +40,6 @@ public:
     return "";
   }
 
-  void set_attribute_bool(const std::string &attribute, bool value)
-  {
-    set_attribute(attribute, value ? "true" : "false");
-  }
-
-  bool get_attribute_bool(const std::string &attribute) const
-  {
-    attributest::const_iterator i = attributes.find(attribute);
-    if (i != attributes.end())
-      return (i->second == "true");
-    return false;
-  }
-
-  std::string get_element(const std::string &element) const
-  {
-    elementst::const_iterator i = find(element);
-    if (i != elements.end())
-      return i->data;
-    return "";
-  }
-
   xmlt &new_element(const std::string &name)
   {
     elements.emplace_back();
