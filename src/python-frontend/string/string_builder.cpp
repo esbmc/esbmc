@@ -5,6 +5,8 @@
 #include <util/arith/arith_tools.h>
 #include <util/irep/std_code.h>
 #include <util/expr/expr_util.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <python-frontend/python_frontend_limits.h>
 #include <optional>
 #include <stdexcept>
@@ -412,7 +414,8 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
   };
 
   // Get size (e.g.: "a" * 3)
-  if (rhs.type().is_signedbv() || rhs.type().is_bool())
+  const type2tc rhs_type = migrate_type(rhs.type());
+  if (is_signedbv_type(rhs_type) || is_bool_type(rhs_type))
   {
     auto count = get_repeat_count(rhs);
     if (!count)
@@ -439,7 +442,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     count_expr = rhs;
   }
   // Get size (e.g.: 3 * "a")
-  else if (lhs.type().is_signedbv() || lhs.type().is_bool())
+  else if (
+    is_signedbv_type(migrate_type(lhs.type())) ||
+    is_bool_type(migrate_type(lhs.type())))
   {
     auto count = get_repeat_count(lhs);
     if (!count)
