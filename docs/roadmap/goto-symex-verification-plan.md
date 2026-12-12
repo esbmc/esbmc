@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15111,6 +15111,22 @@ observable witness yet; whether it is dead or guards a shape not found is
 open. No code or test changed. Not done: a shape that reaches it, Bitwuzla,
 SV-COMP, the Mode C proof, the layouts (Batcher network) and the `uintptr_t`
 variable shape. Next run: take the layouts, or a witness for this check.
+
+**Witness for the pointer-sum offset check (2026-12-12, Linux x86-64, Release,
+Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `16e10f5d9`).** The check has a
+witness; the 2026-12-11 probes did not reach it because their `4 * (i % 3)`
+reaches back into the object. `(int *)((uintptr_t)(g - 2) + 4 * (i % 2))` with
+`int g[8]` puts the address 8 or 4 bytes before `g`, where no layout puts `g`.
+With the check, 13 `int_to_ptr` symbols (chain kept) and `!same_object(p, g)`
+is `VERIFICATION SUCCESSFUL`. With `return offset >= 0;` replaced by
+`return true;`, 0 symbols and a false `VERIFICATION FAILED` (`p = (char *)&g +
+0xFFFFFFFFFFFFFFF8`), because `position_in_object` bounds only the top of a
+non-constant `k`. `q6_uintptr_ptr_sum_before_object` pins it: passes on master,
+and fails with the check removed. A `same_object(p, b)` variant with another
+global `b` gave SUCCESSFUL under both, so it is not a witness. `ctest -R
+q6_uintptr_ptr_sum`: 3 pass. Not done: Bitwuzla, SV-COMP, the full corpus, the
+Mode C proof, the layouts (Batcher network) and the `uintptr_t` variable shape.
+Next run: take the layouts.
 
 **The fold, widened to the address of an element at a symbolic index
 (2026-12-12, Linux x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master
