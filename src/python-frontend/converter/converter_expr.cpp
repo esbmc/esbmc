@@ -1889,6 +1889,11 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
       expected_type =
         dict_handler_->uniform_list_dict_value_type(list->id.as_string());
     check_type = !expected_type.is_empty();
+    if (!check_type)
+    {
+      expected_type = param_list_dict_value_type(base["value"]["id"]);
+      check_type = !expected_type.is_empty();
+    }
   }
 
   // A dict returned by a user function's call, as in f()[k], has no name to
@@ -1912,6 +1917,32 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   // If empty, the handler will use its default heuristics
   return dict_handler_->handle_dict_subscript(
     array, element["slice"], expected_type, check_type);
+}
+
+/// The int, float or bool value type of the dicts in @p list, a parameter of
+/// the current module-level function: the V of its `list[dict[K, V]]`
+/// annotation, which the preprocessor also infers from the call sites. Empty
+/// otherwise, which leaves a str read in place.
+typet python_converter::param_list_dict_value_type(const std::string &list)
+{
+  const nlohmann::json function =
+    current_class_name_.empty()
+      ? json_utils::try_find_function((*ast_json)["body"], current_func_name_)
+      : nlohmann::json();
+  const nlohmann::json *annotation = nullptr;
+  if (!function.empty() && json_utils::count_name_bindings(function, list) == 1)
+    for (const auto &param : function["args"]["args"])
+      if (param.value("arg", "") == list && param["annotation"].is_object())
+        annotation = &param["annotation"];
+  const typet annotated =
+    annotation && annotation->value("_type", "") == "Subscript"
+      ? dict_handler_->get_dict_value_type_from_annotation(
+          (*annotation)["slice"])
+      : typet(empty_typet());
+  return annotated.is_signedbv() || annotated.is_floatbv() ||
+             annotated.is_bool()
+           ? annotated
+           : empty_typet();
 }
 
 /// Whether @p name is bound to the dict a user function's call returns, as in
