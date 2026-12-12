@@ -6114,3 +6114,16 @@ string-padding and `github_10495` tests pass.
 Mutation check: negating the test fails the dispatch test, `padding_width_bv_guard` and six `github_10495` tests; the `_fail`
 test still passes, since the refusal is an assertion failure either way. Not run: SV-COMP, other solvers, the full python
 label, clang-format 23 (local is 18).
+
+## 156. The Python tuple-repeat count test reads the IREP2 type (2026-12-12)
+
+`handle_tuple_operations` (`converter_binop.cpp`), for `tuple * n`, tested `count.type().is_signedbv() ||
+count.type().is_unsignedbv()` and passed `count.type().is_signedbv()` to `binary2integer`. Both now read
+`migrate_type(count.type())` through `is_bv_type` and `is_signedbv_type`: the same type ids.
+
+Evidence, Z3: `tuple_repeat_const` (`(1, 2) * 2` has length 4 and the right members), `tuple_repeat_const_fail` (a wrong
+member fails) and `tuple_repeat_zero` (`* 0` is empty). The 67 tuple, `github_8377` and `github_10505` tests pass.
+
+Mutation check: forcing the guard to return nil fails all three new tests. `(1, 2) * -1` is not constant here (unary
+minus), takes the existing non-constant path and is unchanged. Not run: SV-COMP, Bitwuzla, the full python label, unit
+tests, clang-format 23 (local is 18).
