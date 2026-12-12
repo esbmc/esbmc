@@ -1,5 +1,4 @@
 #include <cassert>
-#include <cstring>
 #include <gmp.h>
 #include <mathsat_conv.h>
 #include <sstream>
@@ -148,7 +147,7 @@ BigInt mathsat_convt::get_bv(smt_astt a, bool is_signed)
   const int base = is_int ? 10 : 2;
   std::string buffer(mpz_sizeinbase(mpq_numref(val), base) + 2, '\0');
   mpz_get_str(buffer.data(), base, mpq_numref(val));
-  buffer.resize(std::strlen(buffer.c_str()));
+  buffer.resize(buffer.find('\0'));
   mpq_clear(val);
 
   return is_int ? string2integer(buffer) : binary2integer(buffer, is_signed);
