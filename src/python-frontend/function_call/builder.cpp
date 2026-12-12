@@ -2344,7 +2344,7 @@ exprt function_call_builder::build() const
 
     exprt condition = converter_.get_expr(call_["args"][0]);
     converter_.convert_function_call_to_side_effect(condition);
-    if (!condition.type().is_bool())
+    if (!is_bool_type(migrate_type(condition.type())))
       condition = build_typecast(condition, bool_type());
 
     // Create code_assume statement
@@ -2366,7 +2366,7 @@ exprt function_call_builder::build() const
 
     exprt condition = converter_.get_expr(args[0]);
     converter_.convert_function_call_to_side_effect(condition);
-    if (!condition.type().is_bool())
+    if (!is_bool_type(migrate_type(condition.type())))
       condition = build_typecast(condition, bool_type());
 
     code_assertt assert_code(condition);

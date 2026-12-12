@@ -311,42 +311,28 @@ static expr2tc inline_temporary_variables(
   const goto_programt &function_body,
   const goto_programt::const_targett &assume_location);
 
+/// Conjunction of the assume guards tagged \p annotation, with Clang
+/// temporaries and quantifier return values inlined so the result holds the
+/// actual forall/exists expression rather than a dangling SSA symbol (e.g.
+/// return_value$___ESBMC_forall$1).
+static expr2tc extract_clauses_from_body(
+  const goto_programt &function_body,
+  const char *annotation)
+{
+  std::vector<expr2tc> clauses;
+  forall_goto_program_instructions (it, function_body)
+  {
+    if (it->is_assume() && id2string(it->location.comment()) == annotation)
+      clauses.push_back(
+        inline_temporary_variables(it->guard, function_body, it));
+  }
+  return conjunction(std::move(clauses));
+}
+
 expr2tc
 code_contractst::extract_requires_from_body(const goto_programt &function_body)
 {
-  std::vector<expr2tc> requires_clauses;
-
-  // Scan function body for contract::requires annotations
-  forall_goto_program_instructions (it, function_body)
-  {
-    if (it->is_assume())
-    {
-      std::string comment = id2string(it->location.comment());
-      if (comment == "contract::requires")
-      {
-        // Inline Clang temporaries and quantifier return values so the
-        // extracted expression contains the actual forall/exists expression
-        // rather than a dangling SSA symbol (e.g.
-        // return_value$___ESBMC_forall$1).
-        expr2tc inlined_guard =
-          inline_temporary_variables(it->guard, function_body, it);
-        requires_clauses.push_back(inlined_guard);
-      }
-    }
-  }
-
-  // Combine all requires clauses with AND
-  if (requires_clauses.empty())
-    return gen_true_expr();
-  if (requires_clauses.size() == 1)
-    return requires_clauses[0];
-
-  expr2tc result = requires_clauses[0];
-  for (size_t i = 1; i < requires_clauses.size(); ++i)
-  {
-    result = and2tc(result, requires_clauses[i]);
-  }
-  return result;
+  return extract_clauses_from_body(function_body, "contract::requires");
 }
 
 // Helper structure to track assignments to a variable
@@ -851,40 +837,7 @@ static expr2tc inline_temporary_variables(
 expr2tc
 code_contractst::extract_ensures_from_body(const goto_programt &function_body)
 {
-  std::vector<expr2tc> ensures_clauses;
-
-  // Scan function body for contract::ensures annotations
-  forall_goto_program_instructions (it, function_body)
-  {
-    if (it->is_assume())
-    {
-      std::string comment = id2string(it->location.comment());
-      if (comment == "contract::ensures")
-      {
-        // Inline any Clang-generated temporary variables to get the full
-        // expression This handles cases where Clang generates control flow for
-        // short-circuit evaluation The inline_temporary_variables function is
-        // smart enough to handle conditional assignments by preferring
-        // non-trivial expressions over constant 0/1 values.
-        expr2tc inlined_guard =
-          inline_temporary_variables(it->guard, function_body, it);
-        ensures_clauses.push_back(inlined_guard);
-      }
-    }
-  }
-
-  // Combine all ensures clauses with AND
-  if (ensures_clauses.empty())
-    return gen_true_expr();
-  if (ensures_clauses.size() == 1)
-    return ensures_clauses[0];
-
-  expr2tc result = ensures_clauses[0];
-  for (size_t i = 1; i < ensures_clauses.size(); ++i)
-  {
-    result = and2tc(result, ensures_clauses[i]);
-  }
-  return result;
+  return extract_clauses_from_body(function_body, "contract::ensures");
 }
 
 expr2tc code_contractst::extract_requires_clause(const symbolt &contract_symbol)

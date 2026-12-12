@@ -6200,3 +6200,16 @@ Mutation check: inverting both guards makes `comb_int_args`, `combo1`, `combo3` 
 The rejection arm cannot be pinned by itself: with both guards inverted, `math.comb(5.5, 2)` and `math.comb(5, 2.5)` still end in
 `TypeError` through a later path, so no test written for that arm failed under the mutation, and none was added.
 Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 162. The Python `complex_handler::normalize_numeric_expr` int/bool test is not migrated (2026-12-12)
+
+`normalize_numeric_expr` (`complex_handler.cpp`), reached from `complex(x, y)` in `builtins.cpp`, promotes an int or bool
+operand to double with `type().is_signedbv() || type().is_unsignedbv() || type().is_bool()`. The test maps to
+`is_bv_type(..) || is_bool_type(..)` on `migrate_type(..)`, the same type ids.
+
+Not migrated: no test can pin it. With the test negated, `complex(n, b)` and `complex(n)` over a non-constant `int` and
+`bool` (the new probes), and the existing `complex_attr_int_promotion`, still give the same verdicts, because the operand is
+converted to double again further down. A change that no test can distinguish from its negation is not taken. Same site
+class as the `not <str>` guard in §160.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
