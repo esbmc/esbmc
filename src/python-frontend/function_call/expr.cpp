@@ -10047,6 +10047,11 @@ bool function_call_expr::argument_matches_parameter(
   if (param.type() != any_type())
     return false;
 
+  // A C-declared or frontend-built callee, such as len's object-size
+  // intrinsic, names no parameter and has no annotation to check.
+  if (param.get_identifier().empty())
+    return true;
+
   // Python parameters are registered as symbols alongside their identifier.
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());
   assert(param_symbol != nullptr);
