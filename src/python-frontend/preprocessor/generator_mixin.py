@@ -28,6 +28,13 @@ def _is_next_of_name(expr):
             and isinstance(expr.args[0], ast.Name))
 
 
+def _is_generator_binding(n, gen_defs):
+    """True for `g = genfunc(...)` with genfunc in gen_defs."""
+    return (isinstance(n, ast.Assign) and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)
+            and isinstance(n.value.func, ast.Name) and n.value.func.id in gen_defs)
+
+
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 
 
@@ -61,16 +68,11 @@ class _GeneratorConsumerScan:
             if isinstance(n.ctx, ast.Store):
                 self.scopes[scope]["stored"].add(n.id)
                 self.stores[n.id] = self.stores.get(n.id, 0) + 1
-        elif self._is_generator_binding(n):
+        elif _is_generator_binding(n, self.gen_defs):
             self.bindings.setdefault(n.targets[0].id, []).append((scope, ctx, n.value.func.id))
         elif _is_next_of_name(n):
             self.calls.setdefault(n.args[0].id, []).append(
                 (scope, ctx, self.whole_value.get(id(n))))
-
-    def _is_generator_binding(self, n):
-        return (isinstance(n, ast.Assign) and len(n.targets) == 1
-                and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)
-                and isinstance(n.value.func, ast.Name) and n.value.func.id in self.gen_defs)
 
     def _visit_scope(self, n):
         is_function = isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
@@ -1005,6 +1007,7 @@ class GeneratorMixin:
             and self._has_yield(n) and not self._is_recursive_call(n.name, n.body)
             and not self._has_early_return_before_yield(n.body)
         }
+        self._split_next_augassigns(node, gen_defs)
         whole_value = {
             id(stmt.value): type(stmt)
             for stmt in ast.walk(node) if isinstance(stmt, (ast.Assign, ast.Expr))
@@ -1019,6 +1022,31 @@ class GeneratorMixin:
             var
             for var in scan.bindings if not self._consumers_in_order(var, scan, gen_defs)
         }
+
+    def _split_next_augassigns(self, node, gen_defs):
+        """Rewrite `x op= next(g)` on a name x as `t = next(g)` then `x op= t`.
+
+        Reading x first can only raise NameError, and guard_unbound_locals has
+        already put that check before the statement."""
+        gen_vars = {n.targets[0].id for n in ast.walk(node) if _is_generator_binding(n, gen_defs)}
+        for parent in ast.walk(node):
+            for field in ("body", "orelse", "finalbody"):
+                stmts = getattr(parent, field, None)
+                if not isinstance(stmts, list):
+                    continue
+                split = []
+                for stmt in stmts:
+                    if (isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name)
+                            and _is_next_of_name(stmt.value) and stmt.value.args[0].id in gen_vars):
+                        tmp = f"ESBMC_next_value_{self._next_unpack_tmp_id()}"
+                        split.append(
+                            ast.copy_location(
+                                ast.Assign(targets=[ast.Name(id=tmp, ctx=ast.Store())],
+                                           value=stmt.value), stmt))
+                        stmt.value = ast.copy_location(ast.Name(id=tmp, ctx=ast.Load()), stmt)
+                        ast.fix_missing_locations(split[-1])
+                    split.append(stmt)
+                stmts[:] = split
 
     def _consumers_in_order(self, var, scan, gen_defs):
         binds = scan.bindings[var]
