@@ -12,6 +12,7 @@
 #include <util/lang/c_types.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/simplify_assumptions.h>
 #include <util/base/i2string.h>
 #include <util/message/message.h>
 #include <util/base/usr_utils.h>
@@ -705,6 +706,11 @@ void goto_symext::symex_assign_symbol(
   // write to one is never read back; its validity claim is already emitted.
   if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
     return;
+
+  // The step is guarded by the path guard, so its values are read only where
+  // it holds (plan §16, Q6).
+  const simplify_assumptions::sourcet source = path_conditions();
+  const simplify_assumptions under_path_guard(source);
 
   // The step records the guard read in the state before the write, as the rhs
   // reads it; unrenamed, its L1 names would be free in the formula.

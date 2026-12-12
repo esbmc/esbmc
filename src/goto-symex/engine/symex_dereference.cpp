@@ -307,6 +307,9 @@ void goto_symext::dereference(
 {
   symex_dereference_statet symex_dereference_state(*this, *cur_state);
 
+  // The access is made under the path guard (plan §16, Q6).
+  const simplify_assumptions::sourcet source = path_conditions();
+  const simplify_assumptions under_path_guard(source);
   dereferencet dereference(ns, new_context, options, symex_dereference_state);
   if (block_assertions)
     dereference.set_block_assertions();
