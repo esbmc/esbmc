@@ -613,9 +613,8 @@ void python_converter::convert_module_imports(code_blockt &all_imports_block)
   // Do the same for imports that appear directly inside functions.
   for (const auto &elem : (*ast_json)["body"])
   {
-    if (
-      elem["_type"] != "FunctionDef" || !elem.contains("body") ||
-      !elem["body"].is_array())
+    // The grammar gives every FunctionDef a statement list as its body.
+    if (elem["_type"] != "FunctionDef")
       continue;
 
     for (const auto &stmt : elem["body"])
