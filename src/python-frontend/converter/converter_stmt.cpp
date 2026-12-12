@@ -7775,10 +7775,17 @@ void python_converter::propagate_list_type_info(
   // may be another attribute's; an annotated one gives its element type.
   const typet attr_elem_type =
     python_list(*this, nlohmann::json()).attribute_elem_type(rhs);
+  // A value with no identifier, such as X[0], names no record; nor does an
+  // attribute annotated with a nested list, such as list[list[float]].
+  const nlohmann::json annotation =
+    python_list(*this, nlohmann::json()).attribute_annotation(rhs);
+  const bool names_record =
+    !rhs_identifier.empty() ||
+    (rhs.id() == exprt::member &&
+     !(annotation.is_object() && annotation.value("_type", "") == "Subscript"));
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
-  // Any other value with no identifier, such as X[0], names no record.
-  else if (!rhs_identifier.empty() || rhs.id() == exprt::member)
+  else if (names_record)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression

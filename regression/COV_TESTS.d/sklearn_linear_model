@@ -10,6 +10,8 @@ regression/python/class_method_same_name_loop
 regression/python/class_method_same_name_loop_fail
 regression/python/getitem_call_result
 regression/python/getitem_call_result_fail
+regression/python/list_attr_nested_float_rows
+regression/python/list_attr_nested_float_rows_fail
 regression/python/list_row_attr_int_list
 regression/python/list_row_attr_int_list_fail
 regression/python/sklearn_fit
