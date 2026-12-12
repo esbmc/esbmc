@@ -1021,11 +1021,24 @@ typet python_converter::infer_attr_type_from_usage(
   };
 
   // Preferred: module-level `<var>.<attr> = <rhs>` where <var> is a known
-  // instance of class_name (handles `n1.next = n2` after `n1 = Node(1)`).
+  // instance of class_name (handles `n1.next = n2` after `n1 = Node(1)`), in
+  // this module, then in the entry module, which sets the attributes of an
+  // imported class such as an operational model's (`clf.coef_ =
+  // np.array(...)`). A store is probed in its own module, where its names
+  // resolve.
+  for (const nlohmann::json *module :
+       {ast_json, entry_ast_ != ast_json ? entry_ast_ : nullptr})
+  {
+    if (!module)
+      continue;
+    const typet t = with_ast(module, [&]() {
+      populate_var_map((*module)["body"]);
+      return scan((*module)["body"], is_instance);
+    });
+    if (!unset(t))
+      return t;
+  }
   populate_var_map(module_body);
-  const typet t = scan(module_body, is_instance);
-  if (!unset(t))
-    return t;
 
   // Cross-module inference sources. A class and the code that constructs it can
   // live in different modules: e.g. `Node` is defined in node.py while the

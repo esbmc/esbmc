@@ -216,6 +216,8 @@ ignored_prefixes=(
   "github_4668_"
   "harness_numpy_"
   "harness_torch_"
+  # The scikit-learn operational model; CI does not install scikit-learn.
+  "sklearn_"
 )
 
 for dir in */; do

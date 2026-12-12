@@ -165,6 +165,7 @@ def _is_imported_model(module_name: str) -> bool:
         "threading",
         "queue",
         "torch",
+        "sklearn",
         "unittest",
         "sys",
         "subprocess",
