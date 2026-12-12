@@ -699,10 +699,54 @@ def _split(module, names):
     return ast.fix_missing_locations(candidate)
 
 
+def _is_float(value):
+    return _kinds(value, {}, {}) == {"float"} or (isinstance(value, ast.BinOp)
+                                                  and isinstance(value.op, ast.Div))
+
+
+def _float_or_other_names(stmt):
+    """The names both arms of the `if` `stmt` assign directly, one a float and
+    the other a value not known to be one."""
+    if not isinstance(stmt, ast.If):
+        return set()
+    arms = [{
+        s.targets[0].id: s.value
+        for s in arm
+        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)
+    } for arm in (stmt.body, stmt.orelse)]
+    return {
+        n
+        for n in arms[0].keys() & arms[1].keys() if _is_float(arms[0][n]) != _is_float(arms[1][n])
+    }
+
+
+def _split_function_locals(module):
+    """Copy the rest of a module-level function's body into each arm of an
+    `if` whose arms bind a local to a float on one path and to another value
+    on the other, renaming what each arm binds, so each copy of the local holds
+    one type (#8973)."""
+    for fn in module.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or any(
+                isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(fn)):
+            continue
+        names = set().union(*(_float_or_other_names(s) for s in fn.body))
+        if not names:
+            continue
+        args = fn.args
+        params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+        params |= {a.arg for a in (args.vararg, args.kwarg) if a}
+        try:
+            fn.body = _Splitter(names).block(copy.deepcopy(fn.body), frozenset(params))
+        except _Refused:
+            continue
+        ast.fix_missing_locations(fn)
+
+
 def split_path_dependent_receivers(module, module_name):
     """Split the entry module where it binds a receiver, when that clears the
     refusal, or else where it binds a name to an int or a float by path
     (#8973)."""
+    _split_function_locals(module)
     classes, returns = _module_classes(module)
     receivers = set()
     if len(classes) >= 2 and _refused(module, module_name):
