@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 address-of-element fold; 2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15098,6 +15098,19 @@ ptr_diff|pointer_sub`: 479 pass. `ctest -L 'esbmc/' -j4`, cut at the 10-minute
 cap: 936 passed, no failure before the cut. No timing was measured. Not done:
 Bitwuzla, SV-COMP, the full corpus, the Mode C proof, a mutation run of the
 new offset check.
+
+**Mutation run of the pointer-sum offset check (2026-12-11, Linux x86-64,
+Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `87a3b3a4e`).** Replacing
+`return offset >= 0;` by `return true;` in `address_root_and_offset`
+(`expr_simplifier.cpp`) was tried against two probes with a negative resulting
+offset, `(uintptr_t)(g - 2)` cast back, and `(uintptr_t)(g - 2) + 4 * (i % 3)`
+cast back, flags as `q6_uintptr_ptr_sum_formula`. Both give 0 `int_to_ptr`
+symbols with the check and without it, so neither shape reaches the check, and
+no test of `regression/esbmc` was run against the mutant. The check has no
+observable witness yet; whether it is dead or guards a shape not found is
+open. No code or test changed. Not done: a shape that reaches it, Bitwuzla,
+SV-COMP, the Mode C proof, the layouts (Batcher network) and the `uintptr_t`
+variable shape. Next run: take the layouts, or a witness for this check.
 
 **The fold, widened to the address of an element at a symbolic index
 (2026-12-12, Linux x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master

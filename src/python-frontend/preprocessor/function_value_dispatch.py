@@ -1748,6 +1748,8 @@ def dispatch_mixed_function_values(module, path):
     base = candidate if lifted_methods else module
     original = _propagated(base, path)
     if not _mixed_groups(original):
+        if _may_lift_methods(module):
+            lift_bound_methods(module)
         specialise_function_parameters_in_order(module)
         return
     try:

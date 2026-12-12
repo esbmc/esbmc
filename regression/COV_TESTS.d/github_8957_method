@@ -10,5 +10,7 @@ regression/python/github_8957_method_rebound_refused
 regression/python/github_8957_method_return
 regression/python/github_8957_method_return_fail
 regression/python/github_8957_method_return_other_fail
+regression/python/github_8957_method_single
+regression/python/github_8957_method_single_fail
 regression/python/github_8957_method_state
 regression/python/github_8957_method_two_receivers
