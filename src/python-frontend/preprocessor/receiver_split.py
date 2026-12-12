@@ -227,17 +227,13 @@ def _copies(module, receivers):
 
 
 def _receiver_functions(module, bound):
-    """The module-level functions that are undecorated, define nothing, annotate
-    nothing with a `Union[A, B]` or `A | B`, which the annotator would keep for
-    every class, and read each parameter only as `_inspected` allows but a copy.
-    The annotator converts such a function again for each class its call sites
-    pass."""
+    """The module-level functions that are undecorated, define nothing and
+    read each parameter only as `_inspected` allows but a copy. The annotator
+    converts such a function again for each class its call sites pass."""
     found = set()
     for fn in module.body:
         if (not isinstance(fn, ast.FunctionDef) or fn.decorator_list or bound[fn.name] != 1 or any(
-                isinstance(n, _NESTED +
-                           (ast.Global, ast.Nonlocal)) or isinstance(getattr(n, "annotation", None),
-                                                                     (ast.Subscript, ast.BinOp))
+                isinstance(n, _NESTED + (ast.Global, ast.Nonlocal))
                 for n in ast.walk(fn) if n is not fn)):
             continue
         params = {a.arg for a in fn.args.posonlyargs + fn.args.args}
@@ -251,16 +247,24 @@ def _receiver_functions(module, bound):
 
 def _passes_receiver(module, receivers):
     """Whether the split module reads a copy of a receiver other than as
-    `_inspected` allows or as a positional argument of a receiver function.
-    A parameter or an attribute would then hold instances of different
-    classes, which the split does not separate."""
+    `_inspected` allows or as a positional argument of a receiver function
+    for an unannotated parameter. A parameter or an attribute would then hold
+    instances of different classes, which the split does not separate; the
+    annotator keeps an annotation instead of copying the function per class."""
     copies = _copies(module, receivers)
     functions = _receiver_functions(module, binding_sites(module))
+    open_params = {
+        (fn.name, i): a.annotation is None
+        for fn in module.body if isinstance(fn, ast.FunctionDef)
+        for i, a in enumerate(fn.args.posonlyargs + fn.args.args)
+    }
     return any(
         isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in copies
-        and not _inspected(node, parent) and not (isinstance(parent, ast.Call) and isinstance(
-            parent.func, ast.Name) and parent.func.id in functions and node in parent.args)
-        for parent in ast.walk(module) for node in ast.iter_child_nodes(parent))
+        and not _inspected(node, parent)
+        and not (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+                 and parent.func.id in functions and node in parent.args and open_params.get(
+                     (parent.func.id, parent.args.index(node)))) for parent in ast.walk(module)
+        for node in ast.iter_child_nodes(parent))
 
 
 def _is_builtin_call(call, bound):
@@ -785,6 +789,42 @@ def _split_function_locals(module):
         ast.fix_missing_locations(fn)
 
 
+def _class_union_members(annotation):
+    """The names `Union[A, B]` or `A | B` lists, else an empty list."""
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        left, right = (_class_union_members(side) for side in (annotation.left, annotation.right))
+        return left + right if left and right else []
+    if isinstance(annotation, ast.Name):
+        return [annotation.id]
+    if (isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name)
+            and annotation.value.id == "Union" and isinstance(annotation.slice, ast.Tuple)):
+        members = [_class_union_members(e) for e in annotation.slice.elts]
+        return sum(members, []) if all(len(m) == 1 for m in members) else []
+    return []
+
+
+def _unannotate_class_unions(module, classes):
+    """Drop each annotation of a parameter or an assigned name that is a union
+    of classes of `classes`, which the annotator would keep for every class a
+    split passes."""
+
+    def is_union(annotation):
+        members = _class_union_members(annotation)
+        return len(members) > 1 and set(members) <= set(classes)
+
+    for node in ast.walk(module):
+        if isinstance(node, ast.arg) and is_union(node.annotation):
+            node.annotation = None
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if isinstance(stmts, list):
+                stmts[:] = [
+                    ast.copy_location(ast.Assign(targets=[s.target], value=s.value), s)
+                    if isinstance(s, ast.AnnAssign) and s.value is not None
+                    and is_union(s.annotation) else s for s in stmts
+                ]
+
+
 def split_path_dependent_receivers(module, module_name):
     """Split the entry module where it binds a receiver, when that clears the
     refusal, or else where it binds a name to an int or a float by path
@@ -801,6 +841,8 @@ def split_path_dependent_receivers(module, module_name):
     candidate = names and _split(module, names)
     if not candidate or _refused(candidate, module_name):
         return
+    if receivers:
+        _unannotate_class_unions(candidate, classes)
     if (_calls_known(candidate, classes, receivers) and not _passes_receiver(candidate, receivers)
             if receivers else _numbers_only(candidate, methods)):
         module.body = candidate.body
