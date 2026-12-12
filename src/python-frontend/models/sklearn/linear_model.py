@@ -5,8 +5,9 @@
 """Inference of scikit-learn 1.7.2 linear models with parameters the program
 assigns (coef_, intercept_, classes_); training is not modelled.
 
-Inputs holding NaN or infinity raise ValueError, as scikit-learn's
-validate_data does; LogisticRegression covers binary models only.
+As scikit-learn's validate_data does, an empty X, a row of the wrong length
+and NaN or infinity in X raise ValueError. LogisticRegression covers binary
+models only.
 
 scikit-learn scores X @ coef_ + intercept_ with BLAS, whose summation order
 and use of FMA depend on the library and the CPU. A score is therefore any
@@ -51,6 +52,8 @@ class LogisticRegression:
         if len(self.classes_) != 2 or len(self.coef_) != 1:
             raise NotImplementedError("only binary LogisticRegression is modelled by ESBMC")
         n: int = len(self.coef_[0])
+        if len(X) == 0 or n == 0:
+            raise ValueError("X needs at least one sample and one feature")
         scores: list[float] = []
         for row in X:
             if len(row) != n:
@@ -102,6 +105,8 @@ class LinearRegression:
 
     def predict(self, X: list[list[float]]) -> list[float]:
         n: int = len(self.coef_)
+        if len(X) == 0 or n == 0:
+            raise ValueError("X needs at least one sample and one feature")
         outputs: list[float] = []
         for row in X:
             if len(row) != n:
