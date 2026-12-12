@@ -1910,6 +1910,8 @@ private:
   void get_attributes_from_self(
     const nlohmann::json &func_node,
     struct_typet &clazz);
+  typet numpy_call_type(const nlohmann::json &value);
+  typet numpy_self_store_type(const nlohmann::json &stmt, std::string &attr);
 
   // Infer the static type of `class_name.attr_name` by scanning non-None
   // assignments to that attribute — both `self.attr = <rhs>` within the
