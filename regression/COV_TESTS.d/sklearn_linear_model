@@ -8,6 +8,10 @@ regression/python/class_method_same_name_loop
 regression/python/class_method_same_name_loop_fail
 regression/python/sklearn_fit
 regression/python/sklearn_fit_fail
+regression/python/sklearn_linear_bounds
+regression/python/sklearn_linear_bounds_fail
+regression/python/sklearn_linear_nonfinite
+regression/python/sklearn_linear_nonfinite_fail
 regression/python/sklearn_logistic_features
 regression/python/sklearn_logistic_features_fail
 regression/python/sklearn_logistic_multiclass

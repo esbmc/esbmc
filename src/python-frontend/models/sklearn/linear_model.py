@@ -62,3 +62,34 @@ class LogisticRegression:
 
     def fit(self, X: list[list[float]], y: list[int]) -> None:
         raise NotImplementedError("fit is not modelled by ESBMC")
+
+
+class LinearRegression:
+
+    def __init__(self) -> None:
+        self.coef_ = None
+        self.intercept_ = None
+
+    def predict(self, X: list[list[float]]) -> list[float]:
+        n: int = len(self.coef_)
+        outputs: list[float] = []
+        for row in X:
+            if len(row) != n:
+                raise ValueError("X has a different number of features than the model")
+            x: float = row[0]
+            # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
+            if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
+                raise ValueError("Input X contains NaN or infinity")
+            s: float = self.coef_[0] * x
+            i: int = 1
+            while i < n:
+                x = row[i]
+                if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
+                    raise ValueError("Input X contains NaN or infinity")
+                s = s + self.coef_[i] * x
+                i = i + 1
+            outputs.append(s + self.intercept_)
+        return outputs
+
+    def fit(self, X: list[list[float]], y: list[float]) -> None:
+        raise NotImplementedError("fit is not modelled by ESBMC")
