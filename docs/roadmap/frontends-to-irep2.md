@@ -6225,3 +6225,17 @@ did not finish inside the 9-minute cap).
 
 Mutation check: negating the lambda fails `str_ordered_compare`, `string-comparison` and `class_object_ordered_compare_fail`,
 so no test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 164. The Python inexact number-join check reads the IREP2 type (2026-12-12)
+
+`python_converter::reject_inexact_number_join` (`converter_expr.cpp`) refuses a read of a name that holds an int on one
+path and a float on another when the int is not stored exactly (#8418). Its two type tests (`is_floatbv()`,
+`is_signedbv()`) now read `is_floatbv_type(migrate_type(..))` and `is_signedbv_type(..)` of one migrated type: the same
+type ids.
+
+No existing test reached the refusal with a `signedbv` read. New `github_8418_loop_inexact_int_join_unsupported` pins it
+(a `while` loop reading `x` before the block that rebinds it to a float).
+
+Evidence, Z3: unit tests 1058/1058; python tests matching `path_dependent|number_join|8407|8971|8408|8417|11093|9936|8418`
+pass. Mutation check: negating the predicate fails the new test and no other. Not run: SV-COMP, Bitwuzla, the full
+python label.

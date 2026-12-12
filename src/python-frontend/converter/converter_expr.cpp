@@ -4393,10 +4393,11 @@ void python_converter::reject_inexact_number_join(
   const nlohmann::json &element,
   const exprt &expr) const
 {
-  const bool is_double = expr.type().is_floatbv();
+  const type2tc type = migrate_type(expr.type());
+  const bool is_double = is_floatbv_type(type);
   if (
     element.value("_type", "") != "Name" ||
-    !(is_double || expr.type().is_signedbv()) || is_loading_models ||
+    !(is_double || is_signedbv_type(type)) || is_loading_models ||
     is_model_file(element))
     return;
   const std::string name = element["id"].get<std::string>();
