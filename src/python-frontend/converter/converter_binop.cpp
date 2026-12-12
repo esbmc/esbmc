@@ -5501,13 +5501,12 @@ exprt python_converter::handle_tuple_operations(
     exprt &tuple = lhs_is_tuple ? lhs : rhs;
     exprt &count = lhs_is_tuple ? rhs : lhs;
 
-    if (
-      !count.is_constant() ||
-      !(count.type().is_signedbv() || count.type().is_unsignedbv()))
+    const type2tc count_type = migrate_type(count.type());
+    if (!count.is_constant() || !is_bv_type(count_type))
       return nil_exprt();
 
     BigInt n_big = binary2integer(
-      to_constant_expr(count).value().c_str(), count.type().is_signedbv());
+      to_constant_expr(count).value().c_str(), is_signedbv_type(count_type));
     if (n_big < 0)
       n_big = 0;
     const size_t n = n_big.to_int64();
