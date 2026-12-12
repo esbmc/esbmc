@@ -2,4 +2,4 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
-^  file .*main.py line 19 column 0$
+^  file .*main.py line 15 column 0$
