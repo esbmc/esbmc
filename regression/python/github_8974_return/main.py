@@ -14,3 +14,21 @@ def run(c):
 
 assert run(True) == 1
 assert run(False) == "s"
+
+
+class B:
+
+    def __init__(self):
+        self.v = 1
+
+
+def make_b():
+    return B()
+
+
+def get_v():
+    o = make_b()
+    return o.v
+
+
+assert get_v() == 1
