@@ -1630,18 +1630,10 @@ typet python_converter::numpy_call_type(const nlohmann::json &value)
     json_utils::contains_name(value.value("args", nlohmann::json())) ||
     json_utils::contains_name(value.value("keywords", nlohmann::json())))
     return typet();
-  // The probe's statements go to a scratch block: the class is built ahead of
-  // the code that holds the call.
-  code_blockt scratch;
-  code_blockt *const saved_block = current_block;
-  current_block = &scratch;
-  is_converting_rhs = true;
-  in_rhs_type_probe_ = true;
-  const exprt probe = get_expr(value);
-  in_rhs_type_probe_ = false;
-  is_converting_rhs = false;
-  current_block = saved_block;
-  return probe.type().is_array() ? probe.type() : typet();
+  const exprt probe = probe_expr(value);
+  const bool is_array =
+    !python_frontend::contains_cpp_throw(probe) && probe.type().is_array();
+  return is_array ? probe.type() : typet();
 }
 
 /// The array type of `self.<attr> = np.<call>(...)`, setting @p attr; nil for
