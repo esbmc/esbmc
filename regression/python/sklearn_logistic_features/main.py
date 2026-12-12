@@ -1,5 +1,5 @@
-import numpy as np
 from sklearn.linear_model import LogisticRegression
+import numpy as np
 
 clf = LogisticRegression()
 clf.coef_ = np.array([[1.5, -2.0]])
