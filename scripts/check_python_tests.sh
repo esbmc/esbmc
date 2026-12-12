@@ -207,14 +207,16 @@ ignored_dirs=(
   # so CPython exits non-zero although ESBMC verifies SUCCESSFUL.
   "reraise_handler_var_reassigned"
   "reraise_handler_var_shadowed"
-  # The scikit-learn model refuses fit, multiclass models, float classes_ and
-  # an intercept_ array for LinearRegression, which scikit-learn itself
-  # supports.
+  # The scikit-learn model refuses fit, multiclass models, float classes_, an
+  # intercept_ array for LinearRegression, and comparing a prediction or
+  # taking its truth value, all of which scikit-learn itself supports.
   "sklearn_fit"
   "sklearn_fit_fail"
   "sklearn_logistic_multiclass"
   "sklearn_logistic_float_classes_fail"
   "sklearn_linear_intercept_array_fail"
+  "sklearn_predict_array_eq_fail"
+  "sklearn_decision_function_truth_fail"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for
