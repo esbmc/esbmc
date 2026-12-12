@@ -1,11 +1,11 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-11):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-12):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
-item 5 go/no-go measurements merged; item 5 awaits the maintainer's
-decision; `--lock-order-check`, `--k-induction`, `--k-induction-parallel`,
-item 4's call results, the leak check, races on array and struct locals
-that threads point to, thread arguments that point to any function's locals,
+item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
+awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
+`--k-induction-parallel`, item 4's call results, the leak check, races on
+array and struct locals that threads point to, thread arguments that point to any function's locals,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -47,7 +47,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-11.
+**Last updated:** 2026-12-12.
 
 ## 1. Goal
 
@@ -883,6 +883,17 @@ inner loop or a write through a pointer is left alone. ESBMC already
 replaces a loop with an empty body by an assumption in every mode, so this
 covers wait loops whose bodies write locals or check claims. The race and
 deadlock checks reject it (`partial_order_spin_loop*`).
+
+Dropped: the sanitizer run before a TRUE has no wrong TRUE to catch. Five
+master runs of all 41176 tasks (300 s, `svcomp27-freeze`, 2026-12-08 and
+2026-12-09, latest
+[48352320930](https://github.com/esbmc/esbmc/actions/runs/48352320930))
+have 11 to 18 wrong answers each, all FALSE, and so have the 900 s
+ConcurrencySafety runs of master and of #11141 with `--partial-order` on
+`unreach-call` ([47919790627](https://github.com/esbmc/esbmc/actions/runs/47919790627),
+[47919784505](https://github.com/esbmc/esbmc/actions/runs/47919784505)).
+The one wrong TRUE in an earlier run, with `--partial-order` on
+`no-data-race`, was #11730's false proof, which is fixed.
 
 ## 5. Tests
 
