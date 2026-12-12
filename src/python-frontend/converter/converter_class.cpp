@@ -877,27 +877,28 @@ typet python_converter::ctor_param_attr_type(
            : self_ctor_arg_type(module_bodies, class_name, param_idx);
 }
 
+/// Normalise Assign / AnnAssign into a (target, value) pair. Returns
+/// nullptrs for stmts we don't handle.
+static std::pair<const nlohmann::json *, const nlohmann::json *>
+tgt_val(const nlohmann::json &stmt)
+{
+  if (!stmt.is_object() || !stmt.contains("value"))
+    return {nullptr, nullptr};
+  const std::string &k = stmt.value("_type", "");
+  if (
+    k == "Assign" && stmt.contains("targets") && stmt["targets"].is_array() &&
+    !stmt["targets"].empty())
+    return {&stmt["targets"][0], &stmt["value"]};
+  if (k == "AnnAssign" && stmt.contains("target"))
+    return {&stmt["target"], &stmt["value"]};
+  return {nullptr, nullptr};
+}
+
 typet python_converter::infer_attr_type_from_usage(
   const std::string &class_name,
   const std::string &attr_name)
 {
   const auto &module_body = (*ast_json)["body"];
-
-  // Normalise Assign / AnnAssign into a (target, value) pair. Returns
-  // nullptrs for stmts we don't handle.
-  auto tgt_val = [](const nlohmann::json &stmt)
-    -> std::pair<const nlohmann::json *, const nlohmann::json *> {
-    if (!stmt.is_object() || !stmt.contains("value"))
-      return {nullptr, nullptr};
-    const std::string &k = stmt.value("_type", "");
-    if (
-      k == "Assign" && stmt.contains("targets") && stmt["targets"].is_array() &&
-      !stmt["targets"].empty())
-      return {&stmt["targets"][0], &stmt["value"]};
-    if (k == "AnnAssign" && stmt.contains("target"))
-      return {&stmt["target"], &stmt["value"]};
-    return {nullptr, nullptr};
-  };
 
   // Predicate: a typet produced by the helpers below is "unset" if it was
   // default-constructed (empty id) or explicitly nil. Either form means
@@ -1642,17 +1643,13 @@ typet python_converter::numpy_self_store_type(
   const nlohmann::json &stmt,
   std::string &attr)
 {
-  const std::string kind = stmt.value("_type", "");
-  if (kind != "Assign" && kind != "AnnAssign")
-    return typet();
-  const nlohmann::json &target =
-    kind == "Assign" ? stmt["targets"][0] : stmt["target"];
+  const auto [target, value] = tgt_val(stmt);
   if (
-    target.value("_type", "") != "Attribute" ||
-    !json_utils::is_name(target["value"], "self"))
+    !target || target->value("_type", "") != "Attribute" ||
+    !json_utils::is_name((*target)["value"], "self"))
     return typet();
-  attr = target.value("attr", "");
-  return numpy_call_type(stmt["value"]);
+  attr = target->value("attr", "");
+  return numpy_call_type(*value);
 }
 
 void python_converter::get_attributes_from_self(
