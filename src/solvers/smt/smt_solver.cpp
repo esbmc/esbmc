@@ -5359,10 +5359,9 @@ smt_astt smt_solver_baset::mk_bvsle(smt_astt a, smt_astt b)
 
 smt_astt smt_solver_baset::mk_ge(smt_astt a, smt_astt b)
 {
-  assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
-  assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
-  assert(a->sort->get_data_width() == b->sort->get_data_width());
-  return mk_not(mk_lt(a, b));
+  assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
+  assert(b->sort->id == SMT_SORT_INT || b->sort->id == SMT_SORT_REAL);
+  return mk_le(b, a);
 }
 
 smt_astt smt_solver_baset::mk_bvuge(smt_astt a, smt_astt b)
