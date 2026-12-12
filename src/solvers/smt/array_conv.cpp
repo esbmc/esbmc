@@ -4,14 +4,6 @@
 #include <util/lang/c_types.h>
 #include <utility>
 
-// Under --ir an index is an Int, so an index literal must be one too.
-static smt_astt
-index_literal(smt_solver_baset *ctx, unsigned long i, std::size_t width)
-{
-  return ctx->int_encoding ? ctx->mk_smt_int(BigInt(i))
-                           : ctx->mk_smt_bv(BigInt(i), width);
-}
-
 static inline bool array_indexes_are_same(
   const array_convt::idx_record_containert &a,
   const array_convt::idx_record_containert &b)
@@ -198,7 +190,7 @@ smt_astt array_convt::mk_select(
   smt_astt theval = fresh; // Failed-to-look-up value
   for (unsigned long i = 0; i < ma->array_fields.size(); i++)
   {
-    smt_astt tmp_idx = index_literal(ctx, i, dom_width);
+    smt_astt tmp_idx = ctx->mk_smt_bv(BigInt(i), dom_width);
     smt_astt idx_eq = real_idx->eq(ctx, tmp_idx);
     theval = ma->array_fields[i]->ite(ctx, idx_eq, theval);
   }
@@ -243,7 +235,7 @@ smt_astt array_convt::mk_store(
 
   for (unsigned long i = 0; i < mast->array_fields.size(); i++)
   {
-    smt_astt this_idx = index_literal(ctx, i, dom_width);
+    smt_astt this_idx = ctx->mk_smt_bv(BigInt(i), dom_width);
     smt_astt idx_eq = real_idx->eq(ctx, this_idx);
 
     smt_astt new_val = real_value->ite(ctx, idx_eq, mast->array_fields[i]);

@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstring>
 #include <gmp.h>
 #include <mathsat_conv.h>
 #include <sstream>
@@ -84,7 +85,12 @@ void mathsat_convt::pop_ctx()
 void mathsat_convt::assert_ast_in_solver(smt_astt a)
 {
   const mathsat_smt_ast *mast = to_solver_smt_ast<mathsat_smt_ast>(a);
-  msat_assert_formula(env, mast->a);
+  if (msat_assert_formula(env, mast->a) != 0)
+  {
+    log_error("Error asserting MathSAT formula");
+    log_error("Error text: \"{}\"", msat_last_error_message(env));
+    abort();
+  }
 }
 
 smt_resultt mathsat_convt::dec_solve()
@@ -139,7 +145,10 @@ BigInt mathsat_convt::get_bv(smt_astt a, bool is_signed)
 
   // An Int model value may be negative, so it is not a bit pattern.
   const bool is_int = a->sort->id == SMT_SORT_INT;
-  std::string buffer = mpz_get_str(nullptr, is_int ? 10 : 2, mpq_numref(val));
+  const int base = is_int ? 10 : 2;
+  std::string buffer(mpz_sizeinbase(mpq_numref(val), base) + 2, '\0');
+  mpz_get_str(buffer.data(), base, mpq_numref(val));
+  buffer.resize(std::strlen(buffer.c_str()));
   mpq_clear(val);
 
   return is_int ? string2integer(buffer) : binary2integer(buffer, is_signed);
@@ -186,7 +195,9 @@ expr2tc mathsat_convt::get_array_elem(
   size_t orig_w = array->sort->get_domain_width();
   const mathsat_smt_ast *mast = to_solver_smt_ast<mathsat_smt_ast>(array);
 
-  smt_astt tmpast = mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
+  smt_astt tmpast = int_encoding
+                      ? mk_smt_int(BigInt(index))
+                      : mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
   const mathsat_smt_ast *tmpa = to_solver_smt_ast<mathsat_smt_ast>(tmpast);
 
   msat_term t = msat_make_array_read(env, mast->a, tmpa->a);
@@ -283,7 +294,11 @@ smt_astt mathsat_convt::mk_div(smt_astt a, smt_astt b)
   msat_term ta = to_solver_smt_ast<mathsat_smt_ast>(a)->a;
   msat_term tb = to_solver_smt_ast<mathsat_smt_ast>(b)->a;
   if (a->sort->id == SMT_SORT_REAL)
-    return new_ast(msat_make_divide(env, ta, tb), a->sort);
+  {
+    msat_term t = msat_make_divide(env, ta, tb);
+    check_msat_error(t);
+    return new_ast(t, a->sort);
+  }
 
   // SMT-LIB Euclidean div: floor(a/b) for b >= 0, -floor(a/-b) otherwise.
   msat_term minus_one = msat_make_number(env, "-1");
@@ -308,9 +323,9 @@ smt_astt mathsat_convt::mk_mod(smt_astt a, smt_astt b)
 smt_astt mathsat_convt::mk_real2int(smt_astt a)
 {
   assert(a->sort->id == SMT_SORT_REAL);
-  return new_ast(
-    msat_make_floor(env, to_solver_smt_ast<mathsat_smt_ast>(a)->a),
-    mk_int_sort());
+  msat_term t = msat_make_floor(env, to_solver_smt_ast<mathsat_smt_ast>(a)->a);
+  check_msat_error(t);
+  return new_ast(t, mk_int_sort());
 }
 
 smt_astt mathsat_convt::mk_int2real(smt_astt a)
@@ -323,8 +338,9 @@ smt_astt mathsat_convt::mk_isint(smt_astt a)
 {
   assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
   msat_term t = to_solver_smt_ast<mathsat_smt_ast>(a)->a;
-  return new_ast(
-    msat_make_equal(env, t, msat_make_floor(env, t)), boolean_sort);
+  msat_term r = msat_make_equal(env, t, msat_make_floor(env, t));
+  check_msat_error(r);
+  return new_ast(r, boolean_sort);
 }
 
 smt_astt mathsat_convt::mk_bvmul(smt_astt a, smt_astt b)
