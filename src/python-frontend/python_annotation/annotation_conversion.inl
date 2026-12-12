@@ -1549,6 +1549,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       }
       if (operand_types.size() == 1 && !operand_types.begin()->empty())
         return *operand_types.begin();
+      // A str next to another type: the value is either operand, not a bool.
+      if (operand_types.size() > 1 && operand_types.count("str"))
+        return "Any";
       static const std::set<std::string> containers = {
         "list", "dict", "set", "tuple"};
       if (operand_bases.size() == 1 && containers.count(*operand_bases.begin()))
