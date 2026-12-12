@@ -8129,7 +8129,7 @@ exprt python_converter::raise_if_weak_store_outside(
   const nlohmann::json &value)
 {
   if (
-    (!rhs.type().is_signedbv() && !rhs.type().is_unsignedbv()) ||
+    !is_bv_type(migrate_type(rhs.type())) ||
     !is_weak_numpy_operand(value, rhs.type()))
     return nil_exprt();
   return raise_if_outside_numpy_integer(
@@ -8146,7 +8146,7 @@ exprt python_converter::fit_numpy_integer_store(
   const typet &element = lhs.type();
   if (is_complex_type(element))
     return fit_numpy_complex_store(rhs, element);
-  const bool integer = element.is_signedbv() || element.is_unsignedbv();
+  const bool integer = is_bv_type(migrate_type(element));
   if (integer && rhs.type().is_floatbv())
     return typecast_exprt(guard_nonfinite_float_to_int(rhs, value), element);
   const exprt raised = raise_if_weak_store_outside(rhs, element, value);
