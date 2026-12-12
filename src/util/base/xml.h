@@ -18,7 +18,6 @@ public:
   typedef std::map<std::string, std::string> attributest;
 
   static std::string escape(const std::string &s);
-  static std::string escape_attribute(const std::string &s);
   static std::string unescape(const std::string &s);
 
   std::string name, data;
