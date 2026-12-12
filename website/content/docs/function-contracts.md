@@ -158,7 +158,7 @@ stronger guarantees.
 | `__ESBMC_assigns(arr[i])`                   | A single array element             |
 | `__ESBMC_assigns(arr)`                      | Every element of the array         |
 | `__ESBMC_assigns(p->sub->field)`            | A path through more than one pointer, rooted at a parameter |
-| `__ESBMC_assigns(x, y, z)`                  | Multiple targets (up to 6)         |
+| `__ESBMC_assigns(x, y, z)`                  | Multiple targets (up to 16)        |
 | `__ESBMC_assigns()` or `__ESBMC_assigns(0)` | Nothing — declares a pure function |
 
 An index in an assigns target is read **in the pre-state**: `__ESBMC_assigns(buf[head], head)`

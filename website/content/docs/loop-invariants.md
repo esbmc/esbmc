@@ -551,7 +551,7 @@ applies, against the array as it is after the havoc
 ([#10745](https://github.com/esbmc/esbmc/pull/10745)).
 
 Both macros must be placed **before the loop**, as statements ending with `;`.
-`__ESBMC_loop_assigns` supports up to five targets; use `__ESBMC_loop_assigns()`
+`__ESBMC_loop_assigns` supports up to sixteen targets; use `__ESBMC_loop_assigns()`
 with no arguments to declare that the loop modifies nothing.
 
 > `--loop-frame-rule` requires `--loop-invariant-check`. It does not work with
