@@ -2872,11 +2872,13 @@ exprt python_converter::materialize_list_function_call(
   // before it can be indexed or sliced, since a code_function_callt embedded
   // directly as an index/slice operand is a statement, not a value (#4807's
   // list case; bytes hits the same gap when a `-> bytes` call is indexed
-  // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`).
+  // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`), and an
+  // instance whose __getitem__ takes it as self.
   if (
     call.type() != type_handler_.get_list_type() && !call.type().is_array() &&
     !dict_handler_->is_dict_type(ns.follow(call.type())) &&
-    !tuple_handler_->is_tuple_type(ns.follow(call.type())))
+    !tuple_handler_->is_tuple_type(ns.follow(call.type())) &&
+    !is_user_class_pointer(call.type()))
     return expr;
 
   locationt location = get_location_from_decl(element);
