@@ -1,5 +1,5 @@
 CORE
 main.c
---no-slice
+--no-slice --no-field-sensitive-ssa
 ^  harr\[0\] = \{ \.un=9, \.t=4 \}$
 ^VERIFICATION FAILED$
