@@ -1230,15 +1230,22 @@ static bool boolop_operand_may_be_empty(const exprt &e, const typet &list_type)
 // one is true when that pointer is non-null. A float loses its value in the
 // cast, and an empty str or list is a non-null pointer, so it would read as
 // true (#10143). A nested Any operand may hold either. Tested in place, the
-// result keeps its `if` shape and its truth is read per operand instead.
+// result keeps its `if` shape and its truth is read per operand instead. A
+// returned value is refused when a bool is cast in next to a str (#10130).
 void python_converter::refuse_lossy_any_boolop_operand(
   const exprt &logical_expr,
   const typet &result_type,
   const nlohmann::json &element) const
 {
-  if (result_type != any_type() || &element != assigned_value_)
-    return;
   const exprt::operandst &operands = logical_expr.operands();
+  const bool has_bool =
+    std::any_of(operands.begin(), operands.end(), [](const exprt &e) {
+      return e.type().is_bool();
+    });
+  const bool stored =
+    &element == assigned_value_ || (has_bool && &element == returned_value_);
+  if (result_type != any_type() || !stored)
+    return;
   const typet list_type = type_handler_.get_list_type();
   for (std::size_t i = 0; i < operands.size(); ++i)
   {

@@ -6157,3 +6157,18 @@ suite, clang-format 23 (local is 18).
 Surveyed and left alone: the bv guards in `converter_funcall.cpp` (`resolve_function_call`,
 `get_function_constant_return`). No probe program and none of 600 sampled Python regressions reached them, so a migration
 there could not be mutation-checked.
+
+## 159. The Python string-repeat operand selection reads the IREP2 type (2026-12-12)
+
+`handle_string_repetition` (`string_builder.cpp`) chose the count operand of `str * n` and `n * str` with
+`type().is_signedbv() || type().is_bool()` on the right and then the left operand. Both now read
+`migrate_type(..)` through `is_signedbv_type` and `is_bool_type`: the same type ids. The `make_repeat_call` cast test
+(`is_signedbv() || is_unsignedbv()`) is unchanged: the call argument is converted to the parameter type anyway, so no
+test can pin it.
+
+Evidence, Z3: `str_repeat_int_count` (`"ab" * n`), `str_repeat_lhs_count` (`n * "ab"`), `str_repeat_bool_count`
+(`"ab" * True`) verify and `str_repeat_int_count_fail` (wrong expected value) fails.
+
+Mutation check: negating the right-operand test makes the first three tests and `string-repeat-fresh-target` report
+`Unsupported string repetition type` or a typecast error; negating the left-operand test fails `str_repeat_lhs_count`.
+Not run: SV-COMP, Bitwuzla, unit tests, the full python label, clang-format 23 (local is 18).
