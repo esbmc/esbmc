@@ -207,6 +207,11 @@ ignored_dirs=(
   # so CPython exits non-zero although ESBMC verifies SUCCESSFUL.
   "reraise_handler_var_reassigned"
   "reraise_handler_var_shadowed"
+  # The scikit-learn model refuses fit and multiclass models, which
+  # scikit-learn itself supports.
+  "sklearn_fit"
+  "sklearn_fit_fail"
+  "sklearn_logistic_multiclass"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for
@@ -216,9 +221,21 @@ ignored_prefixes=(
   "github_4668_"
   "harness_numpy_"
   "harness_torch_"
-  # The scikit-learn operational model; CI does not install scikit-learn.
-  "sklearn_"
 )
+# Use virtual environment's python if activated
+# Otherwise, on macOS use Python 3.12 (matching build.sh which installs python@3.12)
+if [ -n "$VIRTUAL_ENV" ]; then
+  PYTHON_CMD="python"
+elif [[ "$OSTYPE" == "darwin"* ]] && command -v python3.12 &> /dev/null; then
+  PYTHON_CMD="python3.12"
+else
+  PYTHON_CMD="python3"
+fi
+
+# The scikit-learn model's tests run against scikit-learn where it is installed.
+if ! $PYTHON_CMD -c "import sklearn" > /dev/null 2>&1; then
+  ignored_prefixes+=("sklearn_")
+fi
 
 for dir in */; do
   # Remove trailing slash
@@ -277,16 +294,6 @@ for dir in */; do
 
   echo ">>> Testing $dir"
 
-  # Run the script and capture the exit code
-  # Use virtual environment's python if activated
-  # Otherwise, on macOS use Python 3.12 (matching build.sh which installs python@3.12)
-  if [ -n "$VIRTUAL_ENV" ]; then
-    PYTHON_CMD="python"
-  elif [[ "$OSTYPE" == "darwin"* ]] && command -v python3.12 &> /dev/null; then
-    PYTHON_CMD="python3.12"
-  else
-    PYTHON_CMD="python3"
-  fi
   runs=1
   # A random draw makes one CPython run a coin flip, so a _fail test must raise
   # in some run and any other test must exit 0 in all of them.
