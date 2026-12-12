@@ -569,13 +569,15 @@ def _choice_arms(decorator):
     return arms
 
 
-def _inlined_choice(function, decorator, defined):
+def _inlined_choice(function, decorator, defined, later=frozenset()):
     """`@decorator def f`, where `decorator` only chooses what it returns, as
     the def renamed and then `f` assigned the chosen value in an if-chain at
     the decoration point, where CPython evaluates the decorator's tests. A
     free name of `decorator` resolves in the enclosing scope either way. A
     value no call accepts is evaluated, then `f` is bound to a def raising the
-    TypeError of calling it (#10457). None when `decorator` has another shape."""
+    TypeError of calling it (#10457). A value reading a def in `later`, which
+    the enclosing body binds only after this point, raises NameError (#8960).
+    None when `decorator` has another shape."""
     arms = _choice_arms(decorator)
     if arms is None or not _has_plain_params(function):
         return None
@@ -597,6 +599,19 @@ def _inlined_choice(function, decorator, defined):
 
     def bind(value, kind):
         target = [ast.Name(id=name, ctx=ast.Store())]
+        unbound = sorted({n.id for n in ast.walk(value) if isinstance(n, ast.Name)} & later)
+        if unbound and isinstance(value, ast.IfExp):
+            return [
+                ast.If(test=renamed(value.test),
+                       body=bind(value.body, kind),
+                       orelse=bind(value.orelse, kind))
+            ]
+        if unbound:
+            message = f"cannot access free variable '{unbound[0]}'"
+            error = ast.Call(func=ast.Name(id="NameError", ctx=ast.Load()),
+                             args=[ast.Constant(value=message)],
+                             keywords=[])
+            return [ast.Raise(exc=error, cause=None)]
         if not kind:
             return [ast.Assign(targets=target, value=renamed(value))]
         bound = ast.Assign(targets=target, value=ast.Name(id=stubs[0].name, ctx=ast.Load()))
@@ -681,7 +696,7 @@ def _inlined_factory_choice(function, defined):
     return statements + chain
 
 
-def _lowered_local_def(stmt, defined, original, module_name, inlined):
+def _lowered_local_def(stmt, defined, original, module_name, inlined, later):
     """The statements lowering the decorators of the local def `stmt`, adding
     to `inlined` a decorator inlined at it; [] when they do not lower."""
     if not stmt.decorator_list or not all(
@@ -690,10 +705,15 @@ def _lowered_local_def(stmt, defined, original, module_name, inlined):
     lowered = _rebind(stmt, defined, original, module_name, lift_only=True)
     decorator = stmt.decorator_list[0] if len(stmt.decorator_list) == 1 else None
     if lowered is None and isinstance(decorator, ast.Name):
-        lowered = _inlined_choice(stmt, defined[decorator.id], defined)
+        lowered = _inlined_choice(stmt, defined[decorator.id], defined, later)
         if lowered:
             inlined.add(decorator.id)
     return lowered or []
+
+
+def _defs_bound_once(body, bind_counts):
+    """The names of the defs of `body` that its function binds only there."""
+    return {s.name for s in body if isinstance(s, ast.FunctionDef) and bind_counts[s.name] == 1}
 
 
 def _lower_body_decorators(function, module_name):
@@ -705,12 +725,14 @@ def _lower_body_decorators(function, module_name):
         return
     bind_counts = Counter(name for node in ast.walk(function) for name in _bound_names(node))
     defined, original, body, inlined = {}, {}, [], set()
+    pending = _defs_bound_once(function.body, bind_counts)
     for stmt in function.body:
         body.append(stmt)
         if not isinstance(stmt, ast.FunctionDef):
             continue
+        pending.discard(stmt.name)
         original[id(stmt)] = list(stmt.decorator_list)
-        body.extend(_lowered_local_def(stmt, defined, original, module_name, inlined))
+        body.extend(_lowered_local_def(stmt, defined, original, module_name, inlined, pending))
         if bind_counts[stmt.name] == 1:
             defined[stmt.name] = stmt
     # A decorator inlined at each use is left unread; its returns would still
