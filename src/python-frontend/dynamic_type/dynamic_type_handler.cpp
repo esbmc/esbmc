@@ -549,6 +549,89 @@ bool returns_divergent_name(
          !subtree_binds_name(function_node["body"], name);
 }
 
+// `pred` holds for an operand of `node`, looking through binary arithmetic.
+bool any_operand(
+  const nlohmann::json &node,
+  const std::function<bool(const nlohmann::json &)> &pred)
+{
+  if (!node.is_object())
+    return false;
+  if (node.value("_type", "") == "BinOp")
+    return any_operand(node["left"], pred) || any_operand(node["right"], pred);
+  return pred(node);
+}
+
+// A return in `block` (if/else arms included) yields `name`, or arithmetic
+// on it.
+bool returns_operand_name(const nlohmann::json &block, const std::string &name)
+{
+  const auto is_name = [&](const nlohmann::json &node) {
+    return node.value("_type", "") == "Name" && node.value("id", "") == name;
+  };
+  for (const auto &stmt : block)
+  {
+    const std::string kind = stmt.value("_type", "");
+    if (kind == "Return" && any_operand(stmt["value"], is_name))
+      return true;
+    if (kind == "If")
+      for (const char *arm : {"body", "orelse"})
+        if (returns_operand_name(stmt[arm], name))
+          return true;
+  }
+  return false;
+}
+
+// `call`, made in `function_node`, passes an argument `is_dynamic` accepts to
+// a parameter its callee returns, or returns arithmetic on.
+bool calls_returning_argument(
+  const nlohmann::json &call,
+  const nlohmann::json &function_node,
+  const nlohmann::json &module_body,
+  const std::function<bool(const nlohmann::json &)> &is_dynamic)
+{
+  if (call["func"].value("_type", "") != "Name")
+    return false;
+  const nlohmann::json *callee = find_callee_def(
+    function_node["body"], module_body, call["func"].value("id", ""));
+  if (!callee || callee == &function_node)
+    return false;
+  nlohmann::json params =
+    (*callee)["args"].value("posonlyargs", nlohmann::json::array());
+  for (const auto &param : (*callee)["args"]["args"])
+    params.push_back(param);
+  const nlohmann::json &args = call["args"];
+  for (size_t i = 0; i < args.size() && i < params.size(); ++i)
+    if (
+      is_dynamic(args[i]) &&
+      returns_operand_name((*callee)["body"], params[i].value("arg", "")))
+      return true;
+  return false;
+}
+
+// `value`, returned by `function_node`, is a divergent name or a forwarded
+// dynamic result, arithmetic on one such as `v + v`, or a call that returns
+// its divergent argument or arithmetic on it (#8971).
+bool returns_divergent_operand(
+  const nlohmann::json &value,
+  const nlohmann::json &function_node,
+  const nlohmann::json &scope_body,
+  const nlohmann::json &module_body,
+  const std::unordered_set<std::string> &forwarded)
+{
+  return any_operand(value, [&](const nlohmann::json &leaf) {
+    const std::string kind = leaf.value("_type", "");
+    if (kind == "Call")
+      return calls_returning_argument(
+        leaf, function_node, module_body, [&](const nlohmann::json &arg) {
+          return returns_divergent_operand(
+            arg, function_node, scope_body, module_body, forwarded);
+        });
+    const std::string name = kind == "Name" ? leaf.value("id", "") : "";
+    return forwarded.count(name) > 0 ||
+           returns_divergent_name(name, function_node, scope_body, module_body);
+  });
+}
+
 // True when `function_node` returns divergent literal kinds, or forwards the
 // result of a function that does, directly or through a local (#8890).
 bool returns_dynamic_value(
@@ -572,11 +655,10 @@ bool returns_dynamic_value(
     if (type != "Return" && type != "Assign" && type != "AnnAssign")
       continue;
     const nlohmann::json &value = stmt["value"];
-    const std::string returned = value.is_object() ? value.value("id", "") : "";
     if (
-      type == "Return" && (forwarded.count(returned) ||
-                           returns_divergent_name(
-                             returned, function_node, scope_body, module_body)))
+      type == "Return" &&
+      returns_divergent_operand(
+        value, function_node, scope_body, module_body, forwarded))
       return true;
     if (!calls_dynamic_function(value, function_node, module_body, depth))
       continue;
