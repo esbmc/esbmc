@@ -165,13 +165,12 @@ stronger guarantees.
 | `__ESBMC_assigns(arr[i])`                   | A single array element             |
 | `__ESBMC_assigns(arr)`                      | Every element of the array         |
 | `__ESBMC_assigns(p->sub->field)`            | A path through more than one pointer, rooted at a parameter |
-| `__ESBMC_assigns(x, y, z)`                  | Multiple targets (up to 6)         |
+| `__ESBMC_assigns(x, y, z)`                  | Multiple targets (up to 16)        |
 | `__ESBMC_assigns()`                         | Nothing: declares a pure function |
 
-More than six targets are rejected, as a parse error or with `Function call to
-non-intrinsic prefixed with __ESBMC`, depending on the arguments.
-`__ESBMC_assigns(0)` is a parse error, since the macro takes the address of
-each target.
+More than sixteen targets fail with the static assertion `__ESBMC_assigns
+takes at most 16 targets`. `__ESBMC_assigns(0)` is a parse error, since the
+macro takes the address of each target.
 
 For a `void *` parameter `p`, `__ESBMC_assigns(p)` makes
 `--replace-call-with-contract` havoc the object the argument points to at the
