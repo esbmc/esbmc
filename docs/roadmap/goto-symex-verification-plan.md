@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15221,6 +15221,31 @@ equivalence checker (`ENABLE_SIMPLIFIER_EQUIVALENCE_CHECK`, which compares a
 rewrite without the assumption and so would flag this one), a guard bound
 through a copy chain or a typecast of `i`, `(uintptr_t)p + 4 * k` for a heap or
 parameter pointer, `a & ~7`.
+
+**Layout deferral tried, not kept (2026-12-12, Linux x86-64, Release, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, master `96f12f5ec`).** The deferral the entry above
+proposes exists in part: `lay_out_objects` runs on the first
+`convert_typecast_from_ptr`, `convert_typecast_to_ptr` or `addrspace_read`, and
+an object registered under `convert_laid_out_lazily` gets CEGAR layouts
+(`assert_overlapping_layouts`, #10796). In `obj_N_C.c` the first reader is
+`(uintptr_t)tab[...]`, a pointer-to-integer cast of a table of `&g_k` (gdb:
+`lay_out_objects` from `convert_typecast_from_ptr` via `convert_assign`), so all
+N layouts are asserted eagerly there. Two prototypes, flags of §16.6 plus
+`--no-slice`, one run each, master / prototype, `obj_32_8`, `obj_32_16`,
+`obj_64_8`:
+- Register lazily the objects first reached while converting a from-pointer
+  cast's operand: 14.7 / 17.2 s, 51.4 / 55.0 s, 147.7 / 145.1 s. No change; the
+  debug log shows "asserted 0 of 0 lazy layouts", because the assignment of
+  `tab` registered the objects earlier.
+- Register every object lazily when the solver supports assumptions: 14.7 /
+  71.6 s and 51.4 / 143.9 s; `obj_64_8` was stopped after 600 s (master 147.7
+  s). The model of each query overlaps objects, each round asserts them and the
+  next query restarts, which costs more than the quadratic set it avoids.
+Neither was kept. What is left is the Batcher network under "Fix", or an
+encoder pass that knows a cast's integer value is never read (a taint on the
+SSA symbol, not designed). Not done: either, Bitwuzla, SV-COMP, the regression
+subset (no change was kept). Next run: the network, or Q5 item 2 if a
+solver-side design exists.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require
