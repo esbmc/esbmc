@@ -33,7 +33,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R60, R64, R68/R74, the
+- Residuals recorded in the rows of R60, R64, R68/R74 (R68's `--ir --no-slice`
+  residual no longer reproduces, 2026-12-12), the
   second R69, R70 and R75. R65's residuals are closed (R81, R154), and so
   is R154's (R156). R61's residual was closed by R82 and is pinned
   (§15 M9 (R61 residual)). The first R69's "nondet count with struct
@@ -9530,6 +9531,13 @@ a struct by casting it to an integer, which the integer encoding cannot
 express (`convert_typecast_to_ints_intmode`). Fixing it needs either a struct
 representation for byte operations under `--ir` or the multiple-inheritance
 layout that open PR #5552 reworks.
+
+**R68's `map_char_key_ir` residual, re-probed (2026-12-12, Linux x86-64,
+Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `96f12f5ec`).** It does not
+reproduce. `map_char_key_ir`, `_big_endian` and `_fail` under `--ir --unwind 2
+--no-slice` give SUCCESSFUL (154 of 154 properties for the first), SUCCESSFUL
+and FAILED, the same as with slicing. Not bisected to the commit that closed
+it. Not done: Bitwuzla, SV-COMP, the other `--ir --no-slice` map tests.
 
 ### M9 (R69) — 2026-09-29, a list of class elements, and the filler nobody read
 
