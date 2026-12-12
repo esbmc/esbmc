@@ -9,6 +9,10 @@ As scikit-learn's validate_data does, an empty X, a row of the wrong length
 and NaN or infinity in X raise ValueError. LogisticRegression covers binary
 models only.
 
+predict and decision_function return an object in place of the NumPy array:
+len(), indexing and iteration are modelled. ==, != and its truth value,
+which NumPy computes elementwise, raise NotImplementedError.
+
 scikit-learn scores X @ coef_ + intercept_ with BLAS, whose summation order
 and use of FMA depend on the library and the CPU. A score is therefore any
 double within the rounding error bound of a dot product summed in any order
@@ -41,6 +45,50 @@ def _any_order_score(s: float, a: float, b: float, n: int) -> float:
     return z
 
 
+# The two classes repeat the operators they refuse: the frontend does not
+# resolve len() or an operator inherited from a base class.
+class _FloatArray:
+
+    def __init__(self, values: list[float]) -> None:
+        self._values: list[float] = values
+
+    def __eq__(self, other: object) -> bool:
+        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+
+    def __ne__(self, other: object) -> bool:
+        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+
+    def __bool__(self) -> bool:
+        raise NotImplementedError("the truth value of a prediction is not modelled by ESBMC")
+
+    def __getitem__(self, i: int) -> float:
+        return self._values[i]
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
+class _IntArray:
+
+    def __init__(self, values: list[int]) -> None:
+        self._values: list[int] = values
+
+    def __eq__(self, other: object) -> bool:
+        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+
+    def __ne__(self, other: object) -> bool:
+        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+
+    def __bool__(self) -> bool:
+        raise NotImplementedError("the truth value of a prediction is not modelled by ESBMC")
+
+    def __getitem__(self, i: int) -> int:
+        return self._values[i]
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
 class LogisticRegression:
 
     def __init__(self) -> None:
@@ -48,7 +96,11 @@ class LogisticRegression:
         self.intercept_ = None
         self.classes_ = None
 
-    def decision_function(self, X: list[list[float]]) -> list[float]:
+    def decision_function(self, X: list[list[float]]) -> _FloatArray:
+        scores: list[float] = self._scores(X)
+        return _FloatArray(scores)
+
+    def _scores(self, X: list[list[float]]) -> list[float]:
         if len(self.classes_) != 2 or len(self.coef_) != 1:
             raise NotImplementedError("only binary LogisticRegression is modelled by ESBMC")
         n: int = len(self.coef_[0])
@@ -77,11 +129,11 @@ class LogisticRegression:
             scores.append(_any_order_score(s, a, self.intercept_[0], n))
         return scores
 
-    def predict(self, X: list[list[float]]) -> list[int]:
+    def predict(self, X: list[list[float]]) -> _IntArray:
         # sklearn/linear_model/_base.py: a score of exactly 0 selects classes_[0].
-        # Indexed by len(X): a raise in decision_function leaves its returned
-        # list with a symbolic length that a for loop cannot bound.
-        scores: list[float] = self.decision_function(X)
+        # Indexed by len(X): a raise in _scores leaves its returned list with
+        # a symbolic length that a for loop cannot bound.
+        scores: list[float] = self._scores(X)
         labels: list[int] = []
         k: int = 0
         while k < len(X):
@@ -91,7 +143,7 @@ class LogisticRegression:
                 labels.append(self.classes_[1])
             else:
                 labels.append(self.classes_[0])
-        return labels
+        return _IntArray(labels)
 
     def fit(self, X: list[list[float]], y: list[int]) -> None:
         raise NotImplementedError("fit is not modelled by ESBMC")
@@ -103,7 +155,11 @@ class LinearRegression:
         self.coef_ = None
         self.intercept_ = None
 
-    def predict(self, X: list[list[float]]) -> list[float]:
+    def predict(self, X: list[list[float]]) -> _FloatArray:
+        outputs: list[float] = self._outputs(X)
+        return _FloatArray(outputs)
+
+    def _outputs(self, X: list[list[float]]) -> list[float]:
         n: int = len(self.coef_)
         if len(X) == 0 or n == 0:
             raise ValueError("X needs at least one sample and one feature")

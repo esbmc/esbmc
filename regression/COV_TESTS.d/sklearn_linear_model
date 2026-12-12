@@ -32,3 +32,5 @@ regression/python/sklearn_logistic_order
 regression/python/sklearn_logistic_order_fail
 regression/python/sklearn_logistic_robust
 regression/python/sklearn_logistic_robust_fail
+regression/python/sklearn_predict_array
+regression/python/sklearn_predict_array_fail

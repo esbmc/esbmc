@@ -453,12 +453,11 @@ exprt python_converter::get_len_on_bound_instance(
   if (cls.empty())
     return nil_exprt();
 
+  // Without a resolved owner, as for a model class whose MRO the program does
+  // not hold, len_of_instance decides, refusing it when a subclass exists.
   const std::optional<std::string> owner = family_method_owner(cls, "__len__");
   if (!owner)
-    throw std::runtime_error(
-      "len() of an instance of class '" + cls +
-      "' is not supported when its subclasses or bases leave __len__ "
-      "unresolved");
+    return nil_exprt();
   if (owner->empty())
     return get_exception_handler().gen_exception_raise(
       "TypeError", "object of type '" + cls + "' has no len()");
