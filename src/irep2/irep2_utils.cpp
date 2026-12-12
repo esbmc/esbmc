@@ -584,7 +584,9 @@ std::string type_to_string(const ieee_floatt &theval, int)
   return theval.to_ansi_c_string();
 }
 
-std::string type_to_string(const std::vector<expr2tc> &theval, int indent)
+template <typename T>
+static std::string
+container_vector_to_string(const std::vector<T> &theval, int indent)
 {
   char buffer[64];
   std::string astring = "\n";
@@ -603,23 +605,14 @@ std::string type_to_string(const std::vector<expr2tc> &theval, int indent)
   return astring;
 }
 
+std::string type_to_string(const std::vector<expr2tc> &theval, int indent)
+{
+  return container_vector_to_string(theval, indent);
+}
+
 std::string type_to_string(const std::vector<type2tc> &theval, int indent)
 {
-  char buffer[64];
-  std::string astring = "\n";
-  int i;
-
-  i = 0;
-  for (auto const &it : theval)
-  {
-    snprintf(buffer, 63, "%d", i);
-    buffer[63] = '\0';
-    astring += indent_str_irep2(indent) + std::string(buffer) + ": " +
-               it->pretty(indent + 2) + "\n";
-    i++;
-  }
-
-  return astring;
+  return container_vector_to_string(theval, indent);
 }
 
 std::string type_to_string(const std::vector<irep_idt> &theval, int indent)
@@ -641,19 +634,22 @@ std::string type_to_string(const std::vector<irep_idt> &theval, int indent)
   return astring;
 }
 
-std::string type_to_string(const expr2tc &theval, int indent)
+template <typename T>
+static std::string container_to_string(const T &theval, int indent)
 {
   if (theval.get() != nullptr)
     return theval->pretty(indent + 2);
   return "";
 }
 
+std::string type_to_string(const expr2tc &theval, int indent)
+{
+  return container_to_string(theval, indent);
+}
+
 std::string type_to_string(const type2tc &theval, int indent)
 {
-  if (theval.get() != nullptr)
-    return theval->pretty(indent + 2);
-  else
-    return "";
+  return container_to_string(theval, indent);
 }
 
 std::string type_to_string(const irep_idt &theval, int)
@@ -670,9 +666,9 @@ int do_type_lt(const BigInt &side1, const BigInt &side2)
   return side1.compare(side2);
 }
 
-int do_type_lt(
-  const std::vector<expr2tc> &side1,
-  const std::vector<expr2tc> &side2)
+template <typename T>
+static int
+container_vector_lt(const std::vector<T> &side1, const std::vector<T> &side2)
 {
   if (side1.size() != side2.size())
     return side1.size() < side2.size() ? -1 : 1;
@@ -685,47 +681,43 @@ int do_type_lt(
     ++it2;
   }
   return 0;
+}
+
+int do_type_lt(
+  const std::vector<expr2tc> &side1,
+  const std::vector<expr2tc> &side2)
+{
+  return container_vector_lt(side1, side2);
 }
 
 int do_type_lt(
   const std::vector<type2tc> &side1,
   const std::vector<type2tc> &side2)
 {
-  if (side1.size() != side2.size())
-    return side1.size() < side2.size() ? -1 : 1;
+  return container_vector_lt(side1, side2);
+}
 
-  auto it2 = side2.begin();
-  for (auto const &it : side1)
-  {
-    if (int tmp = it->lt(**it2); tmp != 0)
-      return tmp;
-    ++it2;
-  }
-  return 0;
+template <typename T>
+static int container_lt(const T &side1, const T &side2)
+{
+  if (side1.get() == side2.get())
+    return 0; // Catch nulls
+  else if (side1.get() == nullptr)
+    return -1;
+  else if (side2.get() == nullptr)
+    return 1;
+  else
+    return side1->lt(*side2.get());
 }
 
 int do_type_lt(const expr2tc &side1, const expr2tc &side2)
 {
-  if (side1.get() == side2.get())
-    return 0; // Catch nulls
-  else if (side1.get() == nullptr)
-    return -1;
-  else if (side2.get() == nullptr)
-    return 1;
-  else
-    return side1->lt(*side2.get());
+  return container_lt(side1, side2);
 }
 
 int do_type_lt(const type2tc &side1, const type2tc &side2)
 {
-  if (side1.get() == side2.get())
-    return 0; // Catch nulls
-  else if (side1.get() == nullptr)
-    return -1;
-  else if (side2.get() == nullptr)
-    return 1;
-  else
-    return side1->lt(*side2.get());
+  return container_lt(side1, side2);
 }
 
 std::vector<expr2tc>

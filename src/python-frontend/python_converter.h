@@ -1133,6 +1133,7 @@ private:
     codet &target_block);
 
   std::optional<typet> call_dict_value_type(const nlohmann::json &call);
+  typet param_list_dict_value_type(const std::string &list);
 
   bool is_call_bound_dict(const nlohmann::json &name);
 
@@ -4261,6 +4262,7 @@ private:
   // The value of the assignment being converted; see
   // refuse_lossy_any_boolop_operand.
   const nlohmann::json *assigned_value_ = nullptr;
+  const nlohmann::json *returned_value_ = nullptr;
 
   bool needs_operand_guard(const std::string &op, const exprt &rhs) const;
   // Set by resolve_any_subscript_array_type when it adopts an array type for

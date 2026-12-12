@@ -6115,11 +6115,23 @@ Mutation check: negating the test fails the dispatch test, `padding_width_bv_gua
 test still passes, since the refusal is an assertion failure either way. Not run: SV-COMP, other solvers, the full python
 label, clang-format 23 (local is 18).
 
-## 158. The NumPy array element-store integer tests read the IREP2 type (2026-12-12)
+## 156. The Python tuple-repeat count test reads the IREP2 type (2026-12-12)
+
+`handle_tuple_operations` (`converter_binop.cpp`), for `tuple * n`, tested `count.type().is_signedbv() ||
+count.type().is_unsignedbv()` and passed `count.type().is_signedbv()` to `binary2integer`. Both now read
+`migrate_type(count.type())` through `is_bv_type` and `is_signedbv_type`: the same type ids.
+
+Evidence, Z3: `tuple_repeat_const` (`(1, 2) * 2` has length 4 and the right members), `tuple_repeat_const_fail` (a wrong
+member fails) and `tuple_repeat_zero` (`* 0` is empty). The 67 tuple, `github_8377` and `github_10505` tests pass.
+
+Mutation check: forcing the guard to return nil fails all three new tests. `(1, 2) * -1` is not constant here (unary
+minus), takes the existing non-constant path and is unchanged. Not run: SV-COMP, Bitwuzla, the full python label, unit
+tests, clang-format 23 (local is 18).
+## 157. The NumPy array element-store integer tests read the IREP2 type (2026-12-12)
 
 `raise_if_weak_store_outside` and `fit_numpy_integer_store` (`converter_stmt.cpp`) tested
 `type().is_signedbv() || type().is_unsignedbv()` on the stored value and on the array element type. Both are now
-`is_bv_type(migrate_type(..))`, the same two type ids. Section numbers 156 and 157 are taken by open PRs.
+`is_bv_type(migrate_type(..))`, the same two type ids.
 
 Evidence, Z3: `numpy_store_weak_int_fits` (127 into int8), `numpy_store_weak_int_overflow_fail` (300 into int8 raises
 `OverflowError`) and `numpy_store_float_to_int_trunc` (2.7 stored into an int array reads back 2). The 89 numpy
@@ -6128,3 +6140,35 @@ Evidence, Z3: `numpy_store_weak_int_fits` (127 into int8), `numpy_store_weak_int
 Mutation check: negating the value test makes the overflow test report SUCCESSFUL; negating the element test breaks the
 float-store test. `numpy_store_weak_int_fits` is a boundary case and passes under both. Not run: SV-COMP, Bitwuzla (not
 built here), the full numpy label (the 10-minute cap), clang-format 23 (local is 18).
+
+## 158. The NumPy scalar-crossing width test reads the IREP2 type (2026-12-11)
+
+`python_converter::reject_numpy_scalar_crossing` (`converter_numpy_dtype.cpp`) exempts a signed 64-bit element, which has
+the model of a Python integer. The test was `type.is_signedbv() && to_signedbv_type(type).get_width() == 64`; it is now
+`is_signedbv_type(type2) && type2->get_width() == 64` on `migrate_type(type)`, the same type id and width.
+
+Evidence, Z3: `numpy_scalar_crossing_{int32,uint64}_str_fail` pin the `TypeError` for a narrow signed and a 64-bit
+unsigned element (`str(a[0])`). The 89 `advanced_dtype*` and new tests pass.
+
+Mutation check: negating the exemption fails the `uint64` test; dropping the width comparison fails the `int32` test.
+`int64` is not rejected under either mutation, so no `int64` test was added. Not run: SV-COMP, other solvers, the full
+suite, clang-format 23 (local is 18).
+
+Surveyed and left alone: the bv guards in `converter_funcall.cpp` (`resolve_function_call`,
+`get_function_constant_return`). No probe program and none of 600 sampled Python regressions reached them, so a migration
+there could not be mutation-checked.
+
+## 159. The Python string-repeat operand selection reads the IREP2 type (2026-12-12)
+
+`handle_string_repetition` (`string_builder.cpp`) chose the count operand of `str * n` and `n * str` with
+`type().is_signedbv() || type().is_bool()` on the right and then the left operand. Both now read
+`migrate_type(..)` through `is_signedbv_type` and `is_bool_type`: the same type ids. The `make_repeat_call` cast test
+(`is_signedbv() || is_unsignedbv()`) is unchanged: the call argument is converted to the parameter type anyway, so no
+test can pin it.
+
+Evidence, Z3: `str_repeat_int_count` (`"ab" * n`), `str_repeat_lhs_count` (`n * "ab"`), `str_repeat_bool_count`
+(`"ab" * True`) verify and `str_repeat_int_count_fail` (wrong expected value) fails.
+
+Mutation check: negating the right-operand test makes the first three tests and `string-repeat-fresh-target` report
+`Unsupported string repetition type` or a typecast error; negating the left-operand test fails `str_repeat_lhs_count`.
+Not run: SV-COMP, Bitwuzla, unit tests, the full python label, clang-format 23 (local is 18).

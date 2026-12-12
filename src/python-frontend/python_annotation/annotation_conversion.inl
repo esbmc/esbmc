@@ -6769,6 +6769,8 @@ void python_annotation<Json>::preprocess_method_calls(const Json &node)
                   !param["annotation"].is_null())
                   continue;
                 const Json &arg = call_args[i - 1];
+                if (is_dynamically_typed_name(arg, ast_["body"]))
+                  continue;
                 std::string arg_type = get_argument_type(arg);
                 if (!arg_type.empty())
                   add_parameter_annotation(param, arg_type);
