@@ -160,10 +160,18 @@ public:
    */
   bool detect_dynamic_return_type(const nlohmann::json &function_node) const;
 
-  /// Some `return n.attr` in @p function_node reads an attribute that holds a
-  /// str or a number by path, `n` being bound once to an instance of a
-  /// module class (#8974).
-  bool returns_tagged_attribute(const nlohmann::json &function_node) const;
+  /// Some return of @p function_node yields a value already known to be
+  /// tagged: an attribute stored tagged (#8974), a call of a def with a
+  /// tagged return type, or an element of a list mixing strs and numbers
+  /// (#8921).
+  bool returns_tagged_value(const nlohmann::json &function_node) const;
+  /// `n.attr`, `n` bound once in @p function_node to an instance of a module
+  /// class whose `attr` holds a str or a number by path.
+  bool reads_tagged_attribute(
+    const nlohmann::json &value,
+    const nlohmann::json &function_node) const;
+  /// A call of a module-level def already converted with a tagged return.
+  bool calls_tagged_def(const nlohmann::json &value) const;
 
   /// `call` goes through a parameter of the current function, and every call
   /// of that function passes a def returning a dynamic value (#9030).
