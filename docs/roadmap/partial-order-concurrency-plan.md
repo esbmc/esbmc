@@ -4,8 +4,8 @@
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
-`--k-induction-parallel`, item 4's call results, the leak check, races on array and struct locals
-that threads point to, thread arguments that point to any function's locals,
+`--k-induction-parallel`, item 4's call results, the leak check, races on
+array and struct locals that threads point to, thread arguments that point to any function's locals,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
