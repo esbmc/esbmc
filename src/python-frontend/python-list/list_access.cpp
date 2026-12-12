@@ -4915,8 +4915,13 @@ nlohmann::json python_list::attribute_annotation(const exprt &array) const
 
 typet python_list::attribute_elem_type(const exprt &array) const
 {
+  return annotation_elem_type(attribute_annotation(array));
+}
+
+typet python_list::annotation_elem_type(const nlohmann::json &annotation) const
+{
   nlohmann::json decl;
-  decl["annotation"] = attribute_annotation(array);
+  decl["annotation"] = annotation;
   // A bare `list`, as the annotation pass writes, names no element type,
   // and a nested list's inner element types live only in the type map.
   const typet elem_type =

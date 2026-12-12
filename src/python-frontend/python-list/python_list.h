@@ -992,6 +992,10 @@ public:
   /// instance-attribute list @p array with; empty when unannotated or nested.
   typet attribute_elem_type(const exprt &array) const;
 
+  /// The element type an attribute @p annotation names; empty when it names
+  /// none or a nested list.
+  typet annotation_elem_type(const nlohmann::json &annotation) const;
+
   /// The inner element type T of an instance-attribute list @p array that a
   /// program class annotates list[list[T]]; empty otherwise.
   typet nested_attribute_elem_type(const exprt &array) const;
