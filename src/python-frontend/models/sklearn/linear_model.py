@@ -10,8 +10,12 @@ and NaN or infinity in X raise ValueError. LogisticRegression covers binary
 models only.
 
 predict and decision_function return an object in place of the NumPy array:
-len(), indexing and iteration are modelled. ==, != and its truth value,
-which NumPy computes elementwise, raise NotImplementedError.
+len(), indexing and a for loop over it are modelled. ==, != and its truth
+value, which NumPy computes elementwise, raise NotImplementedError; sum(),
+max() and `in` over it do not terminate. LogisticRegression takes integer
+classes_ and LinearRegression a scalar intercept_, the shape scikit-learn
+gives a single target; a scalar intercept_ for LogisticRegression is refused
+at conversion, and a coef_ that is not a NumPy array does not terminate.
 
 scikit-learn scores X @ coef_ + intercept_ with BLAS, whose summation order
 and use of FMA depend on the library and the CPU. A score is therefore any
