@@ -2026,11 +2026,20 @@ enum class norm_order
   l2,
   l1,
   minus_one,
+  minus_two,
+  nuclear,
   positive_inf,
   negative_inf,
   frobenius,
+  power,
   other
 };
+
+// The orders whose matrix norm reads the singular values.
+static const std::set<norm_order> spectral_norm_orders = {
+  norm_order::l2,
+  norm_order::minus_two,
+  norm_order::nuclear};
 
 static bool is_numpy_inf_attr(const nlohmann::json &node)
 {
@@ -2042,30 +2051,40 @@ static bool is_numpy_inf_attr(const nlohmann::json &node)
          node["value"].value("id", std::string()) == "np";
 }
 
-// `ord` given as None, a string or a number; nullopt for anything else.
-static std::optional<norm_order> constant_norm_order(const nlohmann::json &node)
+// `ord` given as None, a string or a number, the number also in `power`;
+// nullopt for anything else.
+static std::optional<norm_order>
+constant_norm_order(const nlohmann::json &node, double &power)
 {
   if (node.value("_type", "") == "Constant" && node.contains("value"))
   {
     if (node["value"].is_null())
       return norm_order::none;
     if (node["value"].is_string())
-      return node["value"] == "fro" ? norm_order::frobenius : norm_order::other;
+    {
+      if (node["value"] == "fro")
+        return norm_order::frobenius;
+      if (node["value"] == "nuc")
+        return norm_order::nuclear;
+      return norm_order::other;
+    }
   }
   static const std::map<double, norm_order> orders = {
     {1.0, norm_order::l1},
     {2.0, norm_order::l2},
-    {-1.0, norm_order::minus_one}};
+    {-1.0, norm_order::minus_one},
+    {-2.0, norm_order::minus_two}};
   numeric_value value;
   if (!try_extract_numeric_constant(node, value))
     return std::nullopt;
-  auto order = orders.find(to_double(value));
-  return order == orders.end() ? norm_order::other : order->second;
+  power = to_double(value);
+  auto order = orders.find(power);
+  return order == orders.end() ? norm_order::power : order->second;
 }
 
-static norm_order parse_norm_order(const nlohmann::json &node)
+static norm_order parse_norm_order(const nlohmann::json &node, double &power)
 {
-  if (const std::optional<norm_order> order = constant_norm_order(node))
+  if (const std::optional<norm_order> order = constant_norm_order(node, power))
     return *order;
 
   if (is_numpy_inf_attr(node))
@@ -8422,6 +8441,26 @@ exprt numpy_call_expr::runtime_singular_values_of(
   return double_array(sigmas);
 }
 
+// svd(hermitian=True, compute_uv=False) of a square matrix known only at run
+// time: the singular values of the lower triangle mirrored, which is what
+// eigvalsh reads. eigvalsh raises nothing for a non-finite triangle and
+// returns NaN or arbitrary values, so those are any values.
+exprt numpy_call_expr::runtime_hermitian_values(
+  const std::vector<std::vector<exprt>> &m)
+{
+  std::vector<std::vector<exprt>> lower = m;
+  for (std::size_t i = 0; i < m.size(); ++i)
+    for (std::size_t j = 0; j < m.size(); ++j)
+      lower[i][j] = m[std::max(i, j)][std::min(i, j)];
+  const exprt finite = entries_finite(lower);
+  for (auto &row : lower)
+    for (exprt &entry : row)
+      entry = if_exprt(finite, entry, gen_zero(entry.type()));
+  const exprt values = m.size() == 2 ? runtime_singular_values(lower)
+                                     : runtime_singular_values_of(lower);
+  return if_exprt(finite, values, nondet_value(values.type(), "$linalg$"));
+}
+
 // svd's (U, S, Vh) of a matrix known only at run time, up to 3x3: S as
 // runtime_singular_values_of bounds it, and factors whose entries LAPACK's
 // backward stability ties to m: U[:, :k] diag(S) Vh[:k, :] within
@@ -8515,7 +8554,7 @@ exprt numpy_call_expr::linalg_unary(
   nlohmann::json arg = call_["args"][0];
   resolve(arg);
   unwrap_linalg_operand(arg);
-  const bool square = function != "svd";
+  const bool square = function != "svd" || svd_flag("hermitian", false);
   if (const std::optional<linalg_fault> fault = literal_fault(arg, square))
     return raise_linalg_fault(fault->type, fault->message);
   std::vector<std::vector<scalar_value>> matrix;
@@ -8595,6 +8634,8 @@ exprt numpy_call_expr::runtime_decomposition(
 {
   if (route == runtime_route::svd_factors)
     return runtime_svd_factors(m);
+  if (route == runtime_route::singular_values && svd_flag("hermitian", false))
+    return runtime_hermitian_values(m);
   if (route == runtime_route::singular_values)
     return m.size() == 2 && m[0].size() == 2 ? runtime_singular_values(m)
                                              : runtime_singular_values_of(m);
@@ -8637,11 +8678,24 @@ solve_rhs_fault(const std::vector<int> &shape, std::size_t n)
       "ValueError",
       "solve: Input operand 1 does not have enough dimensions (has 0, gufunc "
       "core with signature (m,m),(m,n)->(m,n) requires 2)"};
-  if (shape.size() > 1)
+  if (shape.size() > 2)
     throw std::runtime_error(
-      "TypeError: numpy.linalg.solve supports only a 1D right-hand side");
-  if (static_cast<std::size_t>(shape[0]) == n)
+      "TypeError: numpy.linalg.solve supports only 1D or 2D right-hand "
+      "sides");
+  const bool matches = static_cast<std::size_t>(shape[0]) == n;
+  if (matches && shape.size() == 2 && shape[1] == 0)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.solve of a right-hand side with no columns is "
+      "not supported");
+  if (matches)
     return std::nullopt;
+  if (shape.size() == 2)
+    return linalg_fault{
+      "ValueError",
+      "solve: Input operand 1 has a mismatch in its core dimension 0, with "
+      "gufunc signature (m,m),(m,n)->(m,n) (size " +
+        std::to_string(shape[0]) + " is different from " + std::to_string(n) +
+        ")"};
   return linalg_fault{
     "ValueError",
     "solve1: Input operand 1 has a mismatch in its core dimension 0, with "
@@ -8659,7 +8713,7 @@ static std::vector<double> real_parts(const std::vector<scalar_value> &values)
   return parts;
 }
 
-// solve(a, b), with a 1D b: both operands are evaluated before a shape
+// solve(a, b), with a 1D or 2D b: both operands are evaluated before a shape
 // NumPy refuses raises, the matrix's faults first.
 exprt numpy_call_expr::linalg_solve_call(
   const nlohmann::json &original_a,
@@ -8678,17 +8732,31 @@ exprt numpy_call_expr::linalg_solve_call(
     runtime_entries(original_b, b_shape);
     return raise_linalg_fault(literal->type, literal->message);
   }
-  if (
-    !try_extract_scalar_2d_list(a, matrix) ||
-    !try_extract_scalar_1d_list(b, rhs))
+  if (!try_extract_scalar_2d_list(a, matrix))
     return runtime_solve(original_a, original_b);
   const std::vector<std::vector<double>> real =
     checked_square_matrix("solve", matrix);
+  if (try_extract_scalar_1d_list(b, rhs))
+  {
+    if (
+      const std::optional<linalg_fault> fault =
+        solve_rhs_fault({static_cast<int>(rhs.size())}, real.size()))
+      return raise_linalg_fault(fault->type, fault->message);
+    return linalg_solve("solve", real, real_parts(rhs));
+  }
+  std::vector<std::vector<scalar_value>> rhs_matrix;
+  if (!try_extract_scalar_2d_list(b, rhs_matrix))
+    return runtime_solve(original_a, original_b);
   if (
-    const std::optional<linalg_fault> fault =
-      solve_rhs_fault({static_cast<int>(rhs.size())}, real.size()))
+    const std::optional<linalg_fault> fault = solve_rhs_fault(
+      {static_cast<int>(rhs_matrix.size()),
+       rhs_matrix.empty() ? 0 : static_cast<int>(rhs_matrix.front().size())},
+      real.size()))
     return raise_linalg_fault(fault->type, fault->message);
-  return linalg_solve("solve", real, real_parts(rhs));
+  std::vector<std::vector<double>> real_rhs;
+  for (const auto &row : rhs_matrix)
+    real_rhs.push_back(real_parts(row));
+  return linalg_solve_matrix(real, real_rhs);
 }
 
 // solve over operands known only at run time.
@@ -8710,6 +8778,18 @@ exprt numpy_call_expr::runtime_solve(
     return raise_linalg_fault(fault->type, fault->message);
   if (!b_shape)
     reject_linalg_operand("solve");
+  if (b_shape->size() == 2)
+  {
+    std::vector<exprt> columns;
+    for (std::size_t j = 0; j < v.front().size(); ++j)
+    {
+      std::vector<exprt> column;
+      for (const auto &row : v)
+        column.push_back(row[j]);
+      columns.push_back(runtime_linalg("solve", m, column));
+    }
+    return column_matrix(columns, m.size());
+  }
   return runtime_linalg("solve", m, v.front());
 }
 
@@ -8723,12 +8803,14 @@ exprt numpy_call_expr::symbolic_norm(
   std::optional<std::vector<int>> shape;
   const std::vector<std::vector<exprt>> m = runtime_entries(arg, shape);
   const std::size_t rank = shape.value_or(std::vector<int>()).size();
+  static const std::set<norm_order> vector_orders = {
+    norm_order::l1, norm_order::positive_inf, norm_order::negative_inf};
+  if (rank == 2 && spectral_norm_orders.count(order))
+    return runtime_spectral_norm(m, order);
   const bool sum_of_squares =
     order == norm_order::none ||
     order == (rank == 1 ? norm_order::l2 : norm_order::frobenius);
-  const bool vector_order = order == norm_order::l1 ||
-                            order == norm_order::positive_inf ||
-                            order == norm_order::negative_inf;
+  const bool vector_order = vector_orders.count(order) > 0;
   if (m.empty() || !(sum_of_squares || (rank == 1 && vector_order)))
     throw std::runtime_error(
       "TypeError: numpy.linalg.norm currently supports only constant "
@@ -8746,12 +8828,49 @@ exprt numpy_call_expr::symbolic_norm(
     ieee_op("ieee_mul", from_double(lapack_tolerance, double_type()), value));
 }
 
+// norm(ord=2, -2 or 'nuc') of a matrix known only at run time: the largest,
+// the smallest or the sum of the run-time singular values, which raise
+// NumPy's LinAlgError for a non-finite matrix.
+exprt numpy_call_expr::runtime_spectral_norm(
+  const std::vector<std::vector<exprt>> &m,
+  norm_order order)
+{
+  if (m.empty())
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm currently supports only constant "
+      "numeric arrays");
+  if (std::max(m.size(), m[0].size()) > largest_runtime_order)
+    throw std::runtime_error(
+      "TypeError: numpy.linalg.norm orders 2, -2 and 'nuc' support only "
+      "run-time matrices up to 3x3");
+  return spectral_norm(
+    stored(runtime_decomposition(runtime_route::singular_values, "norm", m)),
+    std::min(m.size(), m[0].size()),
+    order);
+}
+
+// The largest, the smallest or the sum of the k singular values s.
+exprt numpy_call_expr::spectral_norm(
+  const exprt &s,
+  std::size_t k,
+  norm_order order)
+{
+  if (order != norm_order::nuclear)
+    return element(s, order == norm_order::l2 ? 0 : k - 1);
+  exprt sum = element(s, 0);
+  for (std::size_t j = 1; j < k; ++j)
+    sum = ieee_op("ieee_add", sum, element(s, j));
+  return sum;
+}
+
 namespace
 {
 struct norm_request
 {
   norm_order order = norm_order::none;
+  double power = 0.0;
   std::optional<long long> axis;
+  std::optional<std::pair<long long, long long>> axes;
   bool keepdims = false;
 };
 } // namespace
@@ -8760,17 +8879,36 @@ static norm_request parse_norm_request(const nlohmann::json &call)
 {
   norm_request request;
   if (call["args"].size() == 2)
-    request.order = parse_norm_order(call["args"][1]);
+    request.order = parse_norm_order(call["args"][1], request.power);
   for (const auto &kw : call.value("keywords", nlohmann::json::array()))
   {
     const std::string arg = kw.value("arg", "");
     numeric_value value;
     if (arg == "ord")
-      request.order = parse_norm_order(kw["value"]);
+      request.order = parse_norm_order(kw["value"], request.power);
     else if (arg == "keepdims")
       request.keepdims = kw["value"].value("value", nlohmann::json()) == true;
     else if (arg == "axis" && try_extract_numeric_constant(kw["value"], value))
       request.axis = value.int_value;
+    else if (arg == "axis" && kw["value"].value("_type", "") == "Tuple")
+    {
+      std::vector<long long> axes;
+      for (const auto &axis : kw["value"]["elts"])
+      {
+        if (!try_extract_numeric_constant(axis, value))
+          throw std::runtime_error(
+            "TypeError: numpy.linalg.norm axis must contain constant "
+            "integers");
+        axes.push_back(value.int_value);
+      }
+      if (axes.size() == 1)
+        request.axis = axes[0];
+      else if (axes.size() == 2)
+        request.axes = {{axes[0], axes[1]}};
+      else
+        throw std::runtime_error(
+          "ValueError: Improper number of dimensions to norm.");
+    }
     else if (arg != "axis" || !kw["value"]["value"].is_null())
       throw std::runtime_error(
         "TypeError: numpy.linalg.norm keyword '" + arg + "' is not supported");
@@ -8823,11 +8961,51 @@ static norm_value two_norm(const std::vector<double> &v)
   return {root, exact};
 }
 
-static norm_value vector_norm(const std::vector<double> &v, norm_order order)
+// NumPy's sum(|x|**p)**(1/p) of a vector, and for p = 0 its count of
+// non-zero entries. Each power and 1/p are within an ulp u and n
+// non-negative terms sum within n u, errors the root divides by |p|, and the
+// root adds its own u, so NumPy's value and this one are each within
+// (n + 4 + |ln sum|) u / |p| + u of the exact norm while every non-zero term,
+// the sum and the root are normal. A zero entry makes a negative
+// order's norm exactly 0.
+static norm_value power_norm(const std::vector<double> &v, double p)
 {
-  if (order == norm_order::frobenius)
+  if (p == 0.0)
+    return {
+      static_cast<double>(v.size() - std::count(v.begin(), v.end(), 0.0)),
+      true};
+  bool normal = true;
+  std::vector<double> terms;
+  for (double x : v)
+  {
+    terms.push_back(std::pow(std::fabs(x), p));
+    normal = normal && (x == 0.0 || std::isnormal(terms.back()));
+  }
+  if (p < 0.0 && std::count(v.begin(), v.end(), 0.0) > 0)
+    return {0.0, true};
+  const double sum = std::accumulate(terms.begin(), terms.end(), 0.0);
+  if (sum == 0.0)
+    return {0.0, true};
+  const double value = std::pow(sum, 1.0 / p);
+  const double error =
+    (static_cast<double>(v.size()) + 4.0 + std::fabs(std::log(sum))) *
+      (DBL_EPSILON / 2) / std::fabs(p) +
+    DBL_EPSILON / 2;
+  if (
+    !normal || !std::isnormal(value) || sum > DBL_MAX / 2 ||
+    2.0 * error > lapack_tolerance)
     throw std::runtime_error(
-      "ValueError: Invalid norm order 'fro' for vectors");
+      "TypeError: numpy.linalg.norm cannot bound this vector's power norm");
+  return {value, false};
+}
+
+static norm_value
+vector_norm(const std::vector<double> &v, norm_order order, double power)
+{
+  if (order == norm_order::frobenius || order == norm_order::nuclear)
+    throw std::runtime_error(
+      std::string("ValueError: Invalid norm order '") +
+      (order == norm_order::nuclear ? "nuc" : "fro") + "' for vectors");
   if (v.empty() || order == norm_order::none || order == norm_order::l2)
     return two_norm(v);
   std::vector<double> magnitudes;
@@ -8841,6 +9019,10 @@ static norm_value vector_norm(const std::vector<double> &v, norm_order order)
     return {*std::max_element(magnitudes.begin(), magnitudes.end()), true};
   if (order == norm_order::negative_inf)
     return {*std::min_element(magnitudes.begin(), magnitudes.end()), true};
+  if (
+    order == norm_order::minus_one || order == norm_order::minus_two ||
+    order == norm_order::power)
+    return power_norm(v, power);
   throw std::runtime_error(
     "TypeError: numpy.linalg.norm order is not supported");
 }
@@ -8882,14 +9064,20 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
     return absolute_sum_extreme(m, false, order == norm_order::l1);
   if (order == norm_order::positive_inf || order == norm_order::negative_inf)
     return absolute_sum_extreme(m, true, order == norm_order::positive_inf);
-  if (order != norm_order::l2)
-    throw std::runtime_error("ValueError: Invalid norm order for matrices.");
-  if (m.size() != 2 || m[0].size() != 2)
-    throw std::runtime_error(
-      "TypeError: numpy.linalg.norm ord=2 of a matrix supports only 2x2 "
-      "matrices");
-  const double a = m[0][0], b = m[0][1], c = m[1][0], d = m[1][1];
-  return {(std::hypot(a + d, c - b) + std::hypot(a - d, b + c)) / 2, false};
+  throw std::runtime_error("ValueError: Invalid norm order for matrices.");
+}
+
+// A constant matrix's norm. Orders 2, -2 and 'nuc' read singular_values,
+// whose rounding scales with the Frobenius norm: a radius relative to the
+// result itself would make a singular matrix's -2 norm exactly 0.
+exprt numpy_call_expr::constant_matrix_norm(
+  const std::vector<std::vector<double>> &m,
+  norm_order order)
+{
+  if (spectral_norm_orders.count(order))
+    return spectral_norm(
+      stored(singular_values(m)), std::min(m.size(), m[0].size()), order);
+  return bounded_norm(matrix_norm(m, order));
 }
 
 // The norms along `axis` of a matrix: of each column for axis 0, of each row
@@ -8897,7 +9085,8 @@ matrix_norm(const std::vector<std::vector<double>> &m, norm_order order)
 static std::vector<norm_value> axis_norms(
   const std::vector<std::vector<double>> &m,
   long long axis,
-  norm_order order)
+  norm_order order,
+  double power)
 {
   std::vector<std::vector<double>> lines;
   for (std::size_t k = 0; k < (axis == 0 ? m.front().size() : m.size()); ++k)
@@ -8908,7 +9097,7 @@ static std::vector<norm_value> axis_norms(
   }
   std::vector<norm_value> norms;
   for (const auto &line : lines)
-    norms.push_back(vector_norm(line, order));
+    norms.push_back(vector_norm(line, order, power));
   return norms;
 }
 
@@ -8970,31 +9159,70 @@ exprt numpy_call_expr::linalg_norm(
   const auto m = constant_norm_operand(arg, rank);
   if (!m)
   {
-    if (request.axis || request.keepdims)
+    if (request.axis || request.axes || request.keepdims)
       throw std::runtime_error(
         "TypeError: numpy.linalg.norm of a run-time array supports neither "
         "axis nor keepdims");
     return symbolic_norm(call_["args"][0], request.order);
   }
+  if (request.axes)
+    return linalg_norm_axes(
+      *m, rank, *request.axes, request.order, request.keepdims);
   const long long axis = checked_norm_axis(request.axis, rank);
   if (rank == 2 && request.axis)
-  {
-    std::vector<exprt> norms;
-    for (const norm_value &norm : axis_norms(*m, axis, request.order))
-      norms.push_back(bounded_norm(norm));
-    if (!request.keepdims || axis == 0)
-      return norm_array({norms}, request.keepdims);
-    std::vector<std::vector<exprt>> column;
-    for (const exprt &norm : norms)
-      column.push_back({norm});
-    return norm_array(column, true);
-  }
-  const exprt value = bounded_norm(
-    rank == 1 ? vector_norm(m->front(), request.order)
-              : matrix_norm(*m, request.order));
+    return linalg_norm_axis(
+      *m, axis, request.order, request.power, request.keepdims);
+  const exprt value =
+    rank == 1
+      ? bounded_norm(vector_norm(m->front(), request.order, request.power))
+      : constant_matrix_norm(*m, request.order);
   if (!request.keepdims)
     return value;
   return norm_array({{value}}, rank == 2);
+}
+
+exprt numpy_call_expr::linalg_norm_axes(
+  const std::vector<std::vector<double>> &matrix,
+  std::size_t rank,
+  const std::pair<long long, long long> &axes,
+  norm_order order,
+  bool keepdims)
+{
+  // Two distinct axes in bounds leave rank 2.
+  const long long first = checked_norm_axis(axes.first, rank);
+  const long long second = checked_norm_axis(axes.second, rank);
+  if (first == second)
+    throw std::runtime_error("ValueError: Duplicate axes given.");
+  // axis=(1, 0) takes the norm of the transpose, whose column sums are the
+  // rows'.
+  static const std::map<norm_order, norm_order> transposed = {
+    {norm_order::l1, norm_order::positive_inf},
+    {norm_order::positive_inf, norm_order::l1},
+    {norm_order::minus_one, norm_order::negative_inf},
+    {norm_order::negative_inf, norm_order::minus_one}};
+  const auto swapped = transposed.find(order);
+  if (first > second && swapped != transposed.end())
+    order = swapped->second;
+  const exprt value = constant_matrix_norm(matrix, order);
+  return keepdims ? norm_array({{value}}, true) : value;
+}
+
+exprt numpy_call_expr::linalg_norm_axis(
+  const std::vector<std::vector<double>> &matrix,
+  long long axis,
+  norm_order order,
+  double power,
+  bool keepdims)
+{
+  std::vector<exprt> norms;
+  for (const norm_value &norm : axis_norms(matrix, axis, order, power))
+    norms.push_back(bounded_norm(norm));
+  if (!keepdims || axis == 0)
+    return norm_array({norms}, keepdims);
+  std::vector<std::vector<exprt>> column;
+  for (const exprt &norm : norms)
+    column.push_back({norm});
+  return norm_array(column, true);
 }
 
 // A rounded norm is within lapack_tolerance of the computed one; one every
@@ -9134,6 +9362,38 @@ exprt numpy_call_expr::linalg_solve(
   }
 }
 
+exprt numpy_call_expr::linalg_solve_matrix(
+  const std::vector<std::vector<double>> &m,
+  const std::vector<std::vector<double>> &b)
+{
+  const std::size_t columns = b.empty() ? 0 : b.front().size();
+  std::vector<exprt> solved;
+  for (std::size_t column = 0; column < columns; ++column)
+  {
+    std::vector<double> rhs;
+    for (const auto &row : b)
+      rhs.push_back(row[column]);
+    solved.push_back(linalg_solve("solve", m, rhs));
+  }
+  return column_matrix(solved, m.size());
+}
+
+// The matrix of `rows` rows whose columns are `columns`.
+exprt numpy_call_expr::column_matrix(
+  const std::vector<exprt> &columns,
+  std::size_t rows)
+{
+  std::vector<exprt> result;
+  for (std::size_t i = 0; i < rows; ++i)
+  {
+    std::vector<exprt> row;
+    for (const exprt &column : columns)
+      row.push_back(element(column, i));
+    result.push_back(double_array(row));
+  }
+  return double_array(result);
+}
+
 exprt numpy_call_expr::bounded_solve(
   const std::string &function,
   const std::vector<std::vector<double>> &m,
@@ -9181,6 +9441,14 @@ exprt numpy_call_expr::linalg_decomposition(
     return eigen_decomposition(m);
   if (function == "eigvals")
     return eigenvalues(m);
+  if (svd_values_only() && svd_flag("hermitian", false))
+  {
+    std::vector<std::vector<double>> effective = m;
+    for (std::size_t i = 0; i < m.size(); ++i)
+      for (std::size_t j = i + 1; j < m.size(); ++j)
+        effective[i][j] = m[j][i];
+    return singular_values(effective);
+  }
   return svd_values_only() ? singular_values(m) : svd_factors(m);
 }
 
@@ -9208,9 +9476,10 @@ bool numpy_call_expr::svd_flag(const std::string &name, bool fallback) const
 
 bool numpy_call_expr::svd_values_only() const
 {
-  if (svd_flag("hermitian", false))
+  if (svd_flag("hermitian", false) && svd_flag("compute_uv", true))
     throw std::runtime_error(
-      "TypeError: numpy.linalg.svd(hermitian=True) is not supported");
+      "TypeError: numpy.linalg.svd(hermitian=True) factors are not "
+      "supported");
   return !svd_flag("compute_uv", true);
 }
 
