@@ -1110,7 +1110,7 @@ void python_converter::guard_boolop_operands(
   const locationt location = get_location_from_decl(element);
   const auto guard_after = [&](const exprt &operand, code_blockt rest) {
     exprt cond = truthy(operand);
-    if (!cond.type().is_bool())
+    if (!is_bool_type(migrate_type(cond.type())))
       cond = typecast_exprt(cond, bool_type());
     if (!logical_expr.is_and())
       cond = not_exprt(cond);
@@ -1161,7 +1161,7 @@ exprt python_converter::emit_guarded_boolop(
   current_block->copy_to_operands(result_init);
 
   exprt cond = truthy(result);
-  if (!cond.type().is_bool())
+  if (!is_bool_type(migrate_type(cond.type())))
     cond = typecast_exprt(cond, bool_type());
   if (!logical_expr.is_and())
     cond = not_exprt(cond);
