@@ -1237,7 +1237,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         "Assigned tuple member has type mismatch");
 #endif
 
-      a = srcval->update(this, convert_ast(with.update_value), idx);
+      a = srcval->update(this, ir_ieee_api->stored(with.update_value), idx);
     }
     else if (is_union_type(expr))
     {
@@ -3536,7 +3536,7 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
         expr2tc val = bools_as_bv
                         ? expr2tc(typecast2tc(get_uint_type(1), s.value))
                         : s.value;
-        src = src->update(this, convert_ast(val), 0, idx);
+        src = src->update(this, ir_ieee_api->stored(val), 0, idx);
       }
       return src;
     }
@@ -3562,7 +3562,7 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
   }
   else
   {
-    update = convert_ast(update_val);
+    update = ir_ieee_api->stored(update_val);
   }
 
   src = convert_ast(with.source_value);
@@ -4640,7 +4640,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
               is_bool_type(elem->type) && !int_encoding &&
               !array_api->supports_bools_in_arrays)
               elem = typecast2tc(unsignedbv_type2tc(1), elem);
-            ast = ast->update(this, convert_ast(elem), base + i);
+            ast = ast->update(this, ir_ieee_api->stored(elem), base + i);
           }
         }
       };
@@ -4687,7 +4687,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
       !array_api->supports_bools_in_arrays)
       init = typecast2tc(unsignedbv_type2tc(1), init);
 
-    newsym_ast = newsym_ast->update(this, convert_ast(init), i);
+    newsym_ast = newsym_ast->update(this, ir_ieee_api->stored(init), i);
   }
 
   return newsym_ast;
@@ -4756,7 +4756,8 @@ smt_astt smt_solver_baset::convert_array_of_prep(const expr2tc &expr)
   if (is_pointer_type(base_init->type))
     return pointer_array_of(base_init, array_size);
   else
-    return array_api->convert_array_of(convert_ast(base_init), array_size);
+    return array_api->convert_array_of(
+      ir_ieee_api->stored(base_init), array_size);
 }
 
 smt_astt array_iface::default_convert_array_of(

@@ -107,13 +107,20 @@ public:
   /** `a`, the value of the float expression `expr`, with its NaN status
    *  carried in the value as well: a NaN is ±nan_sentinel. A value read back
    *  from a struct member or array element has no predicate of its own, so
-   *  its NaN predicate is taken from that value (#11955). */
+   *  its NaN predicate is taken from that value (#11955), and its sign from
+   *  the negative-zero sentinel that stored() writes (#11959). */
   smt_astt carry_nan_in_value(const expr2tc &expr, smt_astt a);
 
   /** The value of the float expression `e` for an operation whose result a
    *  NaN operand already makes NaN, so without the wrapper added by
    *  carry_nan_in_value. */
   smt_astt arith_operand(const expr2tc &e);
+
+  /** The value of the float expression `e` as stored to a struct member or
+   *  array element: a -0.0 is the negative-zero sentinel there, which
+   *  carry_nan_in_value turns back into a zero with its sign when the value
+   *  is read (#11959). */
+  smt_astt stored(const expr2tc &e);
 
   /** Forget the wrappers made at context level `level` or above, whose ASTs
    *  smt_solver_baset::pop_ctx() deletes. */
@@ -264,6 +271,10 @@ private:
   /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
    *  double results saturate to, and not dyadic, unlike any float value. */
   smt_astt nan_sentinel() const;
+
+  /** -(2 * inf sentinel + 2/3): stands for -0.0 in memory, and like
+   *  nan_sentinel unlike any float value. */
+  smt_astt neg_zero_sentinel() const;
 
   /** Map from AST pointer to its negative-zero predicate (a boolean SMT
    *  term that is true iff the value stands for IEEE 754 -0.0). Predicates

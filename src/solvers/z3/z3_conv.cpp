@@ -1,4 +1,5 @@
 #include <iostream> /* std::cout */
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <z3_conv.h>
 
 #define new_ast new_solver_ast<z3_smt_ast>
@@ -1135,7 +1136,8 @@ smt_astt z3_convt::tuple_create(const expr2tc &structdef)
   // Populate tuple with members of that struct
   z3::expr_vector args(z3_ctx);
   for (std::size_t i = 0; i < member_types.size(); ++i)
-    args.push_back(to_solver_smt_ast<z3_smt_ast>(convert_ast(members[i]))->a);
+    args.push_back(
+      to_solver_smt_ast<z3_smt_ast>(ir_ieee_api->stored(members[i]))->a);
 
   // Create tuple itself, return to caller. This is a lump of data, we don't
   // need to bind it to a name or symbol.

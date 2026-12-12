@@ -1,0 +1,6 @@
+CORE
+main.c
+--ir-ieee --z3 --multi-property
+^  FAILED .* line +17  array element$
+^  FAILED .* line +18  initialised element$
+^VERIFICATION FAILED$
