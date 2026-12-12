@@ -2860,7 +2860,6 @@ exprt python_converter::materialize_list_function_call(
   const nlohmann::json &element,
   codet &target_block)
 {
-  // Check if this is a function call returning a list
   if (expr.id() != "code" || expr.get("statement") != "function_call")
     return expr;
 
@@ -2882,7 +2881,6 @@ exprt python_converter::materialize_list_function_call(
 
   locationt location = get_location_from_decl(element);
 
-  // Create temporary variable for the list
   symbolt &tmp_var_symbol = create_tmp_symbol(
     element, "$iter_temp$", call.type(), gen_zero(call.type()));
 
