@@ -3216,56 +3216,103 @@ code_contractst::materialize_ptr_field_snapshots(
       if (!is_struct_type(pointee_type))
         break;
 
-      const struct_type2t &stype = to_struct_type(pointee_type);
       expr2tc ptr_sym = symbol2tc(param_type, ptr_name);
       expr2tc deref_expr = dereference2tc(pointee_type, ptr_sym);
 
-      for (size_t i = 0; i < stype.member_names.size(); ++i)
-      {
-        const irep_idt &field = stype.member_names[i];
-        if (assigned_fields.count(field))
-          continue; // This field is explicitly assigned — skip
-        if (is_padding_name(id2string(field)))
-          continue; // Padding holds no value; a whole-struct havoc changes it
+      // Paths the clause names, relative to *ptr_sym: {"count"} for
+      // ctx->count, {"end", "v"} for l->end.v.
+      std::vector<std::vector<irep_idt>> named;
+      for (const irep_idt &field : assigned_fields)
+        named.push_back({field});
+      auto nit = classified.ptr_nested_targets.find(ptr_name);
+      if (nit != classified.ptr_nested_targets.end())
+        named.insert(named.end(), nit->second.begin(), nit->second.end());
 
-        const type2tc &ftype = stype.members[i];
+      // Snapshot every field of \p obj no path names whole, descending into
+      // a field the clause names only part of.
+      std::function<void(
+        const expr2tc &,
+        const struct_type2t &,
+        const std::string &,
+        const std::vector<std::vector<irep_idt>> &)>
+        snapshot_fields = [&](
+                            const expr2tc &obj,
+                            const struct_type2t &stype,
+                            const std::string &label,
+                            const std::vector<std::vector<irep_idt>> &paths) {
+          for (size_t i = 0; i < stype.member_names.size(); ++i)
+          {
+            const irep_idt &field = stype.member_names[i];
+            // Padding holds no value; a whole-struct havoc changes it
+            if (is_padding_name(id2string(field)))
+              continue;
 
-        // Create a uniquely-named snapshot symbol
-        std::string snap_name = "__ESBMC_frame_snap_ptrf_" + func_name + "_" +
-                                id2string(ptr_name) + "_" + id2string(field) +
-                                "_" + std::to_string(ptr_field_snap_counter++);
+            bool whole = false;
+            std::vector<std::vector<irep_idt>> below;
+            for (const auto &path : paths)
+              if (path.front() == field)
+              {
+                if (path.size() == 1)
+                  whole = true;
+                else
+                  below.emplace_back(path.begin() + 1, path.end());
+              }
+            if (whole)
+              continue; // This field is explicitly assigned — skip
 
-        symbolt snap_sym_obj;
-        snap_sym_obj.name = snap_name;
-        snap_sym_obj.id = snap_name;
-        set_symbol_type(snap_sym_obj, ftype);
-        snap_sym_obj.lvalue = true;
-        snap_sym_obj.static_lifetime = false;
-        snap_sym_obj.file_local = false;
-        symbolt *added = context.move_symbol_to_context(snap_sym_obj);
-        expr2tc snap_expr = symbol2tc(ftype, added->id);
+            const type2tc &ftype = stype.members[i];
+            const std::string field_label = label + id2string(field);
+            const type2tc followed =
+              is_symbol_type(ftype) ? ns.follow(ftype) : ftype;
+            if (!below.empty() && is_struct_type(followed))
+            {
+              snapshot_fields(
+                member2tc(followed, obj, field),
+                to_struct_type(followed),
+                field_label + ".",
+                below);
+              continue;
+            }
 
-        // DECL snapshot variable
-        goto_programt::targett decl_inst = wrapper.add_instruction(DECL);
-        decl_inst->code = code_decl2tc(ftype, added->id);
-        decl_inst->location = location;
-        decl_inst->location.comment("frame: ptr-field snapshot declaration");
+            std::string snap_name = "__ESBMC_frame_snap_ptrf_" + func_name +
+                                    "_" + id2string(ptr_name) + "_" +
+                                    id2string(field) + "_" +
+                                    std::to_string(ptr_field_snap_counter++);
 
-        // ASSIGN snapshot = ptr->field (pre-call value)
-        expr2tc field_expr = member2tc(ftype, deref_expr, field);
-        goto_programt::targett assign_inst = wrapper.add_instruction(ASSIGN);
-        assign_inst->code = code_assign2tc(snap_expr, field_expr);
-        assign_inst->location = location;
-        assign_inst->location.comment("frame: capture ptr-field pre-state");
+            symbolt snap_sym_obj;
+            snap_sym_obj.name = snap_name;
+            snap_sym_obj.id = snap_name;
+            set_symbol_type(snap_sym_obj, ftype);
+            snap_sym_obj.lvalue = true;
+            snap_sym_obj.static_lifetime = false;
+            snap_sym_obj.file_local = false;
+            symbolt *added = context.move_symbol_to_context(snap_sym_obj);
+            expr2tc snap_expr = symbol2tc(ftype, added->id);
 
-        ptr_field_snapshot_t entry;
-        entry.ptr_sym = ptr_sym;
-        entry.pointee_type = pointee_type;
-        entry.field_name = field;
-        entry.field_type = ftype;
-        entry.snapshot_sym = snap_expr;
-        result.push_back(entry);
-      }
+            // DECL snapshot variable
+            goto_programt::targett decl_inst = wrapper.add_instruction(DECL);
+            decl_inst->code = code_decl2tc(ftype, added->id);
+            decl_inst->location = location;
+            decl_inst->location.comment(
+              "frame: ptr-field snapshot declaration");
+
+            // ASSIGN snapshot = ptr->field (pre-call value)
+            expr2tc field_expr = member2tc(ftype, obj, field);
+            goto_programt::targett assign_inst =
+              wrapper.add_instruction(ASSIGN);
+            assign_inst->code = code_assign2tc(snap_expr, field_expr);
+            assign_inst->location = location;
+            assign_inst->location.comment("frame: capture ptr-field pre-state");
+
+            result.push_back({field_expr, field_label, snap_expr});
+          }
+        };
+
+      snapshot_fields(
+        deref_expr,
+        to_struct_type(pointee_type),
+        id2string(ptr_name) + "->",
+        named);
       break; // matched the parameter
     }
   }
@@ -3279,18 +3326,11 @@ void code_contractst::emit_ptr_field_assertions(
 {
   for (const auto &entry : snapshots)
   {
-    expr2tc deref_expr = dereference2tc(entry.pointee_type, entry.ptr_sym);
-    expr2tc field_expr =
-      member2tc(entry.field_type, deref_expr, entry.field_name);
-    expr2tc guard = equality2tc(field_expr, entry.snapshot_sym);
-
     goto_programt::targett t = wrapper.add_instruction(ASSERT);
-    t->guard = guard;
+    t->guard = equality2tc(entry.field_expr, entry.snapshot_sym);
     t->location = location;
-    std::string label = id2string(to_symbol2t(entry.ptr_sym).thename) + "->" +
-                        id2string(entry.field_name);
     t->location.comment(
-      "assigns compliance: " + label + " not in assigns clause");
+      "assigns compliance: " + entry.label + " not in assigns clause");
     t->location.property("assigns compliance");
   }
 }

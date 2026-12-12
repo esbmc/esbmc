@@ -121,11 +121,23 @@ public:
     /// Example: __ESBMC_assigns(global_pt.x) →
     /// struct_field_targets["global_pt"] = {"x"}
     std::map<irep_idt, std::set<irep_idt>> struct_field_targets;
+    /// Paths below a field of a global struct, for a clause that names only
+    /// part of that field; the struct also gets a struct_field_targets entry.
+    /// Example: __ESBMC_assigns(g.end.v) → struct_nested_targets["g"] =
+    /// {{"end", "v"}}
+    std::map<irep_idt, std::vector<std::vector<irep_idt>>>
+      struct_nested_targets;
     /// Pointer-struct-field targets: maps pointer symbol name to the set of
     /// field names explicitly assigned through that pointer.
     /// Example: __ESBMC_assigns(ctx->count) → ptr_field_targets["ctx"] =
     /// {"count"}
     std::map<irep_idt, std::set<irep_idt>> ptr_field_targets;
+    /// Paths below a field of a pointer parameter, for a clause that names
+    /// only part of that field. The pointer also gets a ptr_field_targets
+    /// entry, so the rest of its pointee stays checked.
+    /// Example: __ESBMC_assigns(l->end.v) → ptr_nested_targets["l"] =
+    /// {{"end", "v"}}
+    std::map<irep_idt, std::vector<std::vector<irep_idt>>> ptr_nested_targets;
     /// Array-element targets: maps an array symbol name to the indices the
     /// clause names. Used to assert every *other* element unchanged instead of
     /// the whole array, which any write falsifies.
