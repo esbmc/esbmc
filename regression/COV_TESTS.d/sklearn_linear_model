@@ -26,6 +26,8 @@ regression/python/sklearn_logistic_empty
 regression/python/sklearn_logistic_empty_fail
 regression/python/sklearn_logistic_features
 regression/python/sklearn_logistic_features_fail
+regression/python/sklearn_logistic_float_classes
+regression/python/sklearn_logistic_float_classes_fail
 regression/python/sklearn_logistic_multiclass
 regression/python/sklearn_logistic_multiclass_fail
 regression/python/sklearn_logistic_nonfinite
