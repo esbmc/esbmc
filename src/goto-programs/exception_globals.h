@@ -49,6 +49,16 @@ constexpr const char *terminate_reason_id = "c:@__ESBMC_exc_terminate_reason";
 /// own function. Never assigned to a real site, so a per-site check never
 /// matches it and the residual is what covers such a raise.
 constexpr unsigned unattributed_site = 0;
+/// Name prefix of the per-handler local goto_convert declares in each catch
+/// handler: its DEADs mark the handler's exits, where remove_exceptions
+/// destroys the exception object unless the exit is a `throw;`.
+constexpr const char *caught_marker_prefix = "__ESBMC_caught$";
+
+inline bool is_caught_marker(const irep_idt &name)
+{
+  return id2string(name).find(caught_marker_prefix) != std::string::npos;
+}
+
 constexpr const char *push_handled_id = "c:@F@__ESBMC_push_handled_exception";
 constexpr const char *pop_handled_id = "c:@F@__ESBMC_pop_handled_exception";
 constexpr const char *rethrow_current_id =

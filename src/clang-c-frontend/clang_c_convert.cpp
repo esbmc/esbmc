@@ -811,10 +811,18 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   code_declt decl(symbol_expr(*added_symbol));
   decl.location() = location_begin;
 
-  if (vd.hasInit() && !vd.isExceptionVariable())
+  if (vd.hasInit())
   {
+    exprt self;
+    if (vd.isExceptionVariable())
+    {
+      self = symbol_expr(*added_symbol);
+      catch_parameter = &self;
+    }
     exprt val;
-    if (get_expr(elided_copy_source(*vd.getInit()), val))
+    const bool failed = get_expr(elided_copy_source(*vd.getInit()), val);
+    catch_parameter = nullptr;
+    if (failed)
       return true;
 
     gen_typecast(ns, val, t);
@@ -2359,6 +2367,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   {
     const clang::OpaqueValueExpr &opaque_expr =
       static_cast<const clang::OpaqueValueExpr &>(stmt);
+
+    if (!opaque_expr.getSourceExpr() && catch_parameter)
+    {
+      new_expr = *catch_parameter;
+      break;
+    }
 
     if (get_expr(*opaque_expr.getSourceExpr(), new_expr))
       return true;
