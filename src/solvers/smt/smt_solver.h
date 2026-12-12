@@ -587,9 +587,6 @@ public:
   // Returns SMT AST for the integer-encoding sentinel for double +∞:
   // max_normal+1
   smt_astt get_double_inf_sentinel();
-  // Returns SMT AST for the integer-encoding sentinel for single +∞:
-  // max_normal+1
-  smt_astt get_single_inf_sentinel();
   // Returns SMT AST for the double precision relative error bound under
   // round-to-nearest: half machine epsilon = 2^-53 ~ 1.11e-16
   smt_astt get_double_eps_rel();

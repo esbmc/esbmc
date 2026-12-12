@@ -6173,7 +6173,7 @@ Mutation check: negating the right-operand test makes the first three tests and 
 `Unsupported string repetition type` or a typecast error; negating the left-operand test fails `str_repeat_lhs_count`.
 Not run: SV-COMP, Bitwuzla, unit tests, the full python label, clang-format 23 (local is 18).
 
-## 161. The Python unary bool-promotion test reads the IREP2 type (2026-12-12)
+## 160. The Python unary bool-promotion test reads the IREP2 type (2026-12-12)
 
 `python_converter::get_unary_operator_expr` (`converter_unop.cpp`) promotes a bool operand to int for every unary
 operator but `not`, with `unary_sub.type().is_bool()`. It now reads `is_bool_type(migrate_type(unary_sub.type()))`: the
@@ -6187,3 +6187,16 @@ str_truth.type().is_bool()` guard in the `not <str>` path of the same file. Nega
 `unary_not_string*`, `github_9661*`, `list_not_truthiness*` and `dict_condition_truthiness*` test passing (for a bool
 `value` the branch returns the same `not` as the fall-through), so no test can pin it. Not run: SV-COMP, Bitwuzla (not
 built here), the full python label, clang-format 23 (local is 18).
+## 161. The Python `math.comb` argument type guard reads the IREP2 type (2026-12-12)
+
+`handle_math_comb` (`builtins.cpp`) rejected a non-integer `n` or `k` with
+`!type().is_signedbv() && !type().is_unsignedbv()`. Both guards now read `migrate_type(..)` through `is_signedbv_type` and
+`is_unsignedbv_type`: the same type ids.
+
+Evidence, Z3: `comb_int_args` (`math.comb(n, k)` with variables) verifies, `comb_int_args_fail` (wrong expected value) fails,
+and `combo1`, `combo2`, `combo3`, `combo4`, `math2`, `math_edge_comb_{fail,success}`, `harness_math_comb` pass.
+
+Mutation check: inverting both guards makes `comb_int_args`, `combo1`, `combo3` and `math2` report an uncaught `TypeError`.
+The rejection arm cannot be pinned by itself: with both guards inverted, `math.comb(5.5, 2)` and `math.comb(5, 2.5)` still end in
+`TypeError` through a later path, so no test written for that arm failed under the mutation, and none was added.
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).

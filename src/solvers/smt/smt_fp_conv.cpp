@@ -600,14 +600,6 @@ smt_astt smt_solver_baset::get_double_inf_sentinel()
   return mk_smt_real(val);
 }
 
-smt_astt smt_solver_baset::get_single_inf_sentinel()
-{
-  // One above single max_normal: used to represent ±∞ in integer encoding.
-  static const std::string val =
-    integer2string((power(2, 24) - 1) * power(2, 104) + 1);
-  return mk_smt_real(val);
-}
-
 smt_astt smt_solver_baset::get_double_eps_rel()
 {
   // Relative error bound for IEEE 754 double under round-to-nearest:

@@ -390,31 +390,6 @@ protected:
   extrapolate_intervals(const Interval &before, const Interval &after) const;
 
   /**
-   * @brief Applies Interpolation narrowing algorithm
-   *
-   *
-   * Given two intervals: (a0, b0) (before the computation) and (a1, b1) (after
-   * the computation): The objective of the interpolation is to bring back some
-   * of the precision lost from an extrapolation.
-   *
-   * Example:
-   * int i = 0;
-   * while(i < 10)
-   *  i++;  <--- what is the interval for i before the increment?
-   *
-   * Coming back from an extrapolation [0, +inf] (which is a fixpoint)
-   * we can narrow the interval by checking the interval post the loop condition
-   * (i < 10) it 4 = narrowing([0, inf], [0, 9]) => [0,9] it 5 = [0,9]
-   *
-   * Narrowing((a0,b0), (a1,b1)) = (a0 == -inf ? a1 : a0, b0 = +inf ? b1 : b0)
-   * @tparam Interval interval template specialization (Integers, Reals)
-   * @param lhs
-   * @param rhs
-   */
-  template <class Interval>
-  Interval interpolate_intervals(const Interval &before, const Interval &after);
-
-  /**
    * @brief Applies  LHS < RHS
    *
    * @tparam Interval interval template specialization (Integers, Reals)
