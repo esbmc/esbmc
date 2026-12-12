@@ -280,6 +280,9 @@ endif()
 if(ENABLE_MATHSAT)
     set(REGRESSIONS_MATHSAT mathsat)
 endif()
+if(ENABLE_YICES)
+    set(REGRESSIONS_YICES yices)
+endif()
 if(ENABLE_SMTLIB)
     set(REGRESSIONS_SMTLIB smtlib)
 endif()
@@ -409,6 +412,7 @@ if(APPLE)
                     ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_Z3}
                     incremental-smt
                     ${REGRESSIONS_CPP03}
@@ -456,6 +460,7 @@ elseif(WIN32)
                     ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_SMTLIB}
                     ${REGRESSIONS_Z3}
                     ltl
@@ -486,6 +491,7 @@ else()
                     ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_SMTLIB}
                     ${REGRESSIONS_Z3}
                     incremental-smt
