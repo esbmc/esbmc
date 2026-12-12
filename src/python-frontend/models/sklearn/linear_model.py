@@ -105,9 +105,9 @@ class LogisticRegression:
         return _FloatArray(scores)
 
     def _scores(self, X: list[list[float]]) -> list[float]:
-        if len(self.classes_) != 2 or len(self.coef_) != 1:
+        if len(self.classes_) != 2 or len(self.coef_) != 1 or len(self.intercept_) != 1:
             raise NotImplementedError("only binary LogisticRegression is modelled by ESBMC")
-        # A label is read as an int.
+        # predict returns classes_ through a list[int].
         if not isinstance(self.classes_[0], int):
             raise NotImplementedError("LogisticRegression is modelled with integer classes_")
         n: int = len(self.coef_[0])
