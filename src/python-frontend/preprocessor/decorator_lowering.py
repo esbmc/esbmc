@@ -696,19 +696,18 @@ def _inlined_factory_choice(function, defined):
     return statements + chain
 
 
-def _lowered_local_def(stmt, defined, original, module_name, inlined, later):
-    """The statements lowering the decorators of the local def `stmt`, adding
-    to `inlined` a decorator inlined at it; [] when they do not lower."""
+def _lowered_local_def(stmt, defined, original, module_name, later):
+    """The statements lowering the decorators of the local def `stmt`, [] when
+    they do not lower, and the names of the decorators inlined at it."""
     if not stmt.decorator_list or not all(
             _is_user_decorator(d, defined) for d in stmt.decorator_list):
-        return []
+        return [], ()
     lowered = _rebind(stmt, defined, original, module_name, lift_only=True)
     decorator = stmt.decorator_list[0] if len(stmt.decorator_list) == 1 else None
     if lowered is None and isinstance(decorator, ast.Name):
         lowered = _inlined_choice(stmt, defined[decorator.id], defined, later)
-        if lowered:
-            inlined.add(decorator.id)
-    return lowered or []
+        return lowered or [], (decorator.id, ) if lowered else ()
+    return lowered or [], ()
 
 
 def _defs_bound_once(body, bind_counts):
@@ -732,7 +731,9 @@ def _lower_body_decorators(function, module_name):
             continue
         pending.discard(stmt.name)
         original[id(stmt)] = list(stmt.decorator_list)
-        body.extend(_lowered_local_def(stmt, defined, original, module_name, inlined, pending))
+        lowered, inlined_here = _lowered_local_def(stmt, defined, original, module_name, pending)
+        body.extend(lowered)
+        inlined.update(inlined_here)
         if bind_counts[stmt.name] == 1:
             defined[stmt.name] = stmt
     # A decorator inlined at each use is left unread; its returns would still
