@@ -3337,7 +3337,9 @@ exprt function_call_expr::handle_math_comb() const
   exprt k_expr = converter_.get_expr(args[1]);
 
   // Type checking: both arguments must be integers
-  if (!n_expr.type().is_signedbv() && !n_expr.type().is_unsignedbv())
+  const type2tc n_type = migrate_type(n_expr.type());
+  const type2tc k_type = migrate_type(k_expr.type());
+  if (!is_signedbv_type(n_type) && !is_unsignedbv_type(n_type))
   {
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",
@@ -3345,7 +3347,7 @@ exprt function_call_expr::handle_math_comb() const
         "' object cannot be interpreted as an integer");
   }
 
-  if (!k_expr.type().is_signedbv() && !k_expr.type().is_unsignedbv())
+  if (!is_signedbv_type(k_type) && !is_unsignedbv_type(k_type))
   {
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",

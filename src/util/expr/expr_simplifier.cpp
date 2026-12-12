@@ -15,6 +15,7 @@
 #include <irep2/irep2_utils.h>
 #include <irep2/simplification_check.h>
 #include <util/expr/type_byte_size.h>
+#include <util/expr/simplify_assumptions.h>
 
 expr2tc expr2t::do_simplify() const
 {
@@ -3972,8 +3973,88 @@ static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
   return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
 }
 
+thread_local const simplify_assumptions::sourcet
+  *simplify_assumptions::current = nullptr;
+
+/// The bound `e <= v` (\p upper) or `e >= v` that the ordering \p cmp gives
+/// \p e, which is compared with \p kv on its left or right; false for any
+/// other expression.
+static bool ordering_bound(
+  const expr2tc &cmp,
+  bool e_left,
+  const BigInt &kv,
+  bool &upper,
+  BigInt &v)
+{
+  bool less, strict;
+  switch (cmp->expr_id)
+  {
+  case expr2t::lessthan_id:
+  case expr2t::lessthanequal_id:
+    less = true;
+    strict = is_lessthan2t(cmp);
+    break;
+  case expr2t::greaterthan_id:
+  case expr2t::greaterthanequal_id:
+    less = false;
+    strict = is_greaterthan2t(cmp);
+    break;
+  default:
+    return false;
+  }
+  upper = less == e_left;
+  v = kv + (strict ? (upper ? -1 : 1) : 0);
+  return true;
+}
+
+/// Tighten [\p lo, \p hi] by \p cmp when it orders \p e against a constant.
+static void narrow_by_comparison(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  if (!is_comparison_expr(cmp))
+    return;
+  const expr2tc &side_1 = *cmp->get_sub_expr(0);
+  const expr2tc &side_2 = *cmp->get_sub_expr(1);
+  const bool e_left = side_1 == e;
+  const expr2tc &k = e_left ? side_2 : side_1;
+  bool upper;
+  BigInt v;
+  if (
+    (!e_left && side_2 != e) || !is_constant_int2t(k) ||
+    !ordering_bound(cmp, e_left, to_constant_int2t(k).value, upper, v))
+    return;
+  if (upper)
+  {
+    hi = have_hi && hi < v ? hi : v;
+    have_hi = true;
+  }
+  else if (v >= 0)
+  {
+    lo = have_lo && lo > v ? lo : v;
+    have_lo = true;
+  }
+}
+
+/// Bounds on the symbol \p e from the conditions the simplifier may assume.
+static bool
+assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
+{
+  bool have_lo = is_unsignedbv_type(e), have_hi = false;
+  lo = 0;
+  simplify_assumptions::for_each([&](const expr2tc &cond) {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+  });
+  return have_lo && have_hi && lo <= hi && hi <= max;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
-/// in them without wrapping: built from non-negative constants, `%` and `&`
+/// in them without wrapping: built from non-negative constants, symbols the
+/// simplify_assumptions bound, `%` and `&`
 /// by a constant, and `+`, `*` and casts of operands so bounded. False when
 /// no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
@@ -3985,6 +4066,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   BigInt alo, ahi, blo, bhi;
   switch (e->expr_id)
   {
+  case expr2t::symbol_id:
+    return assumed_bound(e, max, lo, hi);
   case expr2t::constant_int_id:
     lo = hi = to_constant_int2t(e).value;
     return hi >= 0 && hi <= max;

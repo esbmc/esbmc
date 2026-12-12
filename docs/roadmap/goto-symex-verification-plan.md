@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, R158 fixed: init-list element copies; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -33,7 +33,8 @@ traced out of this subsystem into `src/pointer-analysis`.
   `force_malloc_success_unrepresentable` and
   `ptr_rel_huge_object_force_success`. H-A6 / R29 completeness stays open by
   design.
-- Residuals recorded in the rows of R60, R64, R68/R74, the
+- Residuals recorded in the rows of R60, R64, R68/R74 (R68's `--ir --no-slice`
+  residual no longer reproduces, 2026-12-12), the
   second R69, R70 and R75. R65's residuals are closed (R81, R154), and so
   is R154's (R156). R61's residual was closed by R82 and is pinned
   (§15 M9 (R61 residual)). The first R69's "nondet count with struct
@@ -9540,6 +9541,13 @@ express (`convert_typecast_to_ints_intmode`). Fixing it needs either a struct
 representation for byte operations under `--ir` or the multiple-inheritance
 layout that open PR #5552 reworks.
 
+**R68's `map_char_key_ir` residual, re-probed (2026-12-12, Linux x86-64,
+Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, master `96f12f5ec`).** It does not
+reproduce. `map_char_key_ir`, `_big_endian` and `_fail` under `--ir --unwind 2
+--no-slice` give SUCCESSFUL (154 of 154 properties for the first), SUCCESSFUL
+and FAILED, the same as with slicing. Not bisected to the commit that closed
+it. Not done: Bitwuzla, SV-COMP, the other `--ir --no-slice` map tests.
+
 ### M9 (R69) — 2026-09-29, a list of class elements, and the filler nobody read
 
 R67 left a list of class elements dropped. It was worse than that:
@@ -15191,6 +15199,83 @@ compare or arithmetic) reaches the solver, which would remove them from this
 probe altogether, or the Batcher network under "Fix". The first is smaller and
 removes the cost where nothing observes the layout; the network only shrinks
 it. Not done: either change, Bitwuzla, SV-COMP. Next run: take the deferral.
+
+**The fold, bounded by the path guard (2026-12-12, Linux x86-64, Release, Z3
+only, Ubuntu 24.04, LLVM 22 bundled, master `f886d5eb4`).**
+`if (i < 8) *(int *)(base + 4 * i)` for a nondet `i` still built the chain,
+because `non_negative_bound` knew nothing of the guard. Symex now opens a
+`simplify_assumptions` scope around `symex_assign_symbol` and
+`goto_symext::dereference`: `non_negative_bound` asks it for a symbol's bounds,
+and `goto_symext::for_each_path_condition` answers from the newest 32 conjuncts
+of the path guard, replacing each guard symbol by its `guard_definitions`
+entry. An unsigned symbol needs only an upper comparison with a constant, a
+signed one both; the symbol is an L2 name, so a later write to `i` cannot
+change what the bound says. Probe: `if (i < N) s += *(int *)((uintptr_t)g + 4 *
+i)` for C blocks, `g` of N nondet ints, `s != 123456789 || nondet_int()`
+asserted, `--no-pointer-check --no-bounds-check --no-align-check --no-slice`,
+"Runtime decision procedure" and wall time, two runs each, master / change,
+N, C = 16, 8: 1.15 to 1.22 s / 0.12 s and 1.86 to 1.96 s / 0.78 to 0.80 s;
+N, C = 32, 8: 0.74 to 0.75 s / 0.16 to 0.17 s and 1.36 to 1.38 s / 0.81 to
+0.85 s; `VERIFICATION FAILED` both ways; `int_to_ptr` symbols 81 / 0 at 32, 8.
+`q6_uintptr_guard_bound_formula` has 53 `int_to_ptr` symbols on master and 0
+with the change, and fails its regex on master. `q6_uintptr_guard_bound{,_fail}`
+pass both ways. `q6_uintptr_guard_bound_outside_fail` (`i < 32` over `int
+a[16]`, which may land in `b`) keeps its chain; `q6_uintptr_guard_bound_escape_fail`
+(a second read of `base + 4 * i` after the `if`) keeps its `invalid pointer`.
+Boundary strictness (`<` against `<=`) is not observable through a verdict
+here, since one past the end is never another object's start. Not done:
+Bitwuzla, SV-COMP, the full corpus, the Mode C proof, the simplifier
+equivalence checker (`ENABLE_SIMPLIFIER_EQUIVALENCE_CHECK`, which compares a
+rewrite without the assumption and so would flag this one), a guard bound
+through a copy chain or a typecast of `i`, `(uintptr_t)p + 4 * k` for a heap or
+parameter pointer, `a & ~7`.
+
+**Layout deferral tried, not kept (2026-12-12, Linux x86-64, Release, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, master `96f12f5ec`).** The deferral the entry above
+proposes exists in part: `lay_out_objects` runs on the first
+`convert_typecast_from_ptr`, `convert_typecast_to_ptr` or `addrspace_read`, and
+an object registered under `convert_laid_out_lazily` gets CEGAR layouts
+(`assert_overlapping_layouts`, #10796). In `obj_N_C.c` the first reader is
+`(uintptr_t)tab[...]`, a pointer-to-integer cast of a table of `&g_k` (gdb:
+`lay_out_objects` from `convert_typecast_from_ptr` via `convert_assign`), so all
+N layouts are asserted eagerly there. Two prototypes, flags of §16.6 plus
+`--no-slice`, one run each, master / prototype, `obj_32_8`, `obj_32_16`,
+`obj_64_8`:
+- Register lazily the objects first reached while converting a from-pointer
+  cast's operand: 14.7 / 17.2 s, 51.4 / 55.0 s, 147.7 / 145.1 s. No change; the
+  debug log shows "asserted 0 of 0 lazy layouts", because the assignment of
+  `tab` registered the objects earlier.
+- Register every object lazily when the solver supports assumptions: 14.7 /
+  71.6 s and 51.4 / 143.9 s; `obj_64_8` was stopped after 600 s (master 147.7
+  s). The model of each query overlaps objects, each round asserts them and the
+  next query restarts, which costs more than the quadratic set it avoids.
+Neither was kept. What is left is the Batcher network under "Fix", or an
+encoder pass that knows a cast's integer value is never read (a taint on the
+SSA symbol, not designed). Not done: either, Bitwuzla, SV-COMP, the regression
+subset (no change was kept). Next run: the network, or Q5 item 2 if a
+solver-side design exists.
+
+**Layout network tried, not kept (2026-12-12, Linux x86-64, Release, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `88205a733`).** The prototype
+sorts the (start, end) pairs of every non-heap object but object 1 with
+Batcher's odd-even merge sort (a comparator is one `<=` and four `if` over
+`ptraddr` words) and asserts `end[k] < start[k+1]` for the sorted order. It
+replaced the pairs among those objects in `lay_out_objects` when no object was
+laid out yet and none was lazy, so it applied to the first batch of `obj_N_C.c`.
+Flags of §16.6 plus `--z3`, wall time, one run each, pairs / network, `obj_16_4`,
+`obj_16_8`, `obj_32_8`: 0.82 / 25.8 s, 1.86 / 49.4 s, 7.87 / over 280 s
+(killed). All three ended `VERIFICATION FAILED` where they finished. Not kept:
+the network is 30x or more slower at N = 16 and 32, in line with the
+2026-11-30 ablation, where removing the layouts altogether saved nothing at
+N = 32, C = 8 (54.9 / 54.6 s). The solver searches a permutation it never needs
+when the pairwise form is already cheap, so the layouts are not Q6's cost at
+these sizes and a smaller encoding of them cannot help. Not done: N above 32
+(by the counts above the network is about even only near N = 32, so it would
+need N >= 128, which needs about 6 GB), heap objects, the regression subset
+(no change was kept), Bitwuzla, SV-COMP. The layouts half of Q6 is closed as
+not worth building at the sizes measured; reopen it only with a probe where
+the ablation shows layouts dominating. Next run: Q5 item 2 if a solver-side
+design exists, else WI-4/5/6.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

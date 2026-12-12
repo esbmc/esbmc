@@ -16,8 +16,6 @@ public:
 
   void convert(const goto_programt &, std::ostream &);
   void convert(std::istream &, irept &);
-
-  goto_programt::targett find_instruction(goto_programt &, unsigned);
 };
 
 #endif /*GOTO_PROGRAM_SERIALIZATION_H_*/

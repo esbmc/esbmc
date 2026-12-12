@@ -268,7 +268,7 @@ exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
    * yields an int: -True is -1 and ~True is -2. Without the promotion the node
    * is built over a bool-sorted operand and the SMT backend crashes (#7551).
    * Matches the binary bitwise path in converter_binop.cpp. */
-  if (op != "Not" && unary_sub.type().is_bool())
+  if (op != "Not" && is_bool_type(migrate_type(unary_sub.type())))
   {
     const typet int_t = type_handler::python_int_typet();
     unary_sub = typecast_exprt(unary_sub, int_t);

@@ -6172,3 +6172,44 @@ Evidence, Z3: `str_repeat_int_count` (`"ab" * n`), `str_repeat_lhs_count` (`n * 
 Mutation check: negating the right-operand test makes the first three tests and `string-repeat-fresh-target` report
 `Unsupported string repetition type` or a typecast error; negating the left-operand test fails `str_repeat_lhs_count`.
 Not run: SV-COMP, Bitwuzla, unit tests, the full python label, clang-format 23 (local is 18).
+
+## 160. The Python unary bool-promotion test reads the IREP2 type (2026-12-12)
+
+`python_converter::get_unary_operator_expr` (`converter_unop.cpp`) promotes a bool operand to int for every unary
+operator but `not`, with `unary_sub.type().is_bool()`. It now reads `is_bool_type(migrate_type(unary_sub.type()))`: the
+same type id.
+
+Evidence, Z3: `github_7551_unary_on_bool` (`-True`, `~True`, `-x`, `~b`, `-(1 == 1)`) and
+`github_7551_unary_on_bool_fail` pass; the 23 unary and `not` tests pass.
+
+Mutation check: negating the test fails both `github_7551` tests. Not migrated: the `!value.type().is_bool() &&
+str_truth.type().is_bool()` guard in the `not <str>` path of the same file. Negating either operand leaves every
+`unary_not_string*`, `github_9661*`, `list_not_truthiness*` and `dict_condition_truthiness*` test passing (for a bool
+`value` the branch returns the same `not` as the fall-through), so no test can pin it. Not run: SV-COMP, Bitwuzla (not
+built here), the full python label, clang-format 23 (local is 18).
+## 161. The Python `math.comb` argument type guard reads the IREP2 type (2026-12-12)
+
+`handle_math_comb` (`builtins.cpp`) rejected a non-integer `n` or `k` with
+`!type().is_signedbv() && !type().is_unsignedbv()`. Both guards now read `migrate_type(..)` through `is_signedbv_type` and
+`is_unsignedbv_type`: the same type ids.
+
+Evidence, Z3: `comb_int_args` (`math.comb(n, k)` with variables) verifies, `comb_int_args_fail` (wrong expected value) fails,
+and `combo1`, `combo2`, `combo3`, `combo4`, `math2`, `math_edge_comb_{fail,success}`, `harness_math_comb` pass.
+
+Mutation check: inverting both guards makes `comb_int_args`, `combo1`, `combo3` and `math2` report an uncaught `TypeError`.
+The rejection arm cannot be pinned by itself: with both guards inverted, `math.comb(5.5, 2)` and `math.comb(5, 2.5)` still end in
+`TypeError` through a later path, so no test written for that arm failed under the mutation, and none was added.
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 162. The Python `complex_handler::normalize_numeric_expr` int/bool test is not migrated (2026-12-12)
+
+`normalize_numeric_expr` (`complex_handler.cpp`), reached from `complex(x, y)` in `builtins.cpp`, promotes an int or bool
+operand to double with `type().is_signedbv() || type().is_unsignedbv() || type().is_bool()`. The test maps to
+`is_bv_type(..) || is_bool_type(..)` on `migrate_type(..)`, the same type ids.
+
+Not migrated: no test can pin it. With the test negated, `complex(n, b)` and `complex(n)` over a non-constant `int` and
+`bool` (the new probes), and the existing `complex_attr_int_promotion`, still give the same verdicts, because the operand is
+converted to double again further down. A change that no test can distinguish from its negation is not taken. Same site
+class as the `not <str>` guard in §160.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
