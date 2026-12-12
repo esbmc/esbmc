@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, R158 fixed: init-list element copies; 2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, R158 fixed: init-list element copies; Q6 address-of-element fold; 2026-12-11, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -15118,6 +15118,29 @@ ptr_diff|pointer_sub`: 479 pass. `ctest -L 'esbmc/' -j4`, cut at the 10-minute
 cap: 936 passed, no failure before the cut. No timing was measured. Not done:
 Bitwuzla, SV-COMP, the full corpus, the Mode C proof, a mutation run of the
 new offset check.
+
+**The fold, widened to the address of an element at a symbolic index
+(2026-12-12, Linux x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, master
+`30eed1587`).** `uintptr_t a = (uintptr_t)&g[i]; (int *)a` with a nondet `i`
+still built the chain, while the adjacent `(int *)(uintptr_t)&g[i]` folded:
+`is_pointer_width_int_of_pointer_read` carried `(uintptr_t)p` for a pointer
+read `p`, not for `&r` of one. It now accepts `&r` for a carried read `r`, whose
+index may be a symbol; the name `i#k` in the carried value is an SSA name, so
+a later `i = 0` cannot change it. Probe: `uintptr_t a = (uintptr_t)&arr[i]`
+for `i = nondet % N`, C blocks summed, `s != 123456789 || nondet_int()`
+asserted, flags of section 16.6 with `--no-slice`, wall time master / change,
+one run each, N, C = 16, 8 / 32, 8: 2.9 / 0.57 s, 2.1 / 0.63 s, both
+`VERIFICATION SUCCESSFUL`; `int_to_ptr` symbols 81 / 0. These are small
+because the probe's globals are constant; no nondet-valued case was timed.
+`q6_uintptr_addr_index_fold_formula` has `int_to_ptr` on master and none with
+the change, and fails its regex on master. `q6_uintptr_addr_index_stale{,_fail}`
+(`i` overwritten after the cast) pass both ways. Removing the currency check in
+`is_usable_value` does not fail them, so they pin the shape and are not a
+mutation of that check; the carried name is exact without it. Shapes found
+still building the chain on this master: `(uintptr_t)p + 4 * k` for a heap or
+parameter pointer `p`, `a & ~7`, and `(uintptr_t)g + 4 * i` with `i` bounded
+only by a path guard. Not done: Bitwuzla, SV-COMP, the full corpus, the Mode C
+proof, the shapes just listed.
 
 **Fix, once the instrument says which construction dominates.**
 - Layouts: sort the (start, end) pairs with a Batcher network and require

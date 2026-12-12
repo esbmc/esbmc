@@ -6114,3 +6114,17 @@ string-padding and `github_10495` tests pass.
 Mutation check: negating the test fails the dispatch test, `padding_width_bv_guard` and six `github_10495` tests; the `_fail`
 test still passes, since the refusal is an assertion failure either way. Not run: SV-COMP, other solvers, the full python
 label, clang-format 23 (local is 18).
+
+## 158. The NumPy array element-store integer tests read the IREP2 type (2026-12-12)
+
+`raise_if_weak_store_outside` and `fit_numpy_integer_store` (`converter_stmt.cpp`) tested
+`type().is_signedbv() || type().is_unsignedbv()` on the stored value and on the array element type. Both are now
+`is_bv_type(migrate_type(..))`, the same two type ids. Section numbers 156 and 157 are taken by open PRs.
+
+Evidence, Z3: `numpy_store_weak_int_fits` (127 into int8), `numpy_store_weak_int_overflow_fail` (300 into int8 raises
+`OverflowError`) and `numpy_store_float_to_int_trunc` (2.7 stored into an int array reads back 2). The 89 numpy
+`advanced_dtype*`, `float_store*` and new tests pass.
+
+Mutation check: negating the value test makes the overflow test report SUCCESSFUL; negating the element test breaks the
+float-store test. `numpy_store_weak_int_fits` is a boundary case and passes under both. Not run: SV-COMP, Bitwuzla (not
+built here), the full numpy label (the 10-minute cap), clang-format 23 (local is 18).
