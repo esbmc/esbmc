@@ -7777,7 +7777,8 @@ void python_converter::propagate_list_type_info(
     python_list(*this, nlohmann::json()).attribute_elem_type(rhs);
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
-  else
+  // Any other value with no identifier, such as X[0], names no record.
+  else if (!rhs_identifier.empty() || rhs.id() == exprt::member)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
