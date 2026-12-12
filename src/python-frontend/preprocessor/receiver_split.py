@@ -114,10 +114,44 @@ def _stored(arm):
     return stored
 
 
+def _bound_first(arm, name):
+    """Whether `arm` assigns `name` before it reads it."""
+    for stmt in arm:
+        if not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt)):
+            continue
+        target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else (
+            stmt.target if isinstance(stmt, ast.AnnAssign) else None)
+        return (isinstance(target, ast.Name) and target.id == name and stmt.value is not None
+                and not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt.value)))
+    return True
+
+
+def _nested_reads(root):
+    """The names the functions, lambdas and classes of `root` read from outside."""
+    reads = set()
+    for scope in ast.walk(root):
+        if scope is root or not isinstance(
+                scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        names = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+        if not isinstance(scope, ast.ClassDef):
+            declared = {
+                n
+                for g in ast.walk(scope) if isinstance(g, (ast.Global, ast.Nonlocal))
+                for n in g.names
+            }
+            names -= (_stored(scope.body if isinstance(scope.body, list) else [])
+                      | {a.arg
+                         for a in ast.walk(scope.args) if isinstance(a, ast.arg)}) - declared
+        reads |= names
+    return reads
+
+
 class _Splitter:
 
-    def __init__(self, receivers):
+    def __init__(self, receivers, nested=frozenset()):
         self.receivers = receivers
+        self.nested = nested
         self.arms = itertools.count(1)
 
     def block(self, stmts, before):
@@ -143,7 +177,10 @@ class _Splitter:
     def _rename(self, arm, before):
         stored = _stored(arm)
         number = next(self.arms)
-        if stored & before or number > _CAP:
+        # A name bound before the `if` can take a copy in an arm that binds it
+        # before reading it, when no function reads it as a global.
+        if number > _CAP or any(n in self.nested or not _bound_first(arm, n)
+                                for n in stored & before):
             raise _Refused
         for node in (n for s in arm for n in ast.walk(s)):
             if isinstance(node, ast.Name) and node.id in stored:
@@ -190,13 +227,17 @@ def _copies(module, receivers):
 
 
 def _receiver_functions(module, bound):
-    """The module-level functions that are undecorated, define nothing and
-    read each parameter only as `_inspected` allows but a copy. The annotator
-    converts such a function again for each class its call sites pass."""
+    """The module-level functions that are undecorated, define nothing, annotate
+    nothing with a `Union[A, B]` or `A | B`, which the annotator would keep for
+    every class, and read each parameter only as `_inspected` allows but a copy.
+    The annotator converts such a function again for each class its call sites
+    pass."""
     found = set()
     for fn in module.body:
         if (not isinstance(fn, ast.FunctionDef) or fn.decorator_list or bound[fn.name] != 1 or any(
-                isinstance(n, _NESTED + (ast.Global, ast.Nonlocal))
+                isinstance(n, _NESTED +
+                           (ast.Global, ast.Nonlocal)) or isinstance(getattr(n, "annotation", None),
+                                                                     (ast.Subscript, ast.BinOp))
                 for n in ast.walk(fn) if n is not fn)):
             continue
         params = {a.arg for a in fn.args.posonlyargs + fn.args.args}
@@ -693,7 +734,8 @@ def _split(module, names):
     """`module` split at the first `if` that binds one of `names`, or None."""
     candidate = copy.deepcopy(module)
     try:
-        candidate.body = _Splitter(names).block(candidate.body, frozenset())
+        candidate.body = _Splitter(names,
+                                   _nested_reads(candidate)).block(candidate.body, frozenset())
     except _Refused:
         return None
     return ast.fix_missing_locations(candidate)
@@ -736,7 +778,8 @@ def _split_function_locals(module):
         params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
         params |= {a.arg for a in (args.vararg, args.kwarg) if a}
         try:
-            fn.body = _Splitter(names).block(copy.deepcopy(fn.body), frozenset(params))
+            fn.body = _Splitter(names, _nested_reads(fn)).block(copy.deepcopy(fn.body),
+                                                                frozenset(params))
         except _Refused:
             continue
         ast.fix_missing_locations(fn)
