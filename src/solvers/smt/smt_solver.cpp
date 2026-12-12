@@ -1156,13 +1156,18 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
             is_constant_floatbv2t(to_ieee_sqrt2t(expr).value)
               ? mk_isint(sqrt_pos)
               : nullptr;
-          smt_astt sqrt_result = mk_ite(
-            op_nonneg,
-            ir_ieee_api->round_to_format(
-              sqrt_pos, sqrt_is_int, {}, fbv_type, rounding_mode),
-            sqrt_nan);
-          smt_astt map_lo = mk_ite(op_nonneg, bounds.first, sqrt_result);
-          smt_astt map_hi = mk_ite(op_nonneg, bounds.second, sqrt_result);
+          smt_astt rounded = ir_ieee_api->round_to_format(
+            sqrt_pos,
+            sqrt_is_int,
+            {},
+            fbv_type,
+            rounding_mode,
+            ir_ieee_api->is_pos_inf_real(operand, fbv_type));
+          smt_astt sqrt_result = mk_ite(op_nonneg, rounded, sqrt_nan);
+          auto [lo_w, hi_w] =
+            ir_ieee_api->widen_to_result(bounds.first, bounds.second, rounded);
+          smt_astt map_lo = mk_ite(op_nonneg, lo_w, sqrt_result);
+          smt_astt map_hi = mk_ite(op_nonneg, hi_w, sqrt_result);
           ir_ieee_api->store_interval(sqrt_result, map_lo, map_hi);
           a = sqrt_result;
           interval_lifted = true;
