@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, R158 fixed: init-list element copies; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -946,6 +946,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R155** | **Medium–High (no verdict, default configuration)** — found gating R154, §15 M9 (R154); **FIXED**, same entry | **A vector member read by type aborted the counterexample.** `get_by_type` had no vector case, so a failing trace that read a vector member of a struct symbol (`x.m = v;` with `struct M { v4si m; }`) aborted with "Unimplemented type'd expression (7) in smt get" and printed no verdict. | `get_by_type`, `src/solvers/smt/smt_solver.cpp`; `regression/esbmc/vector_member_trace{,_fail}` | — | **Fixed**: a vector is read through `get_by_ast`, which has a vector case since R60. |
 | **R156** | **High (false FAILED, default configuration, C++)** — R154's residual, §15 M9 (R156); **FIXED**, same entry | **A compound literal in a mem-initializer was static.** The `CompoundLiteralExpr` case took a literal with no `current_block` to be at file scope, and a mem-initializer has none, so the literal got static lifetime and its initializer ran once at program start, from an unconstrained parameter. `M(int n) : m(((struct P){n, n + 1}).a)` gave `M(3).m` any value. The error is in the over-approximating direction, so the `_fail` half passes on master too. | `get_expr` (`CompoundLiteralExprClass`), `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/compound_literal_mem_init{,_fail}` | — | **Fixed**: while a constructor's initializers are converted, such a literal is bound to a local of a statement expression, as R154 binds vector operands. A static local's initializer keeps its static literal. |
 | **R157** | **Medium (false FAILED, default configuration)** — found under §16 Q6, bounded-offset entry; §15 M9 (R157); **FIXED**, same entry | **A mask constant counted as a pointer.** The `bitor`/`bitand`/`bitxor` arm of `get_value_set_rec` read its operands under a dereference, so the constant `8` in `i & 8` became `invalid`. `retire_objectless_operand` only retires a set that is all `unknown`, so in `(uintptr_t)g + (i & 8)` both operands kept objects, the add fell through to `unknown`, and `*(int *)` of the sum reported `invalid pointer`. | `get_value_set_rec`, `src/pointer-analysis/value_set.cpp`; `regression/esbmc/q6_uintptr_bitand_offset{,_fail}`, `q6_uintptr_bitand_wild_fail` | — | **Fixed**: the operands are read as free-standing values, as the add arm reads its own, so a constant adds nothing. A wild `(int *)(i | 16)` still reports `invalid pointer`. |
+| **R158** | **High (false FAILED, `--std c++11`/`c++14`)** — R69's residual, §15 M9 (R158); **FIXED**, same entry | **The elidable copy of an init-list element was built.** Before C++17 clang wraps each class element of `C arr[2] = {C(1), C(2)};` and `S s = {C(3)};` in an elidable copy and elides it. ESBMC ran the copy constructor and destroyed a second object per element, so `assert(dtors == 3)` failed; the program passes natively. | `get_base_flattened_inits`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/cxx14_elided_copy_init_list{,_fail}` | — | **Fixed**: each element is converted from the elided copy's source. |
 
 ---
 
@@ -13056,6 +13057,25 @@ regression tests pass, 6 skipped, two unit tests not built. `ctest -L
 `02_eureka23`, `builtin_clzg_ctzg`, `bundled_headers_from_vfs` and
 `gcc_popcount_01`, which fail the same way with the master binary. Not run:
 Bitwuzla, SV-COMP, the Mode C proof.
+
+### M9 (R158) — 2026-12-12, the elided copy of an init-list element
+
+Linux x86-64, Release, Z3 4.8.12, Ubuntu 24.04, LLVM 18, master `30eed1587`.
+R69's list left an elidable copy of an init-list element. Under `--std c++14`
+`C arr[2] = {C(1), C(2)};` verified FAILED against `assert(dtors == 2)`, which
+holds natively. **Fixed** by converting each element of an init list through
+`elided_copy_source`, as a variable's initializer already is.
+
+| Test | master | fix |
+|---|---|---|
+| `cxx14_elided_copy_init_list` | FAILED | SUCCESSFUL |
+| `cxx14_elided_copy_init_list_fail` | FAILED (`assertion dtors == 5`) | FAILED (`assertion dtors == 5`) |
+
+The first fails on master; the second passes both ways and pins the other half. `ctest -R 'cxx14|cxx11|elided|init_list|aggregate|initializer'`:
+141 pass. Still open from R69's list: a catch-by-value parameter (`catch (C c)`
+after `throw C(1)` verifies `dtors == 1`, which aborts natively) and NRVO
+`return local;` (FAILED against `dtors == 1`, which holds natively). Not run:
+Bitwuzla, SV-COMP, the Mode C proof, the full corpus.
 
 ## 16. Scale: the quadratic costs
 

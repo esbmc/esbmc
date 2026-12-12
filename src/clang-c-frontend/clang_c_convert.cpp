@@ -2276,7 +2276,7 @@ bool clang_c_convertert::get_base_flattened_inits(
     for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
     {
       exprt val;
-      if (get_expr(*init.getInit(j), val))
+      if (get_expr(elided_copy_source(*init.getInit(j)), val))
         return true;
       flat.push_back(std::move(val));
     }
@@ -2311,7 +2311,7 @@ bool clang_c_convertert::get_base_flattened_inits(
       continue;
     }
     exprt val;
-    if (get_expr(*e, val))
+    if (get_expr(elided_copy_source(*e), val))
       return true;
     flat.push_back(std::move(val));
   }
