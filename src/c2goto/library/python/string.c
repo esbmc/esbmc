@@ -2080,10 +2080,11 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
-// Python bin(int) -> str. Matches the canonical "0b" prefix; emits "-0b…"
-// for negatives. Buffer holds the widest case: '-' + "0b" + 64 binary
-// digits + NUL = 68 bytes.
-char *__python_int_to_bin(long long v)
+// The digits of v in base 2^shift (1, 3 or 4), after a '-' for a negative v
+// and "0<prefix>" when prefix is not NUL: bin, oct and hex when prefix is
+// 'b', 'o' or 'x', format(v, "b"/"o"/"x"/"X") when it is NUL. Buffer width:
+// '-' + "0b" + 64 binary digits + NUL = 68 bytes.
+char *__python_int_to_base(long long v, int shift, char prefix, _Bool upper)
 {
 __ESBMC_HIDE:;
   char *buffer = __ESBMC_alloca(68);
@@ -2091,98 +2092,54 @@ __ESBMC_HIDE:;
   int negative = v < 0;
   unsigned long long mag =
     negative ? -(unsigned long long)v : (unsigned long long)v;
+  unsigned long long mask = (1ULL << shift) - 1;
+  // A concrete bound for a symbolic mag: 64, 22 or 16 digits.
+  size_t cap = (64 + shift - 1) / shift;
 
-  // Write binary digits right-to-left.
+  // Write the digits right-to-left.
   char digits[64];
   size_t n = 0;
   if (mag == 0)
     digits[n++] = '0';
   else
-    for (; n < 64 && mag != 0; ++n)
+    for (; n < cap && mag != 0; ++n)
     {
-      digits[n] = (char)('0' + (mag & 1U));
-      mag >>= 1U;
+      unsigned d = (unsigned)(mag & mask);
+      digits[n] = (char)(d < 10 ? '0' + d : (upper ? 'A' : 'a') + (d - 10));
+      mag >>= shift;
     }
 
   size_t pos = 0;
   if (negative)
     buffer[pos++] = '-';
-  buffer[pos++] = '0';
-  buffer[pos++] = 'b';
+  if (prefix)
+  {
+    buffer[pos++] = '0';
+    buffer[pos++] = prefix;
+  }
 
-  pos += __python_emit_reversed(buffer + pos, digits, n, sizeof digits);
+  pos += __python_emit_reversed(buffer + pos, digits, n, cap);
 
   buffer[pos] = '\0';
   return buffer;
 }
 
-// Python hex(int) -> str. "0x" prefix, lowercase digits (Python convention).
-// Buffer width: '-' + "0x" + 16 hex digits + NUL = 20 bytes.
+char *__python_int_to_bin(long long v)
+{
+__ESBMC_HIDE:;
+  return __python_int_to_base(v, 1, 'b', 0);
+}
+
 char *__python_int_to_hex(long long v)
 {
 __ESBMC_HIDE:;
-  char *buffer = __ESBMC_alloca(20);
-
-  int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
-
-  char digits[16];
-  size_t n = 0;
-  if (mag == 0)
-    digits[n++] = '0';
-  else
-    for (; n < 16 && mag != 0; ++n)
-    {
-      unsigned d = (unsigned)(mag & 0xFU);
-      digits[n] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
-      mag >>= 4U;
-    }
-
-  size_t pos = 0;
-  if (negative)
-    buffer[pos++] = '-';
-  buffer[pos++] = '0';
-  buffer[pos++] = 'x';
-
-  pos += __python_emit_reversed(buffer + pos, digits, n, sizeof digits);
-
-  buffer[pos] = '\0';
-  return buffer;
+  return __python_int_to_base(v, 4, 'x', 0);
 }
 
-// Python oct(int) -> str. "0o" prefix. Buffer width: '-' + "0o" + 22 octal
-// digits + NUL = 26 bytes.
 char *__python_int_to_oct(long long v)
 {
 __ESBMC_HIDE:;
-  char *buffer = __ESBMC_alloca(26);
-
-  int negative = v < 0;
-  unsigned long long mag =
-    negative ? -(unsigned long long)v : (unsigned long long)v;
-
-  char digits[22];
-  size_t n = 0;
-  if (mag == 0)
-    digits[n++] = '0';
-  else
-    for (; n < 22 && mag != 0; ++n)
-    {
-      digits[n] = (char)('0' + (unsigned)(mag & 7U));
-      mag >>= 3U;
-    }
-
-  size_t pos = 0;
-  if (negative)
-    buffer[pos++] = '-';
-  buffer[pos++] = '0';
-  buffer[pos++] = 'o';
-
-  pos += __python_emit_reversed(buffer + pos, digits, n, sizeof digits);
-
-  buffer[pos] = '\0';
-  return buffer;
+  return __python_int_to_base(v, 3, 'o', 0);
 }
 
 // Python bool -> str. Returns "True" / "False" with the usual capitalisation.
