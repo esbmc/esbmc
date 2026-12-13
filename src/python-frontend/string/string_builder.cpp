@@ -370,13 +370,14 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     exprt str_addr = str_handler_->get_array_base_address(str_nt);
 
     // Cast count to long long if needed
-    if (!(count.type().is_signedbv() || count.type().is_unsignedbv()))
+    const type2tc count_type = migrate_type(count.type());
+    if (!(is_signedbv_type(count_type) || is_unsignedbv_type(count_type)))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
       count = casted;
     }
-    else if (count.type().is_bool())
+    else if (is_bool_type(count_type))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);

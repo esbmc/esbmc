@@ -6344,3 +6344,28 @@ Evidence, Z3: unit tests 1058/1058; 157 of the 159 python tests using `.pop(`/`.
 (`list_pop11_nondet`, `object-empty-not-found`) need Boolector, which is not built here. Mutation check: negating the
 three tests fails `github_9082_pop_method` and `github_9082_class_value`, so no test was added. Not run: SV-COMP,
 Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 173. The Python dict get/setdefault scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_get` and `handle_dict_setdefault` (`dict_methods.cpp`) pick how to read a `PyObj` value from the result
+type: float, int (signed or unsigned), then bool. In each, the three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`handle_dict_pop` reader is section 172.
+
+Evidence, Z3: unit tests 1058/1058; the 52 python tests matching dict/get/setdefault/optional names pass. Mutation check,
+per site: inverting the three tests in `handle_dict_get` fails `github_9625_get_str{,_fail}` and `github_9625_dict_call`;
+in `handle_dict_setdefault` it fails `dict_setdefault_list`, so no test was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
+
+
+## 174. The Python string-repeat count tests read the IREP2 type (2026-12-13)
+
+`make_repeat_call` (`string_builder.cpp`) casts the repeat count of `str * n` to `long long` unless it is an int. The
+int test and the bool test (`is_signedbv()`, `is_unsignedbv()`, `is_bool()`) now read `is_signedbv_type`,
+`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The bool arm was already
+unreachable, since it sits behind the int test.
+
+Evidence, Z3: unit tests 1058/1058; 25 python tests (the string-repeat set and `github_9337_repeat*`,
+`github_10535_repeat*`) pass. Mutation check: inverting the int test passes the same 25 tests, because casting an int
+count to `long long` is a no-op, so no test can pin this site and none was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
