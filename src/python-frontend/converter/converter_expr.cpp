@@ -380,6 +380,12 @@ exprt python_converter::get_literal(const nlohmann::json &element)
   if (element.contains("_bigint"))
   {
     const std::string &digits = element["_bigint"].get<std::string>();
+    // A tagged literal never fits 64 bits, so this only fires under --ir,
+    // whose wide int type the SMT layer encodes as an unbounded Int.
+    const BigInt value = string2integer(digits);
+    if (
+      python_math::fits_in_width(value, type_handler::python_int_width(), true))
+      return from_integer(value, type_handler::python_int_typet());
     throw python_int_overflow_excp(
       "Python int overflow: literal " + digits +
       " does not fit in 64-bit int. ESBMC approximates Python int as a "
