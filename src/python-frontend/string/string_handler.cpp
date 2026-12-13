@@ -1471,9 +1471,27 @@ exprt string_handler::apply_format_specification(
       return make_char_array_expr(
         chars, type_handler_.build_array(char_type(), out.size() + 1));
     }
-    // A non-constant integer falls through: `format` is a base type, never a
-    // float spec, so the `else if` float branch below is correctly skipped and
-    // the tail nondet fallback handles it.
+    const typet long_type = long_long_int_type();
+    symbolt *to_base =
+      find_cached_c_function_symbol("c:@F@__python_int_to_base");
+    if (
+      to_base && expr.type().is_signedbv() &&
+      !type_utils::is_char_type(expr.type()) &&
+      bv_width(expr.type()) <= bv_width(long_type))
+      return build_call_expr(
+        *to_base,
+        gen_pointer_type(char_type()),
+        {build_typecast(expr, long_type),
+         from_integer(
+           format == "o"   ? 3
+           : format == "b" ? 1
+                           : 4,
+           int_type()),
+         from_integer(0, char_type()),
+         from_integer(format == "X", bool_type())});
+    // Any other integer falls through: `format` is a base type, never a float
+    // spec, so the `else if` float branch below is skipped and the tail nondet
+    // fallback handles it.
   }
 
   // Handle float formatting with precision
