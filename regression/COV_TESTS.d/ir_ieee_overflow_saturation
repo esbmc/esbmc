@@ -1,0 +1,12 @@
+regression/ir-ra/ra-div-by-inf-zero
+regression/ir-ra/ra-div-by-inf-zero-fail
+regression/ir-ra/ra-fma-inf-operand
+regression/ir-ra/ra-fma-inf-operand-fail
+regression/ir-ra/ra-inf-operand-arith
+regression/ir-ra/ra-inf-operand-arith-fail
+regression/ir-ra/ra-invalid-op-not-inf
+regression/ir-ra/ra-invalid-op-not-inf-fail
+regression/ir-ra/ra-overflow-directed
+regression/ir-ra/ra-overflow-directed-fail
+regression/ir-ra/ra-overflow-to-inf
+regression/ir-ra/ra-overflow-to-inf-fail

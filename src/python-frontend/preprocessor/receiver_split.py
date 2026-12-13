@@ -114,10 +114,44 @@ def _stored(arm):
     return stored
 
 
+def _bound_first(arm, name):
+    """Whether `arm` assigns `name` before it reads it."""
+    for stmt in arm:
+        if not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt)):
+            continue
+        target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else (
+            stmt.target if isinstance(stmt, ast.AnnAssign) else None)
+        return (isinstance(target, ast.Name) and target.id == name and stmt.value is not None
+                and not any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt.value)))
+    return True
+
+
+def _nested_reads(root):
+    """The names the functions, lambdas and classes of `root` read from outside."""
+    reads = set()
+    for scope in ast.walk(root):
+        if scope is root or not isinstance(
+                scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        names = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+        if not isinstance(scope, ast.ClassDef):
+            declared = {
+                n
+                for g in ast.walk(scope) if isinstance(g, (ast.Global, ast.Nonlocal))
+                for n in g.names
+            }
+            names -= (_stored(scope.body if isinstance(scope.body, list) else [])
+                      | {a.arg
+                         for a in ast.walk(scope.args) if isinstance(a, ast.arg)}) - declared
+        reads |= names
+    return reads
+
+
 class _Splitter:
 
-    def __init__(self, receivers):
+    def __init__(self, receivers, nested=frozenset()):
         self.receivers = receivers
+        self.nested = nested
         self.arms = itertools.count(1)
 
     def block(self, stmts, before):
@@ -143,7 +177,10 @@ class _Splitter:
     def _rename(self, arm, before):
         stored = _stored(arm)
         number = next(self.arms)
-        if stored & before or number > _CAP:
+        # A name bound before the `if` can take a copy in an arm that binds it
+        # before reading it, when no function reads it as a global.
+        if number > _CAP or any(n in self.nested or not _bound_first(arm, n)
+                                for n in stored & before):
             raise _Refused
         for node in (n for s in arm for n in ast.walk(s)):
             if isinstance(node, ast.Name) and node.id in stored:
@@ -210,16 +247,24 @@ def _receiver_functions(module, bound):
 
 def _passes_receiver(module, receivers):
     """Whether the split module reads a copy of a receiver other than as
-    `_inspected` allows or as a positional argument of a receiver function.
-    A parameter or an attribute would then hold instances of different
-    classes, which the split does not separate."""
+    `_inspected` allows or as a positional argument of a receiver function
+    for an unannotated parameter. A parameter or an attribute would then hold
+    instances of different classes, which the split does not separate; the
+    annotator keeps an annotation instead of copying the function per class."""
     copies = _copies(module, receivers)
     functions = _receiver_functions(module, binding_sites(module))
+    open_params = {
+        (fn.name, i): a.annotation is None
+        for fn in module.body if isinstance(fn, ast.FunctionDef)
+        for i, a in enumerate(fn.args.posonlyargs + fn.args.args)
+    }
     return any(
         isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in copies
-        and not _inspected(node, parent) and not (isinstance(parent, ast.Call) and isinstance(
-            parent.func, ast.Name) and parent.func.id in functions and node in parent.args)
-        for parent in ast.walk(module) for node in ast.iter_child_nodes(parent))
+        and not _inspected(node, parent)
+        and not (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+                 and parent.func.id in functions and node in parent.args and open_params.get(
+                     (parent.func.id, parent.args.index(node)))) for parent in ast.walk(module)
+        for node in ast.iter_child_nodes(parent))
 
 
 def _is_builtin_call(call, bound):
@@ -693,7 +738,8 @@ def _split(module, names):
     """`module` split at the first `if` that binds one of `names`, or None."""
     candidate = copy.deepcopy(module)
     try:
-        candidate.body = _Splitter(names).block(candidate.body, frozenset())
+        candidate.body = _Splitter(names,
+                                   _nested_reads(candidate)).block(candidate.body, frozenset())
     except _Refused:
         return None
     return ast.fix_missing_locations(candidate)
@@ -736,10 +782,47 @@ def _split_function_locals(module):
         params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
         params |= {a.arg for a in (args.vararg, args.kwarg) if a}
         try:
-            fn.body = _Splitter(names).block(copy.deepcopy(fn.body), frozenset(params))
+            fn.body = _Splitter(names, _nested_reads(fn)).block(copy.deepcopy(fn.body),
+                                                                frozenset(params))
         except _Refused:
             continue
         ast.fix_missing_locations(fn)
+
+
+def _class_union_members(annotation):
+    """The names `Union[A, B]` or `A | B` lists, else an empty list."""
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        left, right = (_class_union_members(side) for side in (annotation.left, annotation.right))
+        return left + right if left and right else []
+    if isinstance(annotation, ast.Name):
+        return [annotation.id]
+    if (isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name)
+            and annotation.value.id == "Union" and isinstance(annotation.slice, ast.Tuple)):
+        members = [_class_union_members(e) for e in annotation.slice.elts]
+        return sum(members, []) if all(len(m) == 1 for m in members) else []
+    return []
+
+
+def _unannotate_class_unions(module, classes):
+    """Drop each annotation of a parameter or an assigned name that is a union
+    of classes of `classes`, which the annotator would keep for every class a
+    split passes."""
+
+    def is_union(annotation):
+        members = _class_union_members(annotation)
+        return len(members) > 1 and set(members) <= set(classes)
+
+    for node in ast.walk(module):
+        if isinstance(node, ast.arg) and is_union(node.annotation):
+            node.annotation = None
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if isinstance(stmts, list):
+                stmts[:] = [
+                    ast.copy_location(ast.Assign(targets=[s.target], value=s.value), s)
+                    if isinstance(s, ast.AnnAssign) and s.value is not None
+                    and is_union(s.annotation) else s for s in stmts
+                ]
 
 
 def split_path_dependent_receivers(module, module_name):
@@ -758,6 +841,8 @@ def split_path_dependent_receivers(module, module_name):
     candidate = names and _split(module, names)
     if not candidate or _refused(candidate, module_name):
         return
+    if receivers:
+        _unannotate_class_unions(candidate, classes)
     if (_calls_known(candidate, classes, receivers) and not _passes_receiver(candidate, receivers)
             if receivers else _numbers_only(candidate, methods)):
         module.body = candidate.body

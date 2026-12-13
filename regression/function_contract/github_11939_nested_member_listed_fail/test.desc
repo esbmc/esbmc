@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract init
+l->end\.owner not in assigns clause
+^VERIFICATION FAILED$

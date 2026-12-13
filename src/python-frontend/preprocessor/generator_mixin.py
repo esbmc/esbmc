@@ -7,6 +7,7 @@ methods.
 """
 import ast
 import copy
+from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
@@ -33,6 +34,35 @@ def _is_generator_binding(n, gen_defs):
     return (isinstance(n, ast.Assign) and len(n.targets) == 1
             and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)
             and isinstance(n.value.func, ast.Name) and n.value.func.id in gen_defs)
+
+
+def _param_bindings(params, call, stores):
+    """`p = arg` for each parameter of a generator bound by `call`, or None when
+    an argument is not a constant or a name bound at most once, so its value at
+    the first next() could differ from its value at the call."""
+    positional = params.posonlyargs + params.args
+    if params.vararg or params.kwarg or params.kwonlyargs or call.keywords:
+        return None
+    missing = len(positional) - len(call.args)
+    if missing < 0 or missing > len(params.defaults):
+        return None
+    args = call.args + params.defaults[len(params.defaults) - missing:]
+    if not all(
+            isinstance(a, ast.Constant) or (isinstance(a, ast.Name) and stores.get(a.id, 0) <= 1)
+            for a in args):
+        return None
+    bindings = []
+    for param, arg in zip(positional, args):
+        target = ast.Name(id=param.arg, ctx=ast.Store())
+        if param.annotation is None:
+            stmt = ast.Assign(targets=[target], value=copy.deepcopy(arg))
+        else:
+            stmt = ast.AnnAssign(target=target,
+                                 annotation=copy.deepcopy(param.annotation),
+                                 value=copy.deepcopy(arg),
+                                 simple=1)
+        bindings.append(ast.fix_missing_locations(ast.copy_location(stmt, call)))
+    return bindings
 
 
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
@@ -1022,6 +1052,24 @@ class GeneratorMixin:
             var
             for var in scan.bindings if not self._consumers_in_order(var, scan, gen_defs)
         }
+        self._record_param_bindings(node, gen_defs, scan)
+
+    def _record_param_bindings(self, node, gen_defs, scan):
+        """Record the parameter bindings each inlined generator needs, and
+        blacklist one whose arguments cannot be bound."""
+        instances = Counter(func_name for binds in scan.bindings.values()
+                            for _, _, func_name in binds)
+        for n in ast.walk(node):
+            if not _is_generator_binding(n,
+                                         gen_defs) or n.targets[0].id in self._gen_next_blacklist:
+                continue
+            func_name = n.value.func.id
+            bindings = _param_bindings(gen_defs[func_name].args, n.value, scan.stores)
+            # Instances of one generator would share its parameters.
+            if bindings is None or (bindings and instances[func_name] > 1):
+                self._gen_next_blacklist.add(n.targets[0].id)
+            else:
+                self._gen_param_bindings[n.targets[0].id] = bindings
 
     def _split_next_augassigns(self, node, gen_defs):
         """Rewrite `x op= next(g)` on a name x as `t = next(g)` then `x op= t`.
@@ -1235,9 +1283,8 @@ class GeneratorMixin:
 
         result = []
         # Emit init code once per generator variable
-        if outer_init and gen_var not in self.generator_emitted_init:
-            result.extend([copy.deepcopy(s) for s in outer_init])
-            self.generator_emitted_init.add(gen_var)
+        if gen_var not in self.generator_emitted_init:
+            result.extend(self._generator_setup(gen_var, outer_init))
 
         result.extend([copy.deepcopy(s) for s in pre_stmts])
         if targets is not None:
@@ -2466,13 +2513,17 @@ class GeneratorMixin:
             if body_stmts is None:
                 continue
             outer_init, _ = self._collect_yields(body_stmts)
-            for s in outer_init:
-                s_copy = copy.deepcopy(s)
-                self.ensure_all_locations(s_copy, template_node)
-                ast.fix_missing_locations(s_copy)
-                pre_stmts.append(s_copy)
-            self.generator_emitted_init.add(gen_var)
+            for s in self._generator_setup(gen_var, outer_init):
+                self.ensure_all_locations(s, template_node)
+                ast.fix_missing_locations(s)
+                pre_stmts.append(s)
         return pre_stmts
+
+    def _generator_setup(self, gen_var, outer_init):
+        """Copies of the parameter bindings and setup that run before the first
+        yield of `gen_var`, marked as emitted."""
+        self.generator_emitted_init.add(gen_var)
+        return [copy.deepcopy(s) for s in self._gen_param_bindings.get(gen_var, []) + outer_init]
 
     def _get_dict_expr_from_items_call(self, call_node):
         """If call_node is d.items() on a known dict, return the dict expression. Else None."""
