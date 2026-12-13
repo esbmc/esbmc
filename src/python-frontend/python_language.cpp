@@ -259,7 +259,7 @@ bool python_languaget::parse(const std::string &path)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-1);
+    return true;
   }
 
   if (ast.is_null())
@@ -311,7 +311,7 @@ bool python_languaget::typecheck(contextt &context, const std::string &)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-2);
+    return true;
   }
 
   /* The models were linked wholesale before the converter ran, because the
