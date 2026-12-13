@@ -37,6 +37,8 @@ struct loopt
 
 const irep_idt verifier_assert = "c:@F@__VERIFIER_assert";
 
+} // namespace
+
 /// Whether calling f changes no state that outlives the call: it writes no
 /// variable of static lifetime, and every function it calls is the same, or
 /// is abort(), which ends the path. The summary runs such a call for one
@@ -45,7 +47,7 @@ bool keeps_state(
   const irep_idt &f,
   const goto_functionst &goto_functions,
   const contextt &context,
-  unsigned depth = 0)
+  unsigned depth)
 {
   if (f == "c:@F@abort")
     return true;
@@ -80,6 +82,8 @@ bool keeps_state(
   return true;
 }
 
+namespace
+{
 bool is_verifier_assert(const goto_programt::instructiont &ins)
 {
   if (!ins.is_function_call())

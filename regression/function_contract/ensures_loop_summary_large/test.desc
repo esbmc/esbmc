@@ -1,0 +1,4 @@
+CORE
+main.c
+--enforce-contract reduce_all --summarize-loops-by-ensures
+^VERIFICATION SUCCESSFUL$
