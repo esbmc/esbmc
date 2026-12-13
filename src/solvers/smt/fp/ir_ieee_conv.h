@@ -172,6 +172,10 @@ public:
   /** True iff the real t stands for a negative value, -0.0 included. */
   smt_astt is_negative(smt_astt t) const;
 
+  /** Record that a zero `result` of a unary operation on `operand` has the
+   *  operand's sign, or the opposite one if `flip`. */
+  void store_zero_sign(smt_astt result, smt_astt operand, bool flip);
+
   /** Record on `result` the sign of an exact zero sum of addends whose signs
    *  are `a_neg` and `b_neg` (IEEE 754-2019 6.3). */
   void store_zero_sum_sign(
