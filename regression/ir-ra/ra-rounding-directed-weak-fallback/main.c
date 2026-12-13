@@ -14,15 +14,12 @@
  * __ESBMC_rounding_mode is assigned __VERIFIER_nondet_int(), which ESBMC
  * symex cannot constant-fold.  The rounding_mode operand of the ieee_add2t
  * IR node therefore remains symbolic.  In smt_conv::apply_ieee754_semantics,
- * is_constant_int2t returns false for every guard, so only the three weak
- * containment assertions are emitted:
- *   (assert (<= |ra_lo| result))
- *   (assert (<= result  |ra_hi|))
- *   (assert (<= |ra_lo| |ra_hi|))
+ * is_constant_int2t returns false for every guard, so the result is a fresh
+ * real ra_weak within one ulp of the exact sum, for any rounding mode.
  *
  * WHAT IS CHECKED
  * ---------------
- *   ra_lo_weak / ra_hi_weak symbols are declared  -- weak path was taken
+ *   ra_weak symbol is declared          -- weak path was taken
  *   ^VERIFICATION FAILED$               -- run completed
  */
 #include <assert.h>

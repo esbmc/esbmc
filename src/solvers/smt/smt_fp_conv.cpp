@@ -38,20 +38,47 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
   if (this->options.get_bool_option("ir-ieee"))
   {
     auto weak_enclosure_return =
-      [this, &real_result, &fbv_type, &rounding_mode](
-        const char *reason) -> smt_astt {
+      [this, &real_result, &fbv_type](const char *reason) -> smt_astt {
       log_warning(
         "using weak IEEE754 enclosure ({}), exp={}, frac={}",
         reason,
         fbv_type.exponent,
         fbv_type.fraction);
-      smt_sortt rs = mk_real_sort();
-      smt_astt ra_lo = mk_fresh(rs, "ra_lo_weak::", nullptr);
-      smt_astt ra_hi = mk_fresh(rs, "ra_hi_weak::", nullptr);
-      assert_ast(mk_le(ra_lo, real_result));
-      assert_ast(mk_le(real_result, ra_hi));
-      assert_ast(mk_le(ra_lo, ra_hi));
-      return mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+      // In any rounding mode and format, |fl(r) - r| <= 2^-f * |r| +
+      // min_subnormal, and an r past the largest finite value rounds to that
+      // value or to infinity (#11956).
+      const BigInt bias = power(2, fbv_type.exponent - 1) - 1;
+      smt_astt eps_rel =
+        mk_smt_real("1/" + integer2string(power(2, fbv_type.fraction)));
+      smt_astt eps_abs = mk_smt_real(
+        "1/" + integer2string(power(2, bias - 1 + fbv_type.fraction)));
+      smt_astt max = mk_smt_real(integer2string(
+        (power(2, fbv_type.fraction + 1) - 1) *
+        power(2, bias - fbv_type.fraction)));
+      smt_astt zero = get_zero_real();
+      smt_astt neg_max = mk_sub(zero, max);
+      smt_astt inf = get_double_inf_sentinel();
+
+      smt_astt abs_r = mk_ite(
+        mk_lt(real_result, zero), mk_sub(zero, real_result), real_result);
+      smt_astt bound = mk_add(mk_mul(eps_rel, abs_r), eps_abs);
+      smt_astt rounded = mk_fresh(mk_real_sort(), "ra_weak::", nullptr);
+      assert_ast(mk_le(mk_sub(real_result, bound), rounded));
+      assert_ast(mk_le(rounded, mk_add(real_result, bound)));
+      smt_astt to_inf = mk_fresh(mk_bool_sort(), "ra_weak_inf::", nullptr);
+      smt_astt result = mk_ite(
+        mk_lt(max, real_result),
+        mk_ite(to_inf, inf, max),
+        mk_ite(
+          mk_lt(real_result, neg_max),
+          mk_ite(to_inf, mk_sub(zero, inf), neg_max),
+          mk_ite(
+            mk_lt(max, rounded),
+            max,
+            mk_ite(mk_lt(rounded, neg_max), neg_max, rounded))));
+      ir_ieee_api->store_neg_zero_pred(
+        result, mk_and(mk_eq(result, zero), mk_lt(real_result, zero)));
+      return result;
     };
 
     auto select_nearest_eps =
