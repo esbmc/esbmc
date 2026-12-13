@@ -157,9 +157,12 @@ __ESBMC_HIDE:;
   case 6: /* Poly64 */
     __ESBMC_NEON_MOVE(uint64_t)
     break;
+/* Debian's clang disables SSE2, and so _Float16, on 32-bit x86. */
+#ifdef __FLT16_MAX__
   case 8: /* Float16 */
     __ESBMC_NEON_MOVE(_Float16)
     break;
+#endif
   case 9: /* Float32 */
     __ESBMC_NEON_MOVE(float)
     break;
@@ -1490,6 +1493,7 @@ __ESBMC_NEON_RESIZE_FN(
   double,
   float,
   2)
+#ifdef __FLT16_MAX__
 __ESBMC_NEON_RESIZE_FN(
   vcvt_f16_f32,
   __esbmc_neon_d,
@@ -1504,6 +1508,7 @@ __ESBMC_NEON_RESIZE_FN(
   float,
   _Float16,
   4)
+#endif
 
 /* Byte j of the result is byte k = idx[j] of the tables laid end to end when
  * k is below their size, and otherwise 0 (vtbl, vqtbl) or byte j of fallback
