@@ -107,13 +107,33 @@ public:
   /** `a`, the value of the float expression `expr`, with its NaN status
    *  carried in the value as well: a NaN is ±nan_sentinel. A value read back
    *  from a struct member or array element has no predicate of its own, so
-   *  its NaN predicate is taken from that value (#11955). */
+   *  its NaN predicate is taken from that value (#11955), and its sign from
+   *  the negative-zero sentinel that stored() writes (#11959). */
   smt_astt carry_nan_in_value(const expr2tc &expr, smt_astt a);
 
   /** The value of the float expression `e` for an operation whose result a
    *  NaN operand already makes NaN, so without the wrapper added by
    *  carry_nan_in_value. */
   smt_astt arith_operand(const expr2tc &e);
+
+  /** The value of the float expression `e` as stored to a struct member or
+   *  array element: a -0.0 is the negative-zero sentinel there, which
+   *  carry_nan_in_value turns back into a zero with its sign when the value
+   *  is read (#11959). */
+  smt_astt stored(const expr2tc &e);
+
+  /** The rounding enclosure for `rounding_mode`; for a symbolic mode, the hull
+   *  of the round-up and round-down enclosures. */
+  std::pair<smt_astt, smt_astt> apply_enclosure(
+    smt_astt real_result,
+    smt_astt lo_r,
+    smt_astt hi_r,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode);
+
+  /** Give `a`, the value ite(cond, t, f), the NaN and negative-zero
+   *  predicates of the branch it takes. */
+  void merge_preds(smt_astt a, smt_astt cond, smt_astt t, smt_astt f);
 
   /** Forget the wrappers made at context level `level` or above, whose ASTs
    *  smt_solver_baset::pop_ctx() deletes. */
@@ -151,6 +171,15 @@ public:
 
   /** True iff the real t stands for a negative value, -0.0 included. */
   smt_astt is_negative(smt_astt t) const;
+
+  /** Record on `result` the sign of an exact zero sum of addends whose signs
+   *  are `a_neg` and `b_neg` (IEEE 754-2019 6.3). */
+  void store_zero_sum_sign(
+    smt_astt result,
+    smt_astt exact,
+    smt_astt a_neg,
+    smt_astt b_neg,
+    const expr2tc &rounding_mode);
 
   /** Propagate a negative-zero predicate from rhs to lhs after an SSA
    *  assignment. Called from smt_solver_baset::convert_assign alongside
@@ -265,12 +294,17 @@ private:
    *  double results saturate to, and not dyadic, unlike any float value. */
   smt_astt nan_sentinel() const;
 
+  /** -(2 * inf sentinel + 2/3): stands for -0.0 in memory, and like
+   *  nan_sentinel unlike any float value. */
+  smt_astt neg_zero_sentinel() const;
+
   /** Map from AST pointer to its negative-zero predicate (a boolean SMT
    *  term that is true iff the value stands for IEEE 754 -0.0). Predicates
    *  originate when a negative subnormal-range result is flushed to zero
    *  (smt_solver_baset::mk_subnormal_flush) and when a literal
    *  negative-zero float constant is converted
    *  (smt_solver_baset::convert_terminal's constant_floatbv_id case), and
+   *  when a struct member or array element is read (carry_nan_in_value), and
    *  may subsequently be propagated through assignments or wrapper terms;
    *  an absent entry means that no negative-zero metadata is recorded for
    *  the value.
@@ -303,14 +337,6 @@ private:
 
   /** True iff |x| > max_normal (either sign of infinity). */
   smt_astt is_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
-
-  /** Dispatch the appropriate five-way rounding-mode enclosure. */
-  std::pair<smt_astt, smt_astt> apply_enclosure(
-    smt_astt real_result,
-    smt_astt lo_r,
-    smt_astt hi_r,
-    const floatbv_type2t &fbv_type,
-    const expr2tc &rounding_mode);
 
   /** `rounded`, or the overflow value of `exact` in format `to` under `rm`:
    *  ±infinity, or ±max_normal for a directed mode toward zero. `to_pos_inf`

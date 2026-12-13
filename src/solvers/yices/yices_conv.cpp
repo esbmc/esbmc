@@ -2,6 +2,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <sstream>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/arith/mp_arith.h>
 #include <yices_conv.h>
 #include <assert.h>
@@ -1004,7 +1005,7 @@ smt_astt yices_convt::tuple_create(const expr2tc &structdef)
   std::vector<term_t> terms;
   for (auto const &it : strct.datatype_members)
   {
-    smt_astt a = convert_ast(it);
+    smt_astt a = ir_ieee_api->stored(it);
     const yices_smt_ast *yast = to_solver_smt_ast<yices_smt_ast>(a);
     terms.push_back(yast->a);
   }

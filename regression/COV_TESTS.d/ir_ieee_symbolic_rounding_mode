@@ -1,0 +1,4 @@
+regression/ir-ra/ra-symbolic-rounding-mode
+regression/ir-ra/ra-symbolic-rounding-mode-fail
+regression/ir-ra/ra-exact-zero-sum-sign
+regression/ir-ra/ra-exact-zero-sum-sign-fail

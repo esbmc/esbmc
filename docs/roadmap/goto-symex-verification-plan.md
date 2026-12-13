@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-13, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-13, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13041,6 +13041,38 @@ directly with `esbmc`, since ctest was configured before they existed).
 `unordered_multiset` shares the iterator class. Not covered: a slot reused by a
 later insert, `clear()`, `map`, `set`, `unordered_multimap`. Not done:
 Bitwuzla, SV-COMP.
+
+### M9 (WI-4, the vacuous verdicts explained) — 2026-12-13, the cut is `char_traits::length`, and a pool without `get` returns nondet
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, Boost 1.83, LLVM 18, 4 cores,
+15 GB, master `7f0781756`. Driver: `irep_idt a("x"), b("x");
+__ESBMC_assert(a == b, ...)`; the mutated twin makes `b` `"y"`. A shadow
+`util/base/string_pool.h` with `MAX_CHUNKS` = 16 is ahead on the include path.
+Flags: `--std c++23 --z3`, `-I` for `src`, the build's `src` and `_deps` fmt and
+immer.
+
+The 2026-12-12 entry left open which loop the `--unwind 1` cut hits. It is
+`char_traits<char>::length` (`cpp/char_traits.h:68`), the strlen loop run by
+`irep_idt(const char *)` (`irep_idt.h:27`). At `--unwind 1` ESBMC reports the
+failed `unwinding assertion loop 97` there (default `--unwinding-assertions`),
+so the earlier verdicts were the loop bound and not the property. At `--unwind
+2`, 3 and 4 the cut is gone and the assertion itself fails for both drivers
+(`a == b` over equal strings fails, 1,027 assignments, 2 s). That is a second
+vacuity: the driver includes only the header, and `string_pool::get` is
+defined in `string_pool.cpp`, so `get` has no body and returns a nondet value.
+A second file on the command line does not help (`main symbol not found`).
+`#include <util/base/string_pool.cpp>` into the driver supplies the body:
+symex completes in 20.5 to 22.1 s (29,472 assignments at `--unwind 3`, 30,949 at
+`--unwind 4`) for both drivers, and neither reaches a verdict: the process was
+gone after about 90 s with the kernel's out-of-memory notice, so the solver
+phase is the next wall. Peak RSS was not captured (`/usr/bin/time -v` printed
+nothing before the kill).
+
+So the gate is not met, and a verdict from a driver built on `irep_idt` is
+meaningful only with the pool's `.cpp` included, a loop bound of at least 2 for
+a one-character string, and the pool shrunk. No source changed. Not done:
+Bitwuzla, peak RSS, a smaller `MAX_CHUNKS`-sized `chunk_t` to cut the 29k
+assignments, a driver that avoids `delete_deep`, SV-COMP.
 
 ### M9 (WI-5, third step) — 2026-12-13, `unordered_multimap` and `unordered_multiset` erased iterators
 
