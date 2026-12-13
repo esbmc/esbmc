@@ -1473,7 +1473,10 @@ typet python_converter::dict_get_optional_type(
     return fallback;
   const typet held =
     dict_handler_->get_dict_value_type_from_annotation(param->second);
-  if (!held.is_signedbv() && !held.is_floatbv() && !held.is_bool())
+  const type2tc held2 = migrate_type(held);
+  if (
+    !is_signedbv_type(held2) && !is_floatbv_type(held2) &&
+    !is_bool_type(held2))
     return fallback;
   return type_handler_.build_optional_type(held);
 }

@@ -363,9 +363,6 @@ protected:
     const std::string &contract_name,
     const bool is_object,
     exprt &new_expr);
-  bool get_instantiation_ctor_call(
-    const std::string &contract_name,
-    exprt &new_expr);
   void move_to_initializer(const exprt &expr);
   bool move_initializer_to_ctor(
     const nlohmann::json *based_contracts,
@@ -770,8 +767,6 @@ protected:
     const locationt &loc,
     const std::string &property_name,
     exprt &new_expr);
-  void
-  get_addr_expr(const std::string &cname, const exprt &base, exprt &new_expr);
   void get_new_object(const typet &t, exprt &this_object);
   bool get_high_level_member_access(
     const nlohmann::json &expr,

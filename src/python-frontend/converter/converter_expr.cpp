@@ -1939,8 +1939,9 @@ typet python_converter::param_list_dict_value_type(const std::string &list)
       ? dict_handler_->get_dict_value_type_from_annotation(
           (*annotation)["slice"])
       : typet(empty_typet());
-  return annotated.is_signedbv() || annotated.is_floatbv() ||
-             annotated.is_bool()
+  const type2tc annotated2 = migrate_type(annotated);
+  return is_signedbv_type(annotated2) || is_floatbv_type(annotated2) ||
+             is_bool_type(annotated2)
            ? annotated
            : empty_typet();
 }
