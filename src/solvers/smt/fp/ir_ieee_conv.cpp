@@ -214,6 +214,19 @@ smt_astt ir_ieee_convt::is_negative(smt_astt t) const
   return neg_zero ? ctx->mk_or(negative, neg_zero) : negative;
 }
 
+void ir_ieee_convt::store_zero_sign(
+  smt_astt result,
+  smt_astt operand,
+  bool flip)
+{
+  smt_astt negative = is_negative(operand);
+  store_neg_zero_pred(
+    result,
+    ctx->mk_and(
+      ctx->mk_eq(result, ctx->get_zero_real()),
+      flip ? ctx->mk_not(negative) : negative));
+}
+
 void ir_ieee_convt::assert_absorbed_sum(
   smt_astt result,
   smt_astt a,

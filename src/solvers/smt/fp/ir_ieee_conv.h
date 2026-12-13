@@ -172,6 +172,10 @@ public:
   /** True iff the real t stands for a negative value, -0.0 included. */
   smt_astt is_negative(smt_astt t) const;
 
+  /** Record that a zero `result` of a unary operation on `operand` has the
+   *  operand's sign, or the opposite one if `flip`. */
+  void store_zero_sign(smt_astt result, smt_astt operand, bool flip);
+
   /** Under round-to-nearest, `result` = a + b (a - b if `negate_b`) is the
    *  operand whose half ulp the other is below. */
   void assert_absorbed_sum(

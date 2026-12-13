@@ -1354,7 +1354,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       }
 
       if (ir_ieee)
+      {
         ir_ieee_api->propagate_nan_pred(a, operand);
+        // IEEE 754-2019 5.9: a zero result keeps the operand's sign.
+        ir_ieee_api->store_zero_sign(a, operand, false);
+      }
     }
     else
     {
@@ -1585,7 +1589,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
       a = convert_ast(ite);
       if (ir_ieee && is_floatbv_type(abs.value))
+      {
         ir_ieee_api->propagate_nan_pred(a, args[0]);
+        // abs clears the sign bit, so it never gives -0.0.
+        ir_ieee_api->store_neg_zero_pred(a, mk_smt_bool(false));
+      }
     }
     break;
   }
@@ -1810,7 +1818,10 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       a = mk_neg(args[0]);
       if (ir_ieee && is_floatbv_type(neg.value))
+      {
         ir_ieee_api->propagate_nan_pred(a, args[0]);
+        ir_ieee_api->store_zero_sign(a, args[0], true);
+      }
     }
     else if (is_floatbv_type(neg.value))
     {
