@@ -25,6 +25,7 @@ option(ENABLE_SOLIDITY_FRONTEND "Enable Solidity language frontend (default: OFF
 option(ENABLE_GOTO_CONTRACTOR "Enable IBEX in the build (default: OFF)" OFF)
 option(ENABLE_JIMPLE_FRONTEND "Enable Jimple language frontend (default: OFF)" OFF)
 option(ENABLE_PYTHON_FRONTEND "Enable Python language frontend (default: OFF)" OFF)
+option(ENABLE_RUST_FRONTEND "Enable Rust frontend (default: OFF)" OFF)
 option(ENABLE_LD_FRONTEND "Enable SAFE-LD IEC 61131-3 Ladder Diagram front-end (default: OFF)" OFF)
 option(ENABLE_SIMPLIFIER_EQUIVALENCE_CHECK "Prove each simplifier rewrite with an SMT solver (default: OFF)" OFF)
 option(ENABLE_LLM "Build LLM integration module (default: OFF)" OFF)
