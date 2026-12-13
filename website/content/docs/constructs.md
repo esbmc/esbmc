@@ -134,10 +134,14 @@ int main() {
 ```
 
 `X` ranges over `bool`, `char`, `schar`, `uchar`, `short`, `ushort`, `int`,
-`uint`, `long`, `ulong`, `float` and `double`. More generally, **any function
-whose body is unavailable returns a fresh non-deterministic value of its return
-type**, so an external function that is declared but never defined behaves like
-a `nondet_` call. See [Modeling with
+`uint`, `long`, `ulong`, `longlong`, `ulonglong`, `float` and `double`; ESBMC
+declares all of them, so none needs a prototype in the program
+([#11892](https://github.com/esbmc/esbmc/pull/11892) added the `long long`
+pair). More generally, **any function whose body is unavailable returns a fresh
+non-deterministic value of its return type**, so an external function that is
+declared but never defined behaves like a `nondet_` call. A call to a function
+that is not declared at all is implicitly `int` in C, so declare any other
+`nondet_` name with its real return type. See [Modeling with
 Non-determinism](/docs/theory/non-determinism) for the underlying model.
 
 ### Havocking an object
@@ -872,8 +876,13 @@ These constructs have pages of their own:
 | `__ESBMC_loop_invariant`, `__ESBMC_loop_assigns` | [Loop Invariants](/docs/loop-invariants) |
 
 Contract annotations are always declared, so an annotated file compiles under
-any ESBMC mode; in plain BMC they are dropped, and enforcement only starts with
-`--enforce-contract` or `--replace-call-with-contract`.
+any ESBMC mode; in plain BMC they are dropped. Function contracts take effect
+only with `--enforce-contract`, `--replace-call-with-contract` or their
+`--*-all-contracts` forms, and loop contracts only with `--loop-invariant`,
+`--loop-invariant-check` or `--synthesise-loop-invariants`. The assigns
+macros take a limited number of targets: `__ESBMC_assigns` zero to six and
+`__ESBMC_loop_assigns` one to five (see [Internal
+intrinsics](#internal-intrinsics)).
 
 ### Non-short-circuiting connectives
 
@@ -929,5 +938,5 @@ so that a name encountered in a counterexample or a GOTO dump can be identified.
 | `__ESBMC_memory_leak_checks` | Emits the memory-leak claims at program exit |
 | `__ESBMC_witness_assume` | Injected by the witness validator to replay an assumption waypoint |
 | `__ESBMC_witness_assert` | Injected by the witness validator to check a location invariant; kept under `--no-assertions` |
-| `__ESBMC_assigns_impl`, `__ESBMC_loop_assigns_impl` | Variadic backends behind the `__ESBMC_assigns` / `__ESBMC_loop_assigns` macros, which dispatch on argument count and accept **at most six** (`__ESBMC_assigns`) and **five** (`__ESBMC_loop_assigns`) targets |
+| `__ESBMC_assigns_impl`, `__ESBMC_loop_assigns_impl` | Variadic backends behind the `__ESBMC_assigns` / `__ESBMC_loop_assigns` macros, which dispatch on argument count: `__ESBMC_assigns` takes zero to six targets and `__ESBMC_loop_assigns` one to five. Any other count expands to an undeclared `__ESBMC_`-prefixed name and is rejected, as a parse error or with `Function call to non-intrinsic prefixed with __ESBMC` depending on the last argument |
 | `__ESBMC_old_raw` | Backend behind the `__ESBMC_old` macro |

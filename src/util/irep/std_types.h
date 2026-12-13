@@ -148,16 +148,6 @@ public:
       return set("pretty_name", name);
     }
 
-    inline bool get_anonymous() const
-    {
-      return get_bool("anonymous");
-    }
-
-    inline void set_anonymous(bool anonymous)
-    {
-      return set("anonymous", anonymous);
-    }
-
     bool get_is_padding() const
     {
       return get_bool("is_padding");
@@ -373,11 +363,6 @@ public:
   inline bool get_inlined() const
   {
     return get_bool("#inlined");
-  }
-
-  inline void set_inlined(bool value)
-  {
-    set("#inlined", value);
   }
 };
 

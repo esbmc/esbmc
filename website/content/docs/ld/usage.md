@@ -110,6 +110,23 @@ esbmc loop.ld --ld-props props.yaml --ld-scan-watchdog --ld-scan-budget 8 \
   --k-induction --unlimited-k-steps --unwind 11
 ```
 
+## Checking that a property can fail
+
+`--ld-fault-injection` plants known errors in the program before verifying it:
+every normally-open contact becomes normally-closed and the reverse, and every
+Set or Reset coil becomes a plain output coil. A property that still verifies
+on the mutated program may be too weak to catch a wiring error. The verdict
+applies to the mutated program, not to yours:
+
+```sh
+esbmc guard.ld --ld-props props.yaml --k-induction --unlimited-k-steps
+# VERIFICATION SUCCESSFUL
+esbmc guard.ld --ld-props props.yaml --ld-fault-injection --incremental-bmc
+# VERIFICATION FAILED
+```
+
+`guard.ld` and `props.yaml` are in `regression/ld/fault_injection_unsafe/`.
+
 ## Reading the result
 
 | ESBMC output | Strategy | Meaning |

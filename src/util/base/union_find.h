@@ -63,15 +63,6 @@ public:
       resize(a + 1);
   }
 
-  unsigned count_roots() const
-  {
-    unsigned c = 0;
-    for (auto node : nodes)
-      if (node.root)
-        c++;
-    return c;
-  }
-
   void re_root(unsigned old, unsigned new_root);
 
   unsigned get_other(unsigned a);

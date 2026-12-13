@@ -5,10 +5,12 @@ weight: 2
 
 ## Prerequisites
 
-ESBMC-Python requires Python 3.10 or later. `ast2json` is bundled with ESBMC
-(vendored in the source tree since
-[#3790](https://github.com/esbmc/esbmc/pull/3790)), so no extra packages are
-needed.
+ESBMC-Python requires Python 3.10 or later. ESBMC runs the interpreter to parse
+the program: it uses the first of `python3` and `python` on `PATH`, or the one
+given with `--python <path>`, and stops with an error if that interpreter is
+Python 2. `ast2json` is bundled with ESBMC (vendored in the source tree since
+[#3790](https://github.com/esbmc/esbmc/pull/3790)), so verification needs no
+extra packages. `--python-typecheck` additionally needs `mypy`.
 
 ## Basic Invocation
 
@@ -18,11 +20,19 @@ Pass a `.py` file directly to `esbmc`:
 esbmc main.py
 ```
 
-ESBMC will parse the file, convert it to a GOTO program, and run bounded model checking. By default the loop unwind bound is 1; use `--unwind N` to increase it:
+ESBMC will parse the file, convert it to a GOTO program, and run bounded model
+checking. By default no unwind bound is set: each loop is unrolled until it
+exits, which never ends for a loop whose iteration count is unbounded. Use
+`--unwind N` to unroll each loop at most `N` times:
 
 ```bash
 esbmc main.py --unwind 10
 ```
+
+With a bound, ESBMC adds an unwinding assertion that fails if a loop can run
+more than `N` iterations, so `VERIFICATION SUCCESSFUL` still covers every
+execution. `--no-unwinding-assertions` drops that check, and the result then
+covers only executions within the bound.
 
 ## Useful Flags
 
@@ -49,6 +59,11 @@ esbmc main.py --unwind 10
 | `--python <path>` | Python interpreter binary to use (searched in `$PATH`; by default the first of `python3` and `python` found there). It must be Python 3 — ESBMC errors out on a Python 2 interpreter. |
 | `--no-python-typed-lists` | Keep every list in one untyped cell per element. By default (`--python-typed-lists`), a list whose every element is an `int` is stored in an `int64` array ([#10611](https://github.com/esbmc/esbmc/pull/10611)) |
 | `--function <name>` | Verify a single function instead of the entire file. Module-level and function-local imports are processed, so calls through imported modules resolve as they do at module scope |
+| `--ir`, `--ir-ieee` | Encode `int` as an unbounded integer instead of a 64-bit bit-vector, and `float` as a real (see [Integer and float semantics](#integer-and-float-semantics)) |
+| `--nondet-str-length N` | Maximum length of a nondeterministic string (default 16) |
+| `--nondet-collection-size N` | Size bound of a `nondet_list()` / `nondet_dict()` call that gives none (default 8; see below) |
+| `--python-list-compare-depth N` | Maximum nesting depth for comparing lists (default 4) |
+| `--override-return-annotation` | Use the inferred return type of a function instead of its annotation |
 
 ## Writing Verification Harnesses
 
@@ -63,7 +78,7 @@ __ESBMC_assume(b != 0)
 assert divide(10, b) >= 0
 ```
 
-`nondet_int()` and `__VERIFIER_nondet_int()` model Python's unbounded `int` as a 64-bit value and leave out `-2**63`, so they return a value in `[-(2**63 - 1), 2**63 - 1]` and `abs()` of one is always representable. A property that fails only outside that range is reported `VERIFICATION SUCCESSFUL`. Under `--ir`, `-2**63` is not left out ([#9923](https://github.com/esbmc/esbmc/pull/9923)).
+`nondet_int()` and `__VERIFIER_nondet_int()` model Python's unbounded `int` as a 64-bit value and leave out `-2**63`, so they return a value in `[-(2**63 - 1), 2**63 - 1]` and `abs()` of one is always representable. A property that fails only outside that range is reported `VERIFICATION SUCCESSFUL`. Under `--ir` and `--ir-ieee` the value is an unbounded integer, so `-2**63` and values beyond the 64-bit range are included ([#9923](https://github.com/esbmc/esbmc/pull/9923)).
 
 `nondet_list()` and `nondet_dict()` return a collection of 0 to 8 elements. `--nondet-collection-size N` changes that bound for every call that does not give its own size (`nondet_list(5)` or `max_size=5`), in imported modules too, so the bound can stay out of the program under test; a negative `N` is an error. A list's first 8 elements come from a fully unrolled loop and the rest from an ordinary loop, so a list of more than 8 elements needs an `--unwind` bound that covers the `N - 8` further iterations, and that loop counts toward k under `--k-induction`. A dict is always built in an ordinary loop, so `nondet_dict()` needs an `--unwind` bound whatever its size. A dict with `str` keys holds at most 8 entries, and ESBMC warns when `N` is larger.
 
@@ -74,6 +89,61 @@ x: int = __VERIFIER_nondet_int()
 if x > 0:
     __ESBMC_cover(x > 100)   # Is this branch reachable?
 ```
+
+## Integer and float semantics
+
+Python's `int` is unbounded and its `float` is an IEEE 754 double. ESBMC
+encodes them in one of three ways:
+
+| Mode | `int` | `float` |
+|---|---|---|
+| default | 64-bit two's-complement bit-vector. Arithmetic that leaves the 64-bit range wraps without any report | IEEE 754 double, bit-precise, with NaN, infinities and signed zeros |
+| `--ir` | Unbounded integer | Real number. Arithmetic is exact: no rounding, no NaN, no infinity. A result beyond the largest finite double is clamped to it, and a nonzero result no larger than half the smallest subnormal becomes 0 |
+| `--ir-ieee` | Unbounded integer | Real number, with constraints that enclose the IEEE 754 rounding error of each operation and track NaN and infinities |
+
+`--ir` and `--ir-ieee` need a solver with integer and real arithmetic. They
+use Z3 when no solver is named, and stop with an error if `--bitwuzla` or
+`--boolector` is given. Under either option the operational models are
+converted from source rather than loaded precompiled (see
+[Overview](/docs/python/overview#operational-models)).
+
+**Integer literals.** In the default mode, an integer literal of `2**63` or
+more, or a constant expression that folds past that range such as `3**40`, stops
+conversion with `ERROR: Python int overflow: ... does not fit in 64-bit int`
+([#4642](https://github.com/esbmc/esbmc/issues/4642) tracks arbitrary-precision
+ints). Under `--ir` and `--ir-ieee` both are accepted up to 512 bits, so
+`x = 18446744073709551616` and `x: int = 2**64` verify as in CPython
+([#12000](https://github.com/esbmc/esbmc/pull/12000)); a wider value, such as
+`2**1000`, is refused with the same error.
+
+**What each mode gets wrong.** Constant float expressions are folded with IEEE
+754 double semantics in all three modes, so `0.1 + 0.2 == 0.30000000000000004`
+holds everywhere. The modes differ on values known only at run time, such as
+`nondet_int()` and `nondet_float()` inputs. These results were observed with
+this release (default mode with Bitwuzla and Z3, the other modes with Z3):
+
+| Property | CPython | default | `--ir` | `--ir-ieee` |
+|---|---|---|---|---|
+| `x = 2**62`; `x * 4 == 0` | fails | SUCCESSFUL (wraps) | FAILED | FAILED |
+| `x > 0` assumed; `x + x > 0` | holds | FAILED (wraps) | SUCCESSFUL | SUCCESSFUL |
+| `0.25 <= a <= 0.75`, `1e15 <= b <= 1e16` assumed; `(a + b) - b == a` | can fail | FAILED | SUCCESSFUL | FAILED |
+| `a * 0.0 == 0.0` for any float `a` | can fail (`inf`, NaN) | FAILED | SUCCESSFUL | FAILED |
+| `1.0 <= a, b <= 2.0` assumed; `d = a - b`; `d + b == a` | holds (exact subtraction) | SUCCESSFUL | FAILED | FAILED |
+| `0.1 <= a <= 0.1`, `0.2 <= b <= 0.2` assumed; `a + b == 0.30000000000000004` | holds | SUCCESSFUL | FAILED | FAILED |
+
+In short:
+
+- The default mode is exact for floats, but its integers are not Python's: a
+  program whose integers leave the 64-bit range can get a spurious
+  counterexample or a `VERIFICATION SUCCESSFUL` for a property that fails in
+  CPython.
+- `--ir` is exact for integers, but its floats ignore rounding, NaN and
+  infinities, so it can prove float properties that fail in CPython and report
+  counterexamples that CPython cannot produce.
+- `--ir-ieee` is exact for integers and over-approximates float rounding, so
+  float properties that depend on exact rounding can be reported `VERIFICATION
+  FAILED` although they hold. Check such a counterexample against the default
+  mode.
 
 ## Proving properties with k-induction
 
@@ -114,21 +184,10 @@ not mean the property fails.
   loop above, the result is `VERIFICATION UNKNOWN`. State the invariant inside
   the loop body.
 - A loop whose condition contains a call, such as `while nondet_bool():` or
-  `while more(i, n):`, is converted to `while True:` with the call and a `break`
-  at the top of the body. The inductive step then cannot prove an assertion
-  after the loop, even with the invariant asserted inside it. Evaluate the
-  condition into a variable before the loop and again at the end of the body:
-
-  ```python
-  go: bool = nondet_bool()
-  while go:
-      assert x % 2 == 0
-      x = x + 2
-      if x > 100:
-          x = 0
-      go = nondet_bool()
-  assert x % 2 == 0
-  ```
+  `while more(i, n):`, is converted to a loop that evaluates the call before
+  each test of the condition, which the inductive step can prove
+  ([#11862](https://github.com/esbmc/esbmc/pull/11862)). The loop above written
+  as `while nondet_bool():` is also proved at k = 2.
 
 ---
 
@@ -322,7 +381,7 @@ VERIFICATION FAILED
 
 ### Example 5: New Built-ins (`pow`, `zip`, `reversed`, `filter`, `callable`, `issubclass`)
 
-The following snippet exercises the builtins added by the Python frontend's recent expansion (PR #4711). Three-argument `pow` performs exact `BigInt` modular exponentiation for constant integer operands; `zip`, `reversed`, and `filter` are lowered to index-based loops in `for` form; `callable` and `issubclass` resolve at compile time.
+The following snippet exercises builtins added in [#4711](https://github.com/esbmc/esbmc/pull/4711). Three-argument `pow` performs exact `BigInt` modular exponentiation for constant integer operands; `zip`, `reversed`, and `filter` are lowered to index-based loops in `for` form; `callable` and `issubclass` resolve at compile time.
 
 ```python
 # Modular exponentiation: exact BigInt for constant integer args
