@@ -15,6 +15,9 @@ regression/python/list_attr_nested_float_rows
 regression/python/list_attr_nested_float_rows_fail
 regression/python/list_row_attr_int_list
 regression/python/list_row_attr_int_list_fail
+regression/python/private_name_program_class
+regression/python/private_name_program_class_fail
+regression/python/sklearn_decision_function_private_unsupported_fail
 regression/python/sklearn_decision_function_truth_fail
 regression/python/sklearn_fit
 regression/python/sklearn_fit_fail
@@ -44,8 +47,10 @@ regression/python/sklearn_logistic_nonfinite
 regression/python/sklearn_logistic_nonfinite_fail
 regression/python/sklearn_logistic_order
 regression/python/sklearn_logistic_order_fail
+regression/python/sklearn_logistic_private_method_unsupported_fail
 regression/python/sklearn_logistic_robust
 regression/python/sklearn_logistic_robust_fail
 regression/python/sklearn_predict_array
 regression/python/sklearn_predict_array_eq_fail
 regression/python/sklearn_predict_array_fail
+regression/python/sklearn_predict_private_unsupported_fail

@@ -1168,6 +1168,16 @@ private:
   /// Refuses a read of `obj.attr` through the instance field when the class
   /// also has a class attribute `attr` and the instance write is not certain
   /// to have run: on a path that skipped it, CPython reads the class's.
+  /// Refuses @p name, a private name the operational model in @p file
+  /// defines, when the program reads it: the real object the model stands in
+  /// for, such as an ndarray or an estimator, has no such attribute.
+  void reject_model_private_name(
+    const std::string &name,
+    const std::string &file) const;
+  /// reject_model_private_name for attribute @p attr_name of @p object_type.
+  void reject_model_private_attribute(
+    const typet &object_type,
+    const std::string &attr_name) const;
   void reject_maybe_unset_instance_attr(
     bool instance_written,
     const symbolt &symbol,

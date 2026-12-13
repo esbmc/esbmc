@@ -1,3 +1,4 @@
+#include <python-frontend/model_path.h>
 #include <python-frontend/converter/converter_internal.h>
 #include <optional>
 #include <limits>
@@ -2993,6 +2994,32 @@ reject_function_name_read(const typet &type, const std::string &attr_name)
       "__name__ of a function not known statically is not supported");
 }
 
+void python_converter::reject_model_private_name(
+  const std::string &name,
+  const std::string &file) const
+{
+  if (
+    name.starts_with('_') && !name.starts_with("__") &&
+    model_path::in_models(file) && !model_path::in_models(current_python_file))
+    throw std::runtime_error(
+      "'" + name + "' of an operational model is not visible to the program");
+}
+
+void python_converter::reject_model_private_attribute(
+  const typet &object_type,
+  const std::string &attr_name) const
+{
+  const typet &followed = ns.follow(object_type);
+  if (!followed.is_struct())
+    return;
+  const symbolt *class_symbol = symbol_table_.find_symbol(
+    "tag-" +
+    extract_class_name_from_tag(to_struct_type(followed).tag().as_string()));
+  if (class_symbol)
+    reject_model_private_name(
+      attr_name, class_symbol->location.get_file().as_string());
+}
+
 // `f.__name__` when the one binding of `f` is a module-level def or lambda
 // ahead of the read. Nil otherwise.
 exprt python_converter::get_function_name(const nlohmann::json &value)
@@ -3748,6 +3775,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         symbol_is_ptr ? symbol->get_type().subtype() : symbol->get_type();
       const type2tc &value_type2 = pointee_or_self(symbol_type2, symbol_is_ptr);
       reject_function_name_read(symbol_type, attr_name);
+      reject_model_private_attribute(symbol_type, attr_name);
 
       // Handle union types
       if (
