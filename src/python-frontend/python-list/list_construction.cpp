@@ -212,10 +212,10 @@ exprt python_list::get()
     elems.push_back(converter_.get_expr(e));
     converter_.current_lhs = saved_lhs;
 
-    const typet &t = elems.back().type();
-    if (t.is_floatbv())
+    const type2tc t = migrate_type(elems.back().type());
+    if (is_floatbv_type(t))
       has_float = true;
-    else if (t.is_signedbv() || t.is_unsignedbv() || t.is_bool())
+    else if (is_bv_type(t) || is_bool_type(t))
       has_int = true; // bool is int-like in Python (True == 1)
     else
       has_other = true;
@@ -227,8 +227,8 @@ exprt python_list::get()
   {
     // Promote integer (and bool) elements to double in a mixed int/float
     // literal, matching the list[float] annotation Python infers for the mix.
-    const typet &t = elem.type();
-    if (promote_ints && (t.is_signedbv() || t.is_unsignedbv() || t.is_bool()))
+    const type2tc t = migrate_type(elem.type());
+    if (promote_ints && (is_bv_type(t) || is_bool_type(t)))
       elem = build_typecast(elem, double_type());
 
     exprt map_elem = materialize_list_elem(elem);
