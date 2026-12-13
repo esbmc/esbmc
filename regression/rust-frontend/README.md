@@ -1,8 +1,8 @@
 # Experimental Rust frontend regressions
 
 This experimental frontend supports standalone Rust 2021 files on native
-Linux x86_64. It links the pinned Rust compiler as a shared library and passes
-typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
+Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
+library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
 bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
 Cargo projects, user-defined calls, arrays, references, unsafe code, and
@@ -18,7 +18,7 @@ cmake -S . -B build -G Ninja -DENABLE_RUST_FRONTEND=ON \
 cmake --build build
 ```
 
-With the frontend enabled, the fixtures are registered with CTest on Linux.
+With the frontend enabled, the fixtures are registered with CTest.
 From the repository root:
 
 ```sh

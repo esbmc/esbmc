@@ -538,7 +538,6 @@ unsafe extern "C" fn esbmc_rust_compile(
             "--sysroot".into(),
             sysroot.into(),
             "--edition=2021".into(),
-            "--target=x86_64-unknown-linux-gnu".into(),
             "-Coverflow-checks=on".into(),
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),

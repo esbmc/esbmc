@@ -438,6 +438,7 @@ if(APPLE)
                     ${REGRESSIONS_PYTHON_CONTRACTS}
                     ${REGRESSIONS_AI_GENERATED_CODE}
                     ${REGRESSIONS_LD}
+                    ${REGRESSIONS_RUST}
                     ${REGRESSIONS_LLM}
                     ${TEST_GENERATION}
                     ltl
