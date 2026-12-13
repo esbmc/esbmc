@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract poly_reduce --summarize-loops-by-ensures --unwind 5
+^Unwinding loop
+^VERIFICATION SUCCESSFUL$

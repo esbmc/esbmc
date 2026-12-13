@@ -21,6 +21,15 @@
 /// that cannot wrap past hi, and other scalars may change by `v += c` with c
 /// fixed: each gets its closed form. Runs before --goto-unwind, goto_check
 /// and the k-induction passes. Returns the number of loops summarised.
+/// Whether calling f changes no state that outlives the call: it writes no
+/// variable of static lifetime, and every function it calls is the same, or
+/// is abort(), which ends the path.
+bool keeps_state(
+  const irep_idt &f,
+  const goto_functionst &goto_functions,
+  const contextt &context,
+  unsigned depth = 0);
+
 unsigned goto_array_loop_summary(
   goto_functionst &goto_functions,
   contextt &context,
