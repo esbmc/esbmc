@@ -7,6 +7,9 @@ bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
 Cargo projects, user-defined calls, arrays, references, unsafe code, and
 formatted panic messages are not supported by this first slice.
+`esbmc::any_<type>()` returns a nondeterministic `bool` or integer up to 64
+bits, and `esbmc::assume(c)` restricts paths to those where `c` holds.
+`COVERAGE.md` lists what is supported and the Kani tests measured.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:
 

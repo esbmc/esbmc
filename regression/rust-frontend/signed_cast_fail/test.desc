@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x as u8 as i16 == x as i16
+^VERIFICATION FAILED$

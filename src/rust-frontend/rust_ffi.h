@@ -13,7 +13,11 @@ enum class rust_typet : uint32_t
   u8 = 2,
   u16 = 3,
   u32 = 4,
-  u64 = 5
+  u64 = 5,
+  i8 = 6,
+  i16 = 7,
+  i32 = 8,
+  i64 = 9
 };
 
 enum class rust_opt : uint32_t
@@ -36,7 +40,18 @@ enum class rust_opt : uint32_t
   panic = 15,
   assert_ = 16,
   nondet = 17,
-  assume = 18
+  assume = 18,
+  mul = 19,
+  div = 20,
+  rem = 21,
+  bitand_ = 22,
+  bitor_ = 23,
+  bitxor_ = 24,
+  shl = 25,
+  shr = 26,
+  neg = 27,
+  not_ = 28,
+  checked_mul = 29
 };
 
 template <typename T>
