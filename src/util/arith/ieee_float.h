@@ -138,22 +138,6 @@ public:
     return c;
   }
 
-  // maximum representable finite floating-point number
-  static ieee_floatt fltmax(const ieee_float_spect &_spec)
-  {
-    ieee_floatt c(_spec);
-    c.make_fltmax();
-    return c;
-  }
-
-  // minimum normalized positive floating-point number
-  static ieee_floatt fltmin(const ieee_float_spect &_spec)
-  {
-    ieee_floatt c(_spec);
-    c.make_fltmin();
-    return c;
-  }
-
   // set to next representable number towards plus infinity
   void increment(bool distinguish_zero = false)
   {
