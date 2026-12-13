@@ -7,7 +7,7 @@ weight: 4
 
 ## Inline Assembly (Yul)
 
-Inline assembly blocks are over-approximated: the entire block is replaced by a conservative havoc fallback, which means the surrounding logic may produce spurious counterexamples or miss real ones. Contracts that rely heavily on assembly to enforce invariants are best verified by rewriting the relevant routines in plain Solidity for analysis.
+Inline assembly blocks are not translated. ESBMC assigns a nondeterministic value to each Solidity variable the block references (including a state variable referenced through `.slot`) and models nothing else the block does; a block that references no Solidity variable becomes a no-op. The surrounding logic may therefore produce spurious counterexamples or miss real bugs, for example a write through `sstore` to a computed storage slot. Contracts that rely heavily on assembly to enforce invariants are best verified by rewriting the relevant routines in plain Solidity for analysis.
 
 ## Dynamic Arrays
 
