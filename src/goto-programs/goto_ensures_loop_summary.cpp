@@ -30,20 +30,47 @@ bool mentions(const expr2tc &e, const expr2tc &sym)
   return found;
 }
 
-/// Whether e reads `array` only as array[x] with x the variable `at`, up to
-/// casts, and never takes its address.
-bool reads_only_at(const expr2tc &e, const expr2tc &array, const expr2tc &at)
+/// Whether e reads `array` only as array[x] with x, up to casts, one of
+/// `at`, and never takes its address.
+bool reads_only_at(
+  const expr2tc &e,
+  const expr2tc &array,
+  const std::vector<expr2tc> &at)
 {
   if (is_nil_expr(e))
     return true;
   if (is_index2t(e) && to_index2t(e).source_value == array)
-    return strip_casts(to_index2t(e).index) == at;
+  {
+    const expr2tc x = strip_casts(to_index2t(e).index);
+    for (const expr2tc &a : at)
+      if (strip_casts(a) == x)
+        return true;
+    return false;
+  }
   if (e == array)
     return false;
   bool ok = true;
   e->foreach_operand(
     [&](const expr2tc &op) { ok = ok && reads_only_at(op, array, at); });
   return ok;
+}
+
+/// Whether `index` is `i` or `i + e` up to casts; sets `offset` to e, or nil
+/// for `i` itself.
+bool offset_of(const expr2tc &index, const expr2tc &i, expr2tc &offset)
+{
+  const expr2tc x = strip_casts(index);
+  offset = expr2tc();
+  if (x == i)
+    return true;
+  if (!is_add2t(x))
+    return false;
+  const expr2tc &a = to_add2t(x).side_1, &b = to_add2t(x).side_2;
+  if (strip_casts(a) == i && !mentions(b, i))
+    offset = b;
+  else if (strip_casts(b) == i && !mentions(a, i))
+    offset = a;
+  return !is_nil_expr(offset);
 }
 
 bool has_sideeffect(const expr2tc &e)
@@ -95,18 +122,21 @@ element_clauses(const expr2tc &ensures, const expr2tc &array)
     const expr2tc &pred = to_forall2t(e).side_2;
     if (
       is_symbol2t(q) && is_bv_type(q) && mentions(pred, array) &&
-      reads_only_at(pred, array, q))
+      reads_only_at(pred, array, {q}))
       found.push_back(e);
   }
   return found;
 }
 
 /// A loop `head: IF !(i < hi) GOTO exit; body; i = i + 1; GOTO head` that
-/// writes only array[i] and locals, as the last thing its function does.
+/// writes only array[i + e] for a few loop-invariant e, and locals, as the
+/// last thing its function does. `writes` holds the index expressions and
+/// `offsets` their e, nil for i itself.
 struct loopt
 {
   targett head, incr, back;
-  expr2tc i, hi, array, index;
+  expr2tc i, hi, array;
+  std::vector<expr2tc> writes, offsets;
 };
 
 bool match(
@@ -155,15 +185,23 @@ bool match(
   auto write = [&](const expr2tc &target) {
     if (is_symbol2t(target))
       return locals.count(to_symbol2t(target).thename) != 0;
-    if (!is_index2t(target) || strip_casts(to_index2t(target).index) != loop.i)
+    expr2tc offset;
+    if (
+      !is_index2t(target) ||
+      !offset_of(to_index2t(target).index, loop.i, offset))
       return false;
     const expr2tc &array = to_index2t(target).source_value;
     if (is_nil_expr(loop.array))
-    {
       loop.array = array;
-      loop.index = to_index2t(target).index;
-    }
-    return array == loop.array && to_index2t(target).index == loop.index;
+    if (array != loop.array)
+      return false;
+    const expr2tc &index = to_index2t(target).index;
+    for (const expr2tc &w : loop.writes)
+      if (w == index)
+        return true;
+    loop.writes.push_back(index);
+    loop.offsets.push_back(offset);
+    return true;
   };
   for (targett it = std::next(loop.head); it != loop.incr; ++it)
   {
@@ -210,8 +248,12 @@ bool match(
   }
   if (is_nil_expr(loop.array) || !is_array_type(loop.array))
     return false;
-  // The array, its bound and the loop bound name nothing the loop changes.
-  for (const expr2tc &e : {loop.array, loop.hi})
+  // The array, the loop bound and the offsets name nothing the loop changes.
+  std::vector<expr2tc> fixed{loop.array, loop.hi};
+  for (const expr2tc &e : loop.offsets)
+    if (!is_nil_expr(e))
+      fixed.push_back(e);
+  for (const expr2tc &e : fixed)
   {
     if (mentions(e, loop.i))
       return false;
@@ -230,10 +272,11 @@ bool match(
         return false;
     }
   }
-  if (mentions(loop.hi, loop.array))
-    return false;
+  for (const expr2tc &e : fixed)
+    if (e != loop.array && mentions(e, loop.array))
+      return false;
   for (const expr2tc &e : reads)
-    if (!reads_only_at(e, loop.array, loop.i))
+    if (!reads_only_at(e, loop.array, loop.writes))
       return false;
 
   // Nothing outside the loop jumps into it past the head.
@@ -290,7 +333,7 @@ void summarise(
     add(ASSIGN)->code = code_assign2tc(to, from);
   };
   const array_type2t &array_type = to_array_type(loop.array->type);
-  const type2tc &index_type = loop.index->type;
+  const type2tc &index_type = loop.writes.front()->type;
   auto as_index = [&](const expr2tc &x) {
     return x->type == index_type ? x : typecast2tc(index_type, x);
   };
@@ -300,6 +343,27 @@ void summarise(
     return and2tc(
       lessthanequal2tc(as_index(lo), as_index(x)),
       lessthan2tc(as_index(x), as_index(loop.hi)));
+  };
+  // x is written by some iteration: x - e in [lo, hi) for one of the offsets.
+  auto in_footprint = [&](const expr2tc &x) {
+    expr2tc any = gen_false_expr();
+    for (const expr2tc &e : loop.offsets)
+      any = or2tc(
+        any,
+        is_nil_expr(e)
+          ? in_range(x)
+          : and2tc(
+              lessthanequal2tc(
+                add2tc(index_type, as_index(lo), as_index(e)), x),
+              lessthan2tc(
+                x, add2tc(index_type, as_index(loop.hi), as_index(e)))));
+    return any;
+  };
+  // The element iteration k writes through the w-th index expression.
+  auto written = [&](size_t w, const expr2tc &k) {
+    expr2tc x = loop.writes[w];
+    replace(x, loop.i, k);
+    return as_index(x);
   };
   assign(lo, loop.i);
 
@@ -314,11 +378,41 @@ void summarise(
   const targett skip_check = add(GOTO);
   skip_check->guard = not2tc(check);
   add(ASSUME)->guard = in_range(k);
-  expr2tc other = and2tc(
-    notequal2tc(j, as_index(k)), lessthanequal2tc(gen_zero(index_type), j));
+  expr2tc other = lessthanequal2tc(gen_zero(index_type), j);
+  for (size_t w = 0; w < loop.writes.size(); ++w)
+    other = and2tc(other, notequal2tc(j, written(w, k)));
   if (!array_type.size_is_infinite)
     other = and2tc(other, lessthan2tc(j, as_index(array_type.array_size)));
   add(ASSUME)->guard = other;
+  // No footprint wraps, and with several writes per iteration, another
+  // iteration writes none of the elements this one does.
+  for (size_t w = 0; w < loop.writes.size(); ++w)
+  {
+    if (is_nil_expr(loop.offsets[w]))
+      continue;
+    // k + e, in the type the body adds in, does not wrap below k.
+    expr2tc sum = strip_casts(loop.writes[w]);
+    replace(sum, loop.i, k);
+    const targett nowrap = add(ASSERT);
+    nowrap->guard = lessthanequal2tc(typecast2tc(sum->type, k), sum);
+    nowrap->location.property("assertion");
+    nowrap->location.comment("loop summary: the footprint does not wrap");
+  }
+  if (loop.writes.size() > 1)
+  {
+    const expr2tc k2 = fresh(loop.i->type, "loop_index2$");
+    assign(k2, nondet(k2->type));
+    add(ASSUME)->guard = and2tc(in_range(k2), notequal2tc(k2, k));
+    for (size_t w = 0; w < loop.writes.size(); ++w)
+      for (size_t v = 0; v < loop.writes.size(); ++v)
+      {
+        const targett apart = add(ASSERT);
+        apart->guard = notequal2tc(written(w, k), written(v, k2));
+        apart->location.property("assertion");
+        apart->location.comment(
+          "loop summary: iterations write disjoint elements");
+      }
+  }
   assign(kept, index2tc(array_type.subtype, loop.array, j));
   assign(loop.i, k);
   std::map<const goto_programt::instructiont *, targett> copies;
@@ -342,17 +436,18 @@ void summarise(
     c->targets.push_back(copies.at(&*original));
   }
   for (const expr2tc &clause : clauses)
-  {
-    const expr2tc q =
-      to_address_of2t(strip_casts(to_forall2t(clause).side_1)).ptr_obj;
-    expr2tc at_k = to_forall2t(clause).side_2;
-    replace(at_k, q, typecast2tc(q->type, k));
-    const targett claim = add(ASSERT);
-    claim->guard = at_k;
-    claim->location.property("assertion");
-    claim->location.comment(
-      "loop summary: the ensures holds for the element an iteration writes");
-  }
+    for (size_t w = 0; w < loop.writes.size(); ++w)
+    {
+      const expr2tc q =
+        to_address_of2t(strip_casts(to_forall2t(clause).side_1)).ptr_obj;
+      expr2tc at_k = to_forall2t(clause).side_2;
+      replace(at_k, q, typecast2tc(q->type, written(w, k)));
+      const targett claim = add(ASSERT);
+      claim->guard = at_k;
+      claim->location.property("assertion");
+      claim->location.comment(
+        "loop summary: the ensures holds for the element an iteration writes");
+    }
   add(ASSUME)->guard = gen_false_expr();
 
   // Every element in [lo, hi) is something R allows, the rest is unchanged.
@@ -373,7 +468,7 @@ void summarise(
       x,
       if2tc(
         array_type.subtype,
-        in_range(x),
+        in_footprint(x),
         index2tc(array_type.subtype, values, x),
         index2tc(array_type.subtype, before, x))));
   for (const expr2tc &clause : clauses)
@@ -383,7 +478,7 @@ void summarise(
     add(ASSUME)->guard = forall2tc(
       get_bool_type(),
       to_forall2t(clause).side_1,
-      implies2tc(in_range(q), to_forall2t(clause).side_2));
+      implies2tc(in_footprint(as_index(q)), to_forall2t(clause).side_2));
   }
   assign(loop.i, if2tc(loop.i->type, lessthan2tc(lo, loop.hi), loop.hi, lo));
 

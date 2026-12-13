@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract butterfly --summarize-loops-by-ensures
+^VERIFICATION FAILED$
+loop summary: the ensures holds for the element an iteration writes

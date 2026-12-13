@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract butterfly --summarize-loops-by-ensures
+^VERIFICATION FAILED$
+loop summary: iterations write disjoint elements
