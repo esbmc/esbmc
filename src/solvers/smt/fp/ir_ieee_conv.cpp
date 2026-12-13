@@ -87,10 +87,21 @@ void ir_ieee_convt::propagate_nan_pred(smt_astt lhs, smt_astt rhs)
     ir_ieee_nan_map[lhs] = it->second;
 }
 
+// Six times the infinity sentinel: both markers are a third away from twice
+// it.
+static const BigInt six_inf_sentinel =
+  ((power(2, 53) - 1) * power(2, 971) + 1) * 6;
+
 smt_astt ir_ieee_convt::nan_sentinel() const
 {
+  static const std::string val = integer2string(six_inf_sentinel + 1) + "/3";
+  return ctx->mk_smt_real(val);
+}
+
+smt_astt ir_ieee_convt::neg_zero_sentinel() const
+{
   static const std::string val =
-    integer2string(((power(2, 53) - 1) * power(2, 971) + 1) * 6 + 1) + "/3";
+    "-" + integer2string(six_inf_sentinel + 2) + "/3";
   return ctx->mk_smt_real(val);
 }
 
@@ -102,16 +113,22 @@ smt_astt ir_ieee_convt::carry_nan_in_value(const expr2tc &expr, smt_astt a)
   smt_astt nan_p = get_nan_pred(a);
   if (!nan_p)
   {
-    if (is_symbol2t(expr) || is_member2t(expr) || is_index2t(expr))
+    if (!is_symbol2t(expr) && !is_member2t(expr) && !is_index2t(expr))
+      return a;
+    smt_astt n = nan_sentinel();
+    smt_astt zero = ctx->get_zero_real();
+    smt_astt is_nan =
+      ctx->mk_or(ctx->mk_eq(a, n), ctx->mk_eq(a, ctx->mk_sub(zero, n)));
+    if (is_symbol2t(expr))
     {
-      smt_astt n = nan_sentinel();
-      store_nan_pred(
-        a,
-        ctx->mk_or(
-          ctx->mk_eq(a, n),
-          ctx->mk_eq(a, ctx->mk_sub(ctx->get_zero_real(), n))));
+      store_nan_pred(a, is_nan);
+      return a;
     }
-    return a;
+    smt_astt is_neg_zero = ctx->mk_eq(a, neg_zero_sentinel());
+    smt_astt read = ctx->mk_ite(is_neg_zero, zero, a);
+    store_nan_pred(read, is_nan);
+    store_neg_zero_pred(read, is_neg_zero);
+    return read;
   }
 
   smt_astt n = nan_sentinel();
@@ -134,6 +151,32 @@ smt_astt ir_ieee_convt::payload(smt_astt a) const
 smt_astt ir_ieee_convt::arith_operand(const expr2tc &e)
 {
   return payload(ctx->convert_ast(e));
+}
+
+smt_astt ir_ieee_convt::stored(const expr2tc &e)
+{
+  smt_astt a = ctx->convert_ast(e);
+  if (!ctx->ir_ieee || !is_floatbv_type(e->type))
+    return a;
+  smt_astt neg_zero = get_neg_zero_pred(a);
+  return neg_zero ? ctx->mk_ite(neg_zero, neg_zero_sentinel(), a) : a;
+}
+
+void ir_ieee_convt::merge_preds(
+  smt_astt a,
+  smt_astt cond,
+  smt_astt t,
+  smt_astt f)
+{
+  auto or_false = [this](smt_astt p) {
+    return p ? p : ctx->mk_smt_bool(false);
+  };
+  smt_astt nan_t = get_nan_pred(t), nan_f = get_nan_pred(f);
+  if (nan_t || nan_f)
+    store_nan_pred(a, ctx->mk_ite(cond, or_false(nan_t), or_false(nan_f)));
+  smt_astt nz_t = get_neg_zero_pred(t), nz_f = get_neg_zero_pred(f);
+  if (nz_t || nz_f)
+    store_neg_zero_pred(a, ctx->mk_ite(cond, or_false(nz_t), or_false(nz_f)));
 }
 
 void ir_ieee_convt::pop_nan_payloads(unsigned level)

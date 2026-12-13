@@ -1216,7 +1216,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         "Assigned tuple member has type mismatch");
 #endif
 
-      a = srcval->update(this, convert_ast(with.update_value), idx);
+      a = srcval->update(this, ir_ieee_api->stored(with.update_value), idx);
     }
     else if (is_union_type(expr))
     {
@@ -1376,16 +1376,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     args[2] = convert_ast(if_ref.false_value);
     a = args[1]->ite(this, args[0], args[2]);
     if (ir_ieee && is_floatbv_type(expr->type))
-    {
-      smt_astt np_t = ir_ieee_api->get_nan_pred(args[1]);
-      smt_astt np_f = ir_ieee_api->get_nan_pred(args[2]);
-      if (np_t || np_f)
-      {
-        smt_astt t = np_t ? np_t : mk_smt_bool(false);
-        smt_astt f = np_f ? np_f : mk_smt_bool(false);
-        ir_ieee_api->store_nan_pred(a, mk_ite(args[0], t, f));
-      }
-    }
+      ir_ieee_api->merge_preds(a, args[0], args[1], args[2]);
     break;
   }
   case expr2t::isnan_id:
@@ -3515,7 +3506,7 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
         expr2tc val = bools_as_bv
                         ? expr2tc(typecast2tc(get_uint_type(1), s.value))
                         : s.value;
-        src = src->update(this, convert_ast(val), 0, idx);
+        src = src->update(this, ir_ieee_api->stored(val), 0, idx);
       }
       return src;
     }
@@ -3541,7 +3532,7 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
   }
   else
   {
-    update = convert_ast(update_val);
+    update = ir_ieee_api->stored(update_val);
   }
 
   src = convert_ast(with.source_value);
@@ -4619,7 +4610,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
               is_bool_type(elem->type) && !int_encoding &&
               !array_api->supports_bools_in_arrays)
               elem = typecast2tc(unsignedbv_type2tc(1), elem);
-            ast = ast->update(this, convert_ast(elem), base + i);
+            ast = ast->update(this, ir_ieee_api->stored(elem), base + i);
           }
         }
       };
@@ -4666,7 +4657,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
       !array_api->supports_bools_in_arrays)
       init = typecast2tc(unsignedbv_type2tc(1), init);
 
-    newsym_ast = newsym_ast->update(this, convert_ast(init), i);
+    newsym_ast = newsym_ast->update(this, ir_ieee_api->stored(init), i);
   }
 
   return newsym_ast;
@@ -4735,7 +4726,8 @@ smt_astt smt_solver_baset::convert_array_of_prep(const expr2tc &expr)
   if (is_pointer_type(base_init->type))
     return pointer_array_of(base_init, array_size);
   else
-    return array_api->convert_array_of(convert_ast(base_init), array_size);
+    return array_api->convert_array_of(
+      ir_ieee_api->stored(base_init), array_size);
 }
 
 smt_astt array_iface::default_convert_array_of(
