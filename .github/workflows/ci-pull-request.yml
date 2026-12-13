@@ -68,7 +68,6 @@ jobs:
     - uses: actions/checkout@v6
     - name: Install the pinned Rust toolchain
       run: rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
-    # Ubuntu's default LLVM 18 cannot build the 32-bit libc models (_Float16).
     - name: Install LLVM 22
       run: |
         wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
