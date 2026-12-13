@@ -1,0 +1,5 @@
+CORE
+main.rs
+--symbol-table-only
+Rust does not support option symbol-table-only
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

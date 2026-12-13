@@ -1,0 +1,139 @@
+#ifndef ESBMC_RUST_FFI_H
+#define ESBMC_RUST_FFI_H
+
+#include <cstddef>
+#include <cstdint>
+
+// Mirrored in driver.rs: keep the discriminants and the layout asserts below in
+// step with it.
+enum class rust_typet : uint32_t
+{
+  unit = 0,
+  boolean = 1,
+  u8 = 2,
+  u16 = 3,
+  u32 = 4,
+  u64 = 5
+};
+
+enum class rust_opt : uint32_t
+{
+  use = 0,
+  cast = 1,
+  add = 2,
+  sub = 3,
+  eq = 4,
+  ne = 5,
+  lt = 6,
+  le = 7,
+  gt = 8,
+  ge = 9,
+  checked_add = 10,
+  checked_sub = 11,
+  goto_ = 12,
+  switch_ = 13,
+  return_ = 14,
+  panic = 15,
+  assert_ = 16,
+  nondet = 17,
+  assume = 18
+};
+
+template <typename T>
+struct rust_slicet
+{
+  const T *data;
+  size_t size;
+};
+
+using rust_textt = rust_slicet<char>;
+
+// A local operand uses value as an index; its type comes from the local table.
+struct rust_operandt
+{
+  rust_typet type;
+  uint32_t is_local;
+  uint64_t value;
+};
+
+struct rust_localt
+{
+  rust_typet type;
+  rust_textt name;
+};
+
+struct rust_statementt
+{
+  rust_opt op;
+  size_t line;
+  size_t dst;
+  size_t overflow;
+  rust_operandt lhs;
+  rust_operandt rhs;
+};
+
+struct rust_switch_targett
+{
+  uint64_t value;
+  size_t target;
+};
+
+struct rust_terminatort
+{
+  rust_opt op;
+  size_t line;
+  size_t dst;
+  size_t target;
+  size_t otherwise;
+  uint32_t expected;
+  rust_operandt arg;
+  rust_textt message;
+  rust_slicet<rust_switch_targett> targets;
+};
+
+struct rust_blockt
+{
+  rust_slicet<rust_statementt> statements;
+  rust_terminatort terminator;
+};
+
+struct rust_mirt
+{
+  rust_slicet<rust_localt> locals;
+  rust_slicet<rust_blockt> blocks;
+};
+
+static_assert(
+  sizeof(rust_operandt) == 16 && offsetof(rust_operandt, is_local) == 4 &&
+  offsetof(rust_operandt, value) == 8);
+static_assert(sizeof(rust_localt) == 24 && offsetof(rust_localt, name) == 8);
+static_assert(
+  sizeof(rust_statementt) == 64 && offsetof(rust_statementt, line) == 8 &&
+  offsetof(rust_statementt, dst) == 16 &&
+  offsetof(rust_statementt, overflow) == 24 &&
+  offsetof(rust_statementt, lhs) == 32 && offsetof(rust_statementt, rhs) == 48);
+static_assert(
+  sizeof(rust_switch_targett) == 16 &&
+  offsetof(rust_switch_targett, target) == 8);
+static_assert(
+  sizeof(rust_terminatort) == 96 && offsetof(rust_terminatort, line) == 8 &&
+  offsetof(rust_terminatort, dst) == 16 &&
+  offsetof(rust_terminatort, target) == 24 &&
+  offsetof(rust_terminatort, otherwise) == 32 &&
+  offsetof(rust_terminatort, expected) == 40 &&
+  offsetof(rust_terminatort, arg) == 48 &&
+  offsetof(rust_terminatort, message) == 64 &&
+  offsetof(rust_terminatort, targets) == 80);
+static_assert(
+  sizeof(rust_blockt) == 112 && offsetof(rust_blockt, terminator) == 16);
+static_assert(sizeof(rust_mirt) == 32 && offsetof(rust_mirt, blocks) == 16);
+
+// MIR storage is borrowed only for the duration of the callback.
+using rust_mir_callbackt = void (*)(void *, const rust_mirt *) noexcept;
+extern "C" int esbmc_rust_compile(
+  const char *source,
+  const char *runtime,
+  rust_mir_callbackt callback,
+  void *user) noexcept;
+
+#endif

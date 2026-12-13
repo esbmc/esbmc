@@ -23,6 +23,10 @@ if(ENABLE_LD_FRONTEND)
   add_subdirectory(ld-frontend)
 endif()
 
+if(ENABLE_RUST_FRONTEND)
+  add_subdirectory(rust-frontend)
+endif()
+
 add_subdirectory(clang-c-frontend)
 add_subdirectory(pointer-analysis)
 add_subdirectory(langapi)

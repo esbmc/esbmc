@@ -301,6 +301,9 @@ endif()
 if(ENABLE_LD_FRONTEND)
     set(REGRESSIONS_LD ld)
 endif()
+if(ENABLE_RUST_FRONTEND)
+    set(REGRESSIONS_RUST rust-frontend)
+endif()
 if(ENABLE_LLM)
     set(REGRESSIONS_LLM llm)
 endif()
@@ -519,6 +522,7 @@ else()
                     ${REGRESSIONS_PYTHON_CONTRACTS}
                     ${REGRESSIONS_AI_GENERATED_CODE}
                     ${REGRESSIONS_LD}
+                    ${REGRESSIONS_RUST}
                     ${REGRESSIONS_LLM}
                     ${TEST_GENERATION}
                     ltl
