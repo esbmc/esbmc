@@ -73,7 +73,6 @@ public:
   }
 
   void make_free(smt_solver_baset *ctx);
-  void pre_ite(smt_solver_baset *ctx, smt_astt cond, smt_astt falseop);
 };
 
 inline tuple_node_smt_astt to_tuple_node_ast(smt_astt a)

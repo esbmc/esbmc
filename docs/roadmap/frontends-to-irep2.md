@@ -6307,3 +6307,15 @@ promotes the int-like elements to double in a mixed int/float literal. Both clas
 Evidence, Z3: 53 python tests matching list/float/promotion/mixed names pass. Mutation check: negating the float test and
 the promotion test fails `list_int_float_promotion`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python
 label, clang-format 23 (local is 18).
+
+## 170. The Python dict-value scalar tests read the IREP2 type (2026-12-13)
+
+`dict_get_optional_type` (`converter_class.cpp`) and `param_list_dict_value_type` (`converter_expr.cpp`) accept a dict
+value annotation only when it is an int, float or bool. Both tests (`is_signedbv()`, `is_floatbv()`, `is_bool()`) now
+read `is_signedbv_type`, `is_floatbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. Unsigned
+stays excluded, as before. `lacks_binary_dunder` (`converter_dunder.cpp`) was left alone: its operand type can have an
+empty id, which `migrate_type` throws on where the legacy test returned false.
+
+Evidence, Z3: unit tests 1058/1058; 161 python tests matching dict/optional names pass. Mutation check: negating the
+signed-int test in each function fails `github_10831_dict_get_attr` and `dict_value_from_list_param_annotated`, so no
+test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
