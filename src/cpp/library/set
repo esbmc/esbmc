@@ -849,24 +849,26 @@ public:
   public:
     int pos;
     key_type *base;
+    const size_t *live;
 
-    iterator(const iterator &i) : pos(i.pos), base(i.base)
+    iterator(const iterator &i) : pos(i.pos), base(i.base), live(i.live)
     {
     }
 
-    iterator(key_type *bbase, int ppos) : pos(ppos), base(bbase)
+    iterator(key_type *bbase, int ppos, const size_t *plive = NULL)
+      : pos(ppos), base(bbase), live(plive)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
     }
 
     // Constructor that accepts const pointer (for const methods)
     iterator(const key_type *bbase, int ppos)
-      : pos(ppos), base(const_cast<key_type *>(bbase))
+      : pos(ppos), base(const_cast<key_type *>(bbase)), live(NULL)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
     }
 
-    iterator() : pos(0), base(NULL)
+    iterator() : pos(0), base(NULL), live(NULL)
     {
     }
 
@@ -874,16 +876,23 @@ public:
     {
       pos = i.pos;
       base = i.base;
+      live = i.live;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
@@ -894,12 +903,12 @@ public:
     }
     iterator operator++(int b)
     {
-      return iterator(base, pos++);
+      return iterator(base, pos++, live);
     }
 
     iterator operator+(int var)
     {
-      return iterator(base, pos + var);
+      return iterator(base, pos + var, live);
     }
 
     iterator &operator--()
@@ -909,12 +918,12 @@ public:
     }
     iterator operator--(int b)
     {
-      return iterator(base, pos--);
+      return iterator(base, pos--, live);
     }
 
     iterator operator-(int var)
     {
-      return iterator(base, pos - var);
+      return iterator(base, pos - var, live);
     }
 
     bool operator==(const iterator &it) const
@@ -1275,7 +1284,7 @@ public:
   // iterators:
   iterator begin()
   {
-    return iterator(buf, 0);
+    return iterator(buf, 0, &_size);
   }
 
   iterator end()
@@ -1283,6 +1292,7 @@ public:
     iterator buffer;
     buffer.base = buf;
     buffer.pos = _size;
+    buffer.live = &_size;
     return buffer;
   }
 
@@ -1375,7 +1385,7 @@ public:
     {
       if (buf[i] == x)
       {
-        return make_pair(iterator(buf, i), false);
+        return make_pair(iterator(buf, i, &_size), false);
       }
     }
 
@@ -1396,7 +1406,7 @@ public:
     buf[insert_pos] = x;
     _size++;
 
-    return make_pair(iterator(buf, insert_pos), true);
+    return make_pair(iterator(buf, insert_pos, &_size), true);
   }
 
   iterator insert(iterator position, const value_type &x)
@@ -1488,7 +1498,7 @@ public:
     for (i = 0; i != _size; i++)
       if (buf[i] == x)
         break;
-    return iterator(buf, i); // Non-const version
+    return iterator(buf, i, &_size); // Non-const version
   }
 
   const_iterator find(const key_type &x) const
@@ -1527,7 +1537,7 @@ public:
     {
       if (!rule(buf[i], x))
       {
-        return iterator(buf, i);
+        return iterator(buf, i, &_size);
       }
     }
     return end();
@@ -1552,7 +1562,7 @@ public:
     {
       if (rule(x, buf[i]))
       {
-        return iterator(buf, i);
+        return iterator(buf, i, &_size);
       }
     }
     return end();
