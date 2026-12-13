@@ -179,6 +179,13 @@ bool python_dict_handler::reads_value_as_tagged(
                         });
 }
 
+// migrate_type cannot take a nil type; an empty type fails every scalar test
+// as nil did.
+static type2tc migrate_nil_as_empty(const typet &type)
+{
+  return type.is_nil() ? get_empty_type() : migrate_type(type);
+}
+
 exprt python_dict_handler::handle_dict_subscript(
   const exprt &dict_expr,
   const nlohmann::json &slice_node,
@@ -483,8 +490,7 @@ exprt python_dict_handler::handle_dict_subscript(
   // widen; value equality still holds), mirroring how .values()/dict_eq read a
   // mixed dict. Only literal-built dicts have a values-list in the map; a dict
   // parameter returns an empty id and falls through to the static paths below.
-  const type2tc resolved2 =
-    resolved_type.is_nil() ? get_empty_type() : migrate_type(resolved_type);
+  const type2tc resolved2 = migrate_nil_as_empty(resolved_type);
   if (
     is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2) ||
     is_floatbv_type(resolved2))
