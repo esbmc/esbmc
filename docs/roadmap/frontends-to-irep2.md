@@ -6213,3 +6213,30 @@ converted to double again further down. A change that no test can distinguish fr
 class as the `not <str>` guard in §160.
 
 Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 163. The Python constant char-comparison folder reads the IREP2 type (2026-12-12)
+
+`python_converter::compare_constants_internal` (`converter_compare.cpp`) folds a comparison of constant chars and
+strings. Its four int-typed operand tests (`is_unsignedbv() || is_signedbv()`) now share one lambda reading
+`is_unsignedbv_type(migrate_type(..)) || is_signedbv_type(migrate_type(..))`: the same type ids.
+
+Evidence, Z3: unit tests 1058/1058; 65 of the 66 python tests matching `compar|ordered|string-comparison` pass (the 66th
+did not finish inside the 9-minute cap).
+
+Mutation check: negating the lambda fails `str_ordered_compare`, `string-comparison` and `class_object_ordered_compare_fail`,
+so no test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 164. Two Python `str_conv.cpp` int-type tests are not migrated (2026-12-12)
+
+`function_call_expr::handle_int_to_bytes` widens the source value with `!value.type().is_unsignedbv()` and picks the width
+with `is_signedbv() || is_unsignedbv()`. `extract_string_from_symbol` decodes a single constant char with
+`val.is_constant() && val.type().is_signedbv()`. Each maps to `is_unsignedbv_type`/`is_signedbv_type` on
+`migrate_type(..)`, the same type ids.
+
+Not migrated: no test can pin either one. With the `int.to_bytes` guard negated and the width selection negated, the eight
+tests matching `int_to_bytes*` and `python_irep2_adjust_only_to_bytes*` still pass. With the `extract_string_from_symbol`
+test negated, the eight `complex_str*` tests still pass, as does `complex(s)` over a single-char `s = "7"` (the
+`complex()` string path in `builtins.cpp`, the only caller outside `str_conv.cpp` that passes a symbol of that shape). A
+change that no test can distinguish from its negation is not taken. Same site class as §160 and §162.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).

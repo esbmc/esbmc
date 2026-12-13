@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+^  FAILED .* line +41  assertion a.v != 1$
+^VERIFICATION FAILED$

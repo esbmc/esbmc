@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -51,7 +51,10 @@ traced out of this subsystem into `src/pointer-analysis`.
   only scale item with a step left (Q6's #11874 merged and its open part is the layouts; Q7 waits on
   SV-COMP).
 - Self-verification: WI-4, WI-5 and WI-6 (§13.6). WI-4's Boost parse failure was ESBMC's
-  empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09).
+  empty bundled `boost/config.hpp`, removed with the tree (§15 M9, WI-4, 2026-12-09). Any `irep_idt`
+  driver first pays for `string_pool`'s 131,072-element arrays; a smaller pool
+  lets symex finish in 0.5 s, but those verdicts are vacuous (mutants pass) and
+  immer's release path remains the wall (§15 M9, WI-4, 2026-12-12).
 - Scale (2026-11-28): symex is still quadratic at loop exits, in a store
   through an integer-derived pointer, and in the encoder's pairwise layouts.
   §16 measures each and plans Q1 to Q7.
@@ -12960,6 +12963,52 @@ headers, which an ESBMC build already requires. `github_6063*`,
 1,045 `esbmc-cpp/cpp` tests ran with no failure before the 10-minute cap. This
 does not move WI-4's gate: the driver still stops at immer's HAMT (2026-12-05).
 Not run: Bitwuzla, the rest of the corpus, SV-COMP.
+
+### M9 (WI-4, the string pool) — 2026-12-12, any `irep_idt` costs 131,072 member initialisations
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, Boost 1.83, LLVM 18, 4 cores,
+master `70f4f6c9b`. Flags: `--std c++23 --unwind 1 --no-unwinding-assertions
+--z3`, with the `-I` paths of §13 and immer from the build's `_deps`.
+
+The 2026-12-05 entry left "where symex spends the time" open. A driver that
+never constructs the map answers it: `renaming::level1t::name_record a(irep_idt("x"));
+__ESBMC_assert(a.compare(a) == 0, ...)` gave no verdict in 250 s (an empty `main`
+that includes `renaming.h` verifies in 39 s). `--symex-trace` shows symex
+inside `string_pool`'s constructor, calling `unique_ptr(&this->chunk_storage.elems[N])`
+one element at a time (11,239 of them in 100 s). `get_string_pool()` holds a
+function-local static `string_pool`, built on the first `irep_idt` made from a
+string, and it carries two `std::array`s of `MAX_CHUNKS` = 65,536 elements
+(`src/util/base/string_pool.h`). A gdb sample of the run is in
+`value_sett::assign` -> `get_value_set_rec_cached`, so each element costs more
+than the last. The 2026-12-05 and 2026-12-02 drivers build a `name_record` from an
+`irep_idt`, so they met this wall before the HAMT.
+
+With a copy of `string_pool.h` ahead on the include path and `MAX_CHUNKS` = 16
+(nothing else changed), symex of the same drivers completes in 0.5 s (4,872 to
+4,971 assignments) and the run ends in 9 s. **Those verdicts are vacuous, and
+the WI-4 gate is not met.** At `--unwind 1` the mutated twins also verify:
+`a.compare(a) != 0` and `find` of an empty map asserted `!= nullptr` both give
+`VERIFICATION SUCCESSFUL`, and the drivers that `set` the key twice and then
+read it verify with either expected value. Something before the assertion is
+cut by the loop bound (`--no-unwinding-assertions` turns the cut into an
+assumption). At `--unwind 2` and `--unwind 4`, the mutated `find` driver gave
+no verdict in 150 s. With `set` calls at `--unwind 2` and `ulimit -v` 7 GB,
+symex was unwinding `delete_deep_shift` and `destroy_n` (`hamts/node.hpp:1127`,
+`util.hpp:109`) when it ran out of memory after 59 s; at `--unwind 3`
+without the limit the kernel killed the run at 133 s.
+
+So the pool is a wall in front of every `irep_idt` driver, and the release path
+of 2026-09-25 is still behind it. The 2026-12-05 reading that a read of an empty
+map misses the gate is not shown to be the pool alone: with the pool out of the
+way, the only verdicts that arrive are vacuous. What the entry does show is why
+the 2026-12-02 and 2026-12-05 drivers got no further.
+
+No source changed. The pool's size is a production decision (#9666's
+256M-string limit), so the options for a driver are the shadow header used
+here, or `string_pool` built with a smaller `MAX_CHUNKS` under a
+self-verification macro; neither is done. Not run: Bitwuzla, which loop the
+`--unwind 1` cut hits before the assertion (`--unwinding-assertions` would name
+it), a driver that avoids `delete_deep`, SV-COMP.
 
 ### M9 (R154) — 2026-12-10, R65's `$vector-cmp$` binding
 

@@ -550,17 +550,10 @@ static expr2tc shift_count(const expr2tc &value, const expr2tc &count)
     typecast2tc(type, count));
 }
 
-// Returns true when convert_ast_node() would recurse into expr's operands
-// via the default operand walk. Mirrors the switch in convert_ast_node():
-// vector-typed nodes take dedicated rewrite paths, and the listed expr_ids
-// explicitly skip their operands ("Don't convert their operands"). Keep this
-// in sync with that switch.
-static bool walks_operands(const expr2tc &expr)
+// The expr_ids whose operands convert_ast_node() does not convert up front.
+static bool skips_operand_conversion(expr2t::expr_ids id)
 {
-  if (is_vector_type(expr))
-    return false;
-
-  switch (expr->expr_id)
+  switch (id)
   {
   case expr2t::with_id:
   case expr2t::constant_array_id:
@@ -579,10 +572,18 @@ static bool walks_operands(const expr2tc &expr)
   case expr2t::pointer_object_id:
   case expr2t::pointer_capability_id:
   case expr2t::array_lambda_id:
-    return false;
-  default:
     return true;
+  default:
+    return false;
   }
+}
+
+// Returns true when convert_ast_node() would recurse into expr's operands
+// via the default operand walk. Vector-typed nodes take dedicated rewrite
+// paths.
+static bool walks_operands(const expr2tc &expr)
+{
+  return !is_vector_type(expr) && !skips_operand_conversion(expr->expr_id);
 }
 
 smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
@@ -816,34 +817,12 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
   std::vector<smt_astt> args;
 
-  switch (expr->expr_id)
-  {
-  case expr2t::with_id:
-  case expr2t::constant_array_id:
-  case expr2t::constant_vector_id:
-  case expr2t::constant_array_of_id:
-  case expr2t::index_id:
-  case expr2t::address_of_id:
-  case expr2t::ieee_add_id:
-  case expr2t::ieee_sub_id:
-  case expr2t::ieee_mul_id:
-  case expr2t::ieee_div_id:
-  case expr2t::ieee_rem_id:
-  case expr2t::ieee_fma_id:
-  case expr2t::ieee_sqrt_id:
-  case expr2t::pointer_offset_id:
-  case expr2t::pointer_object_id:
-  case expr2t::pointer_capability_id:
-  case expr2t::array_lambda_id:
-    break; // Don't convert their operands
-
-  default:
+  if (!skips_operand_conversion(expr->expr_id))
   {
     // Convert all the arguments and store them in 'args'.
     args.reserve(expr->get_num_sub_exprs());
     expr->foreach_operand(
       [this, &args](const expr2tc &e) { args.push_back(convert_ast(e)); });
-  }
   }
 
   ir_ieee_api->uncarry_compared(expr, args);

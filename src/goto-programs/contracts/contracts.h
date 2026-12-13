@@ -158,10 +158,8 @@ public:
   /// the post-call assertion can verify it is unchanged.
   struct ptr_field_snapshot_t
   {
-    expr2tc ptr_sym;      ///< Pointer symbol (e.g. symbol2tc for "ctx")
-    type2tc pointee_type; ///< Resolved struct type pointed to by ptr_sym
-    irep_idt field_name;  ///< Field name not in assigns (e.g. "capacity")
-    type2tc field_type;   ///< Type of that field
+    expr2tc field_expr;   ///< Member not in assigns, e.g. ctx->capacity
+    std::string label;    ///< How the property names it, e.g. "ctx->capacity"
     expr2tc snapshot_sym; ///< Snapshot symbol holding pre-call field value
   };
 
@@ -501,6 +499,18 @@ private:
     goto_programt &wrapper,
     const locationt &location,
     const std::string &func_name);
+
+  /// \brief Snapshot each member of struct \p object off \p assigned_paths,
+  /// recursing into a member the clause lists only some sub-members of.
+  void snapshot_unlisted_members(
+    const expr2tc &object,
+    const std::string &label,
+    const std::vector<irep_idt> &prefix,
+    const std::set<std::vector<irep_idt>> &assigned_paths,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name,
+    std::vector<ptr_field_snapshot_t> &result);
 
   /// \brief Emit ASSERT instructions checking that ptr->field is unchanged.
   /// For each snapshot in the vector, asserts ptr->field == snapshot_sym.

@@ -1,0 +1,14 @@
+regression/COV_TESTS.d/catch_by_value_copy
+regression/esbmc-cpp/cpp/catch_by_value_copy
+regression/esbmc-cpp/cpp/catch_by_value_copy_fail
+regression/esbmc-cpp/cpp/catch_exception_object_inner_try
+regression/esbmc-cpp/cpp/catch_exception_object_inner_try_fail
+regression/esbmc-cpp/cpp/catch_exception_object_lifetime
+regression/esbmc-cpp/cpp/catch_exception_object_lifetime_fail
+regression/esbmc-cpp/cpp/catch_exception_object_still_handled
+regression/esbmc-cpp/cpp/catch_exception_object_still_handled_fail
+regression/esbmc-cpp/cpp/catch_exception_state_in_unwind_dtor
+regression/esbmc-cpp/cpp/catch_exception_state_in_unwind_dtor_fail
+regression/esbmc-cpp/cpp/catch_parameter_copy_throws_fail
+regression/esbmc-cpp/try_catch/rethrow_after_non_last_handler
+regression/esbmc-cpp/try_catch/rethrow_after_non_last_handler_fail

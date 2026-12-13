@@ -2,9 +2,11 @@
 #include <cassert>
 #include <map>
 #include <goto-programs/destructor.h>
+#include <goto-programs/exception_globals.h>
 #include <goto-programs/goto_convert_class.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/arith/arith_tools.h>
+#include <util/config/config.h>
 #include <util/lang/c_types.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/i2string.h>
@@ -351,6 +353,12 @@ static irep_idt destructor_entry_symbol(const codet &entry)
   return irep_idt();
 }
 
+bool goto_convertt::runs_at_exit(const codet &entry)
+{
+  return is_destructor_entry(entry) ||
+         exception_globals::is_caught_marker(destructor_entry_symbol(entry));
+}
+
 /// The symbols \p e reads as whole objects: a member, an element or an address
 /// of one copies a part or none of it, so its temporary is still destroyed.
 static void collect_whole_reads(const expr2tc &e, std::set<irep_idt> &sources)
@@ -445,7 +453,7 @@ void goto_convertt::record_exception_unwind(goto_programt::instructiont &call)
     const irep_idt &statement = entry.get_statement();
     if (statement != "dead" && statement != "function_call")
       return;
-    has_destructor |= statement == "function_call";
+    has_destructor |= runs_at_exit(entry);
     unwind.get_sub().push_back(entry);
   }
   if (has_destructor)
@@ -530,8 +538,13 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
     expr.op0() = value;
   }
 
+  // A rethrow propagates the exception in flight, which remove_exceptions
+  // must not destroy at the DEADs unwound here.
+  locationt unwind_location = expr.location();
+  if (expr.operands().empty())
+    unwind_location.set("#rethrow", true);
   goto_programt unwind;
-  unwind_destructor_stack(expr.location(), targets.throw_stack_size, unwind);
+  unwind_destructor_stack(unwind_location, targets.throw_stack_size, unwind);
   for (auto &instruction : unwind.instructions)
     if (instruction.is_function_call())
       instruction.location.set("#during_unwind", true);
@@ -545,7 +558,43 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
 
   throw_instruction->make_throw();
   throw_instruction->location = expr.location();
+  // Only a detached operand ends its life at the throw, so the exception
+  // object, a bitwise copy of it, is the one to destroy after the handler.
+  throw_instruction->location.set("#owns_operand", !detached.empty());
   migrate_expr(expr, throw_instruction->code);
+}
+
+void goto_convertt::convert_cpp_handler(
+  const codet &block,
+  const irep_idt &exception_id,
+  goto_programt &dest)
+{
+  // This local spans the handler: remove_exceptions binds it to the exception
+  // object and, at its DEADs, destroys the object once no handler is active
+  // for it ([except.throw]/4).
+  const symbolt &caught = tmp_symbol.new_symbol(
+    context,
+    pointer_typet(empty_typet()),
+    exception_globals::caught_marker_prefix);
+  targets.destructor_stack.push_back(
+    code_deadt(symbol_exprt(caught.id, caught.get_type())));
+
+  convert(block, dest);
+
+  // Right after the parameter's DECL; first in a catch-all, which has none.
+  auto decl_pos = dest.instructions.begin();
+  if (exception_id != "ellipsis")
+    ++decl_pos;
+  goto_programt::targett decl = dest.insert(decl_pos);
+  decl->make_decl();
+  decl->code = code_decl2tc(migrate_type(caught.get_type()), caught.id);
+  decl->location = block.location();
+
+  unwind_destructor_stack(
+    static_cast<const locationt &>(block.end_location()),
+    targets.destructor_stack.size() - 1,
+    dest);
+  targets.destructor_stack.pop_back();
 }
 
 void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
@@ -596,7 +645,11 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
     // grab the ID and add to CATCH instruction
     exception_list.push_back(block.get("exception_id"));
 
-    convert(block, tmp);
+    if (config.language.lid == language_idt::CPP)
+      convert_cpp_handler(block, exception_list.back(), tmp);
+    else
+      convert(block, tmp);
+
     catch_push_instruction->targets.push_back(tmp.instructions.begin());
     dest.destructive_append(tmp);
 
@@ -614,7 +667,7 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
       exception_list.end(),
       [](const irep_idt &id) { return id == "ellipsis"; }) &&
     std::any_of(
-      stack.begin() + old_throw_stack_size, stack.end(), is_destructor_entry))
+      stack.begin() + old_throw_stack_size, stack.end(), runs_at_exit))
   {
     exception_list.push_back("ellipsis");
     convert_throw(side_effect_exprt("cpp-throw", empty_typet()), tmp);
@@ -2422,15 +2475,11 @@ void goto_convertt::convert_return(
   // the return expression reads, and symex treats RETURN as a jump, so the
   // unwind cannot go after it). A destructor-free stack (plain C) keeps the
   // old shape: scope exit is handled at block level (github #6077).
-  bool have_destructor = false;
-  for (const codet &d : targets.destructor_stack)
-    if (d.get_statement() == "function_call")
-    {
-      have_destructor = true;
-      break;
-    }
-
-  if (have_destructor)
+  if (
+    std::any_of(
+      targets.destructor_stack.begin(),
+      targets.destructor_stack.end(),
+      runs_at_exit))
   {
     if (
       targets.has_return_value && new_code.has_return_value() &&

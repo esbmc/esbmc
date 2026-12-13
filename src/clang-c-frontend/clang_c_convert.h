@@ -139,6 +139,11 @@ protected:
 
   const clang::FunctionDecl *current_functionDecl;
 
+  /** The catch parameter whose copy-initialisation is being converted. Clang
+   *  gives that initialiser a sourceless OpaqueValueExpr for the exception
+   *  object; it converts to this parameter, which remove_exceptions rebinds. */
+  const exprt *catch_parameter = nullptr;
+
   /** Address-taken labels of the function being converted, in the order the
    *  addresses appear. A label has no storage, so `&&L` lowers to its 1-based
    *  position cast to a pointer and `goto *p` to an equality chain over those
