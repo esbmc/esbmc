@@ -122,6 +122,15 @@ public:
    *  is read (#11959). */
   smt_astt stored(const expr2tc &e);
 
+  /** The rounding enclosure for `rounding_mode`; for a symbolic mode, the hull
+   *  of the round-up and round-down enclosures. */
+  std::pair<smt_astt, smt_astt> apply_enclosure(
+    smt_astt real_result,
+    smt_astt lo_r,
+    smt_astt hi_r,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode);
+
   /** Give `a`, the value ite(cond, t, f), the NaN and negative-zero
    *  predicates of the branch it takes. */
   void merge_preds(smt_astt a, smt_astt cond, smt_astt t, smt_astt f);
@@ -162,6 +171,15 @@ public:
 
   /** True iff the real t stands for a negative value, -0.0 included. */
   smt_astt is_negative(smt_astt t) const;
+
+  /** Record on `result` the sign of an exact zero sum of addends whose signs
+   *  are `a_neg` and `b_neg` (IEEE 754-2019 6.3). */
+  void store_zero_sum_sign(
+    smt_astt result,
+    smt_astt exact,
+    smt_astt a_neg,
+    smt_astt b_neg,
+    const expr2tc &rounding_mode);
 
   /** Propagate a negative-zero predicate from rhs to lhs after an SSA
    *  assignment. Called from smt_solver_baset::convert_assign alongside
@@ -319,14 +337,6 @@ private:
 
   /** True iff |x| > max_normal (either sign of infinity). */
   smt_astt is_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
-
-  /** Dispatch the appropriate five-way rounding-mode enclosure. */
-  std::pair<smt_astt, smt_astt> apply_enclosure(
-    smt_astt real_result,
-    smt_astt lo_r,
-    smt_astt hi_r,
-    const floatbv_type2t &fbv_type,
-    const expr2tc &rounding_mode);
 
   /** `rounded`, or the overflow value of `exact` in format `to` under `rm`:
    *  ±infinity, or ±max_normal for a directed mode toward zero. `to_pos_inf`
