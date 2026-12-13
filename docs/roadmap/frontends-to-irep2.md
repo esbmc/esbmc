@@ -6253,3 +6253,16 @@ test negated, the eight `complex_str*` tests still pass, as does `complex(s)` ov
 change that no test can distinguish from its negation is not taken. Same site class as §160 and §162.
 
 Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 166. The Python `divmod` bool-operand widening reads the IREP2 type (2026-12-13)
+
+`python_math::handle_divmod` (`python_math.cpp`) widens a bool dividend or divisor to an int (`divmod(7, True) == (7, 0)`).
+Its two tests (`dividend.type().is_bool()`, `divisor.type().is_bool()`) now read `is_bool_type(migrate_type(..))`: the same
+type id.
+
+The divisor test was already pinned by the `github_10243_bool_divisor*` tests. New `divmod_bool_dividend` (`divmod(True, 2)
+== (0, 1)`) and `divmod_bool_operands_fail` pin the dividend test.
+
+Evidence, Z3: unit tests 1058/1058; 27 python tests matching `divmod|github_10243` pass. Mutation check: negating the
+dividend predicate fails both new tests and three existing ones (`divmod_float`, `divmod_negative_float`,
+`github_10243_bool_divisor`). Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
