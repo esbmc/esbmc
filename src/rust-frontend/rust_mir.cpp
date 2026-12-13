@@ -40,12 +40,30 @@ size_t index(size_t value, size_t bound)
 
 bool is_signed(rust_typet kind)
 {
-  return kind >= rust_typet::i8 && kind <= rust_typet::i64;
+  switch (kind)
+  {
+  case rust_typet::i8:
+  case rust_typet::i16:
+  case rust_typet::i32:
+  case rust_typet::i64:
+    return true;
+  default:
+    return false;
+  }
 }
 
 bool is_integer(rust_typet kind)
 {
-  return kind != rust_typet::unit && kind != rust_typet::boolean;
+  switch (kind)
+  {
+  case rust_typet::u8:
+  case rust_typet::u16:
+  case rust_typet::u32:
+  case rust_typet::u64:
+    return true;
+  default:
+    return is_signed(kind);
+  }
 }
 
 // MIR shifts by the amount modulo the width of the left operand; overflow
