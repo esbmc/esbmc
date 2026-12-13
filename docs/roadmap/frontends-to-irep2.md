@@ -6319,3 +6319,15 @@ empty id, which `migrate_type` throws on where the legacy test returned false.
 Evidence, Z3: unit tests 1058/1058; 161 python tests matching dict/optional names pass. Mutation check: negating the
 signed-int test in each function fails `github_10831_dict_get_attr` and `dict_value_from_list_param_annotated`, so no
 test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 171. The Python dict pop/popitem scalar tests read the IREP2 type (2026-12-13)
+
+`retrieve_list_value` (`dict_methods.cpp`), shared by `handle_dict_pop` and `handle_dict_popitem`, picks how to read a
+`PyObj` value from the result type: float, int (signed or unsigned), then bool. The three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`char*` test and the `result_type` chains in the two `__ESBMC_list_at` readers of the same file are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; 157 of the 159 python tests using `.pop(`/`.popitem(` pass, the other two
+(`list_pop11_nondet`, `object-empty-not-found`) need Boolector, which is not built here. Mutation check: negating the
+three tests fails `github_9082_pop_method` and `github_9082_class_value`, so no test was added. Not run: SV-COMP,
+Bitwuzla, the full python label, clang-format 23 (local is 18).
