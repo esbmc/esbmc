@@ -13094,7 +13094,7 @@ a one-character string, and the pool shrunk. No source changed. Not done:
 Bitwuzla, peak RSS, a smaller `MAX_CHUNKS`-sized `chunk_t` to cut the 29k
 assignments, a driver that avoids `delete_deep`, SV-COMP.
 
-### M9 (WI-5, third step) — 2026-12-13, `unordered_multimap` and `unordered_multiset` erased iterators
+### M9 (WI-5, fourth step) — 2026-12-13, `unordered_multimap` and `unordered_multiset` erased iterators
 
 Linux x86-64, Release, Z3, Ubuntu 24.04, LLVM 18, master `f5c08932a`.
 `unordered_multimap` and `unordered_multiset` use the iterator classes of the
