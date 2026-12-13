@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-12):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-13):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -47,7 +47,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-12.
+**Last updated:** 2026-12-13.
 
 ## 1. Goal
 
@@ -654,6 +654,14 @@ ESBMC side first and drops the item if the prize is not there. In order:
    rounds answers every R ≤ B under solver assumptions that switch rounds off.
    **Go** if it decides, within the bound the default's `--context-bound`
    would use, tasks that `--partial-order` times out on.
+
+Done, item 1: `--static-race-check` (`goto-programs/static_race_check.cpp`)
+decides race freedom on the GOTO program before unwinding and prints "no
+data race" or "unknown" with a reason (`static_race_check*`, #11325). On
+the 1227 SV-COMP 2027 `no-data-race` tasks it proves 459 of the 917
+race-free ones, 357 of which ESBMC timed out on, and none of the 310 racy
+ones. The wrapper asks it first on `no-data-race` tasks without a witness
+to validate and answers TRUE only on its "no data race" line (#11328).
 
 Done, item 2: an object whose reads and writes all come from one thread
 gets no reads-from choice and no from-read constraint; each read takes the
