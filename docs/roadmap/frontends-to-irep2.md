@@ -6332,3 +6332,15 @@ Evidence, Z3: unit tests 1058/1058; the 10 python tests whose `test.desc` names 
 python tests matching subscript/index/tuple/list/numpy names passed before the 9-minute cap cut the run (no failure
 seen). Mutation check: inverting the integer test fails `github_4665_fail`, so no test was added. Not run: SV-COMP,
 Bitwuzla, the full python label, clang-format 23 (local is 18; the touched lines are clean under 18).
+
+## 173. The Python dict get/setdefault scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_get` and `handle_dict_setdefault` (`dict_methods.cpp`) pick how to read a `PyObj` value from the result
+type: float, int (signed or unsigned), then bool. In each, the three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`handle_dict_pop` reader is section 172.
+
+Evidence, Z3: unit tests 1058/1058; the 52 python tests matching dict/get/setdefault/optional names pass. Mutation check,
+per site: inverting the three tests in `handle_dict_get` fails `github_9625_get_str{,_fail}` and `github_9625_dict_call`;
+in `handle_dict_setdefault` it fails `dict_setdefault_list`, so no test was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
