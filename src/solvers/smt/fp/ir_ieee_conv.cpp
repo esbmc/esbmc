@@ -87,18 +87,21 @@ void ir_ieee_convt::propagate_nan_pred(smt_astt lhs, smt_astt rhs)
     ir_ieee_nan_map[lhs] = it->second;
 }
 
+// Six times the infinity sentinel: both markers are a third away from twice
+// it.
+static const BigInt six_inf_sentinel =
+  ((power(2, 53) - 1) * power(2, 971) + 1) * 6;
+
 smt_astt ir_ieee_convt::nan_sentinel() const
 {
-  static const std::string val =
-    integer2string(((power(2, 53) - 1) * power(2, 971) + 1) * 6 + 1) + "/3";
+  static const std::string val = integer2string(six_inf_sentinel + 1) + "/3";
   return ctx->mk_smt_real(val);
 }
 
 smt_astt ir_ieee_convt::neg_zero_sentinel() const
 {
   static const std::string val =
-    "-" + integer2string(((power(2, 53) - 1) * power(2, 971) + 1) * 6 + 2) +
-    "/3";
+    "-" + integer2string(six_inf_sentinel + 2) + "/3";
   return ctx->mk_smt_real(val);
 }
 
@@ -153,10 +156,26 @@ smt_astt ir_ieee_convt::arith_operand(const expr2tc &e)
 smt_astt ir_ieee_convt::stored(const expr2tc &e)
 {
   smt_astt a = ctx->convert_ast(e);
-  smt_astt neg_zero = get_neg_zero_pred(a);
-  if (!ctx->ir_ieee || !is_floatbv_type(e->type) || !neg_zero)
+  if (!ctx->ir_ieee || !is_floatbv_type(e->type))
     return a;
-  return ctx->mk_ite(neg_zero, neg_zero_sentinel(), a);
+  smt_astt neg_zero = get_neg_zero_pred(a);
+  return neg_zero ? ctx->mk_ite(neg_zero, neg_zero_sentinel(), a) : a;
+}
+
+void ir_ieee_convt::merge_preds(
+  smt_astt a,
+  smt_astt cond,
+  smt_astt t,
+  smt_astt f)
+{
+  smt_astt no = ctx->mk_smt_bool(false);
+  auto merge = [&](smt_astt pt, smt_astt pf) {
+    return pt || pf ? ctx->mk_ite(cond, pt ? pt : no, pf ? pf : no) : nullptr;
+  };
+  if (smt_astt nan = merge(get_nan_pred(t), get_nan_pred(f)))
+    store_nan_pred(a, nan);
+  if (smt_astt nz = merge(get_neg_zero_pred(t), get_neg_zero_pred(f)))
+    store_neg_zero_pred(a, nz);
 }
 
 void ir_ieee_convt::pop_nan_payloads(unsigned level)

@@ -122,6 +122,10 @@ public:
    *  is read (#11959). */
   smt_astt stored(const expr2tc &e);
 
+  /** Give `a`, the value ite(cond, t, f), the NaN and negative-zero
+   *  predicates of the branch it takes. */
+  void merge_preds(smt_astt a, smt_astt cond, smt_astt t, smt_astt f);
+
   /** Forget the wrappers made at context level `level` or above, whose ASTs
    *  smt_solver_baset::pop_ctx() deletes. */
   void pop_nan_payloads(unsigned level);
@@ -282,6 +286,7 @@ private:
    *  (smt_solver_baset::mk_subnormal_flush) and when a literal
    *  negative-zero float constant is converted
    *  (smt_solver_baset::convert_terminal's constant_floatbv_id case), and
+   *  when a struct member or array element is read (carry_nan_in_value), and
    *  may subsequently be propagated through assignments or wrapper terms;
    *  an absent entry means that no negative-zero metadata is recorded for
    *  the value.
