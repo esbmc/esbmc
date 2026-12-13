@@ -948,43 +948,54 @@ public:
   public:
     int pos;
     const key_type *base;
+    const size_t *live;
 
     const_iterator(const const_iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      live = i.live;
     }
 
     const_iterator(const iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      live = i.live;
     }
 
-    const_iterator(const key_type *bbase, int ppos)
+    const_iterator(const key_type *bbase, int ppos, const size_t *plive = NULL)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
       pos = ppos;
       base = bbase;
+      live = plive;
     }
 
-    const_iterator()
+    const_iterator() : pos(0), base(NULL), live(NULL)
     {
     }
     const_iterator &operator=(const const_iterator &i)
     {
       this->pos = i.pos;
       this->base = i.base;
+      this->live = i.live;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
@@ -995,12 +1006,12 @@ public:
     }
     const_iterator operator++(int b)
     {
-      return const_iterator(base, pos++);
+      return const_iterator(base, pos++, live);
     }
 
     const_iterator operator+(int var)
     {
-      return const_iterator(base, pos + var);
+      return const_iterator(base, pos + var, live);
     }
 
     const_iterator &operator--()
@@ -1010,12 +1021,12 @@ public:
     }
     const_iterator operator--(int b)
     {
-      return const_iterator(base, pos--);
+      return const_iterator(base, pos--, live);
     }
 
     const_iterator operator-(int var)
     {
-      return const_iterator(base, pos - var);
+      return const_iterator(base, pos - var, live);
     }
 
     bool operator==(const const_iterator &it) const
@@ -1298,13 +1309,14 @@ public:
 
   const_iterator begin() const
   {
-    return const_iterator(buf, 0);
+    return const_iterator(buf, 0, &_size);
   }
   const_iterator end() const
   {
     const_iterator buffer;
     buffer.base = buf;
     buffer.pos = _size;
+    buffer.live = &_size;
     return buffer;
   }
 
@@ -1507,7 +1519,7 @@ public:
     for (i = 0; i != _size; i++)
       if (buf[i] == x)
         break;
-    return const_iterator(buf, i);
+    return const_iterator(buf, i, &_size);
   }
 
   size_type count(const key_type &x) const
@@ -1549,7 +1561,7 @@ public:
     {
       if (!rule(buf[i], x))
       {
-        return const_iterator(buf, i);
+        return const_iterator(buf, i, &_size);
       }
     }
     return end();
@@ -1574,7 +1586,7 @@ public:
     {
       if (rule(x, buf[i]))
       {
-        return const_iterator(buf, i);
+        return const_iterator(buf, i, &_size);
       }
     }
     return end();
