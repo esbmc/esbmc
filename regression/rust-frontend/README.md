@@ -30,10 +30,10 @@ To run each fixture with both solvers:
 ```sh
 ESBMC="$PWD/build/src/esbmc/esbmc"
 export LOG_DIR="$(mktemp -d)"
-for solver in bitwuzla z3; do
+for solver in "" --z3; do
   for descriptor in regression/rust-frontend/*/test.desc; do
     name=$(basename "$(dirname "$descriptor")")
-    python3 regression/testing_tool.py --tool="\"$ESBMC\" --$solver" \
+    python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
       --regression=rust-frontend --file="$name" --modes CORE --timeout 45 || exit 1
   done
   grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
@@ -49,23 +49,11 @@ inductive-step solution rather than finish unwinding.
 
 The normal Rust parse lifecycle rejects incompatible verification options,
 including integer/real encoding, depth limits, disabled assertions or unwinding
-assertions, partial loops, isolated k-induction phases and witness validation.
-Mixed-language inputs are not supported. The shared driver
-handles `--preprocess` before language selection: it invokes the C preprocessor
-when the old frontend is enabled and otherwise emits no preprocessed source.
-Neither result is a Rust verification. It also launches `--k-induction-parallel`
-workers before language selection; each worker reaches the Rust option guard
-and is rejected. Neither mode establishes a Rust proof.
+assertions, partial loops, isolated k-induction phases and witness validation;
+each guard has a `reject_*` fixture. Mixed-language inputs are not supported.
+The shared driver handles `--preprocess` before language selection: it invokes
+the C preprocessor when the old frontend is enabled and otherwise emits no
+preprocessed source. Neither result is a Rust verification.
 
-For example, check the guards without interpreting an error as a proof:
-
-```sh
-for flag in --ir --ir-ieee --no-assertions --no-unwinding-assertions \
-            --partial-loops --base-case --forward-condition --inductive-step; do
-  if "$ESBMC" regression/rust-frontend/unsupported_tuple/main.rs "$flag" --z3 \
-      > "$LOG_DIR/rust-flag.log" 2>&1; then
-    echo "Unexpected success for $flag"; exit 1
-  fi
-  grep -F "Rust does not support" "$LOG_DIR/rust-flag.log" || exit 1
-done
-```
+The `Linux / Rust frontend regressions` PR job runs every fixture under both
+solvers.

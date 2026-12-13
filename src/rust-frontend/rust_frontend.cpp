@@ -35,14 +35,17 @@ void lower_mir(void *user, const rust_mirt *mir) noexcept
 
 bool rust_languaget::parse(const std::string &path)
 {
+  // Implying options come first: --ir-ieee sets int-encoding,
+  // --forward-condition no-assertions, --inductive-step
+  // no-unwinding-assertions.
   for (const char *flag :
-       {"int-encoding",
-        "ir-ieee",
+       {"ir-ieee",
+        "forward-condition",
+        "inductive-step",
+        "int-encoding",
         "no-assertions",
         "no-unwinding-assertions",
         "partial-loops",
-        "forward-condition",
-        "inductive-step",
         "k-induction-parallel",
         "validate-correctness-witness",
         "validate-violation-witness",
@@ -88,18 +91,6 @@ bool rust_languaget::parse(const std::string &path)
   catch (const std::exception &e)
   {
     log_error("Rust frontend failed: {}", e.what());
-  }
-  catch (const std::string &e)
-  {
-    log_error("Rust frontend failed: {}", e);
-  }
-  catch (const char *e)
-  {
-    log_error("Rust frontend failed: {}", e);
-  }
-  catch (int)
-  {
-    log_error("Rust frontend conversion failed");
   }
   return true;
 }

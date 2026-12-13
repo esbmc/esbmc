@@ -65,7 +65,7 @@ private:
   type2tc type(rust_typet kind) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
-  expr2tc
+  std::pair<expr2tc, rust_typet>
   expression(const rust_statementt &value, rust_typet destination) const;
   locationt location(size_t line) const;
   void branch(size_t destination, const expr2tc &guard, size_t line);
@@ -128,56 +128,61 @@ convertert::operand(const rust_operandt &value) const
   return {constant(value.type, value.value), value.type};
 }
 
-expr2tc convertert::expression(
+std::pair<expr2tc, rust_typet> convertert::expression(
   const rust_statementt &value,
   rust_typet destination) const
 {
-  const auto op = value.op;
-  if (op == rust_opt::use || op == rust_opt::cast)
+  const auto [lhs, kind] = operand(value.lhs);
+  const auto [rhs, rhs_kind] = operand(value.rhs);
+  const bool same = kind == rhs_kind && kind != rust_typet::unit;
+  const bool integers = same && kind != rust_typet::boolean;
+  const auto boolean = rust_typet::boolean;
+  switch (value.op)
   {
-    const auto arg = operand(value.lhs);
-    if (op == rust_opt::use)
-    {
-      if (arg.second != destination)
-        invalid("assignment type mismatch");
-      return arg.first;
-    }
+  case rust_opt::use:
+    return {lhs, kind};
+  case rust_opt::cast:
     if (
-      arg.second == rust_typet::unit || destination == rust_typet::unit ||
-      destination == rust_typet::boolean)
+      kind == rust_typet::unit || destination == rust_typet::unit ||
+      destination == boolean)
       invalid("unsupported cast");
-    return typecast2tc(type(destination), arg.first);
+    return {typecast2tc(type(destination), lhs), destination};
+  case rust_opt::add:
+    if (!integers)
+      break;
+    return {add2tc(lhs->type, lhs, rhs), kind};
+  case rust_opt::sub:
+    if (!integers)
+      break;
+    return {sub2tc(lhs->type, lhs, rhs), kind};
+  case rust_opt::eq:
+    if (!same)
+      break;
+    return {equality2tc(lhs, rhs), boolean};
+  case rust_opt::ne:
+    if (!same)
+      break;
+    return {notequal2tc(lhs, rhs), boolean};
+  case rust_opt::lt:
+    if (!integers)
+      break;
+    return {lessthan2tc(lhs, rhs), boolean};
+  case rust_opt::le:
+    if (!integers)
+      break;
+    return {lessthanequal2tc(lhs, rhs), boolean};
+  case rust_opt::gt:
+    if (!integers)
+      break;
+    return {greaterthan2tc(lhs, rhs), boolean};
+  case rust_opt::ge:
+    if (!integers)
+      break;
+    return {greaterthanequal2tc(lhs, rhs), boolean};
+  default:
+    invalid("unknown statement");
   }
-  if (op < rust_opt::add || op > rust_opt::ge)
-    invalid("unknown expression");
-  const auto lhs = operand(value.lhs);
-  const auto rhs = operand(value.rhs);
-  if (lhs.second != rhs.second || lhs.second == rust_typet::unit)
-    invalid("binary operand type mismatch");
-  if (op == rust_opt::add || op == rust_opt::sub)
-  {
-    if (lhs.second == rust_typet::boolean || destination != lhs.second)
-      invalid("arithmetic type mismatch");
-    return op == rust_opt::add ? add2tc(lhs.first->type, lhs.first, rhs.first)
-                               : sub2tc(lhs.first->type, lhs.first, rhs.first);
-  }
-  if (destination != rust_typet::boolean)
-    invalid("comparison destination must be bool");
-  if (op == rust_opt::eq)
-    return equality2tc(lhs.first, rhs.first);
-  if (op == rust_opt::ne)
-    return notequal2tc(lhs.first, rhs.first);
-  if (lhs.second == rust_typet::boolean)
-    invalid("unsupported ordered boolean comparison");
-  if (op == rust_opt::lt)
-    return lessthan2tc(lhs.first, rhs.first);
-  if (op == rust_opt::le)
-    return lessthanequal2tc(lhs.first, rhs.first);
-  if (op == rust_opt::gt)
-    return greaterthan2tc(lhs.first, rhs.first);
-  if (op == rust_opt::ge)
-    return greaterthanequal2tc(lhs.first, rhs.first);
-  invalid("unknown expression");
+  invalid("binary operand type mismatch");
 }
 
 locationt convertert::location(size_t line) const
@@ -202,35 +207,27 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
 
 void convertert::statement(const rust_statementt &object)
 {
-  const auto op = object.op;
-  const auto dst = index(object.dst, locals.size());
-  if (op >= rust_opt::use && op <= rust_opt::ge)
+  const auto &dst = locals[index(object.dst, locals.size())];
+  const auto loc = location(object.line);
+  rust_statementt value = object;
+  const localt *overflow = nullptr;
+  switch (object.op)
   {
-    const auto rhs = expression(object, locals[dst].kind);
-    body.push_back(
-      code_assign2tc(locals[dst].symbol, rhs, location(object.line)));
-    return;
+  case rust_opt::checked_add:
+  case rust_opt::checked_sub:
+    value.op =
+      object.op == rust_opt::checked_add ? rust_opt::add : rust_opt::sub;
+    overflow = &locals[index(object.overflow, locals.size())];
+    break;
+  default:
+    break;
   }
-  if (op == rust_opt::checked_add || op == rust_opt::checked_sub)
-  {
-    const auto overflow = index(object.overflow, locals.size());
-    const auto lhs = operand(object.lhs);
-    const auto rhs = operand(object.rhs);
-    if (
-      lhs.second != rhs.second || lhs.second != locals[dst].kind ||
-      lhs.second == rust_typet::unit || lhs.second == rust_typet::boolean ||
-      locals[overflow].kind != rust_typet::boolean)
-      invalid("checked arithmetic type mismatch");
-    const expr2tc result = op == rust_opt::checked_add
-                             ? add2tc(lhs.first->type, lhs.first, rhs.first)
-                             : sub2tc(lhs.first->type, lhs.first, rhs.first);
-    body.push_back(code_assign2tc(
-      locals[overflow].symbol, overflow2tc(result), location(object.line)));
-    body.push_back(
-      code_assign2tc(locals[dst].symbol, result, location(object.line)));
-    return;
-  }
-  invalid("unknown statement");
+  const auto [rhs, kind] = expression(value, dst.kind);
+  if (kind != dst.kind || (overflow && overflow->kind != rust_typet::boolean))
+    invalid("assignment type mismatch");
+  if (overflow)
+    body.push_back(code_assign2tc(overflow->symbol, overflow2tc(rhs), loc));
+  body.push_back(code_assign2tc(dst.symbol, rhs, loc));
 }
 
 void convertert::terminator(const rust_terminatort &object)

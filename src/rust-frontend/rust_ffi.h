@@ -4,37 +4,39 @@
 #include <cstddef>
 #include <cstdint>
 
+// Mirrored in driver.rs: keep the discriminants and the layout asserts below in
+// step with it.
 enum class rust_typet : uint32_t
 {
-  unit,
-  boolean,
-  u8,
-  u16,
-  u32,
-  u64
+  unit = 0,
+  boolean = 1,
+  u8 = 2,
+  u16 = 3,
+  u32 = 4,
+  u64 = 5
 };
 
 enum class rust_opt : uint32_t
 {
-  use,
-  cast,
-  add,
-  sub,
-  eq,
-  ne,
-  lt,
-  le,
-  gt,
-  ge,
-  checked_add,
-  checked_sub,
-  goto_,
-  switch_,
-  return_,
-  panic,
-  assert_,
-  nondet,
-  assume
+  use = 0,
+  cast = 1,
+  add = 2,
+  sub = 3,
+  eq = 4,
+  ne = 5,
+  lt = 6,
+  le = 7,
+  gt = 8,
+  ge = 9,
+  checked_add = 10,
+  checked_sub = 11,
+  goto_ = 12,
+  switch_ = 13,
+  return_ = 14,
+  panic = 15,
+  assert_ = 16,
+  nondet = 17,
+  assume = 18
 };
 
 template <typename T>
@@ -100,6 +102,31 @@ struct rust_mirt
   rust_slicet<rust_localt> locals;
   rust_slicet<rust_blockt> blocks;
 };
+
+static_assert(
+  sizeof(rust_operandt) == 16 && offsetof(rust_operandt, is_local) == 4 &&
+  offsetof(rust_operandt, value) == 8);
+static_assert(sizeof(rust_localt) == 24 && offsetof(rust_localt, name) == 8);
+static_assert(
+  sizeof(rust_statementt) == 64 && offsetof(rust_statementt, line) == 8 &&
+  offsetof(rust_statementt, dst) == 16 &&
+  offsetof(rust_statementt, overflow) == 24 &&
+  offsetof(rust_statementt, lhs) == 32 && offsetof(rust_statementt, rhs) == 48);
+static_assert(
+  sizeof(rust_switch_targett) == 16 &&
+  offsetof(rust_switch_targett, target) == 8);
+static_assert(
+  sizeof(rust_terminatort) == 96 && offsetof(rust_terminatort, line) == 8 &&
+  offsetof(rust_terminatort, dst) == 16 &&
+  offsetof(rust_terminatort, target) == 24 &&
+  offsetof(rust_terminatort, otherwise) == 32 &&
+  offsetof(rust_terminatort, expected) == 40 &&
+  offsetof(rust_terminatort, arg) == 48 &&
+  offsetof(rust_terminatort, message) == 64 &&
+  offsetof(rust_terminatort, targets) == 80);
+static_assert(
+  sizeof(rust_blockt) == 112 && offsetof(rust_blockt, terminator) == 16);
+static_assert(sizeof(rust_mirt) == 32 && offsetof(rust_mirt, blocks) == 16);
 
 // MIR storage is borrowed only for the duration of the callback.
 using rust_mir_callbackt = void (*)(void *, const rust_mirt *) noexcept;

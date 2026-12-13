@@ -38,36 +38,36 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Type {
     #[default]
-    Unit,
-    Boolean,
-    U8,
-    U16,
-    U32,
-    U64,
+    Unit = 0,
+    Boolean = 1,
+    U8 = 2,
+    U16 = 3,
+    U32 = 4,
+    U64 = 5,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
 enum Op {
     #[default]
-    Use,
-    Cast,
-    Add,
-    Sub,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    CheckedAdd,
-    CheckedSub,
-    Goto,
-    Switch,
-    Return,
-    Panic,
-    Assert,
-    Nondet,
-    Assume,
+    Use = 0,
+    Cast = 1,
+    Add = 2,
+    Sub = 3,
+    Eq = 4,
+    Ne = 5,
+    Lt = 6,
+    Le = 7,
+    Gt = 8,
+    Ge = 9,
+    CheckedAdd = 10,
+    CheckedSub = 11,
+    Goto = 12,
+    Switch = 13,
+    Return = 14,
+    Panic = 15,
+    Assert = 16,
+    Nondet = 17,
+    Assume = 18,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -151,6 +151,28 @@ struct FfiMir {
     locals: Slice<FfiLocal>,
     blocks: Slice<FfiBlock>,
 }
+// Mirrors the static_asserts in rust_ffi.h.
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(size_of::<FfiOperand>() == 16);
+    assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
+    assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
+    assert!(size_of::<Statement>() == 64);
+    assert!(offset_of!(Statement, line) == 8 && offset_of!(Statement, dst) == 16);
+    assert!(offset_of!(Statement, overflow) == 24 && offset_of!(Statement, lhs) == 32);
+    assert!(offset_of!(Statement, rhs) == 48);
+    assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
+    assert!(size_of::<FfiTerminator>() == 96);
+    assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
+    assert!(offset_of!(FfiTerminator, target) == 24);
+    assert!(offset_of!(FfiTerminator, otherwise) == 32);
+    assert!(offset_of!(FfiTerminator, expected) == 40);
+    assert!(offset_of!(FfiTerminator, arg) == 48);
+    assert!(offset_of!(FfiTerminator, message) == 64);
+    assert!(offset_of!(FfiTerminator, targets) == 80);
+    assert!(size_of::<FfiBlock>() == 112 && offset_of!(FfiBlock, terminator) == 16);
+    assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, blocks) == 16);
+};
 struct Local {
     ty: Type,
     name: String,
@@ -185,7 +207,7 @@ struct Lower<'a, 'tcx> {
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
-        self.tcx.sess.source_map().lookup_char_pos(span.lo()).line
+        self.tcx.sess.source_map().lookup_char_pos(span.source_callsite().lo()).line
     }
     fn fail<T>(&self, span: rustc_span::Span, what: &str) -> Result<T, String> {
         Err(format!(
@@ -408,6 +430,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
             TerminatorKind::Assert {
                 cond,
                 expected,
+                msg,
                 target,
                 ..
             } => {
@@ -415,7 +438,12 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
                 t.arg = ctx.operand(cond)?;
                 t.expected = u32::from(*expected);
                 t.target = target.as_usize();
-                message = "Rust arithmetic assertion".into();
+                message = match &**msg {
+                    AssertKind::Overflow(BinOp::Add, ..) => "attempt to add with overflow",
+                    AssertKind::Overflow(BinOp::Sub, ..) => "attempt to subtract with overflow",
+                    _ => return ctx.fail(term.source_info.span, "assertion"),
+                }
+                .into();
             }
             TerminatorKind::Call {
                 func,
