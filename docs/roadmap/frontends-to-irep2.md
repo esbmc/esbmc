@@ -6400,3 +6400,20 @@ Evidence, Z3: `--goto-functions-only` output is identical before and after (timi
 caps. Mutation check: dropping the float test at both sites passes the same 58 tests, so no test pins the float arm of
 these sites and none was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18; its
 warnings are on lines this change does not touch).
+
+## 177. The Python complex handler scalar tests read the IREP2 type (2026-12-13)
+
+`complex_handler.cpp` decides whether an operand is a real number (float, signed or unsigned int, bool) in four places:
+the operand promotion to double, `normalize_numeric_expr`, the Python type name used in `TypeError` messages, and the
+`is_real_numeric` lambda of the binary-operator path. The tests now read `is_floatbv_type`, `is_signedbv_type`,
+`is_unsignedbv_type` and `is_bool_type` of one migrated type: the same type ids. A nil type migrates as the empty type,
+which fails every test as the legacy nil did, so an untyped operand is still not treated as numeric. The complex, array
+and `type_to_string` branches are unchanged.
+
+Evidence, Z3: unit tests 1059/1059; `--goto-functions-only` output is identical before and after (temp-dir names aside)
+for `complex_nondet`, `complex_cmath_log` and `complex_cmath_log_errors`; the 7 tests matching
+`complex_(add|mul|sub|div|abs|binop|mixed|real)` pass. In the 120-test `python.*complex` run, `complex_cmath_log`,
+`complex_cmath_log_base` and `complex_cmath_log_errors` fail at the solver time and memory cap here (about 7 GB, no
+output change in the GOTO), so they were not used as evidence. Mutation check: negating the bool test and the
+`normalize_numeric_expr` int test fails `complex_binop_promotion`, so no test was added. Not run: SV-COMP, Bitwuzla, the
+full python label, clang-format 23 (local is 18).
