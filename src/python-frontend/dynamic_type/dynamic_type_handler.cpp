@@ -1928,7 +1928,41 @@ bool dynamic_type_handler::detect_dynamic_return_type(
   const nlohmann::json &function_node) const
 {
   return returns_dynamic_value(function_node, converter_.ast()["body"], 0) ||
-         returns_tagged_value(function_node);
+         returns_tagged_value(function_node) ||
+         returns_divergent_self_attribute(function_node);
+}
+
+// A method returning `self.<attr>` of one kind and a literal or another
+// attribute of another, such as `return self.v` (an int) beside
+// `return "neg"`. Every return must have a known kind.
+bool dynamic_type_handler::returns_divergent_self_attribute(
+  const nlohmann::json &function_node) const
+{
+  const symbolt *tag = converter_.symbol_table().find_symbol(
+    "tag-" + converter_.current_classname());
+  if (tag == nullptr || !tag->get_type().is_struct())
+    return false;
+  const struct_typet &clazz = to_struct_type(tag->get_type());
+  std::vector<nlohmann::json> returns;
+  json_utils::collect_return_values(function_node["body"], returns);
+  std::unordered_set<std::string> kinds;
+  bool reads_attribute = false;
+  for (const auto &value : returns)
+  {
+    const bool self_attr = value.value("_type", "") == "Attribute" &&
+                           value["value"].value("id", "") == "self";
+    const irep_idt attr = self_attr ? value.value("attr", "") : "";
+    if (self_attr && !clazz.has_component(attr))
+      return false;
+    const std::string kind =
+      self_attr ? scalar_kind(clazz.get_component(attr).type())
+                : dynamic_type_detail::classify_literal_value_kind(value);
+    if (kind.empty())
+      return false;
+    kinds.insert(kind);
+    reads_attribute |= self_attr;
+  }
+  return reads_attribute && dynamic_type_detail::kinds_diverge(kinds);
 }
 
 bool dynamic_type_handler::reads_tagged_attribute(

@@ -165,6 +165,8 @@ public:
   /// tagged return type, or an element of a list mixing strs and numbers
   /// (#8921).
   bool returns_tagged_value(const nlohmann::json &function_node) const;
+  bool
+  returns_divergent_self_attribute(const nlohmann::json &function_node) const;
   /// `n.attr`, `n` bound once in @p function_node to an instance of a module
   /// class whose `attr` holds a str or a number by path.
   bool reads_tagged_attribute(
