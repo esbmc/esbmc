@@ -6319,3 +6319,68 @@ empty id, which `migrate_type` throws on where the legacy test returned false.
 Evidence, Z3: unit tests 1058/1058; 161 python tests matching dict/optional names pass. Mutation check: negating the
 signed-int test in each function fails `github_10831_dict_get_attr` and `dict_value_from_list_param_annotated`, so no
 test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 171. The Python scalar-subscript rejection reads the IREP2 type (2026-12-13)
+
+`python_converter::reject_scalar_subscript` (`converter_expr.cpp`) raises `TypeError: '<int|float|bool>' object is not
+subscriptable` for a subscripted scalar. The scalar test and the choice of name (`is_signedbv()`, `is_unsignedbv()`,
+`is_floatbv()`, `is_bool()`) now read `is_bv_type`, `is_floatbv_type` and `is_bool_type` of one `migrate_type(..)`: the
+same type ids. The array/pointer/struct early return stays on the legacy type, so `migrate_type` runs only on the
+remaining types.
+
+Evidence, Z3: unit tests 1058/1058; the 10 python tests whose `test.desc` names "not subscriptable" pass; 123 further
+python tests matching subscript/index/tuple/list/numpy names passed before the 9-minute cap cut the run (no failure
+seen). Mutation check: inverting the integer test fails `github_4665_fail`, so no test was added. Not run: SV-COMP,
+Bitwuzla, the full python label, clang-format 23 (local is 18; the touched lines are clean under 18).
+
+## 172. The Python dict pop/popitem scalar tests read the IREP2 type (2026-12-13)
+
+`retrieve_list_value` (`dict_methods.cpp`), shared by `handle_dict_pop` and `handle_dict_popitem`, picks how to read a
+`PyObj` value from the result type: float, int (signed or unsigned), then bool. The three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`char*` test and the `result_type` chains in the two `__ESBMC_list_at` readers of the same file are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; 157 of the 159 python tests using `.pop(`/`.popitem(` pass, the other two
+(`list_pop11_nondet`, `object-empty-not-found`) need Boolector, which is not built here. Mutation check: negating the
+three tests fails `github_9082_pop_method` and `github_9082_class_value`, so no test was added. Not run: SV-COMP,
+Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 173. The Python dict get/setdefault scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_get` and `handle_dict_setdefault` (`dict_methods.cpp`) pick how to read a `PyObj` value from the result
+type: float, int (signed or unsigned), then bool. In each, the three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`handle_dict_pop` reader is section 172.
+
+Evidence, Z3: unit tests 1058/1058; the 52 python tests matching dict/get/setdefault/optional names pass. Mutation check,
+per site: inverting the three tests in `handle_dict_get` fails `github_9625_get_str{,_fail}` and `github_9625_dict_call`;
+in `handle_dict_setdefault` it fails `dict_setdefault_list`, so no test was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
+
+
+## 174. The Python string-repeat count tests read the IREP2 type (2026-12-13)
+
+`make_repeat_call` (`string_builder.cpp`) casts the repeat count of `str * n` to `long long` unless it is an int. The
+int test and the bool test (`is_signedbv()`, `is_unsignedbv()`, `is_bool()`) now read `is_signedbv_type`,
+`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The bool arm was already
+unreachable, since it sits behind the int test.
+
+Evidence, Z3: unit tests 1058/1058; 25 python tests (the string-repeat set and `github_9337_repeat*`,
+`github_10535_repeat*`) pass. Mutation check: inverting the int test passes the same 25 tests, because casting an int
+count to `long long` is a no-op, so no test can pin this site and none was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
+
+## 175. The Python dict subscript scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_subscript` (`dict_access.cpp`) picks how to read a `PyObj` value from the resolved value type: the
+mixed int/float check, then float, int (signed or unsigned) and bool. The four tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The resolved
+type can still be nil here (no annotation to infer from), and `migrate_type` cannot take a nil type, so a nil type
+migrates as the empty type, which fails every scalar test as the legacy nil did. The pointer, struct and dict tests
+that follow are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; `--goto-functions-only` output is identical before and after for `dict23`,
+`github_8947_nondet_dict_fn_fail` and `github_9625_dict_call`; 531 of the 533 `regression/python/*dict*` tests passed,
+and the other two (`dict23`, `github_8947_nondet_dict_fn_fail`) exceeded the time cap under Z3 here on 4 cores, with the
+same GOTO as before. Mutation check: negating the int, float and bool tests fails `dict1` and `dict3`, so no test was
+added. Not run: SV-COMP, Bitwuzla, clang-format 23 (local is 18).

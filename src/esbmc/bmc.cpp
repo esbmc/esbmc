@@ -752,7 +752,8 @@ void bmct::report_success()
   // Wording deliberately avoids "unwinding assertion loop", which
   // esbmc-wrapper.py's parse_result() matches on (docs/roadmap
   // /goto-symex-verification-plan.md, R28).
-  if (saw_bounded_loop_truncation)
+  // An inductive-step proof covers the paths past the bound (#12006).
+  if (saw_bounded_loop_truncation && !options.get_bool_option("inductive-step"))
     log_warning(
       "the unwinding bound cut a loop short while unwinding checks were "
       "disabled, so paths past the bound were assumed away rather than "
