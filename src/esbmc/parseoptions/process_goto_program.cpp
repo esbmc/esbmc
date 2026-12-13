@@ -42,6 +42,7 @@
 #endif
 #include <goto-programs/goto_loop_simplify.h>
 #include <goto-programs/goto_array_loop_summary.h>
+#include <goto-programs/goto_ensures_loop_summary.h>
 #include <goto-programs/goto_invariant_synthesis.h>
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/abstract-interpretation/interval_analysis.h>
@@ -244,6 +245,15 @@ static std::set<irep_idt> unreported_exceptions(const optionst &options)
 // about the loop the summary removes. A generated test replays the nondet
 // calls the trace records, and the summary removes the ones inside the loop
 // (#10821).
+static void summarize_loops_by_ensures(
+  const cmdlinet &cmdline,
+  goto_functionst &goto_functions,
+  contextt &context)
+{
+  if (cmdline.isset("summarize-loops-by-ensures"))
+    goto_ensures_loop_summary(goto_functions, context);
+}
+
 static bool array_loop_summary_disabled(const cmdlinet &cmdline)
 {
   for (const char *opt :
@@ -581,6 +591,10 @@ bool esbmc_parseoptionst::process_goto_program(
       cmdline.isset("condition-coverage-rm") ||
       cmdline.isset("condition-coverage-claims-rm"))
       remove_unreachable(goto_functions, checks_past_violation);
+
+    // Ahead of the syntactic summary below, which it generalises to bodies
+    // that call functions or write through a pointer.
+    summarize_loops_by_ensures(cmdline, goto_functions, context);
 
     // Before --goto-unwind unrolls the loops, interval analysis and
     // k-induction see them, and goto_check instruments the iteration the
