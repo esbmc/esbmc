@@ -6296,3 +6296,14 @@ Evidence, Z3: unit tests 1058/1058; `math_pow_exact_runtime_edge`, `math_pow_no_
 this change (`origin/master` build), so it is not evidence either way.
 
 Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 169. The Python list-literal int/float classification reads the IREP2 type (2026-12-13)
+
+`python_list::get` (`list_construction.cpp`) classifies each element of a list literal as float, int-like or other, then
+promotes the int-like elements to double in a mixed int/float literal. Both classifications (`is_floatbv()`,
+`is_signedbv() || is_unsignedbv() || is_bool()`) now read `is_floatbv_type`, `is_bv_type` and `is_bool_type` of one
+`migrate_type(..)`: the same type ids.
+
+Evidence, Z3: 53 python tests matching list/float/promotion/mixed names pass. Mutation check: negating the float test and
+the promotion test fails `list_int_float_promotion`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python
+label, clang-format 23 (local is 18).
