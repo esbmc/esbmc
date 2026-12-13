@@ -1514,6 +1514,8 @@ public:
   // Workaround for integer shifts. This is an array of the powers of two,
   // up to 2^64.
   smt_astt int_shift_op_array;
+  /** 2^count under integer encoding, for the shift operators. */
+  smt_astt int_shift_power(const expr2tc &count);
 
 private:
   // A solver's native interface is the solver itself, so only these are freed.

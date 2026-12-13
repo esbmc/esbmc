@@ -181,6 +181,21 @@ void smt_solver_baset::delete_all_asts()
   live_asts.clear();
 }
 
+smt_astt smt_solver_baset::int_shift_power(const expr2tc &count)
+{
+  // The table stops at 2^63, so a constant count uses the exact power
+  // (#11173). A symbolic count keeps the table, whose entries past 63 are
+  // unconstrained: a power of one would be a nonlinear term every shift
+  // carried. So does a negative or huge constant count.
+  if (is_constant_int2t(count))
+  {
+    const BigInt &k = to_constant_int2t(count).value;
+    if (k >= 0 && k <= 65536)
+      return mk_smt_int(power(2, k));
+  }
+  return int_shift_op_array->select(this, count);
+}
+
 void smt_solver_baset::smt_post_init()
 {
   boolean_sort = mk_bool_sort();
@@ -1497,19 +1512,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       args[1] = convert_ast(shift_count(shl.side_1, shl.side_2));
 
     if (int_encoding)
-    {
-      // Raise 2^shift, then multiply first operand by that value. If it's
-      // negative, what to do? FIXME.
-      // The table stops at 2^63; a constant count past it is a real power
-      // (#11173). A symbolic count keeps the table, as a power of one is a
-      // nonlinear term every shift would carry.
-      if (
-        is_constant_int2t(shl.side_2) &&
-        to_constant_int2t(shl.side_2).value >= 64)
-        a = mk_shl(args[0], args[1]);
-      else
-        a = mk_mul(args[0], int_shift_op_array->select(this, shl.side_2));
-    }
+      a = mk_mul(args[0], int_shift_power(shl.side_2));
     else
     {
       a = mk_bvshl(args[0], args[1]);
@@ -1526,9 +1529,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       // Raise 2^shift, then divide first operand by that value. If it's
       // negative, I suspect the correct operation is to latch to -1,
-      smt_astt powval = int_shift_op_array->select(this, ashr.side_2);
-      args[1] = powval;
-      a = mk_div(args[0], args[1]);
+      a = mk_div(args[0], int_shift_power(ashr.side_2));
     }
     else
     {
@@ -1544,11 +1545,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
     if (int_encoding)
     {
-      // Raise 2^shift, then divide first operand by that value. If it's
-      // negative, I suspect the correct operation is to latch to -1,
-      smt_astt powval = int_shift_op_array->select(this, lshr.side_2);
-      args[1] = powval;
-      a = mk_div(args[0], args[1]);
+      a = mk_div(args[0], int_shift_power(lshr.side_2));
     }
     else
     {
