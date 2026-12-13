@@ -6253,3 +6253,35 @@ test negated, the eight `complex_str*` tests still pass, as does `complex(s)` ov
 change that no test can distinguish from its negation is not taken. Same site class as §160 and §162.
 
 Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 166. The Python `divmod` bool-operand widening reads the IREP2 type (2026-12-13)
+
+`python_math::handle_divmod` (`python_math.cpp`) widens a bool dividend or divisor to an int (`divmod(7, True) == (7, 0)`).
+Its two tests (`dividend.type().is_bool()`, `divisor.type().is_bool()`) now read `is_bool_type(migrate_type(..))`: the same
+type id.
+
+The divisor test was already pinned by the `github_10243_bool_divisor*` tests. New `divmod_bool_dividend` (`divmod(True, 2)
+== (0, 1)`) and `divmod_bool_operands_fail` pin the dividend test.
+
+Evidence, Z3: unit tests 1058/1058; 27 python tests matching `divmod|github_10243` pass. Mutation check: negating the
+dividend predicate fails both new tests and three existing ones (`divmod_float`, `divmod_negative_float`,
+`github_10243_bool_divisor`). Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 167. The bounded-math `literal_double` type tests read the IREP2 type; `constant_value` is not migrated (2026-12-13)
+
+`literal_double` (`bounded_math.cpp`), reached from `math.pow` and the other bounded `math.*`/`numpy.*` calls, reads a
+number literal with `is_floatbv()` and `is_signedbv() || is_unsignedbv()`. Both now read `is_floatbv_type`,
+`is_signedbv_type` and `is_unsignedbv_type` of one `migrate_type(..)`: the same type ids.
+
+Mutation check: negating both the float and the integer arm fails `math_pow_exact_runtime_edge`, `math_pow_no_fold_success`,
+`math_pow_runtime_success` and `math_pow_special_edge`, so no test was added.
+
+Not migrated: the same two tests in `constant_value` (the `math.hypot` n-ary fold). With both arms negated, a new test over
+`math.hypot` of int, float and mixed literals (with its `_fail` twin) still gave the same verdicts, so no test can pin it, and
+the test pair was dropped. Same site class as §160 and §162.
+
+Evidence, Z3: unit tests 1058/1058; `math_pow_exact_runtime_edge`, `math_pow_no_fold_success`, `math_pow_runtime_success`,
+`math_pow_special_edge` and `math_pow_cube_fail` pass. `math_pow_domain_fail` did not finish inside 300 s, with or without
+this change (`origin/master` build), so it is not evidence either way.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).

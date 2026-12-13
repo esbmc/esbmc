@@ -174,32 +174,6 @@ UINT_X unsigned_min_xor(UINT_X a, UINT_X b, UINT_X c, UINT_X d)
 }
 
 /**
- * Implementation of the algorithm in Henry S. Warren Jr., "Hacker's Delight",
- * 2003
- * @author Edoardo Manino.
- * @brief Maximum value of ~x given x in [a,b]
- * @param a Min value of variable x
- * @param b Max value of variable x
- */
-UINT_X unsigned_max_not(UINT_X a, UINT_X)
-{
-  return ~a;
-}
-
-/**
- * Implementation of the algorithm in Henry S. Warren Jr., "Hacker's Delight",
- * 2003
- * @author Edoardo Manino.
- * @brief Minimum value of ~x given x in [a,b]
- * @param a Min value of variable x
- * @param b Max value of variable x
- */
-UINT_X unsigned_min_not(UINT_X, UINT_X b)
-{
-  return ~b;
-}
-
-/**
  * Upper bound on interval left shift
  * @author Edoardo Manino.
  * @brief Maximum value of x << y given x in [a,b] and y in [c,d]
@@ -253,44 +227,6 @@ UINT_X unsigned_max_right_shift(UINT_X, UINT_X b, UINT_X c, UINT_X)
 UINT_X unsigned_min_right_shift(UINT_X a, UINT_X, UINT_X, UINT_X d)
 {
   return a >> d;
-}
-
-/**
- * Upper bound on unsigned to unsigned interval truncation
- * @author Edoardo Manino.
- * @brief Maximum value of unsigned truncate(x, n) given n bits and unsigned x
- * in [a,b]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param n Number of bits of the result
- */
-UINT_X unsigned_2_unsigned_max_truncate(UINT_X a, UINT_X b, UINT_X n)
-{
-  // set the n least significant bits to one
-  UINT_X sign_bit = 1 << (n - 1);
-  UINT_X mask = sign_bit | (sign_bit - 1);
-
-  // compute the maximum value of x & mask
-  return unsigned_max_and(a, b, mask, mask);
-}
-
-/**
- * Lower bound on unsigned to unsigned interval truncation
- * @author Edoardo Manino.
- * @brief Minimum value of unsigned truncate(x, n) given n bits and unsigned x
- * in [a,b]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param n Number of bits of the result
- */
-UINT_X unsigned_2_unsigned_min_truncate(UINT_X a, UINT_X b, UINT_X n)
-{
-  // set the n least significant bits to one
-  UINT_X sign_bit = 1 << (n - 1);
-  UINT_X mask = sign_bit | (sign_bit - 1);
-
-  // compute the minimum value of x & mask
-  return unsigned_min_and(a, b, mask, mask);
 }
 
 /**
@@ -620,32 +556,6 @@ INT_X signed_min_xor(INT_X a, INT_X b, INT_X c, INT_X d)
 }
 
 /**
- * Implementation of the algorithm in Henry S. Warren Jr., "Hacker's Delight",
- * 2003
- * @author Edoardo Manino.
- * @brief Maximum value of ~x given x in [a,b], potentially negative
- * @param a Min value of variable x
- * @param b Max value of variable x
- */
-INT_X signed_max_not(INT_X a, INT_X)
-{
-  return ~a;
-}
-
-/**
- * Implementation of the algorithm in Henry S. Warren Jr., "Hacker's Delight",
- * 2003
- * @author Edoardo Manino.
- * @brief Minimum value of ~x given x in [a,b], potentially negative
- * @param a Min value of variable x
- * @param b Max value of variable x
- */
-INT_X signed_min_not(INT_X, INT_X b)
-{
-  return ~b;
-}
-
-/**
  * Upper bound on interval left shift
  * @author Edoardo Manino.
  * @brief Maximum value of x << y given x in [a,b] and y in [c,d], potentially
@@ -715,127 +625,6 @@ INT_X signed_min_right_shift(INT_X a, INT_X, UINT_X c, UINT_X d)
     return a >> d;
   else
     return a >> c;
-}
-
-/**
- * Cast a limited-width unsigned integer to signed integer
- * @author Edoardo Manino.
- * @brief Compute cas(x, n) given an n-bit unsigned input x
- * @param x Value to be converted
- * @param n Number of bits of the result
- */
-INT_X unsigned_2_signed(UINT_X x, UINT_X n)
-{
-  // isolate the sign bit of the truncated output
-  UINT_X sign_bit = 1 << (n - 1);
-
-  // set the n least significant bits to one
-  UINT_X mask = sign_bit | (sign_bit - 1);
-
-  // if the input is positive, just truncate and cast
-  if ((x & sign_bit) == 0)
-    return (INT_X)x & mask;
-
-  // if the input is negative, convert it to positive with relation -x = (~x) +
-  // 1, truncate it, cast it to signed integer and return the negative result
-  INT_X positive_x = (~x & mask) + 1;
-  return -positive_x;
-}
-
-/**
- * Upper bound on unsigned to signed interval truncation
- * @author Edoardo Manino.
- * @brief Maximum value of signed truncate(x, n) given n bits and unsigned x in
- * [a,b]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param n Number of bits of the result
- */
-INT_X unsigned_2_signed_max_truncate(UINT_X a, UINT_X b, UINT_X n)
-{
-  // isolate the sign bit of the truncated output
-  UINT_X sign_bit = 1 << (n - 1);
-
-  // keep the bits of the upper bound that are at least as significant
-  // as the sign bit of the truncated output
-  // e.g. b = 0b01101010 and n = 4 yields cand_bits = 0b01101000
-  UINT_X cand_bits = b & (-sign_bit);
-
-  // isolate the least significant candidate bit
-  // e.g. cand_bits = 0b01101010 yields least_bit = 0b00000010
-  UINT_X least_bit = cand_bits & (-cand_bits);
-
-  // reduce b by removing least_bit and activating all the less significant ones
-  // e.g. b = 0b00101100 and least_bit = 0b00001000 yields alternate_b =
-  // 0b00100111
-  UINT_X alternate_b = (b - least_bit) | (least_bit - 1);
-
-  // reduce b further by setting the sign bit to zero
-  // this operation ensures that the result is positive
-  UINT_X positive_b = alternate_b & ~sign_bit;
-
-  // check if the reduced positive b still belongs to the input interval
-  if (positive_b >= a && positive_b <= b)
-    return unsigned_2_signed(positive_b, n);
-
-  // otherwise, try to use the upper bound (if positive)
-  if ((b & sign_bit) == 0)
-    return unsigned_2_signed(b, n);
-
-  // if we are forced to return a negative number, try to maximize it
-  if (alternate_b >= a && alternate_b <= b)
-    return unsigned_2_signed(alternate_b, n);
-
-  // otherwise, just use the negative upper bound
-  return unsigned_2_signed(b, n);
-}
-
-/**
- * Lower bound on unsigned to signed interval truncation
- * @author Edoardo Manino.
- * @brief Minimum value of signed truncate(x, n) given n bits and unsigned x in
- * [a,b]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param n Number of bits of the result
- */
-INT_X unsigned_2_signed_min_truncate(UINT_X a, UINT_X b, UINT_X n)
-{
-  // isolate the sign bit of the truncated output
-  UINT_X sign_bit = 1 << (n - 1);
-
-  // flip the bits of the upper bound that are at least as significant
-  // as the sign bit of the truncated output
-  // e.g. a = 0b01100010 and n = 4 yields cand_bits = 0b10011000
-  UINT_X cand_bits = ~a & (-sign_bit);
-
-  // isolate the least significant candidate bit
-  // e.g. cand_bits = 0b01101010 yields least_bit = 0b00000010
-  UINT_X least_bit = cand_bits & (-cand_bits);
-
-  // increase a by adding least_bit and removing all the less significant ones
-  // e.g. a = 0b00110100 and least_bit = 0b00001000 yields alternate_a =
-  // 0b00111000
-  UINT_X alternate_a = (a | least_bit) & (-least_bit);
-
-  // increase a further by setting the sign bit to one
-  // this operation ensures that the result is positive
-  UINT_X negative_a = alternate_a | sign_bit;
-
-  // check if the increased negative a still belongs to the input interval
-  if (negative_a >= a && negative_a <= b)
-    return unsigned_2_signed(negative_a, n);
-
-  // otherwise, try to use the lower bound (if negative)
-  if ((a & sign_bit) != 0)
-    return unsigned_2_signed(a, n);
-
-  // if we are forced to return a positive number, try to minimise it
-  if (alternate_a >= a && alternate_a <= b)
-    return unsigned_2_signed(alternate_a, n);
-
-  // otherwise, just use the upper bound
-  return unsigned_2_signed(a, n);
 }
 
 #define UINT_FUNC(FUNC, LHS, RHS)                                              \
