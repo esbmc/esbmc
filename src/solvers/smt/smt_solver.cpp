@@ -329,6 +329,7 @@ void smt_solver_baset::pop_ctx()
   });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
+  ir_ieee_api->pop_nan_payloads(ctx_level);
   std::erase_if(stored_fp_bits, [this](const auto &kv) {
     return kv.second.second >= ctx_level;
   });
@@ -549,17 +550,10 @@ static expr2tc shift_count(const expr2tc &value, const expr2tc &count)
     typecast2tc(type, count));
 }
 
-// Returns true when convert_ast_node() would recurse into expr's operands
-// via the default operand walk. Mirrors the switch in convert_ast_node():
-// vector-typed nodes take dedicated rewrite paths, and the listed expr_ids
-// explicitly skip their operands ("Don't convert their operands"). Keep this
-// in sync with that switch.
-static bool walks_operands(const expr2tc &expr)
+// The expr_ids whose operands convert_ast_node() does not convert up front.
+static bool skips_operand_conversion(expr2t::expr_ids id)
 {
-  if (is_vector_type(expr))
-    return false;
-
-  switch (expr->expr_id)
+  switch (id)
   {
   case expr2t::with_id:
   case expr2t::constant_array_id:
@@ -578,10 +572,18 @@ static bool walks_operands(const expr2tc &expr)
   case expr2t::pointer_object_id:
   case expr2t::pointer_capability_id:
   case expr2t::array_lambda_id:
-    return false;
-  default:
     return true;
+  default:
+    return false;
   }
+}
+
+// Returns true when convert_ast_node() would recurse into expr's operands
+// via the default operand walk. Vector-typed nodes take dedicated rewrite
+// paths.
+static bool walks_operands(const expr2tc &expr)
+{
+  return !is_vector_type(expr) && !skips_operand_conversion(expr->expr_id);
 }
 
 smt_astt smt_solver_baset::convert_ast(const expr2tc &expr)
@@ -815,35 +817,15 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
   std::vector<smt_astt> args;
 
-  switch (expr->expr_id)
-  {
-  case expr2t::with_id:
-  case expr2t::constant_array_id:
-  case expr2t::constant_vector_id:
-  case expr2t::constant_array_of_id:
-  case expr2t::index_id:
-  case expr2t::address_of_id:
-  case expr2t::ieee_add_id:
-  case expr2t::ieee_sub_id:
-  case expr2t::ieee_mul_id:
-  case expr2t::ieee_div_id:
-  case expr2t::ieee_rem_id:
-  case expr2t::ieee_fma_id:
-  case expr2t::ieee_sqrt_id:
-  case expr2t::pointer_offset_id:
-  case expr2t::pointer_object_id:
-  case expr2t::pointer_capability_id:
-  case expr2t::array_lambda_id:
-    break; // Don't convert their operands
-
-  default:
+  if (!skips_operand_conversion(expr->expr_id))
   {
     // Convert all the arguments and store them in 'args'.
     args.reserve(expr->get_num_sub_exprs());
     expr->foreach_operand(
       [this, &args](const expr2tc &e) { args.push_back(convert_ast(e)); });
   }
-  }
+
+  ir_ieee_api->uncarry_compared(expr, args);
 
   smt_astt a;
   switch (expr->expr_id)
@@ -1054,7 +1036,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     assert(is_floatbv_type(expr));
     if (int_encoding)
     {
-      smt_astt operand = convert_ast(to_ieee_sqrt2t(expr).value);
+      smt_astt operand = ir_ieee_api->arith_operand(to_ieee_sqrt2t(expr).value);
       const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
       const expr2tc &rounding_mode = to_ieee_sqrt2t(expr).rounding_mode;
 
@@ -1079,7 +1061,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       // return false; != returns true).
       smt_sortt rs = mk_real_sort();
       smt_astt zero = mk_smt_real("0.0");
-      smt_astt op_nonneg = mk_le(zero, operand);
+      // A NaN operand, also one read back as the NaN sentinel, takes the
+      // NaN branch.
+      smt_astt op_nan = ir_ieee_api->get_nan_pred(operand);
+      smt_astt op_nonneg =
+        mk_not(ir_ieee_api->combine_nan_preds(op_nan, mk_lt(operand, zero)));
 
       smt_astt sqrt_pos = mk_fresh(rs, "ra_sqrt::", nullptr);
       // operand >= 0 → sqrt_pos >= 0
@@ -1120,8 +1106,14 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
           // can make iv.lo slightly negative (by eps_abs) even when the float
           // operand is always non-negative.  sqrt is only defined for x >= 0,
           // so we tighten to max(0, iv.lo) and max(0, iv.hi).
-          smt_astt iv_lo_pos = mk_ite(mk_lt(iv.lo, zero), zero, iv.lo);
-          smt_astt iv_hi_pos = mk_ite(mk_lt(iv.hi, zero), zero, iv.hi);
+          smt_astt iv_lo_pos = mk_ite(
+            ir_ieee_api->combine_nan_preds(op_nan, mk_lt(iv.lo, zero)),
+            zero,
+            iv.lo);
+          smt_astt iv_hi_pos = mk_ite(
+            ir_ieee_api->combine_nan_preds(op_nan, mk_lt(iv.hi, zero)),
+            zero,
+            iv.hi);
 
           smt_astt lo_r = mk_fresh(rs, "ra_sqrt_lo::", nullptr);
           smt_astt hi_r = mk_fresh(rs, "ra_sqrt_hi::", nullptr);
@@ -1156,13 +1148,18 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
             is_constant_floatbv2t(to_ieee_sqrt2t(expr).value)
               ? mk_isint(sqrt_pos)
               : nullptr;
-          smt_astt sqrt_result = mk_ite(
-            op_nonneg,
-            ir_ieee_api->round_to_format(
-              sqrt_pos, sqrt_is_int, {}, fbv_type, rounding_mode),
-            sqrt_nan);
-          smt_astt map_lo = mk_ite(op_nonneg, bounds.first, sqrt_result);
-          smt_astt map_hi = mk_ite(op_nonneg, bounds.second, sqrt_result);
+          smt_astt rounded = ir_ieee_api->round_to_format(
+            sqrt_pos,
+            sqrt_is_int,
+            {},
+            fbv_type,
+            rounding_mode,
+            ir_ieee_api->is_pos_inf_real(operand, fbv_type));
+          smt_astt sqrt_result = mk_ite(op_nonneg, rounded, sqrt_nan);
+          auto [lo_w, hi_w] =
+            ir_ieee_api->widen_to_result(bounds.first, bounds.second, rounded);
+          smt_astt map_lo = mk_ite(op_nonneg, lo_w, sqrt_result);
+          smt_astt map_hi = mk_ite(op_nonneg, hi_w, sqrt_result);
           ir_ieee_api->store_interval(sqrt_result, map_lo, map_hi);
           a = sqrt_result;
           interval_lifted = true;
@@ -2024,6 +2021,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     abort();
   }
 
+  a = ir_ieee_api->carry_nan_in_value(expr, a);
   smt_cache.insert({expr, a, ctx_level});
   return a;
 }

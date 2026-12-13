@@ -6239,3 +6239,17 @@ No existing test reached the refusal with a `signedbv` read. New `github_8418_lo
 Evidence, Z3: unit tests 1058/1058; python tests matching `path_dependent|number_join|8407|8971|8408|8417|11093|9936|8418`
 pass. Mutation check: negating the predicate fails the new test and no other. Not run: SV-COMP, Bitwuzla, the full
 python label.
+## 165. Two Python `str_conv.cpp` int-type tests are not migrated (2026-12-12)
+
+`function_call_expr::handle_int_to_bytes` widens the source value with `!value.type().is_unsignedbv()` and picks the width
+with `is_signedbv() || is_unsignedbv()`. `extract_string_from_symbol` decodes a single constant char with
+`val.is_constant() && val.type().is_signedbv()`. Each maps to `is_unsignedbv_type`/`is_signedbv_type` on
+`migrate_type(..)`, the same type ids.
+
+Not migrated: no test can pin either one. With the `int.to_bytes` guard negated and the width selection negated, the eight
+tests matching `int_to_bytes*` and `python_irep2_adjust_only_to_bytes*` still pass. With the `extract_string_from_symbol`
+test negated, the eight `complex_str*` tests still pass, as does `complex(s)` over a single-char `s = "7"` (the
+`complex()` string path in `builtins.cpp`, the only caller outside `str_conv.cpp` that passes a symbol of that shape). A
+change that no test can distinguish from its negation is not taken. Same site class as §160 and §162.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).

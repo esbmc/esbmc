@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 class smt_solver_baset;
 
@@ -103,6 +104,26 @@ public:
    *  propagate_interval. */
   void propagate_nan_pred(smt_astt lhs, smt_astt rhs);
 
+  /** `a`, the value of the float expression `expr`, with its NaN status
+   *  carried in the value as well: a NaN is ±nan_sentinel. A value read back
+   *  from a struct member or array element has no predicate of its own, so
+   *  its NaN predicate is taken from that value (#11955). */
+  smt_astt carry_nan_in_value(const expr2tc &expr, smt_astt a);
+
+  /** The value of the float expression `e` for an operation whose result a
+   *  NaN operand already makes NaN, so without the wrapper added by
+   *  carry_nan_in_value. */
+  smt_astt arith_operand(const expr2tc &e);
+
+  /** Forget the wrappers made at context level `level` or above, whose ASTs
+   *  smt_solver_baset::pop_ctx() deletes. */
+  void pop_nan_payloads(unsigned level);
+
+  /** Replace the converted operands `args` of a float comparison `expr`
+   *  with their values without NaN carrying: apply_nan_cmp decides a NaN
+   *  operand. */
+  void uncarry_compared(const expr2tc &expr, std::vector<smt_astt> &args) const;
+
   /** Wrap a comparison result with IEEE NaN semantics.
    *  If either operand has a known NaN predicate, returns
    *    ite(nan_pred, is_neq, cmp)
@@ -157,16 +178,30 @@ public:
 
   /** The value of an operation whose exact real result is `exact`: a fresh
    *  real within the rounding enclosure of the subnormal-flushed `exact`, of
-   *  the same sign, and equal to it when it is zero, infinite, the value of
-   *  one of `operands` (negated or not), or an integer in the significand
-   *  range.
-   *  `exact_is_int` (may be nullptr) implies that `exact` is an integer. */
+   *  the same sign, and equal to it when it is zero, the value of one of
+   *  `operands` (negated or not), or an integer in the significand range;
+   *  past the overflow threshold, ±infinity or ±max_normal.
+   *  `exact_is_int` (may be nullptr) implies that `exact` is an integer.
+   *  `pos_inf`/`neg_inf` (may be nullptr) force an infinite result, for an
+   *  infinite operand, which the sentinel encoding does not carry into
+   *  `exact`. */
   smt_astt round_to_format(
     smt_astt exact,
     smt_astt exact_is_int,
     std::initializer_list<smt_astt> operands,
     const floatbv_type2t &fbv_type,
-    const expr2tc &rounding_mode);
+    const expr2tc &rounding_mode,
+    smt_astt pos_inf = nullptr,
+    smt_astt neg_inf = nullptr);
+
+  /** True iff x > max_normal (positive infinity in the real-arithmetic
+   * encoding). */
+  smt_astt is_pos_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
+
+  /** Widen [lo, hi] to hold zero, which mk_subnormal_flush may produce, and
+   *  `result`, which overflow may move past the operand-derived bounds. */
+  std::pair<smt_astt, smt_astt>
+  widen_to_result(smt_astt lo, smt_astt hi, smt_astt result);
 
   /** Interval-lifted RNE enclosure helper.
    *  Input: exact real result and pre-computed interval endpoints [lo_r, hi_r].
@@ -214,9 +249,21 @@ private:
   std::unordered_map<const smt_ast *, ra_interval_t> ir_ra_interval_map;
 
   /** Map from AST pointer to its NaN predicate (a boolean SMT term that is
-   *  true iff the value is NaN).  Only populated for sqrt results where
-   *  the operand may be negative. */
+   *  true iff the value is NaN): for results that may be NaN, nondet floats,
+   *  and every float symbol, struct member and array element, whose
+   *  predicate comes from its value (carry_nan_in_value). */
   std::unordered_map<const smt_ast *, smt_astt> ir_ieee_nan_map;
+
+  /** Each wrapper made by carry_nan_in_value, mapped to the value it wraps
+   *  and the context level it was made at. */
+  std::unordered_map<smt_astt, std::pair<smt_astt, unsigned>> nan_payload;
+
+  /** `a` without the NaN carrying of carry_nan_in_value. */
+  smt_astt payload(smt_astt a) const;
+
+  /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
+   *  double results saturate to, and not dyadic, unlike any float value. */
+  smt_astt nan_sentinel() const;
 
   /** Map from AST pointer to its negative-zero predicate (a boolean SMT
    *  term that is true iff the value stands for IEEE 754 -0.0). Predicates
@@ -250,10 +297,6 @@ private:
   /** Returns the max-normal threshold for the given float precision. */
   smt_astt get_max_normal_real(const floatbv_type2t &fbv_type) const;
 
-  /** True iff x > max_normal (positive infinity in the real-arithmetic
-   * encoding). */
-  smt_astt is_pos_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
-
   /** True iff x < −max_normal (negative infinity in the real-arithmetic
    * encoding). */
   smt_astt is_neg_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
@@ -269,9 +312,16 @@ private:
     const floatbv_type2t &fbv_type,
     const expr2tc &rounding_mode);
 
-  /** Widen [lo, hi] to [min(0,lo), max(0,hi)] so that the zero produced by
-   *  mk_subnormal_flush is always within the stored interval. */
-  std::pair<smt_astt, smt_astt> widen_for_flush(smt_astt lo, smt_astt hi);
+  /** `rounded`, or the overflow value of `exact` in format `to` under `rm`:
+   *  ±infinity, or ±max_normal for a directed mode toward zero. `to_pos_inf`
+   *  and `to_neg_inf` force an infinite result. */
+  smt_astt saturate(
+    smt_astt exact,
+    smt_astt rounded,
+    const floatbv_type2t &to,
+    const expr2tc &rm,
+    smt_astt to_pos_inf,
+    smt_astt to_neg_inf);
 };
 
 #endif /* SOLVERS_SMT_FP_IR_IEEE_CONV_H_ */
