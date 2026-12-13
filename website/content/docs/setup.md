@@ -26,7 +26,8 @@ which Jammy's GCC 11 does not provide.
 brew install esbmc
 ```
 
-This installs `esbmc` together with its bundled SMT solvers (Z3, Bitwuzla).
+This installs `esbmc` together with the Z3 and Bitwuzla SMT solvers, which the
+formula depends on.
 
 ## GitHub Release
 
@@ -34,10 +35,12 @@ You can also download the latest binary for Linux, Windows or macOS from the
 [releases page](https://github.com/esbmc/esbmc/releases), then save and unzip it
 on your disk.
 
-Once unzipped, read the license before running ESBMC. The distribution is split
-into two directories:
+Once unzipped, read the license before running ESBMC. The archive unpacks into a
+`release` directory with a `README` and three subdirectories:
 
-- `bin`: the static ESBMC binary;
+- `bin`: the ESBMC binary (on Windows, `esbmc.exe` and `libz3.dll`);
+- `include`: `esbmc.h`, which gives user-facing names to ESBMC's verification
+  intrinsics for hand-written harnesses;
 - `license`: the ESBMC, Z3, Boolector and Boost licenses.
 
 If you want to use other SMT solvers (e.g. MathSAT, Yices, CVC4), check out the

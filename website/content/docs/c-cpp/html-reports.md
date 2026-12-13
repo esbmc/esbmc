@@ -124,7 +124,7 @@ assert(result != 120)
 ```
 
 ```bash
-esbmc main.py --incremental-bmc --generate-html-report
+esbmc example.py --incremental-bmc --generate-html-report
 ```
 
 ## Technical Notes
