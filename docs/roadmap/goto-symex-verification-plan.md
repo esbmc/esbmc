@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-12, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13009,6 +13009,24 @@ here, or `string_pool` built with a smaller `MAX_CHUNKS` under a
 self-verification macro; neither is done. Not run: Bitwuzla, which loop the
 `--unwind 1` cut hits before the assertion (`--unwinding-assertions` would name
 it), a driver that avoids `delete_deep`, SV-COMP.
+
+### M9 (WI-5, first step) — 2026-12-12, a dereference of an erased `unordered_map` iterator was not checked
+
+Linux x86-64, Release, Z3, build of master `70f4f6c9b`. WI-5's premise needs a
+correction: a rehash does not invalidate references to elements
+([unord.req.general]/9), so only iterators (rehash) and the erased element
+(erase) are at stake. `src/cpp/library/unordered_map` has no `rehash` member
+(`m.rehash(64)` is a parse error) and marks an erased slot in `dead_` without
+checking it on dereference. `it = m.find(1); m.erase(1); it->second` verified
+SUCCESSFUL; the same shape on `std::vector` after `push_back` reports
+`invalidated dynamic object`. The four iterator dereferences now assert that the
+slot is in range and live, so the erased case reports FAILED. Not covered: a
+slot reused by a later insert (the stale iterator then reads the new element),
+`clear()`, and `unordered_multimap`, `set` and `map`, which were not probed.
+`regression/esbmc-cpp/unordered_map/iterator_erased_deref{,_fail}`: the `_fail`
+test reports SUCCESSFUL without the change. 45 of 46 `esbmc-cpp/unordered*`
+tests pass; `copy_move` needs `--bitwuzla`, which this build lacks. Not done:
+Bitwuzla, SV-COMP, `rehash`, the other containers.
 
 ### M9 (R154) — 2026-12-10, R65's `$vector-cmp$` binding
 
