@@ -483,9 +483,11 @@ exprt python_dict_handler::handle_dict_subscript(
   // widen; value equality still holds), mirroring how .values()/dict_eq read a
   // mixed dict. Only literal-built dicts have a values-list in the map; a dict
   // parameter returns an empty id and falls through to the static paths below.
+  const type2tc resolved2 =
+    resolved_type.is_nil() ? get_empty_type() : migrate_type(resolved_type);
   if (
-    resolved_type.is_signedbv() || resolved_type.is_unsignedbv() ||
-    resolved_type.is_floatbv())
+    is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2) ||
+    is_floatbv_type(resolved2))
   {
     const std::string dict_id = dict_expr.is_symbol()
                                   ? dict_expr.identifier().as_string()
@@ -527,7 +529,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle float types
-  if (resolved_type.is_floatbv())
+  if (is_floatbv_type(resolved2))
   {
     exprt value_as_float_ptr =
       build_typecast(obj_value, pointer_typet(resolved_type));
@@ -537,7 +539,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle integer types
-  if (resolved_type.is_signedbv() || resolved_type.is_unsignedbv())
+  if (is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2))
   {
     exprt value_as_int_ptr =
       build_typecast(obj_value, pointer_typet(resolved_type));
@@ -547,7 +549,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle boolean types
-  if (resolved_type.is_bool())
+  if (is_bool_type(resolved2))
   {
     exprt value_as_bool_ptr =
       build_typecast(obj_value, pointer_typet(bool_type()));

@@ -2416,7 +2416,10 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
     ir_ieee_api->assert_symbol_range(name, sym_ast, sym);
 
     if (int_encoding && name.rfind("nondet$symex::nondet", 0) == 0)
+    {
       assert_nondet_float_representable(sym_ast, sym.type);
+      assert_nondet_unsigned_range(sym_ast, sym.type);
+    }
 
     return sym_ast;
   }
@@ -2465,6 +2468,18 @@ void smt_solver_baset::assert_nondet_float_representable(
   // while a math.h isinf() that compares against INFINITY tests
   // |x| == sentinel. Left unconstrained, 0*f was reported non-zero.
   ir_ieee_api->assert_representable_magnitude(sym_ast, fbv_type);
+}
+
+void smt_solver_baset::assert_nondet_unsigned_range(
+  smt_astt sym_ast,
+  const type2tc &type)
+{
+  if (!is_unsignedbv_type(type))
+    return;
+
+  // Under integer encoding an unsigned symbol is an unbounded integer (#12007).
+  assert_ast(mk_ge(sym_ast, mk_smt_int(BigInt(0))));
+  assert_ast(mk_lt(sym_ast, mk_smt_int(BigInt::power2(type->get_width()))));
 }
 
 std::string smt_solver_baset::mk_fresh_name(const std::string &tag)
