@@ -1487,16 +1487,17 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
     // A tuple is stored inline, so its byte width is as static as a scalar's;
     // a nested list or a dict is stored by pointer, where a byte width says
     // nothing about the value and the models must keep their identity paths.
-    if (!(elem_type.is_signedbv() || elem_type.is_unsignedbv() ||
-          elem_type.is_floatbv() || elem_type.is_bool() ||
-          elem_type.is_struct()))
+    const type2tc elem_type2 =
+      elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
+    if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
+          is_floatbv_type(elem_type2) || is_bool_type(elem_type2) ||
+          is_struct_type(elem_type2)))
       return 0;
 
     BigInt entry_width;
     try
     {
-      entry_width =
-        type_byte_size(migrate_type(elem_type), &converter_.name_space());
+      entry_width = type_byte_size(elem_type2, &converter_.name_space());
     }
     catch (const array_type2t::array_size_excp &)
     {
@@ -2032,12 +2033,13 @@ exprt python_list::build_shallow_copy_call(
       // which would otherwise dangle past this statement.
       const typet elem_type =
         converter_.ns.follow(elem_types().last_element_type(src_id));
+      const type2tc elem_type2 =
+        elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
       if (
-        elem_type.is_signedbv() || elem_type.is_unsignedbv() ||
-        elem_type.is_floatbv() || elem_type.is_bool())
+        is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
+        is_floatbv_type(elem_type2) || is_bool_type(elem_type2))
       {
-        elem_size_bytes =
-          type_byte_size(migrate_type(elem_type), &converter_.name_space());
+        elem_size_bytes = type_byte_size(elem_type2, &converter_.name_space());
       }
     }
     int type_flag = 0;

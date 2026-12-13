@@ -6384,3 +6384,19 @@ Evidence, Z3: unit tests 1058/1058; `--goto-functions-only` output is identical 
 and the other two (`dict23`, `github_8947_nondet_dict_fn_fail`) exceeded the time cap under Z3 here on 4 cores, with the
 same GOTO as before. Mutation check: negating the int, float and bool tests fails `dict1` and `dict3`, so no test was
 added. Not run: SV-COMP, Bitwuzla, clang-format 23 (local is 18).
+
+## 176. The Python list element-width scalar tests read the IREP2 type (2026-12-13)
+
+`python_list::uniform_elem_size` and `build_shallow_copy_call` (`list_mutation.cpp`) decide whether a recorded element
+type has a static byte width: signed/unsigned int, float, bool and (in `uniform_elem_size`) struct. Both already
+migrated the type to measure it. The tests now read `is_signedbv_type`, `is_unsignedbv_type`, `is_floatbv_type`,
+`is_bool_type` and `is_struct_type` of that one `type2tc`, which is also what `type_byte_size` receives: the same type
+ids. A nil element type migrates as the empty type, which fails every test as the legacy nil did, so an unrecorded or
+unmeasurable element still leaves the width at 0.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after (timing lines aside) for
+`github_10428_copies`, `github_10023_copy` and `github_10428_nondet`; 58 of 58 tests matching `github_10428`,
+`github_10023`, `list_copy`, `list_concat` and `list_eq` pass. A wider `list` run was cut off by the time and memory
+caps. Mutation check: dropping the float test at both sites passes the same 58 tests, so no test pins the float arm of
+these sites and none was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18; its
+warnings are on lines this change does not touch).
