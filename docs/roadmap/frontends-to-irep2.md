@@ -6319,3 +6319,16 @@ empty id, which `migrate_type` throws on where the legacy test returned false.
 Evidence, Z3: unit tests 1058/1058; 161 python tests matching dict/optional names pass. Mutation check: negating the
 signed-int test in each function fails `github_10831_dict_get_attr` and `dict_value_from_list_param_annotated`, so no
 test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 171. The Python scalar-subscript rejection reads the IREP2 type (2026-12-13)
+
+`python_converter::reject_scalar_subscript` (`converter_expr.cpp`) raises `TypeError: '<int|float|bool>' object is not
+subscriptable` for a subscripted scalar. The scalar test and the choice of name (`is_signedbv()`, `is_unsignedbv()`,
+`is_floatbv()`, `is_bool()`) now read `is_bv_type`, `is_floatbv_type` and `is_bool_type` of one `migrate_type(..)`: the
+same type ids. The array/pointer/struct early return stays on the legacy type, so `migrate_type` runs only on the
+remaining types.
+
+Evidence, Z3: unit tests 1058/1058; the 10 python tests whose `test.desc` names "not subscriptable" pass; 123 further
+python tests matching subscript/index/tuple/list/numpy names passed before the 9-minute cap cut the run (no failure
+seen). Mutation check: inverting the integer test fails `github_4665_fail`, so no test was added. Not run: SV-COMP,
+Bitwuzla, the full python label, clang-format 23 (local is 18; the touched lines are clean under 18).
