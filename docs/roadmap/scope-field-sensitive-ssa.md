@@ -3607,3 +3607,19 @@ unchanged. The three tests now pass `--no-field-sensitive-ssa`.
 Not measured: Z3, k-induction suites, assert-enabled build, trace-text
 classification of the whole suite, `witnesses_validate`, and the 900 s SV-COMP
 run (skipped at the maintainer's request).
+
+### 8.69 Phase 4: k-induction suites under Z3
+
+Build: this branch at `eb39066c89`, RelWithDebInfo, Z3 4.8.12 and Bitwuzla 0.9.0,
+4 cores. Each test ran through `regression/testing_tool.py` with a wrapper that
+appends `--z3`, once with the default (flag on) and once with
+`--no-field-sensitive-ssa`.
+
+| suite | entries | failures, flag on | failures, flag off |
+|---|---|---|---|
+| `regression/k-induction` | 378 | 0 | 0 |
+| `regression/k-induction-parallel` | 81 | 0 | not run |
+
+`Makefile` in the directory listing is not a test and is excluded. The
+C, C++ and Python suites under Z3, the assert-enabled build, trace-text
+classification, `witnesses_validate` and the 900 s SV-COMP run stay open.
