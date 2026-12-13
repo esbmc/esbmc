@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: y != 3
+^\s+x = 9223372036854775807 
+^VERIFICATION FAILED$

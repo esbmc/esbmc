@@ -429,7 +429,8 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
                         let op = match op {
                             BinOp::AddWithOverflow => Op::CheckedAdd,
                             BinOp::SubWithOverflow => Op::CheckedSub,
-                            _ => Op::CheckedMul,
+                            BinOp::MulWithOverflow => Op::CheckedMul,
+                            _ => return ctx.fail(s.source_info.span, "checked arithmetic"),
                         };
                         stmts.push(Statement {
                             op,

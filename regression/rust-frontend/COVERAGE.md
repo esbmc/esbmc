@@ -17,7 +17,7 @@ Feature coverage of the experimental Rust frontend, measured against Kani's
 | `&` `\|` `^` | `bitand2t`/`bitor2t`/`bitxor2t`; `and2t`/`or2t`/`xor2t` on `bool` | supported | `bitwise_*` | |
 | `<<` `>>` | `shl2t`; `ashr2t` signed, `lshr2t` unsigned; amount masked to width | supported | `shift_*` | the mask is MIR semantics; rustc's range assertion runs first, so no fixture can observe it |
 | comparisons, `as` int casts | relational `2t`, `typecast2t` | supported | `signed_cast_*` | |
-| `if`, `while`, `loop`, integer `match` | `code_goto2t`, labels | supported | `match_*`, `signed_match_fail`, `scalar_loop_*` | |
+| `if`, `while`, `loop`, integer `match` | `code_goto2t`, labels | supported | `match_*`, `signed_match_*`, `scalar_loop_*` | |
 | `assert!`, `debug_assert!`, literal `panic!` | `code_assert2t` + `code_assume2t` | supported | | formatted messages rejected |
 | nondet `esbmc::any_<int\|bool>()`, `esbmc::assume` | `gen_nondet`, `code_assume2t` | supported | | |
 | user function calls | none | rejected | `reject_*` | next |
