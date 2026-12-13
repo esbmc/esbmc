@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-13, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-13, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13127,6 +13127,31 @@ the message, so `test.desc` fails on master. `ctest -R 'esbmc-cpp/set|multiset'`
 113 of 113 pass. Not covered: reverse iterators, `multimap`, a slot refilled by
 a later insert, `clear()`. Not done: Bitwuzla, SV-COMP. `std::map`
 `const_iterator` is #12017. Next run: `multimap`, then the reverse iterators.
+
+### M9 (WI-5, ninth step) — 2026-12-13, a dereference of an erased `std::multimap` iterator was not checked
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`f96eeed5c`. `multimap` has its own `iterator` and `const_iterator` in
+`src/cpp/library/map`, so the `map` fix did not reach it: `it = m.find(2);
+m.erase(it); it->second` verified SUCCESSFUL. Both classes now carry the
+pointer to `_size` that `map`'s got, set by `begin` and `end` and copied by
+construction, conversion and assignment, and `*` and `->` assert
+`0 <= pos < *it_size`.
+`regression/esbmc-cpp/multimap/iterator_erased_deref{,_fail}` and
+`const_iterator_erased_deref_fail`: with the library reverted (rebuilt) both
+`_fail` tests report SUCCESSFUL; with it they report FAILED with the message.
+
+`multimap_string_class_bug` stopped failing its expected assertions under the
+change: at `--unwind 3 --no-unwinding-assertions` the larger iterator makes
+`do_memcpy_expression` decline the structural copy in `it++`, so `memcpy` falls
+to `__memcpy_impl`, whose 20-byte loop is cut and the rest of `main` is assumed
+away (verdict SUCCESSFUL, 0 of 87 properties failed). Its `test.desc` now uses
+`--unwind 22`, which gives the same two failed assertions in 3 s and does not
+depend on the cut. Why the structural path declines was not traced. `ctest -R
+esbmc-cpp/multimap`: 50 of 50 pass; the 28 other tests that include
+`multimap` pass. Not covered: reverse iterators, a slot refilled by a later
+insert, `clear()`. Not done: Bitwuzla, SV-COMP. Next run: the reverse
+iterators of `set`, `map`, `multiset` and `multimap`.
 
 ### M9 (WI-4, the vacuous verdicts explained) — 2026-12-13, the cut is `char_traits::length`, and a pool without `get` returns nondet
 
