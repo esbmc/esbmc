@@ -7,7 +7,7 @@ weight: 4
 
 ## Numbers
 
-- By default `int` is a 64-bit bit-vector that wraps silently, so a program whose integers leave the 64-bit range can be reported `VERIFICATION SUCCESSFUL` for a property that fails in CPython. `--ir` and `--ir-ieee` make `int` unbounded but change how `float` is encoded. An integer literal of `2**63` or more is refused in every mode. See [Usage: Integer and float semantics](/docs/python/usage#integer-and-float-semantics).
+- By default `int` is a 64-bit bit-vector that wraps silently, so a program whose integers leave the 64-bit range can be reported `VERIFICATION SUCCESSFUL` for a property that fails in CPython. `--ir` and `--ir-ieee` make `int` unbounded but change how `float` is encoded. An integer literal of `2**63` or more is refused in the default mode; `--ir` and `--ir-ieee` accept it up to 512 bits. See [Usage: Integer and float semantics](/docs/python/usage#integer-and-float-semantics).
 
 ## Control Flow and Loops
 
