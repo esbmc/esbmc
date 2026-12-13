@@ -181,6 +181,21 @@ void smt_solver_baset::delete_all_asts()
   live_asts.clear();
 }
 
+smt_astt smt_solver_baset::int_shift_power(const expr2tc &count)
+{
+  // The table stops at 2^63, so a constant count uses the exact power
+  // (#11173). A symbolic count keeps the table, whose entries past 63 are
+  // unconstrained: a power of one would be a nonlinear term every shift
+  // carried. So does a negative or huge constant count.
+  if (is_constant_int2t(count))
+  {
+    const BigInt &k = to_constant_int2t(count).value;
+    if (k >= 0 && k <= 65536)
+      return mk_smt_int(power(2, k));
+  }
+  return int_shift_op_array->select(this, count);
+}
+
 void smt_solver_baset::smt_post_init()
 {
   boolean_sort = mk_bool_sort();
@@ -1497,19 +1512,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       args[1] = convert_ast(shift_count(shl.side_1, shl.side_2));
 
     if (int_encoding)
-    {
-      // Raise 2^shift, then multiply first operand by that value. If it's
-      // negative, what to do? FIXME.
-      // The table stops at 2^63; a constant count past it is a real power
-      // (#11173). A symbolic count keeps the table, as a power of one is a
-      // nonlinear term every shift would carry.
-      if (
-        is_constant_int2t(shl.side_2) &&
-        to_constant_int2t(shl.side_2).value >= 64)
-        a = mk_shl(args[0], args[1]);
-      else
-        a = mk_mul(args[0], int_shift_op_array->select(this, shl.side_2));
-    }
+      a = mk_mul(args[0], int_shift_power(shl.side_2));
     else
     {
       a = mk_bvshl(args[0], args[1]);
@@ -1526,9 +1529,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       // Raise 2^shift, then divide first operand by that value. If it's
       // negative, I suspect the correct operation is to latch to -1,
-      smt_astt powval = int_shift_op_array->select(this, ashr.side_2);
-      args[1] = powval;
-      a = mk_div(args[0], args[1]);
+      a = mk_div(args[0], int_shift_power(ashr.side_2));
     }
     else
     {
@@ -1544,11 +1545,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
     if (int_encoding)
     {
-      // Raise 2^shift, then divide first operand by that value. If it's
-      // negative, I suspect the correct operation is to latch to -1,
-      smt_astt powval = int_shift_op_array->select(this, lshr.side_2);
-      args[1] = powval;
-      a = mk_div(args[0], args[1]);
+      a = mk_div(args[0], int_shift_power(lshr.side_2));
     }
     else
     {
@@ -2419,7 +2416,10 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
     ir_ieee_api->assert_symbol_range(name, sym_ast, sym);
 
     if (int_encoding && name.rfind("nondet$symex::nondet", 0) == 0)
+    {
       assert_nondet_float_representable(sym_ast, sym.type);
+      assert_nondet_unsigned_range(sym_ast, sym.type);
+    }
 
     return sym_ast;
   }
@@ -2468,6 +2468,18 @@ void smt_solver_baset::assert_nondet_float_representable(
   // while a math.h isinf() that compares against INFINITY tests
   // |x| == sentinel. Left unconstrained, 0*f was reported non-zero.
   ir_ieee_api->assert_representable_magnitude(sym_ast, fbv_type);
+}
+
+void smt_solver_baset::assert_nondet_unsigned_range(
+  smt_astt sym_ast,
+  const type2tc &type)
+{
+  if (!is_unsignedbv_type(type))
+    return;
+
+  // Under integer encoding an unsigned symbol is an unbounded integer (#12007).
+  assert_ast(mk_ge(sym_ast, mk_smt_int(BigInt(0))));
+  assert_ast(mk_lt(sym_ast, mk_smt_int(BigInt::power2(type->get_width()))));
 }
 
 std::string smt_solver_baset::mk_fresh_name(const std::string &tag)

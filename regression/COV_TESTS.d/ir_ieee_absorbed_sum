@@ -1,0 +1,4 @@
+regression/ir-ra/ra-absorbed-sum
+regression/ir-ra/ra-absorbed-sum-fail
+regression/python/ir_ieee_absorbed_sum
+regression/python/ir_ieee_absorbed_sum_fail

@@ -821,6 +821,8 @@ public:
   smt_astt convert_terminal(const expr2tc &expr);
   /** Constrain a nondet float symbol under --ir to values a float can hold. */
   void assert_nondet_float_representable(smt_astt sym_ast, const type2tc &type);
+  /** Constrain a nondet unsigned symbol under --ir to [0, 2^width). */
+  void assert_nondet_unsigned_range(smt_astt sym_ast, const type2tc &type);
 
   /** Flatten pointer arithmetic. When faced with an addition or subtraction
    *  between a pointer and some integer or other pointer, perform whatever
@@ -1514,6 +1516,8 @@ public:
   // Workaround for integer shifts. This is an array of the powers of two,
   // up to 2^64.
   smt_astt int_shift_op_array;
+  /** 2^count under integer encoding, for the shift operators. */
+  smt_astt int_shift_power(const expr2tc &count);
 
 private:
   // A solver's native interface is the solver itself, so only these are freed.

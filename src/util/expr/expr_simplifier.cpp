@@ -4295,15 +4295,19 @@ expr2tc nearbyint2t::do_simplify() const
   if (!is_constant_floatbv2t(from))
     return expr2tc();
 
-  // Constants whose values are unaffected by rounding: NaN propagates,
-  // signed zero stays itself, and +/- inf stays itself for every IEEE
-  // rounding mode. Other finite constants need actual round-to-integral
-  // arithmetic — leave that to the SMT layer for now.
+  // NaN, zeros and infinities are unaffected by rounding in every mode.
   ieee_floatt n = to_constant_floatbv2t(from).value;
   if (n.is_NaN() || n.is_zero() || n.is_infinity())
     return typecast_check_return(type, from);
 
-  return expr2tc();
+  if (!is_constant_int2t(rounding_mode))
+    return expr2tc();
+  const BigInt &mode = to_constant_int2t(rounding_mode).value;
+  if (mode < ieee_floatt::ROUND_TO_EVEN || mode > ieee_floatt::ROUND_TO_ZERO)
+    return expr2tc();
+  n.rounding_mode = static_cast<ieee_floatt::rounding_modet>(mode.to_int64());
+  return typecast_check_return(
+    type, constant_floatbv2tc(n.round_to_integral()));
 }
 
 /// Linearise the constant-indexed rows enclosing @p idx: for `&a[c1]..[cn][e]`

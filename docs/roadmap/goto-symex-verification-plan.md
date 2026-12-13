@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-13, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-13, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13061,6 +13061,72 @@ set` (419 entries) passes; `github_8694_32bit_member_offset` and
 by a later insert (the iterator then reads the new element), `clear()`. Not
 done: Bitwuzla, SV-COMP. Next run: `std::map` (`map` has the same layout), then
 `const_iterator`.
+
+### M9 (WI-5, fifth step) — 2026-12-13, a dereference of an erased `std::map` iterator was not checked
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`23c9879ee`. `std::map` keeps keys and values in two arrays plus `_size`, and
+`erase` shifts the tail left; `map::iterator` caches a copy of the pair, so
+`it = m.find(2); m.erase(it); it->second` read the cached pair and verified
+SUCCESSFUL. `map::iterator` now carries a pointer to the map's `_size`, set by
+`begin`, `end` and `find` and copied by assignment, `++` and `--`; `*` and `->`
+assert `0 <= it_pos < *it_size`, which also rejects `*end()`.
+`regression/esbmc-cpp/map/iterator_erased_deref{,_fail}`: with the library change
+reverted the `_fail` test fails (SUCCESSFUL), with it the test reports
+FAILED on `Dereference of an erased or end iterator`. Not covered, as for `set`:
+an erased element that is not last (the position stays below the size and
+names the shifted-in element), `const_iterator`, the reverse iterators,
+`multimap`, `clear()`. Not done: Bitwuzla, SV-COMP. Next run: `const_iterator`
+for `set` and `map`.
+
+### M9 (WI-5, sixth step) — 2026-12-13, a dereference of an erased `std::set` `const_iterator` was not checked
+
+Linux x86-64, Release, Z3, Ubuntu 24.04, LLVM 18, 4 cores, master `2cb14093f`.
+`set::const_iterator` now carries the pointer to the set's `_size` that
+`iterator` got in the third step; `begin`, `end` and `find` (const) set it, the
+conversion from `iterator` copies it, and `*` and `->` assert `0 <= pos <
+*live`. `regression/esbmc-cpp/set/const_iterator_erased_deref{,_fail}`: the
+`_fail` test reports FAILED with `Dereference of an erased or end iterator`;
+with the library reverted the message is absent (the stale slot is read and
+only `assert(v == 2)` fails), so `test.desc` fails on master. `ctest -R set`:
+all pass except `goto-transcoder/cbmc_dfcc_memset{,_fail}`, which the third
+step records as failing without the change too. Not covered: reverse
+iterators, `multiset` (same shape, own classes), a slot refilled by a later
+insert, `clear()`. Not done: Bitwuzla, SV-COMP. `std::map` is #12010.
+
+### M9 (WI-5, seventh step) — 2026-12-13, a dereference of an erased `std::map` const_iterator was not checked
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`903070498`. `map::const_iterator` had no size pointer, so `cit = m.find(2);
+m.erase(2); cit->second` read the cached pair and verified SUCCESSFUL. It now
+carries `it_size`, set by `begin() const` and `end() const` (and so by `cbegin`,
+`cend`) and copied from `iterator` by the converting constructor, so the
+`const` overloads of `find`, `lower_bound`, `upper_bound` and `equal_range`
+inherit it. `*` and `->` assert `0 <= it_pos < *it_size`, as `iterator` does.
+`regression/esbmc-cpp/map/const_iterator_erased_deref{,_fail}`: with the library
+change reverted the `_fail` test reports SUCCESSFUL, with it FAILED on
+`Dereference of an erased or end iterator`. `ctest -R esbmc-cpp/map/` was cut
+at the 10-minute cap: 37 of 68 entries finished, all passed except
+`map_equal_range`, which needs `--bitwuzla` (not built here); `github_9378`
+alone took 566 s and was excluded from the second run. Not covered: an erased
+element that is not last, the reverse iterators, `multimap`, `clear()`, and
+`set`'s `const_iterator` (#12011). Not done: Bitwuzla, SV-COMP.
+
+### M9 (WI-5, eighth step) — 2026-12-13, a dereference of an erased `std::multiset` iterator was not checked
+
+Linux x86-64, Release, Z3, Ubuntu 24.04, LLVM 18, 4 cores, master `f25a435de`.
+`multiset` is an array and a size with its own `iterator` and `const_iterator`,
+so the set fix did not reach it: `it = s.find(2); s.erase(it); *it` verified
+SUCCESSFUL. Both classes now carry the pointer to `_size` that `set`'s got,
+set by `begin`, `end`, `insert`, `find`, `lower_bound` and `upper_bound` and
+copied by assignment and arithmetic, and `*` and `->` assert `0 <= pos < *live`.
+`regression/esbmc-cpp/set/multiset_iterator_erased_deref{,_fail}` and
+`multiset_const_iterator_erased_deref_fail`: with the library reverted the
+iterator `_fail` test reports SUCCESSFUL; the const one reports FAILED without
+the message, so `test.desc` fails on master. `ctest -R 'esbmc-cpp/set|multiset'`:
+113 of 113 pass. Not covered: reverse iterators, `multimap`, a slot refilled by
+a later insert, `clear()`. Not done: Bitwuzla, SV-COMP. `std::map`
+`const_iterator` is #12017. Next run: `multimap`, then the reverse iterators.
 
 ### M9 (WI-4, the vacuous verdicts explained) — 2026-12-13, the cut is `char_traits::length`, and a pool without `get` returns nondet
 

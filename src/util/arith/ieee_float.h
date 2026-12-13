@@ -221,6 +221,9 @@ public:
   void extract_base2(BigInt &_fraction, BigInt &_exponent) const;
   void extract_base10(BigInt &_fraction, BigInt &_exponent) const;
   BigInt to_integer() const; // this always rounds to zero
+  /// IEEE 754 roundToIntegral under rounding_mode, which must be one of the
+  /// five IEEE modes; a zero result keeps the sign of *this.
+  ieee_floatt round_to_integral() const;
 
   // performs conversion from ieee floating point format
   void change_spec(const ieee_float_spect &dest_spec);
