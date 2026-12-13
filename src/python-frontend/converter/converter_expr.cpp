@@ -380,6 +380,12 @@ exprt python_converter::get_literal(const nlohmann::json &element)
   if (element.contains("_bigint"))
   {
     const std::string &digits = element["_bigint"].get<std::string>();
+    // A tagged literal never fits 64 bits, so this only fires under --ir,
+    // whose wide int type the SMT layer encodes as an unbounded Int.
+    const BigInt value = string2integer(digits);
+    if (
+      python_math::fits_in_width(value, type_handler::python_int_width(), true))
+      return from_integer(value, type_handler::python_int_typet());
     throw python_int_overflow_excp(
       "Python int overflow: literal " + digits +
       " does not fit in 64-bit int. ESBMC approximates Python int as a "
@@ -2361,16 +2367,18 @@ void python_converter::reject_scalar_subscript(
   // a tuple from a Counter.most_common() result and chains a second
   // subscript onto an int).
   if (
-    array_type.is_array() || array_type.is_pointer() ||
-    array_type.is_struct() ||
-    !(array_type.is_signedbv() || array_type.is_unsignedbv() ||
-      array_type.is_floatbv() || array_type.is_bool()))
+    array_type.is_array() || array_type.is_pointer() || array_type.is_struct())
+    return;
+  const type2tc array_type2 = migrate_type(array_type);
+  if (
+    !is_bv_type(array_type2) && !is_floatbv_type(array_type2) &&
+    !is_bool_type(array_type2))
     return;
 
   std::string type_name;
-  if (array_type.is_bool())
+  if (is_bool_type(array_type2))
     type_name = "bool";
-  else if (array_type.is_floatbv())
+  else if (is_floatbv_type(array_type2))
     type_name = "float";
   else
     type_name = "int";
