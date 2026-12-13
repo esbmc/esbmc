@@ -587,9 +587,8 @@ smt_astt smt_solver_baset::mk_subnormal_flush(
   //     always rounded up and away from zero -- only a negative result
   //     can flush to zero.
   //   RDN: mirror of RUP -- only a strictly positive result can flush.
-  //   Unrecognised/symbolic mode: fall back to the magnitude-only
-  //   threshold (may over-flush relative to the true mode, but keeps the
-  //   existing conservative behaviour for this fallback path).
+  //   No mode: no value lies strictly between zero and min_sub.
+  //   Symbolic mode: below min_sub, zero or the value itself (#11956).
   smt_astt half_min_sub = mk_div(min_sub, mk_smt_real("2.0"));
   smt_astt flush;
   if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
@@ -602,8 +601,11 @@ smt_astt smt_solver_baset::mk_subnormal_flush(
     flush = mk_and(mk_lt(r, zero), mk_lt(abs_r, min_sub));
   else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
     flush = mk_and(mk_gt(r, zero), mk_lt(abs_r, min_sub));
-  else
+  else if (is_nil_expr(rounding_mode))
     flush = mk_lt(abs_r, min_sub);
+  else
+    flush = mk_and(
+      mk_lt(abs_r, min_sub), mk_fresh(mk_bool_sort(), "ra_flush_zero::"));
 
   smt_astt result = mk_ite(flush, zero, r);
 

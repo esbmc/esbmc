@@ -1198,6 +1198,10 @@ public:
   /** Round a fixedbv to an integer. */
   smt_astt
   round_fixedbv_to_int(smt_astt a, unsigned int width, unsigned int towidth);
+  /** Whether `rounding_mode`, constant or symbolic, is `m`; false if nil. */
+  smt_astt
+  rounding_mode_is(const expr2tc &rounding_mode, ieee_floatt::rounding_modet m);
+
   /** Round an SMT integer from a \p source_width-bit type to \p fbv_type
    *  under \p rounding_mode, overflowing to the infinity sentinel. Used for
    *  int->fp casts under --ir-ieee. */

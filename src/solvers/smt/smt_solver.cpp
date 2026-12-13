@@ -1081,15 +1081,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       // sqrt is monotone increasing on [0, ∞), so the exact hull is:
       //   lo_r = sqrt(iv.lo),  hi_r = sqrt(iv.hi)
       // Each bound is a fresh real pinned by the same quadratic axiom.
-      // Mode-dispatch follows the same five-case pattern as add/sub/mul/div.
       bool interval_lifted = false;
+      // A symbolic mode would put an Int into the nonlinear sqrt enclosure,
+      // which Z3's QF_NRA fallback declines (#11956).
       if (
-        options.get_bool_option("ir-ieee") &&
-        (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_away(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_zero(rounding_mode)))
+        options.get_bool_option("ir-ieee") && is_constant_int2t(rounding_mode))
       {
         const auto double_spec = ieee_float_spect::double_precision();
         const auto single_spec = ieee_float_spect::single_precision();
@@ -1125,22 +1121,8 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
           // Enclosure is applied to sqrt_pos, not to the final ITE result.
           // The containment assertions (ra_lo <= sqrt_pos <= ra_hi) therefore
           // do not constrain the result when operand < 0.
-          std::pair<smt_astt, smt_astt> bounds;
-          if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rne_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rna_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rup_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rdn_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else
-            bounds = ir_ieee_api->apply_ieee754_rtz_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
+          std::pair<smt_astt, smt_astt> bounds = ir_ieee_api->apply_enclosure(
+            sqrt_pos, lo_r, hi_r, fbv_type, rounding_mode);
 
           // is_int over a symbolic square root stalls Z3, so only a
           // constant operand is checked for a perfect square.
@@ -2693,6 +2675,17 @@ smt_astt smt_solver_baset::round_real_to_int(smt_astt a)
   return mk_ite(is_lt_zero, selected, as_int);
 }
 
+smt_astt smt_solver_baset::rounding_mode_is(
+  const expr2tc &rounding_mode,
+  ieee_floatt::rounding_modet m)
+{
+  if (is_nil_expr(rounding_mode))
+    return mk_smt_bool(false);
+  if (is_constant_int2t(rounding_mode))
+    return mk_smt_bool(to_constant_int2t(rounding_mode).value == BigInt(m));
+  return mk_eq(convert_ast(rounding_mode), mk_smt_int(BigInt(m)));
+}
+
 smt_astt smt_solver_baset::round_int_to_fp(
   smt_astt int_val,
   const floatbv_type2t &fbv_type,
@@ -2716,9 +2709,7 @@ smt_astt smt_solver_baset::round_int_to_fp(
 
   // A symbolic mode (fesetround on some paths) selects among all five.
   auto mode_is = [&](ieee_floatt::rounding_modet m) {
-    if (is_constant_int2t(rounding_mode))
-      return mk_smt_bool(to_constant_int2t(rounding_mode).value == BigInt(m));
-    return mk_eq(convert_ast(rounding_mode), mk_smt_int(BigInt(m)));
+    return rounding_mode_is(rounding_mode, m);
   };
   smt_astt nearest = mk_or(
     mode_is(ieee_floatt::ROUND_TO_EVEN), mode_is(ieee_floatt::ROUND_TO_AWAY));
