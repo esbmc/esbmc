@@ -68,8 +68,15 @@ jobs:
     - uses: actions/checkout@v6
     - name: Install the pinned Rust toolchain
       run: rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
+    # Ubuntu's default LLVM 18 cannot build the 32-bit libc models (_Float16).
+    - name: Install LLVM 22
+      run: |
+        wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
+        echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update
+        sudo apt-get install -y llvm-22 clang-22 libclang-22-dev libclang-cpp22-dev
     - name: Install dependencies and configure a shared build
-      run: ./scripts/build.sh -b Release -S OFF -e OFF deps
+      run: ./scripts/build.sh -b Release -S OFF -c 22 -e OFF deps
     - name: Build ESBMC with the Rust frontend
       run: |
         cmake -S . -B build -DENABLE_RUST_FRONTEND=ON \
