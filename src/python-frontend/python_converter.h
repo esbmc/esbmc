@@ -1113,8 +1113,6 @@ private:
 
   codet convert_expression_to_code(exprt &expr);
 
-  std::string remove_quotes_from_type_string(const std::string &type_string);
-
   bool function_has_missing_return_paths(const nlohmann::json &function_node);
 
   bool function_is_generator(const nlohmann::json &function_node);
@@ -1289,10 +1287,6 @@ private:
   // scalar) to a class-pointer binding. Only those types are widened: a
   // struct-shaped one may already back an expression built elsewhere.
   void retype_placeholder_to_class(symbolt &sym, const typet &new_type);
-
-  exprt resolve_identity_function_call(
-    const exprt &func_expr,
-    const exprt &args_expr);
 
   bool is_identity_function(
     const exprt &func_value,
