@@ -107,13 +107,14 @@ use Z3 when no solver is named, and stop with an error if `--bitwuzla` or
 converted from source rather than loaded precompiled (see
 [Overview](/docs/python/overview#operational-models)).
 
-**Integer literals.** In every mode, an integer literal of `2**63` or more
-stops conversion with `ERROR: Python int overflow: literal ... does not fit in
-64-bit int` ([#4642](https://github.com/esbmc/esbmc/issues/4642) tracks
-arbitrary-precision literals). In the default mode a constant expression that
-folds past that range, such as `3**40` or `2**63`, is refused the same way.
-Under `--ir` and `--ir-ieee` such an expression is accepted, so
-`x: int = 2**64` verifies as in CPython.
+**Integer literals.** In the default mode, an integer literal of `2**63` or
+more, or a constant expression that folds past that range such as `3**40`, stops
+conversion with `ERROR: Python int overflow: ... does not fit in 64-bit int`
+([#4642](https://github.com/esbmc/esbmc/issues/4642) tracks arbitrary-precision
+ints). Under `--ir` and `--ir-ieee` both are accepted up to 512 bits, so
+`x = 18446744073709551616` and `x: int = 2**64` verify as in CPython
+([#12000](https://github.com/esbmc/esbmc/pull/12000)); a wider value, such as
+`2**1000`, is refused with the same error.
 
 **What each mode gets wrong.** Constant float expressions are folded with IEEE
 754 double semantics in all three modes, so `0.1 + 0.2 == 0.30000000000000004`
