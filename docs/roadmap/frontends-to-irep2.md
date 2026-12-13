@@ -6369,3 +6369,18 @@ Evidence, Z3: unit tests 1058/1058; 25 python tests (the string-repeat set and `
 `github_10535_repeat*`) pass. Mutation check: inverting the int test passes the same 25 tests, because casting an int
 count to `long long` is a no-op, so no test can pin this site and none was added. Not run: SV-COMP, Bitwuzla, the full
 python label, clang-format 23 (local is 18).
+
+## 175. The Python dict subscript scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_subscript` (`dict_access.cpp`) picks how to read a `PyObj` value from the resolved value type: the
+mixed int/float check, then float, int (signed or unsigned) and bool. The four tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The resolved
+type can still be nil here (no annotation to infer from), and `migrate_type` cannot take a nil type, so a nil type
+migrates as the empty type, which fails every scalar test as the legacy nil did. The pointer, struct and dict tests
+that follow are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; `--goto-functions-only` output is identical before and after for `dict23`,
+`github_8947_nondet_dict_fn_fail` and `github_9625_dict_call`; 531 of the 533 `regression/python/*dict*` tests passed,
+and the other two (`dict23`, `github_8947_nondet_dict_fn_fail`) exceeded the time cap under Z3 here on 4 cores, with the
+same GOTO as before. Mutation check: negating the int, float and bool tests fails `dict1` and `dict3`, so no test was
+added. Not run: SV-COMP, Bitwuzla, clang-format 23 (local is 18).
