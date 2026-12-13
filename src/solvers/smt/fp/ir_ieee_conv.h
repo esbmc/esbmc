@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 class smt_solver_baset;
 
@@ -102,6 +103,26 @@ public:
    *  Called from smt_solver_baset::convert_assign alongside
    *  propagate_interval. */
   void propagate_nan_pred(smt_astt lhs, smt_astt rhs);
+
+  /** `a`, the value of the float expression `expr`, with its NaN status
+   *  carried in the value as well: a NaN is ±nan_sentinel. A value read back
+   *  from a struct member or array element has no predicate of its own, so
+   *  its NaN predicate is taken from that value (#11955). */
+  smt_astt carry_nan_in_value(const expr2tc &expr, smt_astt a);
+
+  /** The value of the float expression `e` for an operation whose result a
+   *  NaN operand already makes NaN, so without the wrapper added by
+   *  carry_nan_in_value. */
+  smt_astt arith_operand(const expr2tc &e);
+
+  /** Forget the wrappers made at context level `level` or above, whose ASTs
+   *  smt_solver_baset::pop_ctx() deletes. */
+  void pop_nan_payloads(unsigned level);
+
+  /** Replace the converted operands `args` of a float comparison `expr`
+   *  with their values without NaN carrying: apply_nan_cmp decides a NaN
+   *  operand. */
+  void uncarry_compared(const expr2tc &expr, std::vector<smt_astt> &args) const;
 
   /** Wrap a comparison result with IEEE NaN semantics.
    *  If either operand has a known NaN predicate, returns
@@ -228,9 +249,21 @@ private:
   std::unordered_map<const smt_ast *, ra_interval_t> ir_ra_interval_map;
 
   /** Map from AST pointer to its NaN predicate (a boolean SMT term that is
-   *  true iff the value is NaN).  Only populated for sqrt results where
-   *  the operand may be negative. */
+   *  true iff the value is NaN): for results that may be NaN, nondet floats,
+   *  and every float symbol, struct member and array element, whose
+   *  predicate comes from its value (carry_nan_in_value). */
   std::unordered_map<const smt_ast *, smt_astt> ir_ieee_nan_map;
+
+  /** Each wrapper made by carry_nan_in_value, mapped to the value it wraps
+   *  and the context level it was made at. */
+  std::unordered_map<smt_astt, std::pair<smt_astt, unsigned>> nan_payload;
+
+  /** `a` without the NaN carrying of carry_nan_in_value. */
+  smt_astt payload(smt_astt a) const;
+
+  /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
+   *  double results saturate to, and not dyadic, unlike any float value. */
+  smt_astt nan_sentinel() const;
 
   /** Map from AST pointer to its negative-zero predicate (a boolean SMT
    *  term that is true iff the value stands for IEEE 754 -0.0). Predicates

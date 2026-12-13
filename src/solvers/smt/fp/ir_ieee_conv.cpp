@@ -4,6 +4,7 @@
 #include <irep2/irep2_type.h>
 #include <util/arith/ieee_float.h>
 #include <util/arith/arith_tools.h>
+#include <irep2/irep2_utils.h>
 
 ir_ieee_convt::ir_ieee_convt(smt_solver_baset *ctx) : ctx(ctx)
 {
@@ -84,6 +85,72 @@ void ir_ieee_convt::propagate_nan_pred(smt_astt lhs, smt_astt rhs)
   auto it = ir_ieee_nan_map.find(rhs);
   if (it != ir_ieee_nan_map.end())
     ir_ieee_nan_map[lhs] = it->second;
+}
+
+smt_astt ir_ieee_convt::nan_sentinel() const
+{
+  static const std::string val =
+    integer2string(((power(2, 53) - 1) * power(2, 971) + 1) * 6 + 1) + "/3";
+  return ctx->mk_smt_real(val);
+}
+
+smt_astt ir_ieee_convt::carry_nan_in_value(const expr2tc &expr, smt_astt a)
+{
+  if (!ctx->ir_ieee || !is_floatbv_type(expr->type) || nan_payload.count(a))
+    return a;
+
+  smt_astt nan_p = get_nan_pred(a);
+  if (!nan_p)
+  {
+    if (is_symbol2t(expr) || is_member2t(expr) || is_index2t(expr))
+    {
+      smt_astt n = nan_sentinel();
+      store_nan_pred(
+        a,
+        ctx->mk_or(
+          ctx->mk_eq(a, n),
+          ctx->mk_eq(a, ctx->mk_sub(ctx->get_zero_real(), n))));
+    }
+    return a;
+  }
+
+  smt_astt n = nan_sentinel();
+  smt_astt carried = ctx->mk_ite(nan_p, n, a);
+  auto [lo, hi] = get_interval(a);
+  store_interval(carried, ctx->mk_ite(nan_p, n, lo), ctx->mk_ite(nan_p, n, hi));
+  store_nan_pred(carried, nan_p);
+  if (smt_astt neg_zero = get_neg_zero_pred(a))
+    store_neg_zero_pred(carried, ctx->mk_and(ctx->mk_not(nan_p), neg_zero));
+  nan_payload.emplace(carried, std::make_pair(a, ctx->ctx_level));
+  return carried;
+}
+
+smt_astt ir_ieee_convt::payload(smt_astt a) const
+{
+  auto it = nan_payload.find(a);
+  return it == nan_payload.end() ? a : it->second.first;
+}
+
+smt_astt ir_ieee_convt::arith_operand(const expr2tc &e)
+{
+  return payload(ctx->convert_ast(e));
+}
+
+void ir_ieee_convt::pop_nan_payloads(unsigned level)
+{
+  std::erase_if(
+    nan_payload, [level](const auto &kv) { return kv.second.second >= level; });
+}
+
+void ir_ieee_convt::uncarry_compared(
+  const expr2tc &expr,
+  std::vector<smt_astt> &args) const
+{
+  if (
+    ctx->ir_ieee && is_comparison_expr(expr) &&
+    is_floatbv_type(*expr->get_sub_expr(0)))
+    for (smt_astt &arg : args)
+      arg = payload(arg);
 }
 
 void ir_ieee_convt::store_neg_zero_pred(smt_astt t, smt_astt neg_zero_pred)
@@ -670,8 +737,8 @@ smt_astt ir_ieee_convt::encode_fp_narrowing(const typecast2t &cast)
 
 smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
 {
-  smt_astt side1 = ctx->convert_ast(to_ieee_add2t(expr).side_1);
-  smt_astt side2 = ctx->convert_ast(to_ieee_add2t(expr).side_2);
+  smt_astt side1 = arith_operand(to_ieee_add2t(expr).side_1);
+  smt_astt side2 = arith_operand(to_ieee_add2t(expr).side_2);
   smt_astt real_result = ctx->mk_add(side1, side2);
   const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
   const expr2tc &rounding_mode = to_ieee_add2t(expr).rounding_mode;
@@ -718,8 +785,8 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
 
 smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
 {
-  smt_astt side1 = ctx->convert_ast(to_ieee_sub2t(expr).side_1);
-  smt_astt side2 = ctx->convert_ast(to_ieee_sub2t(expr).side_2);
+  smt_astt side1 = arith_operand(to_ieee_sub2t(expr).side_1);
+  smt_astt side2 = arith_operand(to_ieee_sub2t(expr).side_2);
   smt_astt real_result = ctx->mk_sub(side1, side2);
   const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
   const expr2tc &rounding_mode = to_ieee_sub2t(expr).rounding_mode;
@@ -766,8 +833,8 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
 
 smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
 {
-  smt_astt side1 = ctx->convert_ast(to_ieee_mul2t(expr).side_1);
-  smt_astt side2 = ctx->convert_ast(to_ieee_mul2t(expr).side_2);
+  smt_astt side1 = arith_operand(to_ieee_mul2t(expr).side_1);
+  smt_astt side2 = arith_operand(to_ieee_mul2t(expr).side_2);
   smt_astt real_result = ctx->mk_mul(side1, side2);
   smt_astt zero = ctx->mk_smt_real("0.0");
   smt_astt operand_is_zero =
@@ -856,8 +923,8 @@ smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
 
 smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
 {
-  smt_astt side1 = ctx->convert_ast(to_ieee_div2t(expr).side_1);
-  smt_astt side2 = ctx->convert_ast(to_ieee_div2t(expr).side_2);
+  smt_astt side1 = arith_operand(to_ieee_div2t(expr).side_1);
+  smt_astt side2 = arith_operand(to_ieee_div2t(expr).side_2);
   smt_astt zero = ctx->get_zero_real();
   smt_astt div_by_zero = ctx->mk_eq(side2, zero);
   const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
@@ -990,9 +1057,9 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
 
 smt_astt ir_ieee_convt::encode_ieee_fma(const expr2tc &expr)
 {
-  smt_astt val1 = ctx->convert_ast(to_ieee_fma2t(expr).value_1);
-  smt_astt val2 = ctx->convert_ast(to_ieee_fma2t(expr).value_2);
-  smt_astt val3 = ctx->convert_ast(to_ieee_fma2t(expr).value_3);
+  smt_astt val1 = arith_operand(to_ieee_fma2t(expr).value_1);
+  smt_astt val2 = arith_operand(to_ieee_fma2t(expr).value_2);
+  smt_astt val3 = arith_operand(to_ieee_fma2t(expr).value_3);
   smt_astt intermediate = ctx->mk_mul(val1, val2);
   smt_astt real_result = ctx->mk_add(intermediate, val3);
   const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
@@ -1104,8 +1171,8 @@ smt_astt ir_ieee_convt::encode_ieee_fma(const expr2tc &expr)
 
 smt_astt ir_ieee_convt::encode_ieee_rem(const expr2tc &expr)
 {
-  smt_astt x = ctx->convert_ast(to_ieee_rem2t(expr).side_1);
-  smt_astt y = ctx->convert_ast(to_ieee_rem2t(expr).side_2);
+  smt_astt x = arith_operand(to_ieee_rem2t(expr).side_1);
+  smt_astt y = arith_operand(to_ieee_rem2t(expr).side_2);
   smt_astt zero = ctx->get_zero_real();
   const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
 

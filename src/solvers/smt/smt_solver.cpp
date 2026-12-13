@@ -329,6 +329,7 @@ void smt_solver_baset::pop_ctx()
   });
   std::erase_if(
     fp_bits, [this](const auto &kv) { return kv.second.second >= ctx_level; });
+  ir_ieee_api->pop_nan_payloads(ctx_level);
   std::erase_if(stored_fp_bits, [this](const auto &kv) {
     return kv.second.second >= ctx_level;
   });
@@ -824,6 +825,8 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       [this, &args](const expr2tc &e) { args.push_back(convert_ast(e)); });
   }
 
+  ir_ieee_api->uncarry_compared(expr, args);
+
   smt_astt a;
   switch (expr->expr_id)
   {
@@ -1033,7 +1036,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     assert(is_floatbv_type(expr));
     if (int_encoding)
     {
-      smt_astt operand = convert_ast(to_ieee_sqrt2t(expr).value);
+      smt_astt operand = ir_ieee_api->arith_operand(to_ieee_sqrt2t(expr).value);
       const floatbv_type2t &fbv_type = to_floatbv_type(expr->type);
       const expr2tc &rounding_mode = to_ieee_sqrt2t(expr).rounding_mode;
 
@@ -1058,7 +1061,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       // return false; != returns true).
       smt_sortt rs = mk_real_sort();
       smt_astt zero = mk_smt_real("0.0");
-      smt_astt op_nonneg = mk_le(zero, operand);
+      // A NaN operand, also one read back as the NaN sentinel, takes the
+      // NaN branch.
+      smt_astt op_nan = ir_ieee_api->get_nan_pred(operand);
+      smt_astt op_nonneg =
+        mk_not(ir_ieee_api->combine_nan_preds(op_nan, mk_lt(operand, zero)));
 
       smt_astt sqrt_pos = mk_fresh(rs, "ra_sqrt::", nullptr);
       // operand >= 0 → sqrt_pos >= 0
@@ -1099,8 +1106,14 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
           // can make iv.lo slightly negative (by eps_abs) even when the float
           // operand is always non-negative.  sqrt is only defined for x >= 0,
           // so we tighten to max(0, iv.lo) and max(0, iv.hi).
-          smt_astt iv_lo_pos = mk_ite(mk_lt(iv.lo, zero), zero, iv.lo);
-          smt_astt iv_hi_pos = mk_ite(mk_lt(iv.hi, zero), zero, iv.hi);
+          smt_astt iv_lo_pos = mk_ite(
+            ir_ieee_api->combine_nan_preds(op_nan, mk_lt(iv.lo, zero)),
+            zero,
+            iv.lo);
+          smt_astt iv_hi_pos = mk_ite(
+            ir_ieee_api->combine_nan_preds(op_nan, mk_lt(iv.hi, zero)),
+            zero,
+            iv.hi);
 
           smt_astt lo_r = mk_fresh(rs, "ra_sqrt_lo::", nullptr);
           smt_astt hi_r = mk_fresh(rs, "ra_sqrt_hi::", nullptr);
@@ -2008,6 +2021,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     abort();
   }
 
+  a = ir_ieee_api->carry_nan_in_value(expr, a);
   smt_cache.insert({expr, a, ctx_level});
   return a;
 }
