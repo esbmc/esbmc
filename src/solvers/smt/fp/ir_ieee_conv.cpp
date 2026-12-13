@@ -168,14 +168,15 @@ void ir_ieee_convt::merge_preds(
   smt_astt t,
   smt_astt f)
 {
-  smt_astt no = ctx->mk_smt_bool(false);
-  auto merge = [&](smt_astt pt, smt_astt pf) {
-    return pt || pf ? ctx->mk_ite(cond, pt ? pt : no, pf ? pf : no) : nullptr;
+  auto or_false = [this](smt_astt p) {
+    return p ? p : ctx->mk_smt_bool(false);
   };
-  if (smt_astt nan = merge(get_nan_pred(t), get_nan_pred(f)))
-    store_nan_pred(a, nan);
-  if (smt_astt nz = merge(get_neg_zero_pred(t), get_neg_zero_pred(f)))
-    store_neg_zero_pred(a, nz);
+  smt_astt nan_t = get_nan_pred(t), nan_f = get_nan_pred(f);
+  if (nan_t || nan_f)
+    store_nan_pred(a, ctx->mk_ite(cond, or_false(nan_t), or_false(nan_f)));
+  smt_astt nz_t = get_neg_zero_pred(t), nz_f = get_neg_zero_pred(f);
+  if (nz_t || nz_f)
+    store_neg_zero_pred(a, ctx->mk_ite(cond, or_false(nz_t), or_false(nz_f)));
 }
 
 void ir_ieee_convt::pop_nan_payloads(unsigned level)
