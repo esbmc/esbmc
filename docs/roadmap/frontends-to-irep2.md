@@ -6267,7 +6267,18 @@ Evidence, Z3: unit tests 1058/1058; 27 python tests matching `divmod|github_1024
 dividend predicate fails both new tests and three existing ones (`divmod_float`, `divmod_negative_float`,
 `github_10243_bool_divisor`). Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
 
-## 167. The bounded-math `literal_double` type tests read the IREP2 type; `constant_value` is not migrated (2026-12-13)
+## 167. The Python `--function` harness scalar-pointee test reads the IREP2 type (2026-12-13)
+
+`python_converter` builds the `--function` harness argument for a bytes or list parameter, which decays to a pointer to a
+scalar element, as a nondet-length static array. The test for that shape (`is_pointer()` with a `signedbv`, `unsignedbv`,
+`bool` or `floatbv` subtype) now reads `is_pointer_type(..)` and `is_bv_type`/`is_bool_type`/`is_floatbv_type` of the
+pointee of one `migrate_type(..)`: the same type ids.
+
+Evidence, Z3: unit tests 1058/1058; the 10 python tests matching `bytes_param_harness|harness_bytes_param|function-option|
+github_5658` pass. Mutation check: negating the pointee test fails `bytes_param_harness_backing`, `github_5658` and
+`harness_bytes_param_len_bound`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23
+(local is 18).
+## 168. The bounded-math `literal_double` type tests read the IREP2 type; `constant_value` is not migrated (2026-12-13)
 
 `literal_double` (`bounded_math.cpp`), reached from `math.pow` and the other bounded `math.*`/`numpy.*` calls, reads a
 number literal with `is_floatbv()` and `is_signedbv() || is_unsignedbv()`. Both now read `is_floatbv_type`,

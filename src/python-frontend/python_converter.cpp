@@ -1009,11 +1009,14 @@ void python_converter::convert()
     for (const code_typet::argumentt &arg : arguments)
     {
       const typet &arg_type = arg.type();
-      const bool is_scalar_pointee =
-        arg_type.is_pointer() &&
-        (arg_type.subtype().is_signedbv() ||
-         arg_type.subtype().is_unsignedbv() || arg_type.subtype().is_bool() ||
-         arg_type.subtype().is_floatbv());
+      const type2tc arg_type2 = migrate_type(arg_type);
+      bool is_scalar_pointee = false;
+      if (is_pointer_type(arg_type2))
+      {
+        const type2tc &pointee = to_pointer_type(arg_type2).subtype;
+        is_scalar_pointee = is_bv_type(pointee) || is_bool_type(pointee) ||
+                            is_floatbv_type(pointee);
+      }
 
       if (is_scalar_pointee)
       {
