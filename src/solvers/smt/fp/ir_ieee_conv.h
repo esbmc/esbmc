@@ -172,6 +172,16 @@ public:
   /** True iff the real t stands for a negative value, -0.0 included. */
   smt_astt is_negative(smt_astt t) const;
 
+  /** Under round-to-nearest, `result` = a + b (a - b if `negate_b`) is the
+   *  operand whose half ulp the other is below. */
+  void assert_absorbed_sum(
+    smt_astt result,
+    smt_astt a,
+    smt_astt b,
+    bool negate_b,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode);
+
   /** Record on `result` the sign of an exact zero sum of addends whose signs
    *  are `a_neg` and `b_neg` (IEEE 754-2019 6.3). */
   void store_zero_sum_sign(
