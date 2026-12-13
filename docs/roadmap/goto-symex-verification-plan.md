@@ -13062,7 +13062,7 @@ by a later insert (the iterator then reads the new element), `clear()`. Not
 done: Bitwuzla, SV-COMP. Next run: `std::map` (`map` has the same layout), then
 `const_iterator`.
 
-### M9 (WI-5, fourth step) — 2026-12-13, a dereference of an erased `std::map` iterator was not checked
+### M9 (WI-5, fifth step) — 2026-12-13, a dereference of an erased `std::map` iterator was not checked
 
 Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
 `23c9879ee`. `std::map` keeps keys and values in two arrays plus `_size`, and
