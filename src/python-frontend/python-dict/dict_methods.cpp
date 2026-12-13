@@ -658,13 +658,14 @@ static exprt retrieve_list_value(
 {
   if (result_type.is_pointer() && result_type.subtype() == char_type())
     return build_typecast(obj_value, gen_pointer_type(char_type()));
-  if (result_type.is_floatbv())
+  const type2tc result2 = migrate_type(result_type);
+  if (is_floatbv_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(result_type)), result_type);
-  if (result_type.is_signedbv() || result_type.is_unsignedbv())
+  if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(result_type)), result_type);
-  if (result_type.is_bool())
+  if (is_bool_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(bool_type())), bool_type());
   const exprt struct_value = handler.read_struct_value(obj_value, result_type);
