@@ -227,6 +227,38 @@ void ir_ieee_convt::store_zero_sign(
       flip ? ctx->mk_not(negative) : negative));
 }
 
+void ir_ieee_convt::assert_absorbed_sum(
+  smt_astt result,
+  smt_astt a,
+  smt_astt b,
+  bool negate_b,
+  const floatbv_type2t &fbv_type,
+  const expr2tc &rounding_mode)
+{
+  // |y| < |x| * 2^-(f+2) is below half an ulp of x, so a round-to-nearest sum
+  // is x itself.
+  smt_astt nearest = ctx->mk_or(
+    ctx->rounding_mode_is(rounding_mode, ieee_floatt::ROUND_TO_EVEN),
+    ctx->rounding_mode_is(rounding_mode, ieee_floatt::ROUND_TO_AWAY));
+  smt_astt zero = ctx->get_zero_real();
+  smt_astt scale =
+    ctx->mk_smt_real(integer2string(power(2, fbv_type.fraction + 2)));
+  auto abs = [&](smt_astt x) {
+    return ctx->mk_ite(ctx->mk_lt(x, zero), ctx->mk_sub(zero, x), x);
+  };
+  auto absorbs = [&](smt_astt big, smt_astt big_value, smt_astt small) {
+    smt_astt cond = ctx->mk_and(
+      ctx->mk_lt(ctx->mk_mul(abs(small), scale), abs(big)),
+      ctx->mk_not(is_inf_real(big, fbv_type)));
+    if (smt_astt nan = get_nan_pred(big))
+      cond = ctx->mk_and(cond, ctx->mk_not(nan));
+    ctx->assert_ast(ctx->mk_implies(
+      ctx->mk_and(nearest, cond), ctx->mk_eq(result, big_value)));
+  };
+  absorbs(a, a, b);
+  absorbs(b, negate_b ? ctx->mk_sub(zero, b) : b, a);
+}
+
 void ir_ieee_convt::store_zero_sum_sign(
   smt_astt result,
   smt_astt exact,
@@ -858,6 +890,7 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
       is_negative(side1),
       is_negative(side2),
       rounding_mode);
+    assert_absorbed_sum(flushed, side1, side2, false, fbv_type, rounding_mode);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(
@@ -910,6 +943,7 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
       is_negative(side1),
       ctx->mk_not(is_negative(side2)),
       rounding_mode);
+    assert_absorbed_sum(flushed, side1, side2, true, fbv_type, rounding_mode);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(
