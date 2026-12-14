@@ -92,3 +92,14 @@ TEST_CASE("pytest float literals are Python float syntax", "[testgen][pytest]")
     pytest_generator::python_float_literal(ieee_floatt::minus_infinity(spec)) ==
     "float('-inf')");
 }
+
+TEST_CASE(
+  "pytest float literals of other widths keep the C form",
+  "[testgen][pytest]")
+{
+  ieee_floatt quad = binary64(0.5);
+  quad.change_spec(ieee_float_spect::quadruple_precision());
+  REQUIRE(quad.spec == ieee_float_spect::quadruple_precision());
+  CHECK(
+    pytest_generator::python_float_literal(quad) == quad.to_ansi_c_string());
+}
