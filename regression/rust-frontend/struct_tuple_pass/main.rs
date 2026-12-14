@@ -8,6 +8,11 @@ struct Outer {
     t: (i16, bool),
 }
 
+struct Tagged {
+    unit: (),
+    value: u8,
+}
+
 struct Holder<'a> {
     r: &'a mut u8,
 }
@@ -40,4 +45,14 @@ fn main() {
     let s = swap((v, 300));
     let copy = s;
     assert!(copy.0 == 300 && copy.1 == v);
+
+    let mut w = (Tagged { unit: (), value: 0 }, 1u8);
+    w.0.value = esbmc::any_u8();
+    let r = &mut w;
+    let label = match r.0.value {
+        0 => 1u8,
+        _ => 2,
+    };
+    let _ = w.0.unit;
+    assert!((label == 1) == (w.0.value == 0) && w.1 == 1);
 }
