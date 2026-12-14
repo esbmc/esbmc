@@ -137,6 +137,7 @@ private:
   rust_typet kind(size_t type) const;
   std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
+  expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
@@ -185,13 +186,15 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::tuple:
   case rust_typet::struct_:
   case rust_typet::array:
+  case rust_typet::enum_:
     break;
   }
   invalid("unknown scalar type");
 }
 
-// Rust tuples and structs both become IREP2 structs; tuple fields are named
-// by position.
+// Rust tuples, structs and enums become IREP2 structs; tuple fields are named
+// by position. An enum holds its discriminant and every variant's payload side
+// by side: safe Rust reads a payload only after matching its discriminant.
 void convertert::declare_types()
 {
   validate_slice(mir.types);
@@ -211,15 +214,22 @@ void convertert::declare_types()
         false));
       continue;
     }
-    if (!is_aggregate(info.kind))
+    const bool enumeration = info.kind == rust_typet::enum_;
+    if (!is_aggregate(info.kind) && !enumeration)
     {
       types.push_back(type(info.kind));
       continue;
     }
     validate_slice(info.fields);
     validate_slice(info.field_names);
+    validate_slice(info.discriminants);
     if (info.fields.size != info.field_names.size)
       invalid("field name count mismatch");
+    if (
+      enumeration && (info.fields.size < 2 ||
+                      info.discriminants.size + 1 != info.fields.size ||
+                      !is_integer(kind(index(info.fields.data[0], i)))))
+      invalid("malformed enum");
     std::vector<type2tc> members;
     std::vector<irep_idt> names;
     for (size_t j = 0; j < info.fields.size; ++j)
@@ -267,12 +277,18 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
       result = dereference2tc(types[type], result);
       continue;
     case rust_projection_kindt::field:
-      if (!is_aggregate(info.kind))
+    case rust_projection_kindt::downcast:
+    {
+      const bool downcast = element.kind == rust_projection_kindt::downcast;
+      if (downcast ? info.kind != rust_typet::enum_ : !is_aggregate(info.kind))
         invalid("field of a non-aggregate");
-      type = info.fields.data[index(element.value, info.fields.size)];
-      result = member2tc(
-        types[type], result, text(info.field_names.data[element.value]));
+      const size_t field =
+        index(size_t(element.value) + downcast, info.fields.size);
+      type = info.fields.data[field];
+      result =
+        member2tc(types[type], result, text(info.field_names.data[field]));
       continue;
+    }
     case rust_projection_kindt::index:
     {
       const auto &local = locals[index(element.value, locals.size())];
@@ -299,6 +315,8 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
 expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
+  if (info.kind == rust_typet::enum_)
+    return variant(value, type);
   validate_slice(value.operands);
   const bool array = info.kind == rust_typet::array;
   if (
@@ -316,6 +334,22 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   }
   if (array)
     return constant_array2tc(types[type], members);
+  return constant_struct2tc(types[type], members);
+}
+
+// The inactive payloads are zero; they are never read.
+expr2tc convertert::variant(const rust_statementt &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  const size_t active = index(value.variant + 1, info.fields.size);
+  std::vector<expr2tc> members{
+    constant(kind(info.fields.data[0]), info.discriminants.data[active - 1])};
+  for (size_t i = 1; i < info.fields.size; ++i)
+  {
+    const size_t field = info.fields.data[i];
+    members.push_back(
+      i == active ? aggregate(value, field) : gen_zero(types[field]));
+  }
   return constant_struct2tc(types[type], members);
 }
 
@@ -453,6 +487,17 @@ std::pair<expr2tc, rust_typet> convertert::expression(
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
     return {address_of2tc(lhs->type, lhs), rust_typet::reference};
+  case rust_opt::discriminant:
+  {
+    const auto [value_place, value_type] = place(value.lhs);
+    const auto &info = mir.types.data[value_type];
+    if (info.kind != rust_typet::enum_)
+      invalid("discriminant of a non-enum");
+    const size_t tag = info.fields.data[0];
+    return {
+      member2tc(types[tag], value_place, text(info.field_names.data[0])),
+      this->kind(tag)};
+  }
   case rust_opt::cast:
     if (!is_scalar(kind) || !is_integer(destination))
       invalid("unsupported cast");
@@ -585,11 +630,14 @@ void convertert::terminator(const rust_terminatort &object)
       location(object.line)));
     return;
   }
+  case rust_opt::unreachable:
   case rust_opt::panic:
   {
     auto loc = location(object.line);
-    loc.user_provided(true);
-    loc.comment(text(object.message));
+    loc.user_provided(op == rust_opt::panic);
+    loc.comment(
+      op == rust_opt::panic ? text(object.message)
+                            : "unreachable MIR block reached");
     body.push_back(code_assert2tc(gen_false_expr(), loc));
     body.push_back(code_assume2tc(gen_false_expr(), loc));
     return;

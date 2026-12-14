@@ -21,7 +21,8 @@ enum class rust_typet : uint32_t
   reference = 10,
   tuple = 11,
   struct_ = 12,
-  array = 13
+  array = 13,
+  enum_ = 14
 };
 
 enum class rust_opt : uint32_t
@@ -59,7 +60,9 @@ enum class rust_opt : uint32_t
   call = 30,
   ref = 31,
   aggregate = 32,
-  repeat = 33
+  repeat = 33,
+  discriminant = 34,
+  unreachable = 35
 };
 
 template <typename T>
@@ -72,8 +75,10 @@ struct rust_slicet
 using rust_textt = rust_slicet<char>;
 
 // A reference has a pointee; an array has its element type in pointee and a
-// length; a tuple or struct has fields. Field and pointee indices refer to
-// earlier entries of rust_mirt::types.
+// length; a tuple or struct has fields. An enum has its discriminant type as
+// field 0 and the payload struct of variant v as field v + 1, with one
+// discriminant value per variant. Field and pointee indices refer to earlier
+// entries of rust_mirt::types.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -82,6 +87,7 @@ struct rust_type_infot
   rust_slicet<size_t> fields;
   rust_slicet<rust_textt> field_names;
   uint64_t length;
+  rust_slicet<uint64_t> discriminants;
 };
 
 enum class rust_projection_kindt : uint32_t
@@ -90,7 +96,9 @@ enum class rust_projection_kindt : uint32_t
   deref = 1,
   // value is the local holding the usize index.
   index = 2,
-  constant_index = 3
+  constant_index = 3,
+  // value is the variant index.
+  downcast = 4
 };
 
 struct rust_projectiont
@@ -126,6 +134,8 @@ struct rust_statementt
   rust_operandt rhs;
   // Fields of an aggregate, in declaration order.
   rust_slicet<rust_operandt> operands;
+  // Variant of an enum aggregate.
+  size_t variant;
 };
 
 struct rust_switch_targett
@@ -174,11 +184,12 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 72 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 88 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
   offsetof(rust_type_infot, field_names) == 48 &&
-  offsetof(rust_type_infot, length) == 64);
+  offsetof(rust_type_infot, length) == 64 &&
+  offsetof(rust_type_infot, discriminants) == 72);
 static_assert(
   sizeof(rust_projectiont) == 8 && offsetof(rust_projectiont, value) == 4);
 static_assert(
@@ -187,12 +198,13 @@ static_assert(
   offsetof(rust_operandt, projection) == 16);
 static_assert(sizeof(rust_localt) == 24 && offsetof(rust_localt, name) == 8);
 static_assert(
-  sizeof(rust_statementt) == 136 && offsetof(rust_statementt, line) == 8 &&
+  sizeof(rust_statementt) == 144 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&
   offsetof(rust_statementt, overflow) == 48 &&
   offsetof(rust_statementt, lhs) == 56 &&
   offsetof(rust_statementt, rhs) == 88 &&
-  offsetof(rust_statementt, operands) == 120);
+  offsetof(rust_statementt, operands) == 120 &&
+  offsetof(rust_statementt, variant) == 136);
 static_assert(
   sizeof(rust_switch_targett) == 16 &&
   offsetof(rust_switch_targett, target) == 8);

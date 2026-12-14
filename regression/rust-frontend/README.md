@@ -6,12 +6,12 @@ library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR t
 bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
-arithmetic panics, tuples, structs and fixed-size arrays of them, shared and
+arithmetic panics, tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, constant references to scalars, `assert_eq!` and
 `assert_ne!`, and calls to non-generic free functions of the same crate;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, generic and associated
-functions, diverging user calls, enums, slices, raw pointers, unsafe code, and
+functions, diverging user calls, enum constants, slices, raw pointers, unsafe code, and
 formatted panic messages (including `assert_eq!` with a message) are not
 supported. `COVERAGE.md` records the feature matrix and Kani results.
 
@@ -49,7 +49,7 @@ done
 
 The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
 solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
-`x` and `y` must sum to 42; no particular pair is required. The enum must be
+`x` and `y` must sum to 42; no particular pair is required. The enum constant must be
 rejected by the frontend, malformed source must produce a compiler diagnostic
 without a verification verdict, and the successful loop must report an
 inductive-step solution rather than finish unwinding.
