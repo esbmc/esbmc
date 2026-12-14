@@ -40,7 +40,10 @@ SUITE_DIR = ORACLE_DIR.parent
 RUSTFLAGS = ["--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on"]
 NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
 PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
-LITERAL = re.compile(r"\b(\d+)")
+# Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
+LITERAL = re.compile(
+    r"\b(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:[iu](?:8|16|32|64|size))?\b")
+ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
 PROPERTY = re.compile(
@@ -77,6 +80,8 @@ def domain(ty, literals, full8):
     """Values tried for one nondet of type ty, and whether they are all of them."""
     if ty == "bool":
         return ["0", "1"], True
+    if ty not in WIDTHS:
+        raise RuntimeError(f"no domain for {ty}")
     signed, bits = WIDTHS[ty]
     lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
     if bits == 8 and full8:
@@ -89,6 +94,11 @@ def domain(ty, literals, full8):
 def parse_desc(path):
     lines = path.read_text().splitlines()
     patterns = lines[3:]
+    if lines[0] != "CORE":
+        raise RuntimeError(f"mode {lines[0]} is not checked")
+    odd = [p for p in patterns if re.match(r"\^?VERIFICATION (SUCCESSFUL|FAILED)", p)]
+    if any(p not in ("^VERIFICATION FAILED$", "^VERIFICATION SUCCESSFUL$") for p in odd):
+        raise RuntimeError(f"unrecognised verdict pattern in {odd}")
     if "^VERIFICATION FAILED$" in patterns:
         verdict = "FAILED"
     elif "^VERIFICATION SUCCESSFUL$" in patterns:
@@ -122,7 +132,7 @@ class Fixture:
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
         self.args = args
         text = (self.dir / self.source).read_text()
-        self.literals = {int(m) for m in LITERAL.findall(text)}
+        self.literals = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
         self.cex = None
 
     def compile(self, workdir):
@@ -164,6 +174,8 @@ class Fixture:
         if not values and ANY_CALL.search((self.dir / self.source).read_text()):
             raise RuntimeError("ESBMC wrote no test case")
         prop = PROPERTY.search(out)
+        if not prop:
+            raise RuntimeError(f"no violated property in ESBMC's output:\n{out[-2000:]}")
         self.cex = values, int(prop["line"]), prop["msg"].strip()
         return self.cex
 
@@ -173,6 +185,9 @@ class Fixture:
         panic = PANIC.search(stderr)
         if status != 101 or not panic:
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
+        used = [{"true": "1", "false": "0"}.get(v, v) for _, v in ECHO.findall(stderr)]
+        if used != values:
+            return False, f"replay consumed {used}, counterexample has {values}"
         if int(panic["line"]) != line or panic["msg"].strip() != msg:
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -241,6 +256,8 @@ class Fixture:
             where, status, stderr = failures[0]
             return False, (f"{summary}; {len(failures)} panicked, first {where} "
                            f"(exit {status}):\n{stderr}")
+        if not feasible:
+            return False, f"{summary}: no run satisfied the assumptions"
         return True, summary
 
     def check(self, workdir):
@@ -274,6 +291,8 @@ class Fixture:
             return True, "Kani: VERIFICATION SUCCESSFUL"
         _, line, msg = self.counterexample()
         failed = KANI_FAILED.search(out)
+        if not failed:
+            return False, f"Kani FAILED without a failed check:\n{out[-2000:]}"
         if int(failed["line"]) != line or failed["msg"].strip() != msg:
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")
@@ -299,6 +318,7 @@ def main():
     parser.add_argument("--esbmc-timeout", type=int, default=120)
     parser.add_argument("fixtures", nargs="*", help="fixture names (default: all)")
     args = parser.parse_args()
+    args.esbmc = str(Path(args.esbmc).resolve())
 
     names = args.fixtures or sorted(p.parent.name for p in SUITE_DIR.glob("*/test.desc"))
     counts = {"agree": 0, "disagree": 0, "skipped": 0, "kani agree": 0, "kani disagree": 0}
@@ -310,7 +330,12 @@ def main():
         ],
                        check=True)
         for name in names:
-            fixture = Fixture(name, args)
+            try:
+                fixture = Fixture(name, args)
+            except RuntimeError as e:
+                counts["disagree"] += 1
+                print(f"DISAGREE {name}: {e}", flush=True)
+                continue
             if fixture.verdict is None:
                 counts["skipped"] += 1
                 print(f"SKIP     {name}: no verdict expected", flush=True)

@@ -113,12 +113,13 @@ SUCCESSFUL or FAILED without trusting ESBMC's translation. Each fixture is
 built with the pinned rustc (`-Coverflow-checks=on -Cdebug-assertions=on`)
 against `oracle/esbmc.rs`, whose `any_*` read a value list and whose
 `assume(false)` exits 0. A `_fail` fixture replays the nondet values of
-ESBMC's counterexample (from `--generate-testcase`, in trace order) and must
-panic at the reported line with the reported message. A passing fixture runs
+ESBMC's counterexample (from `--generate-testcase`, in trace order); it must
+consume exactly those values and panic at the reported line with the
+reported message. A passing fixture runs
 every `bool`/`u8`/`i8` input sequence when there are at most 70000 of them;
 otherwise each value takes MIN, MIN+1, -1, 0, 1, MAX-1, MAX and every source
-literal (negated, off by one), followed by 10000 seeded random runs. No run
-may panic. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+integer literal (negated, off by one), followed by 10000 seeded random runs.
+No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
 for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
@@ -136,9 +137,10 @@ Master at `ef7fc5678` (74 fixtures):
 
 `cast_signed_pass` has 1 feasible run of 10549: its `assume`s pin each
 value. The oracle bites: an overflow behind `assume(x < 200)`, an overflow
-only at `usize::MAX`, an assert failing only at a source literal (`77777`),
-a FAILED expectation on a safe program, a counterexample with a changed
-input and one with a changed line were each reported as disagreements.
+only at `usize::MAX`, an assert failing only at a source literal (`77777`,
+and hex `0x1_0005`), unsatisfiable `assume`s, a FAILED expectation on a safe
+program, and counterexamples with a changed input, an extra input or a
+changed line were each reported as disagreements.
 
 ## Development record
 
