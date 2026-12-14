@@ -274,6 +274,7 @@ public:
     }
     reverse_iterator()
     {
+      this->it_size = NULL;
       this->it_pos = -1;
     }
     reverse_iterator &operator=(const reverse_iterator &x)
@@ -288,11 +289,19 @@ public:
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -406,6 +415,7 @@ public:
     }
     const_reverse_iterator()
     {
+      this->it_size = NULL;
       this->it_pos = -1;
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &x)
@@ -420,11 +430,19 @@ public:
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
