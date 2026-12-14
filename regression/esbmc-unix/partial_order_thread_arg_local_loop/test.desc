@@ -1,4 +1,4 @@
 CORE
 main.c
---partial-order --no-pointer-check
+--partial-order
 ^VERIFICATION SUCCESSFUL$
