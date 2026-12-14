@@ -94,6 +94,14 @@ void goto_coveraget::write_covered_set_atomic()
       "coverage-covered-set: atomic rename to {} failed", covered_set_outpath);
 }
 
+std::unordered_set<std::string> goto_coveraget::verified_files() const
+{
+  std::unordered_set<std::string> files = {get_filename_from_path(filename)};
+  for (auto const &inc : config.ansi_c.include_files)
+    files.insert(get_filename_from_path(inc));
+  return files;
+}
+
 /*
   replace the old_condition of all assertions
   to the new condition(guard)
@@ -102,10 +110,7 @@ void goto_coveraget::replace_all_asserts_to_guard(
   const expr2tc &guard,
   bool is_instrumentation)
 {
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -168,10 +173,7 @@ void goto_coveraget::replace_assert_to_assume(
 */
 void goto_coveraget::replace_all_asserts_to_assume()
 {
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -228,11 +230,7 @@ void goto_coveraget::branch_function_coverage()
   log_progress("Adding false assertions...");
   total_func_branch = 0;
 
-  std::unordered_set<std::string> location_pool = {};
-  // cmdline.arg[0]
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   std::unordered_set<int> catch_tgt_list;
   Forall_goto_functions (f_it, goto_functions)
@@ -561,11 +559,7 @@ void goto_coveraget::branch_coverage()
 
   load_covered_set();
 
-  std::unordered_set<std::string> location_pool = {};
-  // cmdline.arg[0]
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   std::unordered_set<int> catch_tgt_list;
   Forall_goto_functions (f_it, goto_functions)
@@ -908,10 +902,7 @@ void goto_coveraget::k_path_coverage()
     abort();
   }
 
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
   {
@@ -1261,11 +1252,7 @@ void goto_coveraget::condition_coverage()
   // the builtin library name
   total_cond = {{}};
 
-  std::unordered_set<std::string> location_pool = {};
-  // cmdline.arg[0]
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -1852,10 +1839,7 @@ void goto_coveraget::negating_asserts(const std::string &tgt_spec)
   std::string old = target_function;
   target_function = fname;
 
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   // First pass: collect candidate asserts in functions matching the
   // function-name filter (and the optional case-sensitive contract filter),
