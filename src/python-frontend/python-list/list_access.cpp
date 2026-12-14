@@ -7,6 +7,12 @@
 using namespace python_expr;
 using namespace python_list_detail;
 
+// A nil type migrates as the empty type, which fails every scalar test.
+static type2tc scalar_probe_type(const typet &t)
+{
+  return t.is_nil() ? get_empty_type() : migrate_type(t);
+}
+
 // index < 0 ? len + index : index, in a signed type. Unsigned, a negative
 // index wraps to the right position only under bit-vector encoding: under
 // integer encoding len + (size_t)-1 is len + 2^64 - 1 (#10481).
@@ -3059,9 +3065,10 @@ python_list::build_trace_reduction(const exprt &array, long long k)
   // wrapping/truncating), while a float or already-default-width-or-wider
   // int element type keeps its own type.
   typet accumulator_type = shape->elem_type;
+  const type2tc accumulator_t2 = scalar_probe_type(accumulator_type);
   if (
-    accumulator_type.is_bool() ||
-    ((accumulator_type.is_signedbv() || accumulator_type.is_unsignedbv()) &&
+    is_bool_type(accumulator_t2) ||
+    ((is_signedbv_type(accumulator_t2) || is_unsignedbv_type(accumulator_t2)) &&
      bv_width(accumulator_type) < bv_width(long_long_int_type())))
     accumulator_type = long_long_int_type();
 
@@ -3656,7 +3663,8 @@ source_numeric_type(const element_type_registry &registry, const exprt &array)
 
 static typet prefer_float(const typet &source_numeric, const typet &element)
 {
-  return source_numeric.is_floatbv() ? source_numeric : element;
+  return is_floatbv_type(scalar_probe_type(source_numeric)) ? source_numeric
+                                                            : element;
 }
 
 static void record_float_slice_type(
@@ -3667,7 +3675,7 @@ static void record_float_slice_type(
   if (registry.size(sliced_id) != 0)
     return;
   const typet source_numeric = source_numeric_type(registry, array);
-  if (source_numeric.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(source_numeric)))
     registry.record(sliced_id, std::string(), source_numeric);
 }
 
@@ -6061,7 +6069,7 @@ bool python_list::dispatches_numeric_read(
   const typet &elem_type,
   bool mixed_numeric)
 {
-  if (mixed_numeric || elem_type.is_floatbv())
+  if (mixed_numeric || is_floatbv_type(scalar_probe_type(elem_type)))
     return true;
   // The other way round, a list[int] parameter can receive a mixed int/float
   // literal, whose ints construction promoted to double (#10970). Only a
@@ -6128,7 +6136,7 @@ exprt python_list::extract_pyobject_value(
   // size_t (no sort mismatch in BV mode), and float_buf is a typed global
   // double array (real-sorted in --ir mode), so the array read gives the
   // correct real value.
-  if (elem_type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(elem_type)))
   {
     // Helper: build (*pyobject_expr).field for a given field/type.
     auto member_of = [&](const char *field, const typet &ftype) -> exprt {
