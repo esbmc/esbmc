@@ -3633,3 +3633,25 @@ tests: 916 passed and 2 failed, `02_eureka23` and `gcc_popcount_01`, both of
 which pass `--boolector` and fail because Boolector is not built. No verdict
 change was seen in the 918; the remaining 3266 tests, the C++ and Python suites
 under Z3, the assert-enabled build and SV-COMP stay open.
+
+### 8.71 Phase 4: C suite under Z3, tests 919 onward, partial
+
+Build: this branch at `749230369a`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Boolector), flag on by default, 4 cores. `ctest -j4 -L esbmc/ -I 919,1900
+--timeout 60` was cut at the 10-minute cap after 703 of 982 tests: 696 passed
+and 7 failed. This continues §8.70, which covered the first 918.
+
+| failure | cause | flag on | `--no-field-sensitive-ssa` |
+|---|---|---|---|
+| `github_10913`, `github_10913_two_inputs`, `github_1352-32bit`, `github_1352-fail-32bit` | pass `--boolector`, not built | n/a | n/a |
+| `github_11421_fail` | expects `FAILED` on `invalid-pointer-dereference.1`, gets `NOT CHECKED` | same output | same output |
+| `github_1172-3` | 60 s ctest timeout (`--fp2bv`) | no verdict in 100 s run | no verdict in 100 s run |
+| `github_1352-success-32bit` | 60 s ctest timeout | no verdict in 100 s run | no verdict in 100 s run |
+
+No failure depends on the flag. The 100 s reruns for the two timeouts ran
+while the kernel killed a process for memory, so their timings are not
+comparable. The remaining tests of the C suite, the C++ and Python suites under
+Z3, the assert-enabled build, trace-text classification, `witnesses_validate`
+and SV-COMP stay open. The two Phase 4 gate items that CI flagged,
+`get_command_line_options` going from CCN 93 to 94 and `split_structst::enabled`
+from 7 to 9, are not addressed.
