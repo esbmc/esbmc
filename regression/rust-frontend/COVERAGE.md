@@ -30,7 +30,8 @@ limitations.
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
-| fixed-size arrays `[T; N]`, indexing, array literals and `[x; N]` | `array_type2t`, `index2t` | in progress (this PR) | | |
+| fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
+| subslice patterns (`[x, rest @ ..]`), slices `&[T]` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
 | enums (`Option`, `Result`, user enums), unions, slices, strings | none | rejected | `unsupported_enum` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
@@ -106,6 +107,29 @@ passes as zero-sized constants. `Closure/tupled_closure`,
 generic call. Struct constants, `impl` methods and `#[derive(PartialEq)]`
 comparisons are what the `Structs` harnesses need next.
 
+The arrays increment (item 6 below) re-implements the per-harness
+adaptation as a script (each `#[kani::proof]` fn renamed `main`,
+`#[cfg(kani)]` and `#[kani::proof]`/`#[kani::unwind]` stripped, typed
+`kani::any()` on a scalar and `kani::assume` rewritten, harnesses still
+naming `kani::` or clashing with a `main` dropped). It yields 538 harnesses,
+not 610, and ran under Z3 (Bitwuzla could not be built in that run), 60 s and
+6 GB each, so the numbers below are not comparable with the tables above;
+master was re-measured with the same script:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 26 (4.8%) | 27 (5.0%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, see above) | 1 (0.2%) | 1 (0.2%) |
+| resource-limited (`Loop*_NonReturning`: need their unwind bound) | 4 (0.7%) | 4 (0.7%) |
+| rejected by the frontend | 213 (39.6%) | 212 (39.4%) |
+| rejected by rustc | 294 (54.6%) | 294 (54.6%) |
+
+`BinOp_Offset/main_fail` (an out-of-bounds index into `[[u64; 1]; 1]`) now
+fails with `index out of bounds`, as Kani expects. The `Array/*` harnesses
+get past their array locals and stop at `assert_eq!` (its `fmt::Arguments`
+local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
+`CodegenStatic/*` stop at array or struct constants.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -128,14 +152,24 @@ comparisons are what the `Structs` harnesses need next.
    tuples, structs) and each place as a local plus a projection of field and
    deref steps; tuples and structs lower to `struct_type2t`, literals to
    `constant_struct2t` and field accesses to `member2t`. No IREP2 extension.
+6. Fixed-size arrays: the type table carries an element type and a length;
+   a projection element is now a tagged field, deref, index-by-local or
+   constant index. Arrays lower to `array_type2t`, literals to
+   `constant_array2t`, `[x; N]` to `constant_array_of2t` and indexing to
+   `index2t`; rustc's bounds assert is lowered with its message. No IREP2
+   extension. The new fixtures were replayed natively (counterexample values
+   for `_fail`, 76560 inputs for `array_pass`, none panicking) and agree
+   with Kani (5/5).
 
 ## Open limitations
 
-- References are supported to scalars, tuples and structs only.
+- References are supported to scalars, tuples, structs and arrays only.
   Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
   as a library call; references to constants are rejected.
 
 - 128-bit integers, `char` and floats are rejected.
+- Slices, subslice patterns, array constants (`const A: [u8; 2]`, statics)
+  and `kani::any()`-style nondet arrays are rejected.
 - Generic, associated (`impl`) and diverging user functions, closures and
   function pointers are rejected.
 - Library calls other than the `esbmc` runtime and constant-message panics
