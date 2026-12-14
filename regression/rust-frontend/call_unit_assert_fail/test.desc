@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 2 function rust::check$
+assertion failed: a != 7
+^VERIFICATION FAILED$

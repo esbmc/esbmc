@@ -4,11 +4,14 @@
 // and -C link-arg=-Wl,-rpath,$ESBMC_RUST_SYSROOT/lib.
 
 extern crate rustc_driver;
+extern crate rustc_hir;
 extern crate rustc_interface;
 extern crate rustc_middle;
 extern crate rustc_span;
 
 use rustc_driver::{Callbacks, Compilation};
+use rustc_hir::def::DefKind;
+use rustc_hir::def_id::DefId;
 use rustc_interface::interface::Compiler;
 use rustc_middle::{
     mir::*,
@@ -16,12 +19,12 @@ use rustc_middle::{
 };
 
 struct Driver {
-    result: Option<Result<Mir, String>>,
+    result: Option<Result<Vec<Function>, String>>,
 }
 impl Callbacks for Driver {
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
         self.result = Some(match tcx.entry_fn(()) {
-            Some((id, _)) if tcx.generics_of(id).count() == 0 => lower(tcx, tcx.optimized_mir(id)),
+            Some((id, _)) if tcx.generics_of(id).count() == 0 => lower_program(tcx, id),
             _ => Err("unsupported Rust missing or generic entry point".into()),
         });
         Compilation::Stop
@@ -68,6 +71,7 @@ enum Op {
     Assert = 16,
     Nondet = 17,
     Assume = 18,
+    Call = 19,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -128,6 +132,7 @@ struct Terminator {
     otherwise: usize,
     expected: u32,
     arg: FfiOperand,
+    callee: usize,
 }
 #[repr(C)]
 struct FfiTerminator {
@@ -140,6 +145,8 @@ struct FfiTerminator {
     arg: FfiOperand,
     message: Slice<u8>,
     targets: Slice<SwitchTarget>,
+    args: Slice<FfiOperand>,
+    callee: usize,
 }
 #[repr(C)]
 struct FfiBlock {
@@ -147,9 +154,15 @@ struct FfiBlock {
     terminator: FfiTerminator,
 }
 #[repr(C)]
-struct FfiMir {
+struct FfiFunction {
+    name: Slice<u8>,
+    arg_count: usize,
     locals: Slice<FfiLocal>,
     blocks: Slice<FfiBlock>,
+}
+#[repr(C)]
+struct FfiMir {
+    functions: Slice<FfiFunction>,
 }
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
@@ -162,7 +175,7 @@ const _: () = {
     assert!(offset_of!(Statement, overflow) == 24 && offset_of!(Statement, lhs) == 32);
     assert!(offset_of!(Statement, rhs) == 48);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 96);
+    assert!(size_of::<FfiTerminator>() == 120);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
     assert!(offset_of!(FfiTerminator, target) == 24);
     assert!(offset_of!(FfiTerminator, otherwise) == 32);
@@ -170,8 +183,11 @@ const _: () = {
     assert!(offset_of!(FfiTerminator, arg) == 48);
     assert!(offset_of!(FfiTerminator, message) == 64);
     assert!(offset_of!(FfiTerminator, targets) == 80);
-    assert!(size_of::<FfiBlock>() == 112 && offset_of!(FfiBlock, terminator) == 16);
-    assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, blocks) == 16);
+    assert!(offset_of!(FfiTerminator, args) == 96 && offset_of!(FfiTerminator, callee) == 112);
+    assert!(size_of::<FfiBlock>() == 136 && offset_of!(FfiBlock, terminator) == 16);
+    assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
+    assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
+    assert!(size_of::<FfiMir>() == 16);
 };
 struct Local {
     ty: Type,
@@ -182,8 +198,11 @@ struct Block {
     terminator: Terminator,
     message: String,
     targets: Vec<SwitchTarget>,
+    args: Vec<FfiOperand>,
 }
-struct Mir {
+struct Function {
+    name: String,
+    arg_count: usize,
     locals: Vec<Local>,
     blocks: Vec<Block>,
 }
@@ -294,7 +313,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok(s)
     }
 }
-fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
+// Lowers the entry point and every crate-local function reachable from it;
+// the entry point comes first.
+fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Vec<Function>, String> {
+    let mut ids = vec![entry];
+    let mut functions = Vec::new();
+    while functions.len() < ids.len() {
+        let id = ids[functions.len()];
+        functions.push(lower(tcx, id, &mut ids)?);
+    }
+    Ok(functions)
+}
+fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Function, String> {
+    let body = tcx.optimized_mir(def);
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
         for s in &bb.statements {
@@ -409,6 +440,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
         };
         let mut message = String::new();
         let mut switch_targets = Vec::new();
+        let mut call_args = Vec::new();
         match &term.kind {
             TerminatorKind::Goto { target } => {
                 t.op = Op::Goto;
@@ -455,13 +487,29 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
                 let ty::FnDef(id, _) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
-                if id.is_local() {
-                    return ctx.fail(term.source_info.span, "call");
-                }
                 let name = tcx.def_path_str(id);
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
+                    _ if id.is_local() => {
+                        if tcx.def_kind(id) != DefKind::Fn || tcx.generics_of(id).count() != 0 {
+                            return ctx.fail(term.source_info.span, "generic or associated call");
+                        }
+                        let Some(target) = target else {
+                            return ctx.fail(term.source_info.span, "diverging call");
+                        };
+                        t.op = Op::Call;
+                        t.dst = ctx.place(*destination)?;
+                        t.target = target.as_usize();
+                        t.callee = ids.iter().position(|f| *f == id).unwrap_or_else(|| {
+                            ids.push(id);
+                            ids.len() - 1
+                        });
+                        call_args = args
+                            .iter()
+                            .map(|a| ctx.operand(&a.node))
+                            .collect::<Result<_, _>>()?;
+                    }
                     ("esbmc", "esbmc::any_u8", [], Some(target)) => {
                         t.op = Op::Nondet;
                         t.dst = ctx.place(*destination)?;
@@ -502,9 +550,12 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
             terminator: t,
             message,
             targets: switch_targets,
+            args: call_args,
         });
     }
-    Ok(Mir {
+    Ok(Function {
+        name: tcx.def_path_str(def),
+        arg_count: body.arg_count,
         locals: declarations,
         blocks,
     })
@@ -551,38 +602,57 @@ unsafe extern "C" fn esbmc_rust_compile(
         rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
             .map_err(|_| "Rust compilation failed")?;
         let mir = driver.result.ok_or("unsupported Rust compilation")??;
-        let locals: Vec<_> = mir
-            .locals
+        let locals: Vec<Vec<_>> = mir
             .iter()
-            .map(|l| FfiLocal {
-                ty: l.ty,
-                name: Slice::from_slice(l.name.as_bytes()),
+            .map(|f| {
+                f.locals
+                    .iter()
+                    .map(|l| FfiLocal {
+                        ty: l.ty,
+                        name: Slice::from_slice(l.name.as_bytes()),
+                    })
+                    .collect()
             })
             .collect();
-        let blocks: Vec<_> = mir
-            .blocks
+        let blocks: Vec<Vec<_>> = mir
             .iter()
-            .map(|b| {
-                let t = &b.terminator;
-                FfiBlock {
-                    statements: Slice::from_slice(&b.statements),
-                    terminator: FfiTerminator {
-                        op: t.op,
-                        line: t.line,
-                        dst: t.dst,
-                        target: t.target,
-                        otherwise: t.otherwise,
-                        expected: t.expected,
-                        arg: t.arg,
-                        message: Slice::from_slice(b.message.as_bytes()),
-                        targets: Slice::from_slice(&b.targets),
-                    },
-                }
+            .map(|f| {
+                f.blocks
+                    .iter()
+                    .map(|b| {
+                        let t = &b.terminator;
+                        FfiBlock {
+                            statements: Slice::from_slice(&b.statements),
+                            terminator: FfiTerminator {
+                                op: t.op,
+                                line: t.line,
+                                dst: t.dst,
+                                target: t.target,
+                                otherwise: t.otherwise,
+                                expected: t.expected,
+                                arg: t.arg,
+                                message: Slice::from_slice(b.message.as_bytes()),
+                                targets: Slice::from_slice(&b.targets),
+                                args: Slice::from_slice(&b.args),
+                                callee: t.callee,
+                            },
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let functions: Vec<_> = mir
+            .iter()
+            .zip(locals.iter().zip(&blocks))
+            .map(|(f, (l, b))| FfiFunction {
+                name: Slice::from_slice(f.name.as_bytes()),
+                arg_count: f.arg_count,
+                locals: Slice::from_slice(l),
+                blocks: Slice::from_slice(b),
             })
             .collect();
         let ffi = FfiMir {
-            locals: Slice::from_slice(&locals),
-            blocks: Slice::from_slice(&blocks),
+            functions: Slice::from_slice(&functions),
         };
         unsafe { callback.unwrap()(user, &ffi) };
         Ok(())
