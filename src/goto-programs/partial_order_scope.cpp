@@ -508,7 +508,8 @@ private:
     return it != functions->function_map.end() && it->second.body_available;
   }
 
-  /// A lock event names its mutex by the global it is.
+  /// A lock event names its mutex by the global it is, or by the level-1
+  /// instance of the local it is.
   bool check_mutex_arg(
     const std::string &name,
     const code_function_call2t &call) const
@@ -524,8 +525,10 @@ private:
       name != "pthread_rwlock_unlock")
       return true;
     const expr2tc &m = call.operands.at(wait ? 1 : 0);
-    if (is_address_of2t(m) && !is_shared_address(m))
-      return reject("a mutex that is not a global");
+    if (
+      is_address_of2t(m) &&
+      !is_symbol2t(root_of_part(to_address_of2t(m).ptr_obj)))
+      return reject("a mutex reached through a pointer");
     return true;
   }
 
