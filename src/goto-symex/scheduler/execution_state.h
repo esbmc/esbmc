@@ -583,6 +583,10 @@ public:
    *  or heap object \p object is live. */
   expr2tc live_object(const irep_idt &object) const;
 
+  /** --partial-order: the liveness object of the level-1 instance \p local
+   *  of a shared local, which each declaration starts anew. */
+  expr2tc local_live_object(const symbol2t &local) const;
+
   /** --partial-order: the hidden event object that holds the size of the
    *  heap object \p object. */
   expr2tc size_object(const irep_idt &object) const;
@@ -1024,8 +1028,6 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
-  /** --partial-order: the shared locals declared so far. */
-  std::set<irep_idt> declared_locals;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
