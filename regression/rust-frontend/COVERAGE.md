@@ -59,3 +59,11 @@ increment.
    No IREP2 extension. Next: user-defined function calls; most remaining
    rejections need floats or non-scalar locals, which in turn need calls to
    be useful.
+2. `mul_pass` read FAILED under `--z3` in the Rust CI job, which links
+   Ubuntu 24.04's Z3 4.8.12 (other jobs download 4.13.3). Z3 before 4.8.15
+   folds `bvsmul_no_overflow` on numerals as unsigned, so `-3i16 * 5`
+   overflowed. Over all 8-bit pairs 4.8.12 and 4.8.14 give 1669 false alarms
+   and no misses; 4.8.15 and 4.13.3 give none. `z3_convt::overflow_arith` now
+   uses the generic check for signed `*` on older Z3. Not Rust-specific:
+   `int i = -3; i * 5` with `--overflow-check --z3` failed the same way
+   (`regression/esbmc/z3_smul_const_overflow`).
