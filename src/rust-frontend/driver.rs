@@ -62,6 +62,7 @@ enum Type {
     F64 = 17,
     Opaque = 18,
     Dyn = 19,
+    FnPointer = 20,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -111,6 +112,8 @@ enum Op {
     SaturatingAdd = 41,
     SaturatingSub = 42,
     Cmp = 43,
+    FunctionAddress = 44,
+    CallIndirect = 45,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -333,6 +336,8 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         ty::Float(ty::FloatTy::F64) => Some(Type::F64),
         ty::Tuple(ts) if ts.is_empty() => Some(Type::Unit),
         ty::Never => Some(Type::Unit),
+        // A fn item is zero-sized: its type names the function.
+        ty::FnDef(..) => Some(Type::Unit),
         _ => None,
     }
 }
@@ -411,6 +416,21 @@ impl<'tcx> Types<'tcx> {
                     length: length.try_to_target_usize(tcx)?,
                     ..Default::default()
                 })
+            }
+            // The ABI and safety of the pointer do not change its semantics.
+            ty::FnPtr(..) => {
+                let sig = tcx.instantiate_bound_regions_with_erased(t.fn_sig(tcx));
+                return Some(TypeInfo {
+                    kind: Type::FnPointer,
+                    pointee: self.index(tcx, sig.output())?,
+                    fields: sig
+                        .inputs()
+                        .iter()
+                        .map(|i| self.index(tcx, *i))
+                        .collect::<Option<_>>()?,
+                    name: t.to_string(),
+                    ..Default::default()
+                });
             }
             ty::Tuple(ts) => (
                 Type::Tuple,
@@ -509,6 +529,39 @@ struct Lower<'a, 'tcx> {
     pending: std::cell::RefCell<Vec<Statement>>,
     // Set for a core function: the crate's call that entered core.
     entry: Option<rustc_span::Span>,
+    // The function instances found so far, and the one being lowered.
+    ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
+    index: usize,
+}
+// Each instance, the index of the function that first called it and, for a
+// core function, the crate's call that entered core.
+type Instances<'tcx> = Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>;
+// A crate-local function, or a core function whose MIR rustc exports;
+// intrinsics have none, or a fallback body a backend may replace.
+fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
+    match def {
+        ty::InstanceKind::Item(def) => {
+            def.is_local()
+                || (tcx.crate_name(def.krate).as_str() == "core"
+                    && tcx.is_mir_available(def)
+                    && tcx.intrinsic(def).is_none())
+        }
+        _ => false,
+    }
+}
+// A call through a fn pointer, directly or through rustc's shim for a fn
+// pointer passed as `F: Fn`.
+fn calls_pointer<'tcx>(tcx: TyCtxt<'tcx>, func: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    match *func.kind() {
+        ty::FnPtr(..) => true,
+        ty::FnDef(id, args) => matches!(
+            ty::Instance::try_resolve(tcx, env, id, args),
+            Ok(Some(ty::Instance { def: ty::InstanceKind::FnPtrShim(_, receiver), .. }))
+                if receiver.is_fn_ptr()
+        ),
+        _ => false,
+    }
 }
 // Marks a local that only carries panic-message data (see panic_metadata).
 const METADATA: usize = usize::MAX;
@@ -644,8 +697,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // rustc cannot destructure a primitive such as a u128.
+        // rustc cannot destructure a primitive such as a u128 or a fn pointer.
         self.types.borrow_mut().index(self.tcx, t)?;
+        if t.is_fn_ptr() {
+            return None;
+        }
         // A closure constant captures nothing.
         if t.is_closure() {
             return self.build(t, false, Op::Aggregate, FfiOperand::default());
@@ -807,6 +863,80 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             })
             .collect())
     }
+    // The index of a callee in the instance list, added on first use; a core
+    // function is added once per crate call into core.
+    fn function_index(
+        &self,
+        callee: ty::Instance<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<usize, String> {
+        let entry = (!callee.def_id().is_local()).then(|| self.entry.unwrap_or(span));
+        let mut ids = self.ids.borrow_mut();
+        let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
+        // A new instance of a function on its own call chain may instantiate
+        // without bound, and rustc's collector only rejects that at codegen.
+        let mut caller = Some(self.index);
+        while let (None, Some(i)) = (known, caller) {
+            // A dyn call and a method it dispatches to share a def.
+            let virtual_call =
+                |f: ty::Instance<'_>| matches!(f.def, ty::InstanceKind::Virtual(..));
+            if ids[i].0.def_id() == callee.def_id()
+                && !virtual_call(ids[i].0)
+                && !virtual_call(callee)
+            {
+                return self.fail(span, "polymorphic recursion");
+            }
+            caller = (i != 0).then(|| ids[i].1);
+        }
+        Ok(known.unwrap_or_else(|| {
+            ids.push((callee, self.index, entry));
+            ids.len() - 1
+        }))
+    }
+    // The function a fn item coerced to a fn pointer designates.
+    fn function_address(
+        &self,
+        op: &Operand<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<usize, String> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let ty::FnDef(id, args) = *op.ty(&self.body.local_decls, self.tcx).kind() else {
+            return self.fail(span, "fn pointer");
+        };
+        match ty::Instance::resolve_for_fn_ptr(self.tcx, env, id, args) {
+            Some(f)
+                if lowerable(self.tcx, f.def)
+                    && matches!(
+                        self.tcx.def_kind(f.def_id()),
+                        DefKind::Fn | DefKind::AssocFn
+                    ) =>
+            {
+                self.function_index(f, span)
+            }
+            _ => self.fail(span, "fn pointer"),
+        }
+    }
+    // The pointer and arguments of a call through a fn pointer; rustc's shim
+    // receives the pointer, or a reference to it, and the argument tuple.
+    fn pointer_call(
+        &self,
+        func: &Operand<'tcx>,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        span: rustc_span::Span,
+    ) -> Result<(FfiOperand, Vec<FfiOperand>), String> {
+        if func.ty(&self.body.local_decls, self.tcx).is_fn_ptr() {
+            let args = args.iter().map(|a| self.operand(&a.node));
+            return Ok((self.operand(func)?, args.collect::<Result<_, _>>()?));
+        }
+        let [receiver, tuple] = args else {
+            return self.fail(span, "call");
+        };
+        let (id, mut projection) = self.operand_place(&receiver.node)?;
+        if receiver.node.ty(&self.body.local_decls, self.tcx).is_ref() {
+            projection.push(Projection::Deref);
+        }
+        Ok((self.slot(id, projection), self.untuple(&tuple.node)?))
+    }
     // A fresh `&mut` to the closure an operand holds.
     fn borrow(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
         let t = op.ty(&self.body.local_decls, self.tcx);
@@ -894,6 +1024,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     value: tag as u64,
                     ..Default::default()
                 };
+            }
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::ReifyFnPointer(_), _),
+                o,
+                _,
+            ) => {
+                s.op = Op::FunctionAddress;
+                s.variant = self.function_address(o, span)?;
+            }
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::ClosureFnPointer(_), _),
+                ..,
+            ) => return self.fail(span, "closure coerced to a fn pointer"),
+            // Rust does not specify whether two fn pointers to the same
+            // function compare equal, nor whether distinct ones differ.
+            Rvalue::BinaryOp(_, pair)
+                if pair.0.ty(&self.body.local_decls, self.tcx).is_fn_ptr() =>
+            {
+                return self.fail(span, "fn pointer comparison");
             }
             Rvalue::UnaryOp(UnOp::PtrMetadata, o) => {
                 s.op = Op::Length;
@@ -1204,7 +1353,7 @@ fn dispatch<'tcx>(
 fn lower<'tcx>(
     tcx: TyCtxt<'tcx>,
     index: usize,
-    ids: &mut Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>,
+    ids: &mut Instances<'tcx>,
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
     let (instance, _, entry) = ids[index];
@@ -1295,6 +1444,8 @@ fn lower<'tcx>(
         first_temp: declarations.len(),
         pending: Default::default(),
         entry,
+        ids: std::cell::RefCell::new(ids),
+        index,
     };
     // The `AssertKind` variant each metadata local holds.
     let mut assert_kinds: Vec<Option<String>> = vec![None; body.local_decls.len()];
@@ -1489,34 +1640,49 @@ fn lower<'tcx>(
                 destination,
                 target,
                 ..
+            } if calls_pointer(tcx, func.ty(&body.local_decls, tcx)) => {
+                let Some(target) = target else {
+                    return ctx.fail(term.source_info.span, "diverging call");
+                };
+                (t.arg, call_args) = ctx.pointer_call(func, args, term.source_info.span)?;
+                t.op = Op::CallIndirect;
+                t.dst = ctx.local(*destination)?;
+                t.target = target.as_usize();
+            }
+            TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                target,
+                ..
             } => {
                 let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 // A trait method call resolves to the method of its impl, or
-                // to the trait's default method. rustc exports the MIR of
-                // generic, inline and small core functions; intrinsics have
-                // none, or a fallback body a backend may replace.
+                // to the trait's default method.
                 // `FnOnce::call_once` on a closure that only borrows its
-                // captures runs the closure's body on a reference to it.
+                // captures runs the closure's body on a reference to it. A
+                // Fn-trait call on a fn item calls the item.
                 let mut by_ref = false;
+                let mut fn_item = false;
                 let receiver = fn_args.types().next().unwrap_or(tcx.types.unit);
                 let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
                     Ok(Some(callee)) => match (callee.def, receiver.kind()) {
-                        (ty::InstanceKind::Item(def), _)
-                            if def.is_local()
-                                || (tcx.crate_name(def.krate).as_str() == "core"
-                                    && tcx.is_mir_available(def)
-                                    && tcx.intrinsic(def).is_none()) =>
-                        {
-                            Some(callee)
-                        }
+                        (def, _) if lowerable(tcx, def) => Some(callee),
                         (ty::InstanceKind::Virtual(def, _), _) if def.is_local() => Some(callee),
                         (ty::InstanceKind::ClosureOnceShim { .. }, &ty::Closure(def, args))
                             if def.is_local() && !receiver.needs_drop(tcx, env) =>
                         {
                             by_ref = true;
                             Some(ty::Instance::new_raw(def, args))
+                        }
+                        (ty::InstanceKind::FnPtrShim(..), &ty::FnDef(def, args)) => {
+                            fn_item = true;
+                            ty::Instance::try_resolve(tcx, env, def, args)
+                                .ok()
+                                .flatten()
+                                .filter(|item| lowerable(tcx, item.def))
                         }
                         _ => None,
                     },
@@ -1640,43 +1806,22 @@ fn lower<'tcx>(
                                     .fail(term.source_info.span, "generic or associated call")
                             }
                         };
-                        let entry = (!callee.def_id().is_local())
-                            .then(|| ctx.entry.unwrap_or(term.source_info.span));
-                        let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
-                        // A new instance of a function on its own call chain
-                        // may instantiate without bound, and rustc's
-                        // collector only rejects that at codegen.
-                        let mut caller = Some(index);
-                        while let (None, Some(i)) = (known, caller) {
-                            // A dyn call and a method it dispatches to share a def.
-                            let virtual_call = |f: ty::Instance<'_>| {
-                                matches!(f.def, ty::InstanceKind::Virtual(..))
-                            };
-                            if ids[i].0.def_id() == callee.def_id()
-                                && !virtual_call(ids[i].0)
-                                && !virtual_call(callee)
-                            {
-                                return ctx.fail(term.source_info.span, "polymorphic recursion");
-                            }
-                            caller = (i != 0).then(|| ids[i].1);
-                        }
                         let Some(target) = target else {
                             return ctx.fail(term.source_info.span, "diverging call");
                         };
                         t.op = Op::Call;
                         t.dst = ctx.local(*destination)?;
                         t.target = target.as_usize();
-                        t.callee = known.unwrap_or_else(|| {
-                            ids.push((callee, index, entry));
-                            ids.len() - 1
-                        });
-                        // A closure body takes the tuple of a Fn-trait call's
-                        // arguments untupled.
+                        t.callee = ctx.function_index(callee, term.source_info.span)?;
+                        // A closure body or fn item takes the tuple of a
+                        // Fn-trait call's arguments untupled; a fn item has
+                        // no receiver.
                         let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure;
                         for (i, a) in args.iter().enumerate() {
                             match (i, &a.node) {
                                 (0, op) if by_ref => call_args.push(ctx.borrow(op)?),
-                                (1, op) if closure => call_args.extend(ctx.untuple(op)?),
+                                (0, _) if fn_item => {}
+                                (1, op) if closure || fn_item => call_args.extend(ctx.untuple(op)?),
                                 (_, op) => call_args.push(ctx.operand(op)?),
                             }
                         }
