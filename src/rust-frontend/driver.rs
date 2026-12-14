@@ -101,6 +101,11 @@ enum Op {
     Unreachable = 35,
     Unsize = 36,
     Length = 37,
+    UncheckedAdd = 38,
+    UncheckedSub = 39,
+    UncheckedMul = 40,
+    SaturatingAdd = 41,
+    SaturatingSub = 42,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -473,6 +478,8 @@ struct Lower<'a, 'tcx> {
     temps: std::cell::RefCell<Vec<Local>>,
     first_temp: usize,
     pending: std::cell::RefCell<Vec<Statement>>,
+    // Set for a core function: the crate's call that entered core.
+    entry: Option<rustc_span::Span>,
 }
 // Marks a local that only carries panic-message data (see panic_metadata).
 const METADATA: usize = usize::MAX;
@@ -491,7 +498,12 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
-        self.tcx.sess.source_map().lookup_char_pos(span.source_callsite().lo()).line
+        let span = self.entry.unwrap_or(span);
+        self.tcx
+            .sess
+            .source_map()
+            .lookup_char_pos(span.source_callsite().lo())
+            .line
     }
     fn fail<T>(&self, span: rustc_span::Span, what: &str) -> Result<T, String> {
         Err(format!(
@@ -626,9 +638,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
     }
-    // A fresh local of type t, assigned op applied to lhs before the reading
-    // statement.
-    fn build(&self, t: Ty<'tcx>, is_static: bool, op: Op, lhs: FfiOperand) -> Option<FfiOperand> {
+    fn temp(&self, t: Ty<'tcx>, is_static: bool) -> Option<usize> {
         let ty = self.types.borrow_mut().index(self.tcx, t)?;
         let temp = self.first_temp + self.temps.borrow().len();
         self.temps.borrow_mut().push(Local {
@@ -636,6 +646,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             name: format!("const#{temp}"),
             is_static,
         });
+        Some(temp)
+    }
+    // A fresh local of type t, assigned op applied to lhs before the reading
+    // statement.
+    fn build(&self, t: Ty<'tcx>, is_static: bool, op: Op, lhs: FfiOperand) -> Option<FfiOperand> {
+        let temp = self.temp(t, is_static)?;
         self.pending.borrow_mut().push(Statement {
             op,
             dst: self.slot(temp, vec![]),
@@ -803,6 +819,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     BinOp::Add => Op::Add,
                     BinOp::Sub => Op::Sub,
                     BinOp::Mul => Op::Mul,
+                    BinOp::AddUnchecked => Op::UncheckedAdd,
+                    BinOp::SubUnchecked => Op::UncheckedSub,
+                    BinOp::MulUnchecked => Op::UncheckedMul,
                     BinOp::Div => Op::Div,
                     BinOp::Rem => Op::Rem,
                     BinOp::Shl => Op::Shl,
@@ -872,16 +891,29 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok(s)
     }
 }
-// Lowers the entry point and every crate-local function instance reachable
-// from it; the entry point comes first. A generic function is lowered once
-// per instantiation, from its MIR with the instance's arguments substituted.
-// Each instance records the index of the function that first called it.
+// Lowers the entry point and every function instance reachable from it that
+// is crate-local or a core function with exported MIR; the entry point comes
+// first. A generic function is lowered once per instantiation, from its MIR
+// with the instance's arguments substituted. Each instance records the index
+// of the function that first called it and, for a core function, the crate's
+// call that entered core: a core function is lowered once per such call, whose
+// line every location in its body reports.
 fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
-    let mut ids = vec![(ty::Instance::mono(tcx, entry), 0)];
+    let mut ids = vec![(ty::Instance::mono(tcx, entry), 0, None)];
     let mut types = Types::default();
     let mut functions = Vec::new();
     while functions.len() < ids.len() {
-        let mut function = lower(tcx, functions.len(), &mut ids, &mut types)?;
+        let index = functions.len();
+        let mut function =
+            lower(tcx, index, &mut ids, &mut types).map_err(|e| match ids[index].2 {
+                Some(call) => format!(
+                    "{e} in core code called at {}",
+                    tcx.sess
+                        .source_map()
+                        .span_to_diagnostic_string(call.source_callsite())
+                ),
+                None => e,
+            })?;
         // def_path_str omits the disambiguator of same-named nested fns.
         if functions.iter().any(|f: &Function| f.name == function.name) {
             function.name = format!("{}#{}", function.name, functions.len());
@@ -893,10 +925,10 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
 fn lower<'tcx>(
     tcx: TyCtxt<'tcx>,
     index: usize,
-    ids: &mut Vec<(ty::Instance<'tcx>, usize)>,
+    ids: &mut Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>,
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
-    let instance = ids[index].0;
+    let (instance, _, entry) = ids[index];
     let env = ty::TypingEnv::fully_monomorphized();
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
@@ -914,6 +946,7 @@ fn lower<'tcx>(
                         _
                     )
                 ) && pair.0.projection.is_empty()
+                    && pair.0.local.as_usize() > body.arg_count
                 {
                     checked[pair.0.local.as_usize()] = true;
                 }
@@ -982,11 +1015,28 @@ fn lower<'tcx>(
         temps: Default::default(),
         first_temp: declarations.len(),
         pending: Default::default(),
+        entry,
     };
     // The `AssertKind` variant each metadata local holds.
     let mut assert_kinds: Vec<Option<String>> = vec![None; body.local_decls.len()];
     let mut blocks = Vec::new();
     for bb in body.basic_blocks.iter() {
+        // Core is built to unwind, but only unwinding reaches a cleanup block
+        // and -Cpanic=abort never unwinds.
+        if bb.is_cleanup {
+            blocks.push(Block {
+                statements: Vec::new(),
+                terminator: Terminator {
+                    op: Op::Unreachable,
+                    line: ctx.line(bb.terminator().source_info.span),
+                    ..Default::default()
+                },
+                message: String::new(),
+                targets: Vec::new(),
+                args: Vec::new(),
+            });
+            continue;
+        }
         let mut stmts = Vec::new();
         for s in &bb.statements {
             let line = ctx.line(s.source_info.span);
@@ -1028,29 +1078,54 @@ fn lower<'tcx>(
                         args,
                     ) = rv
                     {
-                        if !p.projection.is_empty() {
-                            return ctx.fail(s.source_info.span, "checked arithmetic destination");
-                        }
-                        let (dst, ov) = ctx.locals[p.local.as_usize()];
-                        let overflow =
-                            ov.ok_or_else(|| "unsupported Rust checked arithmetic".to_string())?;
                         let op = match op {
                             BinOp::AddWithOverflow => Op::CheckedAdd,
                             BinOp::SubWithOverflow => Op::CheckedSub,
                             BinOp::MulWithOverflow => Op::CheckedMul,
                             _ => unreachable!(),
                         };
-                        let statement = Statement {
+                        let lhs = ctx.operand(&args.0)?;
+                        let rhs = ctx.operand(&args.1)?;
+                        ctx.flush(&mut stmts, line);
+                        let (split, pair) = match ctx.locals[p.local.as_usize()] {
+                            (dst, Some(overflow)) if p.projection.is_empty() => {
+                                ((dst, overflow), None)
+                            }
+                            // A pair that is not split, such as core's
+                            // `overflowing_add` result, is assembled from
+                            // a value and a flag local.
+                            _ => {
+                                let ty::Tuple(ts) = *p.ty(&body.local_decls, tcx).ty.kind() else {
+                                    return ctx.fail(s.source_info.span, "checked arithmetic");
+                                };
+                                let parts = (ctx.temp(ts[0], false), ctx.temp(ts[1], false));
+                                let (Some(value), Some(flag)) = parts else {
+                                    return ctx.fail(s.source_info.span, "checked arithmetic");
+                                };
+                                let parts: Box<[FfiOperand]> =
+                                    [ctx.slot(value, vec![]), ctx.slot(flag, vec![])].into();
+                                ((value, flag), Some(parts))
+                            }
+                        };
+                        stmts.push(Statement {
                             op,
-                            dst: ctx.slot(dst, vec![]),
-                            overflow,
-                            lhs: ctx.operand(&args.0)?,
-                            rhs: ctx.operand(&args.1)?,
+                            dst: ctx.slot(split.0, vec![]),
+                            overflow: split.1,
+                            lhs,
+                            rhs,
                             line,
                             ..Default::default()
-                        };
-                        ctx.flush(&mut stmts, line);
-                        stmts.push(statement);
+                        });
+                        if let Some(parts) = pair {
+                            stmts.push(Statement {
+                                op: Op::Aggregate,
+                                dst: ctx.local(*p)?,
+                                operands: Slice::from_slice(&parts),
+                                line,
+                                ..Default::default()
+                            });
+                            ctx.arena.borrow_mut().operands.push(parts);
+                        }
                     } else {
                         let mut statement = ctx.expr(rv, s.source_info.span)?;
                         statement.dst = ctx.local(*p)?;
@@ -1140,14 +1215,23 @@ fn lower<'tcx>(
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 // A trait method call resolves to the method of its impl, or
-                // to the trait's default method.
+                // to the trait's default method. rustc exports the MIR of
+                // generic, inline and small core functions; intrinsics have
+                // none, or a fallback body a backend may replace.
                 // `FnOnce::call_once` on a closure that only borrows its
                 // captures runs the closure's body on a reference to it.
                 let mut by_ref = false;
                 let receiver = fn_args.types().next().unwrap_or(tcx.types.unit);
                 let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
                     Ok(Some(callee)) => match (callee.def, receiver.kind()) {
-                        (ty::InstanceKind::Item(def), _) if def.is_local() => Some(callee),
+                        (ty::InstanceKind::Item(def), _)
+                            if def.is_local()
+                                || (tcx.crate_name(def.krate).as_str() == "core"
+                                    && tcx.is_mir_available(def)
+                                    && tcx.intrinsic(def).is_none()) =>
+                        {
+                            Some(callee)
+                        }
                         (ty::InstanceKind::ClosureOnceShim { .. }, &ty::Closure(def, args))
                             if def.is_local() && !receiver.needs_drop(tcx, env) =>
                         {
@@ -1162,53 +1246,6 @@ fn lower<'tcx>(
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
-                    _ if id.is_local() || resolved.is_some() => {
-                        let callee = match resolved {
-                            Some(callee)
-                                if matches!(
-                                    tcx.def_kind(callee.def_id()),
-                                    DefKind::Fn | DefKind::AssocFn | DefKind::Closure
-                                ) =>
-                            {
-                                callee
-                            }
-                            _ => {
-                                return ctx
-                                    .fail(term.source_info.span, "generic or associated call")
-                            }
-                        };
-                        let known = ids.iter().position(|(f, _)| *f == callee);
-                        // A new instance of a function on its own call chain
-                        // may instantiate without bound, and rustc's
-                        // collector only rejects that at codegen.
-                        let mut caller = Some(index);
-                        while let (None, Some(i)) = (known, caller) {
-                            if ids[i].0.def_id() == callee.def_id() {
-                                return ctx.fail(term.source_info.span, "polymorphic recursion");
-                            }
-                            caller = (i != 0).then(|| ids[i].1);
-                        }
-                        let Some(target) = target else {
-                            return ctx.fail(term.source_info.span, "diverging call");
-                        };
-                        t.op = Op::Call;
-                        t.dst = ctx.local(*destination)?;
-                        t.target = target.as_usize();
-                        t.callee = known.unwrap_or_else(|| {
-                            ids.push((callee, index));
-                            ids.len() - 1
-                        });
-                        // A closure body takes the tuple of a Fn-trait call's
-                        // arguments untupled.
-                        let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure;
-                        for (i, a) in args.iter().enumerate() {
-                            match (i, &a.node) {
-                                (0, op) if by_ref => call_args.push(ctx.borrow(op)?),
-                                (1, op) if closure => call_args.extend(ctx.untuple(op)?),
-                                (_, op) => call_args.push(ctx.operand(op)?),
-                            }
-                        }
-                    }
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.local(*destination)?;
@@ -1237,6 +1274,57 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = format!("assertion `left {operator} right` failed");
                     }
+                    // Intrinsics with a defined result: cold_path does
+                    // nothing, likely and unlikely return their argument,
+                    // is_val_statically_known may always return false, and
+                    // saturating_add/sub clamp.
+                    ("core", _, _, Some(target)) if tcx.intrinsic(id).is_some() => {
+                        let constant = |ty| FfiOperand {
+                            ty,
+                            ..Default::default()
+                        };
+                        let (op, lhs, rhs) = match (tcx.item_name(id).as_str(), &args[..]) {
+                            ("cold_path", []) => {
+                                (Op::Use, constant(Type::Unit), constant(Type::Unit))
+                            }
+                            ("likely" | "unlikely", [arg]) => {
+                                (Op::Use, ctx.operand(&arg.node)?, constant(Type::Unit))
+                            }
+                            ("is_val_statically_known", [_]) => {
+                                (Op::Use, constant(Type::Boolean), constant(Type::Unit))
+                            }
+                            ("saturating_add", [a, b]) => (
+                                Op::SaturatingAdd,
+                                ctx.operand(&a.node)?,
+                                ctx.operand(&b.node)?,
+                            ),
+                            ("saturating_sub", [a, b]) => (
+                                Op::SaturatingSub,
+                                ctx.operand(&a.node)?,
+                                ctx.operand(&b.node)?,
+                            ),
+                            _ => return ctx.fail(term.source_info.span, "call"),
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs,
+                            rhs,
+                            ..Default::default()
+                        });
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // Not exported as MIR; its body panics with this message.
+                    ("core", _, [], None)
+                        if tcx.def_path(id).to_string_no_crate_verbose()
+                            == "::option::unwrap_failed" =>
+                    {
+                        t.op = Op::Panic;
+                        message = "called `Option::unwrap()` on a `None` value".into();
+                    }
                     ("core", "core::panicking::panic", [arg], None) => {
                         let Operand::Constant(c) = &arg.node else {
                             return ctx.fail(term.source_info.span, "panic message");
@@ -1256,6 +1344,55 @@ fn lower<'tcx>(
                         };
                         t.op = Op::Panic;
                         message = text.into();
+                    }
+                    _ if id.is_local() || resolved.is_some() => {
+                        let callee = match resolved {
+                            Some(callee)
+                                if matches!(
+                                    tcx.def_kind(callee.def_id()),
+                                    DefKind::Fn | DefKind::AssocFn | DefKind::Closure
+                                ) =>
+                            {
+                                callee
+                            }
+                            _ => {
+                                return ctx
+                                    .fail(term.source_info.span, "generic or associated call")
+                            }
+                        };
+                        let entry = (!callee.def_id().is_local())
+                            .then(|| ctx.entry.unwrap_or(term.source_info.span));
+                        let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
+                        // A new instance of a function on its own call chain
+                        // may instantiate without bound, and rustc's
+                        // collector only rejects that at codegen.
+                        let mut caller = Some(index);
+                        while let (None, Some(i)) = (known, caller) {
+                            if ids[i].0.def_id() == callee.def_id() {
+                                return ctx.fail(term.source_info.span, "polymorphic recursion");
+                            }
+                            caller = (i != 0).then(|| ids[i].1);
+                        }
+                        let Some(target) = target else {
+                            return ctx.fail(term.source_info.span, "diverging call");
+                        };
+                        t.op = Op::Call;
+                        t.dst = ctx.local(*destination)?;
+                        t.target = target.as_usize();
+                        t.callee = known.unwrap_or_else(|| {
+                            ids.push((callee, index, entry));
+                            ids.len() - 1
+                        });
+                        // A closure body takes the tuple of a Fn-trait call's
+                        // arguments untupled.
+                        let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure;
+                        for (i, a) in args.iter().enumerate() {
+                            match (i, &a.node) {
+                                (0, op) if by_ref => call_args.push(ctx.borrow(op)?),
+                                (1, op) if closure => call_args.extend(ctx.untuple(op)?),
+                                (_, op) => call_args.push(ctx.operand(op)?),
+                            }
+                        }
                     }
                     _ => return ctx.fail(term.source_info.span, "call"),
                 }

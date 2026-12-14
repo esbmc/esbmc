@@ -11,11 +11,13 @@ mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 patterns), constant references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, `assert_eq!` and `assert_ne!`, and calls to free functions,
 `impl` methods and trait default methods of the same crate, generic ones
-lowered once per instantiation, including derived `==`, and closures called
-directly or through `Fn`, `FnMut` and `FnOnce` bounds;
+lowered once per instantiation, including derived `==`, closures called
+directly or through `Fn`, `FnMut` and `FnOnce` bounds, and calls into
+`core` functions whose MIR rustc exports (integer methods, operator traits,
+`Option` methods), once per call site;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, generic calls into the
-standard library (`a + b` on a `T: Add`), polymorphic recursion, dropping a
+`esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
+functions without exported MIR, polymorphic recursion, dropping a
 value with drop glue, diverging user calls, constants holding references,
 subslices and range slicing, raw pointers, unsafe code, and
 formatted panic messages (including `assert_eq!` with a message) are not

@@ -65,7 +65,13 @@ enum class rust_opt : uint32_t
   discriminant = 34,
   unreachable = 35,
   unsize = 36,
-  length = 37
+  length = 37,
+  // UB on overflow, which is asserted.
+  unchecked_add = 38,
+  unchecked_sub = 39,
+  unchecked_mul = 40,
+  saturating_add = 41,
+  saturating_sub = 42
 };
 
 template <typename T>
