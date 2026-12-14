@@ -357,7 +357,6 @@ private:
   /// the race claims compare by its index, renamed but not dereferenced.
   bool check_race_footprints(const goto_programt::instructiont &instr) const
   {
-    std::map<irep_idt, std::set<expr2tc>> parts;
     bool ok = true;
     std::function<void(const expr2tc &)> on_read, locate;
     on_read = [&](const expr2tc &e) {
@@ -365,12 +364,8 @@ private:
         return;
       if (is_address_of2t(e))
         return locate(to_address_of2t(e).ptr_obj);
-      const expr2tc root = root_of_part(e);
-      if (is_shared_aggregate(root))
-      {
-        parts[to_symbol2t(root).thename].insert(e);
+      if (is_shared_aggregate(root_of_part(e)))
         return locate(e);
-      }
       e->foreach_operand(on_read);
     };
     // The indices that locating an lvalue reads.
@@ -391,11 +386,6 @@ private:
     };
 
     visit_accesses(instr, on_read, locate);
-    for (const auto &[name, read_parts] : parts)
-      if (ok && read_parts.size() > 1)
-        ok = reject(
-          "checking data races on two parts of the global " + name.as_string() +
-          " read in one statement");
     return ok;
   }
 
