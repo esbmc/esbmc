@@ -300,7 +300,7 @@ smt_astt cvc5_convt::mk_isint(smt_astt a)
   assert(a->sort->id == SMT_SORT_INT || a->sort->id == SMT_SORT_REAL);
   return new_ast(
     slv.mkTerm(cvc5::Kind::IS_INTEGER, {to_solver_smt_ast<cvc5_smt_ast>(a)->a}),
-    a->sort);
+    boolean_sort);
 }
 
 smt_astt
