@@ -105,22 +105,26 @@ def same_input(ty, value, expected):
     return a == b and math.copysign(1, a) == math.copysign(1, b)
 
 
+def neighbours(ty, v):
+    """The floats of ty just below and above the finite v."""
+    fmt, subnormal = FLOATS[ty][0], FLOATS[ty][1]
+    if v == 0:
+        return -subnormal, subnormal
+    code = {"f": "I", "d": "Q"}[fmt]
+    bits = struct.unpack(code, struct.pack(fmt, v))[0]
+    step = [struct.unpack(fmt, struct.pack(code, bits + d))[0] for d in (-1, 1)]
+    return tuple(sorted(step))
+
+
 def float_domain(ty, literals):
     _, subnormal, normal, top = FLOATS[ty]
     edges = {0.5, 1.0, subnormal, normal, top, math.inf}
     for v in literals:
         v = to_float(ty, v)
-        # The neighbours of v in ty, through the double neighbours of it.
-        down = to_float(ty, math.nextafter(v, -math.inf))
-        up = to_float(ty, math.nextafter(v, math.inf))
-        while down == v and math.isfinite(down):
-            down = to_float(ty, math.nextafter(down, -math.inf))
-        while up == v and math.isfinite(up):
-            up = to_float(ty, math.nextafter(up, math.inf))
-        edges |= {v, down, up}
+        edges |= {v, *neighbours(ty, v)}
     edges |= {-v for v in edges}
     values = [repr(v) for v in sorted(edges)] + ["0.0", "-0.0", "nan"]
-    return sorted(set(values), key=values.index), False
+    return list(dict.fromkeys(values)), False
 
 
 def domain(ty, literals, full8):
