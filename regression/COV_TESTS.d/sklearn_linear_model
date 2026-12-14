@@ -32,6 +32,8 @@ regression/python/sklearn_linear_intercept_array_fail
 regression/python/sklearn_linear_intercept_scalar
 regression/python/sklearn_linear_nonfinite
 regression/python/sklearn_linear_nonfinite_fail
+regression/python/sklearn_linear_overflow
+regression/python/sklearn_linear_overflow_fail
 regression/python/sklearn_logistic_empty
 regression/python/sklearn_logistic_empty_fail
 regression/python/sklearn_logistic_features
