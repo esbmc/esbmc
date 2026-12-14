@@ -23,7 +23,4 @@ exprt from_double(double val, const typet &type);
 
 BigInt power(const BigInt &base, const BigInt &exponent);
 
-// ceil(log2(size))
-BigInt address_bits(const BigInt &size);
-
 #endif

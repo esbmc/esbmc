@@ -47,6 +47,10 @@ enum Type {
     U16 = 3,
     U32 = 4,
     U64 = 5,
+    I8 = 6,
+    I16 = 7,
+    I32 = 8,
+    I64 = 9,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -71,7 +75,18 @@ enum Op {
     Assert = 16,
     Nondet = 17,
     Assume = 18,
-    Call = 19,
+    Mul = 19,
+    Div = 20,
+    Rem = 21,
+    Shl = 22,
+    Shr = 23,
+    BitAnd = 24,
+    BitOr = 25,
+    BitXor = 26,
+    Neg = 27,
+    Not = 28,
+    CheckedMul = 29,
+    Call = 30,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -207,13 +222,19 @@ struct Function {
     blocks: Vec<Block>,
 }
 
+// rustc targets the host, and CMake admits only 64-bit hosts.
+const _: () = assert!(usize::BITS == 64);
 fn scalar(t: Ty<'_>) -> Option<Type> {
     match t.kind() {
         ty::Bool => Some(Type::Boolean),
         ty::Uint(ty::UintTy::U8) => Some(Type::U8),
         ty::Uint(ty::UintTy::U16) => Some(Type::U16),
         ty::Uint(ty::UintTy::U32) => Some(Type::U32),
-        ty::Uint(ty::UintTy::U64) => Some(Type::U64),
+        ty::Uint(ty::UintTy::U64 | ty::UintTy::Usize) => Some(Type::U64),
+        ty::Int(ty::IntTy::I8) => Some(Type::I8),
+        ty::Int(ty::IntTy::I16) => Some(Type::I16),
+        ty::Int(ty::IntTy::I32) => Some(Type::I32),
+        ty::Int(ty::IntTy::I64 | ty::IntTy::Isize) => Some(Type::I64),
         ty::Tuple(ts) if ts.is_empty() => Some(Type::Unit),
         ty::Never => Some(Type::Unit),
         _ => None,
@@ -265,7 +286,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 let value = if ty == Type::Unit {
                     0
                 } else {
-                    let v = c.const_.try_to_scalar_int().ok_or_else(|| {
+                    // Named constants such as `i8::MIN` arrive unevaluated.
+                    let env = ty::TypingEnv::fully_monomorphized();
+                    let v = c.const_.try_eval_scalar_int(self.tcx, env).ok_or_else(|| {
                         format!(
                             "unsupported Rust constant at {}",
                             self.tcx.sess.source_map().span_to_diagnostic_string(c.span)
@@ -297,6 +320,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = match op {
                     BinOp::Add => Op::Add,
                     BinOp::Sub => Op::Sub,
+                    BinOp::Mul => Op::Mul,
+                    BinOp::Div => Op::Div,
+                    BinOp::Rem => Op::Rem,
+                    BinOp::Shl => Op::Shl,
+                    BinOp::Shr => Op::Shr,
+                    BinOp::BitAnd => Op::BitAnd,
+                    BinOp::BitOr => Op::BitOr,
+                    BinOp::BitXor => Op::BitXor,
                     BinOp::Eq => Op::Eq,
                     BinOp::Ne => Op::Ne,
                     BinOp::Lt => Op::Lt,
@@ -307,6 +338,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 };
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
+            }
+            Rvalue::UnaryOp(op, o) => {
+                s.op = match op {
+                    UnOp::Neg => Op::Neg,
+                    UnOp::Not => Op::Not,
+                    _ => return self.fail(span, "unary operation"),
+                };
+                s.lhs = self.operand(o)?;
             }
             _ => return self.fail(span, "expression"),
         }
@@ -337,7 +376,10 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
             if let StatementKind::Assign(pair) = &s.kind {
                 if matches!(
                     pair.1,
-                    Rvalue::BinaryOp(BinOp::AddWithOverflow | BinOp::SubWithOverflow, _)
+                    Rvalue::BinaryOp(
+                        BinOp::AddWithOverflow | BinOp::SubWithOverflow | BinOp::MulWithOverflow,
+                        _
+                    )
                 ) && pair.0.projection.is_empty()
                 {
                     checked[pair.0.local.as_usize()] = true;
@@ -404,7 +446,9 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                 StatementKind::Assign(pair) => {
                     let (p, rv) = &**pair;
                     if let Rvalue::BinaryOp(
-                        op @ (BinOp::AddWithOverflow | BinOp::SubWithOverflow),
+                        op @ (BinOp::AddWithOverflow
+                        | BinOp::SubWithOverflow
+                        | BinOp::MulWithOverflow),
                         args,
                     ) = rv
                     {
@@ -414,10 +458,11 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                         let (dst, ov) = ctx.locals[p.local.as_usize()];
                         let overflow =
                             ov.ok_or_else(|| "unsupported Rust checked arithmetic".to_string())?;
-                        let op = if *op == BinOp::AddWithOverflow {
-                            Op::CheckedAdd
-                        } else {
-                            Op::CheckedSub
+                        let op = match op {
+                            BinOp::AddWithOverflow => Op::CheckedAdd,
+                            BinOp::SubWithOverflow => Op::CheckedSub,
+                            BinOp::MulWithOverflow => Op::CheckedMul,
+                            _ => unreachable!(),
                         };
                         stmts.push(Statement {
                             op,
@@ -478,6 +523,18 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                 message = match &**msg {
                     AssertKind::Overflow(BinOp::Add, ..) => "attempt to add with overflow",
                     AssertKind::Overflow(BinOp::Sub, ..) => "attempt to subtract with overflow",
+                    AssertKind::Overflow(BinOp::Mul, ..) => "attempt to multiply with overflow",
+                    AssertKind::Overflow(BinOp::Div, ..) => "attempt to divide with overflow",
+                    AssertKind::Overflow(BinOp::Rem, ..) => {
+                        "attempt to calculate the remainder with overflow"
+                    }
+                    AssertKind::Overflow(BinOp::Shl, ..) => "attempt to shift left with overflow",
+                    AssertKind::Overflow(BinOp::Shr, ..) => "attempt to shift right with overflow",
+                    AssertKind::OverflowNeg(..) => "attempt to negate with overflow",
+                    AssertKind::DivisionByZero(..) => "attempt to divide by zero",
+                    AssertKind::RemainderByZero(..) => {
+                        "attempt to calculate the remainder with a divisor of zero"
+                    }
                     _ => return ctx.fail(term.source_info.span, "assertion"),
                 }
                 .into();
@@ -515,7 +572,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                             .map(|a| ctx.operand(&a.node))
                             .collect::<Result<_, _>>()?;
                     }
-                    ("esbmc", "esbmc::any_u8", [], Some(target)) => {
+                    ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.place(*destination)?;
                         t.target = target.as_usize();

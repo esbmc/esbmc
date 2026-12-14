@@ -1,0 +1,4 @@
+CORE
+main.c
+--function at --enforce-contract at --no-standard-checks --std c11
+^VERIFICATION FAILED$
