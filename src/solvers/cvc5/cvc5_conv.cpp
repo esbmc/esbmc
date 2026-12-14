@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <util/lang/c_types.h>
 #include <util/arith/mp_arith.h>
+#include <util/arith/arith_tools.h>
 #include <cvc5_conv.h>
 
 #define new_ast new_solver_ast<cvc5_smt_ast>
@@ -1037,10 +1038,34 @@ smt_astt cvc5_convt::mk_smt_int(const BigInt &theint)
   return new_ast(e, mk_int_sort());
 }
 
+/** `str` with a decimal exponent ("1.5e-3") as the fraction CVC5 reads. */
+static std::string exact_fraction(const std::string &str)
+{
+  const size_t e = str.find_first_of("eE");
+  if (e == std::string::npos)
+    return str;
+
+  std::string digits = str.substr(0, e);
+  const bool negative = digits.starts_with('-');
+  if (negative)
+    digits.erase(0, 1);
+  long scale = std::stol(str.substr(e + 1));
+  if (const size_t dot = digits.find('.'); dot != std::string::npos)
+  {
+    scale -= digits.size() - dot - 1;
+    digits.erase(dot, 1);
+  }
+  const BigInt ten_power = power(10, std::labs(scale));
+  const std::string sign = negative ? "-" : "";
+  if (scale >= 0)
+    return sign + integer2string(string2integer(digits) * ten_power);
+  return sign + digits + "/" + integer2string(ten_power);
+}
+
 smt_astt cvc5_convt::mk_smt_real(const std::string &str)
 {
   smt_sortt s = mk_real_sort();
-  return new_ast(slv.mkReal(str), s);
+  return new_ast(slv.mkReal(exact_fraction(str)), s);
 }
 
 smt_astt cvc5_convt::mk_smt_fpbv(const ieee_floatt &thereal)
