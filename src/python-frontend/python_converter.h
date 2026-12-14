@@ -1165,9 +1165,6 @@ private:
     const std::string &var_name,
     const std::string &class_tag);
 
-  /// Refuses a read of `obj.attr` through the instance field when the class
-  /// also has a class attribute `attr` and the instance write is not certain
-  /// to have run: on a path that skipped it, CPython reads the class's.
   /// Refuses @p name, a private name the scikit-learn model in @p file
   /// defines, when the program reads it: the ndarray or estimator the model
   /// stands in for has no such attribute. Other models, such as Decimal's,
@@ -1179,6 +1176,9 @@ private:
   void reject_model_private_attribute(
     const typet &object_type,
     const std::string &attr_name) const;
+  /// Refuses a read of `obj.attr` through the instance field when the class
+  /// also has a class attribute `attr` and the instance write is not certain
+  /// to have run: on a path that skipped it, CPython reads the class's.
   void reject_maybe_unset_instance_attr(
     bool instance_written,
     const symbolt &symbol,
