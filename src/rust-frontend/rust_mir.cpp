@@ -248,9 +248,10 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::tuple:
   case rust_typet::struct_:
   case rust_typet::array:
+  case rust_typet::opaque:
+    return pointer_type2tc(get_empty_type());
   case rust_typet::enum_:
   case rust_typet::slice:
-  case rust_typet::opaque:
   case rust_typet::dyn_:
     break;
   }
@@ -287,11 +288,7 @@ void convertert::declare_types()
                                   : pointer_type2tc(types[pointee]));
       continue;
     }
-    if (info.kind == rust_typet::opaque)
-    {
-      types.push_back(pointer_type2tc(get_empty_type()));
-      continue;
-    }
+
     if (info.kind == rust_typet::array)
     {
       types.push_back(array_type2tc(
@@ -301,12 +298,6 @@ void convertert::declare_types()
       continue;
     }
     const bool enumeration = info.kind == rust_typet::enum_;
-    if (
-      info.kind == rust_typet::dyn_ &&
-      (info.fields.size != 2 ||
-       kind(index(info.fields.data[0], i)) != rust_typet::opaque ||
-       kind(index(info.fields.data[1], i)) != rust_typet::u64))
-      invalid("malformed dyn type");
     if (!is_aggregate(info.kind) && !enumeration)
     {
       types.push_back(type(info.kind));
@@ -483,12 +474,17 @@ expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
 
 // Borrows an array `&[T; N]` as a slice `&[T]`, or an object `&T` as
 // `&dyn Trait`: its address and the tag that selects T's methods in each dyn
-// call.
+// call. A dyn call's dispatcher reads the address back as the `&T` its
+// method takes.
 expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
 {
   const auto [source, source_type] = place(value.lhs);
   const auto &from = mir.types.data[source_type];
   const auto &to = mir.types.data[type];
+  if (
+    from.kind == rust_typet::opaque && to.kind == rust_typet::reference &&
+    !is_unsized(kind(to.pointee)))
+    return typecast2tc(types[type], source);
   if (
     from.kind == rust_typet::reference && !is_unsized(kind(from.pointee)) &&
     to.kind == rust_typet::reference && kind(to.pointee) == rust_typet::dyn_)
@@ -714,11 +710,6 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cast:
   {
     const rust_typet to = this->kind(destination);
-    // A dyn call's concrete method receives the data address as a reference.
-    if (
-      kind == rust_typet::opaque && to == rust_typet::reference &&
-      !is_unsized(this->kind(mir.types.data[destination].pointee)))
-      return {typecast2tc(types[destination], lhs), to};
     if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
     return {cast(type(to), lhs), to};

@@ -1160,7 +1160,7 @@ fn dispatch<'tcx>(
         let target = ids.iter().position(|&(f, _, l)| f == callee && l.is_none());
         blocks.push(Block {
             statements: vec![Statement {
-                op: Op::Cast,
+                op: Op::Unsize,
                 line,
                 dst: slot(data, vec![]),
                 lhs: slot(1, vec![Projection::Deref, Projection::Field(0)]),
