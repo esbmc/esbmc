@@ -24,7 +24,7 @@ traits;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, dropping a
-value with drop glue, diverging user calls, constants holding references,
+value with drop glue, diverging user calls, references to statics,
 subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn` pointer
 comparisons, raw pointers, unsafe code, and
 formatted panic messages (including `assert_eq!` with a message) are not

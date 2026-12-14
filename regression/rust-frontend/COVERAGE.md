@@ -12,7 +12,7 @@ limitations.
 | `i8`-`i64` locals | `signedbv_type2t` | supported | `signed_*`, `cast_signed_*` | constants arrive as two's-complement bits and are sign-extended |
 | `usize`, `isize` | 64-bit `unsignedbv_type2t`/`signedbv_type2t` | supported | `mul_pass` | driver asserts a 64-bit host; rustc targets the host |
 | `char` locals, parameters, fields, constants, `esbmc::any_char()`, comparisons, `match` on literals and ranges, `as` casts (`u8 as char`, `char as` any integer), `Ord`/`max`, `char::from_u32`, `is_ascii_*` | `unsignedbv_type2t(32)`; constants are `constant_int2t` and are rejected unless a scalar value; `any_char()` is a nondet `u32` followed by `code_assume2t`(`c <= 0x10FFFF && (c < 0xD800 \|\| c > 0xDFFF)`); casts are `typecast2t`; core's `transmute::<u32, char>` (MIR `CastKind::Transmute`, only this pair) is a `typecast2t` preceded by `code_assert2t` of the same validity condition | supported | `char_*` | a char is unsigned, so `char as i8` truncates and `char as u64` zero-extends (`char_cast_pass`); nondet values exclude the surrogate gap and stop at `U+10FFFF` (`char_nondet_fail`, `char_nondet_max_fail`); safe code cannot transmute, and core transmutes only after its range check, so no fixture reaches the transmute assertion; k-induction havocs a char local without the validity assumption, which can only add spurious counterexamples |
-| `char` methods whose core MIR panics with a formatted message (`to_digit`, `from_digit`), Unicode tables (`is_alphabetic`, `to_uppercase`), `&str`, `String` | none | rejected | `unsupported_char_to_digit` | `unsupported Rust local type` at the `fmt::Arguments` local in core |
+| `char` methods whose core MIR panics with a formatted message (`to_digit`, `from_digit`), Unicode tables (`is_alphabetic`, `to_uppercase`), `String` | none | rejected | `unsupported_char_to_digit` | `unsupported Rust local type` at the `fmt::Arguments` local in core |
 | `i128`, `u128`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float `%` | none | rejected | `unsupported_float_rem` | `unsupported Rust floating-point remainder`: MIR's `%` is fmod, and `ieee_rem2t` is IEEE remainder |
@@ -36,12 +36,13 @@ limitations.
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
-| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
+| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
-| unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
-| `&str` string slices: literals, locals, parameters, `len`, `is_empty`, `as_bytes` | | in progress (this PR) | | |
+| unions, `String` | none | rejected | `unsupported_union` | `unsupported Rust local type` |
+| `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
+| `str` comparison (`==`, `match` on string literals), range slicing (`&s[1..]`), `chars`/`bytes` iteration, `&str` statics | none | rejected | `unsupported_str_eq`, `unsupported_str_range` | core's slice comparison and range indexing go through raw pointers: `unsupported Rust local type` / `call` in core |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
 | `&dyn Trait`/`&mut dyn Trait` on crate-local traits (generic traits, auto-trait bounds such as `+ Send`, supertrait and default methods, generic impls): unsize coercion and dynamic method calls | a reference to `dyn Trait` is a `struct_type2t` `{data: pointer_type2t(empty_type2t), vtable: u64}`; the unsize coercion builds `constant_struct2t{typecast2t(&x), tag}`, the tag numbering each (dyn type, concrete type) coercion; a dyn call calls a dispatcher function that switches on `vtable` over every type coerced to that exact dyn type, `typecast2t`s `data` back to `&T` and calls T's method; any other tag reaches `code_assert2t(false)` | supported | `dyn_*` | the program is closed: every coercion is lowered before the dispatchers are final, and they are rebuilt until no function or coercion is new (at most rustc's recursion limit rounds, which no fixture reaches: rustc rejects the growing case first with E0275); upcasts are rejected, so a dyn value keeps the exact dyn type it was coerced to (`dyn_key_pass`) |
 | `Box<dyn>`, `dyn` of core/std traits (`&dyn Debug`, `&dyn Fn`), dyn upcasts, `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_box`, `unsupported_dyn_core_trait`, `unsupported_dyn_upcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
@@ -54,7 +55,7 @@ limitations.
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
-| constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics, `&str` and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
+| constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
 | formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | `unsupported_assert_eq_message` | `unsupported Rust local type` at the `fmt::Arguments` local |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
@@ -420,6 +421,37 @@ and `FunctionCall/FnPtr` are rejected by rustc after adaptation (`kani::cover`,
 recorded 55 under Bitwuzla on the same 791 harnesses; the two runs differ in
 solver and Kani checkout date, and this run compares like with like.
 
+The `&str` increment (item 22 below), same `oracle/adapt_kani.py` (Kani
+checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla could
+not be built in this run: its CaDiCaL download was refused), 60 s and 6 GB
+each, 4 at a time; master (`b153bfd79`, `char` merged) against this PR, with
+only the driver library swapped. Four harnesses
+(`LoopWhile_NonReturning/*`, `BitwiseShiftOperators/shift_neg_vals/*`) timed
+out in one run and were killed for memory in the other; all count as
+resource-limited:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 78 (9.9%) | 79 (10.0%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 193 (24.4%) | 192 (24.3%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New match: `Slice/const_subslice/check_symbolic_index` (a `&str` constant
+pointing into another literal). The other 13 harnesses that stopped at a
+`&str` local now stop later: `str` comparison in core's raw-pointer code 3
+(`Slice/main`, `Slice/const_subslice/check_str_split_at{,_prefix}`),
+`String` 2, `Chars` iterators 3, a `str` static 1, `fmt::Arguments` 1
+(`Assert/var_in_arg`), `Path::new` 1, `FromStr` 1 and array `<` in core 1
+(`LexicographicCmp`). What this PR's 192 frontend rejections stop at (the
+rejected local's type or the callee): float std methods (`sin`, `sqrt`, ...)
+25, raw pointers 22, `Vec` 21, `Box` (including `Box<dyn>`) 20,
+atomics/`Arc`/`Mutex`/`Rc`/cells 19, other local types 18, `fmt::Arguments`
+13, `String` and `Chars` 13, other library calls 11, constants 6, places 6,
+other `dyn` 5, slice iterators 4, unsize coercions 4, float `%` 3, `fn`
+pointer comparisons 2.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -621,6 +653,15 @@ changed line were each reported as disagreements.
     oracle gains a `char` domain); Bitwuzla and Kani not run (see the PR).
     Kani suite not re-measured.
 
+22. `&str`: `str` shares the type-table entry of `[u8]`, so a `&str` is the
+    `{data, len}` slice struct; a string literal's UTF-8 bytes are read from
+    rustc's allocation (at the pointer's offset) into a static array that is
+    borrowed and unsized like a `&[u8]` constant, and core's transmute between
+    `&str` and `&[u8]` in `as_bytes` is an assignment. `str` comparison,
+    range slicing and iteration stay rejected in core. No IREP2 or C++
+    change. The 6 new verdict fixtures agree with native execution (6/6, Z3
+    counterexamples) and with Kani 0.68.0 (6/6); Bitwuzla not run.
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -637,7 +678,8 @@ changed line were each reported as disagreements.
 
 - 128-bit integers, `f16`, `f128` and float `%` are rejected. `char`
   methods that reach a formatted panic in core (`to_digit`) or Unicode
-  tables are rejected, and `&str`/`String` remain unsupported.
+  tables are rejected, and `String` remains unsupported. `&str` comparison,
+  range slicing and iteration reach core's raw-pointer code and are rejected.
   `Ord::clamp` is rejected at its formatted `assert!` (`unsupported_ord_clamp`). Float
   methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
   rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
@@ -648,7 +690,7 @@ changed line were each reported as disagreements.
   today) that assertion would fail rather than be assumed away.
 - Slices exist only as borrows of arrays and constants: subslices, range
   slicing, slice methods other than `len` (`iter`,
-  `is_empty`, `==`), `&str`, statics and `kani::any()`-style nondet arrays
+  `is_empty`, `==`), statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.
 - Diverging user functions (called directly or through a pointer), closures
