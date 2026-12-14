@@ -1,8 +1,9 @@
-xs = [1, 2.5, True]
-assert xs[0] == 1
-assert xs[1] == 2.5
-assert xs[2] == 1
+xs = [1, 2.5]
+i = 0
+assert xs[i] == 1.0
+j = 1
+assert xs[j] == 2.5
 
-ys = [3, 4.0]
-assert ys[0] == 3.0
-assert ys[1] == 4.0
+ys = [True, 2.5]
+k = 0
+assert ys[k] == 1.0

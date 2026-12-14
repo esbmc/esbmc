@@ -1,2 +1,3 @@
 xs = [1, 2.5]
-assert xs[0] == 2
+i = 0
+assert xs[i] == 2.0
