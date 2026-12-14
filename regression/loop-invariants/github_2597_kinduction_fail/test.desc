@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction
+^VERIFICATION FAILED$
+^  assertion hi - lo == 2 \* mid && mid >= 1 && lo < 2$
