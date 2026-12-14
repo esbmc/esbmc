@@ -204,14 +204,15 @@ The slices increment (item 11 below), same adaptation method as the enums
 increment, re-implemented as a script (each harness copy gets its own
 directory; 725 harnesses, as before). This run had no Bitwuzla build, so
 both columns ran under Z3, 60 s and 6 GB each, 2 at a time; master
-(`cbfefad2a`) against this PR:
+(`a995ed6ba`, `impl` methods merged) against this PR. This run's master
+column reads 43 matches where the methods increment recorded 44:
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
-| verdict matches Kani | 41 (5.7%) | 42 (5.8%) |
+| verdict matches Kani | 43 (5.9%) | 44 (6.1%) |
 | verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
 | resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
-| rejected by the frontend | 231 (31.9%) | 230 (31.7%) |
+| rejected by the frontend | 229 (31.6%) | 228 (31.4%) |
 | rejected by rustc | 447 (61.7%) | 447 (61.7%) |
 
 New match: `FatPointers/slice1`. 25 more harnesses get past their slice
