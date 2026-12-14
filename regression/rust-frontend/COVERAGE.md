@@ -34,15 +34,15 @@ limitations.
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
 | subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust call` |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
-| struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*`, `unsupported_ref_in_constant` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); constants holding references are rejected (`unsupported Rust constant`) |
-| borrows of aggregate constants that rustc promotes (`x == E::A` through a derived `PartialEq`, `&Some(3)`), `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_float_constant`) |
+| `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
-| constant references to scalars (`&5`, `const R: &u8 = &A[1]`) | a static object per borrow, assigned the constant before `address_of2t` | supported | `ref_constant_*`, `assert_eq_pass` | the pointee is read from the evaluated constant's allocation; references to statics and to non-scalar constants are rejected (`unsupported_ref_constant`) |
+| constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics, `&str` and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
 | formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | `unsupported_assert_eq_message` | `unsupported Rust local type` at the `fmt::Arguments` local |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
@@ -247,6 +247,24 @@ stop at a constant: promoted borrows of aggregate constants fed to
 `u128` (`CodegenConstValue/u128`). The rest stop at local types (191), library
 calls (16), generic or associated calls (8) and a place (1).
 
+The constant references increment (item 13 below) uses the committed
+`oracle/adapt_kani.py` (724 harnesses), Z3, 60 s and 6 GB each, 2 at a time;
+master (`0738fef63`, slices and aggregate constants merged) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 47 (6.5%) | 52 (7.2%) |
+| verdict differs | 2 (0.3%) | 3 (0.4%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 225 (31.1%) | 219 (30.2%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+New matches: `ConstEval/slices/points`, `FatPointers/structslice`,
+`Slice/const_bytes`, `Slice/const_zst_slice` and
+`Enum/variants_single_len_1_fields_arbitrary_0`. The new difference is
+`ConstEval/slices/point_slice`, which reaches the alignment false failure
+listed under open limitations.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -354,8 +372,22 @@ changed line were each reported as disagreements.
     67/67, Kani 67/67. Two fixtures added after review
     (`const_discriminant_fail`, `const_loop_fail`) bring it to 101 fixtures;
     all 6 new verdict fixtures agree with native execution and Kani (6/6).
+13. Constant references: a reference constant borrows a static local holding
+    its pointee, read from rustc's allocation (a `&[T]` as `[T; len]`, then
+    unsized), replacing the scalar-only promotion path. The FFI local gains an
+    `is_static` flag. No IREP2 extension. The new fixtures agree with native
+    execution (5/5) and with Kani on 4/5: Kani 0.68.0 passes
+    `const_ref_offset_fail`, which panics natively, because it reads
+    `*(&A[2])` as `A[0]`.
 
 ## Open limitations
+
+- A reference to a field of a tuple or struct mixing widths (`&p.1` for
+  `p: (u8, u32)`, or `s[0].1` through a slice) fails ESBMC's alignment check
+  (`dereference failure: Incorrect alignment`): the IREP2 struct has no
+  padding, so the `u32` sits at offset 1. This is a false failure, not an
+  unsound pass; it predates slices (tuples and structs, #12051) and makes
+  `ConstEval/slices/point_slice` differ from Kani.
 
 - References are supported to scalars, tuples, structs and arrays only.
   Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
@@ -367,8 +399,8 @@ changed line were each reported as disagreements.
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
-- Slices exist only as borrows of arrays: subslices, range slicing, slice
-  constants (`&[1, 2]` promoted), slice methods other than `len` (`iter`,
+- Slices exist only as borrows of arrays and constants: subslices, range
+  slicing, slice methods other than `len` (`iter`,
   `is_empty`, `==`), `&str`, statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.

@@ -147,8 +147,6 @@ private:
   expression(const rust_statementt &value, size_t destination) const;
   locationt location(size_t line) const;
   void branch(size_t destination, const expr2tc &guard, size_t line);
-  rust_operandt
-  promote(const rust_operandt &value, size_t reference, const locationt &loc);
   void statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
@@ -636,42 +634,6 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
     is_true(guard) ? jump : code_ifthenelse2tc(guard, jump, expr2tc(), loc));
 }
 
-// A borrow of a constant (a promoted `&5`) refers to a static object that is
-// assigned the constant before the borrow.
-rust_operandt convertert::promote(
-  const rust_operandt &value,
-  size_t reference,
-  const locationt &loc)
-{
-  const auto &info = mir.types.data[reference];
-  if (info.kind != rust_typet::reference)
-    invalid("borrow of a constant into a non-reference");
-  const expr2tc init = constant(value.type, value.value);
-  if (value.type != kind(info.pointee) || init->type != types[info.pointee])
-    invalid("borrowed constant type mismatch");
-  const std::string id =
-    function_id + "::promoted" + std::to_string(locals.size());
-  symbolt symbol;
-  symbol.id = id;
-  symbol.name = id;
-  symbol.mode = "C";
-  symbol.module = "rust";
-  symbol.lvalue = true;
-  symbol.static_lifetime = true;
-  symbol.set_type(init->type);
-  symbol.set_value(init);
-  symbol.location = loc;
-  if (context.move(symbol))
-    invalid("duplicate promoted constant");
-  const expr2tc object = symbol2tc(init->type, id);
-  body.push_back(code_assign2tc(object, init, loc));
-  locals.push_back({info.pointee, object});
-  rust_operandt result{};
-  result.is_local = 1;
-  result.value = locals.size() - 1;
-  return result;
-}
-
 void convertert::statement(const rust_statementt &object)
 {
   const auto [dst, dst_type] = place(object.dst);
@@ -693,8 +655,6 @@ void convertert::statement(const rust_statementt &object)
   default:
     break;
   }
-  if (object.op == rust_opt::ref && !object.lhs.is_local)
-    value.lhs = promote(object.lhs, dst_type, loc);
   if (value.op != object.op)
     overflow = &locals[index(object.overflow, locals.size())];
   const auto [rhs, rhs_kind] = expression(value, dst_type);
@@ -905,6 +865,9 @@ void convertert::function(size_t which)
     const size_t type = type_index(local.type);
     if (kind(type) == rust_typet::slice)
       invalid("unsized local");
+    // Only a non-parameter local (is_static 0 or 1) can be static.
+    if (local.is_static > (i > input.arg_count))
+      invalid("invalid static local");
     const auto &local_type = types[type];
     const auto id = local_id(function_id, i, name);
     symbolt symbol;
@@ -914,6 +877,8 @@ void convertert::function(size_t which)
     symbol.module = "rust";
     symbol.lvalue = true;
     symbol.is_parameter = i >= 1 && i <= input.arg_count;
+    // Assigned the borrowed constant before each borrow.
+    symbol.static_lifetime = local.is_static;
     symbol.set_type(local_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
@@ -921,7 +886,7 @@ void convertert::function(size_t which)
       invalid("duplicate local symbol");
     locals.push_back({type, symbol2tc(local_type, id)});
     // Symbolic execution declares parameters when it binds the arguments.
-    if (i == 0 || i > input.arg_count)
+    if (!local.is_static && (i == 0 || i > input.arg_count))
       body.push_back(code_decl2tc(local_type, id));
   }
 

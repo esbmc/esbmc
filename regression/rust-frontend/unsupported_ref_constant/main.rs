@@ -1,4 +1,6 @@
+static S: u8 = 3;
+const R: &u8 = &S;
+
 fn main() {
-    let r: &[u8; 2] = &[1, 2];
-    assert!(r[0] == 1);
+    assert!(*R == 3);
 }

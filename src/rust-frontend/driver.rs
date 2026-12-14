@@ -3,6 +3,7 @@
 // Build with ESBMC_RUST_SYSROOT set, -L native=$ESBMC_RUST_SYSROOT/lib,
 // and -C link-arg=-Wl,-rpath,$ESBMC_RUST_SYSROOT/lib.
 
+extern crate rustc_abi;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_interface;
@@ -161,6 +162,7 @@ struct FfiType {
 struct FfiLocal {
     ty: usize,
     name: Slice<u8>,
+    is_static: u64,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -232,7 +234,8 @@ const _: () = {
     assert!(size_of::<Projection>() == 8 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
-    assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
+    assert!(size_of::<FfiLocal>() == 32 && offset_of!(FfiLocal, name) == 8);
+    assert!(offset_of!(FfiLocal, is_static) == 24);
     assert!(size_of::<Statement>() == 144 && offset_of!(Statement, line) == 8);
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 48);
     assert!(offset_of!(Statement, lhs) == 56 && offset_of!(Statement, rhs) == 88);
@@ -252,9 +255,12 @@ const _: () = {
     assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
     assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, types) == 16);
 };
+#[derive(Default)]
 struct Local {
     ty: usize,
     name: String,
+    // Holds a borrowed constant, which outlives the function.
+    is_static: bool,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -540,13 +546,29 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
     }
     // A scalar constant is an operand; a tuple, struct, enum or array constant
-    // is built field by field into a fresh local. References are rejected.
+    // is built field by field into a fresh local, and a reference constant
+    // borrows a static copy of its pointee.
     fn materialize(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
         if let Some(ty) = scalar(t) {
             let value = match ty {
                 Type::Unit => 0,
                 _ => {
-                    let v = value.try_to_scalar_int()?;
+                    let v = match value {
+                        // The pointee of a borrowed constant.
+                        ConstValue::Indirect { alloc_id, offset } => {
+                            let interpret::GlobalAlloc::Memory(memory) =
+                                self.tcx.global_alloc(alloc_id)
+                            else {
+                                return None;
+                            };
+                            let env = ty::TypingEnv::fully_monomorphized();
+                            let size = self.tcx.layout_of(env.as_query_input(t)).ok()?.size;
+                            let range = interpret::alloc_range(offset, size);
+                            let bits = memory.inner().read_scalar(&self.tcx, range, false).ok()?;
+                            bits.to_scalar_int().discard_err()?
+                        }
+                        _ => value.try_to_scalar_int()?,
+                    };
                     v.to_bits(v.size()) as u64
                 }
             };
@@ -556,10 +578,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 ..Default::default()
             });
         }
-        let index = self.types.borrow_mut().index(self.tcx, t)?;
-        if self.types.borrow().list[index].kind == Type::Reference {
-            return None;
+        if let ty::Ref(_, pointee, _) = *t.kind() {
+            return self.borrow_constant(value, pointee, t);
         }
+        // rustc cannot destructure a primitive such as an f64 or a u128.
+        self.types.borrow_mut().index(self.tcx, t)?;
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
@@ -569,20 +592,104 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .map(|(v, ft)| self.materialize(*v, *ft))
             .collect::<Option<Vec<_>>>()?
             .into();
+        let temp = self.build(t, false, Op::Aggregate, FfiOperand::default())?;
+        let mut pending = self.pending.borrow_mut();
+        let statement = pending.last_mut().unwrap();
+        statement.operands = Slice::from_slice(&operands);
+        statement.variant = parts.variant.map_or(0, |v| v.as_usize());
+        self.arena.borrow_mut().operands.push(operands);
+        Some(temp)
+    }
+    // A fresh local of type t, assigned op applied to lhs before the reading
+    // statement.
+    fn build(&self, t: Ty<'tcx>, is_static: bool, op: Op, lhs: FfiOperand) -> Option<FfiOperand> {
+        let ty = self.types.borrow_mut().index(self.tcx, t)?;
         let temp = self.first_temp + self.temps.borrow().len();
         self.temps.borrow_mut().push(Local {
-            ty: index,
+            ty,
             name: format!("const#{temp}"),
+            is_static,
         });
         self.pending.borrow_mut().push(Statement {
-            op: Op::Aggregate,
+            op,
             dst: self.slot(temp, vec![]),
-            operands: Slice::from_slice(&operands),
-            variant: parts.variant.map_or(0, |v| v.as_usize()),
+            lhs,
             ..Default::default()
         });
-        self.arena.borrow_mut().operands.push(operands);
         Some(self.slot(temp, vec![]))
+    }
+    // The pointee lives in rustc's allocation for the constant; a slice
+    // borrows it as an array of its length. References to statics, `&str`
+    // and `dyn` are rejected.
+    fn borrow_constant(
+        &self,
+        value: ConstValue,
+        pointee: Ty<'tcx>,
+        t: Ty<'tcx>,
+    ) -> Option<FfiOperand> {
+        // An integer address points to no allocation (a zero-sized pointee).
+        let target = |pointer: interpret::Scalar| match pointer {
+            interpret::Scalar::Ptr(ptr, _) => {
+                let (provenance, offset) = ptr.into_raw_parts();
+                Some((provenance.alloc_id(), offset))
+            }
+            interpret::Scalar::Int(_) => None,
+        };
+        let array = |element, length| Ty::new_array(self.tcx, element, length);
+        let (place, object) = match (value, pointee.kind()) {
+            (ConstValue::Slice { alloc_id, meta }, ty::Slice(element)) => (
+                Some((alloc_id, rustc_abi::Size::ZERO)),
+                array(*element, meta),
+            ),
+            // A reference stored in memory: the pointer, then a slice's length.
+            (ConstValue::Indirect { alloc_id, offset }, kind) => {
+                let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+                    return None;
+                };
+                let size = self.tcx.data_layout.pointer_size();
+                let read = |at, provenance| {
+                    let range = interpret::alloc_range(at, size);
+                    memory
+                        .inner()
+                        .read_scalar(&self.tcx, range, provenance)
+                        .ok()
+                };
+                let data = target(read(offset, true)?);
+                match kind {
+                    ty::Slice(element) => {
+                        let length = read(offset + size, false)?;
+                        let length = length.to_target_usize(&self.tcx).discard_err()?;
+                        (data, array(*element, length))
+                    }
+                    _ => (data, pointee),
+                }
+            }
+            (ConstValue::Scalar(pointer), _) => (target(pointer), pointee),
+            _ => return None,
+        };
+        let env = ty::TypingEnv::fully_monomorphized();
+        let layout = self.tcx.layout_of(env.as_query_input(object)).ok()?;
+        let contents = match place {
+            // A zero-sized pointee has no allocation behind its address.
+            _ if layout.is_zst() => ConstValue::ZeroSized,
+            Some((alloc_id, offset))
+                if matches!(
+                    self.tcx.global_alloc(alloc_id),
+                    interpret::GlobalAlloc::Memory(_)
+                ) =>
+            {
+                ConstValue::Indirect { alloc_id, offset }
+            }
+            _ => return None,
+        };
+        let contents = self.materialize(contents, object)?;
+        let holder = self.build(object, true, Op::Use, contents)?;
+        let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
+        let borrow = self.build(reference, false, Op::Ref, holder)?;
+        if object == pointee {
+            return Some(borrow);
+        }
+        self.build(t, false, Op::Unsize, borrow)
     }
     // Moves the statements building constants read at line into stmts.
     fn flush(&self, stmts: &mut Vec<Statement>, line: usize) {
@@ -593,39 +700,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 .map(|s| Statement { line, ..s }),
         );
     }
-    // A promoted shared reference to a scalar constant (`&5`): the operand is
-    // the pointee's value.
-    fn pointee_constant(&self, c: &ConstOperand<'tcx>) -> Option<FfiOperand> {
-        let ty::Ref(_, inner, ty::Mutability::Not) = *c.const_.ty().kind() else {
-            return None;
-        };
-        let ty = scalar(inner)?;
-        let env = ty::TypingEnv::fully_monomorphized();
-        let value = if ty == Type::Unit {
-            0
-        } else {
-            let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) =
-                c.const_.eval(self.tcx, env, c.span).ok()?
-            else {
-                return None;
-            };
-            let (provenance, offset) = ptr.into_raw_parts();
-            let interpret::GlobalAlloc::Memory(memory) =
-                self.tcx.global_alloc(provenance.alloc_id())
-            else {
-                return None;
-            };
-            let size = self.tcx.layout_of(env.as_query_input(inner)).ok()?.size;
-            let range = interpret::alloc_range(offset, size);
-            let bits = memory.inner().read_scalar(&self.tcx, range, false).ok()?;
-            bits.to_scalar_int().discard_err()?.to_bits(size) as u64
-        };
-        Some(FfiOperand {
-            ty,
-            value,
-            ..Default::default()
-        })
-    }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
         let (id, projection) = self.place(p)?;
         Ok(self.slot(id, projection))
@@ -634,14 +708,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let mut s = Statement::default();
         match rv {
             Rvalue::Use(o) => {
-                let pointee = match o {
-                    Operand::Constant(c) => self.pointee_constant(c),
-                    _ => None,
-                };
-                (s.op, s.lhs) = match pointee {
-                    Some(value) => (Op::Ref, value),
-                    None => (Op::Use, self.operand(o)?),
-                };
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
             }
             Rvalue::Cast(CastKind::IntToInt, o, _) => {
                 s.op = Op::Cast;
@@ -820,12 +888,14 @@ fn lower<'tcx>(
         declarations.push(Local {
             ty: t,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
+            ..Default::default()
         });
         let overflow = if split {
             let n = declarations.len();
             declarations.push(Local {
                 ty: types.index(tcx, tcx.types.bool).unwrap(),
                 name: format!("_{i}_overflow"),
+                ..Default::default()
             });
             Some(n)
         } else {
@@ -1153,6 +1223,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                     .map(|l| FfiLocal {
                         ty: l.ty,
                         name: Slice::from_slice(l.name.as_bytes()),
+                        is_static: l.is_static.into(),
                     })
                     .collect()
             })
