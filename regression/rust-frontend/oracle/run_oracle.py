@@ -91,6 +91,13 @@ def domain(ty, literals, full8):
     return [str(v) for v in sorted(edges) if lo <= v <= hi], False
 
 
+def same_property(message, esbmc_message):
+    """rustc and Kani append runtime operands (`index out of bounds: the len
+    is 3 but the index is 3`) to the property ESBMC names."""
+    message = message.strip()
+    return message == esbmc_message or message.startswith(esbmc_message + ": ")
+
+
 def parse_desc(path):
     lines = path.read_text().splitlines()
     patterns = lines[3:]
@@ -188,7 +195,7 @@ class Fixture:
         used = [{"true": "1", "false": "0"}.get(v, v) for _, v in ECHO.findall(stderr)]
         if used != values:
             return False, f"replay consumed {used}, counterexample has {values}"
-        if int(panic["line"]) != line or panic["msg"].strip() != msg:
+        if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
         return True, f"inputs {values} panic at line {line}: {msg}"
@@ -293,7 +300,7 @@ class Fixture:
         failed = KANI_FAILED.search(out)
         if not failed:
             return False, f"Kani FAILED without a failed check:\n{out[-2000:]}"
-        if int(failed["line"]) != line or failed["msg"].strip() != msg:
+        if int(failed["line"]) != line or not same_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")
         return True, f"Kani fails the same check at line {line}"

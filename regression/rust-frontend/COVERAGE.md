@@ -150,16 +150,19 @@ No run may panic, and at least one must satisfy every `assume`. `--kani` verifie
 for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
 its own nightly-2026-08-21).
 
-Master at `ef7fc5678` (74 fixtures):
+Master at `a10a6de69` (82 fixtures):
 
 | Check | Result |
 |---|---|
-| fixtures with a verdict | 46 (15 SUCCESSFUL, 31 FAILED); 28 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
-| native, Bitwuzla counterexamples | 46/46 agree (100%) |
-| native, Z3 counterexamples (`_fail` only) | 31/31 agree (100%) |
-| Kani | 46/46 agree (100%) |
-| passing fixtures run exhaustively | 10/15; the other 5 boundary + random |
+| fixtures with a verdict | 52 (16 SUCCESSFUL, 36 FAILED); 30 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
+| native, Bitwuzla counterexamples | 52/52 agree (100%) |
+| native, Z3 counterexamples (`_fail` only) | 36/36 agree (100%) |
+| Kani | 52/52 agree (100%) |
+| passing fixtures run exhaustively | 10/16; the other 6 boundary + random |
 
+The message ESBMC reports must equal the native (or Kani) panic message, or
+be its prefix before `: `: rustc and Kani append runtime operands to
+`index out of bounds` (`array_bounds_fail`), which ESBMC reports without them.
 `cast_signed_pass` has 1 feasible run of 10549: its `assume`s pin each
 value. The oracle bites: an overflow behind `assume(x < 200)`, an overflow
 only at `usize::MAX`, an assert failing only at a source literal (`77777`,
@@ -197,7 +200,7 @@ changed line were each reported as disagreements.
    extension. The new fixtures were replayed natively (counterexample values
    for `_fail`, 76560 inputs for `array_pass`, none panicking) and agree
    with Kani (5/5).
-7. Verdict oracle (`oracle/`): native execution and Kani confirm all 46
+7. Verdict oracle (`oracle/`): native execution and Kani confirm all 52
    fixture verdicts on master; test infrastructure only, not linked into
    ESBMC.
 
