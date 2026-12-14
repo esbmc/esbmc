@@ -11,7 +11,8 @@ mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 patterns), constant references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, `assert_eq!` and `assert_ne!`, and calls to free functions,
 `impl` methods and trait default methods of the same crate, generic ones
-lowered once per instantiation, including derived `==`;
+lowered once per instantiation, including derived `==`, and closures called
+directly or through `Fn`, `FnMut` and `FnOnce` bounds;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, generic calls into the
 standard library (`a + b` on a `T: Add`), polymorphic recursion, dropping a

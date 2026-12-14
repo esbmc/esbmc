@@ -319,6 +319,15 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
     }
 }
 impl<'tcx> Types<'tcx> {
+    // A closure prints without the generic arguments of its parent, so two
+    // instantiations can share a name.
+    fn unique(&self, name: String) -> String {
+        if !name.is_empty() && self.list.iter().any(|i| i.name == name) {
+            format!("{name}#{}", self.list.len())
+        } else {
+            name
+        }
+    }
     // None for a type the frontend cannot represent, including recursive ones.
     fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
         if let Some(&i) = self.ids.get(&t) {
@@ -330,7 +339,9 @@ impl<'tcx> Types<'tcx> {
         self.visiting.push(t);
         let info = self.info(tcx, t);
         self.visiting.pop();
-        self.list.push(info?);
+        let mut info = info?;
+        info.name = self.unique(info.name);
+        self.list.push(info);
         self.ids.insert(t, self.list.len() - 1);
         Some(self.list.len() - 1)
     }
@@ -370,6 +381,16 @@ impl<'tcx> Types<'tcx> {
             ty::Tuple(ts) => (
                 Type::Tuple,
                 ts.iter()
+                    .enumerate()
+                    .map(|(i, f)| (i.to_string(), f))
+                    .collect(),
+            ),
+            // A closure is a struct of its captures, in rustc's upvar order.
+            ty::Closure(_, args) => (
+                Type::Struct,
+                args.as_closure()
+                    .upvar_tys()
+                    .iter()
                     .enumerate()
                     .map(|(i, f)| (i.to_string(), f))
                     .collect(),
@@ -431,6 +452,7 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.index(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
+            payload.name = self.unique(payload.name);
             self.list.push(payload);
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);
@@ -583,6 +605,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         // rustc cannot destructure a primitive such as an f64 or a u128.
         self.types.borrow_mut().index(self.tcx, t)?;
+        // A closure constant captures nothing.
+        if t.is_closure() {
+            return self.build(t, false, Op::Aggregate, FfiOperand::default());
+        }
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
@@ -704,6 +730,42 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let (id, projection) = self.place(p)?;
         Ok(self.slot(id, projection))
     }
+    // The place an operand reads; a tuple or closure constant is first built
+    // into a fresh local.
+    fn operand_place(&self, op: &Operand<'tcx>) -> Result<(usize, Vec<Projection>), String> {
+        match op {
+            Operand::Copy(p) | Operand::Move(p) => self.place(*p),
+            Operand::Constant(c) => match self.operand(op)? {
+                o if o.is_local == 1 && o.projection.size == 0 => Ok((o.value as usize, vec![])),
+                _ => self.fail(c.span, "closure argument"),
+            },
+            _ => self.fail(self.body.span, "closure argument"),
+        }
+    }
+    fn untuple(&self, op: &Operand<'tcx>) -> Result<Vec<FfiOperand>, String> {
+        let ty::Tuple(fields) = op.ty(&self.body.local_decls, self.tcx).kind() else {
+            return self.fail(self.body.span, "closure argument");
+        };
+        if fields.is_empty() {
+            return Ok(vec![]);
+        }
+        let (id, projection) = self.operand_place(op)?;
+        Ok((0..fields.len() as u32)
+            .map(|i| {
+                let mut p = projection.clone();
+                p.push(Projection::Field(i));
+                self.slot(id, p)
+            })
+            .collect())
+    }
+    // A fresh `&mut` to the closure an operand holds.
+    fn borrow(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
+        let t = op.ty(&self.body.local_decls, self.tcx);
+        let (id, projection) = self.operand_place(op)?;
+        let r = Ty::new_mut_ref(self.tcx, self.tcx.lifetimes.re_erased, t);
+        self.build(r, false, Op::Ref, self.slot(id, projection))
+            .map_or_else(|| self.fail(self.body.span, "closure argument"), Ok)
+    }
     fn expr(&self, rv: &Rvalue<'tcx>, span: rustc_span::Span) -> Result<Statement, String> {
         let mut s = Statement::default();
         match rv {
@@ -771,7 +833,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             Rvalue::Aggregate(kind, fields) => {
                 match **kind {
-                    AggregateKind::Tuple | AggregateKind::Array(_) => {}
+                    AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
+                    }
                     AggregateKind::Adt(def, variant, _, None, None)
                         if !self.tcx.adt_def(def).is_union() =>
                     {
@@ -1078,9 +1141,19 @@ fn lower<'tcx>(
                 };
                 // A trait method call resolves to the method of its impl, or
                 // to the trait's default method.
+                // `FnOnce::call_once` on a closure that only borrows its
+                // captures runs the closure's body on a reference to it.
+                let mut by_ref = false;
+                let receiver = fn_args.types().next().unwrap_or(tcx.types.unit);
                 let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
-                    Ok(Some(callee)) => match callee.def {
-                        ty::InstanceKind::Item(def) if def.is_local() => Some(callee),
+                    Ok(Some(callee)) => match (callee.def, receiver.kind()) {
+                        (ty::InstanceKind::Item(def), _) if def.is_local() => Some(callee),
+                        (ty::InstanceKind::ClosureOnceShim { .. }, &ty::Closure(def, args))
+                            if def.is_local() && !receiver.needs_drop(tcx, env) =>
+                        {
+                            by_ref = true;
+                            Some(ty::Instance::new_raw(def, args))
+                        }
                         _ => None,
                     },
                     _ => None,
@@ -1094,7 +1167,7 @@ fn lower<'tcx>(
                             Some(callee)
                                 if matches!(
                                     tcx.def_kind(callee.def_id()),
-                                    DefKind::Fn | DefKind::AssocFn
+                                    DefKind::Fn | DefKind::AssocFn | DefKind::Closure
                                 ) =>
                             {
                                 callee
@@ -1125,10 +1198,16 @@ fn lower<'tcx>(
                             ids.push((callee, index));
                             ids.len() - 1
                         });
-                        call_args = args
-                            .iter()
-                            .map(|a| ctx.operand(&a.node))
-                            .collect::<Result<_, _>>()?;
+                        // A closure body takes the tuple of a Fn-trait call's
+                        // arguments untupled.
+                        let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure;
+                        for (i, a) in args.iter().enumerate() {
+                            match (i, &a.node) {
+                                (0, op) if by_ref => call_args.push(ctx.borrow(op)?),
+                                (1, op) if closure => call_args.extend(ctx.untuple(op)?),
+                                (_, op) => call_args.push(ctx.operand(op)?),
+                            }
+                        }
                     }
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;

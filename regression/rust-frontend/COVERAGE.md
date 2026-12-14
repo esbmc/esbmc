@@ -38,7 +38,8 @@ limitations.
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_float_constant`) |
 | `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
-| generics, traits, closures, function pointers, `dyn` | none | rejected | | |
+| closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
+| function pointers, closures coerced to `fn`, fn items passed as `F: Fn` (rustc's `FnPtrShim`), `dyn` | none | rejected | `unsupported_fn_pointer`, `unsupported_fn_item_as_closure` | `unsupported Rust local type` / `constant` |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
@@ -284,6 +285,23 @@ Kani's generic harnesses mostly use `kani::any()` on a generic `T`, other
 Kani APIs, or core trait calls on `T` (`T: PartialEq`, `T: Add`), which stay
 rejected as library calls.
 
+The closures increment (item 15 below), same script, Bitwuzla, 60 s and 6 GB
+each, 2 at a time; master (`8fa155153`, generic calls merged) against this
+PR, with only the driver library swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 53 (7.3%) | 53 (7.3%) |
+| verdict differs | 3 (0.4%) | 3 (0.4%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 218 (30.1%) | 218 (30.1%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+No harness changes outcome. The three `Closure/*` harnesses the frontend
+rejects now get past their closures and stop at slice iteration
+(`fn_mut_closure`), a `Vec` (`main`) and a fn item passed as `F: Fn`
+(`tupled_closure`).
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -407,6 +425,17 @@ changed line were each reported as disagreements.
     with native execution (8/8, Bitwuzla and Z3 counterexamples) and with Kani
     (8/8).
 
+15. Closures: the type table carries a closure as a struct of its upvars, a
+    closure aggregate builds it, and a call that resolves to a crate-local
+    closure body untuples its argument tuple; `FnOnce::call_once` on a
+    `Fn`/`FnMut` closure calls the body on a fresh `&mut` to the closure
+    instead of rustc's shim. Struct names that collide (a closure prints
+    without its parent's generic arguments), enum payloads included, get a
+    `#<index>` suffix. No C++
+    or IREP2 change. The 5 new verdict fixtures agree with native execution
+    (5/5, Bitwuzla and Z3 counterexamples) and with Kani (5/5). Kani suite
+    matches stay at 53 of 724.
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -431,7 +460,8 @@ changed line were each reported as disagreements.
   `is_empty`, `==`), `&str`, statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.
-- Diverging user functions, closures and function pointers are rejected.
+- Diverging user functions and function pointers are rejected; so are fn
+  items passed where an `F: Fn` is expected and closures coerced to `fn`.
   Generic code is lowered only where every call resolves to a crate-local
   body: core trait methods on a generic `T` (`+`, `==`, `<` through
   `Add`/`PartialEq`/`PartialOrd`), dropping a value with drop glue, and any
