@@ -2,7 +2,6 @@
 #define CPROVER_GOTO_SYMEX_PYTEST_H
 
 #include <goto-symex/equation/symex_target_equation.h>
-#include <util/arith/ieee_float.h>
 #include <util/symtab/namespace.h>
 #include <mutex>
 #include <string>
@@ -10,6 +9,7 @@
 #include <vector>
 #include <fstream>
 
+class ieee_floatt;
 class smt_convt;
 
 /// Generates pytest test-cases for Python programs

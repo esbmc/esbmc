@@ -5,6 +5,7 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_expr.h>
 #include <solvers/smt/smt_conv.h>
+#include <util/arith/ieee_float.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
 #include <fmt/format.h>

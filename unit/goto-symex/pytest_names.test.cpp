@@ -1,6 +1,7 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 #include <goto-symex/testgen/pytest.h>
+#include <util/arith/ieee_float.h>
 #include <cfloat>
 #include <clocale>
 #include <cstdlib>
