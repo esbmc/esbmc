@@ -163,15 +163,15 @@ memory_model_sct::object_of(const symex_target_equationt::SSA_stept &step)
     sym.rlevel != symbol_renaming_level::level1 &&
     sym.rlevel != symbol_renaming_level::level2)
     return sym.thename;
-  return symbol2tc(
-           sym.type,
-           sym.thename,
-           symbol_renaming_level::level1,
-           sym.level1_num,
-           0,
-           sym.thread_num,
-           0)
-    ->get_symbol_name();
+  return to_symbol2t(symbol2tc(
+                       sym.type,
+                       sym.thename,
+                       symbol_renaming_level::level1,
+                       sym.level1_num,
+                       0,
+                       sym.thread_num,
+                       0))
+    .get_symbol_name();
 }
 
 unsigned
