@@ -3623,3 +3623,13 @@ appends `--z3`, once with the default (flag on) and once with
 `Makefile` in the directory listing is not a test and is excluded. The
 C, C++ and Python suites under Z3, the assert-enabled build, trace-text
 classification, `witnesses_validate` and the 900 s SV-COMP run stay open.
+
+### 8.70 Phase 4: C suite under Z3, partial
+
+Build: this branch at `df19d86b81`, RelWithDebInfo, Z3 4.13.3 only (Bitwuzla
+could not be built here: the CaDiCaL download is blocked), flag on by default.
+`ctest -j4 -L esbmc/ --timeout 60` was cut at the 10-minute cap after 918 of 4184
+tests: 916 passed and 2 failed, `02_eureka23` and `gcc_popcount_01`, both of
+which pass `--boolector` and fail because Boolector is not built. No verdict
+change was seen in the 918; the remaining 3266 tests, the C++ and Python suites
+under Z3, the assert-enabled build and SV-COMP stay open.
