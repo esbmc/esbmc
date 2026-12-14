@@ -15,7 +15,7 @@ use rustc_hir::def_id::DefId;
 use rustc_interface::interface::Compiler;
 use rustc_middle::{
     mir::*,
-    ty::{self, Ty, TyCtxt},
+    ty::{self, adjustment, Ty, TyCtxt},
 };
 
 struct Driver {
@@ -56,6 +56,7 @@ enum Type {
     Struct = 12,
     Array = 13,
     Enum = 14,
+    Slice = 15,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -97,6 +98,8 @@ enum Op {
     Repeat = 33,
     Discriminant = 34,
     Unreachable = 35,
+    Unsize = 36,
+    Length = 37,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -142,6 +145,7 @@ enum Projection {
     Index(u32) = 2,
     ConstantIndex(u32) = 3,
     Downcast(u32) = 4,
+    ConstantIndexFromEnd(u32) = 5,
 }
 #[repr(C)]
 struct FfiType {
@@ -332,7 +336,17 @@ impl<'tcx> Types<'tcx> {
             });
         }
         let (kind, fields): (_, Vec<(String, Ty<'tcx>)>) = match t.kind() {
-            ty::Ref(_, inner, _) => {
+            ty::Slice(element) => {
+                return Some(TypeInfo {
+                    kind: Type::Slice,
+                    pointee: self.index(tcx, *element)?,
+                    name: t.to_string(),
+                    ..Default::default()
+                })
+            }
+            // Safe code makes a raw slice pointer only for `PtrMetadata`; see
+            // `Rvalue::RawPtr` below.
+            ty::Ref(_, inner, _) | ty::RawPtr(inner, _) if t.is_ref() || inner.is_slice() => {
                 return Some(TypeInfo {
                     kind: Type::Reference,
                     pointee: self.index(tcx, *inner)?,
@@ -485,13 +499,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     _ => self.fail(span, "place"),
                 },
                 ProjectionElem::Downcast(_, variant) => Ok(Projection::Downcast(variant.as_u32())),
-                // Array patterns; the C++ side checks the offset against the length.
+                // Array and slice patterns; the C++ side checks the offset
+                // against an array's length.
                 ProjectionElem::ConstantIndex {
-                    offset,
-                    from_end: false,
-                    ..
-                } => match u32::try_from(offset) {
-                    Ok(offset) => Ok(Projection::ConstantIndex(offset)),
+                    offset, from_end, ..
+                } => match (u32::try_from(offset), from_end) {
+                    (Ok(offset), false) => Ok(Projection::ConstantIndex(offset)),
+                    (Ok(offset), true) => Ok(Projection::ConstantIndexFromEnd(offset)),
                     _ => self.fail(span, "place"),
                 },
                 _ => self.fail(span, "place"),
@@ -632,6 +646,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Cast(CastKind::IntToInt, o, _) => {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
+            }
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                o,
+                to,
+            ) if matches!(
+                (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                (ty::Ref(_, from, _), ty::Ref(_, to, _))
+                    if matches!((from.kind(), to.kind()), (ty::Array(..), ty::Slice(_)))
+            ) =>
+            {
+                s.op = Op::Unsize;
+                s.lhs = self.operand(o)?;
+            }
+            Rvalue::UnaryOp(UnOp::PtrMetadata, o) => {
+                s.op = Op::Length;
+                s.lhs = self.operand(o)?;
+            }
+            Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, p) => {
+                s.op = Op::Ref;
+                s.lhs = self.local(*p)?;
             }
             Rvalue::BinaryOp(op, pair) => {
                 s.op = match op {
@@ -953,17 +988,35 @@ fn lower<'tcx>(
                 target,
                 ..
             } => {
-                let ty::FnDef(id, _) = *func.ty(&body.local_decls, tcx).kind() else {
+                let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
+                };
+                // A trait method call resolves to the method of its impl.
+                let env = ty::TypingEnv::fully_monomorphized();
+                let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
+                    Ok(Some(instance)) => match instance.def {
+                        ty::InstanceKind::Item(def) if def.is_local() => Some(def),
+                        _ => None,
+                    },
+                    _ => None,
                 };
                 let name = tcx.def_path_str(id);
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
-                    _ if id.is_local() => {
-                        if tcx.def_kind(id) != DefKind::Fn || tcx.generics_of(id).count() != 0 {
-                            return ctx.fail(term.source_info.span, "generic or associated call");
-                        }
+                    _ if id.is_local() || resolved.is_some() => {
+                        let id = match resolved {
+                            Some(def)
+                                if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+                                    && tcx.generics_of(def).count() == 0 =>
+                            {
+                                def
+                            }
+                            _ => {
+                                return ctx
+                                    .fail(term.source_info.span, "generic or associated call")
+                            }
+                        };
                         let Some(target) = target else {
                             return ctx.fail(term.source_info.span, "diverging call");
                         };
@@ -982,6 +1035,12 @@ fn lower<'tcx>(
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.local(*destination)?;
+                        t.target = target.as_usize();
+                    }
+                    ("core", "core::slice::<impl [T]>::len", [arg], Some(target)) => {
+                        t.op = Op::Length;
+                        t.dst = ctx.local(*destination)?;
+                        t.arg = ctx.operand(&arg.node)?;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {

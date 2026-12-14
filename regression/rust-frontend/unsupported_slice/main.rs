@@ -3,6 +3,6 @@ fn first(s: &[u8]) -> u8 {
 }
 
 fn main() {
-    let a = [1u8, 2];
-    assert!(first(&a) == 1);
+    let a = [1u8, 2, 3];
+    assert!(first(&a[1..]) == 2);
 }
