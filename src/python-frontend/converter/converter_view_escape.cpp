@@ -74,6 +74,7 @@ const char *const escaped_write_error =
   "TypeError: writing to a numpy view after it escaped to an unknown call is "
   "not supported";
 
+using json_utils::contains_name;
 using json_utils::is_name;
 using json_utils::is_named_call;
 
@@ -88,13 +89,6 @@ void for_each_name(
     visit(node);
   for (const auto &child : node)
     for_each_name(child, visit);
-}
-
-bool contains_name(const nlohmann::json &node)
-{
-  bool found = false;
-  for_each_name(node, [&](const nlohmann::json &) { found = true; });
-  return found;
 }
 
 bool references_name(const nlohmann::json &node, const std::string &name)

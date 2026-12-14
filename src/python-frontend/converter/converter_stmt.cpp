@@ -7773,11 +7773,18 @@ void python_converter::propagate_list_type_info(
       "' to a list of other element types on one path is not supported");
   // Every instance-attribute list shares the empty identifier, so its record
   // may be another attribute's; an annotated one gives its element type.
-  const typet attr_elem_type =
-    python_list(*this, nlohmann::json()).attribute_elem_type(rhs);
+  const python_list py_list(*this, nlohmann::json());
+  const nlohmann::json annotation = py_list.attribute_annotation(rhs);
+  const typet attr_elem_type = py_list.annotation_elem_type(annotation);
+  // A value with no identifier, such as X[0], names no record; nor does an
+  // attribute annotated with a nested list, such as list[list[float]].
+  const bool names_record =
+    !rhs_identifier.empty() ||
+    (rhs.id() == exprt::member &&
+     !(annotation.is_object() && annotation.value("_type", "") == "Subscript"));
   if (attr_elem_type != typet())
     element_type_registry_.assign(lhs_identifier, attr_elem_type);
-  else
+  else if (names_record)
     element_type_registry_.assign_from(rhs_identifier, lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression

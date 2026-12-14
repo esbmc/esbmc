@@ -601,16 +601,20 @@ void python_converter::convert_module_imports(code_blockt &all_imports_block)
       locator.module_path(module_name));
   };
 
-  for (const auto &elem : (*ast_json)["body"])
-    if (elem["_type"] == "ImportFrom" || elem["_type"] == "Import")
-      convert_import(elem);
+  // numpy goes first: a class imported ahead of it may hold an array its
+  // importer assigns, typed by probing the numpy call (numpy_call_type).
+  for (const bool numpy : {true, false})
+    for (const auto &elem : (*ast_json)["body"])
+      if (
+        (elem["_type"] == "ImportFrom" || elem["_type"] == "Import") &&
+        (import_module_name(elem) == "numpy") == numpy)
+        convert_import(elem);
 
   // Do the same for imports that appear directly inside functions.
   for (const auto &elem : (*ast_json)["body"])
   {
-    if (
-      elem["_type"] != "FunctionDef" || !elem.contains("body") ||
-      !elem["body"].is_array())
+    // The grammar gives every FunctionDef a statement list as its body.
+    if (elem["_type"] != "FunctionDef")
       continue;
 
     for (const auto &stmt : elem["body"])
