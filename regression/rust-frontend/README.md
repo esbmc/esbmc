@@ -18,7 +18,8 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
-`Option` methods), once per call site;
+`Option` methods), once per call site, and `&dyn Trait` calls on crate-local
+traits;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, dropping a
