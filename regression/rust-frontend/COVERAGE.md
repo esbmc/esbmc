@@ -30,7 +30,8 @@ limitations.
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
-| enums (`Option`, `Result`, user enums), unions, arrays, slices, strings | none | rejected | `unsupported_enum` | `unsupported Rust local type` |
+| fixed-size arrays `[T; N]`, indexing, array literals and `[x; N]` | `array_type2t`, `index2t` | in progress (this PR) | | |
+| enums (`Option`, `Result`, user enums), unions, slices, strings | none | rejected | `unsupported_enum` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
