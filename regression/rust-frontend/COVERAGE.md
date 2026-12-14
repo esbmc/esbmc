@@ -285,6 +285,32 @@ Kani's generic harnesses mostly use `kani::any()` on a generic `T`, other
 Kani APIs, or core trait calls on `T` (`T: PartialEq`, `T: Add`), which stay
 rejected as library calls.
 
+The core-calls increment (item 15 below), same `oracle/adapt_kani.py`
+(724 harnesses, 384 dropped), Z3 (Bitwuzla could not be built in this run),
+60 s and 6 GB each, 2 at a time; master (`8fa155153`, generic calls merged)
+against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 53 (7.3%) | 63 (8.7%) |
+| verdict differs | 3 (0.4%) | 8 (1.1%) |
+| resource-limited | 4 (0.6%) | 6 (0.8%) |
+| rejected by the frontend | 218 (30.1%) | 201 (27.8%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+New matches: `Assert/bool_ref/check_assert_with_reg`,
+`AssociatedTypes/associated_types/check_fn_convert`,
+`Enum/variants_single_len_1_fields_arbitrary_{1,2}`,
+`ForbidUnstableFeatures/check_add`, `Invariants/niche_opt`,
+`Loops/loop_free`, `MemReplace/main`, `ProjectionElem/ConstantIndex` and
+`Uninit/fallback_intrinsic/integer_max_min`. The five new differences are
+`Array/array_init/{init_array_of_non_copystruct,init_array_of_repr_c_struct,init_array_of_struct,init_double_array,init_option}`:
+they get past `PartialEq` on their array elements and reach the alignment
+false failure under open limitations (`[Some(4u8); 6]` puts the `isize`
+discriminant of element 1 at offset 9). The two new resource-limited
+harnesses are `BitwiseShiftOperators/shift_neg_vals/{check_shr,sheck_shl}`,
+which now stop at the 60 s limit instead of a library call.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
