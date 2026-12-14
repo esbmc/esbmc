@@ -41,8 +41,9 @@ limitations.
 | `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
-| `&dyn Trait`/`&mut dyn Trait` on crate-local traits: unsize coercion and dynamic method calls | none | in progress (this PR) | | |
-| function pointers, closures coerced to `fn`, fn items passed as `F: Fn` (rustc's `FnPtrShim`), `Box<dyn>` and other `dyn` | none | rejected | `unsupported_fn_pointer`, `unsupported_fn_item_as_closure` | `unsupported Rust local type` / `constant` |
+| `&dyn Trait`/`&mut dyn Trait` on crate-local traits (generic traits, auto-trait bounds such as `+ Send`, supertrait and default methods, generic impls): unsize coercion and dynamic method calls | a reference to `dyn Trait` is a `struct_type2t` `{data: pointer_type2t(empty_type2t), vtable: u64}`; the unsize coercion builds `constant_struct2t{typecast2t(&x), tag}`, the tag numbering each (dyn type, concrete type) coercion; a dyn call calls a dispatcher function that switches on `vtable` over every type coerced to that exact dyn type, `typecast2t`s `data` back to `&T` and calls T's method; any other tag reaches `code_assert2t(false)` | supported | `dyn_*` | the program is closed: every coercion is lowered before the dispatchers are final, and they are rebuilt until no function or coercion is new (at most rustc's recursion limit rounds, which no fixture reaches: rustc rejects the growing case first with E0275); upcasts are rejected, so a dyn value keeps the exact dyn type it was coerced to (`dyn_key_pass`) |
+| `Box<dyn>`, `dyn` of core/std traits (`&dyn Debug`, `&dyn Fn`), dyn upcasts, `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_box`, `unsupported_dyn_core_trait`, `unsupported_dyn_upcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
+| function pointers, closures coerced to `fn`, fn items passed as `F: Fn` (rustc's `FnPtrShim`) | none | rejected | `unsupported_fn_pointer`, `unsupported_fn_item_as_closure` | `unsupported Rust local type` / `constant` |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `BinOp::Cmp` (`Ord::cmp` on integers), `assume(UbChecks)` | none | rejected | `unsupported_core_cmp`, `unsupported_slice` | `unsupported Rust call` / `binary operation` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
@@ -353,6 +354,24 @@ runs to a nondet `u32` and needs Kani's `#[kani::unwind(10)]` with
 harnesses call float methods (`abs`, `is_nan`, `sqrt`, `to_bits`) and stay
 rejected as library calls.
 
+The dyn references increment (item 18 below), same script, Bitwuzla, 60 s and
+6 GB each, 2 at a time; master (`f7749a84f`, core calls and floats merged)
+against this PR, with only the driver library swapped between the two runs
+(the PR's C++ side reads both):
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 65 (8.2%) | 73 (9.2%) |
+| verdict differs | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 206 (26.0%) | 198 (25.0%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `DynTrait/{generic_duplicate_names,generic_duplicate_names_impl,object_safe_generics,std_lib_add_duplicate}`,
+`FatPointers/{trait1,trait1_fail}`, `AssociatedTypes/associated_types/check_dyn_convert`
+and `Enum/niche_variants_with_data/check_val`. Most remaining `DynTrait`
+harnesses need `Box<dyn>` or `dyn Fn`.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -510,6 +529,18 @@ changed line were each reported as disagreements.
     to a saturating `if2t` chain over a truncating `typecast2t`. Float `%` is
     rejected. No IREP2 extension. The 5 new verdict fixtures agree with native
     execution and with Kani (5/5, Bitwuzla and Z3 counterexamples).
+
+18. Dyn trait references: the type table carries `dyn Trait` of a
+    crate-local trait as a two-field struct (an opaque address and a u64
+    tag), and a reference to it shares that representation as slices do;
+    an unsize coercion records its (dyn type, concrete type) pair, whose
+    position is the tag; each `InstanceKind::Virtual` call lowers to a
+    synthetic dispatcher. C++ adds the opaque and dyn type kinds, the dyn
+    unsize, and the dispatcher's read of the opaque address back as a
+    reference (both in `unsize`); no IREP2
+    change. The 5 new verdict fixtures agree with native execution and Kani
+    (5/5, Bitwuzla and Z3 counterexamples). Kani
+    suite matches rise from 65 to 73 of 791.
 
 ## Open limitations
 
