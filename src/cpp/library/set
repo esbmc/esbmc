@@ -244,37 +244,43 @@ public:
   public:
     int pos;
     key_type *base;
+    const size_t *live;
 
     reverse_iterator(const reverse_iterator &i)
+      : pos(i.pos), base(i.base), live(i.live)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    reverse_iterator(key_type *bbase, int ppos)
+    reverse_iterator(key_type *bbase, int ppos, const size_t *plive = NULL)
+      : pos(ppos), base(bbase), live(plive)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
-    reverse_iterator()
+    reverse_iterator() : pos(0), base(NULL), live(NULL)
     {
     }
     reverse_iterator &operator=(const reverse_iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      live = i.live;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
@@ -285,12 +291,12 @@ public:
     }
     reverse_iterator operator++(int b)
     {
-      return reverse_iterator(base, pos--);
+      return reverse_iterator(base, pos--, live);
     }
 
     reverse_iterator operator+(int var)
     {
-      return reverse_iterator(base, pos - var);
+      return reverse_iterator(base, pos - var, live);
     }
 
     reverse_iterator &operator--()
@@ -300,12 +306,12 @@ public:
     }
     reverse_iterator operator--(int b)
     {
-      return reverse_iterator(base, pos++);
+      return reverse_iterator(base, pos++, live);
     }
 
     reverse_iterator operator-(int var)
     {
-      return reverse_iterator(base, pos + var);
+      return reverse_iterator(base, pos + var, live);
     }
 
     bool operator==(reverse_iterator &it) const
@@ -328,37 +334,46 @@ public:
   public:
     int pos;
     const key_type *base;
+    const size_t *live;
 
     const_reverse_iterator(const const_reverse_iterator &i)
+      : pos(i.pos), base(i.base), live(i.live)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    const_reverse_iterator(const key_type *bbase, int ppos)
+    const_reverse_iterator(
+      const key_type *bbase,
+      int ppos,
+      const size_t *plive = NULL)
+      : pos(ppos), base(bbase), live(plive)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
-    const_reverse_iterator()
+    const_reverse_iterator() : pos(0), base(NULL), live(NULL)
     {
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &i)
     {
       this->pos = i.pos;
       this->base = i.base;
+      this->live = i.live;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        live == NULL || (pos >= 0 && (size_t)pos < *live),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
@@ -369,12 +384,12 @@ public:
     }
     const_reverse_iterator operator++(int b)
     {
-      return const_reverse_iterator(base, pos--);
+      return const_reverse_iterator(base, pos--, live);
     }
 
     const_reverse_iterator operator+(int var)
     {
-      return const_reverse_iterator(base, pos - var);
+      return const_reverse_iterator(base, pos - var, live);
     }
 
     const_reverse_iterator &operator--()
@@ -384,12 +399,12 @@ public:
     }
     const_reverse_iterator operator--(int b)
     {
-      return const_reverse_iterator(base, pos++);
+      return const_reverse_iterator(base, pos++, live);
     }
 
     const_reverse_iterator operator-(int var)
     {
-      return const_reverse_iterator(base, pos + var);
+      return const_reverse_iterator(base, pos + var, live);
     }
 
     bool operator==(const_reverse_iterator &it) const
@@ -520,20 +535,20 @@ public:
 
   reverse_iterator rbegin()
   {
-    return reverse_iterator(buf, _size - 1);
+    return reverse_iterator(buf, _size - 1, &_size);
   }
   reverse_iterator rend()
   {
-    return reverse_iterator(buf, _size);
+    return reverse_iterator(buf, _size, &_size);
   }
 
   const_reverse_iterator rbegin() const
   {
-    return const_reverse_iterator(buf, _size - 1);
+    return const_reverse_iterator(buf, _size - 1, &_size);
   }
   const_reverse_iterator rend() const
   {
-    return const_reverse_iterator(buf, 0);
+    return const_reverse_iterator(buf, 0, &_size);
   }
 
   const_iterator cbegin() const
