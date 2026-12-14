@@ -512,9 +512,9 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   if (is_floatbv_type(eq.side_1))
   {
     const unsigned width = eq.side_1->type->get_width();
-    if (auto it =
-          int_mode_fp_bits_of.find({ir_ieee_api->payload(side2), width});
-        it != int_mode_fp_bits_of.end())
+    if (
+      auto it = int_mode_fp_bits_of.find({ir_ieee_api->payload(side2), width});
+      it != int_mode_fp_bits_of.end())
       int_mode_fp_bits_of.insert(
         {{ir_ieee_api->payload(side1), width}, {it->second.first, ctx_level}});
   }

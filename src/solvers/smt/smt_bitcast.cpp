@@ -848,8 +848,9 @@ smt_astt smt_solver_baset::int_mode_fp_bits(const expr2tc &from)
   smt_astt carried = convert_ast(from);
   smt_astt fp = ir_ieee_api->payload(carried);
   const unsigned width = from->type->get_width();
-  if (auto it = int_mode_fp_bits_of.find({fp, width});
-      it != int_mode_fp_bits_of.end())
+  if (
+    auto it = int_mode_fp_bits_of.find({fp, width});
+    it != int_mode_fp_bits_of.end())
     return it->second.first;
 
   smt_astt nan = ir_ieee_api->get_nan_pred(carried);
