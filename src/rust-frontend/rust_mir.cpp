@@ -61,7 +61,15 @@ bool is_signed(rust_typet kind)
 
 bool is_aggregate(rust_typet kind)
 {
-  return kind == rust_typet::tuple || kind == rust_typet::struct_;
+  return kind == rust_typet::tuple || kind == rust_typet::struct_ ||
+         kind == rust_typet::dyn_;
+}
+
+// A reference to `[T]` or `dyn Trait` is the place itself: a struct of the
+// address and the length or vtable tag.
+bool is_unsized(rust_typet kind)
+{
+  return kind == rust_typet::slice || kind == rust_typet::dyn_;
 }
 
 bool is_integer(rust_typet kind)
@@ -191,7 +199,7 @@ private:
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
-  expr2tc unsize(const rust_operandt &value, size_t type) const;
+  expr2tc unsize(const rust_statementt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   std::pair<expr2tc, rust_typet>
   expression(const rust_statementt &value, size_t destination) const;
@@ -242,6 +250,8 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::array:
   case rust_typet::enum_:
   case rust_typet::slice:
+  case rust_typet::opaque:
+  case rust_typet::dyn_:
     break;
   }
   invalid("unknown scalar type");
@@ -273,8 +283,13 @@ void convertert::declare_types()
     {
       const size_t pointee = index(info.pointee, i);
       types.push_back(
-        kind(pointee) == rust_typet::slice ? types[pointee]
-                                           : pointer_type2tc(types[pointee]));
+        is_unsized(kind(pointee)) ? types[pointee]
+                                  : pointer_type2tc(types[pointee]));
+      continue;
+    }
+    if (info.kind == rust_typet::opaque)
+    {
+      types.push_back(pointer_type2tc(get_empty_type()));
       continue;
     }
     if (info.kind == rust_typet::array)
@@ -286,6 +301,12 @@ void convertert::declare_types()
       continue;
     }
     const bool enumeration = info.kind == rust_typet::enum_;
+    if (
+      info.kind == rust_typet::dyn_ &&
+      (info.fields.size != 2 ||
+       kind(index(info.fields.data[0], i)) != rust_typet::opaque ||
+       kind(index(info.fields.data[1], i)) != rust_typet::u64))
+      invalid("malformed dyn type");
     if (!is_aggregate(info.kind) && !enumeration)
     {
       types.push_back(type(info.kind));
@@ -346,7 +367,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
       if (info.kind != rust_typet::reference)
         invalid("dereference of a non-reference");
       type = info.pointee;
-      if (kind(type) != rust_typet::slice)
+      if (!is_unsized(kind(type)))
         result = dereference2tc(types[type], result);
       continue;
     case rust_projection_kindt::field:
@@ -460,12 +481,27 @@ expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
   return constant_array_of2tc(types[type], element);
 }
 
-// Borrows an array `&[T; N]` as a slice `&[T]`.
-expr2tc convertert::unsize(const rust_operandt &value, size_t type) const
+// Borrows an array `&[T; N]` as a slice `&[T]`, or an object `&T` as
+// `&dyn Trait`: its address and the tag that selects T's methods in each dyn
+// call.
+expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
 {
-  const auto [source, source_type] = place(value);
+  const auto [source, source_type] = place(value.lhs);
   const auto &from = mir.types.data[source_type];
   const auto &to = mir.types.data[type];
+  if (
+    from.kind == rust_typet::reference && !is_unsized(kind(from.pointee)) &&
+    to.kind == rust_typet::reference && kind(to.pointee) == rust_typet::dyn_)
+  {
+    const auto [tag, tag_kind] = operand(value.rhs);
+    if (value.rhs.is_local || tag_kind != rust_typet::u64)
+      invalid("dyn tag must be a u64 constant");
+    const auto &object = mir.types.data[to.pointee];
+    return constant_struct2tc(
+      types[type],
+      std::vector<expr2tc>{
+        typecast2tc(types[object.fields.data[0]], source), tag});
+  }
   if (
     from.kind != rust_typet::reference ||
     kind(from.pointee) != rust_typet::array ||
@@ -654,14 +690,14 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::repeat:
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::unsize:
-    return {unsize(value.lhs, destination), reference};
+    return {unsize(value, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
   case rust_opt::ref:
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
-    // A reborrow of a slice copies its address and length.
-    if (kind == rust_typet::slice)
+    // A reborrow of a slice or dyn copies its address and length or tag.
+    if (is_unsized(kind))
       return {lhs, reference};
     return {address_of2tc(lhs->type, lhs), reference};
   case rust_opt::discriminant:
@@ -678,6 +714,11 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cast:
   {
     const rust_typet to = this->kind(destination);
+    // A dyn call's concrete method receives the data address as a reference.
+    if (
+      kind == rust_typet::opaque && to == rust_typet::reference &&
+      !is_unsized(this->kind(mir.types.data[destination].pointee)))
+      return {typecast2tc(types[destination], lhs), to};
     if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
     return {cast(type(to), lhs), to};

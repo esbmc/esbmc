@@ -60,6 +60,8 @@ enum Type {
     Slice = 15,
     F32 = 16,
     F64 = 17,
+    Opaque = 18,
+    Dyn = 19,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -305,6 +307,11 @@ struct Types<'tcx> {
     list: Vec<TypeInfo>,
     ids: std::collections::HashMap<Ty<'tcx>, usize>,
     visiting: Vec<Ty<'tcx>>,
+    // The address a `dyn` holds; no Rust type has this representation.
+    opaque: Option<usize>,
+    // Every (trait, concrete type) coerced to `dyn`; the position is the
+    // tag a `dyn` value carries.
+    dyn_sources: Vec<(DefId, Ty<'tcx>)>,
 }
 
 // rustc targets the host, and CMake admits only 64-bit hosts.
@@ -362,6 +369,22 @@ impl<'tcx> Types<'tcx> {
             });
         }
         let (kind, fields): (_, Vec<(String, Ty<'tcx>)>) = match t.kind() {
+            ty::Dynamic(predicates, ..) if predicates.principal_def_id()?.is_local() => {
+                let opaque = *self.opaque.get_or_insert_with(|| {
+                    self.list.push(TypeInfo {
+                        kind: Type::Opaque,
+                        ..Default::default()
+                    });
+                    self.list.len() - 1
+                });
+                return Some(TypeInfo {
+                    kind: Type::Dyn,
+                    name: t.to_string(),
+                    fields: vec![opaque, self.index(tcx, tcx.types.u64)?],
+                    field_names: vec!["data".into(), "vtable".into()],
+                    ..Default::default()
+                });
+            }
             ty::Slice(element) => {
                 return Some(TypeInfo {
                     kind: Type::Slice,
@@ -817,6 +840,55 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.lhs = self.operand(o)?;
             }
+            // The tag of (trait, concrete type) selects the methods a dyn
+            // call runs; upcasts between dyn types are rejected.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                o,
+                to,
+            ) => {
+                let (ty::Ref(_, from, _), ty::Ref(_, to, _)) =
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind())
+                else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let ty::Dynamic(predicates, ..) = to.kind() else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let Some(principal) = predicates.principal_def_id() else {
+                    return self.fail(span, "unsize coercion");
+                };
+                // Joining `if` arms coerces between equal erased dyn types.
+                if from == to {
+                    s.op = Op::Use;
+                    s.lhs = self.operand(o)?;
+                    return Ok(s);
+                }
+                if !from.is_sized(self.tcx, ty::TypingEnv::fully_monomorphized())
+                    || self.types.borrow_mut().index(self.tcx, *to).is_none()
+                {
+                    return self.fail(span, "unsize coercion");
+                }
+                let tag = {
+                    let mut types = self.types.borrow_mut();
+                    let source = (principal, *from);
+                    let sources = &mut types.dyn_sources;
+                    sources
+                        .iter()
+                        .position(|s| *s == source)
+                        .unwrap_or_else(|| {
+                            sources.push(source);
+                            sources.len() - 1
+                        })
+                };
+                s.op = Op::Unsize;
+                s.lhs = self.operand(o)?;
+                s.rhs = FfiOperand {
+                    ty: Type::U64,
+                    value: tag as u64,
+                    ..Default::default()
+                };
+            }
             Rvalue::UnaryOp(UnOp::PtrMetadata, o) => {
                 s.op = Op::Length;
                 s.lhs = self.operand(o)?;
@@ -918,29 +990,203 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
 // of the function that first called it and, for a core function, the crate's
 // call that entered core: a core function is lowered once per such call, whose
 // line every location in its body reports.
+// A dyn call's dispatcher can only be built once every coercion to its trait
+// is known, so dispatchers are rebuilt until no function or coercion is new.
 fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
     let mut ids = vec![(ty::Instance::mono(tcx, entry), 0, None)];
     let mut types = Types::default();
-    let mut functions = Vec::new();
-    while functions.len() < ids.len() {
-        let index = functions.len();
-        let mut function =
-            lower(tcx, index, &mut ids, &mut types).map_err(|e| match ids[index].2 {
-                Some(call) => format!(
-                    "{e} in core code called at {}",
-                    tcx.sess
-                        .source_map()
-                        .span_to_diagnostic_string(call.source_callsite())
-                ),
-                None => e,
-            })?;
-        // def_path_str omits the disambiguator of same-named nested fns.
-        if functions.iter().any(|f: &Function| f.name == function.name) {
-            function.name = format!("{}#{}", function.name, functions.len());
+    let mut functions: Vec<Option<Function>> = Vec::new();
+    let mut dispatched = None;
+    loop {
+        while functions.len() < ids.len() {
+            let index = functions.len();
+            if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
+                functions.push(None);
+                continue;
+            }
+            let function =
+                lower(tcx, index, &mut ids, &mut types).map_err(|e| match ids[index].2 {
+                    Some(call) => format!(
+                        "{e} in core code called at {}",
+                        tcx.sess
+                            .source_map()
+                            .span_to_diagnostic_string(call.source_callsite())
+                    ),
+                    None => e,
+                })?;
+            functions.push(Some(function));
         }
-        functions.push(function);
+        let state = (ids.len(), types.dyn_sources.len());
+        if dispatched == Some(state) {
+            break;
+        }
+        dispatched = Some(state);
+        for index in 0..state.0 {
+            if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
+                functions[index] = Some(dispatch(tcx, index, &mut ids, &mut types)?);
+            }
+        }
+    }
+    let mut functions: Vec<Function> = functions.into_iter().map(Option::unwrap).collect();
+    // def_path_str omits the disambiguator of same-named nested fns.
+    for i in 1..functions.len() {
+        if functions[..i].iter().any(|f| f.name == functions[i].name) {
+            functions[i].name = format!("{}#{}", functions[i].name, i);
+        }
     }
     Ok((functions, types.list))
+}
+// The body of a dyn call: a switch on the receiver's tag, calling the method
+// of each concrete type coerced to the receiver's trait. No other tag exists.
+fn dispatch<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    index: usize,
+    ids: &mut Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>,
+    types: &mut Types<'tcx>,
+) -> Result<Function, String> {
+    let instance = ids[index].0;
+    let def = instance.def_id();
+    let span = tcx.def_span(def);
+    let fail = || {
+        format!(
+            "unsupported Rust dyn call at {}",
+            tcx.sess.source_map().span_to_diagnostic_string(span)
+        )
+    };
+    let env = ty::TypingEnv::fully_monomorphized();
+    let sig = tcx.instantiate_bound_regions_with_erased(
+        tcx.normalize_erasing_regions(env, tcx.fn_sig(def).instantiate(tcx, instance.args)),
+    );
+    let inputs = sig.inputs();
+    let receiver = inputs.first().ok_or_else(fail)?;
+    let &ty::Ref(_, object, mutability) = receiver.kind() else {
+        return Err(fail());
+    };
+    let ty::Dynamic(predicates, ..) = object.kind() else {
+        return Err(fail());
+    };
+    let principal = predicates.principal_def_id().ok_or_else(fail)?;
+    let line = tcx.sess.source_map().lookup_char_pos(span.lo()).line;
+    let mut arena = Arena::default();
+    let mut slot = |id: usize, projection: Vec<Projection>| {
+        let projection: Box<[Projection]> = projection.into();
+        let slice = Slice::from_slice(&projection);
+        arena.projections.push(projection);
+        FfiOperand {
+            is_local: 1,
+            value: id as u64,
+            projection: slice,
+            ..Default::default()
+        }
+    };
+    let mut locals = Vec::new();
+    for (i, t) in std::iter::once(sig.output())
+        .chain(inputs.iter().copied())
+        .enumerate()
+    {
+        locals.push(Local {
+            ty: types.index(tcx, t).ok_or_else(fail)?,
+            name: format!("_{i}"),
+            ..Default::default()
+        });
+    }
+    let cases: Vec<(usize, Ty<'tcx>)> = types
+        .dyn_sources
+        .iter()
+        .enumerate()
+        .filter(|(_, (t, _))| *t == principal)
+        .map(|(tag, &(_, concrete))| (tag, concrete))
+        .collect();
+    let jump = |op: Op, target: usize| Terminator {
+        op,
+        line,
+        target,
+        ..Default::default()
+    };
+    let (finish, unreachable) = (cases.len() + 1, cases.len() + 2);
+    let mut blocks = vec![Block {
+        statements: vec![],
+        terminator: Terminator {
+            op: Op::Switch,
+            line,
+            arg: slot(1, vec![Projection::Deref, Projection::Field(1)]),
+            otherwise: unreachable,
+            ..Default::default()
+        },
+        message: String::new(),
+        targets: cases
+            .iter()
+            .enumerate()
+            .map(|(i, &(tag, _))| SwitchTarget {
+                value: tag as u64,
+                target: i + 1,
+            })
+            .collect(),
+        args: vec![],
+    }];
+    for &(_, concrete) in &cases {
+        let mut args = instance.args.to_vec();
+        args[0] = concrete.into();
+        let callee = match ty::Instance::try_resolve(tcx, env, def, tcx.mk_args(&args)) {
+            Ok(Some(callee)) if matches!(callee.def, ty::InstanceKind::Item(d) if d.is_local()) => {
+                callee
+            }
+            _ => return Err(fail()),
+        };
+        let data = locals.len();
+        locals.push(Local {
+            ty: types
+                .index(
+                    tcx,
+                    Ty::new_ref(tcx, tcx.lifetimes.re_erased, concrete, mutability),
+                )
+                .ok_or_else(fail)?,
+            name: format!("_{data}"),
+            ..Default::default()
+        });
+        let mut call_args = vec![slot(data, vec![])];
+        call_args.extend((2..=inputs.len()).map(|i| slot(i, vec![])));
+        let target = ids.iter().position(|&(f, _, l)| f == callee && l.is_none());
+        blocks.push(Block {
+            statements: vec![Statement {
+                op: Op::Cast,
+                line,
+                dst: slot(data, vec![]),
+                lhs: slot(1, vec![Projection::Deref, Projection::Field(0)]),
+                ..Default::default()
+            }],
+            terminator: Terminator {
+                op: Op::Call,
+                line,
+                dst: slot(0, vec![]),
+                target: finish,
+                callee: target.unwrap_or_else(|| {
+                    ids.push((callee, index, None));
+                    ids.len() - 1
+                }),
+                ..Default::default()
+            },
+            message: String::new(),
+            targets: vec![],
+            args: call_args,
+        });
+    }
+    for op in [Op::Return, Op::Unreachable] {
+        blocks.push(Block {
+            statements: vec![],
+            terminator: jump(op, 0),
+            message: String::new(),
+            targets: vec![],
+            args: vec![],
+        });
+    }
+    Ok(Function {
+        name: tcx.def_path_str_with_args(def, instance.args),
+        arg_count: inputs.len(),
+        locals,
+        blocks,
+        _arena: arena,
+    })
 }
 fn lower<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -1252,6 +1498,7 @@ fn lower<'tcx>(
                         {
                             Some(callee)
                         }
+                        (ty::InstanceKind::Virtual(def, _), _) if def.is_local() => Some(callee),
                         (ty::InstanceKind::ClosureOnceShim { .. }, &ty::Closure(def, args))
                             if def.is_local() && !receiver.needs_drop(tcx, env) =>
                         {
