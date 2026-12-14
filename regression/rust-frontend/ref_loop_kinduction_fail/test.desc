@@ -1,0 +1,6 @@
+CORE
+main.rs
+--k-induction --max-k-step 12
+^Violated property:$
+assertion failed: x \+ y <= 10
+^VERIFICATION FAILED$

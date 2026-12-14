@@ -87,6 +87,7 @@ enum Op {
     Not = 28,
     CheckedMul = 29,
     Call = 30,
+    Ref = 31,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -116,16 +117,19 @@ struct FfiOperand {
     ty: Type,
     is_local: u32,
     value: u64,
+    deref: u32,
 }
 #[repr(C)]
 struct FfiLocal {
     ty: Type,
+    references: u32,
     name: Slice<u8>,
 }
 #[repr(C)]
 #[derive(Default)]
 struct Statement {
     op: Op,
+    dst_deref: u32,
     line: usize,
     dst: usize,
     overflow: usize,
@@ -141,6 +145,7 @@ struct SwitchTarget {
 #[derive(Default)]
 struct Terminator {
     op: Op,
+    dst_deref: u32,
     line: usize,
     dst: usize,
     target: usize,
@@ -152,6 +157,7 @@ struct Terminator {
 #[repr(C)]
 struct FfiTerminator {
     op: Op,
+    dst_deref: u32,
     line: usize,
     dst: usize,
     target: usize,
@@ -182,30 +188,32 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{offset_of, size_of};
-    assert!(size_of::<FfiOperand>() == 16);
+    assert!(size_of::<FfiOperand>() == 24 && offset_of!(FfiOperand, deref) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
-    assert!(size_of::<Statement>() == 64);
+    assert!(offset_of!(FfiLocal, references) == 4);
+    assert!(size_of::<Statement>() == 80 && offset_of!(Statement, dst_deref) == 4);
     assert!(offset_of!(Statement, line) == 8 && offset_of!(Statement, dst) == 16);
     assert!(offset_of!(Statement, overflow) == 24 && offset_of!(Statement, lhs) == 32);
-    assert!(offset_of!(Statement, rhs) == 48);
+    assert!(offset_of!(Statement, rhs) == 56);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 120);
+    assert!(size_of::<FfiTerminator>() == 128 && offset_of!(FfiTerminator, dst_deref) == 4);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
     assert!(offset_of!(FfiTerminator, target) == 24);
     assert!(offset_of!(FfiTerminator, otherwise) == 32);
     assert!(offset_of!(FfiTerminator, expected) == 40);
     assert!(offset_of!(FfiTerminator, arg) == 48);
-    assert!(offset_of!(FfiTerminator, message) == 64);
-    assert!(offset_of!(FfiTerminator, targets) == 80);
-    assert!(offset_of!(FfiTerminator, args) == 96 && offset_of!(FfiTerminator, callee) == 112);
-    assert!(size_of::<FfiBlock>() == 136 && offset_of!(FfiBlock, terminator) == 16);
+    assert!(offset_of!(FfiTerminator, message) == 72);
+    assert!(offset_of!(FfiTerminator, targets) == 88);
+    assert!(offset_of!(FfiTerminator, args) == 104 && offset_of!(FfiTerminator, callee) == 120);
+    assert!(size_of::<FfiBlock>() == 144 && offset_of!(FfiBlock, terminator) == 16);
     assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
     assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
     assert!(size_of::<FfiMir>() == 16);
 };
 struct Local {
     ty: Type,
+    references: u32,
     name: String,
 }
 struct Block {
@@ -240,6 +248,13 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         _ => None,
     }
 }
+// A shared or mutable borrow of a scalar, possibly nested, with its depth.
+fn local_type(t: Ty<'_>) -> Option<(Type, u32)> {
+    match t.kind() {
+        ty::Ref(_, inner, _) => local_type(*inner).map(|(s, n)| (s, n + 1)),
+        _ => scalar(t).map(|s| (s, 0)),
+    }
+}
 struct Lower<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
@@ -256,26 +271,28 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.tcx.sess.source_map().span_to_diagnostic_string(span)
         ))
     }
-    fn place(&self, p: Place<'tcx>) -> Result<usize, String> {
+    // Returns the local and how many times it is dereferenced.
+    fn place(&self, p: Place<'tcx>) -> Result<(usize, u32), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         match p.projection.as_slice() {
-            [] if overflow.is_none() => Ok(id),
             [ProjectionElem::Field(field, _)] if overflow.is_some() && field.as_usize() == 0 => {
-                Ok(id)
+                Ok((id, 0))
             }
             [ProjectionElem::Field(field, _)] if overflow.is_some() && field.as_usize() == 1 => {
-                Ok(overflow.unwrap())
+                Ok((overflow.unwrap(), 0))
+            }
+            elems
+                if overflow.is_none()
+                    && elems.iter().all(|e| matches!(e, ProjectionElem::Deref)) =>
+            {
+                Ok((id, elems.len() as u32))
             }
             _ => self.fail(self.body.local_decls[p.local].source_info.span, "place"),
         }
     }
     fn operand(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
         match op {
-            Operand::Copy(p) | Operand::Move(p) => Ok(FfiOperand {
-                is_local: 1,
-                value: self.place(*p)? as u64,
-                ..Default::default()
-            }),
+            Operand::Copy(p) | Operand::Move(p) => Ok(self.local(*p)?),
             Operand::Constant(c) => {
                 let ty = scalar(c.const_.ty()).ok_or_else(|| {
                     format!(
@@ -299,11 +316,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 Ok(FfiOperand {
                     ty,
                     value,
-                    is_local: 0,
+                    ..Default::default()
                 })
             }
             _ => self.fail(self.body.span, "operand"),
         }
+    }
+    fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
+        let (id, deref) = self.place(p)?;
+        Ok(FfiOperand {
+            is_local: 1,
+            value: id as u64,
+            deref,
+            ..Default::default()
+        })
     }
     fn expr(&self, rv: &Rvalue<'tcx>, span: rustc_span::Span) -> Result<Statement, String> {
         let mut s = Statement::default();
@@ -338,6 +364,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 };
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
+            }
+            Rvalue::Ref(_, _, p) => {
+                s.op = Op::Ref;
+                s.lhs = self.local(*p)?;
             }
             Rvalue::UnaryOp(op, o) => {
                 s.op = match op {
@@ -401,14 +431,14 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
         let (t, split) = if checked[i] {
             match decl.ty.kind() {
                 ty::Tuple(ts) if ts.len() == 2 && scalar(ts[1]) == Some(Type::Boolean) => {
-                    (scalar(ts[0]), true)
+                    (scalar(ts[0]).map(|s| (s, 0)), true)
                 }
                 _ => (None, false),
             }
         } else {
-            (scalar(decl.ty), false)
+            (local_type(decl.ty), false)
         };
-        let t = t.ok_or_else(|| {
+        let (t, references) = t.ok_or_else(|| {
             format!(
                 "unsupported Rust local type at {}",
                 tcx.sess
@@ -419,12 +449,14 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
         let id = declarations.len();
         declarations.push(Local {
             ty: t,
+            references,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
         });
         let overflow = if split {
             let n = declarations.len();
             declarations.push(Local {
                 ty: Type::Boolean,
+                references: 0,
                 name: format!("_{i}_overflow"),
             });
             Some(n)
@@ -471,10 +503,11 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                             lhs: ctx.operand(&args.0)?,
                             rhs: ctx.operand(&args.1)?,
                             line,
+                            dst_deref: 0,
                         });
                     } else {
                         let mut statement = ctx.expr(rv, s.source_info.span)?;
-                        statement.dst = ctx.place(*p)?;
+                        (statement.dst, statement.dst_deref) = ctx.place(*p)?;
                         statement.line = line;
                         stmts.push(statement);
                     }
@@ -561,7 +594,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                             return ctx.fail(term.source_info.span, "diverging call");
                         };
                         t.op = Op::Call;
-                        t.dst = ctx.place(*destination)?;
+                        (t.dst, t.dst_deref) = ctx.place(*destination)?;
                         t.target = target.as_usize();
                         t.callee = ids.iter().position(|f| *f == id).unwrap_or_else(|| {
                             ids.push(id);
@@ -574,7 +607,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                     }
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
-                        t.dst = ctx.place(*destination)?;
+                        (t.dst, t.dst_deref) = ctx.place(*destination)?;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {
@@ -671,6 +704,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                     .iter()
                     .map(|l| FfiLocal {
                         ty: l.ty,
+                        references: l.references,
                         name: Slice::from_slice(l.name.as_bytes()),
                     })
                     .collect()
@@ -687,6 +721,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                             statements: Slice::from_slice(&b.statements),
                             terminator: FfiTerminator {
                                 op: t.op,
+                                dst_deref: t.dst_deref,
                                 line: t.line,
                                 dst: t.dst,
                                 target: t.target,
