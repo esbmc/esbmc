@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust generic or associated call at .*main\.rs:20:
+unsupported Rust call at .*main\.rs:4:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

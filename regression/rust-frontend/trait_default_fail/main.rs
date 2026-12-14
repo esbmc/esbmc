@@ -16,6 +16,6 @@ impl Describe for S {
 }
 
 fn main() {
-    let s = S { v: 3 };
-    assert!(s.twice() == 6);
+    let s = S { v: esbmc::any_u8() };
+    assert!(s.twice() >= s.v);
 }
