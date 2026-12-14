@@ -11,7 +11,9 @@ limitations.
 | `()`, `bool`, `u8`-`u64` locals | `unsignedbv_type2t`, `bool_type2t` | supported | `scalar_loop_*`, `match_switch_*` | `()` is an 8-bit zero |
 | `i8`-`i64` locals | `signedbv_type2t` | supported | `signed_*`, `cast_signed_*` | constants arrive as two's-complement bits and are sign-extended |
 | `usize`, `isize` | 64-bit `unsignedbv_type2t`/`signedbv_type2t` | supported | `mul_pass` | driver asserts a 64-bit host; rustc targets the host |
-| `i128`, `u128`, `char`, floats | none | rejected | `unsupported_i128` | `unsupported Rust local type` |
+| `i128`, `u128`, `char`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
+| `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
+| float `%` | none | rejected | `unsupported_float_rem` | `unsupported Rust floating-point remainder`: MIR's `%` is fmod, and `ieee_rem2t` is IEEE remainder |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
 | `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
 | `<<`, `>>` | `shl2t`, `ashr2t` (signed), `lshr2t` (unsigned) | supported | `shift_*`, `shift_right_overflow_fail` | amount is masked to `rhs mod BITS` as MIR defines; rustc's `rhs < BITS` assert precedes it |
@@ -35,7 +37,7 @@ limitations.
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
 | subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
-| struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_float_constant`) |
+| struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
@@ -329,6 +331,27 @@ discriminant of element 1 at offset 9). The two new resource-limited
 harnesses are `BitwiseShiftOperators/shift_neg_vals/{check_shr,sheck_shl}`,
 which now stop at the 60 s limit instead of a library call.
 
+The floats increment (item 17 below) adds `f32|f64` to the scalars
+`oracle/adapt_kani.py` rewrites, so master (`57532cd62`) was re-measured with
+the new script; the current Kani checkout yields 791 harnesses (317 files
+dropped). Bitwuzla, 60 s and 6 GB each, 2 at a time, only the frontend
+sources swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 53 (6.7%) | 55 (7.0%) |
+| verdict differs (see the constant references increment) | 3 (0.4%) | 3 (0.4%) |
+| resource-limited | 4 (0.5%) | 5 (0.6%) |
+| rejected by the frontend | 226 (28.6%) | 223 (28.2%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `FunctionCall_NoRet-NoParam` and `FunctionCall_Ret-NoParam`.
+`FunctionCall_Ret-Param` moves from rejected to resource-limited: its loop
+runs to a nondet `u32` and needs Kani's `#[kani::unwind(10)]` with
+`--no-unwinding-checks`, which the frontend rejects. Most other float
+harnesses call float methods (`abs`, `is_nan`, `sqrt`, `to_bits`) and stay
+rejected as library calls.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -342,6 +365,9 @@ reported message. A passing fixture runs
 every `bool`/`u8`/`i8` input sequence when there are at most 70000 of them;
 otherwise each value takes MIN, MIN+1, -1, 0, 1, MAX-1, MAX and every source
 integer literal (negated, off by one), followed by 10000 seeded random runs.
+A float takes NaN, both infinities and zeros, the smallest subnormal and
+normal, MAX, +-0.5, +-1 and every source literal with its neighbouring
+floats (negated too); random floats are any bit pattern or an integer.
 No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
@@ -478,6 +504,12 @@ changed line were each reported as disagreements.
     failing check inside core (`option.rs`, `arith.rs`) while the native
     panic and ESBMC report the crate's line.
 
+17. Floats: `f32` and `f64` lower to `floatbv_type2t`; arithmetic to the
+    `ieee_*` operators rounded to nearest-even, and `as` from float to integer
+    to a saturating `if2t` chain over a truncating `typecast2t`. Float `%` is
+    rejected. No IREP2 extension. The 5 new verdict fixtures agree with native
+    execution and with Kani (5/5, Bitwuzla and Z3 counterexamples).
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -492,7 +524,10 @@ changed line were each reported as disagreements.
   as a library call; references to statics and to non-scalar constants are
   rejected.
 
-- 128-bit integers, `char` and floats are rejected.
+- 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected. Float
+  methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
+  rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
+  once `to_bits` or a transmute is supported.
 - Enum comparison through `PartialEq`, `Option`/`Result`
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does

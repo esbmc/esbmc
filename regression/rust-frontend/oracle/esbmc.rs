@@ -2,7 +2,8 @@
 //! natively. It is never linked into ESBMC.
 //!
 //! `ESBMC_ORACLE_INPUTS` holds comma-separated values consumed by the
-//! `any_*` calls in order (`0`/`1` for `bool`). Once they run out, values
+//! `any_*` calls in order (`0`/`1` for `bool`; anything `str::parse` accepts,
+//! such as `NaN` or `-inf`, for floats). Once they run out, values
 //! come from a generator seeded by `ESBMC_ORACLE_SEED` if it is set;
 //! otherwise the process prints `esbmc-oracle: need <type>` and exits with
 //! status 3 so the caller can extend the list. Every value handed out is
@@ -46,29 +47,27 @@ fn random(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The next listed input, or `Err` with random bits for the caller to
+// Log-uniform magnitude so that small values, which `assume`s tend to
+// select, are drawn as often as large ones; the sign bit is random.
+fn log_uniform(seed: &mut u64) -> u64 {
+    let width = random(seed) % 64 + 1;
+    let magnitude = random(seed) >> (64 - width);
+    if random(seed) & 1 == 1 {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    }
+}
+
+/// The next listed input, or `Err` with bits from draw for the caller to
 /// truncate.
-fn next(ty: &str) -> Result<i128, u64> {
+fn next(ty: &str, draw: fn(&mut u64) -> u64) -> Result<String, u64> {
     let mut guard = INPUTS.lock().unwrap();
     let inputs = guard.get_or_insert_with(load);
     let value = if let Some(text) = inputs.values.get(inputs.next) {
-        Ok(match text.as_str() {
-            "true" => 1,
-            "false" => 0,
-            _ => text
-                .parse()
-                .unwrap_or_else(|_| panic!("esbmc-oracle: bad input {text:?} for {ty}")),
-        })
+        Ok(text.clone())
     } else if let Some(seed) = inputs.seed.as_mut() {
-        // Log-uniform magnitude so that small values, which `assume`s tend to
-        // select, are drawn as often as large ones; the sign bit is random.
-        let width = random(seed) % 64 + 1;
-        let magnitude = random(seed) >> (64 - width);
-        Err(if random(seed) & 1 == 1 {
-            magnitude.wrapping_neg()
-        } else {
-            magnitude
-        })
+        Err(draw(seed))
     } else {
         eprintln!("esbmc-oracle: need {ty}");
         std::process::exit(3);
@@ -81,9 +80,12 @@ macro_rules! any {
     ($($name:ident: $t:ty),*) => {$(
         pub fn $name() -> $t {
             let ty = stringify!($t);
-            let v = match next(ty) {
-                Ok(raw) => <$t>::try_from(raw)
-                    .unwrap_or_else(|_| panic!("esbmc-oracle: {raw} does not fit {ty}")),
+            let v = match next(ty, log_uniform) {
+                Ok(text) => text
+                    .parse::<i128>()
+                    .ok()
+                    .and_then(|raw| <$t>::try_from(raw).ok())
+                    .unwrap_or_else(|| panic!("esbmc-oracle: bad input {text:?} for {ty}")),
                 Err(bits) => bits as $t,
             };
             eprintln!("esbmc-oracle: {ty} {v}");
@@ -95,11 +97,37 @@ macro_rules! any {
 any!(any_u8: u8, any_u16: u16, any_u32: u32, any_u64: u64, any_usize: usize,
      any_i8: i8, any_i16: i16, any_i32: i32, any_i64: i64, any_isize: isize);
 
+// Half the draws are any bit pattern, NaNs and infinities included; the
+// other half are integers, which `assume`s and casts tend to select.
+macro_rules! any_float {
+    ($($name:ident: $t:ty, $bits:ty),*) => {$(
+        pub fn $name() -> $t {
+            let ty = stringify!($t);
+            let v = match next(ty, |seed| {
+                if random(seed) & 1 == 1 {
+                    random(seed)
+                } else {
+                    (log_uniform(seed) as i64 as $t).to_bits().into()
+                }
+            }) {
+                Ok(text) => text
+                    .parse()
+                    .unwrap_or_else(|_| panic!("esbmc-oracle: bad input {text:?} for {ty}")),
+                Err(bits) => <$t>::from_bits(bits as $bits),
+            };
+            eprintln!("esbmc-oracle: {ty} {v:?}");
+            v
+        }
+    )*};
+}
+
+any_float!(any_f32: f32, u32, any_f64: f64, u64);
+
 pub fn any_bool() -> bool {
-    let v = match next("bool") {
-        Ok(0) => false,
-        Ok(1) => true,
-        Ok(raw) => panic!("esbmc-oracle: {raw} is not a bool"),
+    let v = match next("bool", log_uniform).as_deref() {
+        Ok("0" | "false") => false,
+        Ok("1" | "true") => true,
+        Ok(text) => panic!("esbmc-oracle: {text} is not a bool"),
         Err(bits) => bits & 1 == 1,
     };
     eprintln!("esbmc-oracle: bool {v}");

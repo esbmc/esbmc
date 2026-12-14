@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-SCALARS = "bool|u8|u16|u32|u64|usize|i8|i16|i32|i64|isize"
+SCALARS = "bool|u8|u16|u32|u64|usize|i8|i16|i32|i64|isize|f32|f64"
 PROOF = re.compile(r"#\[kani::proof\]")
 FN = re.compile(r"\bfn\s+(\w+)")
 ANY_TURBOFISH = re.compile(r"kani::any::<\s*(" + SCALARS + r")\s*>\(\)")

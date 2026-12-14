@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x \+ 1.0 != x
+^VERIFICATION FAILED$

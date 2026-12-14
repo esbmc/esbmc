@@ -12,7 +12,9 @@ esbmc.rs (this directory) instead of the frontend's runtime.
   values are bool, u8 or i8. Otherwise wider values take MIN, MIN+1, -1, 0, 1,
   MAX-1 and MAX, and each integer literal of the source, negated and off by
   one (so that an `assume` on a constant is reachable), and --random seeded
-  runs follow. If the 8-bit values make more than --max-runs sequences, they
+  runs follow. A float takes NaN, the infinities, both zeros, the smallest
+  subnormal and normal, MAX, +-0.5, +-1, and each literal of the source
+  negated and with its neighbouring floats. If the 8-bit values make more than --max-runs sequences, they
   take the same boundary values as wider ones. No run may panic.
 
 With --kani, each fixture is also checked by Kani on a mechanical copy:
@@ -27,9 +29,11 @@ means some fixture disagreed with ESBMC.
 
 import argparse
 import concurrent.futures
+import math
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -43,6 +47,7 @@ PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.
 # Rust integer literals: decimal, 0x/0o/0b, `_` separators, type suffix.
 LITERAL = re.compile(
     r"\b(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:[iu](?:8|16|32|64|size))?\b")
+FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?)(?:f32|f64)?\b")
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -79,13 +84,59 @@ WIDTHS = {
 }
 
 
+# struct format, smallest subnormal and normal, MAX
+FLOATS = {
+    "f32": ("f", 2.0**-149, 2.0**-126, (2 - 2.0**-23) * 2.0**127),
+    "f64": ("d", 5e-324, 2.0**-1022, sys.float_info.max),
+}
+
+
+def to_float(ty, text):
+    """text rounded to ty, as a double."""
+    return struct.unpack(FLOATS[ty][0], struct.pack(FLOATS[ty][0], float(text)))[0]
+
+
+def same_input(ty, value, expected):
+    if ty not in FLOATS:
+        return value == expected
+    a, b = to_float(ty, value), to_float(ty, expected)
+    if math.isnan(a) or math.isnan(b):
+        return math.isnan(a) and math.isnan(b)
+    return a == b and math.copysign(1, a) == math.copysign(1, b)
+
+
+def neighbours(ty, v):
+    """The floats of ty just below and above the finite v."""
+    fmt, subnormal = FLOATS[ty][0], FLOATS[ty][1]
+    if v == 0:
+        return -subnormal, subnormal
+    code = {"f": "I", "d": "Q"}[fmt]
+    bits = struct.unpack(code, struct.pack(fmt, v))[0]
+    step = [struct.unpack(fmt, struct.pack(code, bits + d))[0] for d in (-1, 1)]
+    return tuple(sorted(step))
+
+
+def float_domain(ty, literals):
+    _, subnormal, normal, top = FLOATS[ty]
+    edges = {0.5, 1.0, subnormal, normal, top, math.inf}
+    for v in literals:
+        v = to_float(ty, v)
+        edges |= {v, *neighbours(ty, v)}
+    edges |= {-v for v in edges}
+    values = [repr(v) for v in sorted(edges)] + ["0.0", "-0.0", "nan"]
+    return list(dict.fromkeys(values)), False
+
+
 def domain(ty, literals, full8):
     """Values tried for one nondet of type ty, and whether they are all of them."""
     if ty == "bool":
         return ["0", "1"], True
+    if ty in FLOATS:
+        return float_domain(ty, literals[1])
     if ty not in WIDTHS:
         raise RuntimeError(f"no domain for {ty}")
     signed, bits = WIDTHS[ty]
+    literals = literals[0]
     lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
     if bits == 8 and full8:
         return [str(v) for v in range(lo, hi + 1)], True
@@ -151,7 +202,8 @@ class Fixture:
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
         self.args = args
         text = (self.dir / self.source).read_text()
-        self.literals = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
+        self.literals = ({int(m.replace("_", ""), 0) for m in LITERAL.findall(text)},
+                         {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None
 
     def compile(self, workdir):
@@ -204,8 +256,11 @@ class Fixture:
         panic = PANIC.search(stderr)
         if status != 101 or not panic:
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
-        used = [{"true": "1", "false": "0"}.get(v, v) for _, v in ECHO.findall(stderr)]
-        if used != values:
+        used = ECHO.findall(stderr)
+        values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
+        if len(used) != len(values) or not all(
+                same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
+                for (ty, v), expected in zip(used, values)):
             return False, f"replay consumed {used}, counterexample has {values}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "

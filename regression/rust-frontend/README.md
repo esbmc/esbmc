@@ -5,8 +5,9 @@ Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
 library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
 bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
-It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
-arithmetic panics, tuples, structs, enums and fixed-size arrays of them, shared and
+It handles `bool`, `()`, 8- to 64-bit integer locals with Rust's
+arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
+saturating `as` casts; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 patterns), constant references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, `assert_eq!` and `assert_ne!`, and calls to free functions,

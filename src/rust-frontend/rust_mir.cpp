@@ -1,6 +1,7 @@
 #include <rust-frontend/rust_mir.h>
 
 #include <irep2/irep2_utils.h>
+#include <util/arith/ieee_float.h>
 #include <util/arith/mp_arith.h>
 #include <util/symtab/context.h>
 
@@ -77,9 +78,58 @@ bool is_integer(rust_typet kind)
   }
 }
 
+bool is_float(rust_typet kind)
+{
+  return kind == rust_typet::f32 || kind == rust_typet::f64;
+}
+
 bool is_scalar(rust_typet kind)
 {
-  return kind == rust_typet::boolean || is_integer(kind);
+  return kind == rust_typet::boolean || is_integer(kind) || is_float(kind);
+}
+
+// Rust rounds every float operation to nearest, ties to even, and offers no
+// rounding-mode control.
+expr2tc rounding(ieee_floatt::rounding_modet mode)
+{
+  return constant_int2tc(get_int32_type(), BigInt(mode));
+}
+
+expr2tc float_constant(const type2tc &t, const BigInt &value)
+{
+  ieee_floatt number{ieee_float_spect(to_floatbv_type(t))};
+  number.from_integer(value.is_negative() ? -value : value);
+  number.set_sign(value.is_negative());
+  return constant_floatbv2tc(number);
+}
+
+// An integer or float becomes a float rounded to nearest, ties to even. A
+// float becomes an integer truncated toward zero and saturated: NaN is 0 and
+// values beyond the range are MIN or MAX.
+expr2tc cast(const type2tc &to, const expr2tc &from)
+{
+  if (is_floatbv_type(to))
+    return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
+  if (!is_floatbv_type(from))
+    return typecast2tc(to, from);
+  const unsigned width = to->get_width();
+  const bool sign = is_signedbv_type(to);
+  // Powers of two, exact in f32 and f64.
+  const BigInt min = sign ? -BigInt::power2(width - 1) : BigInt(0);
+  const BigInt limit = BigInt::power2(sign ? width - 1 : width);
+  return if2tc(
+    to,
+    isnan2tc(from),
+    gen_zero(to),
+    if2tc(
+      to,
+      lessthanequal2tc(from, float_constant(from->type, min)),
+      constant_int2tc(to, min),
+      if2tc(
+        to,
+        greaterthanequal2tc(from, float_constant(from->type, limit)),
+        constant_int2tc(to, limit - 1),
+        typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_ZERO)))));
 }
 
 // MIR shifts by the amount modulo the width of the left operand; overflow
@@ -182,6 +232,10 @@ type2tc convertert::type(rust_typet kind) const
     return signedbv_type2tc(32);
   case rust_typet::i64:
     return signedbv_type2tc(64);
+  case rust_typet::f32:
+    return ieee_float_spect::single_precision().get_type();
+  case rust_typet::f64:
+    return ieee_float_spect::double_precision().get_type();
   case rust_typet::reference:
   case rust_typet::tuple:
   case rust_typet::struct_:
@@ -443,7 +497,8 @@ expr2tc convertert::length(const rust_operandt &value) const
   return member2tc(size_type2(), slice, "len");
 }
 
-// MIR passes integer constants as their two's-complement bits.
+// MIR passes integer constants as their two's-complement bits and floats as
+// their IEEE 754 encoding.
 expr2tc convertert::constant(rust_typet kind, uint64_t value) const
 {
   const type2tc t = type(kind);
@@ -458,6 +513,12 @@ expr2tc convertert::constant(rust_typet kind, uint64_t value) const
     (kind == rust_typet::unit && value != 0) ||
     (width < 64 && value >= (uint64_t(1) << width)))
     invalid("integer constant out of range");
+  if (is_float(kind))
+  {
+    ieee_floatt number{ieee_float_spect(to_floatbv_type(t))};
+    number.unpack(BigInt(value));
+    return constant_floatbv2tc(number);
+  }
   BigInt number(value);
   if (is_signed(kind) && (value >> (width - 1)))
     number -= BigInt::power2(width);
@@ -486,7 +547,7 @@ unary(rust_opt op, const expr2tc &value, rust_typet kind)
     return {not2tc(value), kind};
   if (op == rust_opt::not_ && is_integer(kind))
     return {bitnot2tc(value->type, value), kind};
-  if (op == rust_opt::neg && is_signed(kind))
+  if (op == rust_opt::neg && (is_signed(kind) || is_float(kind)))
     return {neg2tc(value->type, value), kind};
   invalid("unsupported unary operand");
 }
@@ -552,6 +613,32 @@ arithmetic(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
 }
 
 std::pair<expr2tc, rust_typet>
+floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
+{
+  const type2tc &t = lhs->type;
+  const expr2tc rm = rounding(ieee_floatt::ROUND_TO_EVEN);
+  switch (op)
+  {
+  case rust_opt::add:
+    return {ieee_add2tc(t, lhs, rhs, rm), kind};
+  case rust_opt::sub:
+    return {ieee_sub2tc(t, lhs, rhs, rm), kind};
+  case rust_opt::mul:
+    return {ieee_mul2tc(t, lhs, rhs, rm), kind};
+  case rust_opt::div:
+    return {ieee_div2tc(t, lhs, rhs, rm), kind};
+  case rust_opt::rem:
+  case rust_opt::bitand_:
+  case rust_opt::bitor_:
+  case rust_opt::bitxor_:
+    invalid("unsupported floating-point operation");
+  default:
+    // IREP2 compares floats as IEEE 754 does: NaN is unordered and -0 == +0.
+    return arithmetic(op, lhs, rhs, kind);
+  }
+}
+
+std::pair<expr2tc, rust_typet>
 convertert::expression(const rust_statementt &value, size_t destination) const
 {
   const auto [lhs, kind] = operand(value.lhs);
@@ -591,9 +678,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cast:
   {
     const rust_typet to = this->kind(destination);
-    if (!is_scalar(kind) || !is_integer(to))
+    if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
-    return {typecast2tc(type(to), lhs), to};
+    return {cast(type(to), lhs), to};
   }
   case rust_opt::shl:
   case rust_opt::shr:
@@ -610,6 +697,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
       return {logical(value.op, lhs, rhs), boolean};
     if (is_integer(kind))
       return arithmetic(value.op, lhs, rhs, kind);
+    if (is_float(kind))
+      return floating(value.op, lhs, rhs, kind);
   }
   invalid("operand type mismatch");
 }
@@ -748,8 +837,8 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
-    if (!is_scalar(arg.second))
-      invalid("switch on a non-scalar");
+    if (arg.second != rust_typet::boolean && !is_integer(arg.second))
+      invalid("switch on a non-integer");
     validate_slice(object.targets);
     for (size_t i = 0; i < object.targets.size; ++i)
     {

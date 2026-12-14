@@ -34,6 +34,12 @@ pub fn any_i64() -> i64 {
 pub fn any_isize() -> isize {
     0
 }
+pub fn any_f32() -> f32 {
+    0.0
+}
+pub fn any_f64() -> f64 {
+    0.0
+}
 
 pub fn assume(condition: bool) {
     assert!(condition);

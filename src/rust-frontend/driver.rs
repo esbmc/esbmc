@@ -58,6 +58,8 @@ enum Type {
     Array = 13,
     Enum = 14,
     Slice = 15,
+    F32 = 16,
+    F64 = 17,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -318,6 +320,8 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         ty::Int(ty::IntTy::I16) => Some(Type::I16),
         ty::Int(ty::IntTy::I32) => Some(Type::I32),
         ty::Int(ty::IntTy::I64 | ty::IntTy::Isize) => Some(Type::I64),
+        ty::Float(ty::FloatTy::F32) => Some(Type::F32),
+        ty::Float(ty::FloatTy::F64) => Some(Type::F64),
         ty::Tuple(ts) if ts.is_empty() => Some(Type::Unit),
         ty::Never => Some(Type::Unit),
         _ => None,
@@ -615,7 +619,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // rustc cannot destructure a primitive such as an f64 or a u128.
+        // rustc cannot destructure a primitive such as a u128.
         self.types.borrow_mut().index(self.tcx, t)?;
         // A closure constant captures nothing.
         if t.is_closure() {
@@ -789,7 +793,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
-            Rvalue::Cast(CastKind::IntToInt, o, _) => {
+            Rvalue::Cast(
+                CastKind::IntToInt
+                | CastKind::IntToFloat
+                | CastKind::FloatToInt
+                | CastKind::FloatToFloat,
+                o,
+                _,
+            ) => {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
@@ -813,6 +824,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, p) => {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
+            }
+            // MIR's float `%` is fmod, which no IREP2 operator computes.
+            Rvalue::BinaryOp(BinOp::Rem, pair)
+                if pair
+                    .0
+                    .ty(&self.body.local_decls, self.tcx)
+                    .is_floating_point() =>
+            {
+                return self.fail(span, "floating-point remainder");
             }
             Rvalue::BinaryOp(op, pair) => {
                 s.op = match op {
