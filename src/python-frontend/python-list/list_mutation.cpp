@@ -5,6 +5,12 @@
 using namespace python_expr;
 using namespace python_list_detail;
 
+// A nil type migrates as the empty type, which fails every scalar test.
+static type2tc scalar_probe_type(const typet &t)
+{
+  return t.is_nil() ? get_empty_type() : migrate_type(t);
+}
+
 // A tagged (PyObject-shaped) element already carries its own runtime
 // value/type_id/size -- hashing its wrapper struct's static C type would bake
 // in a single compile-time type_id, losing whichever branch actually ran.
@@ -772,11 +778,12 @@ store_kind kind_of(const typet &type, python_converter &converter)
   // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
   if (type == none_type())
     return store_kind::none;
-  if (type.is_bool())
+  const type2tc type2 = scalar_probe_type(type);
+  if (is_bool_type(type2))
     return store_kind::boolean;
-  if (type.is_signedbv() || type.is_unsignedbv())
+  if (is_signedbv_type(type2) || is_unsignedbv_type(type2))
     return store_kind::integer;
-  if (type.is_floatbv())
+  if (is_floatbv_type(type2))
     return store_kind::floating;
   if (
     (type.is_array() || type.is_pointer()) &&
@@ -880,7 +887,7 @@ std::optional<exprt> python_list::build_element_replacement(
       ? build_symbol(*info.elem_symbol)
       : build_address_of(build_symbol(*info.elem_symbol));
   const exprt float_type_id =
-    value_type.is_floatbv()
+    is_floatbv_type(scalar_probe_type(value_type))
       ? static_cast<exprt>(build_symbol(*info.elem_type_sym))
       : from_integer(BigInt(0), size_type());
 
