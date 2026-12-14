@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Check Rust fixture verdicts by running each fixture natively.
+
+Each fixture under regression/rust-frontend whose test.desc expects
+VERIFICATION SUCCESSFUL or FAILED is compiled with the pinned rustc against
+esbmc.rs (this directory) instead of the frontend's runtime.
+
+- A FAILED fixture is verified with ESBMC; the nondet values of its
+  counterexample are replayed in trace order and the binary must panic at the
+  line ESBMC reported, with the same message.
+- A SUCCESSFUL fixture is run on every input sequence when all its nondet
+  values are bool, u8 or i8. Otherwise wider values take MIN, MIN+1, -1, 0, 1,
+  MAX-1 and MAX, and each integer literal of the source, negated and off by
+  one (so that an `assume` on a constant is reachable), and --random seeded
+  runs follow. No run may panic.
+
+With --kani, each fixture is also checked by Kani on a mechanical copy:
+esbmc::any_<T>() becomes kani::any::<T>(), esbmc::assume becomes kani::assume,
+and main gets #[kani::proof] (and #[kani::unwind(N)] from KANI_UNWIND) on the
+line of `fn main`, so line numbers stay put. Kani must report the expected verdict, and
+for FAILED the check ESBMC reported (same line and message).
+
+Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
+means some fixture disagreed with ESBMC.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ORACLE_DIR = Path(__file__).resolve().parent
+SUITE_DIR = ORACLE_DIR.parent
+RUSTFLAGS = ["--edition=2021", "-Coverflow-checks=on", "-Cdebug-assertions=on"]
+NEED = re.compile(r"^esbmc-oracle: need (\w+)$", re.M)
+PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.*)")
+LITERAL = re.compile(r"\b(\d+)")
+ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
+INPUT = re.compile(r"<input>([^<]*)</input>")
+PROPERTY = re.compile(
+    r"^Violated property:\n\s+file (?P<file>\S+) line (?P<line>\d+)[^\n]*\n"
+    r"\s+(?P<msg>[^\n]*)", re.M)
+
+# Loop iterations or recursion depth + 1, from each fixture's own bound.
+KANI_UNWIND = {
+    "scalar_loop_pass": 101,
+    "scalar_loop_fail": 101,
+    "ref_loop_kinduction_pass": 11,
+    "ref_loop_kinduction_fail": 11,
+    "recursion_pass": 12,
+    "recursion_fail": 7,
+}
+KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
+KANI_FAILED = re.compile(r'^Failed Checks: (?P<msg>.*)\n File: "[^"]*", line (?P<line>\d+)', re.M)
+
+WIDTHS = {
+    "u8": (False, 8),
+    "u16": (False, 16),
+    "u32": (False, 32),
+    "u64": (False, 64),
+    "usize": (False, 64),
+    "i8": (True, 8),
+    "i16": (True, 16),
+    "i32": (True, 32),
+    "i64": (True, 64),
+    "isize": (True, 64),
+}
+
+
+def domain(ty, literals):
+    """Values tried for one nondet of type ty, and whether they are all of them."""
+    if ty == "bool":
+        return ["0", "1"], True
+    signed, bits = WIDTHS[ty]
+    lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+    if bits == 8:
+        return [str(v) for v in range(lo, hi + 1)], True
+    edges = {lo, lo + 1, -1, 0, 1, hi - 1, hi}
+    edges |= {s * v + d for v in literals for s in (1, -1) for d in (-1, 0, 1)}
+    return [str(v) for v in sorted(edges) if lo <= v <= hi], False
+
+
+def parse_desc(path):
+    lines = path.read_text().splitlines()
+    patterns = lines[3:]
+    if "^VERIFICATION FAILED$" in patterns:
+        verdict = "FAILED"
+    elif "^VERIFICATION SUCCESSFUL$" in patterns:
+        verdict = "SUCCESSFUL"
+    else:
+        verdict = None
+    return lines[1], shlex.split(lines[2]), verdict
+
+
+def run(binary, inputs, seed=None, timeout=20):
+    env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE="0")
+    env.pop("ESBMC_ORACLE_SEED", None)
+    if seed is not None:
+        env["ESBMC_ORACLE_SEED"] = str(seed)
+    proc = subprocess.run([binary],
+                          env=env,
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                          timeout=timeout)
+    if "panicked at" in proc.stderr and "esbmc-oracle:" in proc.stderr.split("panicked at")[1]:
+        raise RuntimeError(f"oracle harness error: {proc.stderr}")
+    return proc.returncode, proc.stderr
+
+
+class Fixture:
+
+    def __init__(self, name, args):
+        self.name = name
+        self.dir = SUITE_DIR / name
+        self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
+        self.args = args
+        text = (self.dir / self.source).read_text()
+        self.literals = {int(m) for m in LITERAL.findall(text)}
+        self.cex = None
+
+    def compile(self, workdir):
+        binary = Path(workdir) / self.name
+        proc = subprocess.run([
+            self.args.rustc, *RUSTFLAGS, "--extern", f"esbmc={self.args.rlib}", "-o",
+            str(binary),
+            str(self.dir / self.source)
+        ],
+                              capture_output=True,
+                              text=True,
+                              check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"rustc failed:\n{proc.stderr}")
+        return str(binary)
+
+    def counterexample(self):
+        """ESBMC's violated property and the nondet values of its trace, which
+        --generate-testcase writes to testcase.xml in trace order."""
+        if self.cex is not None:
+            return self.cex
+        with tempfile.TemporaryDirectory() as cwd:
+            cmd = [
+                self.args.esbmc,
+                str(self.dir / self.source), *self.flags, *self.args.esbmc_flag,
+                "--generate-testcase"
+            ]
+            proc = subprocess.run(cmd,
+                                  cwd=cwd,
+                                  capture_output=True,
+                                  text=True,
+                                  check=False,
+                                  timeout=self.args.esbmc_timeout)
+            out = proc.stdout + proc.stderr
+            if not re.search(r"^VERIFICATION FAILED$", out, re.M):
+                raise RuntimeError(f"ESBMC did not report a violation:\n{out[-2000:]}")
+            testcase = Path(cwd) / "testcase.xml"
+            values = INPUT.findall(testcase.read_text()) if testcase.exists() else []
+        if not values and ANY_CALL.search((self.dir / self.source).read_text()):
+            raise RuntimeError("ESBMC wrote no test case")
+        prop = PROPERTY.search(out)
+        self.cex = values, int(prop["line"]), prop["msg"].strip()
+        return self.cex
+
+    def check_failed(self, binary):
+        values, line, msg = self.counterexample()
+        status, stderr = run(binary, values)
+        panic = PANIC.search(stderr)
+        if status != 101 or not panic:
+            return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
+        if int(panic["line"]) != line or panic["msg"].strip() != msg:
+            return False, (f"inputs {values}: panicked at line {panic['line']} with "
+                           f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
+        return True, f"inputs {values} panic at line {line}: {msg}"
+
+    def check_successful(self, binary):
+        runs = feasible = 0
+        exhaustive = True
+        failures = []
+        pending = {}
+        with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
+
+            def submit(prefix, seed=None):
+                pending[pool.submit(run, binary, prefix, seed)] = prefix
+
+            submit([])
+            while pending:
+                done, _ = concurrent.futures.wait(pending,
+                                                  return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    prefix = pending.pop(future)
+                    status, stderr = future.result()
+                    need = NEED.search(stderr)
+                    if status == 3 and need:
+                        values, complete = domain(need[1], self.literals)
+                        exhaustive &= complete
+                        if runs + len(pending) > self.args.max_runs:
+                            raise RuntimeError(f"more than {self.args.max_runs} input sequences")
+                        for v in values:
+                            submit(prefix + [v])
+                        continue
+                    runs += 1
+                    if status == 0:
+                        feasible += "esbmc-oracle: infeasible" not in stderr
+                    else:
+                        failures.append((prefix, status, stderr))
+            if not exhaustive:
+                for seed in range(self.args.random):
+                    pending[pool.submit(run, binary, [], seed)] = seed
+                for future in concurrent.futures.as_completed(pending):
+                    status, stderr = future.result()
+                    runs += 1
+                    if status == 0:
+                        feasible += "esbmc-oracle: infeasible" not in stderr
+                    else:
+                        failures.append((f"seed {pending[future]}", status, stderr))
+        kind = "exhaustive" if exhaustive else f"boundary + {self.args.random} random"
+        summary = f"{runs} runs ({kind}), {feasible} feasible"
+        if failures:
+            where, status, stderr = failures[0]
+            return False, (f"{summary}; {len(failures)} panicked, first {where} "
+                           f"(exit {status}):\n{stderr}")
+        return True, summary
+
+    def check(self, workdir):
+        binary = self.compile(workdir)
+        if self.verdict == "FAILED":
+            return self.check_failed(binary)
+        return self.check_successful(binary)
+
+    def check_kani(self, workdir):
+        text = (self.dir / self.source).read_text()
+        text = re.sub(r"esbmc::any_(\w+)\(\)", r"kani::any::<\1>()", text)
+        text = text.replace("esbmc::assume", "kani::assume")
+        unwind = KANI_UNWIND.get(self.name)
+        attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
+        text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
+        harness = Path(workdir) / f"{self.name}_kani.rs"
+        harness.write_text(text)
+        proc = subprocess.run([self.args.kani, harness.name, "--harness", "main"],
+                              cwd=workdir,
+                              capture_output=True,
+                              text=True,
+                              check=False,
+                              timeout=self.args.esbmc_timeout)
+        out = proc.stdout + proc.stderr
+        verdict = KANI_VERDICT.search(out)
+        if not verdict:
+            return False, f"Kani gave no verdict:\n{out[-2000:]}"
+        if verdict[1] != self.verdict:
+            return False, f"Kani: VERIFICATION {verdict[1]}"
+        if self.verdict == "SUCCESSFUL":
+            return True, "Kani: VERIFICATION SUCCESSFUL"
+        _, line, msg = self.counterexample()
+        failed = KANI_FAILED.search(out)
+        if int(failed["line"]) != line or failed["msg"].strip() != msg:
+            return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
+                           f"ESBMC reported line {line} {msg!r}")
+        return True, f"Kani fails the same check at line {line}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--esbmc", required=True, help="ESBMC binary built with the Rust frontend")
+    parser.add_argument("--rustc", required=True, help="the pinned nightly rustc")
+    parser.add_argument("--esbmc-flag",
+                        action="append",
+                        default=[],
+                        help="extra ESBMC option, e.g. --z3 (repeatable)")
+    parser.add_argument("--random", type=int, default=10000, help="seeded runs for wide inputs")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--max-runs",
+                        type=int,
+                        default=300000,
+                        help="input sequences per fixture before giving up")
+    parser.add_argument("--kani", help="also compare with this cargo-kani `kani` binary")
+    parser.add_argument("--esbmc-timeout", type=int, default=120)
+    parser.add_argument("fixtures", nargs="*", help="fixture names (default: all)")
+    args = parser.parse_args()
+
+    names = args.fixtures or sorted(p.parent.name for p in SUITE_DIR.glob("*/test.desc"))
+    counts = {"agree": 0, "disagree": 0, "skipped": 0, "kani agree": 0, "kani disagree": 0}
+    with tempfile.TemporaryDirectory() as workdir:
+        args.rlib = str(Path(workdir) / "libesbmc.rlib")
+        subprocess.run([
+            args.rustc, *RUSTFLAGS, "--crate-type=rlib", "--crate-name=esbmc", "-o", args.rlib,
+            str(ORACLE_DIR / "esbmc.rs")
+        ],
+                       check=True)
+        for name in names:
+            fixture = Fixture(name, args)
+            if fixture.verdict is None:
+                counts["skipped"] += 1
+                print(f"SKIP     {name}: no verdict expected", flush=True)
+                continue
+            try:
+                ok, detail = fixture.check(workdir)
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                ok, detail = False, str(e)
+            counts["agree" if ok else "disagree"] += 1
+            tag = "AGREE   " if ok else "DISAGREE"
+            print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
+            if args.kani:
+                try:
+                    ok, detail = fixture.check_kani(workdir)
+                except (RuntimeError, subprocess.TimeoutExpired) as e:
+                    ok, detail = False, str(e)
+                counts["kani agree" if ok else "kani disagree"] += 1
+                tag = "AGREE   " if ok else "DISAGREE"
+                print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
+    print(", ".join(f"{v} {k}" for k, v in counts.items()))
+    return 1 if counts["disagree"] or counts["kani disagree"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
