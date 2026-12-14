@@ -634,36 +634,89 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
     is_true(guard) ? jump : code_ifthenelse2tc(guard, jump, expr2tc(), loc));
 }
 
+// The wrapping operation underlying a checked, unchecked or saturating one.
+rust_opt wrapping(rust_opt op)
+{
+  switch (op)
+  {
+  case rust_opt::checked_add:
+  case rust_opt::unchecked_add:
+  case rust_opt::saturating_add:
+    return rust_opt::add;
+  case rust_opt::checked_sub:
+  case rust_opt::unchecked_sub:
+  case rust_opt::saturating_sub:
+    return rust_opt::sub;
+  case rust_opt::checked_mul:
+  case rust_opt::unchecked_mul:
+    return rust_opt::mul;
+  default:
+    return op;
+  }
+}
+
+// The bound an overflowing saturating add or sub of rhs clamps to: a signed
+// add overflows downwards only for a negative rhs, a signed sub only for a
+// positive one.
+expr2tc saturation(rust_opt op, const expr2tc &rhs, bool is_signed)
+{
+  const type2tc &t = rhs->type;
+  const unsigned width = t->get_width();
+  const bool add = op == rust_opt::saturating_add;
+  const expr2tc max = constant_int2tc(
+    t, BigInt::power2(is_signed ? width - 1 : width) - BigInt(1));
+  const expr2tc min =
+    constant_int2tc(t, is_signed ? -BigInt::power2(width - 1) : BigInt(0));
+  if (!is_signed)
+    return add ? max : min;
+  const expr2tc negative = lessthan2tc(rhs, gen_zero(t));
+  return add ? if2tc(t, negative, min, max) : if2tc(t, negative, max, min);
+}
+
 void convertert::statement(const rust_statementt &object)
 {
   const auto [dst, dst_type] = place(object.dst);
   const rust_typet dst_kind = kind(dst_type);
   const auto loc = location(object.line);
   rust_statementt value = object;
-  const localt *overflow = nullptr;
+  value.op = wrapping(object.op);
+  auto [rhs, rhs_kind] = expression(value, dst_type);
+  if (rhs_kind != dst_kind || rhs->type != dst->type)
+    invalid("assignment type mismatch");
   switch (object.op)
   {
   case rust_opt::checked_add:
-    value.op = rust_opt::add;
-    break;
   case rust_opt::checked_sub:
-    value.op = rust_opt::sub;
-    break;
   case rust_opt::checked_mul:
-    value.op = rust_opt::mul;
+  {
+    const auto &overflow = locals[index(object.overflow, locals.size())];
+    if (kind(overflow.type) != rust_typet::boolean)
+      invalid("assignment type mismatch");
+    body.push_back(code_assign2tc(overflow.symbol, overflow2tc(rhs), loc));
+    break;
+  }
+  case rust_opt::unchecked_add:
+  case rust_opt::unchecked_sub:
+  case rust_opt::unchecked_mul:
+  {
+    auto check = loc;
+    check.comment("arithmetic overflow in an unchecked operation");
+    const expr2tc no_overflow = not2tc(overflow2tc(rhs));
+    body.push_back(code_assert2tc(no_overflow, check));
+    body.push_back(code_assume2tc(no_overflow, loc));
+    break;
+  }
+  case rust_opt::saturating_add:
+  case rust_opt::saturating_sub:
+    rhs = if2tc(
+      rhs->type,
+      overflow2tc(rhs),
+      saturation(object.op, operand(object.rhs).first, is_signed(rhs_kind)),
+      rhs);
     break;
   default:
     break;
   }
-  if (value.op != object.op)
-    overflow = &locals[index(object.overflow, locals.size())];
-  const auto [rhs, rhs_kind] = expression(value, dst_type);
-  if (
-    rhs_kind != dst_kind || rhs->type != dst->type ||
-    (overflow && kind(overflow->type) != rust_typet::boolean))
-    invalid("assignment type mismatch");
-  if (overflow)
-    body.push_back(code_assign2tc(overflow->symbol, overflow2tc(rhs), loc));
   body.push_back(code_assign2tc(dst, rhs, loc));
 }
 
