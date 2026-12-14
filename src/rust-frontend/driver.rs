@@ -309,9 +309,10 @@ struct Types<'tcx> {
     visiting: Vec<Ty<'tcx>>,
     // The address a `dyn` holds; no Rust type has this representation.
     opaque: Option<usize>,
-    // Every (trait, concrete type) coerced to `dyn`; the position is the
-    // tag a `dyn` value carries.
-    dyn_sources: Vec<(DefId, Ty<'tcx>)>,
+    // Every (dyn type, concrete type) coercion; the position is the tag a
+    // `dyn` value carries. Upcasts are rejected, so a dyn value keeps the
+    // exact type it was coerced to.
+    dyn_sources: Vec<(Ty<'tcx>, Ty<'tcx>)>,
 }
 
 // rustc targets the host, and CMake admits only 64-bit hosts.
@@ -705,6 +706,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             interpret::Scalar::Int(_) => None,
         };
         let array = |element, length| Ty::new_array(self.tcx, element, length);
+        // A dyn constant's coercion is never lowered, so its tag is unknown.
+        if pointee.is_trait() {
+            return None;
+        }
         let (place, object) = match (value, pointee.kind()) {
             (ConstValue::Slice { alloc_id, meta }, ty::Slice(element)) => (
                 Some((alloc_id, rustc_abi::Size::ZERO)),
@@ -855,9 +860,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 let ty::Dynamic(predicates, ..) = to.kind() else {
                     return self.fail(span, "unsize coercion");
                 };
-                let Some(principal) = predicates.principal_def_id() else {
+                if predicates.principal_def_id().is_none() {
                     return self.fail(span, "unsize coercion");
-                };
+                }
                 // Joining `if` arms coerces between equal erased dyn types.
                 if from == to {
                     s.op = Op::Use;
@@ -871,7 +876,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
                 let tag = {
                     let mut types = self.types.borrow_mut();
-                    let source = (principal, *from);
+                    let source = (*to, *from);
                     let sources = &mut types.dyn_sources;
                     sources
                         .iter()
@@ -997,6 +1002,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
     let mut types = Types::default();
     let mut functions: Vec<Option<Function>> = Vec::new();
     let mut dispatched = None;
+    let mut rounds = 0;
     loop {
         while functions.len() < ids.len() {
             let index = functions.len();
@@ -1021,6 +1027,12 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             break;
         }
         dispatched = Some(state);
+        // A coercion inside a generic impl can produce ever deeper types,
+        // which rustc's collector rejects only at codegen.
+        rounds += 1;
+        if !tcx.recursion_limit().value_within_limit(rounds) {
+            return Err("unsupported Rust dyn coercion recursion".into());
+        }
         for index in 0..state.0 {
             if matches!(ids[index].0.def, ty::InstanceKind::Virtual(..)) {
                 functions[index] = Some(dispatch(tcx, index, &mut ids, &mut types)?);
@@ -1062,10 +1074,9 @@ fn dispatch<'tcx>(
     let &ty::Ref(_, object, mutability) = receiver.kind() else {
         return Err(fail());
     };
-    let ty::Dynamic(predicates, ..) = object.kind() else {
+    if !object.is_trait() {
         return Err(fail());
-    };
-    let principal = predicates.principal_def_id().ok_or_else(fail)?;
+    }
     let line = tcx.sess.source_map().lookup_char_pos(span.lo()).line;
     let mut arena = Arena::default();
     let mut slot = |id: usize, projection: Vec<Projection>| {
@@ -1094,7 +1105,7 @@ fn dispatch<'tcx>(
         .dyn_sources
         .iter()
         .enumerate()
-        .filter(|(_, (t, _))| *t == principal)
+        .filter(|(_, (t, _))| *t == object)
         .map(|(tag, &(_, concrete))| (tag, concrete))
         .collect();
     let jump = |op: Op, target: usize| Terminator {
@@ -1635,7 +1646,14 @@ fn lower<'tcx>(
                         // collector only rejects that at codegen.
                         let mut caller = Some(index);
                         while let (None, Some(i)) = (known, caller) {
-                            if ids[i].0.def_id() == callee.def_id() {
+                            // A dyn call and a method it dispatches to share a def.
+                            let virtual_call = |f: ty::Instance<'_>| {
+                                matches!(f.def, ty::InstanceKind::Virtual(..))
+                            };
+                            if ids[i].0.def_id() == callee.def_id()
+                                && !virtual_call(ids[i].0)
+                                && !virtual_call(callee)
+                            {
                                 return ctx.fail(term.source_info.span, "polymorphic recursion");
                             }
                             caller = (i != 0).then(|| ids[i].1);
