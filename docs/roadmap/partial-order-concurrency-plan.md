@@ -16,7 +16,7 @@ arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
-condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
+condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
@@ -564,7 +564,10 @@ The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
 and `sem_timedwait` runs its model, as `sem_wait` does
 (`partial_order_c11_timed*`, `partial_order_sem_timedwait*`).
-`pthread_cond_timedwait` has no model and stays rejected. On
+`pthread_cond_timedwait` now has a model: it returns `ETIMEDOUT` or runs
+`pthread_cond_wait`, as its operational model chooses, so the default no
+longer keeps the mutex held across the wait. `--deadlock-check` rejects it,
+as it does `cnd_timedwait` (`partial_order_cond_timedwait*`). On
 `partial_order_sem_timedwait_fail` the default reports no violation, though
 main may time out before the post; `--partial-order` finds it.
 
