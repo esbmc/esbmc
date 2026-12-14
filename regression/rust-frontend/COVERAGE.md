@@ -1,0 +1,79 @@
+# Rust frontend coverage
+
+Feature matrix and development record for the experimental Rust frontend.
+Every feature PR updates the rows it touches, the Kani numbers and the open
+limitations.
+
+## Feature matrix
+
+| Feature | IREP2 lowering | Status | Fixtures | Soundness notes |
+|---|---|---|---|---|
+| `()`, `bool`, `u8`-`u64` locals | `unsignedbv_type2t`, `bool_type2t` | supported | `scalar_loop_*`, `match_switch_*` | `()` is an 8-bit zero |
+| `i8`-`i64` locals | `signedbv_type2t` | supported | `signed_*`, `cast_signed_*` | constants arrive as two's-complement bits and are sign-extended |
+| `usize`, `isize` | 64-bit `unsignedbv_type2t`/`signedbv_type2t` | supported | `mul_pass` | driver asserts a 64-bit host; rustc targets the host |
+| `i128`, `u128`, `char`, floats | none | rejected | `unsupported_i128` | `unsupported Rust local type` |
+| `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
+| `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
+| `<<`, `>>` | `shl2t`, `ashr2t` (signed), `lshr2t` (unsigned) | supported | `shift_*`, `shift_right_overflow_fail` | amount is masked to `rhs mod BITS` as MIR defines; rustc's `rhs < BITS` assert precedes it |
+| unary `-`, `!` | `neg2t`, `bitnot2t`, `not2t` | supported | `neg_overflow_fail`, `shift_bitwise_pass` | negation overflow assert lowered |
+| `&`, `\|`, `^` | `bitand2t`/`bitor2t`/`bitxor2t`; `and2t`/`or2t`/`xor2t` on `bool` | supported | `shift_bitwise_*` | |
+| `as` between integers, `bool as int` | `typecast2t` | supported | `cast_signed_*`, `symbolic_sum_fail` | wraps (truncate / sign- or zero-extend) |
+| comparisons | `equality2t`, `lessthan2t`, ... | supported | all | signed compare follows the operand type |
+| `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*`, `match_negative_*` | signed switch values are sign-extended constants |
+| `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
+| `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
+| user-defined function calls | none | rejected | `reject_function` | next increment |
+| references, raw pointers, `unsafe` | none | rejected | | `--forbid=unsafe_code` |
+| tuples, structs, enums, arrays, slices, strings | none | rejected | `unsupported_tuple` | |
+| generics, traits, closures, `dyn` | none | rejected | | |
+| heap (`Box`, `Vec`), drops | none | rejected | | |
+| atomics, threads | none | rejected | | |
+| formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
+
+## Kani suite
+
+Snapshot of `model-checking/kani` `tests/kani` (701 files). Each
+`#[kani::proof]` harness is renamed to `main`; `kani::any()` on a supported
+scalar becomes `esbmc::any_<type>()` and `kani::assume` becomes
+`esbmc::assume`. Harnesses using other Kani APIs are not adapted.
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| adapted | 603 | 603 |
+| verdict matches Kani | 2 (0.3%) | 22 (3.6%) |
+| matches with Kani's unwind bound (`--incremental-bmc --unwind 20`) | 0 | 4 (0.7%) |
+| verdict differs (Kani `fixme` test) | 0 | 1 (0.2%) |
+| rejected by the frontend (`unsupported Rust ...`) | 225 (37.3%) | 263 (43.6%) |
+| rejected by rustc (unstable features, `unsafe`, missing `any_*`) | 376 (62.4%) | 313 (51.9%) |
+| not adapted (other Kani APIs, no plain harness, `main` clash) | 531 | 531 |
+
+Matching harnesses: `ArithOperators/{main,div_fail,div_zero_fail,rem_fail,rem_zero_fail}`,
+`ArithEqualOperators`, `BitwiseArithOperators/{main,bool}`,
+`BitwiseEqualOperators`, `BitwiseShiftOperators/main`, `Bool-BoolOperators`,
+`EQ-NE`, `LT-GT-LE-GE`, `IfElseifElse_{NonReturning,Returning}`,
+`Match/match_bool`, `Parenths`, `Scopes_{NonReturning,Returning}`,
+`i32-Unary-`, plus two empty harnesses (`Stubbing/trait_methods`,
+`TargetFeatures`). The four `Loop{Loop,While}_NonReturning` harnesses need
+their `#[kani::unwind]` bound. `Unwind-Attribute/fixme_lib.rs` asserts
+`1 == 2`; ESBMC reports the violation, which is the correct verdict.
+
+Main rejection causes: unsupported local types (243 harnesses: structs,
+arrays, references, `Box`/`Vec`, floats, atomics, 128-bit integers) and
+calls (20, mostly user-defined functions).
+
+## Development record
+
+1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
+   control flow, assert/assume/panic, `any_u8`.
+2. Signed integers and the remaining integer arithmetic: `i8`-`i64`,
+   `usize`/`isize`, `*`, `/`, `%`, shifts, bitwise and unary operators with
+   Rust's overflow, division-by-zero and shift-amount panics; `any_*` for
+   every supported scalar. No IREP2 extension.
+
+## Open limitations
+
+- 128-bit integers, `char` and floats are rejected.
+- Only `main` is lowered; any call other than the `esbmc` runtime and
+  constant-message panics is rejected.
+- The shift-amount mask is unreachable while rustc emits the shift assert;
+  no fixture can observe it.

@@ -5,8 +5,11 @@ Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
 library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
 bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
-Cargo projects, user-defined calls, arrays, references, unsafe code, and
-formatted panic messages are not supported by this first slice.
+It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
+arithmetic panics; `esbmc::any_<type>()` returns a nondet value of that scalar
+type and `esbmc::assume` restricts it. Cargo projects, user-defined calls,
+arrays, references, unsafe code, and formatted panic messages are not
+supported. `COVERAGE.md` records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:
 
