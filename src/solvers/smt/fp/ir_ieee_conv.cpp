@@ -259,6 +259,25 @@ void ir_ieee_convt::assert_absorbed_sum(
   absorbs(b, negate_b ? ctx->mk_sub(zero, b) : b, a);
 }
 
+void ir_ieee_convt::assert_sum_monotone(
+  smt_astt result,
+  smt_astt a,
+  smt_astt b,
+  bool negate_b,
+  smt_astt guard)
+{
+  smt_astt zero = ctx->get_zero_real();
+  smt_astt addend = negate_b ? ctx->mk_sub(zero, b) : b;
+  auto monotone = [&](smt_astt base, smt_astt other) {
+    ctx->assert_ast(ctx->mk_implies(
+      ctx->mk_and(guard, ctx->mk_ge(other, zero)), ctx->mk_ge(result, base)));
+    ctx->assert_ast(ctx->mk_implies(
+      ctx->mk_and(guard, ctx->mk_le(other, zero)), ctx->mk_le(result, base)));
+  };
+  monotone(a, addend);
+  monotone(addend, a);
+}
+
 void ir_ieee_convt::store_zero_sum_sign(
   smt_astt result,
   smt_astt exact,
@@ -891,6 +910,11 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
       is_negative(side2),
       rounding_mode);
     assert_absorbed_sum(flushed, side1, side2, false, fbv_type, rounding_mode);
+    smt_astt operands_ordinary = valid;
+    for (smt_astt side : {side1, side2})
+      if (smt_astt nan = get_nan_pred(side))
+        operands_ordinary = ctx->mk_and(operands_ordinary, ctx->mk_not(nan));
+    assert_sum_monotone(flushed, side1, side2, false, operands_ordinary);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(
@@ -944,6 +968,11 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
       ctx->mk_not(is_negative(side2)),
       rounding_mode);
     assert_absorbed_sum(flushed, side1, side2, true, fbv_type, rounding_mode);
+    smt_astt operands_ordinary = valid;
+    for (smt_astt side : {side1, side2})
+      if (smt_astt nan = get_nan_pred(side))
+        operands_ordinary = ctx->mk_and(operands_ordinary, ctx->mk_not(nan));
+    assert_sum_monotone(flushed, side1, side2, true, operands_ordinary);
     return flushed;
   }
   return ctx->apply_ieee754_semantics(
