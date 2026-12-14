@@ -9,72 +9,61 @@ limitations.
 | Feature | IREP2 lowering | Status | Fixtures | Soundness notes |
 |---|---|---|---|---|
 | `()`, `bool`, `u8`-`u64` locals | `unsignedbv_type2t`, `bool_type2t` | supported | `scalar_loop_*`, `match_switch_*` | `()` is an 8-bit zero |
-| `+`, `-` with overflow checks | `add2t`/`sub2t`, `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `subtract_assume_*` | |
-| comparisons, `as` between integers | `equality2t`, `lessthan2t`, ..., `typecast2t` | supported | `symbolic_sum_fail` | |
-| `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*` | |
+| `i8`-`i64` locals | `signedbv_type2t` | supported | `signed_*`, `cast_signed_*` | constants arrive as two's-complement bits and are sign-extended |
+| `usize`, `isize` | 64-bit `unsignedbv_type2t`/`signedbv_type2t` | supported | `mul_pass` | driver asserts a 64-bit host; rustc targets the host |
+| `i128`, `u128`, `char`, floats | none | rejected | `unsupported_i128` | `unsupported Rust local type` |
+| `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
+| `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
+| `<<`, `>>` | `shl2t`, `ashr2t` (signed), `lshr2t` (unsigned) | supported | `shift_*`, `shift_right_overflow_fail` | amount is masked to `rhs mod BITS` as MIR defines; rustc's `rhs < BITS` assert precedes it |
+| unary `-`, `!` | `neg2t`, `bitnot2t`, `not2t` | supported | `neg_overflow_fail`, `shift_bitwise_pass` | negation overflow assert lowered |
+| `&`, `\|`, `^` | `bitand2t`/`bitor2t`/`bitxor2t`; `and2t`/`or2t`/`xor2t` on `bool` | supported | `shift_bitwise_*` | |
+| `as` between integers, `bool as int` | `typecast2t` | supported | `cast_signed_*`, `symbolic_sum_fail` | wraps (truncate / sign- or zero-extend) |
+| comparisons | `equality2t`, `lessthan2t`, ... | supported | all | signed compare follows the operand type |
+| `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*`, `match_negative_*` | signed switch values are sign-extended constants |
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
-| `esbmc::any_u8()`, `esbmc::assume` | nondet `sideeffect2t`, `code_assume2t` | supported | most | |
+| `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
-| signed integers, `*`, `/`, `%`, shifts, bit operations | none | rejected | | open PRs #12034 and #12035 |
 | references, raw pointers, `unsafe` | none | rejected | | `--forbid=unsafe_code` |
 | tuples, structs, enums, arrays, slices, strings | none | rejected | `unsupported_tuple` | |
-| closures, function pointers, traits, `dyn` | none | rejected | | |
-| core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
+| generics, traits, closures, `dyn` | none | rejected | | |
+| heap (`Box`, `Vec`), drops | none | rejected | | |
+| atomics, threads | none | rejected | | |
+| formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
 
 ## Kani suite
 
-Snapshot of `model-checking/kani` `tests/kani` (main, cloned 2026-12-14;
-702 `.rs` files). A file with exactly one `#[kani::proof]` harness is adapted:
-the harness is renamed to `main`, Kani attributes are dropped,
-`let x: u8 = kani::any()` becomes `esbmc::any_u8()` and `kani::assume` becomes
-`esbmc::assume`. Any other `kani::` use leaves the file unadapted. Each
-adapted file runs once with default options (Bitwuzla), 60 s limit.
+Snapshot of `model-checking/kani` `tests/kani` (701 files). Each
+`#[kani::proof]` harness is renamed to `main`; `kani::any()` on a supported
+scalar becomes `esbmc::any_<type>()` and `kani::assume` becomes
+`esbmc::assume`. Harnesses using other Kani APIs are not adapted.
 
-| Outcome (per file) | master | this PR |
+| Outcome (per harness) | master | this PR |
 |---|---|---|
-| adapted | 321 | 321 |
-| VERIFICATION SUCCESSFUL | 1 (0.3%) | 2 (0.6%) |
-| VERIFICATION FAILED | 0 | 0 |
-| rejected by the frontend: local type | 132 (41.1%) | 135 (42.1%) |
-| rejected by the frontend: call | 8 (2.5%) | 1 (0.3%) |
-| rejected by the frontend: constant, assertion | 0 | 3 (0.9%) |
-| rejected by rustc (unstable features, `unsafe`, lints, `any_*` missing) | 180 (56.1%) | 180 (56.1%) |
-| timeout / resource limit | 0 | 0 |
-| not adapted (other Kani APIs, non-`u8` `any`, zero or several harnesses) | 381 | 381 |
+| adapted | 603 | 603 |
+| verdict matches Kani | 2 (0.3%) | 22 (3.6%) |
+| matches with Kani's unwind bound (`--incremental-bmc --unwind 20`) | 0 | 4 (0.7%) |
+| verdict differs (Kani `fixme` test) | 0 | 1 (0.2%) |
+| rejected by the frontend (`unsupported Rust ...`) | 225 (37.3%) | 263 (43.6%) |
+| rejected by rustc (unstable features, `unsafe`, missing `any_*`) | 376 (62.4%) | 313 (51.9%) |
+| not adapted (other Kani APIs, no plain harness, `main` clash) | 531 | 531 |
 
-Both successful files match Kani's expected verdict:
-`FunctionCall_ImplicitReturn` (new) and `TargetFeatures` (empty harness).
-Of the 8 files master rejected at a user call, `FunctionCall_ImplicitReturn`
-now verifies; 6 stop at a later construct: a local type (`Closure/main`,
-`Print/no_semicolon`, `Strings/main`), a `u128` or float constant
-(`CodegenConstValue/u128`, `FunctionCall_NoRet-NoParam`) or the `%` assertion
-(`FunctionCall_NoRet-Param`); `ForbidUnstableFeatures` stops at the core call
-`u8::wrapping_add` inside the user function.
+Matching harnesses: `ArithOperators/{main,div_fail,div_zero_fail,rem_fail,rem_zero_fail}`,
+`ArithEqualOperators`, `BitwiseArithOperators/{main,bool}`,
+`BitwiseEqualOperators`, `BitwiseShiftOperators/main`, `Bool-BoolOperators`,
+`EQ-NE`, `LT-GT-LE-GE`, `IfElseifElse_{NonReturning,Returning}`,
+`Match/match_bool`, `Parenths`, `Scopes_{NonReturning,Returning}`,
+`i32-Unary-`, plus two empty harnesses (`Stubbing/trait_methods`,
+`TargetFeatures`). The four `Loop{Loop,While}_NonReturning` harnesses need
+their `#[kani::unwind]` bound. `Unwind-Attribute/fixme_lib.rs` asserts
+`1 == 2`; ESBMC reports the violation, which is the correct verdict.
+
+Main rejection causes: unsupported local types (243 harnesses: structs,
+arrays, references, `Box`/`Vec`, floats, atomics, 128-bit integers) and
+calls (20, mostly user-defined functions).
 
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
    control flow, assert/assume/panic, `any_u8`.
-2. User-defined function calls: the driver lowers the entry point and every
-   non-generic crate-local `fn` reachable from it; each becomes a function
-   symbol with typed parameters, called through `code_function_call2t`.
-   No IREP2 extension.
-
-## Open limitations
-
-- Only `u8`-`u64` and `bool` scalars; signed integers and the remaining
-  integer operators are in open PRs.
-- Generic, associated (`impl`) and diverging user functions, closures and
-  function pointers are rejected.
-- Library calls other than the `esbmc` runtime and constant-message panics
-  are rejected.
-- Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a
-  nondet argument without bound and never terminates; `--unwind` is rejected
-  for Rust in that mode, so there is no way to bound it there.
-- The driver relies on parameters and `_0` never being split checked-arithmetic
-  tuples (they are scalars); the C++ side rejects a mismatch as an argument or
-  result type mismatch.
-- `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
-  through `--goto-functions-only` only.
