@@ -122,11 +122,13 @@ struct rust_operandt
   rust_slicet<rust_projectiont> projection;
 };
 
-// type indexes rust_mirt::types.
+// type indexes rust_mirt::types. A static local holds a borrowed constant
+// and outlives the function.
 struct rust_localt
 {
   size_t type;
   rust_textt name;
+  uint64_t is_static;
 };
 
 struct rust_statementt
@@ -201,7 +203,9 @@ static_assert(
   sizeof(rust_operandt) == 32 && offsetof(rust_operandt, is_local) == 4 &&
   offsetof(rust_operandt, value) == 8 &&
   offsetof(rust_operandt, projection) == 16);
-static_assert(sizeof(rust_localt) == 24 && offsetof(rust_localt, name) == 8);
+static_assert(
+  sizeof(rust_localt) == 32 && offsetof(rust_localt, name) == 8 &&
+  offsetof(rust_localt, is_static) == 24);
 static_assert(
   sizeof(rust_statementt) == 144 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&

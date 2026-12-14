@@ -1,4 +1,5 @@
-const PAIR: (&u8, u8) = (&1, 2);
+static S: u8 = 1;
+const PAIR: (&u8, u8) = (&S, 2);
 
 fn main() {
     let p = PAIR;
