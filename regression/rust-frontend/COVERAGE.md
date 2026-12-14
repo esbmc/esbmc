@@ -41,6 +41,7 @@ limitations.
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references to scalars (`&5`, `const R: &u8 = &A[1]`) | a static object per borrow, assigned the constant before `address_of2t` | supported | `ref_constant_*`, `assert_eq_pass` | the pointee is read from the evaluated constant's allocation; references to statics and to non-scalar constants are rejected (`unsupported_ref_constant`) |
 | formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | `unsupported_assert_eq_message` | `unsupported Rust local type` at the `fmt::Arguments` local |
+| native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
 
@@ -151,7 +152,7 @@ into constant slices, read as 2 and 30, as in Rust). Two
 `BitwiseShiftOperators/shift_neg_vals` harnesses and one `Static` harness
 now stop later, at a library or generic call.
 
-The enums increment (item 8 below) uses a new adaptation script, so its
+The enums increment (item 9 below) uses a new adaptation script, so its
 numbers are not comparable with the tables above; master was re-measured
 with it (`assert_eq!` merged). One copy per `#[kani::proof]` fn: that fn is renamed `main` and the
 other harness fns of the file are removed; `#[cfg(kani)]`,
@@ -178,6 +179,45 @@ Twenty more harnesses get past their enum locals and stop later: at
 at enum and struct constants (`Enum/variants_single_len_1_fields_arbitrary_*`,
 `Array/array_init/*`). `assert_eq!`'s `AssertKind` local is now a
 representable enum, so its panic-metadata check runs before the type table.
+
+## Verdict oracle
+
+`oracle/run_oracle.py` checks every fixture whose `test.desc` expects
+SUCCESSFUL or FAILED without trusting ESBMC's translation. Each fixture is
+built with the pinned rustc (`-Coverflow-checks=on -Cdebug-assertions=on`)
+against `oracle/esbmc.rs`, whose `any_*` read a value list and whose
+`assume(false)` exits 0. A `_fail` fixture replays the nondet values of
+ESBMC's counterexample (from `--generate-testcase`, in trace order); it must
+consume exactly those values and panic at the reported line with the
+reported message. A passing fixture runs
+every `bool`/`u8`/`i8` input sequence when there are at most 70000 of them;
+otherwise each value takes MIN, MIN+1, -1, 0, 1, MAX-1, MAX and every source
+integer literal (negated, off by one), followed by 10000 seeded random runs.
+No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+`kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
+`KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
+for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
+its own nightly-2026-08-21).
+
+Master at `a10a6de69` (82 fixtures):
+
+| Check | Result |
+|---|---|
+| fixtures with a verdict | 52 (16 SUCCESSFUL, 36 FAILED); 30 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
+| native, Bitwuzla counterexamples | 52/52 agree (100%) |
+| native, Z3 counterexamples (`_fail` only) | 36/36 agree (100%) |
+| Kani | 52/52 agree (100%) |
+| passing fixtures run exhaustively | 10/16; the other 6 boundary + random |
+
+The message ESBMC reports must equal the native (or Kani) panic message, or
+be its prefix before `: `: rustc and Kani append runtime operands to
+`index out of bounds` (`array_bounds_fail`), which ESBMC reports without them.
+`cast_signed_pass` has 1 feasible run of 10549: its `assume`s pin each
+value. The oracle bites: an overflow behind `assume(x < 200)`, an overflow
+only at `usize::MAX`, an assert failing only at a source literal (`77777`,
+and hex `0x1_0005`), unsatisfiable `assume`s, a FAILED expectation on a safe
+program, and counterexamples with a changed input, an extra input or a
+changed line were each reported as disagreements.
 
 ## Development record
 
@@ -215,8 +255,10 @@ representable enum, so its panic-metadata check runs before the type table.
    arguments are dropped as panic metadata; a constant `&T` borrows a static
    object holding the pointee read from the constant's allocation. No IREP2
    extension.
-
-8. Enums: the type table carries an enum as its discriminant type plus one
+8. Verdict oracle (`oracle/`): native execution and Kani confirm all 52
+   fixture verdicts on master; test infrastructure only, not linked into
+   ESBMC.
+9. Enums: the type table carries an enum as its discriminant type plus one
    payload struct per variant, with each variant's discriminant value;
    `Downcast` is a projection element, `Rvalue::Discriminant` reads the
    `discriminant` member, an enum aggregate builds the whole struct, and MIR
@@ -252,3 +294,6 @@ representable enum, so its panic-metadata check runs before the type table.
   through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;
   no fixture can observe it.
+- The oracle samples wide nondet values (boundaries, source literals,
+  random); for those fixtures it is evidence, not a proof. Fixtures with no
+  `test.desc` verdict are not checked.
