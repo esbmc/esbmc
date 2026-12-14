@@ -26,7 +26,6 @@ limitations.
 | generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
-| references to constants (`&5`, promoted) | none | rejected | `unsupported_ref_constant` | `unsupported Rust constant` |
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
@@ -37,8 +36,9 @@ limitations.
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
-| `assert_eq!`, `assert_ne!` without a message; promoted scalar references (`&5`) | `code_assert2t` + `code_assume2t` | in progress (this PR) | | |
-| formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | | |
+| `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
+| constant references to scalars (`&5`, `const R: &u8 = &A[1]`) | a static object per borrow, assigned the constant before `address_of2t` | supported | `ref_constant_*`, `assert_eq_pass` | the pointee is read from the evaluated constant's allocation; references to statics and to non-scalar constants are rejected (`unsupported_ref_constant`) |
+| formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | `unsupported_assert_eq_message` | `unsupported Rust local type` at the `fmt::Arguments` local |
 
 ## Kani suite
 
@@ -131,6 +131,24 @@ get past their array locals and stop at `assert_eq!` (its `fmt::Arguments`
 local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
 `CodegenStatic/*` stop at array or struct constants.
 
+The `assert_eq!` increment (item 7 below), same 538 harnesses, script and
+limits, master (arrays merged) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 27 (5.0%) | 32 (5.9%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`) | 1 (0.2%) | 1 (0.2%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.7%) | 4 (0.7%) |
+| rejected by the frontend | 212 (39.4%) | 207 (38.5%) |
+| rejected by rustc | 294 (54.6%) | 294 (54.6%) |
+
+New matches: `Array/array_init/{init_int,mutate_array}`,
+`ConstEval/limit/check_eval`, `DerefCopy/check_deref_copy` and
+`Slice/const_subslice/check_element_ref` (named `&u8`/`&u32` constants
+into constant slices, read as 2 and 30, as in Rust). Two
+`BitwiseShiftOperators/shift_neg_vals` harnesses and one `Static` harness
+now stop later, at a library or generic call.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -161,12 +179,19 @@ local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
    extension. The new fixtures were replayed natively (counterexample values
    for `_fail`, 76560 inputs for `array_pass`, none panicking) and agree
    with Kani (5/5).
+7. `assert_eq!`/`assert_ne!` without a message and constant references to
+   scalars: `core::panicking::assert_failed` lowers to an assert/assume pair
+   with rustc's message, and its `AssertKind` and `Option<fmt::Arguments>`
+   arguments are dropped as panic metadata; a constant `&T` borrows a static
+   object holding the pointee read from the constant's allocation. No IREP2
+   extension.
 
 ## Open limitations
 
 - References are supported to scalars, tuples, structs and arrays only.
   Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
-  as a library call; references to constants are rejected.
+  as a library call; references to statics and to non-scalar constants are
+  rejected.
 
 - 128-bit integers, `char` and floats are rejected.
 - Slices, subslice patterns, array constants (`const A: [u8; 2]`, statics)

@@ -376,6 +376,21 @@ struct Lower<'a, 'tcx> {
     locals: Vec<(usize, Option<usize>)>,
     arena: std::cell::RefCell<Arena>,
 }
+// Marks a local that only carries panic-message data (see panic_metadata).
+const METADATA: usize = usize::MAX;
+// `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
+// `assert_failed`; they only shape the panic message.
+fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    let ty::Adt(def, args) = t.kind() else {
+        return false;
+    };
+    let core_item = |id: DefId, name: &str| {
+        tcx.crate_name(id.krate).as_str() == "core" && tcx.item_name(id).as_str() == name
+    };
+    core_item(def.did(), "AssertKind")
+        || (core_item(def.did(), "Option")
+            && matches!(args.type_at(0).kind(), ty::Adt(inner, _) if core_item(inner.did(), "Arguments")))
+}
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
         self.tcx.sess.source_map().lookup_char_pos(span.source_callsite().lo()).line
@@ -391,6 +406,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         let span = self.body.local_decls[p.local].source_info.span;
+        if id == METADATA {
+            return self.fail(span, "use of panic metadata");
+        }
         if let Some(overflow) = overflow {
             return match p.projection.as_slice() {
                 [ProjectionElem::Field(field, _)] if field.as_usize() == 0 => Ok((id, vec![])),
@@ -467,6 +485,39 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => self.fail(self.body.span, "operand"),
         }
     }
+    // A promoted shared reference to a scalar constant (`&5`): the operand is
+    // the pointee's value.
+    fn pointee_constant(&self, c: &ConstOperand<'tcx>) -> Option<FfiOperand> {
+        let ty::Ref(_, inner, ty::Mutability::Not) = *c.const_.ty().kind() else {
+            return None;
+        };
+        let ty = scalar(inner)?;
+        let env = ty::TypingEnv::fully_monomorphized();
+        let value = if ty == Type::Unit {
+            0
+        } else {
+            let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) =
+                c.const_.eval(self.tcx, env, c.span).ok()?
+            else {
+                return None;
+            };
+            let (provenance, offset) = ptr.into_raw_parts();
+            let interpret::GlobalAlloc::Memory(memory) =
+                self.tcx.global_alloc(provenance.alloc_id())
+            else {
+                return None;
+            };
+            let size = self.tcx.layout_of(env.as_query_input(inner)).ok()?.size;
+            let range = interpret::alloc_range(offset, size);
+            let bits = memory.inner().read_scalar(&self.tcx, range, false).ok()?;
+            bits.to_scalar_int().discard_err()?.to_bits(size) as u64
+        };
+        Some(FfiOperand {
+            ty,
+            value,
+            ..Default::default()
+        })
+    }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
         let (id, projection) = self.place(p)?;
         Ok(self.slot(id, projection))
@@ -474,6 +525,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn expr(&self, rv: &Rvalue<'tcx>, span: rustc_span::Span) -> Result<Statement, String> {
         let mut s = Statement::default();
         match rv {
+            Rvalue::Use(Operand::Constant(c)) if self.pointee_constant(c).is_some() => {
+                s.op = Op::Ref;
+                s.lhs = self.pointee_constant(c).unwrap();
+            }
             Rvalue::Use(o) => {
                 s.op = Op::Use;
                 s.lhs = self.operand(o)?;
@@ -612,6 +667,10 @@ fn lower<'tcx>(
         } else {
             (types.index(tcx, decl.ty), false)
         };
+        if t.is_none() && panic_metadata(tcx, decl.ty) {
+            locals.push((METADATA, None));
+            continue;
+        }
         let t = t.ok_or_else(|| {
             format!(
                 "unsupported Rust local type at {}",
@@ -643,6 +702,8 @@ fn lower<'tcx>(
         locals,
         arena: Default::default(),
     };
+    // The `AssertKind` variant each metadata local holds.
+    let mut assert_kinds: Vec<Option<String>> = vec![None; body.local_decls.len()];
     let mut blocks = Vec::new();
     for bb in body.basic_blocks.iter() {
         let mut stmts = Vec::new();
@@ -652,6 +713,31 @@ fn lower<'tcx>(
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Nop => {}
+                StatementKind::Assign(pair)
+                    if ctx.locals[pair.0.local.as_usize()].0 == METADATA =>
+                {
+                    let (p, rv) = &**pair;
+                    let kind = match rv {
+                        Rvalue::Aggregate(kind, fields) if fields.is_empty() => match **kind {
+                            AggregateKind::Adt(id, variant, _, None, None) => {
+                                let name = tcx.adt_def(id).variant(variant).name.to_string();
+                                Some(name).filter(|n| n != "None")
+                            }
+                            _ => return ctx.fail(s.source_info.span, "panic message"),
+                        },
+                        Rvalue::Use(Operand::Move(q) | Operand::Copy(q))
+                            if q.projection.is_empty()
+                                && ctx.locals[q.local.as_usize()].0 == METADATA =>
+                        {
+                            assert_kinds[q.local.as_usize()].clone()
+                        }
+                        _ => return ctx.fail(s.source_info.span, "panic message"),
+                    };
+                    if !p.projection.is_empty() {
+                        return ctx.fail(s.source_info.span, "panic message");
+                    }
+                    assert_kinds[p.local.as_usize()] = kind;
+                }
                 StatementKind::Assign(pair) => {
                     let (p, rv) = &**pair;
                     if let Rvalue::BinaryOp(
@@ -792,6 +878,18 @@ fn lower<'tcx>(
                         t.op = Op::Assume;
                         t.arg = ctx.operand(&arg.node)?;
                         t.target = target.as_usize();
+                    }
+                    ("core", "core::panicking::assert_failed", [kind, ..], None) => {
+                        let Operand::Move(p) = kind.node else {
+                            return ctx.fail(term.source_info.span, "panic message");
+                        };
+                        let operator = match assert_kinds[p.local.as_usize()].as_deref() {
+                            Some("Eq") if p.projection.is_empty() => "==",
+                            Some("Ne") if p.projection.is_empty() => "!=",
+                            _ => return ctx.fail(term.source_info.span, "panic message"),
+                        };
+                        t.op = Op::Panic;
+                        message = format!("assertion `left {operator} right` failed");
                     }
                     ("core", "core::panicking::panic", [arg], None) => {
                         let Operand::Constant(c) = &arg.node else {
