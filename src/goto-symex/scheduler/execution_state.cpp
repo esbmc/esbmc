@@ -2352,6 +2352,20 @@ bool execution_statet::mutex_parts(
     parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
     return true;
   }
+  if (is_member2t(obj))
+  {
+    const member2t &field = to_member2t(obj);
+    std::vector<std::pair<expr2tc, expr2tc>> structs;
+    if (!mutex_parts(field.source_value, cond, structs))
+      return false;
+    for (const auto &[struct_cond, s] : structs)
+      parts.emplace_back(
+        struct_cond,
+        symbol2tc(
+          obj->type,
+          to_symbol2t(s).thename.as_string() + "." + field.member.as_string()));
+    return true;
+  }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
     return false;
   const index2t &index = to_index2t(obj);

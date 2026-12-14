@@ -45,11 +45,12 @@ std::set<irep_idt> partial_order_shared_locals(
 
 /// The types of the globals --partial-order handles: scalars, and arrays and
 /// structs of them. An array or a struct is one object; an assignment to an
-/// element or a field updates it.
-bool is_partial_order_type(const type2tc &t);
+/// element or a field updates it. With \p locks, a struct's fields may also
+/// be mutexes, spinlocks, rwlocks or condition variables.
+bool is_partial_order_type(const type2tc &t, bool locks = false);
 
-/// is_partial_order_type, or a pointer. A global pointer is a scalar whose
-/// values the scope check limits to globals' addresses and null.
+/// is_partial_order_type with locks, or a pointer. A global pointer is a
+/// scalar whose values the scope check limits to globals' addresses and null.
 bool is_partial_order_global_type(const type2tc &t);
 
 /// The values assigned to each shared global pointer, its initialiser
