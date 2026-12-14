@@ -8675,7 +8675,6 @@ exprt function_call_expr::int_power_of_two_argument(
     node["left"]["value"].get<long long>() != 2 ||
     node["right"].value("_type", "") != "Name" ||
     config.ansi_c.double_width != 64 ||
-    config.options.get_bool_option("int-encoding") ||
     !converter_.can_emit_runtime_guard())
     return arg;
 
