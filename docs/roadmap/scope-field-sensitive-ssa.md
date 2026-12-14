@@ -3690,3 +3690,25 @@ compared with `--no-field-sensitive-ssa`, since none ran. With §8.70 to
 the gaps noted in §8.72 were not rerun. The C++ and Python suites under Z3,
 the assert-enabled build, trace-text classification, `witnesses_validate` and
 SV-COMP stay open.
+
+### 8.74 Phase 4: C++ suite under Z3, partial
+
+Build: this branch at `097a22c67f`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Python frontend), flag on by default, 4 cores. `ctest -L esbmc-cpp/cpp
+--timeout 60`; `-I` counts positions in the 1552-test label list, not test
+numbers.
+
+| run | positions | passed | failed |
+|---|---|---|---|
+| 1 (`-j4`) | 1-513 | 513 | 0 |
+| 2 (`-j3`, `-E filesystem`) | 514-994 | 478 | 2 |
+
+Run 2 was cut at the 10-minute cap after `github_7796_reentry_fail`. The two
+failures are `github_6310_typeid_dynamic` and `_fail`: Z3 reports a sort
+mismatch on `std::type_info`, with the same message under
+`--no-field-sensitive-ssa`, so the flag does not cause them (the plan records them
+as a Z3 issue present on master). Not run: the `filesystem_*` tests (a first attempt with
+`-j4` was killed for memory) and positions 995-1552. The rest of the C++
+suite, the Python suite under Z3, the assert-enabled build, trace-text
+classification, `witnesses_validate` and SV-COMP stay open. The two CCN items
+of §8.71 are still not addressed.
