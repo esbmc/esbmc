@@ -7,6 +7,7 @@
 
 #include <rust-frontend/rust_ffi.h>
 
+#include <array>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -189,6 +190,7 @@ private:
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
+  expr2tc compare(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_operandt &value, size_t type) const;
@@ -449,6 +451,39 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
   return constant_struct2tc(types[type], members);
 }
 
+// MIR's three-way comparison yields core::cmp::Ordering, whose variants are
+// Less, Equal and Greater in that order.
+expr2tc convertert::compare(const rust_statementt &value, size_t type) const
+{
+  const auto [lhs, lhs_kind] = operand(value.lhs);
+  const auto [rhs, rhs_kind] = operand(value.rhs);
+  if (lhs_kind != rhs_kind || !is_integer(lhs_kind))
+    invalid("operand type mismatch");
+  static const std::array<std::string, 4> names{
+    "discriminant", "Less", "Equal", "Greater"};
+  const auto &info = mir.types.data[type];
+  if (info.kind != rust_typet::enum_ || info.fields.size != names.size())
+    invalid("three-way comparison into a non-Ordering type");
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < names.size(); ++i)
+  {
+    if (text(info.field_names.data[i]) != names[i])
+      invalid("three-way comparison into a non-Ordering type");
+    members.push_back(gen_zero(types[info.fields.data[i]]));
+  }
+  const auto tag = [&](size_t variant) {
+    return constant(
+      kind(info.fields.data[0]), info.discriminants.data[variant]);
+  };
+  const type2tc &t = members[0]->type;
+  members[0] = if2tc(
+    t,
+    lessthan2tc(lhs, rhs),
+    tag(0),
+    if2tc(t, equality2tc(lhs, rhs), tag(1), tag(2)));
+  return constant_struct2tc(types[type], members);
+}
+
 expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
@@ -690,6 +725,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::neg:
   case rust_opt::not_:
     return unary(value.op, lhs, kind);
+  case rust_opt::cmp:
+    return {compare(value, destination), rust_typet::enum_};
   default:
     if (kind != rhs_kind)
       break;
