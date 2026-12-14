@@ -268,15 +268,15 @@ listed under open limitations.
 
 The generic-calls increment (item 14 below), same `oracle/adapt_kani.py`
 (724 harnesses, 384 dropped), Bitwuzla, 60 s and 6 GB each, 2 at a time;
-master (`0738fef63`, aggregate constants merged) against this PR, with only
+master (`fef5c6281`, constant references merged) against this PR, with only
 the driver library swapped between the two runs:
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
-| verdict matches Kani | 47 (6.5%) | 48 (6.6%) |
-| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| verdict matches Kani | 52 (7.2%) | 53 (7.3%) |
+| verdict differs (see the constant references increment) | 3 (0.4%) | 3 (0.4%) |
 | resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
-| rejected by the frontend | 225 (31.1%) | 224 (30.9%) |
+| rejected by the frontend | 219 (30.2%) | 218 (30.1%) |
 | rejected by rustc | 446 (61.6%) | 446 (61.6%) |
 
 New match: `PhantomData/phantom_data`. No other harness changes outcome:
