@@ -35,6 +35,7 @@ limitations.
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
+| native-execution oracle for every fixture (test infrastructure) | none | in progress (this PR) | `oracle/` | |
 
 ## Kani suite
 
