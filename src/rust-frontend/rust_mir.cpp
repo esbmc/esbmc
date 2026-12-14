@@ -340,15 +340,13 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
   const size_t active = index(value.variant + 1, info.fields.size);
-  rust_statementt payload = value;
-  payload.variant = 0;
   std::vector<expr2tc> members{
     constant(kind(info.fields.data[0]), info.discriminants.data[active - 1])};
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
     members.push_back(
-      i == active ? aggregate(payload, field) : gen_zero(types[field]));
+      i == active ? aggregate(value, field) : gen_zero(types[field]));
   }
   return constant_struct2tc(types[type], members);
 }

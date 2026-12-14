@@ -194,8 +194,8 @@ constants (`Enum/variants_single_len_1_fields_arbitrary_*`, `Cast/main`).
    `Downcast` is a projection element, `Rvalue::Discriminant` reads the
    `discriminant` member, an enum aggregate builds the whole struct, and MIR
    `unreachable` becomes a failing assertion. No IREP2 extension. The new
-   fixtures agree with native execution (5/5; 256 exhaustive inputs for
-   `enum_match_pass`) and with Kani (5/5).
+   fixtures agree with native execution (6/6; 256 exhaustive inputs for
+   `enum_match_pass`) and with Kani (6/6).
 
 ## Open limitations
 
