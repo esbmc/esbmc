@@ -30,7 +30,9 @@ enum class rust_typet : uint32_t
   opaque = 18,
   // `dyn Trait` with fields data (opaque) and vtable (u64): the concrete
   // type's tag. A reference to it shares that representation.
-  dyn_ = 19
+  dyn_ = 19,
+  // A Unicode scalar value: at most 0x10FFFF and not a surrogate.
+  char_ = 20
 };
 
 enum class rust_opt : uint32_t

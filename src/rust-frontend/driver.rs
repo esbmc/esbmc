@@ -62,6 +62,7 @@ enum Type {
     F64 = 17,
     Opaque = 18,
     Dyn = 19,
+    Char = 20,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -331,6 +332,7 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         ty::Int(ty::IntTy::I64 | ty::IntTy::Isize) => Some(Type::I64),
         ty::Float(ty::FloatTy::F32) => Some(Type::F32),
         ty::Float(ty::FloatTy::F64) => Some(Type::F64),
+        ty::Char => Some(Type::Char),
         ty::Tuple(ts) if ts.is_empty() => Some(Type::Unit),
         ty::Never => Some(Type::Unit),
         _ => None,
@@ -830,6 +832,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 o,
                 _,
             ) => {
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // core's char::from_u32 after its range check; the C++ side
+            // asserts the result is a valid char.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if *to.kind() == ty::Char
+                    && *o.ty(&self.body.local_decls, self.tcx).kind()
+                        == ty::Uint(ty::UintTy::U32) =>
+            {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
