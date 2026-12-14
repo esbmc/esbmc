@@ -25,7 +25,12 @@ enum class rust_typet : uint32_t
   enum_ = 14,
   slice = 15,
   f32 = 16,
-  f64 = 17
+  f64 = 17,
+  // The address of a `dyn` value's concrete object, of unknown type.
+  opaque = 18,
+  // `dyn Trait` with fields data (opaque) and vtable (u64): the concrete
+  // type's tag. A reference to it shares that representation.
+  dyn_ = 19
 };
 
 enum class rust_opt : uint32_t
