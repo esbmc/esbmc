@@ -693,7 +693,8 @@ smt_astt ir_ieee_convt::round_to_format(
   const floatbv_type2t &fbv_type,
   const expr2tc &rounding_mode,
   smt_astt pos_inf,
-  smt_astt neg_inf)
+  smt_astt neg_inf,
+  bool dyadic_sum)
 {
   smt_astt flushed = ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
   // Returning the exact value would make every operation exact (#11807):
@@ -726,6 +727,19 @@ smt_astt ir_ieee_convt::round_to_format(
         ctx->mk_and(
           ctx->mk_le(ctx->mk_sub(zero, max_int), flushed),
           ctx->mk_le(flushed, max_int))));
+  }
+  constexpr unsigned grid_bits = 10;
+  if (dyadic_sum && fbv_type.fraction + 1 > grid_bits)
+  {
+    smt_astt scale = ctx->mk_smt_real(integer2string(power(2, grid_bits)));
+    smt_astt bound = ctx->mk_smt_real(
+      integer2string(power(2, fbv_type.fraction + 1 - grid_bits)));
+    smt_astt on_grid = ctx->mk_and(
+      ctx->mk_le(ctx->mk_sub(zero, bound), flushed),
+      ctx->mk_le(flushed, bound));
+    for (smt_astt op : operands)
+      on_grid = ctx->mk_and(on_grid, ctx->mk_isint(ctx->mk_mul(op, scale)));
+    representable = ctx->mk_or(representable, on_grid);
   }
   for (smt_astt op : operands)
     representable = ctx->mk_or(
@@ -898,7 +912,8 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
       fbv_type,
       rounding_mode,
       ctx->mk_and(valid, ctx->mk_or(pos1, pos2)),
-      ctx->mk_and(valid, ctx->mk_or(neg1, neg2)));
+      ctx->mk_and(valid, ctx->mk_or(neg1, neg2)),
+      true);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
@@ -956,7 +971,8 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
       fbv_type,
       rounding_mode,
       ctx->mk_and(valid, ctx->mk_or(pos1, neg2)),
-      ctx->mk_and(valid, ctx->mk_or(neg1, pos2)));
+      ctx->mk_and(valid, ctx->mk_or(neg1, pos2)),
+      true);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)

@@ -11,7 +11,9 @@ limitations.
 | `()`, `bool`, `u8`-`u64` locals | `unsignedbv_type2t`, `bool_type2t` | supported | `scalar_loop_*`, `match_switch_*` | `()` is an 8-bit zero |
 | `i8`-`i64` locals | `signedbv_type2t` | supported | `signed_*`, `cast_signed_*` | constants arrive as two's-complement bits and are sign-extended |
 | `usize`, `isize` | 64-bit `unsignedbv_type2t`/`signedbv_type2t` | supported | `mul_pass` | driver asserts a 64-bit host; rustc targets the host |
-| `i128`, `u128`, `char`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
+| `char` locals, parameters, fields, constants, `esbmc::any_char()`, comparisons, `match` on literals and ranges, `as` casts (`u8 as char`, `char as` any integer), `Ord`/`max`, `char::from_u32`, `is_ascii_*` | `unsignedbv_type2t(32)`; constants are `constant_int2t` and are rejected unless a scalar value; `any_char()` is a nondet `u32` followed by `code_assume2t`(`c <= 0x10FFFF && (c < 0xD800 \|\| c > 0xDFFF)`); casts are `typecast2t`; core's `transmute::<u32, char>` (MIR `CastKind::Transmute`, only this pair) is a `typecast2t` preceded by `code_assert2t` of the same validity condition | supported | `char_*` | a char is unsigned, so `char as i8` truncates and `char as u64` zero-extends (`char_cast_pass`); nondet values exclude the surrogate gap and stop at `U+10FFFF` (`char_nondet_fail`, `char_nondet_max_fail`); safe code cannot transmute, and core transmutes only after its range check, so no fixture reaches the transmute assertion; k-induction havocs a char local without the validity assumption, which can only add spurious counterexamples |
+| `char` methods whose core MIR panics with a formatted message (`to_digit`, `from_digit`), Unicode tables (`is_alphabetic`, `to_uppercase`), `&str`, `String` | none | rejected | `unsupported_char_to_digit` | `unsupported Rust local type` at the `fmt::Arguments` local in core |
+| `i128`, `u128`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float `%` | none | rejected | `unsupported_float_rem` | `unsupported Rust floating-point remainder`: MIR's `%` is fmod, and `ieee_rem2t` is IEEE remainder |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
@@ -417,10 +419,10 @@ and `FunctionCall/FnPtr` are rejected by rustc after adaptation (`kani::cover`,
 recorded 55 under Bitwuzla on the same 791 harnesses; the two runs differ in
 solver and Kani checkout date, and this run compares like with like.
 
-The formatted-panics increment (item 21 below), same `oracle/adapt_kani.py`
+The formatted-panics increment (item 22 below), same `oracle/adapt_kani.py`
 (Kani checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla
 could not be built in this run: its CaDiCaL download was refused), 60 s and
-6 GB each; master (`7d1e77861`) against this PR, run side by side with only
+6 GB each; master (`7d1e77861`, before `char` merged) against this PR, run side by side with only
 the driver library swapped:
 
 | Outcome (per harness) | master | this PR |
@@ -457,6 +459,10 @@ integer literal (negated, off by one), followed by 10000 seeded random runs.
 A float takes NaN, both infinities and zeros, the smallest subnormal and
 normal, MAX, +-0.5, +-1 and every source literal with its neighbouring
 floats (negated too); random floats are any bit pattern or an integer.
+A `char` takes the ends of the scalar range, of the surrogate gap and of the
+1-, 2- and 3-byte UTF-8 ranges, and every integer or char literal of the
+source with its neighbours; random chars are redrawn until they are scalar
+values.
 No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
@@ -634,7 +640,15 @@ changed line were each reported as disagreements.
     changed verdict fixtures agree with native execution (7/7, Z3
     counterexamples) and with Kani 0.68.0 (7/7).
 
-21. Formatted panics: `fmt::Arguments`, `fmt::rt::Argument` and the arrays,
+21. `char`: the type table carries `char` as a scalar lowered to
+    `unsignedbv_type2t(32)`; nondet chars are assumed to be scalar values,
+    constants are checked to be, and core's `transmute::<u32, char>` in
+    `char::from_u32` asserts it. No IREP2 extension. The 12 new verdict
+    fixtures agree with native execution (12/12, Z3 counterexamples; the
+    oracle gains a `char` domain); Bitwuzla and Kani not run (see the PR).
+    Kani suite not re-measured.
+
+22. Formatted panics: `fmt::Arguments`, `fmt::rt::Argument` and the arrays,
     references and `Option`s holding them become panic metadata like
     `assert_eq!`'s `AssertKind`; their constructor calls lower to gotos, and
     `panic_fmt`, `panic_display` and `assert_failed` with a message lower to a
@@ -661,7 +675,9 @@ changed line were each reported as disagreements.
   as a library call; references to statics and to non-scalar constants are
   rejected.
 
-- 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected.
+- 128-bit integers, `f16`, `f128` and float `%` are rejected. `char`
+  methods that reach a formatted panic in core (`to_digit`) or Unicode
+  tables are rejected, and `&str`/`String` remain unsupported.
   `Ord::clamp` is rejected at the inlined `fmt::Argument` constructors of its
   formatted `assert!` (`unsupported_ord_clamp`). Float
   methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are

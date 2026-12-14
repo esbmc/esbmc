@@ -48,6 +48,8 @@ PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.
 LITERAL = re.compile(
     r"\b(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:[iu](?:8|16|32|64|size))?\b")
 FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?)(?:f32|f64)?\b")
+# Rust char literals: one character or a `\u{...}` escape.
+CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -128,12 +130,28 @@ def float_domain(ty, literals):
     return list(dict.fromkeys(values)), False
 
 
+def valid_char(v):
+    """Whether v is a Unicode scalar value, the values a Rust char holds."""
+    return 0 <= v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF
+
+
+def char_domain(literals):
+    """Scalar values at the ends of the char range, of its surrogate gap and
+    of the 1-, 2- and 3-byte UTF-8 ranges, plus each literal and its
+    neighbours."""
+    edges = {0, 1, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFE, 0x10FFFF}
+    edges |= {v + d for v in literals for d in (-1, 0, 1)}
+    return [str(v) for v in sorted(edges) if valid_char(v)]
+
+
 def domain(ty, literals, full8):
     """Values tried for one nondet of type ty, and whether they are all of them."""
     if ty == "bool":
         return ["0", "1"], True
     if ty in FLOATS:
         return float_domain(ty, literals[1])
+    if ty == "char":
+        return char_domain(literals[0]), False
     if ty not in WIDTHS:
         raise RuntimeError(f"no domain for {ty}")
     signed, bits = WIDTHS[ty]
@@ -210,7 +228,12 @@ class Fixture:
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
         self.args = args
         text = (self.dir / self.source).read_text()
-        self.literals = ({int(m.replace("_", ""), 0) for m in LITERAL.findall(text)},
+        chars = {
+            int(code.replace("_", ""), 16) if code else ord(c)
+            for code, c in CHAR_LITERAL.findall(text)
+        }
+        ints = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
+        self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None
 

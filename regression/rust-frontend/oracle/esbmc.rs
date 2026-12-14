@@ -3,7 +3,7 @@
 //!
 //! `ESBMC_ORACLE_INPUTS` holds comma-separated values consumed by the
 //! `any_*` calls in order (`0`/`1` for `bool`; anything `str::parse` accepts,
-//! such as `NaN` or `-inf`, for floats). Once they run out, values
+//! such as `NaN` or `-inf`, for floats; the scalar value for `char`). Once they run out, values
 //! come from a generator seeded by `ESBMC_ORACLE_SEED` if it is set;
 //! otherwise the process prints `esbmc-oracle: need <type>` and exits with
 //! status 3 so the caller can extend the list. Every value handed out is
@@ -122,6 +122,26 @@ macro_rules! any_float {
 }
 
 any_float!(any_f32: f32, u32, any_f64: f64, u64);
+
+/// A char's input is its scalar value as an integer, as ESBMC's test case
+/// writes it; a random draw that is not a scalar value is redrawn.
+pub fn any_char() -> char {
+    let v = match next("char", |seed| loop {
+        let bits = log_uniform(seed) % 0x11_0000;
+        if char::from_u32(bits as u32).is_some() {
+            return bits;
+        }
+    }) {
+        Ok(text) => text
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .unwrap_or_else(|| panic!("esbmc-oracle: bad input {text:?} for char")),
+        Err(bits) => char::from_u32(bits as u32).unwrap(),
+    };
+    eprintln!("esbmc-oracle: char {}", v as u32);
+    v
+}
 
 pub fn any_bool() -> bool {
     let v = match next("bool", log_uniform).as_deref() {

@@ -73,10 +73,13 @@ bool is_unsized(rust_typet kind)
   return kind == rust_typet::slice || kind == rust_typet::dyn_;
 }
 
+// rustc permits only comparisons and `as` casts on a char, which act on it as
+// on a u32.
 bool is_integer(rust_typet kind)
 {
   switch (kind)
   {
+  case rust_typet::char_:
   case rust_typet::u8:
   case rust_typet::u16:
   case rust_typet::u32:
@@ -110,6 +113,18 @@ expr2tc float_constant(const type2tc &t, const BigInt &value)
   number.from_integer(value.is_negative() ? -value : value);
   number.set_sign(value.is_negative());
   return constant_floatbv2tc(number);
+}
+
+// A Unicode scalar value, the validity invariant of char.
+expr2tc valid_char(const expr2tc &value)
+{
+  const auto bound = [&](uint64_t v) {
+    return constant_int2tc(value->type, BigInt(v));
+  };
+  return and2tc(
+    lessthanequal2tc(value, bound(0x10FFFF)),
+    or2tc(
+      lessthan2tc(value, bound(0xD800)), greaterthan2tc(value, bound(0xDFFF))));
 }
 
 // An integer or float becomes a float rounded to nearest, ties to even. A
@@ -232,6 +247,7 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::u16:
     return unsignedbv_type2tc(16);
   case rust_typet::u32:
+  case rust_typet::char_:
     return unsignedbv_type2tc(32);
   case rust_typet::u64:
     return unsignedbv_type2tc(64);
@@ -625,7 +641,15 @@ expr2tc convertert::constant(rust_typet kind, uint64_t value) const
   BigInt number(value);
   if (is_signed(kind) && (value >> (width - 1)))
     number -= BigInt::power2(width);
-  return constant_int2tc(t, number);
+  const expr2tc result = constant_int2tc(t, number);
+  if (kind == rust_typet::char_)
+  {
+    expr2tc valid = valid_char(result);
+    simplify(valid);
+    if (!is_true(valid))
+      invalid("invalid char constant");
+  }
+  return result;
 }
 
 std::pair<expr2tc, rust_typet>
@@ -903,6 +927,19 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_assume2tc(no_overflow, loc));
     break;
   }
+  // Only a u8 casts to char with `as`; core transmutes a u32 to char once it
+  // has checked it, and an invalid char is undefined behaviour.
+  case rust_opt::cast:
+    if (
+      dst_kind == rust_typet::char_ &&
+      operand(object.lhs).second != rust_typet::u8)
+    {
+      auto check = loc;
+      check.comment("transmute to an invalid char");
+      body.push_back(code_assert2tc(valid_char(rhs), check));
+      body.push_back(code_assume2tc(valid_char(rhs), loc));
+    }
+    break;
   case rust_opt::saturating_add:
   case rust_opt::saturating_sub:
     rhs = if2tc(
@@ -966,8 +1003,10 @@ void convertert::terminator(const rust_terminatort &object)
     const auto [dst, type] = place(object.dst);
     if (!is_scalar(kind(type)))
       invalid("nondet of a non-scalar");
-    body.push_back(
-      code_assign2tc(dst, gen_nondet(dst->type), location(object.line)));
+    const auto loc = location(object.line);
+    body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
+    if (kind(type) == rust_typet::char_)
+      body.push_back(code_assume2tc(valid_char(dst), loc));
     break;
   }
   case rust_opt::assert_:
