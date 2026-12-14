@@ -714,13 +714,15 @@ smt_astt ir_ieee_convt::round_to_format(
   else if (smt_fp_rounding_utils::is_round_to_zero(rounding_mode))
     mode_name = "rtz";
   smt_astt rounded =
-    mode_name
-      ? ctx->mk_smt_uninterpreted_function(
-          fmt::format(
-            "ra_round::{}::{}::{}", mode_name, fbv_type.exponent, fbv_type.fraction),
-          {flushed},
-          ctx->mk_real_sort())
-      : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
+    mode_name ? ctx->mk_smt_uninterpreted_function(
+                  fmt::format(
+                    "ra_round::{}::{}::{}",
+                    mode_name,
+                    fbv_type.exponent,
+                    fbv_type.fraction),
+                  {flushed},
+                  ctx->mk_real_sort())
+              : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
   ctx->assert_ast(ctx->mk_le(lo, rounded));
   ctx->assert_ast(ctx->mk_le(rounded, hi));
 
