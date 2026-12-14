@@ -6462,3 +6462,18 @@ type. `list_store_retype` (bool over int, int over float, float over int) passes
 `kind_of` makes it fail, which the earlier list-assignment tests did not. `list_store_retype_fail` pins the failing
 verdict. Not run: SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff against a base binary,
 clang-format 23 (local is 18; the diff is clean under it).
+
+## 181. The Python literal element scalar tests read the IREP2 type (2026-12-14)
+
+`python_list::infer_literal_element_type` classifies each element of a list literal as float or as int/bool to decide
+whether the literal is a mixed int/float list that construction promotes to doubles. The tests now read
+`is_floatbv_type`, `is_signedbv_type`, `is_unsignedbv_type` and `is_bool_type` of one migrated type: the same type ids.
+A nil type migrates as the empty type, which fails every test as the legacy nil did. The remaining legacy tests in
+`list_construction.cpp` (range bound, constant decoding) and `list_strided_consumers.cpp` are unchanged.
+
+Evidence, Z3: unit tests 1059/1059; the 194 `python` tests matching
+`list_literal|github_6640|github_3788|github_29|builtin_all|github_10393|github_10461` pass. Mutation check: negating
+the float test, and negating the int/bool test, each make `list_literal_mixed_index` fail (the existing tests did not
+catch either); the unmutated build passes it. `list_literal_mixed_index_fail` pins the failing verdict. Not run:
+SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff against a base binary, clang-format 23 (local is
+18).
