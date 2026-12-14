@@ -319,6 +319,15 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
     }
 }
 impl<'tcx> Types<'tcx> {
+    // A closure prints without the generic arguments of its parent, so two
+    // instantiations can share a name.
+    fn unique(&self, name: String) -> String {
+        if !name.is_empty() && self.list.iter().any(|i| i.name == name) {
+            format!("{name}#{}", self.list.len())
+        } else {
+            name
+        }
+    }
     // None for a type the frontend cannot represent, including recursive ones.
     fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
         if let Some(&i) = self.ids.get(&t) {
@@ -331,10 +340,7 @@ impl<'tcx> Types<'tcx> {
         let info = self.info(tcx, t);
         self.visiting.pop();
         let mut info = info?;
-        // A closure prints without the generic arguments of its parent.
-        if !info.name.is_empty() && self.list.iter().any(|i| i.name == info.name) {
-            info.name = format!("{}#{}", info.name, self.list.len());
-        }
+        info.name = self.unique(info.name);
         self.list.push(info);
         self.ids.insert(t, self.list.len() - 1);
         Some(self.list.len() - 1)
@@ -446,6 +452,7 @@ impl<'tcx> Types<'tcx> {
                 payload.fields.push(self.index(tcx, f.ty(tcx, args))?);
                 payload.field_names.push(f.name.to_string());
             }
+            payload.name = self.unique(payload.name);
             self.list.push(payload);
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);

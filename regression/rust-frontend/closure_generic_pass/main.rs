@@ -3,6 +3,14 @@ fn adder<T: Copy>(base: T, pick: bool, other: T) -> T {
     choose(other)
 }
 
+fn wrap<T: Copy>(v: T) -> T {
+    let c = move || v;
+    match Some(c) {
+        Some(f) => f(),
+        None => v,
+    }
+}
+
 fn twice<F: Fn(u16) -> u16>(f: F, x: u16) -> u16 {
     f(f(x))
 }
@@ -13,6 +21,7 @@ fn main() {
     let p = esbmc::any_bool();
     assert!(adder(a, p, -1) == if p { -1 } else { a });
     assert!(adder(b, p, 9) == if p { 9 } else { b });
+    assert!(wrap(a) == a && wrap(b) == b);
     let x = esbmc::any_u16();
     esbmc::assume(x < 1000);
     assert!(twice(|v| v + 3, x) == x + 6);
