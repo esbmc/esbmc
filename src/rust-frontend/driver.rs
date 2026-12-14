@@ -572,7 +572,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                             .map(|a| ctx.operand(&a.node))
                             .collect::<Result<_, _>>()?;
                     }
-                                        ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
+                    ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.place(*destination)?;
                         t.target = target.as_usize();
