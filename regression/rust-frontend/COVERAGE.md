@@ -181,6 +181,28 @@ at enum and struct constants (`Enum/variants_single_len_1_fields_arbitrary_*`,
 `Array/array_init/*`). `assert_eq!`'s `AssertKind` local is now a
 representable enum, so its panic-metadata check runs before the type table.
 
+The slices increment (item 10 below), same adaptation method as the enums
+increment, re-implemented as a script (each harness copy gets its own
+directory; 725 harnesses, as before). This run had no Bitwuzla build, so
+both columns ran under Z3, 60 s and 6 GB each, 2 at a time; master
+(`cbfefad2a`) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 41 (5.7%) | 42 (5.8%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 231 (31.9%) | 230 (31.7%) |
+| rejected by rustc | 447 (61.7%) | 447 (61.7%) |
+
+New match: `FatPointers/slice1`. 25 more harnesses get past their slice
+locals and stop later: 15 at a promoted slice constant (`&[1, 2, 3]`,
+`ConstEval/slices`, `Slice/const_subslice/*`, `SubSlice/subslice3`), 5 at a
+slice method or range index (`FatPointers/slice{2,3}`, `Slice/slice`,
+`SubSlice/subslice{1,2}`), 1 at a subslice pattern, and 4 at a later
+unsupported local. Promoted slice constants and range slicing are what the
+`Slice`/`SubSlice` harnesses need next.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -269,6 +291,12 @@ changed line were each reported as disagreements.
    `unreachable` becomes a failing assertion. No IREP2 extension. The new
    fixtures agree with native execution (6/6; 256 exhaustive inputs for
    `enum_match_pass`) and with Kani (6/6).
+10. Slices borrowed from arrays: the type table carries `[T]` with its element
+   type, and a reference (or rustc's fake raw borrow) to it is a
+   `{data, len}` struct; unsize coercion, `PtrMetadata`, `<[T]>::len`,
+   indexing and constant indices from the end lower to it. No IREP2
+   extension. The new fixtures agree with native execution (5/5) and with
+   Kani (5/5).
 
 ## Open limitations
 
