@@ -23,10 +23,10 @@ limitations.
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
-| calls to non-generic `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn with no generics (own or parent, lifetimes included) is lowered; `self`, `&self`, `&mut self` are ordinary parameters |
-| trait default methods, methods of generic or lifetime-generic impls, blanket impls, derived `!=`, `PartialOrd`, `Clone`, `Default`, derived `PartialEq` on enums with payloads | none | rejected | `unsupported_trait_default`, `unsupported_generic_impl_method`, `unsupported_derive_ne` | `unsupported Rust generic or associated call` (generic callee) / `call` (core body, e.g. `PartialEq::ne`, `<&u8 as PartialEq>::eq`) |
-| generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
-| calls to generic crate-local functions, methods of generic impls, trait default methods (monomorphised per instance) | none | in progress (this PR) | | |
+| calls to `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn is lowered (generic ones per instance, see below); `self`, `&self`, `&mut self` are ordinary parameters |
+| derived `!=`, `PartialOrd`, `Clone`, `Default`, derived `PartialEq` on enums with payloads | none | rejected | `unsupported_derive_ne` | `unsupported Rust call` (core body, e.g. `PartialEq::ne`, `<&u8 as PartialEq>::eq`) |
+| calls to generic crate-local functions (type, const and lifetime parameters), methods of generic impls, trait default methods, associated consts of a generic `T` | one function symbol per `ty::Instance`, lowered from its MIR instantiated with the instance's arguments; called through `code_function_call2t` like a non-generic fn; a `Drop` of a type without drop glue is a `code_goto2t` | supported | `generic_*`, `trait_default_*` | each instance is typed after substitution (`head::<i8>` returns a signed char, `generic_fn_fail`); trait calls inside a generic body resolve per instance (`generic_bound_pass`); drop flags are kept as ordinary locals |
+| generic calls into core/std (`a + b` on `T: Add`, `PartialOrd` on `T`), dropping a value with drop glue, polymorphic recursion | none | rejected | `unsupported_generic_core_trait`, `unsupported_generic_drop`, `unsupported_generic_recursion` | `unsupported Rust call` / `terminator` / `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
@@ -248,6 +248,24 @@ stop at a constant: promoted borrows of aggregate constants fed to
 `u128` (`CodegenConstValue/u128`). The rest stop at local types (191), library
 calls (16), generic or associated calls (8) and a place (1).
 
+The generic-calls increment (item 13 below), same `oracle/adapt_kani.py`
+(724 harnesses, 384 dropped), Bitwuzla, 60 s and 6 GB each, 2 at a time;
+master (`0738fef63`, aggregate constants merged) against this PR, with only
+the driver library swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 47 (6.5%) | 48 (6.6%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 225 (31.1%) | 224 (30.9%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+New match: `PhantomData/phantom_data`. No other harness changes outcome:
+Kani's generic harnesses mostly use `kani::any()` on a generic `T`, other
+Kani APIs, or core trait calls on `T` (`T: PartialEq`, `T: Add`), which stay
+rejected as library calls.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -264,7 +282,7 @@ integer literal (negated, off by one), followed by 10000 seeded random runs.
 No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
-for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
+for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`). Kani 0.68.0 (CBMC 6.11.0,
 its own nightly-2026-08-21).
 
 Master at `bdaf9cc677` (89 fixtures):
@@ -356,6 +374,14 @@ changed line were each reported as disagreements.
     (`const_discriminant_fail`, `const_loop_fail`) bring it to 101 fixtures;
     all 6 new verdict fixtures agree with native execution and Kani (6/6).
 
+13. Generic calls: the driver lowers each crate-local `ty::Instance` reached
+    from `main` from its MIR instantiated with the instance's arguments, so
+    generic fns, const generics, methods of generic impls and trait default
+    methods lower like non-generic ones; drops of types without drop glue
+    become gotos. No C++ or IREP2 change. The 8 new verdict fixtures agree
+    with native execution (8/8, Bitwuzla and Z3 counterexamples) and with Kani
+    (8/8).
+
 ## Open limitations
 
 - References are supported to scalars, tuples, structs and arrays only.
@@ -373,10 +399,17 @@ changed line were each reported as disagreements.
   `is_empty`, `==`), `&str`, statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.
-- Generic user functions, methods of generic impls, trait default methods,
-  diverging user functions, closures and function pointers are rejected.
-  Derived traits other than `PartialEq::eq` on structs and fieldless enums
-  call core bodies and are rejected.
+- Diverging user functions, closures and function pointers are rejected.
+  Generic code is lowered only where every call resolves to a crate-local
+  body: core trait methods on a generic `T` (`+`, `==`, `<` through
+  `Add`/`PartialEq`/`PartialOrd`), dropping a value with drop glue, and any
+  new instance of a function already on its discovery chain (polymorphic
+  recursion, but also finite cases) are rejected. Derived traits other than
+  `PartialEq::eq` on structs and fieldless enums call core bodies and are
+  rejected.
+- No limit bounds the size of instance argument types: a chain of distinct
+  generic functions each wrapping its argument in a pair grows type names
+  exponentially and can exhaust memory before any rejection.
 - Library calls other than the `esbmc` runtime and constant-message panics
   are rejected.
 - Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a
