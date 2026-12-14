@@ -6417,3 +6417,33 @@ for `complex_nondet`, `complex_cmath_log` and `complex_cmath_log_errors`; the 7 
 output change in the GOTO), so they were not used as evidence. Mutation check: negating the bool test and the
 `normalize_numeric_expr` int test fails `complex_binop_promotion`, so no test was added. Not run: SV-COMP, Bitwuzla, the
 full python label, clang-format 23 (local is 18).
+
+## 178. The Python list access scalar tests read the IREP2 type (2026-12-14)
+
+`list_access.cpp` tests an element type for bool, int and float in five places: the accumulator type of a diagonal
+`trace`, `prefer_float` and `record_float_slice_type` for a slice of a mixed int/float literal,
+`dispatches_numeric_read`, and the float arm of `extract_pyobject_value`. The tests now read `is_bool_type`,
+`is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type` of one migrated type: the same type ids. A nil type
+(an unrecorded numeric element type, for instance) migrates as the empty type, which fails every test as the legacy nil
+did. The width comparison in `trace` still reads the legacy type.
+
+Evidence, Z3: unit tests 1059/1059; 88 of the 90 `regression/python` tests matching `trace|slice` pass,
+`list-slice-step-reverse` fails because this build has no Bitwuzla (the test passes `--bitwuzla`), and one slice test
+hit the time cap. Mutation check: negating the bool test in `trace` and the float tests in `dispatches_numeric_read` and
+`extract_pyobject_value` makes the Python operational-model conversion fail ("Element size cannot be zero"), so these
+sites are reached on every Python run. Not run: SV-COMP, Bitwuzla, the full python label, `--goto-functions-only`
+diff against a base binary, clang-format 23 (local is 18; the diff is clean under it).
+## 179. The Python list equality scalar tests read the IREP2 type (2026-12-14)
+
+`list_query.cpp` tests element types in four places: the numeric check of `fast_elem_equality`, the `may_hold_int`
+test of the unrecorded-operand path, the numeric check of the nested-equality builder, and the int/float mix test. They
+now read `is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type` of one migrated type: the same type ids. A nil
+type migrates as the empty type, which fails every scalar test as the legacy nil did. The bool and tuple tests are
+unchanged.
+
+Evidence, Z3: unit tests 1059/1059; the 18 `python/(list_eq|list.*compar|list_equal|list_mixed|list_nested_eq|list_float)`
+tests pass. Mutation check: negating the first numeric test and the float test fails 5 of those 18
+(`list_eq_appended_nested`, `list_eq_appended_nested_in_function`, `list_eq_bounded`, `list_eq_empty_inner` and
+`list_eq_empty_inner_fail`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label (a wider
+`python.*(list|eq|compar)` run was cut off by its time cap), `--goto-functions-only` diff, clang-format 23 (local is 18;
+its warnings are on lines this change does not touch).

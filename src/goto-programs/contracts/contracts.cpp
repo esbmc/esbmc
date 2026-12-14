@@ -4813,10 +4813,11 @@ expr2tc code_contractst::fix_comparison_types(
     return new_expr;
   }
 
-  // Step 2: Handle logical operators (AND, OR) that may contain comparisons.
-  // Recurse into every operand so that nested logical sub-expressions (e.g.
-  // and(or(equality(rv, 0), ...), equality(...))) are fully processed.
-  if (is_and2t(expr) || is_or2t(expr))
+  // Step 2: Handle logical operators (AND, OR) and quantifiers that may
+  // contain comparisons. Recurse into every operand so that nested logical
+  // sub-expressions (e.g. and(or(equality(rv, 0), ...), equality(...))) are
+  // fully processed.
+  if (is_and2t(expr) || is_or2t(expr) || is_forall2t(expr) || is_exists2t(expr))
     return transform_operands_if_changed(
       expr, [this, &ret_val](const expr2tc &op) {
         return fix_comparison_types(op, ret_val);
