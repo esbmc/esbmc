@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+attempt to add with overflow

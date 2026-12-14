@@ -28,12 +28,11 @@ limitations.
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
-| struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
-| subslice patterns (`[x, rest @ ..]`), slices `&[T]` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
+| subslice patterns (`[x, rest @ ..]`), slices `&[T]`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
-| struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`), unit-struct values | `constant_struct2t`/`constant_array2t` built from rustc's evaluated constant | in progress (this PR) | | |
-| enum constants (`const S: E = E::A`), `#[derive(PartialEq)]` comparisons, `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_enum_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*`, `unsupported_ref_in_constant` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); constants holding references are rejected (`unsupported Rust constant`) |
+| `#[derive(PartialEq)]` comparisons, `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | | `generic or associated call` / `call` / `local type` |
 | unions, slices, strings | none | rejected | `unsupported_union`, `unsupported_slice` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
@@ -181,6 +180,30 @@ at enum and struct constants (`Enum/variants_single_len_1_fields_arbitrary_*`,
 `Array/array_init/*`). `assert_eq!`'s `AssertKind` local is now a
 representable enum, so its panic-metadata check runs before the type table.
 
+The aggregate-constants increment (item 10 below) commits the enums
+increment's adaptation as `oracle/adapt_kani.py`, re-implemented from the
+description above. It yields 724 harnesses (384 dropped), one fewer than the
+725 recorded there, so master was re-measured with it (enums and the oracle
+refresh merged, `cbfefad2a`). Z3 (Bitwuzla could not be built in this run),
+60 s and 6 GB each:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 42 (5.8%) | 44 (6.1%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 230 (31.8%) | 228 (31.5%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+New matches: `CodegenStatic/struct/simple_struct` and
+`Structs/const_struct_layout_order`. Of the 228 frontend rejections, 12 still
+stop at a constant: promoted borrows of aggregate constants fed to
+`PartialEq` (`&Some(3)` in `Array/array_init/*`, `&EnumSingle::MySingle` in
+`Enum/variants_single_len_1_fields_arbitrary_*`), statics
+(`Static/table_of_pairs*`), a float (`FunctionCall_NoRet-NoParam`) and a
+`u128` (`CodegenConstValue/u128`). The rest stop at local types (191), library
+calls (16), generic or associated calls (8) and a place (1).
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -269,6 +292,14 @@ changed line were each reported as disagreements.
    `unreachable` becomes a failing assertion. No IREP2 extension. The new
    fixtures agree with native execution (6/6; 256 exhaustive inputs for
    `enum_match_pass`) and with Kani (6/6).
+10. Aggregate constants: every MIR constant is evaluated by rustc; a scalar
+    stays an operand, and a tuple, struct, enum or array is destructured by
+    rustc and built bottom-up into fresh locals with the existing aggregate
+    statement, so no FFI or C++ change. No IREP2 extension. Fixture oracle on
+    the branch (99 fixtures, 67 with a verdict, Z3 counterexamples): native
+    67/67, Kani 67/67. Two fixtures added after review
+    (`const_discriminant_fail`, `const_loop_fail`) bring it to 101 fixtures;
+    all 6 new verdict fixtures agree with native execution and Kani (6/6).
 
 ## Open limitations
 
@@ -278,12 +309,13 @@ changed line were each reported as disagreements.
   rejected.
 
 - 128-bit integers, `char` and floats are rejected.
-- Enum constants, enum comparison through `PartialEq`, `Option`/`Result`
+- Enum comparison through `PartialEq`, `Option`/`Result`
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
-- Slices, subslice patterns, array constants (`const A: [u8; 2]`, statics)
-  and `kani::any()`-style nondet arrays are rejected.
+- Slices, subslice patterns, statics and `kani::any()`-style nondet arrays
+  are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
+  constants holding references are rejected as `unsupported Rust constant`.
 - Generic, associated (`impl`) and diverging user functions, closures and
   function pointers are rejected.
 - Library calls other than the `esbmc` runtime and constant-message panics
