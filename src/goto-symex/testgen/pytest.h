@@ -2,6 +2,7 @@
 #define CPROVER_GOTO_SYMEX_PYTEST_H
 
 #include <goto-symex/equation/symex_target_equation.h>
+#include <util/arith/ieee_float.h>
 #include <util/symtab/namespace.h>
 #include <mutex>
 #include <string>
@@ -43,9 +44,6 @@ private:
   std::string extract_function_name(
     const symex_target_equationt &target,
     smt_convt &smt_conv) const;
-
-  /// Convert C-style float string to Python format
-  std::string convert_float_to_python(const std::string &c_float) const;
 
   /// Escape string for Python representation
   std::string escape_python_string(const std::string &str) const;
@@ -111,6 +109,9 @@ public:
 
   /// Clean up ESBMC internal variable names
   static std::string clean_variable_name(const std::string &name);
+
+  /// A Python literal that reads back as the same float.
+  static std::string python_float_literal(const ieee_floatt &value);
 
   static std::unordered_map<std::string, std::string>
   input_source_names(const symex_target_equationt &target);
