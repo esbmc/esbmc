@@ -25,7 +25,10 @@ limitations.
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
-| references, raw pointers, `unsafe` | none | rejected | | `--forbid=unsafe_code` |
+| `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
+| references to constants (`&5`, promoted) | none | rejected | `unsupported_ref_constant` | `unsupported Rust constant` |
+| raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
+| references to tuples, structs, arrays, slices, `str` | none | rejected | | the pointee type is rejected |
 | tuples, structs, enums, arrays, slices, strings | none | rejected | `unsupported_tuple` | |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
@@ -70,6 +73,26 @@ files): `FunctionCall_ImplicitReturn` now verifies, and call rejections fell
 from 8 to 1. The table above predates it and has not been re-measured with
 both increments merged.
 
+The references increment (item 4 below) was measured with a per-harness
+adaptation that also strips `#[cfg(kani)]` and keeps files whose harness is
+named `main`, but drops any harness still using another `kani::` API after
+the `any`/`assume` rewrite: 610 harnesses, Bitwuzla, 60 s each. Master
+(user calls and signed arithmetic merged) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 27 (4.4%) | 28 (4.6%) |
+| verdict differs (`Stubbing/stub_harnesses`: needs `#[kani::stub]`) | 2 (0.3%) | 2 (0.3%) |
+| timeout (`Loop*_NonReturning`: need their unwind bound) | 4 (0.7%) | 4 (0.7%) |
+| rejected by the frontend | 255 (41.8%) | 254 (41.6%) |
+| rejected by rustc | 322 (52.8%) | 322 (52.8%) |
+
+`Pointers_Basic/main` now verifies. `Assert/bool_ref` gets past its `&bool`
+local and is rejected at `<&bool as PartialEq>::eq`; `Intrinsics/black_box`
+is rejected at a zero-sized `&()` aggregate. `tests/kani/Refs` builds a
+`BTreeMap` and stays rejected. Kani's suite has few scalar-reference
+harnesses; most reference uses sit behind structs, slices or `Box`.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -82,8 +105,18 @@ both increments merged.
    non-generic crate-local `fn` reachable from it; each becomes a function
    symbol with typed parameters, called through `code_function_call2t`.
    No IREP2 extension.
+4. Shared and mutable references to scalars, nested references, reborrows and
+   references as parameters and results: each local carries its borrow depth
+   and each place its `Deref` count; borrows lower to `address_of2t`,
+   dereferences to `dereference2t`. The allocation arrays symex reads on an
+   invalid-pointer dereference are now declared, which fixes a SIGSEGV under
+   `--k-induction`. No IREP2 extension.
 
 ## Open limitations
+
+- References are supported only to scalars (and to references to scalars).
+  Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
+  as a library call; references to constants are rejected.
 
 - 128-bit integers, `char` and floats are rejected.
 - Generic, associated (`impl`) and diverging user functions, closures and

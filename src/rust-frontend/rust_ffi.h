@@ -52,7 +52,8 @@ enum class rust_opt : uint32_t
   neg = 27,
   not_ = 28,
   checked_mul = 29,
-  call = 30
+  call = 30,
+  ref = 31
 };
 
 template <typename T>
@@ -64,23 +65,28 @@ struct rust_slicet
 
 using rust_textt = rust_slicet<char>;
 
-// A local operand uses value as an index; its type comes from the local table.
+// A local operand uses value as an index and is dereferenced deref times; its
+// type comes from the local table.
 struct rust_operandt
 {
   rust_typet type;
   uint32_t is_local;
   uint64_t value;
+  uint32_t deref;
 };
 
+// A reference local has the scalar type behind its `references` borrows.
 struct rust_localt
 {
   rust_typet type;
+  uint32_t references;
   rust_textt name;
 };
 
 struct rust_statementt
 {
   rust_opt op;
+  uint32_t dst_deref;
   size_t line;
   size_t dst;
   size_t overflow;
@@ -97,6 +103,7 @@ struct rust_switch_targett
 struct rust_terminatort
 {
   rust_opt op;
+  uint32_t dst_deref;
   size_t line;
   size_t dst;
   size_t target;
@@ -133,30 +140,35 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_operandt) == 16 && offsetof(rust_operandt, is_local) == 4 &&
-  offsetof(rust_operandt, value) == 8);
-static_assert(sizeof(rust_localt) == 24 && offsetof(rust_localt, name) == 8);
+  sizeof(rust_operandt) == 24 && offsetof(rust_operandt, is_local) == 4 &&
+  offsetof(rust_operandt, value) == 8 && offsetof(rust_operandt, deref) == 16);
 static_assert(
-  sizeof(rust_statementt) == 64 && offsetof(rust_statementt, line) == 8 &&
+  sizeof(rust_localt) == 24 && offsetof(rust_localt, references) == 4 &&
+  offsetof(rust_localt, name) == 8);
+static_assert(
+  sizeof(rust_statementt) == 80 && offsetof(rust_statementt, dst_deref) == 4 &&
+  offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&
   offsetof(rust_statementt, overflow) == 24 &&
-  offsetof(rust_statementt, lhs) == 32 && offsetof(rust_statementt, rhs) == 48);
+  offsetof(rust_statementt, lhs) == 32 && offsetof(rust_statementt, rhs) == 56);
 static_assert(
   sizeof(rust_switch_targett) == 16 &&
   offsetof(rust_switch_targett, target) == 8);
 static_assert(
-  sizeof(rust_terminatort) == 120 && offsetof(rust_terminatort, line) == 8 &&
+  sizeof(rust_terminatort) == 128 &&
+  offsetof(rust_terminatort, dst_deref) == 4 &&
+  offsetof(rust_terminatort, line) == 8 &&
   offsetof(rust_terminatort, dst) == 16 &&
   offsetof(rust_terminatort, target) == 24 &&
   offsetof(rust_terminatort, otherwise) == 32 &&
   offsetof(rust_terminatort, expected) == 40 &&
   offsetof(rust_terminatort, arg) == 48 &&
-  offsetof(rust_terminatort, message) == 64 &&
-  offsetof(rust_terminatort, targets) == 80 &&
-  offsetof(rust_terminatort, args) == 96 &&
-  offsetof(rust_terminatort, callee) == 112);
+  offsetof(rust_terminatort, message) == 72 &&
+  offsetof(rust_terminatort, targets) == 88 &&
+  offsetof(rust_terminatort, args) == 104 &&
+  offsetof(rust_terminatort, callee) == 120);
 static_assert(
-  sizeof(rust_blockt) == 136 && offsetof(rust_blockt, terminator) == 16);
+  sizeof(rust_blockt) == 144 && offsetof(rust_blockt, terminator) == 16);
 static_assert(
   sizeof(rust_functiont) == 56 && offsetof(rust_functiont, arg_count) == 16 &&
   offsetof(rust_functiont, locals) == 24 &&
