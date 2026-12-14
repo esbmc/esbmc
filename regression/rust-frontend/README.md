@@ -8,11 +8,13 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
 arithmetic panics, tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-patterns), constant references to scalars, `assert_eq!` and
-`assert_ne!`, and calls to non-generic free functions and `impl` methods of
-the same crate, including derived `==`; `esbmc::any_<type>()` returns a nondet
-value of that scalar type and `esbmc::assume` restricts it. Cargo projects,
-generic functions and impls, trait default methods, diverging user calls, enum constants, subslices and range slicing, raw pointers, unsafe code, and
+patterns), constant references to scalars, tuple, struct, enum and array
+constants, `assert_eq!` and `assert_ne!`, and calls to non-generic free
+functions and `impl` methods of the same crate, including derived `==`;
+`esbmc::any_<type>()` returns a nondet value of that scalar type and
+`esbmc::assume` restricts it. Cargo projects, generic functions and impls,
+trait default methods, diverging user calls, constants holding references,
+subslices and range slicing, raw pointers, unsafe code, and
 formatted panic messages (including `assert_eq!` with a message) are not
 supported. `COVERAGE.md` records the feature matrix and Kani results.
 
@@ -50,8 +52,8 @@ done
 
 The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
 solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
-`x` and `y` must sum to 42; no particular pair is required. The enum constant must be
-rejected by the frontend, malformed source must produce a compiler diagnostic
+`x` and `y` must sum to 42; no particular pair is required. The constant holding a
+reference must be rejected by the frontend, malformed source must produce a compiler diagnostic
 without a verification verdict, and the successful loop must report an
 inductive-step solution rather than finish unwinding.
 

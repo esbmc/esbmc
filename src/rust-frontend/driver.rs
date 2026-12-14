@@ -439,6 +439,12 @@ struct Lower<'a, 'tcx> {
     body: &'a Body<'tcx>,
     locals: Vec<(usize, Option<usize>)>,
     arena: std::cell::RefCell<Arena>,
+    types: std::cell::RefCell<&'a mut Types<'tcx>>,
+    // Locals holding aggregate constants, numbered after the MIR locals, and
+    // the statements that build them before the statement that reads them.
+    temps: std::cell::RefCell<Vec<Local>>,
+    first_temp: usize,
+    pending: std::cell::RefCell<Vec<Statement>>,
 }
 // Marks a local that only carries panic-message data (see panic_metadata).
 const METADATA: usize = usize::MAX;
@@ -521,34 +527,71 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn operand(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
         match op {
             Operand::Copy(p) | Operand::Move(p) => Ok(self.local(*p)?),
+            // Named constants such as `i8::MIN` arrive unevaluated.
             Operand::Constant(c) => {
-                let ty = scalar(c.const_.ty()).ok_or_else(|| {
-                    format!(
-                        "unsupported Rust constant at {}",
-                        self.tcx.sess.source_map().span_to_diagnostic_string(c.span)
-                    )
-                })?;
-                let value = if ty == Type::Unit {
-                    0
-                } else {
-                    // Named constants such as `i8::MIN` arrive unevaluated.
-                    let env = ty::TypingEnv::fully_monomorphized();
-                    let v = c.const_.try_eval_scalar_int(self.tcx, env).ok_or_else(|| {
-                        format!(
-                            "unsupported Rust constant at {}",
-                            self.tcx.sess.source_map().span_to_diagnostic_string(c.span)
-                        )
-                    })?;
-                    v.to_bits(v.size()) as u64
-                };
-                Ok(FfiOperand {
-                    ty,
-                    value,
-                    ..Default::default()
-                })
+                let env = ty::TypingEnv::fully_monomorphized();
+                c.const_
+                    .eval(self.tcx, env, c.span)
+                    .ok()
+                    .and_then(|value| self.materialize(value, c.const_.ty()))
+                    .map_or_else(|| self.fail(c.span, "constant"), Ok)
             }
             _ => self.fail(self.body.span, "operand"),
         }
+    }
+    // A scalar constant is an operand; a tuple, struct, enum or array constant
+    // is built field by field into a fresh local. References are rejected.
+    fn materialize(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
+        if let Some(ty) = scalar(t) {
+            let value = match ty {
+                Type::Unit => 0,
+                _ => {
+                    let v = value.try_to_scalar_int()?;
+                    v.to_bits(v.size()) as u64
+                }
+            };
+            return Some(FfiOperand {
+                ty,
+                value,
+                ..Default::default()
+            });
+        }
+        let index = self.types.borrow_mut().index(self.tcx, t)?;
+        if self.types.borrow().list[index].kind == Type::Reference {
+            return None;
+        }
+        let parts = self
+            .tcx
+            .try_destructure_mir_constant_for_user_output(value, t)?;
+        let operands: Box<[FfiOperand]> = parts
+            .fields
+            .iter()
+            .map(|(v, ft)| self.materialize(*v, *ft))
+            .collect::<Option<Vec<_>>>()?
+            .into();
+        let temp = self.first_temp + self.temps.borrow().len();
+        self.temps.borrow_mut().push(Local {
+            ty: index,
+            name: format!("const#{temp}"),
+        });
+        self.pending.borrow_mut().push(Statement {
+            op: Op::Aggregate,
+            dst: self.slot(temp, vec![]),
+            operands: Slice::from_slice(&operands),
+            variant: parts.variant.map_or(0, |v| v.as_usize()),
+            ..Default::default()
+        });
+        self.arena.borrow_mut().operands.push(operands);
+        Some(self.slot(temp, vec![]))
+    }
+    // Moves the statements building constants read at line into stmts.
+    fn flush(&self, stmts: &mut Vec<Statement>, line: usize) {
+        stmts.extend(
+            self.pending
+                .take()
+                .into_iter()
+                .map(|s| Statement { line, ..s }),
+        );
     }
     // A promoted shared reference to a scalar constant (`&5`): the operand is
     // the pointee's value.
@@ -795,6 +838,10 @@ fn lower<'tcx>(
         body,
         locals,
         arena: Default::default(),
+        types: std::cell::RefCell::new(types),
+        temps: Default::default(),
+        first_temp: declarations.len(),
+        pending: Default::default(),
     };
     // The `AssertKind` variant each metadata local holds.
     let mut assert_kinds: Vec<Option<String>> = vec![None; body.local_decls.len()];
@@ -853,7 +900,7 @@ fn lower<'tcx>(
                             BinOp::MulWithOverflow => Op::CheckedMul,
                             _ => unreachable!(),
                         };
-                        stmts.push(Statement {
+                        let statement = Statement {
                             op,
                             dst: ctx.slot(dst, vec![]),
                             overflow,
@@ -861,11 +908,14 @@ fn lower<'tcx>(
                             rhs: ctx.operand(&args.1)?,
                             line,
                             ..Default::default()
-                        });
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(statement);
                     } else {
                         let mut statement = ctx.expr(rv, s.source_info.span)?;
                         statement.dst = ctx.local(*p)?;
                         statement.line = line;
+                        ctx.flush(&mut stmts, line);
                         stmts.push(statement);
                     }
                 }
@@ -1035,6 +1085,7 @@ fn lower<'tcx>(
             }
             _ => return ctx.fail(term.source_info.span, "terminator"),
         }
+        ctx.flush(&mut stmts, line);
         blocks.push(Block {
             statements: stmts,
             terminator: t,
@@ -1043,6 +1094,7 @@ fn lower<'tcx>(
             args: call_args,
         });
     }
+    declarations.extend(ctx.temps.into_inner());
     Ok(Function {
         name: tcx.def_path_str(def),
         arg_count: body.arg_count,
