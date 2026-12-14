@@ -51,7 +51,8 @@ enum class rust_opt : uint32_t
   bitxor_ = 26,
   neg = 27,
   not_ = 28,
-  checked_mul = 29
+  checked_mul = 29,
+  call = 30
 };
 
 template <typename T>
@@ -104,6 +105,9 @@ struct rust_terminatort
   rust_operandt arg;
   rust_textt message;
   rust_slicet<rust_switch_targett> targets;
+  rust_slicet<rust_operandt> args;
+  // Index into rust_mirt::functions.
+  size_t callee;
 };
 
 struct rust_blockt
@@ -112,10 +116,20 @@ struct rust_blockt
   rust_terminatort terminator;
 };
 
-struct rust_mirt
+// Locals follow MIR numbering: 0 is the return place, 1..=arg_count are the
+// parameters.
+struct rust_functiont
 {
+  rust_textt name;
+  size_t arg_count;
   rust_slicet<rust_localt> locals;
   rust_slicet<rust_blockt> blocks;
+};
+
+// functions[0] is the entry point.
+struct rust_mirt
+{
+  rust_slicet<rust_functiont> functions;
 };
 
 static_assert(
@@ -131,17 +145,23 @@ static_assert(
   sizeof(rust_switch_targett) == 16 &&
   offsetof(rust_switch_targett, target) == 8);
 static_assert(
-  sizeof(rust_terminatort) == 96 && offsetof(rust_terminatort, line) == 8 &&
+  sizeof(rust_terminatort) == 120 && offsetof(rust_terminatort, line) == 8 &&
   offsetof(rust_terminatort, dst) == 16 &&
   offsetof(rust_terminatort, target) == 24 &&
   offsetof(rust_terminatort, otherwise) == 32 &&
   offsetof(rust_terminatort, expected) == 40 &&
   offsetof(rust_terminatort, arg) == 48 &&
   offsetof(rust_terminatort, message) == 64 &&
-  offsetof(rust_terminatort, targets) == 80);
+  offsetof(rust_terminatort, targets) == 80 &&
+  offsetof(rust_terminatort, args) == 96 &&
+  offsetof(rust_terminatort, callee) == 112);
 static_assert(
-  sizeof(rust_blockt) == 112 && offsetof(rust_blockt, terminator) == 16);
-static_assert(sizeof(rust_mirt) == 32 && offsetof(rust_mirt, blocks) == 16);
+  sizeof(rust_blockt) == 136 && offsetof(rust_blockt, terminator) == 16);
+static_assert(
+  sizeof(rust_functiont) == 56 && offsetof(rust_functiont, arg_count) == 16 &&
+  offsetof(rust_functiont, locals) == 24 &&
+  offsetof(rust_functiont, blocks) == 40);
+static_assert(sizeof(rust_mirt) == 16);
 
 // MIR storage is borrowed only for the duration of the callback.
 using rust_mir_callbackt = void (*)(void *, const rust_mirt *) noexcept;

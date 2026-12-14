@@ -38,6 +38,12 @@ size_t index(size_t value, size_t bound)
   return value;
 }
 
+std::string
+local_id(const std::string &function, size_t local, const std::string &name)
+{
+  return function + "::" + std::to_string(local) + "@" + name;
+}
+
 bool is_signed(rust_typet kind)
 {
   switch (kind)
@@ -106,6 +112,9 @@ private:
   const rust_mirt &mir;
   const std::string &source;
   contextt &context;
+  std::vector<std::string> ids;
+  std::vector<type2tc> signatures;
+  std::string function_id;
   std::vector<localt> locals;
   size_t block_count = 0;
   std::vector<expr2tc> body;
@@ -119,6 +128,9 @@ private:
   void branch(size_t destination, const expr2tc &guard, size_t line);
   void statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
+  void call(const rust_terminatort &object);
+  void declare(const rust_functiont &input);
+  void function(size_t which);
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
@@ -302,7 +314,7 @@ locationt convertert::location(size_t line) const
     invalid("line out of range");
   locationt loc;
   loc.set_file(source);
-  loc.set_function("rust::main");
+  loc.set_function(function_id);
   loc.set_line(static_cast<unsigned>(line));
   return loc;
 }
@@ -349,12 +361,17 @@ void convertert::statement(const rust_statementt &object)
 void convertert::terminator(const rust_terminatort &object)
 {
   const auto op = object.op;
-  if (op == rust_opt::return_)
+  switch (op)
   {
-    body.push_back(code_return2tc(expr2tc(), location(object.line)));
+  case rust_opt::return_:
+  {
+    const auto &result = locals.front();
+    body.push_back(code_return2tc(
+      result.kind == rust_typet::unit ? expr2tc() : result.symbol,
+      location(object.line)));
     return;
   }
-  if (op == rust_opt::panic)
+  case rust_opt::panic:
   {
     auto loc = location(object.line);
     loc.user_provided(true);
@@ -363,7 +380,7 @@ void convertert::terminator(const rust_terminatort &object)
     body.push_back(code_assume2tc(gen_false_expr(), loc));
     return;
   }
-  if (op == rust_opt::switch_)
+  case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
     if (arg.second == rust_typet::unit)
@@ -380,12 +397,9 @@ void convertert::terminator(const rust_terminatort &object)
     branch(object.otherwise, gen_true_expr(), object.line);
     return;
   }
-  if (op == rust_opt::goto_)
-  {
-    branch(object.target, gen_true_expr(), object.line);
-    return;
-  }
-  if (op == rust_opt::nondet)
+  case rust_opt::goto_:
+    break;
+  case rust_opt::nondet:
   {
     const auto dst = index(object.dst, locals.size());
     if (locals[dst].kind == rust_typet::unit)
@@ -394,8 +408,10 @@ void convertert::terminator(const rust_terminatort &object)
       locals[dst].symbol,
       gen_nondet(locals[dst].symbol->type),
       location(object.line)));
+    break;
   }
-  else if (op == rust_opt::assert_ || op == rust_opt::assume)
+  case rust_opt::assert_:
+  case rust_opt::assume:
   {
     const auto arg = operand(object.arg);
     if (arg.second != rust_typet::boolean)
@@ -412,10 +428,41 @@ void convertert::terminator(const rust_terminatort &object)
       body.push_back(code_assert2tc(condition, loc));
     }
     body.push_back(code_assume2tc(condition, location(object.line)));
+    break;
   }
-  else
+  case rust_opt::call:
+    call(object);
+    break;
+  default:
     invalid("unknown terminator");
+  }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+void convertert::call(const rust_terminatort &object)
+{
+  const size_t callee = index(object.callee, mir.functions.size);
+  const auto &input = mir.functions.data[callee];
+  validate_slice(object.args);
+  if (object.args.size != input.arg_count)
+    invalid("argument count mismatch");
+  std::vector<expr2tc> args;
+  for (size_t i = 0; i < object.args.size; ++i)
+  {
+    const auto [arg, kind] = operand(object.args.data[i]);
+    if (kind != input.locals.data[i + 1].type)
+      invalid("argument type mismatch");
+    args.push_back(arg);
+  }
+  const auto &dst = locals[index(object.dst, locals.size())];
+  const auto result = input.locals.data[0].type;
+  if (dst.kind != result)
+    invalid("call result type mismatch");
+  body.push_back(code_function_call2tc(
+    result == rust_typet::unit ? expr2tc() : dst.symbol,
+    symbol2tc(signatures[callee], ids[callee]),
+    args,
+    location(object.line)));
 }
 
 void convertert::add_function_symbol(
@@ -434,42 +481,65 @@ void convertert::add_function_symbol(
     invalid("duplicate function symbol " + id);
 }
 
-void convertert::convert()
+void convertert::declare(const rust_functiont &input)
 {
-  validate_slice(mir.locals);
-  validate_slice(mir.blocks);
-  if (!mir.blocks.size)
+  validate_slice(input.locals);
+  validate_slice(input.blocks);
+  if (!input.blocks.size)
     invalid("expected nonempty blocks");
-
-  const type2tc fn_type = code_type2tc(
-    std::vector<type2tc>(), get_empty_type(), std::vector<irep_idt>(), false);
-  size_t n = 0;
-  for (size_t i = 0; i < mir.locals.size; ++i)
+  if (input.arg_count >= input.locals.size)
+    invalid("missing return place or parameter");
+  ids.push_back("rust::" + text(input.name));
+  std::vector<type2tc> parameters;
+  std::vector<irep_idt> names;
+  for (size_t i = 1; i <= input.arg_count; ++i)
   {
-    const auto &input = mir.locals.data[i];
-    const auto kind = input.type;
-    const auto name = text(input.name);
-    const auto local_type = type(kind);
-    const auto id = "rust::main::" + std::to_string(n++) + "@" + name;
+    const auto &local = input.locals.data[i];
+    parameters.push_back(type(local.type));
+    names.push_back(local_id(ids.back(), i, text(local.name)));
+  }
+  const auto result = input.locals.data[0].type;
+  signatures.push_back(code_type2tc(
+    parameters,
+    result == rust_typet::unit ? get_empty_type() : type(result),
+    names,
+    false));
+}
+
+void convertert::function(size_t which)
+{
+  const auto &input = mir.functions.data[which];
+  function_id = ids[which];
+  locals.clear();
+  body.clear();
+  for (size_t i = 0; i < input.locals.size; ++i)
+  {
+    const auto &local = input.locals.data[i];
+    const auto name = text(local.name);
+    const auto local_type = type(local.type);
+    const auto id = local_id(function_id, i, name);
     symbolt symbol;
     symbol.id = id;
     symbol.name = name.empty() ? id : name;
     symbol.mode = "C";
     symbol.module = "rust";
     symbol.lvalue = true;
+    symbol.is_parameter = i >= 1 && i <= input.arg_count;
     symbol.set_type(local_type);
     symbol.location.set_file(source);
-    symbol.location.set_function("rust::main");
+    symbol.location.set_function(function_id);
     if (context.move(symbol))
       invalid("duplicate local symbol");
-    locals.push_back({kind, symbol2tc(local_type, id)});
-    body.push_back(code_decl2tc(local_type, id));
+    locals.push_back({local.type, symbol2tc(local_type, id)});
+    // Symbolic execution declares parameters when it binds the arguments.
+    if (i == 0 || i > input.arg_count)
+      body.push_back(code_decl2tc(local_type, id));
   }
 
-  block_count = mir.blocks.size;
-  for (size_t i = 0; i < mir.blocks.size; ++i)
+  block_count = input.blocks.size;
+  for (size_t i = 0; i < input.blocks.size; ++i)
   {
-    const auto &block = mir.blocks.data[i];
+    const auto &block = input.blocks.data[i];
     validate_slice(block.statements);
     const auto loc = location(block.terminator.line);
     body.push_back(code_label2tc(
@@ -478,13 +548,27 @@ void convertert::convert()
       statement(block.statements.data[j]);
     terminator(block.terminator);
   }
-  add_function_symbol("rust::main", fn_type, code_block2tc(body));
+  add_function_symbol(function_id, signatures[which], code_block2tc(body));
+}
+
+void convertert::convert()
+{
+  validate_slice(mir.functions);
+  if (!mir.functions.size || mir.functions.data[0].arg_count)
+    invalid("expected an entry point without parameters");
+  for (size_t i = 0; i < mir.functions.size; ++i)
+    declare(mir.functions.data[i]);
+  for (size_t i = 0; i < mir.functions.size; ++i)
+    function(i);
   add_function_symbol(
     "__ESBMC_main",
-    fn_type,
+    code_type2tc(
+      std::vector<type2tc>(), get_empty_type(), std::vector<irep_idt>(), false),
     code_block2tc(
       std::vector<expr2tc>{code_function_call2tc(
-        expr2tc(), symbol2tc(fn_type, "rust::main"), std::vector<expr2tc>())}));
+        expr2tc(),
+        symbol2tc(signatures.front(), ids.front()),
+        std::vector<expr2tc>())}));
 }
 } // namespace
 

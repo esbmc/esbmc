@@ -22,10 +22,13 @@ limitations.
 | `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*`, `match_negative_*` | signed switch values are sign-extended constants |
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
-| user-defined function calls | none | rejected | `reject_function` | next increment |
+| calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
+| generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
+| diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | references, raw pointers, `unsafe` | none | rejected | | `--forbid=unsafe_code` |
 | tuples, structs, enums, arrays, slices, strings | none | rejected | `unsupported_tuple` | |
-| generics, traits, closures, `dyn` | none | rejected | | |
+| generics, traits, closures, function pointers, `dyn` | none | rejected | | |
+| core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
@@ -61,6 +64,12 @@ Main rejection causes: unsupported local types (243 harnesses: structs,
 arrays, references, `Box`/`Vec`, floats, atomics, 128-bit integers) and
 calls (20, mostly user-defined functions).
 
+The user-call increment (item 3 below) was measured with a narrower
+adaptation (files with exactly one harness and only `u8` `kani::any()`; 321
+files): `FunctionCall_ImplicitReturn` now verifies, and call rejections fell
+from 8 to 1. The table above predates it and has not been re-measured with
+both increments merged.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -69,11 +78,25 @@ calls (20, mostly user-defined functions).
    `usize`/`isize`, `*`, `/`, `%`, shifts, bitwise and unary operators with
    Rust's overflow, division-by-zero and shift-amount panics; `any_*` for
    every supported scalar. No IREP2 extension.
+3. User-defined function calls: the driver lowers the entry point and every
+   non-generic crate-local `fn` reachable from it; each becomes a function
+   symbol with typed parameters, called through `code_function_call2t`.
+   No IREP2 extension.
 
 ## Open limitations
 
 - 128-bit integers, `char` and floats are rejected.
-- Only `main` is lowered; any call other than the `esbmc` runtime and
-  constant-message panics is rejected.
+- Generic, associated (`impl`) and diverging user functions, closures and
+  function pointers are rejected.
+- Library calls other than the `esbmc` runtime and constant-message panics
+  are rejected.
+- Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a
+  nondet argument without bound and never terminates; `--unwind` is rejected
+  for Rust in that mode, so there is no way to bound it there.
+- The driver relies on parameters and `_0` never being split checked-arithmetic
+  tuples (they are scalars); the C++ side rejects a mismatch as an argument or
+  result type mismatch.
+- `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
+  through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;
   no fixture can observe it.
