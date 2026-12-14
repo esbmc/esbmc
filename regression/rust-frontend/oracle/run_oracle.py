@@ -59,6 +59,7 @@ KANI_UNWIND = {
     "recursion_pass": 12,
     "recursion_fail": 7,
 }
+ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
 KANI_FAILED = re.compile(r'^Failed Checks: (?P<msg>.*)\n File: "[^"]*", line (?P<line>\d+)', re.M)
 
@@ -96,6 +97,15 @@ def same_property(message, esbmc_message):
     is 3 but the index is 3`) to the property ESBMC names."""
     message = message.strip()
     return message == esbmc_message or message.startswith(esbmc_message + ": ")
+
+
+def same_kani_property(message, esbmc_message):
+    """Kani expands assert_eq!(a, b) to assert!(a == b), so its message names
+    the operands where rustc says `left == right`."""
+    cmp = ASSERT_CMP.match(esbmc_message)
+    if cmp and re.match(rf"assertion failed: .+ {cmp[1]} .+$", message.strip()):
+        return True
+    return same_property(message, esbmc_message)
 
 
 def parse_desc(path):
@@ -300,7 +310,7 @@ class Fixture:
         failed = KANI_FAILED.search(out)
         if not failed:
             return False, f"Kani FAILED without a failed check:\n{out[-2000:]}"
-        if int(failed["line"]) != line or not same_property(failed["msg"], msg):
+        if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")
         return True, f"Kani fails the same check at line {line}"
