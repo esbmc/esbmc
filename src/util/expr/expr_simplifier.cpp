@@ -3620,6 +3620,35 @@ expr2tc ashr2t::do_simplify() const
   return do_bit_munge_operation<ashr2t>(op, type, side_1, side_2);
 }
 
+/* Under --ir the solver does not fold a bitcast, so a frexp or ldexp that goes
+ * through the bits of a constant would stay symbolic. */
+static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
+{
+  const unsigned width = from->type->get_width();
+  if (
+    !config.options.get_bool_option("int-encoding") ||
+    type->get_width() != width || (width != 32 && width != 64))
+    return expr2tc();
+
+  if (is_constant_floatbv2t(from) && is_bv_type(type))
+  {
+    BigInt bits = to_constant_floatbv2t(from).value.pack();
+    if (is_signedbv_type(type) && bits >= BigInt::power2(width - 1))
+      bits -= BigInt::power2(width);
+    return constant_int2tc(type, bits);
+  }
+  if (is_constant_int2t(from) && is_floatbv_type(type))
+  {
+    BigInt bits = to_constant_int2t(from).value;
+    if (bits.is_negative())
+      bits += BigInt::power2(width);
+    ieee_floatt value(to_floatbv_type(type));
+    value.unpack(bits);
+    return constant_floatbv2tc(value);
+  }
+  return expr2tc();
+}
+
 expr2tc bitcast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -3650,6 +3679,9 @@ expr2tc bitcast2t::do_simplify() const
    * identify a pointer (#7855). */
   if (is_pointer_type(type) || is_pointer_type(from->type))
     return expr2tc();
+
+  if (expr2tc folded = fold_constant_bitcast(type, from); !is_nil_expr(folded))
+    return folded;
 
   // This should be fine, just use typecast
   if (

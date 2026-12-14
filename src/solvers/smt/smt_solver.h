@@ -951,6 +951,12 @@ public:
   smt_astt
   convert_int_mode_bitcast_to_bv(const expr2tc &from, const type2tc &to_type);
   smt_astt int_mode_fp_bits(const expr2tc &from);
+  smt_astt int_mode_fp_from_bits(expr2tc from, const floatbv_type2t &type);
+  smt_astt
+  int_mode_fresh_fp_bits(smt_astt fp, smt_astt nan, const floatbv_type2t &type);
+  /** The boolean that the unsigned integer `bits` of a float of `type` is the
+   *  encoding of a NaN. */
+  smt_astt int_mode_bits_are_nan(smt_astt bits, const floatbv_type2t &type);
   /** Flatten a pointer to the machine representation a bitcast reinterprets,
    *  and rebuild it from one; see the comment on the definitions in
    *  smt_bitcast.cpp. */
