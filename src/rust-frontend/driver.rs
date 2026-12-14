@@ -964,12 +964,8 @@ fn lower<'tcx>(
             blocks.push(Block {
                 statements: Vec::new(),
                 terminator: Terminator {
-                    op: Op::Assume,
+                    op: Op::Unreachable,
                     line: ctx.line(bb.terminator().source_info.span),
-                    arg: FfiOperand {
-                        ty: Type::Boolean,
-                        ..Default::default()
-                    },
                     ..Default::default()
                 },
                 message: String::new(),
@@ -1207,22 +1203,9 @@ fn lower<'tcx>(
                     }
                     // Intrinsics with a defined result: cold_path does
                     // nothing, likely and unlikely return their argument,
-                    // is_val_statically_known may always return false.
-                    ("core", _, _, Some(target))
-                        if matches!(
-                            tcx.intrinsic(id)
-                                .map(|i| i.name.as_str().to_owned())
-                                .as_deref(),
-                            Some(
-                                "cold_path"
-                                    | "likely"
-                                    | "unlikely"
-                                    | "is_val_statically_known"
-                                    | "saturating_add"
-                                    | "saturating_sub"
-                            )
-                        ) =>
-                    {
+                    // is_val_statically_known may always return false, and
+                    // saturating_add/sub clamp.
+                    ("core", _, _, Some(target)) if tcx.intrinsic(id).is_some() => {
                         let constant = |ty| FfiOperand {
                             ty,
                             ..Default::default()
@@ -1237,12 +1220,13 @@ fn lower<'tcx>(
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), constant(Type::Unit))
                             }
-                            (name @ ("saturating_add" | "saturating_sub"), [a, b]) => (
-                                if name == "saturating_add" {
-                                    Op::SaturatingAdd
-                                } else {
-                                    Op::SaturatingSub
-                                },
+                            ("saturating_add", [a, b]) => (
+                                Op::SaturatingAdd,
+                                ctx.operand(&a.node)?,
+                                ctx.operand(&b.node)?,
+                            ),
+                            ("saturating_sub", [a, b]) => (
+                                Op::SaturatingSub,
                                 ctx.operand(&a.node)?,
                                 ctx.operand(&b.node)?,
                             ),
