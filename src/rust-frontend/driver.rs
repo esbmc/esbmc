@@ -741,15 +741,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok(s)
     }
 }
-// Lowers the entry point and every crate-local function reachable from it;
-// the entry point comes first.
+// Lowers the entry point and every crate-local function instance reachable
+// from it; the entry point comes first. A generic function is lowered once
+// per instantiation, from its MIR with the instance's arguments substituted.
+// Each instance records the index of the function that first called it.
 fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
-    let mut ids = vec![entry];
+    let mut ids = vec![(ty::Instance::mono(tcx, entry), 0)];
     let mut types = Types::default();
     let mut functions = Vec::new();
     while functions.len() < ids.len() {
-        let id = ids[functions.len()];
-        let mut function = lower(tcx, id, &mut ids, &mut types)?;
+        let mut function = lower(tcx, functions.len(), &mut ids, &mut types)?;
         // def_path_str omits the disambiguator of same-named nested fns.
         if functions.iter().any(|f: &Function| f.name == function.name) {
             function.name = format!("{}#{}", function.name, functions.len());
@@ -760,11 +761,17 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
 }
 fn lower<'tcx>(
     tcx: TyCtxt<'tcx>,
-    def: DefId,
-    ids: &mut Vec<DefId>,
+    index: usize,
+    ids: &mut Vec<(ty::Instance<'tcx>, usize)>,
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
-    let body = tcx.optimized_mir(def);
+    let instance = ids[index].0;
+    let env = ty::TypingEnv::fully_monomorphized();
+    let body = &instance.instantiate_mir_and_normalize_erasing_regions(
+        tcx,
+        env,
+        ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone()),
+    );
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
         for s in &bb.statements {
@@ -937,6 +944,14 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
+            // Generic bodies drop their by-value parameters; the drop of a
+            // type without drop glue does nothing.
+            TerminatorKind::Drop { place, target, .. }
+                if !place.ty(&body.local_decls, tcx).ty.needs_drop(tcx, env) =>
+            {
+                t.op = Op::Goto;
+                t.target = target.as_usize();
+            }
             TerminatorKind::Unreachable => t.op = Op::Unreachable,
             TerminatorKind::SwitchInt { discr, targets } => {
                 t.op = Op::Switch;
@@ -991,11 +1006,11 @@ fn lower<'tcx>(
                 let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
-                // A trait method call resolves to the method of its impl.
-                let env = ty::TypingEnv::fully_monomorphized();
+                // A trait method call resolves to the method of its impl, or
+                // to the trait's default method.
                 let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
-                    Ok(Some(instance)) => match instance.def {
-                        ty::InstanceKind::Item(def) if def.is_local() => Some(def),
+                    Ok(Some(callee)) => match callee.def {
+                        ty::InstanceKind::Item(def) if def.is_local() => Some(callee),
                         _ => None,
                     },
                     _ => None,
@@ -1005,26 +1020,39 @@ fn lower<'tcx>(
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
                     _ if id.is_local() || resolved.is_some() => {
-                        let id = match resolved {
-                            Some(def)
-                                if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
-                                    && tcx.generics_of(def).count() == 0 =>
+                        let callee = match resolved {
+                            Some(callee)
+                                if matches!(
+                                    tcx.def_kind(callee.def_id()),
+                                    DefKind::Fn | DefKind::AssocFn
+                                ) =>
                             {
-                                def
+                                callee
                             }
                             _ => {
                                 return ctx
                                     .fail(term.source_info.span, "generic or associated call")
                             }
                         };
+                        let known = ids.iter().position(|(f, _)| *f == callee);
+                        // A new instance of a function on its own call chain
+                        // may instantiate without bound, and rustc's
+                        // collector only rejects that at codegen.
+                        let mut caller = Some(index);
+                        while let (None, Some(i)) = (known, caller) {
+                            if ids[i].0.def_id() == callee.def_id() {
+                                return ctx.fail(term.source_info.span, "polymorphic recursion");
+                            }
+                            caller = (i != 0).then(|| ids[i].1);
+                        }
                         let Some(target) = target else {
                             return ctx.fail(term.source_info.span, "diverging call");
                         };
                         t.op = Op::Call;
                         t.dst = ctx.local(*destination)?;
                         t.target = target.as_usize();
-                        t.callee = ids.iter().position(|f| *f == id).unwrap_or_else(|| {
-                            ids.push(id);
+                        t.callee = known.unwrap_or_else(|| {
+                            ids.push((callee, index));
                             ids.len() - 1
                         });
                         call_args = args
@@ -1096,7 +1124,7 @@ fn lower<'tcx>(
     }
     declarations.extend(ctx.temps.into_inner());
     Ok(Function {
-        name: tcx.def_path_str(def),
+        name: tcx.def_path_str_with_args(instance.def_id(), instance.args),
         arg_count: body.arg_count,
         locals: declarations,
         blocks,
