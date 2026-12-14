@@ -15,6 +15,7 @@
 #include <util/lang/python_types.h>
 #include <util/irep/std_code.h>
 
+#include <array>
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -1028,8 +1029,9 @@ typet python_converter::infer_attr_type_from_usage(
   // imported class such as an operational model's (`clf.coef_ =
   // np.array(...)`). A store is probed in its own module, where its names
   // resolve.
-  for (const nlohmann::json *module :
-       {ast_json, entry_ast_ != ast_json ? entry_ast_ : nullptr})
+  const std::array<const nlohmann::json *, 2> store_modules{
+    ast_json, entry_ast_ != ast_json ? entry_ast_ : nullptr};
+  for (const nlohmann::json *module : store_modules)
   {
     if (!module)
       continue;
@@ -1221,22 +1223,31 @@ typet python_converter::infer_attr_type_from_usage(
   // unified across all functions so conflicting assignments collapse to
   // any_type() — same soundness rule as the module/method scans. Runs last
   // because it rebuilds var_to_class, which the fallbacks above still rely on.
+  // As for the module-level stores, the entry module's functions are scanned
+  // too, in that module: they set an imported class's attributes.
   {
     typet fn_unified;
-    for (const auto &fn : module_body)
+    for (const nlohmann::json *module : store_modules)
     {
-      if (
-        !fn.is_object() || fn.value("_type", "") != "FunctionDef" ||
-        !fn.contains("body") || !fn["body"].is_array())
+      if (!module)
         continue;
-      populate_var_map(fn["body"]);
-      typet r = scan(fn["body"], is_instance);
-      if (unset(r))
-        continue;
-      if (unset(fn_unified))
-        fn_unified = r;
-      else if (fn_unified != r)
-        return typet();
+      for (const auto &fn : (*module)["body"])
+      {
+        if (
+          !fn.is_object() || fn.value("_type", "") != "FunctionDef" ||
+          !fn.contains("body") || !fn["body"].is_array())
+          continue;
+        const typet r = with_ast(module, [&]() {
+          populate_var_map(fn["body"]);
+          return scan(fn["body"], is_instance);
+        });
+        if (unset(r))
+          continue;
+        if (unset(fn_unified))
+          fn_unified = r;
+        else if (fn_unified != r)
+          return typet();
+      }
     }
     if (!unset(fn_unified))
       return fn_unified;

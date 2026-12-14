@@ -24,6 +24,8 @@ regression/python/sklearn_fit_fail
 regression/python/sklearn_linear_bounds
 regression/python/sklearn_linear_bounds_fail
 regression/python/sklearn_linear_coef_2d_fail
+regression/python/sklearn_linear_coef_in_function
+regression/python/sklearn_linear_coef_in_function_fail
 regression/python/sklearn_linear_empty
 regression/python/sklearn_linear_empty_fail
 regression/python/sklearn_linear_float_coef
