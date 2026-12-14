@@ -1,4 +1,5 @@
 #include <iostream> /* std::cout */
+#include <tuple>
 #include <solvers/smt/fp/ir_ieee_conv.h>
 #include <z3_conv.h>
 
@@ -265,10 +266,19 @@ smt_astt z3_convt::overflow_arith(const expr2tc &expr)
   const expr2tc &op1 = *overflow.operand->get_sub_expr(0);
   const expr2tc &op2 = *overflow.operand->get_sub_expr(1);
 
+  // Before 4.8.15, Z3 folds bvsmul_no_overflow on numerals as if they were
+  // unsigned, so -3 * 5 overflows (Z3 commit 2551631, Z3 issue #5797).
+  static const bool z3_folds_smul_correctly = [] {
+    unsigned major, minor, build, revision;
+    Z3_get_version(&major, &minor, &build, &revision);
+    return std::tie(major, minor, build) >= std::make_tuple(4u, 8u, 15u);
+  }();
+
   // Z3's predicates avoid the generic check's double-width multiplier (#9222).
   if (
     int_encoding || !is_mul2t(overflow.operand) || !is_bv_type(op1) ||
-    op1->type != op2->type)
+    op1->type != op2->type ||
+    (is_signedbv_type(op1) && !z3_folds_smul_correctly))
     return smt_solver_baset::overflow_arith(expr);
 
   const z3::expr &a = to_solver_smt_ast<z3_smt_ast>(convert_ast(op1))->a;
