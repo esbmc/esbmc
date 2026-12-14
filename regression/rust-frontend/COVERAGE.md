@@ -12,6 +12,7 @@ limitations.
 | `i8`-`i64` locals | `signedbv_type2t` | supported | `signed_*`, `cast_signed_*` | constants arrive as two's-complement bits and are sign-extended |
 | `usize`, `isize` | 64-bit `unsignedbv_type2t`/`signedbv_type2t` | supported | `mul_pass` | driver asserts a 64-bit host; rustc targets the host |
 | `i128`, `u128`, `char`, floats | none | rejected | `unsupported_i128` | `unsupported Rust local type` |
+| `f32`, `f64` locals, arithmetic, comparisons and `as` casts | | in progress (this PR) | | |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
 | `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
 | `<<`, `>>` | `shl2t`, `ashr2t` (signed), `lshr2t` (unsigned) | supported | `shift_*`, `shift_right_overflow_fail` | amount is masked to `rhs mod BITS` as MIR defines; rustc's `rhs < BITS` assert precedes it |
