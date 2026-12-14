@@ -12,7 +12,8 @@ mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 patterns), constant references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, `assert_eq!` and `assert_ne!`, and calls to free functions,
 `impl` methods and trait default methods of the same crate, generic ones
-lowered once per instantiation, including derived `==`, closures called
+lowered once per instantiation, including derived `==`, `PartialOrd` and
+`Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
 as `Fn` bounds), and calls into

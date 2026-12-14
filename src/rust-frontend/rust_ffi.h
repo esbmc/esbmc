@@ -75,10 +75,12 @@ enum class rust_opt : uint32_t
   unchecked_mul = 40,
   saturating_add = 41,
   saturating_sub = 42,
+  // Ordering of two integers.
+  cmp = 43,
   // The address of the function the statement's variant indexes.
-  function_address = 43,
+  function_address = 44,
   // A call through the fn pointer in arg.
-  call_indirect = 44
+  call_indirect = 45
 };
 
 template <typename T>

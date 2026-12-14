@@ -26,7 +26,6 @@ limitations.
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | calls to `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn is lowered (generic ones per instance, see below); `self`, `&self`, `&mut self` are ordinary parameters |
-| derived `PartialOrd` (`<` on a struct) | none | rejected | | core's `PartialOrd` impls for integers use `BinOp::Cmp`, rejected as a binary operation |
 | calls to generic crate-local functions (type, const and lifetime parameters), methods of generic impls, trait default methods, associated consts of a generic `T` | one function symbol per `ty::Instance`, lowered from its MIR instantiated with the instance's arguments; called through `code_function_call2t` like a non-generic fn; a `Drop` of a type without drop glue is a `code_goto2t` | supported | `generic_*`, `trait_default_*` | each instance is typed after substitution (`head::<i8>` returns a signed char, `generic_fn_fail`); trait calls inside a generic body resolve per instance (`generic_bound_pass`); drop flags are kept as ordinary locals |
 | dropping a value with drop glue, polymorphic recursion | none | rejected | `unsupported_generic_drop`, `unsupported_generic_recursion` | `unsupported Rust terminator` / `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
@@ -44,7 +43,9 @@ limitations.
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`), calls through a pointer to a diverging fn, `dyn` | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant`, `unsupported_diverging_fn_pointer` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant` / `diverging call`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
-| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `BinOp::Cmp` (`Ord::cmp` on integers), `assume(UbChecks)` | none | rejected | `unsupported_core_cmp`, `unsupported_slice` | `unsupported Rust call` / `binary operation` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
+| `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
+| `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | its `assert!(min <= max)` has a formatted message: `unsupported Rust local type` in core |
+| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
@@ -353,11 +354,29 @@ runs to a nondet `u32` and needs Kani's `#[kani::unwind(10)]` with
 harnesses call float methods (`abs`, `is_nan`, `sqrt`, `to_bits`) and stay
 rejected as library calls.
 
-The function-pointer increment (item 18 below), same `oracle/adapt_kani.py`
+The three-way comparison increment (item 18 below), same
+`oracle/adapt_kani.py` (791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 2 at a time; master (`f7749a84f`, floats merged) against
+this PR, with only the frontend sources swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 65 (8.2%) | 66 (8.3%) |
+| verdict differs (see the core-calls increment) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 206 (26.0%) | 205 (25.9%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New match: `Cast/main` (`(left as u8).cmp(&0) == Ordering::Equal`). No
+other harness changes outcome; Kani's suite has few `Ord`/`PartialOrd`
+harnesses that avoid other Kani APIs.
+
+The function-pointer increment (item 19 below), same `oracle/adapt_kani.py`
 (791 harnesses, 317 files dropped), Z3 (Bitwuzla could not be built in this
 run: its CaDiCaL download was refused), 60 s and 6 GB each, 2 at a time;
-master (`f7749a84f`, floats merged) against this PR, with only the frontend
-sources swapped between the two runs:
+master (`f7749a84f`, floats merged, before three-way comparison) against
+this PR, with only the frontend sources swapped between the two runs; not
+re-measured with three-way comparison merged:
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
@@ -536,7 +555,15 @@ changed line were each reported as disagreements.
     rejected. No IREP2 extension. The 5 new verdict fixtures agree with native
     execution and with Kani (5/5, Bitwuzla and Z3 counterexamples).
 
-18. Function pointers: `fn(A) -> R` is a type-table kind lowered to a pointer
+18. Three-way comparison: MIR `BinOp::Cmp` builds the `Ordering` enum
+    value from an `if2t` over `lessthan2t`/`equality2t` of the operands, so
+    `Ord::cmp` and `partial_cmp` on integers, derived `PartialOrd` and `Ord`
+    and `Ordering` methods lower through core's MIR. No IREP2 extension. The
+    5 new verdict fixtures agree with native execution (Bitwuzla and Z3
+    counterexamples; 65536 exhaustive inputs for `derive_ord_pass`) and
+    with Kani (5/5).
+
+19. Function pointers: `fn(A) -> R` is a type-table kind lowered to a pointer
     to a `code_type2t`; a fn item is the zero-sized unit; `ReifyFnPointer`
     takes the address of the resolved instance (crate-local, generic or core),
     a call through a pointer dereferences it, and rustc's `FnPtrShim` (a fn
@@ -561,7 +588,8 @@ changed line were each reported as disagreements.
   as a library call; references to statics and to non-scalar constants are
   rejected.
 
-- 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected. Float
+- 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected.
+  `Ord::clamp` is rejected at its formatted `assert!` (`unsupported_ord_clamp`). Float
   methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
   rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
   once `to_bits` or a transmute is supported.

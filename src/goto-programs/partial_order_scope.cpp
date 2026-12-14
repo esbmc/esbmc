@@ -625,17 +625,12 @@ private:
     if (is_nil_expr(e))
       return true;
 
-    // Symex resolves the pointer to the global, or to the element of a global
-    // array, when it is locked.
-    if (is_address_of2t(e) && is_mutex_type(to_address_of2t(e).ptr_obj->type))
-    {
-      expr2tc obj = to_address_of2t(e).ptr_obj;
-      bool ok = true;
-      for (; ok && is_index2t(obj); obj = to_index2t(obj).source_value)
-        ok = check_expr(to_index2t(obj).index);
-      if (!ok || is_symbol2t(obj))
-        return ok;
-    }
+    // Symex resolves the pointer to the global, or to an element or field of
+    // one, when it is locked.
+    if (
+      is_address_of2t(e) && is_mutex_type(to_address_of2t(e).ptr_obj->type) &&
+      is_symbol2t(root_of(e)))
+      return check_indices(to_address_of2t(e).ptr_obj);
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");
@@ -654,6 +649,15 @@ private:
         ok = check_expr(op);
     });
     return ok;
+  }
+
+  /// Checks the indices that locate \p part, not the object they index.
+  bool check_indices(const expr2tc &part) const
+  {
+    if (is_index2t(part))
+      return check_expr(to_index2t(part).index) &&
+             check_indices(to_index2t(part).source_value);
+    return !is_member2t(part) || check_indices(to_member2t(part).source_value);
   }
 
   /// A write through it would escape the pointer's value set.
@@ -722,19 +726,24 @@ private:
 };
 } // namespace
 
-bool is_partial_order_type(const type2tc &t)
+bool is_partial_order_type(const type2tc &t, bool locks)
 {
   if (is_array_type(t))
-    return is_partial_order_type(to_array_type(t).subtype);
+    return is_partial_order_type(to_array_type(t).subtype, locks);
   // The operational model's sync objects are ordered by LOCK and UNLOCK
-  // events, not by their fields.
+  // events, not by their fields. In a global struct they are fields that
+  // only the model writes, and a lock names its own object (#10990).
   if (is_struct_type(t))
   {
     const struct_type2t &s = to_struct_type(t);
     return s.name.as_string().find("pthread_") == std::string::npos &&
            std::all_of(
-             s.members.begin(), s.members.end(), [](const type2tc &m) {
-               return is_partial_order_type(m);
+             s.members.begin(), s.members.end(), [locks](const type2tc &m) {
+               return is_partial_order_type(m, locks) ||
+                      (locks && (is_mutex_type(m) ||
+                                 (is_struct_type(m) &&
+                                  to_struct_type(m).name.as_string().find(
+                                    "pthread_cond_t") != std::string::npos)));
              });
   }
   return is_bv_type(t) || is_bool_type(t) || is_fixedbv_type(t) ||
@@ -743,7 +752,7 @@ bool is_partial_order_type(const type2tc &t)
 
 bool is_partial_order_global_type(const type2tc &t)
 {
-  return is_pointer_type(t) || is_partial_order_type(t);
+  return is_pointer_type(t) || is_partial_order_type(t, true);
 }
 
 std::map<irep_idt, std::vector<expr2tc>> partial_order_pointer_values(
