@@ -243,6 +243,12 @@ public:
   std::string
   diagnose_contract_target(const std::string &function_name, bool for_replace);
 
+  /// \brief Extract ensures clauses from function body
+  /// \param function_body Function goto program
+  /// \return Ensures expression (conjunction of all ensures), or true_exprt()
+  /// if none
+  expr2tc extract_ensures_from_body(const goto_programt &function_body);
+
 private:
   goto_functionst &goto_functions;
   contextt &context;
@@ -337,12 +343,6 @@ private:
   /// \return Requires expression (conjunction of all requires), or true_exprt()
   /// if none
   expr2tc extract_requires_from_body(const goto_programt &function_body);
-
-  /// \brief Extract ensures clauses from function body
-  /// \param function_body Function goto program
-  /// \return Ensures expression (conjunction of all ensures), or true_exprt()
-  /// if none
-  expr2tc extract_ensures_from_body(const goto_programt &function_body);
 
   /// \brief Extract assigns clause from function body
   /// \param function_body Function goto program

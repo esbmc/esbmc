@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract poly_reduce --summarize-loops-by-ensures
+^Summarised 1 loop\(s\) from their function.s ensures$
+^VERIFICATION SUCCESSFUL$
