@@ -199,6 +199,27 @@ New matches: `Enum/niche_many_variants/{check_niche_data_ful,check_niche_no_fiel
 `check_niche_zst_struct` and `PhantomData/phantom_data` now stop at a later
 library or generic call.
 
+The aggregate-constants increment (item 11 below) commits that adaptation as
+`oracle/adapt_kani.py`. Run on the current `tests/kani` it yields 724
+harnesses (384 dropped), so master (`impl` methods merged, `a995ed6ba`) was
+re-measured with it, Z3, 60 s and 6 GB each, 2 at a time:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 44 (6.1%) | 46 (6.4%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 228 (31.5%) | 226 (31.2%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+New matches: `CodegenStatic/struct/simple_struct` and
+`Structs/const_struct_layout_order`. Before the methods merge, 12 frontend
+rejections still stopped at a constant: borrows of aggregate constants fed
+to `PartialEq` (`&Some(3)` in `Array/array_init/*`, `&EnumSingle::MySingle`
+in `Enum/variants_single_len_1_fields_arbitrary_*`), statics
+(`Static/table_of_pairs*`), a float (`FunctionCall_NoRet-NoParam`) and a
+`u128` (`CodegenConstValue/u128`).
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -295,11 +316,10 @@ changed line were each reported as disagreements.
 11. Aggregate constants: every MIR constant is evaluated by rustc; a scalar
     stays an operand, and a tuple, struct, enum or array is destructured by
     rustc and built bottom-up into fresh locals with the existing aggregate
-    statement, so no FFI or C++ change. No IREP2 extension. Fixture oracle on
-    the branch (99 fixtures, 67 with a verdict, Z3 counterexamples): native
-    67/67, Kani 67/67. Two fixtures added after review
-    (`const_discriminant_fail`, `const_loop_fail`) bring it to 101 fixtures;
-    all 6 new verdict fixtures agree with native execution and Kani (6/6).
+    statement, so no FFI or C++ change. No IREP2 extension. Fixture oracle
+    after merging the methods increment (108 fixtures, 73 with a verdict, Z3
+    counterexamples): native 73/73, Kani 73/73, including the 6 new verdict
+    fixtures.
 
 ## Open limitations
 
