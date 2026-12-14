@@ -23,7 +23,9 @@ enum class rust_typet : uint32_t
   struct_ = 12,
   array = 13,
   enum_ = 14,
-  slice = 15
+  slice = 15,
+  f32 = 16,
+  f64 = 17
 };
 
 enum class rust_opt : uint32_t
