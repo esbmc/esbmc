@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: p.y == a
+^VERIFICATION FAILED$

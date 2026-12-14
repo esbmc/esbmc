@@ -19,7 +19,7 @@ use rustc_middle::{
 };
 
 struct Driver {
-    result: Option<Result<Vec<Function>, String>>,
+    result: Option<Result<(Vec<Function>, Vec<TypeInfo>), String>>,
 }
 impl Callbacks for Driver {
     fn after_analysis(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
@@ -51,6 +51,9 @@ enum Type {
     I16 = 7,
     I32 = 8,
     I64 = 9,
+    Reference = 10,
+    Tuple = 11,
+    Struct = 12,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -88,6 +91,7 @@ enum Op {
     CheckedMul = 29,
     Call = 30,
     Ref = 31,
+    Aggregate = 32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -95,6 +99,10 @@ struct Slice<T> {
     data: *const T,
     size: usize,
 }
+// A Slice points into storage owned by the same Function or Arena, which
+// moves with it.
+unsafe impl<T: Sync> Send for Slice<T> {}
+unsafe impl<T: Sync> Sync for Slice<T> {}
 impl<T> Default for Slice<T> {
     fn default() -> Self {
         Self {
@@ -117,24 +125,33 @@ struct FfiOperand {
     ty: Type,
     is_local: u32,
     value: u64,
-    deref: u32,
+    projection: Slice<u32>,
+}
+// Mirrors rust_deref in rust_ffi.h.
+const DEREF: u32 = u32::MAX;
+#[repr(C)]
+struct FfiType {
+    kind: Type,
+    pointee: usize,
+    name: Slice<u8>,
+    fields: Slice<usize>,
+    field_names: Slice<Slice<u8>>,
 }
 #[repr(C)]
 struct FfiLocal {
-    ty: Type,
-    references: u32,
+    ty: usize,
     name: Slice<u8>,
 }
 #[repr(C)]
 #[derive(Default)]
 struct Statement {
     op: Op,
-    dst_deref: u32,
     line: usize,
-    dst: usize,
+    dst: FfiOperand,
     overflow: usize,
     lhs: FfiOperand,
     rhs: FfiOperand,
+    operands: Slice<FfiOperand>,
 }
 #[repr(C)]
 struct SwitchTarget {
@@ -145,9 +162,8 @@ struct SwitchTarget {
 #[derive(Default)]
 struct Terminator {
     op: Op,
-    dst_deref: u32,
     line: usize,
-    dst: usize,
+    dst: FfiOperand,
     target: usize,
     otherwise: usize,
     expected: u32,
@@ -157,9 +173,8 @@ struct Terminator {
 #[repr(C)]
 struct FfiTerminator {
     op: Op,
-    dst_deref: u32,
     line: usize,
-    dst: usize,
+    dst: FfiOperand,
     target: usize,
     otherwise: usize,
     expected: u32,
@@ -184,36 +199,38 @@ struct FfiFunction {
 #[repr(C)]
 struct FfiMir {
     functions: Slice<FfiFunction>,
+    types: Slice<FfiType>,
 }
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{offset_of, size_of};
-    assert!(size_of::<FfiOperand>() == 24 && offset_of!(FfiOperand, deref) == 16);
+    assert!(size_of::<FfiType>() == 64 && offset_of!(FfiType, pointee) == 8);
+    assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
+    assert!(offset_of!(FfiType, field_names) == 48);
+    assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
-    assert!(offset_of!(FfiLocal, references) == 4);
-    assert!(size_of::<Statement>() == 80 && offset_of!(Statement, dst_deref) == 4);
-    assert!(offset_of!(Statement, line) == 8 && offset_of!(Statement, dst) == 16);
-    assert!(offset_of!(Statement, overflow) == 24 && offset_of!(Statement, lhs) == 32);
-    assert!(offset_of!(Statement, rhs) == 56);
+    assert!(size_of::<Statement>() == 136 && offset_of!(Statement, line) == 8);
+    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 48);
+    assert!(offset_of!(Statement, lhs) == 56 && offset_of!(Statement, rhs) == 88);
+    assert!(offset_of!(Statement, operands) == 120);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 128 && offset_of!(FfiTerminator, dst_deref) == 4);
+    assert!(size_of::<FfiTerminator>() == 160);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
-    assert!(offset_of!(FfiTerminator, target) == 24);
-    assert!(offset_of!(FfiTerminator, otherwise) == 32);
-    assert!(offset_of!(FfiTerminator, expected) == 40);
-    assert!(offset_of!(FfiTerminator, arg) == 48);
-    assert!(offset_of!(FfiTerminator, message) == 72);
-    assert!(offset_of!(FfiTerminator, targets) == 88);
-    assert!(offset_of!(FfiTerminator, args) == 104 && offset_of!(FfiTerminator, callee) == 120);
-    assert!(size_of::<FfiBlock>() == 144 && offset_of!(FfiBlock, terminator) == 16);
+    assert!(offset_of!(FfiTerminator, target) == 48);
+    assert!(offset_of!(FfiTerminator, otherwise) == 56);
+    assert!(offset_of!(FfiTerminator, expected) == 64);
+    assert!(offset_of!(FfiTerminator, arg) == 72);
+    assert!(offset_of!(FfiTerminator, message) == 104);
+    assert!(offset_of!(FfiTerminator, targets) == 120);
+    assert!(offset_of!(FfiTerminator, args) == 136 && offset_of!(FfiTerminator, callee) == 152);
+    assert!(size_of::<FfiBlock>() == 176 && offset_of!(FfiBlock, terminator) == 16);
     assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
     assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
-    assert!(size_of::<FfiMir>() == 16);
+    assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, types) == 16);
 };
 struct Local {
-    ty: Type,
-    references: u32,
+    ty: usize,
     name: String,
 }
 struct Block {
@@ -223,11 +240,33 @@ struct Block {
     targets: Vec<SwitchTarget>,
     args: Vec<FfiOperand>,
 }
+// Projections and aggregate operands that the FFI statements point into.
+#[derive(Default)]
+struct Arena {
+    projections: Vec<Box<[u32]>>,
+    operands: Vec<Box<[FfiOperand]>>,
+}
 struct Function {
     name: String,
     arg_count: usize,
     locals: Vec<Local>,
     blocks: Vec<Block>,
+    _arena: Arena,
+}
+#[derive(Default)]
+struct TypeInfo {
+    kind: Type,
+    pointee: usize,
+    name: String,
+    fields: Vec<usize>,
+    field_names: Vec<String>,
+}
+// Types used by locals, each after the types it refers to.
+#[derive(Default)]
+struct Types<'tcx> {
+    list: Vec<TypeInfo>,
+    ids: std::collections::HashMap<Ty<'tcx>, usize>,
+    visiting: Vec<Ty<'tcx>>,
 }
 
 // rustc targets the host, and CMake admits only 64-bit hosts.
@@ -248,17 +287,73 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         _ => None,
     }
 }
-// A shared or mutable borrow of a scalar, possibly nested, with its depth.
-fn local_type(t: Ty<'_>) -> Option<(Type, u32)> {
-    match t.kind() {
-        ty::Ref(_, inner, _) => local_type(*inner).map(|(s, n)| (s, n + 1)),
-        _ => scalar(t).map(|s| (s, 0)),
+impl<'tcx> Types<'tcx> {
+    // None for a type the frontend cannot represent, including recursive ones.
+    fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
+        if let Some(&i) = self.ids.get(&t) {
+            return Some(i);
+        }
+        if self.visiting.contains(&t) {
+            return None;
+        }
+        self.visiting.push(t);
+        let info = self.info(tcx, t);
+        self.visiting.pop();
+        self.list.push(info?);
+        self.ids.insert(t, self.list.len() - 1);
+        Some(self.list.len() - 1)
+    }
+    fn info(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<TypeInfo> {
+        if let Some(kind) = scalar(t) {
+            return Some(TypeInfo {
+                kind,
+                ..Default::default()
+            });
+        }
+        let (kind, fields): (_, Vec<(String, Ty<'tcx>)>) = match t.kind() {
+            ty::Ref(_, inner, _) => {
+                return Some(TypeInfo {
+                    kind: Type::Reference,
+                    pointee: self.index(tcx, *inner)?,
+                    ..Default::default()
+                })
+            }
+            ty::Tuple(ts) => (
+                Type::Tuple,
+                ts.iter()
+                    .enumerate()
+                    .map(|(i, f)| (i.to_string(), f))
+                    .collect(),
+            ),
+            // Field types are not normalized: one naming an associated type
+            // stays an alias, which is rejected.
+            ty::Adt(def, args) if def.is_struct() => (
+                Type::Struct,
+                def.non_enum_variant()
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.to_string(), f.ty(tcx, args)))
+                    .collect(),
+            ),
+            _ => return None,
+        };
+        let mut info = TypeInfo {
+            kind,
+            name: t.to_string(),
+            ..Default::default()
+        };
+        for (name, ty) in fields {
+            info.fields.push(self.index(tcx, ty)?);
+            info.field_names.push(name);
+        }
+        Some(info)
     }
 }
 struct Lower<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
     locals: Vec<(usize, Option<usize>)>,
+    arena: std::cell::RefCell<Arena>,
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
@@ -271,23 +366,39 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.tcx.sess.source_map().span_to_diagnostic_string(span)
         ))
     }
-    // Returns the local and how many times it is dereferenced.
-    fn place(&self, p: Place<'tcx>) -> Result<(usize, u32), String> {
+    // Returns the local and its projection.
+    fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<u32>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
-        match p.projection.as_slice() {
-            [ProjectionElem::Field(field, _)] if overflow.is_some() && field.as_usize() == 0 => {
-                Ok((id, 0))
-            }
-            [ProjectionElem::Field(field, _)] if overflow.is_some() && field.as_usize() == 1 => {
-                Ok((overflow.unwrap(), 0))
-            }
-            elems
-                if overflow.is_none()
-                    && elems.iter().all(|e| matches!(e, ProjectionElem::Deref)) =>
-            {
-                Ok((id, elems.len() as u32))
-            }
-            _ => self.fail(self.body.local_decls[p.local].source_info.span, "place"),
+        let span = self.body.local_decls[p.local].source_info.span;
+        if let Some(overflow) = overflow {
+            return match p.projection.as_slice() {
+                [ProjectionElem::Field(field, _)] if field.as_usize() == 0 => Ok((id, vec![])),
+                [ProjectionElem::Field(field, _)] if field.as_usize() == 1 => {
+                    Ok((overflow, vec![]))
+                }
+                _ => self.fail(span, "place"),
+            };
+        }
+        let projection = p
+            .projection
+            .iter()
+            .map(|e| match e {
+                ProjectionElem::Deref => Ok(DEREF),
+                ProjectionElem::Field(field, _) => Ok(field.as_u32()),
+                _ => self.fail(span, "place"),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((id, projection))
+    }
+    fn slot(&self, id: usize, projection: Vec<u32>) -> FfiOperand {
+        let projection: Box<[u32]> = projection.into();
+        let slice = Slice::from_slice(&projection);
+        self.arena.borrow_mut().projections.push(projection);
+        FfiOperand {
+            is_local: 1,
+            value: id as u64,
+            projection: slice,
+            ..Default::default()
         }
     }
     fn operand(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
@@ -323,13 +434,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
     }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
-        let (id, deref) = self.place(p)?;
-        Ok(FfiOperand {
-            is_local: 1,
-            value: id as u64,
-            deref,
-            ..Default::default()
-        })
+        let (id, projection) = self.place(p)?;
+        Ok(self.slot(id, projection))
     }
     fn expr(&self, rv: &Rvalue<'tcx>, span: rustc_span::Span) -> Result<Statement, String> {
         let mut s = Statement::default();
@@ -369,6 +475,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
+            Rvalue::Aggregate(kind, fields) => {
+                let ok = match **kind {
+                    AggregateKind::Tuple => true,
+                    AggregateKind::Adt(def, _, _, None, None) => self.tcx.adt_def(def).is_struct(),
+                    _ => false,
+                };
+                if !ok {
+                    return self.fail(span, "aggregate");
+                }
+                s.op = Op::Aggregate;
+                let operands: Box<[FfiOperand]> = fields
+                    .iter()
+                    .map(|f| self.operand(f))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into();
+                s.operands = Slice::from_slice(&operands);
+                self.arena.borrow_mut().operands.push(operands);
+            }
             Rvalue::UnaryOp(op, o) => {
                 s.op = match op {
                     UnOp::Neg => Op::Neg,
@@ -384,21 +508,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
 }
 // Lowers the entry point and every crate-local function reachable from it;
 // the entry point comes first.
-fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Vec<Function>, String> {
+fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
     let mut ids = vec![entry];
+    let mut types = Types::default();
     let mut functions = Vec::new();
     while functions.len() < ids.len() {
         let id = ids[functions.len()];
-        let mut function = lower(tcx, id, &mut ids)?;
+        let mut function = lower(tcx, id, &mut ids, &mut types)?;
         // def_path_str omits the disambiguator of same-named nested fns.
         if functions.iter().any(|f: &Function| f.name == function.name) {
             function.name = format!("{}#{}", function.name, functions.len());
         }
         functions.push(function);
     }
-    Ok(functions)
+    Ok((functions, types.list))
 }
-fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Function, String> {
+fn lower<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: DefId,
+    ids: &mut Vec<DefId>,
+    types: &mut Types<'tcx>,
+) -> Result<Function, String> {
     let body = tcx.optimized_mir(def);
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
@@ -431,14 +561,14 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
         let (t, split) = if checked[i] {
             match decl.ty.kind() {
                 ty::Tuple(ts) if ts.len() == 2 && scalar(ts[1]) == Some(Type::Boolean) => {
-                    (scalar(ts[0]).map(|s| (s, 0)), true)
+                    (types.index(tcx, ts[0]), true)
                 }
                 _ => (None, false),
             }
         } else {
-            (local_type(decl.ty), false)
+            (types.index(tcx, decl.ty), false)
         };
-        let (t, references) = t.ok_or_else(|| {
+        let t = t.ok_or_else(|| {
             format!(
                 "unsupported Rust local type at {}",
                 tcx.sess
@@ -449,14 +579,12 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
         let id = declarations.len();
         declarations.push(Local {
             ty: t,
-            references,
             name: names[i].clone().unwrap_or_else(|| format!("_{i}")),
         });
         let overflow = if split {
             let n = declarations.len();
             declarations.push(Local {
-                ty: Type::Boolean,
-                references: 0,
+                ty: types.index(tcx, tcx.types.bool).unwrap(),
                 name: format!("_{i}_overflow"),
             });
             Some(n)
@@ -465,7 +593,12 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
         };
         locals.push((id, overflow));
     }
-    let ctx = Lower { tcx, body, locals };
+    let ctx = Lower {
+        tcx,
+        body,
+        locals,
+        arena: Default::default(),
+    };
     let mut blocks = Vec::new();
     for bb in body.basic_blocks.iter() {
         let mut stmts = Vec::new();
@@ -498,16 +631,16 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                         };
                         stmts.push(Statement {
                             op,
-                            dst,
+                            dst: ctx.slot(dst, vec![]),
                             overflow,
                             lhs: ctx.operand(&args.0)?,
                             rhs: ctx.operand(&args.1)?,
                             line,
-                            dst_deref: 0,
+                            ..Default::default()
                         });
                     } else {
                         let mut statement = ctx.expr(rv, s.source_info.span)?;
-                        (statement.dst, statement.dst_deref) = ctx.place(*p)?;
+                        statement.dst = ctx.local(*p)?;
                         statement.line = line;
                         stmts.push(statement);
                     }
@@ -594,7 +727,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                             return ctx.fail(term.source_info.span, "diverging call");
                         };
                         t.op = Op::Call;
-                        (t.dst, t.dst_deref) = ctx.place(*destination)?;
+                        t.dst = ctx.local(*destination)?;
                         t.target = target.as_usize();
                         t.callee = ids.iter().position(|f| *f == id).unwrap_or_else(|| {
                             ids.push(id);
@@ -607,7 +740,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
                     }
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
-                        (t.dst, t.dst_deref) = ctx.place(*destination)?;
+                        t.dst = ctx.local(*destination)?;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {
@@ -653,6 +786,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, ids: &mut Vec<DefId>) -> Result<Fu
         arg_count: body.arg_count,
         locals: declarations,
         blocks,
+        _arena: ctx.arena.into_inner(),
     })
 }
 
@@ -696,7 +830,7 @@ unsafe extern "C" fn esbmc_rust_compile(
         let mut driver = Driver { result: None };
         rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&rustc_args, &mut driver))
             .map_err(|_| "Rust compilation failed")?;
-        let mir = driver.result.ok_or("unsupported Rust compilation")??;
+        let (mir, types) = driver.result.ok_or("unsupported Rust compilation")??;
         let locals: Vec<Vec<_>> = mir
             .iter()
             .map(|f| {
@@ -704,7 +838,6 @@ unsafe extern "C" fn esbmc_rust_compile(
                     .iter()
                     .map(|l| FfiLocal {
                         ty: l.ty,
-                        references: l.references,
                         name: Slice::from_slice(l.name.as_bytes()),
                     })
                     .collect()
@@ -721,7 +854,6 @@ unsafe extern "C" fn esbmc_rust_compile(
                             statements: Slice::from_slice(&b.statements),
                             terminator: FfiTerminator {
                                 op: t.op,
-                                dst_deref: t.dst_deref,
                                 line: t.line,
                                 dst: t.dst,
                                 target: t.target,
@@ -748,8 +880,29 @@ unsafe extern "C" fn esbmc_rust_compile(
                 blocks: Slice::from_slice(b),
             })
             .collect();
+        let field_names: Vec<Vec<_>> = types
+            .iter()
+            .map(|t| {
+                t.field_names
+                    .iter()
+                    .map(|n| Slice::from_slice(n.as_bytes()))
+                    .collect()
+            })
+            .collect();
+        let ffi_types: Vec<_> = types
+            .iter()
+            .zip(&field_names)
+            .map(|(t, names)| FfiType {
+                kind: t.kind,
+                pointee: t.pointee,
+                name: Slice::from_slice(t.name.as_bytes()),
+                fields: Slice::from_slice(&t.fields),
+                field_names: Slice::from_slice(names),
+            })
+            .collect();
         let ffi = FfiMir {
             functions: Slice::from_slice(&functions),
+            types: Slice::from_slice(&ffi_types),
         };
         unsafe { callback.unwrap()(user, &ffi) };
         Ok(())

@@ -17,7 +17,10 @@ enum class rust_typet : uint32_t
   i8 = 6,
   i16 = 7,
   i32 = 8,
-  i64 = 9
+  i64 = 9,
+  reference = 10,
+  tuple = 11,
+  struct_ = 12
 };
 
 enum class rust_opt : uint32_t
@@ -53,7 +56,8 @@ enum class rust_opt : uint32_t
   not_ = 28,
   checked_mul = 29,
   call = 30,
-  ref = 31
+  ref = 31,
+  aggregate = 32
 };
 
 template <typename T>
@@ -65,33 +69,47 @@ struct rust_slicet
 
 using rust_textt = rust_slicet<char>;
 
-// A local operand uses value as an index and is dereferenced deref times; its
-// type comes from the local table.
+// A reference has a pointee; a tuple or struct has fields. Field and pointee
+// indices refer to earlier entries of rust_mirt::types.
+struct rust_type_infot
+{
+  rust_typet kind;
+  size_t pointee;
+  rust_textt name;
+  rust_slicet<size_t> fields;
+  rust_slicet<rust_textt> field_names;
+};
+
+// A projection element is a field index, or rust_deref.
+constexpr uint32_t rust_deref = UINT32_MAX;
+
+// A local operand uses value as an index and applies projection to it; its
+// type comes from the local table. A constant has a scalar type.
 struct rust_operandt
 {
   rust_typet type;
   uint32_t is_local;
   uint64_t value;
-  uint32_t deref;
+  rust_slicet<uint32_t> projection;
 };
 
-// A reference local has the scalar type behind its `references` borrows.
+// type indexes rust_mirt::types.
 struct rust_localt
 {
-  rust_typet type;
-  uint32_t references;
+  size_t type;
   rust_textt name;
 };
 
 struct rust_statementt
 {
   rust_opt op;
-  uint32_t dst_deref;
   size_t line;
-  size_t dst;
+  rust_operandt dst;
   size_t overflow;
   rust_operandt lhs;
   rust_operandt rhs;
+  // Fields of an aggregate, in declaration order.
+  rust_slicet<rust_operandt> operands;
 };
 
 struct rust_switch_targett
@@ -103,9 +121,8 @@ struct rust_switch_targett
 struct rust_terminatort
 {
   rust_opt op;
-  uint32_t dst_deref;
   size_t line;
-  size_t dst;
+  rust_operandt dst;
   size_t target;
   size_t otherwise;
   uint32_t expected;
@@ -137,43 +154,47 @@ struct rust_functiont
 struct rust_mirt
 {
   rust_slicet<rust_functiont> functions;
+  rust_slicet<rust_type_infot> types;
 };
 
 static_assert(
-  sizeof(rust_operandt) == 24 && offsetof(rust_operandt, is_local) == 4 &&
-  offsetof(rust_operandt, value) == 8 && offsetof(rust_operandt, deref) == 16);
+  sizeof(rust_type_infot) == 64 && offsetof(rust_type_infot, pointee) == 8 &&
+  offsetof(rust_type_infot, name) == 16 &&
+  offsetof(rust_type_infot, fields) == 32 &&
+  offsetof(rust_type_infot, field_names) == 48);
 static_assert(
-  sizeof(rust_localt) == 24 && offsetof(rust_localt, references) == 4 &&
-  offsetof(rust_localt, name) == 8);
+  sizeof(rust_operandt) == 32 && offsetof(rust_operandt, is_local) == 4 &&
+  offsetof(rust_operandt, value) == 8 &&
+  offsetof(rust_operandt, projection) == 16);
+static_assert(sizeof(rust_localt) == 24 && offsetof(rust_localt, name) == 8);
 static_assert(
-  sizeof(rust_statementt) == 80 && offsetof(rust_statementt, dst_deref) == 4 &&
-  offsetof(rust_statementt, line) == 8 &&
+  sizeof(rust_statementt) == 136 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&
-  offsetof(rust_statementt, overflow) == 24 &&
-  offsetof(rust_statementt, lhs) == 32 && offsetof(rust_statementt, rhs) == 56);
+  offsetof(rust_statementt, overflow) == 48 &&
+  offsetof(rust_statementt, lhs) == 56 &&
+  offsetof(rust_statementt, rhs) == 88 &&
+  offsetof(rust_statementt, operands) == 120);
 static_assert(
   sizeof(rust_switch_targett) == 16 &&
   offsetof(rust_switch_targett, target) == 8);
 static_assert(
-  sizeof(rust_terminatort) == 128 &&
-  offsetof(rust_terminatort, dst_deref) == 4 &&
-  offsetof(rust_terminatort, line) == 8 &&
+  sizeof(rust_terminatort) == 160 && offsetof(rust_terminatort, line) == 8 &&
   offsetof(rust_terminatort, dst) == 16 &&
-  offsetof(rust_terminatort, target) == 24 &&
-  offsetof(rust_terminatort, otherwise) == 32 &&
-  offsetof(rust_terminatort, expected) == 40 &&
-  offsetof(rust_terminatort, arg) == 48 &&
-  offsetof(rust_terminatort, message) == 72 &&
-  offsetof(rust_terminatort, targets) == 88 &&
-  offsetof(rust_terminatort, args) == 104 &&
-  offsetof(rust_terminatort, callee) == 120);
+  offsetof(rust_terminatort, target) == 48 &&
+  offsetof(rust_terminatort, otherwise) == 56 &&
+  offsetof(rust_terminatort, expected) == 64 &&
+  offsetof(rust_terminatort, arg) == 72 &&
+  offsetof(rust_terminatort, message) == 104 &&
+  offsetof(rust_terminatort, targets) == 120 &&
+  offsetof(rust_terminatort, args) == 136 &&
+  offsetof(rust_terminatort, callee) == 152);
 static_assert(
-  sizeof(rust_blockt) == 144 && offsetof(rust_blockt, terminator) == 16);
+  sizeof(rust_blockt) == 176 && offsetof(rust_blockt, terminator) == 16);
 static_assert(
   sizeof(rust_functiont) == 56 && offsetof(rust_functiont, arg_count) == 16 &&
   offsetof(rust_functiont, locals) == 24 &&
   offsetof(rust_functiont, blocks) == 40);
-static_assert(sizeof(rust_mirt) == 16);
+static_assert(sizeof(rust_mirt) == 32 && offsetof(rust_mirt, types) == 16);
 
 // MIR storage is borrowed only for the duration of the callback.
 using rust_mir_callbackt = void (*)(void *, const rust_mirt *) noexcept;
