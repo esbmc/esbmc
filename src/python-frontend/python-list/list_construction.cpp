@@ -2,6 +2,12 @@
 
 using namespace python_expr;
 
+// A nil type migrates as the empty type, which fails every scalar test.
+static type2tc scalar_probe_type(const typet &t)
+{
+  return t.is_nil() ? get_empty_type() : migrate_type(t);
+}
+
 element_type_registry &python_list::elem_types()
 {
   return converter_.get_element_type_registry();
@@ -513,7 +519,8 @@ exprt python_list::handle_symbolic_range(
   // a function whose return type stayed unresolved, github_4525), fall back
   // to the empty list this path produced before rather than building a
   // malformed subtraction.
-  if (!elem_type.is_signedbv() && !elem_type.is_unsignedbv())
+  const type2tc elem_type2 = scalar_probe_type(elem_type);
+  if (!is_signedbv_type(elem_type2) && !is_unsignedbv_type(elem_type2))
     return builder.get();
   exprt start = has_start
                   ? build_typecast(converter.get_expr(range_args[0]), elem_type)

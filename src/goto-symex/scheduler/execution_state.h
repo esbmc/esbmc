@@ -616,6 +616,11 @@ public:
    *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
 
+  /** --partial-order: one footprint per read event of \p object, which
+   *  \p parts of it are read in one statement. */
+  std::vector<expr2tc>
+  read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
+
   /** --partial-order: the element of the array \p pointee, or the field of
    *  the struct \p pointee, that \p root, a dereference of its type, names
    *  by its pointer's offset, or nil. */

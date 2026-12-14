@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust local type at .*main\.rs:2:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -26,22 +26,24 @@ limitations.
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | calls to `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn is lowered (generic ones per instance, see below); `self`, `&self`, `&mut self` are ordinary parameters |
-| derived `!=`, `PartialOrd`, `Clone`, `Default`, derived `PartialEq` on enums with payloads | none | rejected | `unsupported_derive_ne` | `unsupported Rust call` (core body, e.g. `PartialEq::ne`, `<&u8 as PartialEq>::eq`) |
+| derived `PartialOrd` (`<` on a struct) | none | rejected | | core's `PartialOrd` impls for integers use `BinOp::Cmp`, rejected as a binary operation |
 | calls to generic crate-local functions (type, const and lifetime parameters), methods of generic impls, trait default methods, associated consts of a generic `T` | one function symbol per `ty::Instance`, lowered from its MIR instantiated with the instance's arguments; called through `code_function_call2t` like a non-generic fn; a `Drop` of a type without drop glue is a `code_goto2t` | supported | `generic_*`, `trait_default_*` | each instance is typed after substitution (`head::<i8>` returns a signed char, `generic_fn_fail`); trait calls inside a generic body resolve per instance (`generic_bound_pass`); drop flags are kept as ordinary locals |
-| generic calls into core/std (`a + b` on `T: Add`, `PartialOrd` on `T`), dropping a value with drop glue, polymorphic recursion | none | rejected | `unsupported_generic_core_trait`, `unsupported_generic_drop`, `unsupported_generic_recursion` | `unsupported Rust call` / `terminator` / `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
+| dropping a value with drop glue, polymorphic recursion | none | rejected | `unsupported_generic_drop`, `unsupported_generic_recursion` | `unsupported Rust terminator` / `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
-| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust call` |
+| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
-| `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
-| generics, traits, closures, function pointers, `dyn` | none | rejected | | |
-| core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
+| closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
+| function pointers, closures coerced to `fn`, fn items passed as `F: Fn` (rustc's `FnPtrShim`), `dyn` | none | rejected | `unsupported_fn_pointer`, `unsupported_fn_item_as_closure` | `unsupported Rust local type` / `constant` |
+| calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
+| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `BinOp::Cmp` (`Ord::cmp` on integers), `assume(UbChecks)` | none | rejected | `unsupported_core_cmp`, `unsupported_slice` | `unsupported Rust call` / `binary operation` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
@@ -286,7 +288,50 @@ Kani's generic harnesses mostly use `kani::any()` on a generic `T`, other
 Kani APIs, or core trait calls on `T` (`T: PartialEq`, `T: Add`), which stay
 rejected as library calls.
 
-The floats increment (item 16 below) adds `f32|f64` to the scalars
+The closures increment (item 15 below), same script, Bitwuzla, 60 s and 6 GB
+each, 2 at a time; master (`8fa155153`, generic calls merged) against this
+PR, with only the driver library swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 53 (7.3%) | 53 (7.3%) |
+| verdict differs | 3 (0.4%) | 3 (0.4%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 218 (30.1%) | 218 (30.1%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+No harness changes outcome. The three `Closure/*` harnesses the frontend
+rejects now get past their closures and stop at slice iteration
+(`fn_mut_closure`), a `Vec` (`main`) and a fn item passed as `F: Fn`
+(`tupled_closure`).
+
+The core-calls increment (item 16 below), same `oracle/adapt_kani.py`
+(724 harnesses, 384 dropped), Z3 (Bitwuzla could not be built in this run),
+60 s and 6 GB each, 2 at a time; master (`8fa155153`, generic calls merged, before closures, which changed no
+harness's outcome) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 53 (7.3%) | 63 (8.7%) |
+| verdict differs | 3 (0.4%) | 8 (1.1%) |
+| resource-limited | 4 (0.6%) | 6 (0.8%) |
+| rejected by the frontend | 218 (30.1%) | 201 (27.8%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+New matches: `Assert/bool_ref/check_assert_with_reg`,
+`AssociatedTypes/associated_types/check_fn_convert`,
+`Enum/variants_single_len_1_fields_arbitrary_{1,2}`,
+`ForbidUnstableFeatures/check_add`, `Invariants/niche_opt`,
+`Loops/loop_free`, `MemReplace/main`, `ProjectionElem/ConstantIndex` and
+`Uninit/fallback_intrinsic/integer_max_min`. The five new differences are
+`Array/array_init/{init_array_of_non_copystruct,init_array_of_repr_c_struct,init_array_of_struct,init_double_array,init_option}`:
+they get past `PartialEq` on their array elements and reach the alignment
+false failure under open limitations (`[Some(4u8); 6]` puts the `isize`
+discriminant of element 1 at offset 9). The two new resource-limited
+harnesses are `BitwiseShiftOperators/shift_neg_vals/{check_shr,sheck_shl}`,
+which now stop at the 60 s limit instead of a library call.
+
+The floats increment (item 17 below) adds `f32|f64` to the scalars
 `oracle/adapt_kani.py` rewrites, so master (`57532cd62`) was re-measured with
 the new script; the current Kani checkout yields 791 harnesses (317 files
 dropped). Bitwuzla, 60 s and 6 GB each, 2 at a time, only the frontend
@@ -433,7 +478,33 @@ changed line were each reported as disagreements.
     with native execution (8/8, Bitwuzla and Z3 counterexamples) and with Kani
     (8/8).
 
-16. Floats: `f32` and `f64` lower to `floatbv_type2t`; arithmetic to the
+15. Closures: the type table carries a closure as a struct of its upvars, a
+    closure aggregate builds it, and a call that resolves to a crate-local
+    closure body untuples its argument tuple; `FnOnce::call_once` on a
+    `Fn`/`FnMut` closure calls the body on a fresh `&mut` to the closure
+    instead of rustc's shim. Struct names that collide (a closure prints
+    without its parent's generic arguments), enum payloads included, get a
+    `#<index>` suffix. No C++
+    or IREP2 change. The 5 new verdict fixtures agree with native execution
+    (5/5, Bitwuzla and Z3 counterexamples) and with Kani (5/5). Kani suite
+    matches stay at 53 of 724.
+
+16. Calls into core: a call that resolves to a core function whose MIR
+    rustc exports is lowered from that MIR like a crate-local function,
+    once per crate call into core, and every location in it reports that
+    call's line (as `#[track_caller]` panics do natively). Unchecked
+    arithmetic becomes an asserted no-overflow op, `saturating_add`/`sub`
+    an `if2t` on `overflow2t`, cleanup blocks are unreachable under
+    `-Cpanic=abort`, and `Option::unwrap`'s panic is its constant message.
+    No IREP2 extension. The 8 new or changed verdict fixtures agree with
+    native execution (8/8; 65536 exhaustive inputs each for
+    `core_int_methods_pass` and `core_signed_methods_pass`, Z3
+    counterexamples) and with Kani's verdicts (8/8). On
+    `core_unwrap_line_fail` and `generic_core_trait_fail` Kani reports the
+    failing check inside core (`option.rs`, `arith.rs`) while the native
+    panic and ESBMC report the crate's line.
+
+17. Floats: `f32` and `f64` lower to `floatbv_type2t`; arithmetic to the
     `ieee_*` operators rounded to nearest-even, and `as` from float to integer
     to a saturating `if2t` chain over a truncating `typecast2t`. Float `%` is
     rejected. No IREP2 extension. The 5 new verdict fixtures agree with native
@@ -466,19 +537,25 @@ changed line were each reported as disagreements.
   `is_empty`, `==`), `&str`, statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.
-- Diverging user functions, closures and function pointers are rejected.
+- Diverging user functions and function pointers are rejected; so are fn
+  items passed where an `F: Fn` is expected and closures coerced to `fn`.
   Generic code is lowered only where every call resolves to a crate-local
-  body: core trait methods on a generic `T` (`+`, `==`, `<` through
-  `Add`/`PartialEq`/`PartialOrd`), dropping a value with drop glue, and any
-  new instance of a function already on its discovery chain (polymorphic
-  recursion, but also finite cases) are rejected. Derived traits other than
-  `PartialEq::eq` on structs and fieldless enums call core bodies and are
-  rejected.
+  body or a core body with exported MIR: dropping a value with drop glue
+  and any new instance of a function already on its discovery chain
+  (polymorphic recursion, but also finite cases) are rejected. The check
+  compares definitions, so two calls into the same core function through
+  different instances on one chain are also rejected.
 - No limit bounds the size of instance argument types: a chain of distinct
   generic functions each wrapping its argument in a pair grows type names
   exponentially and can exhaust memory before any rejection.
-- Library calls other than the `esbmc` runtime and constant-message panics
-  are rejected.
+- Library calls are lowered only into `core`, from the MIR rustc exports
+  (generic, `#[inline]` and small functions); std and alloc, core functions
+  without MIR other than `Option::unwrap`'s panic, and intrinsics other than
+  `cold_path`, `likely`, `unlikely`, `is_val_statically_known` and
+  `saturating_add`/`saturating_sub` are rejected. A core body that tests
+  its `ub_checks()` preconditions (`UbChecks`) is rejected, not checked.
+- A core function is lowered once per crate call into core, so a program
+  calling one core helper from many lines grows with each call site.
 - Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a
   nondet argument without bound and never terminates; `--unwind` is rejected
   for Rust in that mode, so there is no way to bound it there.
