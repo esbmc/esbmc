@@ -92,14 +92,12 @@ shift(rust_opt op, const expr2tc &value, const expr2tc &amount, bool arithmetic)
   return lshr2tc(t, value, masked);
 }
 
-// A value of a pointer type has kind `reference`; its IREP2 type tells the
-// pointee.
-constexpr rust_typet reference = static_cast<rust_typet>(~0u);
+constexpr rust_typet reference = rust_typet::reference;
 
+// type indexes rust_mirt::types.
 struct localt
 {
-  rust_typet scalar;
-  uint32_t references;
+  size_t type;
   expr2tc symbol;
 };
 
@@ -120,13 +118,17 @@ private:
   std::vector<std::string> ids;
   std::vector<type2tc> signatures;
   std::string function_id;
+  std::vector<type2tc> types;
   std::vector<localt> locals;
   size_t block_count = 0;
   std::vector<expr2tc> body;
 
   type2tc type(rust_typet kind) const;
-  type2tc type(const rust_localt &local) const;
-  std::pair<expr2tc, rust_typet> place(size_t local, uint32_t deref) const;
+  void declare_types();
+  size_t type_index(size_t value) const;
+  rust_typet kind(size_t type) const;
+  std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
+  expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   std::pair<expr2tc, rust_typet>
@@ -168,33 +170,108 @@ type2tc convertert::type(rust_typet kind) const
     return signedbv_type2tc(32);
   case rust_typet::i64:
     return signedbv_type2tc(64);
+  case rust_typet::reference:
+  case rust_typet::tuple:
+  case rust_typet::struct_:
+    break;
   }
   invalid("unknown scalar type");
 }
 
-type2tc convertert::type(const rust_localt &local) const
+// Rust tuples and structs both become IREP2 structs; tuple fields are named
+// by position.
+void convertert::declare_types()
 {
-  type2tc t = type(local.type);
-  for (uint32_t i = 0; i < local.references; ++i)
-    t = pointer_type2tc(t);
-  return t;
+  validate_slice(mir.types);
+  for (size_t i = 0; i < mir.types.size; ++i)
+  {
+    const auto &info = mir.types.data[i];
+    if (info.kind == reference)
+    {
+      types.push_back(pointer_type2tc(types[index(info.pointee, i)]));
+      continue;
+    }
+    if (info.kind != rust_typet::tuple && info.kind != rust_typet::struct_)
+    {
+      types.push_back(type(info.kind));
+      continue;
+    }
+    validate_slice(info.fields);
+    validate_slice(info.field_names);
+    if (info.fields.size != info.field_names.size)
+      invalid("field name count mismatch");
+    std::vector<type2tc> members;
+    std::vector<irep_idt> names;
+    for (size_t j = 0; j < info.fields.size; ++j)
+    {
+      members.push_back(types[index(info.fields.data[j], i)]);
+      names.push_back(text(info.field_names.data[j]));
+    }
+    types.push_back(
+      struct_type2tc(members, names, names, "tag-" + text(info.name)));
+  }
 }
 
-rust_typet kind(const rust_localt &local)
+size_t convertert::type_index(size_t value) const
 {
-  return local.references ? reference : local.type;
+  return index(value, types.size());
 }
 
-std::pair<expr2tc, rust_typet>
-convertert::place(size_t local, uint32_t deref) const
+rust_typet convertert::kind(size_t type) const
 {
-  const auto &value = locals[index(local, locals.size())];
-  if (deref > value.references)
-    invalid("dereference of a non-reference");
-  expr2tc result = value.symbol;
-  for (uint32_t i = 0; i < deref; ++i)
-    result = dereference2tc(to_pointer_type(result->type).subtype, result);
-  return {result, deref == value.references ? value.scalar : reference};
+  return mir.types.data[type].kind;
+}
+
+// Applies the projection of a local operand: a dereference or a field.
+std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
+{
+  if (value.is_local != 1)
+    invalid("place must be a local");
+  const auto &local = locals[index(value.value, locals.size())];
+  validate_slice(value.projection);
+  expr2tc result = local.symbol;
+  size_t type = local.type;
+  for (size_t i = 0; i < value.projection.size; ++i)
+  {
+    const auto &info = mir.types.data[type];
+    const uint32_t element = value.projection.data[i];
+    if (element == rust_deref && info.kind == reference)
+    {
+      type = info.pointee;
+      result = dereference2tc(types[type], result);
+    }
+    else if (
+      element != rust_deref &&
+      (info.kind == rust_typet::tuple || info.kind == rust_typet::struct_))
+    {
+      type = info.fields.data[index(element, info.fields.size)];
+      result =
+        member2tc(types[type], result, text(info.field_names.data[element]));
+    }
+    else
+      invalid("projection does not match the type");
+  }
+  return {result, type};
+}
+
+expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  validate_slice(value.operands);
+  if (
+    (info.kind != rust_typet::tuple && info.kind != rust_typet::struct_) ||
+    value.operands.size != info.fields.size)
+    invalid("aggregate does not match the type");
+  std::vector<expr2tc> members;
+  for (size_t i = 0; i < value.operands.size; ++i)
+  {
+    const auto [member, member_kind] = operand(value.operands.data[i]);
+    const size_t field = info.fields.data[i];
+    if (member_kind != kind(field) || member->type != types[field])
+      invalid("aggregate field type mismatch");
+    members.push_back(member);
+  }
+  return constant_struct2tc(types[type], members);
 }
 
 // MIR passes integer constants as their two's-complement bits.
@@ -225,12 +302,11 @@ convertert::operand(const rust_operandt &value) const
     invalid("invalid operand tag");
   if (value.is_local)
   {
-    if (value.value >= locals.size())
-      invalid("local index out of range");
-    return place(static_cast<size_t>(value.value), value.deref);
+    const auto [result, type] = place(value);
+    return {result, kind(type)};
   }
-  if (value.deref)
-    invalid("dereference of a constant");
+  if (value.projection.size)
+    invalid("projection of a constant");
   return {constant(value.type, value.value), value.type};
 }
 
@@ -322,9 +398,7 @@ std::pair<expr2tc, rust_typet> convertert::expression(
       invalid("borrow of a constant");
     return {address_of2tc(lhs->type, lhs), reference};
   case rust_opt::cast:
-    if (
-      kind == rust_typet::unit || kind == reference ||
-      destination == rust_typet::unit || destination == boolean)
+    if ((kind != boolean && !is_integer(kind)) || !is_integer(destination))
       invalid("unsupported cast");
     return {typecast2tc(type(destination), lhs), destination};
   case rust_opt::shl:
@@ -368,10 +442,11 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
 
 void convertert::statement(const rust_statementt &object)
 {
-  const auto [dst, dst_kind] = place(object.dst, object.dst_deref);
+  const auto [dst, dst_type] = place(object.dst);
+  const rust_typet dst_kind = kind(dst_type);
   const auto loc = location(object.line);
   rust_statementt value = object;
-  std::pair<expr2tc, rust_typet> overflow;
+  const localt *overflow = nullptr;
   switch (object.op)
   {
   case rust_opt::checked_add:
@@ -387,14 +462,17 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   if (value.op != object.op)
-    overflow = place(object.overflow, 0);
-  const auto [rhs, kind] = expression(value, dst_kind);
+    overflow = &locals[index(object.overflow, locals.size())];
+  const auto [rhs, rhs_kind] =
+    value.op == rust_opt::aggregate
+      ? std::pair{aggregate(value, dst_type), dst_kind}
+      : expression(value, dst_kind);
   if (
-    kind != dst_kind || rhs->type != dst->type ||
-    (overflow.first && overflow.second != rust_typet::boolean))
+    rhs_kind != dst_kind || rhs->type != dst->type ||
+    (overflow && kind(overflow->type) != rust_typet::boolean))
     invalid("assignment type mismatch");
-  if (overflow.first)
-    body.push_back(code_assign2tc(overflow.first, overflow2tc(rhs), loc));
+  if (overflow)
+    body.push_back(code_assign2tc(overflow->symbol, overflow2tc(rhs), loc));
   body.push_back(code_assign2tc(dst, rhs, loc));
 }
 
@@ -405,9 +483,10 @@ void convertert::terminator(const rust_terminatort &object)
   {
   case rust_opt::return_:
   {
-    const auto [result, kind] = place(0, 0);
+    const auto &result = locals.front();
     body.push_back(code_return2tc(
-      kind == rust_typet::unit ? expr2tc() : result, location(object.line)));
+      kind(result.type) == rust_typet::unit ? expr2tc() : result.symbol,
+      location(object.line)));
     return;
   }
   case rust_opt::panic:
@@ -422,8 +501,8 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
-    if (arg.second == rust_typet::unit || arg.second == reference)
-      invalid("unit or reference switch");
+    if (arg.second != rust_typet::boolean && !is_integer(arg.second))
+      invalid("switch on a non-scalar");
     validate_slice(object.targets);
     for (size_t i = 0; i < object.targets.size; ++i)
     {
@@ -440,9 +519,9 @@ void convertert::terminator(const rust_terminatort &object)
     break;
   case rust_opt::nondet:
   {
-    const auto [dst, kind] = place(object.dst, object.dst_deref);
-    if (kind == rust_typet::unit || kind == reference)
-      invalid("nondet unit or reference");
+    const auto [dst, type] = place(object.dst);
+    if (kind(type) != rust_typet::boolean && !is_integer(kind(type)))
+      invalid("nondet of a non-scalar");
     body.push_back(
       code_assign2tc(dst, gen_nondet(dst->type), location(object.line)));
     break;
@@ -487,17 +566,16 @@ void convertert::call(const rust_terminatort &object)
   for (size_t i = 0; i < object.args.size; ++i)
   {
     const auto [arg, arg_kind] = operand(object.args.data[i]);
-    const auto &parameter = input.locals.data[i + 1];
-    if (arg_kind != kind(parameter) || arg->type != type(parameter))
+    const size_t parameter = type_index(input.locals.data[i + 1].type);
+    if (arg_kind != kind(parameter) || arg->type != types[parameter])
       invalid("argument type mismatch");
     args.push_back(arg);
   }
-  const auto [dst, dst_kind] = place(object.dst, object.dst_deref);
-  const auto &result = input.locals.data[0];
-  if (dst_kind != kind(result) || dst->type != type(result))
+  const auto [dst, dst_type] = place(object.dst);
+  if (dst_type != type_index(input.locals.data[0].type))
     invalid("call result type mismatch");
   body.push_back(code_function_call2tc(
-    dst_kind == rust_typet::unit ? expr2tc() : dst,
+    kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
     symbol2tc(signatures[callee], ids[callee]),
     args,
     location(object.line)));
@@ -558,13 +636,13 @@ void convertert::declare(const rust_functiont &input)
   for (size_t i = 1; i <= input.arg_count; ++i)
   {
     const auto &local = input.locals.data[i];
-    parameters.push_back(type(local));
+    parameters.push_back(types[type_index(local.type)]);
     names.push_back(local_id(ids.back(), i, text(local.name)));
   }
-  const auto &result = input.locals.data[0];
+  const size_t result = type_index(input.locals.data[0].type);
   signatures.push_back(code_type2tc(
     parameters,
-    kind(result) == rust_typet::unit ? get_empty_type() : type(result),
+    kind(result) == rust_typet::unit ? get_empty_type() : types[result],
     names,
     false));
 }
@@ -579,7 +657,8 @@ void convertert::function(size_t which)
   {
     const auto &local = input.locals.data[i];
     const auto name = text(local.name);
-    const auto local_type = type(local);
+    const size_t type = type_index(local.type);
+    const auto &local_type = types[type];
     const auto id = local_id(function_id, i, name);
     symbolt symbol;
     symbol.id = id;
@@ -593,7 +672,7 @@ void convertert::function(size_t which)
     symbol.location.set_function(function_id);
     if (context.move(symbol))
       invalid("duplicate local symbol");
-    locals.push_back({local.type, local.references, symbol2tc(local_type, id)});
+    locals.push_back({type, symbol2tc(local_type, id)});
     // Symbolic execution declares parameters when it binds the arguments.
     if (i == 0 || i > input.arg_count)
       body.push_back(code_decl2tc(local_type, id));
@@ -619,6 +698,7 @@ void convertert::convert()
   validate_slice(mir.functions);
   if (!mir.functions.size || mir.functions.data[0].arg_count)
     invalid("expected an entry point without parameters");
+  declare_types();
   for (size_t i = 0; i < mir.functions.size; ++i)
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)

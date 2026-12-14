@@ -28,8 +28,9 @@ limitations.
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | references to constants (`&5`, promoted) | none | rejected | `unsupported_ref_constant` | `unsupported Rust constant` |
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
-| references to tuples, structs, arrays, slices, `str` | none | rejected | | the pointee type is rejected |
-| tuples, structs, enums, arrays, slices, strings | none | rejected | `unsupported_tuple` | |
+| tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
+| struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
+| enums (`Option`, `Result`, user enums), unions, arrays, slices, strings | none | rejected | `unsupported_enum` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
@@ -94,6 +95,17 @@ is rejected at a zero-sized `&()` aggregate. `tests/kani/Refs` builds a
 `BTreeMap` and stays rejected. Kani's suite has few scalar-reference
 harnesses; most reference uses sit behind structs, slices or `Box`.
 
+The tuples and structs increment (item 5 below), same 610 harnesses and
+method, master (references merged) against this PR: verdicts matching Kani
+stay at 28 (4.6%); frontend rejections stay at 255, but their causes move.
+`unsupported Rust local type` falls from 243 to 230. 13 harnesses now stop
+at a struct constant (11 in `Stubbing/stub_method_type_parameter`, plus
+`Structs/const_struct_layout_order`), mostly unit-struct values that MIR
+passes as zero-sized constants. `Closure/tupled_closure`,
+`PhantomData/phantom_data` and `Intrinsics/black_box` stop at a library or
+generic call. Struct constants, `impl` methods and `#[derive(PartialEq)]`
+comparisons are what the `Structs` harnesses need next.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -112,10 +124,14 @@ harnesses; most reference uses sit behind structs, slices or `Box`.
    dereferences to `dereference2t`. The allocation arrays symex reads on an
    invalid-pointer dereference are now declared, which fixes a SIGSEGV under
    `--k-induction`. No IREP2 extension.
+5. Tuples and structs: the driver passes a type table (scalars, references,
+   tuples, structs) and each place as a local plus a projection of field and
+   deref steps; tuples and structs lower to `struct_type2t`, literals to
+   `constant_struct2t` and field accesses to `member2t`. No IREP2 extension.
 
 ## Open limitations
 
-- References are supported only to scalars (and to references to scalars).
+- References are supported to scalars, tuples and structs only.
   Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
   as a library call; references to constants are rejected.
 
