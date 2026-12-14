@@ -22,7 +22,7 @@ limitations.
 | `as` between integers, `bool as int` | `typecast2t` | supported | `cast_signed_*`, `symbolic_sum_fail` | wraps (truncate / sign- or zero-extend) |
 | comparisons | `equality2t`, `lessthan2t`, ... | supported | all | signed compare follows the operand type |
 | `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*`, `match_negative_*` | signed switch values are sign-extended constants |
-| `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
+| `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | messages with format arguments: see formatted panics |
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | calls to `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn is lowered (generic ones per instance, see below); `self`, `&self`, `&mut self` are ordinary parameters |
@@ -46,13 +46,13 @@ limitations.
 | closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`), calls through a pointer to a diverging fn | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant`, `unsupported_diverging_fn_pointer` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant` / `diverging call`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
-| `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | its `assert!(min <= max)` has a formatted message: `unsupported Rust local type` in core |
+| `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | core's MIR for it inlines the `fmt::Argument` constructors of its formatted `assert!`: `unsupported Rust local type` at `fmt::rt::ArgumentType` in core |
 | std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics, `&str` and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
-| formatted panics (`panic!("{}", x)`, `assert!(c, "...")`, `assert_eq!(a, b, "...")`, `unreachable!("...")`) | in progress (this PR) | in progress (this PR) | | |
+| formatted panics: `panic!` with a literal or format arguments, `assert!(c, "...")`, `assert_eq!`/`assert_ne!` with a message, `unreachable!("...")` | `fmt::Arguments`, `fmt::rt::Argument`, arrays and references of them and `Option<fmt::Arguments>` are panic metadata, never declared; calls to their constructors (`Argument::new_display`, ..., `Arguments::new`, `Arguments::from_str`) are a `code_goto2t` to the call's target; `panic_fmt` and `assert_failed` with `Some(arguments)` lower to `code_assert2t(false)` + `code_assume2t(false)` whose message is the template rustc encodes for `Arguments::new` (read from its constant), each placeholder printed as `{}` | supported | `panic_format_*`, `panic_literal_fail`, `assert_eq_message_*`, `unsupported_format_print`, `unsupported_panic_metadata_use` | the format arguments are ordinary MIR evaluated before the call, so a panic among them comes first (`panic_format_argument_fail`); the `Display`/`Debug` impls are never lowered: natively they run only once the panic has begun, so a side effect of theirs that would stop the panic (`process::exit`, a loop) is over-approximated as the failure; a metadata local used by anything else is rejected, so `println!`, `format!` and other `fmt::Arguments` consumers stay rejected (`unsupported_format_print`); core bodies whose exported MIR inlines the `Argument` constructors are rejected at `fmt::rt::ArgumentType` (`unsupported_ord_clamp`); an undecodable template is rejected (`unsupported Rust panic message`) |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -417,6 +417,30 @@ and `FunctionCall/FnPtr` are rejected by rustc after adaptation (`kani::cover`,
 recorded 55 under Bitwuzla on the same 791 harnesses; the two runs differ in
 solver and Kani checkout date, and this run compares like with like.
 
+The formatted-panics increment (item 21 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla
+could not be built in this run: its CaDiCaL download was refused), 60 s and
+6 GB each; master (`7d1e77861`) against this PR, run side by side with only
+the driver library swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 78 (9.9%) | 83 (10.5%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 193 (24.4%) | 188 (23.8%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Assert/in_match/check_assert_in_match`,
+`Assert/multiple_asserts/main`, `Enum/discriminant/main`,
+`Panic/core_mod/main` and `StdOverrides/arg/arg_in_macro`. No harness stops
+at `fmt::Arguments` any more; the other 7 that did now stop at a later
+construct. What master's 193 frontend rejections stop at (the rejected
+local's type or the callee): library calls 34, strings (`&str`, `String`)
+21, `Vec` 21, `Box` (including `Box<dyn>`) 20, raw pointers 19,
+atomics/`Arc`/`Mutex`/`Rc`/cells 18, `fmt::Arguments` 12, places 6, other
+`dyn` 5, unsize coercions 4, float `%` 3, constants 3, the rest 1-2 each.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -452,6 +476,10 @@ Master at `bdaf9cc677` (89 fixtures):
 The message ESBMC reports must equal the native (or Kani) panic message, or
 be its prefix before `: `: rustc and Kani append runtime operands to
 `index out of bounds` (`array_bounds_fail`), which ESBMC reports without them.
+A `{}` in ESBMC's message (a formatted panic's placeholder) matches any text.
+Kani prints a formatted panic as the macro's tokens (`"x = {}", x`) and drops
+`assert_eq!`'s ``assertion `left == right` failed: `` prefix, so its quoted
+format string is compared with ESBMC's message without that prefix.
 Kani expands `assert_eq!(a, b)` to `assert!(a == b)`, so for
 ``assertion `left == right` failed`` (and `!=`) it reports
 `assertion failed: a == b` with the operator unchanged.
@@ -606,6 +634,19 @@ changed line were each reported as disagreements.
     changed verdict fixtures agree with native execution (7/7, Z3
     counterexamples) and with Kani 0.68.0 (7/7).
 
+21. Formatted panics: `fmt::Arguments`, `fmt::rt::Argument` and the arrays,
+    references and `Option`s holding them become panic metadata like
+    `assert_eq!`'s `AssertKind`; their constructor calls lower to gotos, and
+    `panic_fmt`, `panic_display` and `assert_failed` with a message lower to a
+    failing assertion whose message rustc's format template gives, each
+    placeholder printed as `{}`. Literal `panic!("...")`, which also goes
+    through `panic_fmt`, was rejected before and is now supported. No C++ or
+    IREP2 change. The 8 new or changed verdict fixtures agree with native
+    execution (8/8, Z3 counterexamples) and with Kani 0.68.0 on 7/8:
+    `panic_format_argument_fail` panics natively at `x * 3`'s overflow, which
+    ESBMC reports, while Kani reports the `panic!` itself, because Kani's
+    `panic!` does not evaluate its format arguments.
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -621,7 +662,8 @@ changed line were each reported as disagreements.
   rejected.
 
 - 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected.
-  `Ord::clamp` is rejected at its formatted `assert!` (`unsupported_ord_clamp`). Float
+  `Ord::clamp` is rejected at the inlined `fmt::Argument` constructors of its
+  formatted `assert!` (`unsupported_ord_clamp`). Float
   methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
   rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
   once `to_bits` or a transmute is supported.
@@ -662,6 +704,11 @@ changed line were each reported as disagreements.
 - The driver relies on parameters and `_0` never being split checked-arithmetic
   tuples (they are scalars); the C++ side rejects a mismatch as an argument or
   result type mismatch.
+- A formatted panic reports its template with `{}` for each placeholder, not
+  the formatted values; the `Display`/`Debug` impls are never lowered. Other
+  consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
+  bodies whose exported MIR inlines the `fmt::Argument` constructors
+  (`Ord::clamp`) are rejected.
 - `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
   through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;

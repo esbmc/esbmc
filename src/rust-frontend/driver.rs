@@ -13,6 +13,7 @@ extern crate rustc_span;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
+use rustc_hir::LangItem;
 use rustc_interface::interface::Compiler;
 use rustc_middle::{
     mir::*,
@@ -566,17 +567,57 @@ fn calls_pointer<'tcx>(tcx: TyCtxt<'tcx>, func: Ty<'tcx>) -> bool {
 // Marks a local that only carries panic-message data (see panic_metadata).
 const METADATA: usize = usize::MAX;
 // `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
-// `assert_failed`; they only shape the panic message.
+// `assert_failed`, and `format_args!` builds `fmt::Argument`s into an
+// `fmt::Arguments` for `panic_fmt`; they only shape the panic message.
 fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
-    let ty::Adt(def, args) = t.kind() else {
-        return false;
-    };
-    let core_item = |id: DefId, name: &str| {
-        tcx.crate_name(id.krate).as_str() == "core" && tcx.item_name(id).as_str() == name
-    };
-    core_item(def.did(), "AssertKind")
-        || (core_item(def.did(), "Option")
-            && matches!(args.type_at(0).kind(), ty::Adt(inner, _) if core_item(inner.did(), "Arguments")))
+    match t.kind() {
+        ty::Array(inner, _) | ty::Slice(inner) | ty::Ref(_, inner, _) => {
+            panic_metadata(tcx, *inner)
+        }
+        ty::Adt(def, args) => {
+            let id = def.did();
+            tcx.is_lang_item(id, LangItem::FormatArguments)
+                || tcx.is_lang_item(id, LangItem::FormatArgument)
+                || (tcx.crate_name(id.krate).as_str() == "core"
+                    && tcx.item_name(id).as_str() == "AssertKind")
+                || (tcx.is_lang_item(id, LangItem::Option) && panic_metadata(tcx, args.type_at(0)))
+        }
+        _ => false,
+    }
+}
+// The message a format template encodes (see rustc_ast_lowering's format.rs),
+// each placeholder printed as `{}`.
+fn format_template(mut bytes: &[u8]) -> Option<String> {
+    let mut text = Vec::new();
+    loop {
+        let (&head, rest) = bytes.split_first()?;
+        bytes = rest;
+        let skip = match head {
+            0 => return String::from_utf8(text).ok(),
+            1..0x80 => {
+                text.extend(bytes.get(..head.into())?);
+                head.into()
+            }
+            0x80 => {
+                let len: usize = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?).into();
+                text.extend(bytes.get(2..2 + len)?);
+                2 + len
+            }
+            // A placeholder: optional flags (4 bytes), then width,
+            // precision and argument position (2 bytes each).
+            0xC0.. => {
+                text.extend(b"{}");
+                [0x01, 0x02, 0x04, 0x08]
+                    .iter()
+                    .zip([4, 2, 2, 2])
+                    .filter(|(bit, _)| head & **bit != 0)
+                    .map(|(_, n)| n)
+                    .sum()
+            }
+            _ => return None,
+        };
+        bytes = bytes.get(skip..)?;
+    }
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
@@ -659,6 +700,74 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     .map_or_else(|| self.fail(c.span, "constant"), Ok)
             }
             _ => self.fail(self.body.span, "operand"),
+        }
+    }
+    // The text of a `&str` constant.
+    fn constant_str(&self, op: &Operand<'tcx>) -> Option<String> {
+        let Operand::Constant(c) = op else {
+            return None;
+        };
+        let Const::Val(value @ (ConstValue::Slice { .. } | ConstValue::Indirect { .. }), _) =
+            c.const_
+        else {
+            return None;
+        };
+        let bytes = value.try_get_slice_bytes_for_diagnostics(self.tcx)?;
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+    // The message of the `&[u8; N]` format template passed to
+    // `Arguments::new`, followed back through the temporaries holding it.
+    fn format_message(&self, op: &Operand<'tcx>) -> Option<String> {
+        let mut op = op.clone();
+        loop {
+            match op {
+                Operand::Constant(c) => {
+                    let env = ty::TypingEnv::fully_monomorphized();
+                    let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) =
+                        c.const_.eval(self.tcx, env, c.span).ok()?
+                    else {
+                        return None;
+                    };
+                    let &ty::Ref(_, pointee, _) = c.const_.ty().kind() else {
+                        return None;
+                    };
+                    let len = self.tcx.layout_of(env.as_query_input(pointee)).ok()?.size;
+                    let (provenance, offset) = ptr.into_raw_parts();
+                    let interpret::GlobalAlloc::Memory(memory) =
+                        self.tcx.global_alloc(provenance.alloc_id())
+                    else {
+                        return None;
+                    };
+                    let start = offset.bytes_usize();
+                    let bytes = memory
+                        .inner()
+                        .inspect_with_uninit_and_ptr_outside_interpreter(
+                            start..start + len.bytes_usize(),
+                        );
+                    return format_template(bytes);
+                }
+                Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
+                    let assigned = self
+                        .body
+                        .basic_blocks
+                        .iter()
+                        .flat_map(|bb| &bb.statements)
+                        .find_map(|s| match &s.kind {
+                            StatementKind::Assign(pair) if pair.0 == p => Some(&pair.1),
+                            _ => None,
+                        })?;
+                    op = match assigned {
+                        Rvalue::Use(next) => next.clone(),
+                        Rvalue::Ref(_, _, q)
+                            if q.projection.as_slice() == [ProjectionElem::Deref] =>
+                        {
+                            Operand::Copy(q.local.into())
+                        }
+                        _ => return None,
+                    };
+                }
+                _ => return None,
+            }
         }
     }
     // A scalar constant is an operand; a tuple, struct, enum or array constant
@@ -1447,8 +1556,9 @@ fn lower<'tcx>(
         ids: std::cell::RefCell::new(ids),
         index,
     };
-    // The `AssertKind` variant each metadata local holds.
-    let mut assert_kinds: Vec<Option<String>> = vec![None; body.local_decls.len()];
+    // The `AssertKind` variant or the panic message each metadata local
+    // holds.
+    let mut metadata: Vec<Option<String>> = vec![None; body.local_decls.len()];
     let mut blocks = Vec::new();
     for bb in body.basic_blocks.iter() {
         // Core is built to unwind, but only unwinding reaches a cleanup block
@@ -1478,26 +1588,45 @@ fn lower<'tcx>(
                     if ctx.locals[pair.0.local.as_usize()].0 == METADATA =>
                 {
                     let (p, rv) = &**pair;
-                    let kind = match rv {
-                        Rvalue::Aggregate(kind, fields) if fields.is_empty() => match **kind {
-                            AggregateKind::Adt(id, variant, _, None, None) => {
-                                let name = tcx.adt_def(id).variant(variant).name.to_string();
-                                Some(name).filter(|n| n != "None")
+                    let read = |q: &Place<'_>| {
+                        (ctx.locals[q.local.as_usize()].0 == METADATA)
+                            .then(|| metadata[q.local.as_usize()].clone())
+                    };
+                    let value = match rv {
+                        Rvalue::Aggregate(kind, fields) => match (&**kind, &fields.raw[..]) {
+                            (AggregateKind::Adt(id, variant, _, None, None), []) => {
+                                let name = tcx.adt_def(*id).variant(*variant).name.to_string();
+                                Some(Some(name).filter(|n| n != "None"))
                             }
-                            _ => return ctx.fail(s.source_info.span, "panic message"),
+                            // `Some(arguments)`
+                            (AggregateKind::Adt(..), [Operand::Move(q) | Operand::Copy(q)])
+                                if q.projection.is_empty() =>
+                            {
+                                read(q)
+                            }
+                            // The `fmt::Argument`s of a template.
+                            (AggregateKind::Array(_), fields) => fields
+                                .iter()
+                                .all(|f| f.place().is_some_and(|q| read(&q).is_some()))
+                                .then_some(None),
+                            _ => None,
                         },
                         Rvalue::Use(Operand::Move(q) | Operand::Copy(q))
-                            if q.projection.is_empty()
-                                && ctx.locals[q.local.as_usize()].0 == METADATA =>
+                            if q.projection.is_empty() =>
                         {
-                            assert_kinds[q.local.as_usize()].clone()
+                            read(q)
                         }
-                        _ => return ctx.fail(s.source_info.span, "panic message"),
+                        Rvalue::Ref(_, _, q)
+                            if matches!(q.projection.as_slice(), [] | [ProjectionElem::Deref]) =>
+                        {
+                            read(q)
+                        }
+                        _ => None,
                     };
-                    if !p.projection.is_empty() {
+                    let Some(value) = value.filter(|_| p.projection.is_empty()) else {
                         return ctx.fail(s.source_info.span, "panic message");
-                    }
-                    assert_kinds[p.local.as_usize()] = kind;
+                    };
+                    metadata[p.local.as_usize()] = value;
                 }
                 StatementKind::Assign(pair) => {
                     let (p, rv) = &**pair;
@@ -1708,17 +1837,74 @@ fn lower<'tcx>(
                         t.arg = ctx.operand(&arg.node)?;
                         t.target = target.as_usize();
                     }
-                    ("core", "core::panicking::assert_failed", [kind, ..], None) => {
-                        let Operand::Move(p) = kind.node else {
+                    ("core", "core::panicking::assert_failed", [kind, _, _, arguments], None) => {
+                        let (Operand::Move(p), Operand::Move(q)) = (&kind.node, &arguments.node)
+                        else {
                             return ctx.fail(term.source_info.span, "panic message");
                         };
-                        let operator = match assert_kinds[p.local.as_usize()].as_deref() {
-                            Some("Eq") if p.projection.is_empty() => "==",
-                            Some("Ne") if p.projection.is_empty() => "!=",
+                        if !p.projection.is_empty() || !q.projection.is_empty() {
+                            return ctx.fail(term.source_info.span, "panic message");
+                        }
+                        let operator = match metadata[p.local.as_usize()].as_deref() {
+                            Some("Eq") => "==",
+                            Some("Ne") => "!=",
                             _ => return ctx.fail(term.source_info.span, "panic message"),
                         };
                         t.op = Op::Panic;
                         message = format!("assertion `left {operator} right` failed");
+                        if let Some(text) = &metadata[q.local.as_usize()] {
+                            message = format!("{message}: {text}");
+                        }
+                    }
+                    // `format_args!`: only the template shapes the message.
+                    (_, _, _, Some(target))
+                        if ctx.locals[destination.local.as_usize()].0 == METADATA
+                            && destination.projection.is_empty()
+                            && tcx.impl_of_assoc(id).is_some_and(|i| {
+                                panic_metadata(
+                                    tcx,
+                                    tcx.type_of(i).instantiate_identity().skip_normalization(),
+                                )
+                            }) =>
+                    {
+                        let arguments = matches!(
+                            destination.ty(&body.local_decls, tcx).ty.kind(),
+                            ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::FormatArguments)
+                        );
+                        // A `fmt::Argument` carries no message.
+                        if arguments {
+                            let text = match (tcx.item_name(id).as_str(), &args[..]) {
+                                ("new", [template, _]) => ctx.format_message(&template.node),
+                                ("from_str" | "from_str_nonconst", [text]) => {
+                                    ctx.constant_str(&text.node)
+                                }
+                                _ => None,
+                            };
+                            let Some(text) = text else {
+                                return ctx.fail(term.source_info.span, "panic message");
+                            };
+                            metadata[destination.local.as_usize()] = Some(text);
+                        }
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `panic!("{}", x)`; x only shapes the message.
+                    (_, _, [_], None) if tcx.is_lang_item(id, LangItem::PanicDisplay) => {
+                        t.op = Op::Panic;
+                        message = "{}".into();
+                    }
+                    (_, _, [arguments], None) if tcx.is_lang_item(id, LangItem::PanicFmt) => {
+                        let Operand::Move(p) = &arguments.node else {
+                            return ctx.fail(term.source_info.span, "panic message");
+                        };
+                        let Some(Some(text)) = (p.projection.is_empty()
+                            && ctx.locals[p.local.as_usize()].0 == METADATA)
+                            .then(|| metadata[p.local.as_usize()].clone())
+                        else {
+                            return ctx.fail(term.source_info.span, "panic message");
+                        };
+                        t.op = Op::Panic;
+                        message = text;
                     }
                     // Intrinsics with a defined result: cold_path does
                     // nothing, likely and unlikely return their argument,
@@ -1772,24 +1958,11 @@ fn lower<'tcx>(
                         message = "called `Option::unwrap()` on a `None` value".into();
                     }
                     ("core", "core::panicking::panic", [arg], None) => {
-                        let Operand::Constant(c) = &arg.node else {
-                            return ctx.fail(term.source_info.span, "panic message");
-                        };
-                        let Const::Val(
-                            value @ (ConstValue::Slice { .. } | ConstValue::Indirect { .. }),
-                            _,
-                        ) = c.const_
-                        else {
-                            return ctx.fail(term.source_info.span, "panic message");
-                        };
-                        let Some(bytes) = value.try_get_slice_bytes_for_diagnostics(tcx) else {
-                            return ctx.fail(term.source_info.span, "panic message");
-                        };
-                        let Ok(text) = std::str::from_utf8(bytes) else {
+                        let Some(text) = ctx.constant_str(&arg.node) else {
                             return ctx.fail(term.source_info.span, "panic message");
                         };
                         t.op = Op::Panic;
-                        message = text.into();
+                        message = text;
                     }
                     _ if id.is_local() || resolved.is_some() => {
                         let callee = match resolved {

@@ -1,6 +1,6 @@
 fn main() {
     let a = esbmc::any_i32();
-    // Ord::clamp asserts min <= max with a formatted message.
+    // Ord::clamp's formatted assert!(min <= max) inlines fmt::Argument.
     let c = a.clamp(-5, 5);
     assert!(c >= -5 && c <= 5);
 }
