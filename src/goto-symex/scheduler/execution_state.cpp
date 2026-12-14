@@ -397,6 +397,7 @@ void execution_statet::symex_step(reachability_treet &art)
   switch (instruction.type)
   {
   case END_FUNCTION:
+    record_parameter_ends(instruction.function);
     symex_end_function(art, instruction);
     break;
   case ATOMIC_BEGIN:
@@ -412,12 +413,8 @@ void execution_statet::symex_step(reachability_treet &art)
   case FUNCTION_CALL:
     symex_call(art, instruction);
     break;
-  case DECL:
-    goto_symext::symex_step(art);
-    record_local_lifetime(instruction.code, true);
-    break;
   case DEAD:
-    record_local_lifetime(instruction.code, false);
+    record_local_lifetime(to_code_dead2t(instruction.code).value, false);
     goto_symext::symex_step(art);
     break;
   case RETURN:
@@ -1952,12 +1949,25 @@ void execution_statet::record_shared_write(const expr2tc &code)
     cur_state->source);
 }
 
-void execution_statet::record_local_lifetime(const expr2tc &code, bool live)
+void execution_statet::symex_decl(const expr2tc &code)
+{
+  goto_symext::symex_decl(code);
+  record_local_lifetime(to_code_decl2t(code).value, true);
+}
+
+void execution_statet::record_parameter_ends(const irep_idt &function)
+{
+  const auto it = goto_functions.function_map.find(function);
+  if (!partial_order || it == goto_functions.function_map.end())
+    return;
+  for (const irep_idt &name : to_code_type(it->second.type).argument_names)
+    record_local_lifetime(name, false);
+}
+
+void execution_statet::record_local_lifetime(const irep_idt &name, bool live)
 {
   if (!partial_order || cur_state->guard.is_false())
     return;
-  const irep_idt &name =
-    live ? to_code_decl2t(code).value : to_code_dead2t(code).value;
   if (!shared_locals.count(name))
     return;
   if (live && !declared_locals.insert(name).second)

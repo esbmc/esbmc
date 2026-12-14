@@ -254,8 +254,7 @@ void each_pointer_assignment(
     }
 }
 
-/// A local whose address \p arg, a thread argument, is, or nil. A parameter
-/// has no DECL to record when its lifetime starts.
+/// A local or parameter whose address \p arg, a thread argument, is, or nil.
 expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
 {
   const expr2tc a = strip_typecasts(arg);
@@ -265,9 +264,7 @@ expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
   if (!is_symbol2t(obj) || !is_partial_order_type(obj->type))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
-  return symbol && !symbol->static_lifetime && !symbol->is_parameter
-           ? obj
-           : expr2tc();
+  return symbol && !symbol->static_lifetime ? obj : expr2tc();
 }
 
 /// Calls \p f on each pthread_create in \p goto_functions.
