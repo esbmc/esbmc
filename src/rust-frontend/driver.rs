@@ -55,6 +55,7 @@ enum Type {
     Tuple = 11,
     Struct = 12,
     Array = 13,
+    Enum = 14,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -94,6 +95,8 @@ enum Op {
     Ref = 31,
     Aggregate = 32,
     Repeat = 33,
+    Discriminant = 34,
+    Unreachable = 35,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -138,6 +141,7 @@ enum Projection {
     Deref = 1,
     Index(u32) = 2,
     ConstantIndex(u32) = 3,
+    Downcast(u32) = 4,
 }
 #[repr(C)]
 struct FfiType {
@@ -147,6 +151,7 @@ struct FfiType {
     fields: Slice<usize>,
     field_names: Slice<Slice<u8>>,
     length: u64,
+    discriminants: Slice<u64>,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -163,6 +168,7 @@ struct Statement {
     lhs: FfiOperand,
     rhs: FfiOperand,
     operands: Slice<FfiOperand>,
+    variant: usize,
 }
 #[repr(C)]
 struct SwitchTarget {
@@ -215,17 +221,18 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 72 && offset_of!(FfiType, pointee) == 8);
+    assert!(size_of::<FfiType>() == 88 && offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
+    assert!(offset_of!(FfiType, discriminants) == 72);
     assert!(size_of::<Projection>() == 8 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
-    assert!(size_of::<Statement>() == 136 && offset_of!(Statement, line) == 8);
+    assert!(size_of::<Statement>() == 144 && offset_of!(Statement, line) == 8);
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 48);
     assert!(offset_of!(Statement, lhs) == 56 && offset_of!(Statement, rhs) == 88);
-    assert!(offset_of!(Statement, operands) == 120);
+    assert!(offset_of!(Statement, operands) == 120 && offset_of!(Statement, variant) == 136);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
     assert!(size_of::<FfiTerminator>() == 160);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
@@ -273,6 +280,7 @@ struct TypeInfo {
     fields: Vec<usize>,
     field_names: Vec<String>,
     length: u64,
+    discriminants: Vec<u64>,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -348,6 +356,7 @@ impl<'tcx> Types<'tcx> {
             ),
             // Field types are not normalized: one naming an associated type
             // stays an alias, which is rejected.
+            ty::Adt(def, args) if def.is_enum() => return self.enumeration(tcx, t, *def, args),
             ty::Adt(def, args) if def.is_struct() => (
                 Type::Struct,
                 def.non_enum_variant()
@@ -366,6 +375,47 @@ impl<'tcx> Types<'tcx> {
         for (name, ty) in fields {
             info.fields.push(self.index(tcx, ty)?);
             info.field_names.push(name);
+        }
+        Some(info)
+    }
+    // The discriminant comes first, then one struct per variant, named after
+    // it; Downcast(v) selects field v + 1.
+    fn enumeration(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        t: Ty<'tcx>,
+        def: ty::AdtDef<'tcx>,
+        args: ty::GenericArgsRef<'tcx>,
+    ) -> Option<TypeInfo> {
+        if def.variants().is_empty() {
+            return None;
+        }
+        let mut info = TypeInfo {
+            kind: Type::Enum,
+            name: t.to_string(),
+            fields: vec![self.index(tcx, t.discriminant_ty(tcx))?],
+            field_names: vec!["discriminant".into()],
+            ..Default::default()
+        };
+        for (index, variant) in def.variants().iter_enumerated() {
+            let name = variant.name.to_string();
+            if name == "discriminant" {
+                return None;
+            }
+            let mut payload = TypeInfo {
+                kind: Type::Struct,
+                name: format!("{t}::{name}"),
+                ..Default::default()
+            };
+            for f in &variant.fields {
+                payload.fields.push(self.index(tcx, f.ty(tcx, args))?);
+                payload.field_names.push(f.name.to_string());
+            }
+            self.list.push(payload);
+            info.fields.push(self.list.len() - 1);
+            info.field_names.push(name);
+            let discr = def.discriminant_for_variant(tcx, index);
+            info.discriminants.push(u64::try_from(discr.val).ok()?);
         }
         Some(info)
     }
@@ -410,6 +460,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     (id, None) => Ok(Projection::Index(id as u32)),
                     _ => self.fail(span, "place"),
                 },
+                ProjectionElem::Downcast(_, variant) => Ok(Projection::Downcast(variant.as_u32())),
                 // Array patterns; the C++ side checks the offset against the length.
                 ProjectionElem::ConstantIndex {
                     offset,
@@ -516,13 +567,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
             }
             Rvalue::Aggregate(kind, fields) => {
-                let ok = match **kind {
-                    AggregateKind::Tuple | AggregateKind::Array(_) => true,
-                    AggregateKind::Adt(def, _, _, None, None) => self.tcx.adt_def(def).is_struct(),
-                    _ => false,
-                };
-                if !ok {
-                    return self.fail(span, "aggregate");
+                match **kind {
+                    AggregateKind::Tuple | AggregateKind::Array(_) => {}
+                    AggregateKind::Adt(def, variant, _, None, None)
+                        if !self.tcx.adt_def(def).is_union() =>
+                    {
+                        s.variant = variant.as_usize()
+                    }
+                    _ => return self.fail(span, "aggregate"),
                 }
                 s.op = Op::Aggregate;
                 let operands: Box<[FfiOperand]> = fields
@@ -536,6 +588,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Repeat(o, _) => {
                 s.op = Op::Repeat;
                 s.lhs = self.operand(o)?;
+            }
+            Rvalue::Discriminant(p) => {
+                s.op = Op::Discriminant;
+                s.lhs = self.local(*p)?;
             }
             Rvalue::UnaryOp(op, o) => {
                 s.op = match op {
@@ -707,6 +763,7 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
+            TerminatorKind::Unreachable => t.op = Op::Unreachable,
             TerminatorKind::SwitchInt { discr, targets } => {
                 t.op = Op::Switch;
                 t.arg = ctx.operand(discr)?;
@@ -944,6 +1001,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                 fields: Slice::from_slice(&t.fields),
                 field_names: Slice::from_slice(names),
                 length: t.length,
+                discriminants: Slice::from_slice(&t.discriminants),
             })
             .collect();
         let ffi = FfiMir {

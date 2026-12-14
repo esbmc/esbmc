@@ -32,8 +32,9 @@ limitations.
 | struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | subslice patterns (`[x, rest @ ..]`), slices `&[T]` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
-| enums (`Option`, `Result`, user enums) and `match` on their variants | | in progress (this PR) | | |
-| unions, slices, strings | none | rejected | `unsupported_slice` | `unsupported Rust local type` |
+| enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
+| enum constants (`const S: E = E::A`), `#[derive(PartialEq)]` comparisons, `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_enum_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| unions, slices, strings | none | rejected | `unsupported_union`, `unsupported_slice` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
@@ -131,6 +132,32 @@ get past their array locals and stop at `assert_eq!` (its `fmt::Arguments`
 local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
 `CodegenStatic/*` stop at array or struct constants.
 
+The enums increment (item 7 below) uses a new adaptation script, so its
+numbers are not comparable with the tables above; master was re-measured
+with it. One copy per `#[kani::proof]` fn: that fn is renamed `main` and the
+other harness fns of the file are removed; `#[cfg(kani)]`,
+`#[kani::proof]` and `#[kani::unwind]` are stripped and doc comments become
+plain comments; `kani::any::<T>()`, `let x: T = kani::any()` on a scalar `T`
+and `kani::assume` are rewritten. A harness whose own body (attributes
+included) still names `kani::`, or whose file defines a `main` that is not a
+harness, is dropped. The expected verdict is FAILED when the file contains
+`kani-verify-fail`, otherwise SUCCESSFUL. 725 harnesses, Bitwuzla, 60 s and
+6 GB each, 2 at a time:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 31 (4.3%) | 35 (4.8%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`: timeout or solver out of memory) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 240 (33.1%) | 236 (32.6%) |
+| rejected by rustc (unstable features, `unsafe`, other Kani APIs outside the harness) | 445 (61.4%) | 445 (61.4%) |
+
+New matches: `Enum/{min_offset,neg_discriminant,one_two,variants_multiple_len_2}`.
+Eleven more harnesses get past their enum locals and stop later: at
+`Option`/`Result` methods and derived trait calls (`Enum/niche_many_variants`,
+`Invariants/niche_opt`, `MemReplace`, `Array/array_64`, ...) or at enum
+constants (`Enum/variants_single_len_1_fields_arbitrary_*`, `Cast/main`).
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -162,6 +189,14 @@ local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
    for `_fail`, 76560 inputs for `array_pass`, none panicking) and agree
    with Kani (5/5).
 
+7. Enums: the type table carries an enum as its discriminant type plus one
+   payload struct per variant, with each variant's discriminant value;
+   `Downcast` is a projection element, `Rvalue::Discriminant` reads the
+   `discriminant` member, an enum aggregate builds the whole struct, and MIR
+   `unreachable` becomes a failing assertion. No IREP2 extension. The new
+   fixtures agree with native execution (5/5; 256 exhaustive inputs for
+   `enum_match_pass`) and with Kani (5/5).
+
 ## Open limitations
 
 - References are supported to scalars, tuples, structs and arrays only.
@@ -169,6 +204,10 @@ local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
   as a library call; references to constants are rejected.
 
 - 128-bit integers, `char` and floats are rejected.
+- Enum constants, enum comparison through `PartialEq`, `Option`/`Result`
+  library methods, unions and nondet enums are rejected. MIR `unreachable`
+  asserts false; if a havoc ever produced an invalid discriminant (none does
+  today) that assertion would fail rather than be assumed away.
 - Slices, subslice patterns, array constants (`const A: [u8; 2]`, statics)
   and `kani::any()`-style nondet arrays are rejected.
 - Generic, associated (`impl`) and diverging user functions, closures and
