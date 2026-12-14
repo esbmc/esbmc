@@ -3676,3 +3676,17 @@ index 3100 minus the 171 tests of run 2 and the 6 of run 1 that did not
 start; the tail of the suite, the C++ and Python suites under Z3, the
 assert-enabled build, trace-text classification, `witnesses_validate` and
 SV-COMP stay open.
+
+### 8.73 Phase 4: C suite under Z3, ctest indices 3101 to 4184
+
+Build: this branch at `ae83a1157a`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Boolector, no Python frontend), flag on by default, 4 cores. `ctest -j4 -L
+esbmc/ -I 3101,4184 --timeout 60` finished inside the 10-minute cap: 1084
+tests, 1040 passed, 38 skipped (NEON) and 6 failed. The failures are
+`overflow_10_fir`, `overflow_16_fir_new` and four `tuple_const_array_*` tests;
+all six pass `--boolector`, which is not built. Their verdicts were not
+compared with `--no-field-sensitive-ssa`, since none ran. With §8.70 to
+§8.72 the C suite under Z3 is covered to its end; ctest indices 1 to 1599 and
+the gaps noted in §8.72 were not rerun. The C++ and Python suites under Z3,
+the assert-enabled build, trace-text classification, `witnesses_validate` and
+SV-COMP stay open.
