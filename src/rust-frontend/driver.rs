@@ -581,6 +581,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
+        // rustc cannot destructure a primitive such as an f64 or a u128.
+        self.types.borrow_mut().index(self.tcx, t)?;
         let parts = self
             .tcx
             .try_destructure_mir_constant_for_user_output(value, t)?;
