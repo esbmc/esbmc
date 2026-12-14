@@ -246,6 +246,17 @@ smt_solver_baset::convert_typecast_to_ints_intmode(const typecast2t &cast)
     // ir mode.
     smt_astt value = convert_ast(cast.from);
     const unsigned width = cast.type->get_width();
+
+    // signed char to unsigned char is the value modulo 256. Without this a
+    // negative byte stays negative and the Python string models never see a
+    // byte >= 0x80. Other widths keep the mathematical value: pointer offsets
+    // (#10537) and bit-field reads (#11014) rely on it.
+    if (cast.from->type == get_int8_type() && cast.type == get_uint8_type())
+      return mk_ite(
+        mk_lt(value, mk_smt_int(BigInt(0))),
+        mk_add(value, mk_smt_int(BigInt::power2(width))),
+        value);
+
     if (
       !is_concat2t(cast.from) || !is_unsignedbv_type(cast.from) ||
       !is_signedbv_type(cast.type) || cast.from->type->get_width() != width)
