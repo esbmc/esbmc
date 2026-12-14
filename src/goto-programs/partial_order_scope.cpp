@@ -344,7 +344,9 @@ private:
     {
       const code_function_call2t &call =
         to_code_function_call2t(instruction.code);
-      return check_c11_call(call) && check_call(call);
+      // A direct callee is not an address taken.
+      return (is_symbol2t(call.function) || check_expr(call.function)) &&
+             check_c11_call(call) && check_call(call);
     }
     if (rejects_assumptions && instruction.is_assume())
       return reject("an assumption under --deadlock-check");
@@ -434,8 +436,6 @@ private:
 
   bool check_call(const code_function_call2t &call) const
   {
-    if (!is_symbol2t(call.function))
-      return reject("a call through a function pointer");
     const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
@@ -499,8 +499,11 @@ private:
     return true;
   }
 
+  /// An indirect call reaches only user functions, as check_expr ensures.
   bool has_body(const code_function_call2t &call) const
   {
+    if (!is_symbol2t(call.function))
+      return true;
     auto it = functions->function_map.find(to_symbol2t(call.function).thename);
     return it != functions->function_map.end() && it->second.body_available;
   }
@@ -696,6 +699,15 @@ private:
     const symbol2t &sym = to_symbol2t(e);
     if (const std::string state = scheduler_state_name(sym); !state.empty())
       return reject("the scheduler state " + state);
+    // Symex records a sync call's events by its callee's name, which a call
+    // through a pointer does not give.
+    if (is_code_type(e->type) && !is_user_function(sym.thename))
+    {
+      const std::string name = sym.thename.as_string();
+      return reject(
+        "taking the address of " +
+        (name.starts_with(fn_prefix) ? name.substr(fn_prefix.size()) : name));
+    }
 
     if (!is_shared(sym))
       return true;
@@ -703,6 +715,13 @@ private:
       return reject(
         "a global that is not a scalar or an array or struct of them");
     return true;
+  }
+
+  bool is_user_function(const irep_idt &name) const
+  {
+    auto it = functions->function_map.find(name);
+    return it != functions->function_map.end() &&
+           is_partial_order_user_function(name, it->second);
   }
 
   bool is_shared(const symbol2t &sym) const
