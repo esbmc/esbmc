@@ -1262,34 +1262,43 @@ void execution_statet::record_shared_reads(
 
   std::vector<expr2tc> values;
   for (const auto &[sym, parts] : reads)
-  {
-    // One read event has one footprint, and a whole one would race with a
-    // write to any other part.
-    if (
-      parts.size() > 1 && options.get_bool_option("data-races-check") &&
-      (is_array_type(sym->type) || is_struct_type(sym->type)))
-    {
-      log_error(
-        "--partial-order does not support checking data races on two parts "
-        "of {} read in one statement yet, at {}",
-        to_symbol2t(sym).thename,
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
     values.push_back(fresh_shared_value(sym));
-  }
   // After the fresh names, so that an index reading a shared global names
   // the value this instruction reads.
   auto value = values.begin();
   for (const auto &[sym, parts] : reads)
-    target->event(
-      cur_state->guard.as_expr(),
-      symex_targett::SHARED_READ,
-      *value++,
-      cur_state->source,
-      expr2tc(),
-      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc(),
-      reached_through(through[sym], sym));
+  {
+    const expr2tc reached = reached_through(through[sym], sym);
+    for (const expr2tc &part : read_footprints(sym, parts))
+      target->event(
+        cur_state->guard.as_expr(),
+        symex_targett::SHARED_READ,
+        *value,
+        cur_state->source,
+        expr2tc(),
+        part,
+        reached);
+    ++value;
+  }
+}
+
+std::vector<expr2tc> execution_statet::read_footprints(
+  const expr2tc &object,
+  const std::set<expr2tc> &parts)
+{
+  // A whole read is exact without the race check, and costs one event.
+  if (parts.size() > 1 && !options.get_bool_option("data-races-check"))
+    return {expr2tc()};
+  // Under it, a whole read would race with a write to any other part. The
+  // events share one value, and each compares only its own part of it.
+  std::vector<expr2tc> footprints;
+  for (const expr2tc &part : parts)
+  {
+    footprints.push_back(footprint(part, object));
+    if (is_nil_expr(footprints.back()))
+      return {expr2tc()};
+  }
+  return footprints;
 }
 
 expr2tc
