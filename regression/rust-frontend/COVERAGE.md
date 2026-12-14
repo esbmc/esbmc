@@ -38,7 +38,8 @@ limitations.
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_float_constant`) |
 | `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
-| generics, traits, closures, function pointers, `dyn` | none | rejected | | |
+| closures (captures by reference and by value) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce` | none | in progress (this PR) | | |
+| function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
