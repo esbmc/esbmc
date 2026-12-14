@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+attempt to calculate the remainder with overflow
+^VERIFICATION FAILED$
