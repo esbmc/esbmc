@@ -434,6 +434,21 @@ changed line were each reported as disagreements.
     with native execution (8/8, Bitwuzla and Z3 counterexamples) and with Kani
     (8/8).
 
+15. Calls into core: a call that resolves to a core function whose MIR
+    rustc exports is lowered from that MIR like a crate-local function,
+    once per crate call into core, and every location in it reports that
+    call's line (as `#[track_caller]` panics do natively). Unchecked
+    arithmetic becomes an asserted no-overflow op, `saturating_add`/`sub`
+    an `if2t` on `overflow2t`, cleanup blocks are unreachable under
+    `-Cpanic=abort`, and `Option::unwrap`'s panic is its constant message.
+    No IREP2 extension. The 8 new or changed verdict fixtures agree with
+    native execution (8/8; 65536 exhaustive inputs each for
+    `core_int_methods_pass` and `core_signed_methods_pass`, Z3
+    counterexamples) and with Kani's verdicts (8/8). On
+    `core_unwrap_line_fail` and `generic_core_trait_fail` Kani reports the
+    failing check inside core (`option.rs`, `arith.rs`) while the native
+    panic and ESBMC report the crate's line.
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
