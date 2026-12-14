@@ -20,7 +20,8 @@ enum class rust_typet : uint32_t
   i64 = 9,
   reference = 10,
   tuple = 11,
-  struct_ = 12
+  struct_ = 12,
+  array = 13
 };
 
 enum class rust_opt : uint32_t
@@ -57,7 +58,8 @@ enum class rust_opt : uint32_t
   checked_mul = 29,
   call = 30,
   ref = 31,
-  aggregate = 32
+  aggregate = 32,
+  repeat = 33
 };
 
 template <typename T>
@@ -69,8 +71,9 @@ struct rust_slicet
 
 using rust_textt = rust_slicet<char>;
 
-// A reference has a pointee; a tuple or struct has fields. Field and pointee
-// indices refer to earlier entries of rust_mirt::types.
+// A reference has a pointee; an array has its element type in pointee and a
+// length; a tuple or struct has fields. Field and pointee indices refer to
+// earlier entries of rust_mirt::types.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -78,10 +81,23 @@ struct rust_type_infot
   rust_textt name;
   rust_slicet<size_t> fields;
   rust_slicet<rust_textt> field_names;
+  uint64_t length;
 };
 
-// A projection element is a field index, or rust_deref.
-constexpr uint32_t rust_deref = UINT32_MAX;
+enum class rust_projection_kindt : uint32_t
+{
+  field = 0,
+  deref = 1,
+  // value is the local holding the usize index.
+  index = 2,
+  constant_index = 3
+};
+
+struct rust_projectiont
+{
+  rust_projection_kindt kind;
+  uint32_t value;
+};
 
 // A local operand uses value as an index and applies projection to it; its
 // type comes from the local table. A constant has a scalar type.
@@ -90,7 +106,7 @@ struct rust_operandt
   rust_typet type;
   uint32_t is_local;
   uint64_t value;
-  rust_slicet<uint32_t> projection;
+  rust_slicet<rust_projectiont> projection;
 };
 
 // type indexes rust_mirt::types.
@@ -158,10 +174,13 @@ struct rust_mirt
 };
 
 static_assert(
-  sizeof(rust_type_infot) == 64 && offsetof(rust_type_infot, pointee) == 8 &&
+  sizeof(rust_type_infot) == 72 && offsetof(rust_type_infot, pointee) == 8 &&
   offsetof(rust_type_infot, name) == 16 &&
   offsetof(rust_type_infot, fields) == 32 &&
-  offsetof(rust_type_infot, field_names) == 48);
+  offsetof(rust_type_infot, field_names) == 48 &&
+  offsetof(rust_type_infot, length) == 64);
+static_assert(
+  sizeof(rust_projectiont) == 8 && offsetof(rust_projectiont, value) == 4);
 static_assert(
   sizeof(rust_operandt) == 32 && offsetof(rust_operandt, is_local) == 4 &&
   offsetof(rust_operandt, value) == 8 &&

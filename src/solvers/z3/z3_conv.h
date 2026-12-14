@@ -77,6 +77,10 @@ public:
   smt_astt mk_neg(smt_astt a) override;
   smt_astt mk_bvneg(smt_astt a) override;
   smt_astt mk_bvnot(smt_astt a) override;
+  smt_astt mk_int_bitop(
+    smt_astt a,
+    smt_astt b,
+    z3::expr (*op)(const z3::expr &, const z3::expr &));
   smt_astt mk_bvxor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvand(smt_astt a, smt_astt b) override;
