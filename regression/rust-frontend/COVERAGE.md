@@ -31,11 +31,12 @@ limitations.
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
-| subslice patterns (`[x, rest @ ..]`), slices `&[T]`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
+| slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
+| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str`, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust call` |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*`, `unsupported_ref_in_constant` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); constants holding references are rejected (`unsupported Rust constant`) |
-| borrows of aggregate constants (promoted `&E::A`, as in a derived `x == E::A`), `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
-| unions, slices, strings | none | rejected | `unsupported_union`, `unsupported_slice` | `unsupported Rust local type` |
+| borrows of aggregate constants that rustc promotes (`x == E::A` through a derived `PartialEq`, `&Some(3)`), `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
@@ -199,26 +200,52 @@ New matches: `Enum/niche_many_variants/{check_niche_data_ful,check_niche_no_fiel
 `check_niche_zst_struct` and `PhantomData/phantom_data` now stop at a later
 library or generic call.
 
-The aggregate-constants increment (item 11 below) commits that adaptation as
-`oracle/adapt_kani.py`. Run on the current `tests/kani` it yields 724
-harnesses (384 dropped), so master (`impl` methods merged, `a995ed6ba`) was
-re-measured with it, Z3, 60 s and 6 GB each, 2 at a time:
+The slices increment (item 11 below), same adaptation method as the enums
+increment, re-implemented as a script (each harness copy gets its own
+directory; 725 harnesses, as before). This run had no Bitwuzla build, so
+both columns ran under Z3, 60 s and 6 GB each, 2 at a time; master
+(`a995ed6ba`, `impl` methods merged) against this PR. This run's master
+column reads 43 matches where the methods increment recorded 44:
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
-| verdict matches Kani | 44 (6.1%) | 46 (6.4%) |
+| verdict matches Kani | 43 (5.9%) | 44 (6.1%) |
 | verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
 | resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
-| rejected by the frontend | 228 (31.5%) | 226 (31.2%) |
+| rejected by the frontend | 229 (31.6%) | 228 (31.4%) |
+| rejected by rustc | 447 (61.7%) | 447 (61.7%) |
+
+New match: `FatPointers/slice1`. 25 more harnesses get past their slice
+locals and stop later: 15 at a promoted slice constant (`&[1, 2, 3]`,
+`ConstEval/slices`, `Slice/const_subslice/*`, `SubSlice/subslice3`), 5 at a
+slice method or range index (`FatPointers/slice{2,3}`, `Slice/slice`,
+`SubSlice/subslice{1,2}`), 1 at a subslice pattern, and 4 at a later
+unsupported local. Promoted slice constants and range slicing are what the
+`Slice`/`SubSlice` harnesses need next.
+
+The aggregate-constants increment (item 12 below) commits the enums
+increment's adaptation as `oracle/adapt_kani.py`, re-implemented from the
+description above. It yields 724 harnesses (384 dropped), one fewer than the
+725 recorded for the enums increment, so master was re-measured with it
+(enums and the oracle refresh merged, `cbfefad2a`). Z3 (Bitwuzla could not
+be built in this run), 60 s and 6 GB each:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 42 (5.8%) | 44 (6.1%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 230 (31.8%) | 228 (31.5%) |
 | rejected by rustc | 446 (61.6%) | 446 (61.6%) |
 
 New matches: `CodegenStatic/struct/simple_struct` and
-`Structs/const_struct_layout_order`. Before the methods merge, 12 frontend
-rejections still stopped at a constant: borrows of aggregate constants fed
-to `PartialEq` (`&Some(3)` in `Array/array_init/*`, `&EnumSingle::MySingle`
-in `Enum/variants_single_len_1_fields_arbitrary_*`), statics
+`Structs/const_struct_layout_order`. Of the 228 frontend rejections, 12 still
+stop at a constant: promoted borrows of aggregate constants fed to
+`PartialEq` (`&Some(3)` in `Array/array_init/*`, `&EnumSingle::MySingle` in
+`Enum/variants_single_len_1_fields_arbitrary_*`), statics
 (`Static/table_of_pairs*`), a float (`FunctionCall_NoRet-NoParam`) and a
-`u128` (`CodegenConstValue/u128`).
+`u128` (`CodegenConstValue/u128`). The rest stop at local types (191), library
+calls (16), generic or associated calls (8) and a place (1).
 
 ## Verdict oracle
 
@@ -313,13 +340,20 @@ changed line were each reported as disagreements.
     `PartialEq::eq` lower like free functions; generic and non-local callees
     stay rejected. No IREP2 extension. The new fixtures agree with native
     execution and Kani (4/4).
-11. Aggregate constants: every MIR constant is evaluated by rustc; a scalar
+11. Slices borrowed from arrays: the type table carries `[T]` with its element
+   type, and a reference (or rustc's fake raw borrow) to it is a
+   `{data, len}` struct; unsize coercion, `PtrMetadata`, `<[T]>::len`,
+   indexing and constant indices from the end lower to it. No IREP2
+   extension. The new fixtures agree with native execution (5/5) and with
+   Kani (5/5).
+12. Aggregate constants: every MIR constant is evaluated by rustc; a scalar
     stays an operand, and a tuple, struct, enum or array is destructured by
     rustc and built bottom-up into fresh locals with the existing aggregate
-    statement, so no FFI or C++ change. No IREP2 extension. Fixture oracle
-    after merging the methods increment (108 fixtures, 73 with a verdict, Z3
-    counterexamples): native 73/73, Kani 73/73, including the 6 new verdict
-    fixtures.
+    statement, so no FFI or C++ change. No IREP2 extension. Fixture oracle on
+    the branch (99 fixtures, 67 with a verdict, Z3 counterexamples): native
+    67/67, Kani 67/67. Two fixtures added after review
+    (`const_discriminant_fail`, `const_loop_fail`) bring it to 101 fixtures;
+    all 6 new verdict fixtures agree with native execution and Kani (6/6).
 
 ## Open limitations
 
@@ -333,7 +367,9 @@ changed line were each reported as disagreements.
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
-- Slices, subslice patterns, statics and `kani::any()`-style nondet arrays
+- Slices exist only as borrows of arrays: subslices, range slicing, slice
+  constants (`&[1, 2]` promoted), slice methods other than `len` (`iter`,
+  `is_empty`, `==`), `&str`, statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.
 - Generic user functions, methods of generic impls, trait default methods,

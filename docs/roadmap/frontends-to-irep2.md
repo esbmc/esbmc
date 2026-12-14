@@ -6477,3 +6477,17 @@ the float test, and negating the int/bool test, each make `list_literal_mixed_in
 catch either); the unmutated build passes it. `list_literal_mixed_index_fail` pins the failing verdict. Not run:
 SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff against a base binary, clang-format 23 (local is
 18).
+
+## 182. The symbolic numpy view sum type reads the IREP2 type (2026-12-14)
+
+`python_list::try_reduce_symbolic_view` picks the accumulator type of `sum`/`mean` over a symbolic-shape view: the
+element type if it is a float, else `ll_type()`. The test now reads `is_floatbv_type` of the migrated element type; a
+nil type migrates as the empty type and fails it as before. Other legacy tests in `list_strided_consumers.cpp` and the
+range-bound and constant-decoding tests in `list_construction.cpp` are unchanged.
+
+Evidence, Z3: unit tests 1059/1059; 199 `numpy` tests matching `nd_view|reducer|sum` pass. Mutation check: negating the
+float test makes `nd_view_symbolic_float_sum_success` fail (the existing integer-only reducer tests did not catch it);
+the unmutated build passes it. `nd_view_symbolic_float_sum_fail` pins the failing verdict. Not run: SV-COMP, Bitwuzla,
+the full numpy label, `--goto-functions-only` diff against a base binary, clang-format 23 (local is 18). `mean` over a
+float view compared with `10.25 / 3` fails under `--incremental-bmc` on this build; it is independent of this change and
+is not pinned.
