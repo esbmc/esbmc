@@ -279,9 +279,9 @@ std::string pytest_generator::python_float_literal(const ieee_floatt &value)
   if (value.is_infinity())
     return value.get_sign() ? "float('-inf')" : "float('inf')";
   double d;
-  if (value.spec == ieee_float_spect::double_precision())
+  if (value.is_double())
     d = value.to_double();
-  else if (value.spec == ieee_float_spect::single_precision())
+  else if (value.is_float())
     d = value.to_float(); // binary64 holds a binary32 exactly
   else
     return value.to_ansi_c_string();
