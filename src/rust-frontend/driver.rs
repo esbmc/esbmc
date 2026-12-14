@@ -110,6 +110,7 @@ enum Op {
     UncheckedMul = 40,
     SaturatingAdd = 41,
     SaturatingSub = 42,
+    Cmp = 43,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -932,6 +933,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     BinOp::Le => Op::Le,
                     BinOp::Gt => Op::Gt,
                     BinOp::Ge => Op::Ge,
+                    BinOp::Cmp => Op::Cmp,
                     _ => return self.fail(span, "binary operation"),
                 };
                 s.lhs = self.operand(&pair.0)?;

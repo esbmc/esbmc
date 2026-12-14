@@ -39,7 +39,7 @@ else()
 endif()
 set(rust_runtime "${CMAKE_CURRENT_BINARY_DIR}/libesbmc.rlib")
 add_custom_command(OUTPUT "${rust_library}"
-  COMMAND ${CMAKE_COMMAND} -E env "ESBMC_RUST_SYSROOT=${rust_sysroot}"
+  COMMAND env "ESBMC_RUST_SYSROOT=${rust_sysroot}"
     "${RUSTC}" --edition=2021 --crate-type cdylib "${CMAKE_CURRENT_SOURCE_DIR}/driver.rs"
     -Lnative=${rust_sysroot}/lib -Clink-arg=-Wl,-rpath,${rust_sysroot}/lib
     -Clink-arg=${rust_library_name} -o "${rust_library}"
