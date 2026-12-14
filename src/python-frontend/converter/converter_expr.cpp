@@ -3000,8 +3000,7 @@ void python_converter::reject_model_private_name(
 {
   if (
     name.starts_with('_') && !name.starts_with("__") &&
-    model_path::normalised(file).find("/models/sklearn/") !=
-      std::string::npos &&
+    model_path::in_sklearn_model(file) &&
     !model_path::in_models(current_python_file))
     throw std::runtime_error(
       "'" + name + "' of an operational model is not visible to the program");

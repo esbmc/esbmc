@@ -1,5 +1,6 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/model_path.h>
 #include <python-frontend/class/python_class_builder.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
@@ -1406,6 +1407,11 @@ typet python_converter::none_attribute_type(const std::string &attr_name) const
     none_flagged_attributes_.insert(attr_name);
     return any_type();
   }
+  if (found.scalar.empty() && model_path::in_sklearn_model(current_python_file))
+    throw std::runtime_error(
+      "'" + current_class_name_ + "." + attr_name +
+      "' is never set by the program: the scikit-learn models take a fitted "
+      "estimator's parameters from the program");
   return found.scalar.empty() ? none_type()
                               : type_handler_.build_optional_type(
                                   type_handler_.get_typet(found.scalar));

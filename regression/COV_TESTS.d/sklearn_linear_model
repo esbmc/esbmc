@@ -52,6 +52,7 @@ regression/python/sklearn_logistic_order_fail
 regression/python/sklearn_logistic_private_method_unsupported_fail
 regression/python/sklearn_logistic_robust
 regression/python/sklearn_logistic_robust_fail
+regression/python/sklearn_logistic_unset_coef_unsupported_fail
 regression/python/sklearn_logistic_zero_score
 regression/python/sklearn_logistic_zero_score_fail
 regression/python/sklearn_predict_array
