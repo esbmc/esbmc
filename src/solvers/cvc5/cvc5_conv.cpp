@@ -783,8 +783,47 @@ smt_astt cvc5_convt::mk_bvnot(smt_astt a)
     a->sort);
 }
 
+smt_astt cvc5_convt::mk_int_bitop(smt_astt a, smt_astt b, cvc5::Kind bvkind)
+{
+  // Exact two's complement while both operands fit in the width; beyond it
+  // the result is left unconstrained (an over-approximation).
+  constexpr uint32_t width = 576;
+  const cvc5::Term x = to_solver_smt_ast<cvc5_smt_ast>(a)->a;
+  const cvc5::Term y = to_solver_smt_ast<cvc5_smt_ast>(b)->a;
+  const cvc5::Term two = slv.mkInteger(2);
+  const cvc5::Term full =
+    slv.mkTerm(cvc5::Kind::POW, {two, slv.mkInteger(width)});
+  const cvc5::Term half =
+    slv.mkTerm(cvc5::Kind::POW, {two, slv.mkInteger(width - 1)});
+  const cvc5::Term neg_half = slv.mkTerm(cvc5::Kind::NEG, {half});
+  auto fits = [&](const cvc5::Term &e) {
+    return slv.mkTerm(
+      cvc5::Kind::AND,
+      {slv.mkTerm(cvc5::Kind::GEQ, {e, neg_half}),
+       slv.mkTerm(cvc5::Kind::LT, {e, half})});
+  };
+  const cvc5::Op to_bv = slv.mkOp(cvc5::Kind::INT_TO_BITVECTOR, {width});
+  const cvc5::Term bv =
+    slv.mkTerm(bvkind, {slv.mkTerm(to_bv, {x}), slv.mkTerm(to_bv, {y})});
+  const cvc5::Term nat = slv.mkTerm(cvc5::Kind::BITVECTOR_TO_NAT, {bv});
+  const cvc5::Term exact = slv.mkTerm(
+    cvc5::Kind::ITE,
+    {slv.mkTerm(cvc5::Kind::GEQ, {nat, half}),
+     slv.mkTerm(cvc5::Kind::SUB, {nat, full}),
+     nat});
+  const cvc5::Term unknown =
+    slv.mkConst(slv.getIntegerSort(), mk_fresh_name("cvc5_convt::int_bitop"));
+  return new_ast(
+    slv.mkTerm(
+      cvc5::Kind::ITE,
+      {slv.mkTerm(cvc5::Kind::AND, {fits(x), fits(y)}), exact, unknown}),
+    mk_int_sort());
+}
+
 smt_astt cvc5_convt::mk_bvxor(smt_astt a, smt_astt b)
 {
+  if (int_encoding)
+    return mk_int_bitop(a, b, cvc5::Kind::BITVECTOR_XOR);
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
   assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
   assert(a->sort->get_data_width() == b->sort->get_data_width());
@@ -798,6 +837,8 @@ smt_astt cvc5_convt::mk_bvxor(smt_astt a, smt_astt b)
 
 smt_astt cvc5_convt::mk_bvor(smt_astt a, smt_astt b)
 {
+  if (int_encoding)
+    return mk_int_bitop(a, b, cvc5::Kind::BITVECTOR_OR);
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
   assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
   assert(a->sort->get_data_width() == b->sort->get_data_width());
@@ -811,6 +852,8 @@ smt_astt cvc5_convt::mk_bvor(smt_astt a, smt_astt b)
 
 smt_astt cvc5_convt::mk_bvand(smt_astt a, smt_astt b)
 {
+  if (int_encoding)
+    return mk_int_bitop(a, b, cvc5::Kind::BITVECTOR_AND);
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
   assert(b->sort->id != SMT_SORT_INT && b->sort->id != SMT_SORT_REAL);
   assert(a->sort->get_data_width() == b->sort->get_data_width());
