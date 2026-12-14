@@ -6491,3 +6491,17 @@ the unmutated build passes it. `nd_view_symbolic_float_sum_fail` pins the failin
 the full numpy label, `--goto-functions-only` diff against a base binary, clang-format 23 (local is 18). `mean` over a
 float view compared with `10.25 / 3` fails under `--incremental-bmc` on this build; it is independent of this change and
 is not pinned.
+
+## 183. The symbolic range bound type test reads the IREP2 type (2026-12-14)
+
+`python_list::handle_symbolic_range` falls back to the empty list when the stop bound has no integer type (the
+unresolved return type of `github_4525`). The test now reads `is_signedbv_type` and `is_unsignedbv_type` of the migrated
+bound type: the same type ids. A nil type migrates as the empty type and fails both, as the legacy nil did, so the
+fallback is still taken. The bool test of `build_element_replacement` in `list_mutation.cpp` is left on the legacy type:
+no test distinguishes it (`xs[0] = True` over float and parameter lists fail identically before and after).
+
+Evidence, Z3 only (no Bitwuzla build here): unit tests 1060/1060; the 10 `python` tests matching
+`range36-nondet|typed_list_gate_range|github_4525` pass; `--goto-functions-only` output for `github_4525_wrapper` differs
+from the base binary only in timings. Mutation check: inverting the test fails `range36-nondet` and
+`typed_list_gate_range_float_fail`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+clang-format 23 (local is 18; the diff is clean under it).
