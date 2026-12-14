@@ -1,6 +1,6 @@
 fn main() {
-    let a = esbmc::any_i64();
+    let a: i64 = i64::MIN;
     let b = esbmc::any_i64();
-    esbmc::assume(b < 0 && b > -2);
+    esbmc::assume(b == -1);
     let _ = a % b;
 }

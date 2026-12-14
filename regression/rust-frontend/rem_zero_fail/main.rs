@@ -1,6 +1,6 @@
 fn main() {
-    let a = esbmc::any_u32();
-    let b = esbmc::any_u32();
-    esbmc::assume(a > 0);
+    let a = esbmc::any_u16();
+    let b = esbmc::any_u16();
+    esbmc::assume(b == 0);
     let _ = a % b;
 }

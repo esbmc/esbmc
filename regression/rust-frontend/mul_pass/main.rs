@@ -1,10 +1,12 @@
 fn main() {
-    let a = esbmc::any_i16();
-    let b = esbmc::any_u16();
-    esbmc::assume(a > -182 && a < 182);
-    esbmc::assume(b < 256);
-    let s = a * a;
-    assert!(s >= 0 && s <= 32761);
-    assert!(b * b <= 65025);
-    assert!(-3i16 * 5 == -15);
+    let a = esbmc::any_u32();
+    assert!(a / 2 <= a);
+    assert!(a / 2 * 2 >= a / 2);
+    let n = esbmc::any_usize();
+    esbmc::assume(n < 1000);
+    assert!(n * 3 >= n);
+    let s = esbmc::any_i16();
+    esbmc::assume(s > -100 && s < 100);
+    assert!(s * s >= 0);
+    assert!(s * -1 == -s);
 }

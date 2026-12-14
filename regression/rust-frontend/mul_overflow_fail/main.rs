@@ -1,5 +1,5 @@
 fn main() {
-    let a = esbmc::any_i16();
-    esbmc::assume(a > 181 || a < -181);
-    let _ = a * a;
+    let s = esbmc::any_i16();
+    esbmc::assume(s > 0);
+    let _ = s * s;
 }

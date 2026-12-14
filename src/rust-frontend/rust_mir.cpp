@@ -38,9 +38,52 @@ size_t index(size_t value, size_t bound)
   return value;
 }
 
+bool is_signed(rust_typet kind)
+{
+  switch (kind)
+  {
+  case rust_typet::i8:
+  case rust_typet::i16:
+  case rust_typet::i32:
+  case rust_typet::i64:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool is_integer(rust_typet kind)
 {
-  return kind != rust_typet::unit && kind != rust_typet::boolean;
+  switch (kind)
+  {
+  case rust_typet::u8:
+  case rust_typet::u16:
+  case rust_typet::u32:
+  case rust_typet::u64:
+    return true;
+  default:
+    return is_signed(kind);
+  }
+}
+
+// MIR shifts by the amount modulo the width of the left operand; overflow
+// checks are separate Assert terminators.
+expr2tc
+shift(rust_opt op, const expr2tc &value, const expr2tc &amount, bool arithmetic)
+{
+  const type2tc &t = value->type;
+  const type2tc bits = unsignedbv_type2tc(amount->type->get_width());
+  const expr2tc masked = typecast2tc(
+    t,
+    bitand2tc(
+      bits,
+      typecast2tc(bits, amount),
+      constant_int2tc(bits, BigInt(t->get_width() - 1))));
+  if (op == rust_opt::shl)
+    return shl2tc(t, value, masked);
+  if (arithmetic)
+    return ashr2tc(t, value, masked);
+  return lshr2tc(t, value, masked);
 }
 
 struct localt
@@ -72,16 +115,6 @@ private:
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   std::pair<expr2tc, rust_typet>
   expression(const rust_statementt &value, rust_typet destination) const;
-  std::pair<expr2tc, rust_typet>
-  unary(rust_opt op, const expr2tc &value, rust_typet kind) const;
-  std::pair<expr2tc, rust_typet> binary(
-    rust_opt op,
-    const std::pair<expr2tc, rust_typet> &lhs,
-    const std::pair<expr2tc, rust_typet> &rhs) const;
-  std::pair<expr2tc, rust_typet> shift(
-    rust_opt op,
-    const std::pair<expr2tc, rust_typet> &lhs,
-    const std::pair<expr2tc, rust_typet> &rhs) const;
   locationt location(size_t line) const;
   void branch(size_t destination, const expr2tc &guard, size_t line);
   void statement(const rust_statementt &object);
@@ -119,6 +152,7 @@ type2tc convertert::type(rust_typet kind) const
   invalid("unknown scalar type");
 }
 
+// MIR passes integer constants as their two's-complement bits.
 expr2tc convertert::constant(rust_typet kind, uint64_t value) const
 {
   const type2tc t = type(kind);
@@ -133,9 +167,8 @@ expr2tc convertert::constant(rust_typet kind, uint64_t value) const
     (kind == rust_typet::unit && value != 0) ||
     (width < 64 && value >= (uint64_t(1) << width)))
     invalid("integer constant out of range");
-  // MIR passes the constant's two's-complement bits.
   BigInt number(value);
-  if (is_signedbv_type(t) && value >> (width - 1))
+  if (is_signed(kind) && (value >> (width - 1)))
     number -= BigInt::power2(width);
   return constant_int2tc(t, number);
 }
@@ -155,98 +188,43 @@ convertert::operand(const rust_operandt &value) const
   return {constant(value.type, value.value), value.type};
 }
 
-std::pair<expr2tc, rust_typet> convertert::expression(
-  const rust_statementt &value,
-  rust_typet destination) const
-{
-  const auto lhs = operand(value.lhs);
-  switch (value.op)
-  {
-  case rust_opt::use:
-    return lhs;
-  case rust_opt::cast:
-    if (lhs.second == rust_typet::unit || !is_integer(destination))
-      invalid("unsupported cast");
-    return {typecast2tc(type(destination), lhs.first), destination};
-  case rust_opt::neg:
-  case rust_opt::not_:
-    return unary(value.op, lhs.first, lhs.second);
-  case rust_opt::shl:
-  case rust_opt::shr:
-    return shift(value.op, lhs, operand(value.rhs));
-  default:
-    return binary(value.op, lhs, operand(value.rhs));
-  }
-}
-
 std::pair<expr2tc, rust_typet>
-convertert::unary(rust_opt op, const expr2tc &value, rust_typet kind) const
+unary(rust_opt op, const expr2tc &value, rust_typet kind)
 {
   if (op == rust_opt::not_ && kind == rust_typet::boolean)
     return {not2tc(value), kind};
-  if (!is_integer(kind))
-    invalid("unary operand type mismatch");
-  if (op == rust_opt::neg)
+  if (op == rust_opt::not_ && is_integer(kind))
+    return {bitnot2tc(value->type, value), kind};
+  if (op == rust_opt::neg && is_signed(kind))
     return {neg2tc(value->type, value), kind};
-  return {bitnot2tc(value->type, value), kind};
+  invalid("unsupported unary operand");
 }
 
-std::pair<expr2tc, rust_typet> convertert::shift(
-  rust_opt op,
-  const std::pair<expr2tc, rust_typet> &left,
-  const std::pair<expr2tc, rust_typet> &right) const
+expr2tc logical(rust_opt op, const expr2tc &lhs, const expr2tc &rhs)
 {
-  const auto &[lhs, kind] = left;
-  const type2tc &t = lhs->type;
-  if (!is_integer(kind) || !is_integer(right.second))
-    invalid("shift operand type mismatch");
-  // MIR shifts take the amount modulo the width (the overflow check is a
-  // separate assertion); the widths are powers of two, so mask.
-  const expr2tc amount = bitand2tc(
-    t,
-    typecast2tc(t, right.first),
-    constant_int2tc(t, BigInt(t->get_width() - 1)));
-  if (op == rust_opt::shl)
-    return {shl2tc(t, lhs, amount), kind};
-  if (is_signedbv_type(t))
-    return {ashr2tc(t, lhs, amount), kind};
-  return {lshr2tc(t, lhs, amount), kind};
-}
-
-std::pair<expr2tc, rust_typet> convertert::binary(
-  rust_opt op,
-  const std::pair<expr2tc, rust_typet> &left,
-  const std::pair<expr2tc, rust_typet> &right) const
-{
-  const auto &[lhs, kind] = left;
-  const auto &rhs = right.first;
-  const type2tc &t = lhs->type;
-  if (kind != right.second || kind == rust_typet::unit)
-    invalid("binary operand type mismatch");
-  const auto boolean = rust_typet::boolean;
   switch (op)
   {
-  case rust_opt::eq:
-    return {equality2tc(lhs, rhs), boolean};
-  case rust_opt::ne:
-    return {notequal2tc(lhs, rhs), boolean};
   case rust_opt::bitand_:
-    if (kind == boolean)
-      return {and2tc(lhs, rhs), kind};
-    return {bitand2tc(t, lhs, rhs), kind};
+    return and2tc(lhs, rhs);
   case rust_opt::bitor_:
-    if (kind == boolean)
-      return {or2tc(lhs, rhs), kind};
-    return {bitor2tc(t, lhs, rhs), kind};
+    return or2tc(lhs, rhs);
   case rust_opt::bitxor_:
-    if (kind == boolean)
-      return {xor2tc(lhs, rhs), kind};
-    return {bitxor2tc(t, lhs, rhs), kind};
+    return xor2tc(lhs, rhs);
+  case rust_opt::eq:
+    return equality2tc(lhs, rhs);
+  case rust_opt::ne:
+    return notequal2tc(lhs, rhs);
   default:
-    break;
+    invalid("unsupported boolean operation");
   }
-  if (kind == boolean)
-    invalid("binary operand type mismatch");
+}
+
+// Both operands have the same integer type.
+std::pair<expr2tc, rust_typet>
+arithmetic(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
+{
+  const type2tc &t = lhs->type;
+  const auto boolean = rust_typet::boolean;
   switch (op)
   {
   case rust_opt::add:
@@ -255,11 +233,20 @@ std::pair<expr2tc, rust_typet> convertert::binary(
     return {sub2tc(t, lhs, rhs), kind};
   case rust_opt::mul:
     return {mul2tc(t, lhs, rhs), kind};
-  // SMT bvsdiv/bvsrem truncate towards zero, as Rust's / and % do.
   case rust_opt::div:
     return {div2tc(t, lhs, rhs), kind};
   case rust_opt::rem:
     return {modulus2tc(t, lhs, rhs), kind};
+  case rust_opt::bitand_:
+    return {bitand2tc(t, lhs, rhs), kind};
+  case rust_opt::bitor_:
+    return {bitor2tc(t, lhs, rhs), kind};
+  case rust_opt::bitxor_:
+    return {bitxor2tc(t, lhs, rhs), kind};
+  case rust_opt::eq:
+    return {equality2tc(lhs, rhs), boolean};
+  case rust_opt::ne:
+    return {notequal2tc(lhs, rhs), boolean};
   case rust_opt::lt:
     return {lessthan2tc(lhs, rhs), boolean};
   case rust_opt::le:
@@ -269,8 +256,44 @@ std::pair<expr2tc, rust_typet> convertert::binary(
   case rust_opt::ge:
     return {greaterthanequal2tc(lhs, rhs), boolean};
   default:
-    invalid("unknown statement");
+    invalid("unsupported integer operation");
   }
+}
+
+std::pair<expr2tc, rust_typet> convertert::expression(
+  const rust_statementt &value,
+  rust_typet destination) const
+{
+  const auto [lhs, kind] = operand(value.lhs);
+  const auto [rhs, rhs_kind] = operand(value.rhs);
+  const auto boolean = rust_typet::boolean;
+  switch (value.op)
+  {
+  case rust_opt::use:
+    return {lhs, kind};
+  case rust_opt::cast:
+    if (
+      kind == rust_typet::unit || destination == rust_typet::unit ||
+      destination == boolean)
+      invalid("unsupported cast");
+    return {typecast2tc(type(destination), lhs), destination};
+  case rust_opt::shl:
+  case rust_opt::shr:
+    if (!is_integer(kind) || !is_integer(rhs_kind))
+      break;
+    return {shift(value.op, lhs, rhs, is_signed(kind)), kind};
+  case rust_opt::neg:
+  case rust_opt::not_:
+    return unary(value.op, lhs, kind);
+  default:
+    if (kind != rhs_kind)
+      break;
+    if (kind == boolean)
+      return {logical(value.op, lhs, rhs), boolean};
+    if (is_integer(kind))
+      return arithmetic(value.op, lhs, rhs, kind);
+  }
+  invalid("operand type mismatch");
 }
 
 locationt convertert::location(size_t line) const

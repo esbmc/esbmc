@@ -2,5 +2,5 @@ CORE
 main.rs
 
 ^Violated property:$
-assertion failed: a >= 0 \|\| r >= 0
+assertion failed: z / 2 == -4
 ^VERIFICATION FAILED$

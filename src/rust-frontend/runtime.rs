@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-// The frontend replaces calls to these functions with nondeterministic values.
+// The frontend replaces every call to an `any_*` function with a nondet value.
 pub fn any_bool() -> bool {
     false
 }

@@ -75,11 +75,11 @@ enum Op {
     Mul = 19,
     Div = 20,
     Rem = 21,
-    BitAnd = 22,
-    BitOr = 23,
-    BitXor = 24,
-    Shl = 25,
-    Shr = 26,
+    Shl = 22,
+    Shr = 23,
+    BitAnd = 24,
+    BitOr = 25,
+    BitXor = 26,
     Neg = 27,
     Not = 28,
     CheckedMul = 29,
@@ -203,13 +203,14 @@ struct Mir {
     blocks: Vec<Block>,
 }
 
+// rustc targets the host, and CMake admits only 64-bit hosts.
+const _: () = assert!(usize::BITS == 64);
 fn scalar(t: Ty<'_>) -> Option<Type> {
     match t.kind() {
         ty::Bool => Some(Type::Boolean),
         ty::Uint(ty::UintTy::U8) => Some(Type::U8),
         ty::Uint(ty::UintTy::U16) => Some(Type::U16),
         ty::Uint(ty::UintTy::U32) => Some(Type::U32),
-        // Both supported hosts are 64-bit, so usize and isize are 64 bits wide.
         ty::Uint(ty::UintTy::U64 | ty::UintTy::Usize) => Some(Type::U64),
         ty::Int(ty::IntTy::I8) => Some(Type::I8),
         ty::Int(ty::IntTy::I16) => Some(Type::I16),
@@ -227,11 +228,7 @@ struct Lower<'a, 'tcx> {
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
-        self.tcx
-            .sess
-            .source_map()
-            .lookup_char_pos(span.source_callsite().lo())
-            .line
+        self.tcx.sess.source_map().lookup_char_pos(span.source_callsite().lo()).line
     }
     fn fail<T>(&self, span: rustc_span::Span, what: &str) -> Result<T, String> {
         Err(format!(
@@ -270,15 +267,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 let value = if ty == Type::Unit {
                     0
                 } else {
-                    let v = c
-                        .const_
-                        .try_eval_scalar_int(self.tcx, self.body.typing_env(self.tcx))
-                        .ok_or_else(|| {
-                            format!(
-                                "unsupported Rust constant at {}",
-                                self.tcx.sess.source_map().span_to_diagnostic_string(c.span)
-                            )
-                        })?;
+                    // Named constants such as `i8::MIN` arrive unevaluated.
+                    let env = ty::TypingEnv::fully_monomorphized();
+                    let v = c.const_.try_eval_scalar_int(self.tcx, env).ok_or_else(|| {
+                        format!(
+                            "unsupported Rust constant at {}",
+                            self.tcx.sess.source_map().span_to_diagnostic_string(c.span)
+                        )
+                    })?;
                     v.to_bits(v.size()) as u64
                 };
                 Ok(FfiOperand {
@@ -308,11 +304,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     BinOp::Mul => Op::Mul,
                     BinOp::Div => Op::Div,
                     BinOp::Rem => Op::Rem,
+                    BinOp::Shl => Op::Shl,
+                    BinOp::Shr => Op::Shr,
                     BinOp::BitAnd => Op::BitAnd,
                     BinOp::BitOr => Op::BitOr,
                     BinOp::BitXor => Op::BitXor,
-                    BinOp::Shl => Op::Shl,
-                    BinOp::Shr => Op::Shr,
                     BinOp::Eq => Op::Eq,
                     BinOp::Ne => Op::Ne,
                     BinOp::Lt => Op::Lt,
@@ -430,7 +426,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
                             BinOp::AddWithOverflow => Op::CheckedAdd,
                             BinOp::SubWithOverflow => Op::CheckedSub,
                             BinOp::MulWithOverflow => Op::CheckedMul,
-                            _ => return ctx.fail(s.source_info.span, "checked arithmetic"),
+                            _ => unreachable!(),
                         };
                         stmts.push(Statement {
                             op,
@@ -523,7 +519,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> Result<Mir, String> {
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
-                    ("esbmc", any, [], Some(target)) if any.starts_with("esbmc::any_") => {
+                    ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
                         t.dst = ctx.place(*destination)?;
                         t.target = target.as_usize();
