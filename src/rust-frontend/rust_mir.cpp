@@ -137,6 +137,7 @@ private:
   rust_typet kind(size_t type) const;
   std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
+  expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   std::pair<expr2tc, rust_typet>
@@ -181,6 +182,7 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::reference:
   case rust_typet::tuple:
   case rust_typet::struct_:
+  case rust_typet::array:
     break;
   }
   invalid("unknown scalar type");
@@ -197,6 +199,14 @@ void convertert::declare_types()
     if (info.kind == rust_typet::reference)
     {
       types.push_back(pointer_type2tc(types[index(info.pointee, i)]));
+      continue;
+    }
+    if (info.kind == rust_typet::array)
+    {
+      types.push_back(array_type2tc(
+        types[index(info.pointee, i)],
+        constant_int2tc(size_type2(), BigInt(info.length)),
+        false));
       continue;
     }
     if (!is_aggregate(info.kind))
@@ -230,7 +240,9 @@ rust_typet convertert::kind(size_t type) const
   return mir.types.data[type].kind;
 }
 
-// Applies the projection of a local operand: a dereference or a field.
+// Applies the projection of a local operand: a dereference, a field or an
+// array element. rustc asserts that a dynamic index is in bounds before the
+// access.
 std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
 {
   if (value.is_local != 1)
@@ -242,20 +254,42 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
   for (size_t i = 0; i < value.projection.size; ++i)
   {
     const auto &info = mir.types.data[type];
-    const uint32_t element = value.projection.data[i];
-    if (element == rust_deref && info.kind == rust_typet::reference)
+    const auto &element = value.projection.data[i];
+    expr2tc offset;
+    switch (element.kind)
     {
+    case rust_projection_kindt::deref:
+      if (info.kind != rust_typet::reference)
+        invalid("dereference of a non-reference");
       type = info.pointee;
       result = dereference2tc(types[type], result);
-    }
-    else if (element != rust_deref && is_aggregate(info.kind))
+      continue;
+    case rust_projection_kindt::field:
+      if (!is_aggregate(info.kind))
+        invalid("field of a non-aggregate");
+      type = info.fields.data[index(element.value, info.fields.size)];
+      result = member2tc(
+        types[type], result, text(info.field_names.data[element.value]));
+      continue;
+    case rust_projection_kindt::index:
     {
-      type = info.fields.data[index(element, info.fields.size)];
-      result =
-        member2tc(types[type], result, text(info.field_names.data[element]));
+      const auto &local = locals[index(element.value, locals.size())];
+      if (kind(local.type) != rust_typet::u64)
+        invalid("array index must be usize");
+      offset = local.symbol;
+      break;
     }
-    else
-      invalid("projection does not match the type");
+    case rust_projection_kindt::constant_index:
+      offset = constant_int2tc(
+        size_type2(), BigInt(index(element.value, info.length)));
+      break;
+    default:
+      invalid("unknown projection");
+    }
+    if (info.kind != rust_typet::array)
+      invalid("index of a non-array");
+    type = info.pointee;
+    result = index2tc(types[type], result, offset);
   }
   return {result, type};
 }
@@ -264,18 +298,34 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
   validate_slice(value.operands);
-  if (!is_aggregate(info.kind) || value.operands.size != info.fields.size)
+  const bool array = info.kind == rust_typet::array;
+  if (
+    !(array || is_aggregate(info.kind)) ||
+    value.operands.size != (array ? info.length : info.fields.size))
     invalid("aggregate does not match the type");
   std::vector<expr2tc> members;
   for (size_t i = 0; i < value.operands.size; ++i)
   {
     const auto [member, member_kind] = operand(value.operands.data[i]);
-    const size_t field = info.fields.data[i];
+    const size_t field = array ? info.pointee : info.fields.data[i];
     if (member_kind != kind(field) || member->type != types[field])
       invalid("aggregate field type mismatch");
     members.push_back(member);
   }
+  if (array)
+    return constant_array2tc(types[type], members);
   return constant_struct2tc(types[type], members);
+}
+
+expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  const auto [element, element_kind] = operand(value.lhs);
+  if (
+    info.kind != rust_typet::array || element_kind != kind(info.pointee) ||
+    element->type != types[info.pointee])
+    invalid("repeat does not match the type");
+  return constant_array_of2tc(types[type], element);
 }
 
 // MIR passes integer constants as their two's-complement bits.
@@ -470,6 +520,8 @@ void convertert::statement(const rust_statementt &object)
   const auto [rhs, rhs_kind] =
     value.op == rust_opt::aggregate
       ? std::pair{aggregate(value, dst_type), dst_kind}
+    : value.op == rust_opt::repeat
+      ? std::pair{repeat(value, dst_type), dst_kind}
       : expression(value, dst_kind);
   if (
     rhs_kind != dst_kind || rhs->type != dst->type ||
