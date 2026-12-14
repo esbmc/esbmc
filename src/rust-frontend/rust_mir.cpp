@@ -145,6 +145,8 @@ private:
   expression(const rust_statementt &value, rust_typet destination) const;
   locationt location(size_t line) const;
   void branch(size_t destination, const expr2tc &guard, size_t line);
+  rust_operandt
+  promote(const rust_operandt &value, size_t reference, const locationt &loc);
   void statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
@@ -539,6 +541,42 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
     is_true(guard) ? jump : code_ifthenelse2tc(guard, jump, expr2tc(), loc));
 }
 
+// A borrow of a constant (a promoted `&5`) refers to a static object that is
+// assigned the constant before the borrow.
+rust_operandt convertert::promote(
+  const rust_operandt &value,
+  size_t reference,
+  const locationt &loc)
+{
+  const auto &info = mir.types.data[reference];
+  if (info.kind != rust_typet::reference)
+    invalid("borrow of a constant into a non-reference");
+  const expr2tc init = constant(value.type, value.value);
+  if (value.type != kind(info.pointee) || init->type != types[info.pointee])
+    invalid("borrowed constant type mismatch");
+  const std::string id =
+    function_id + "::promoted" + std::to_string(locals.size());
+  symbolt symbol;
+  symbol.id = id;
+  symbol.name = id;
+  symbol.mode = "C";
+  symbol.module = "rust";
+  symbol.lvalue = true;
+  symbol.static_lifetime = true;
+  symbol.set_type(init->type);
+  symbol.set_value(init);
+  symbol.location = loc;
+  if (context.move(symbol))
+    invalid("duplicate promoted constant");
+  const expr2tc object = symbol2tc(init->type, id);
+  body.push_back(code_assign2tc(object, init, loc));
+  locals.push_back({info.pointee, object});
+  rust_operandt result{};
+  result.is_local = 1;
+  result.value = locals.size() - 1;
+  return result;
+}
+
 void convertert::statement(const rust_statementt &object)
 {
   const auto [dst, dst_type] = place(object.dst);
@@ -560,6 +598,8 @@ void convertert::statement(const rust_statementt &object)
   default:
     break;
   }
+  if (object.op == rust_opt::ref && !object.lhs.is_local)
+    value.lhs = promote(object.lhs, dst_type, loc);
   if (value.op != object.op)
     overflow = &locals[index(object.overflow, locals.size())];
   const auto [rhs, rhs_kind] =

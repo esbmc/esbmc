@@ -7,12 +7,13 @@ bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
 arithmetic panics, tuples, structs, enums and fixed-size arrays of them, shared and
-mutable references, and calls to non-generic free functions of the same crate;
+mutable references, constant references to scalars, `assert_eq!` and
+`assert_ne!`, and calls to non-generic free functions of the same crate;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, generic and associated
 functions, diverging user calls, enum constants, slices, raw pointers, unsafe code, and
-formatted panic messages are not supported. `COVERAGE.md` records the feature
-matrix and Kani results.
+formatted panic messages (including `assert_eq!` with a message) are not
+supported. `COVERAGE.md` records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:
 
