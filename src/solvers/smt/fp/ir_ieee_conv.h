@@ -111,6 +111,9 @@ public:
    *  the negative-zero sentinel that stored() writes (#11959). */
   smt_astt carry_nan_in_value(const expr2tc &expr, smt_astt a);
 
+  /** `a` without the NaN carrying of carry_nan_in_value. */
+  smt_astt payload(smt_astt a) const;
+
   /** The value of the float expression `e` for an operation whose result a
    *  NaN operand already makes NaN, so without the wrapper added by
    *  carry_nan_in_value. */
@@ -300,9 +303,6 @@ private:
   /** Each wrapper made by carry_nan_in_value, mapped to the value it wraps
    *  and the context level it was made at. */
   std::unordered_map<smt_astt, std::pair<smt_astt, unsigned>> nan_payload;
-
-  /** `a` without the NaN carrying of carry_nan_in_value. */
-  smt_astt payload(smt_astt a) const;
 
   /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
    *  double results saturate to, and not dyadic, unlike any float value. */

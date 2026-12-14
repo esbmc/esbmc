@@ -55,8 +55,8 @@ smt_astt smt_solver_baset::convert_byte_extract_int_mode(
   // A typecast would take an aggregate's value, which has none (#11014).
   if (is_structure_type(source) || is_array_type(source))
     source = bitcast2tc(get_uint_type(src_width), source);
-  else if (!is_number_type(source->type))
-    source = typecast2tc(get_uint_type(src_width), source);
+  else if (is_floatbv_type(source))
+    source = bitcast2tc(get_uint_type(src_width), source);
 
   // Ensure we work with integer types only in int_encoding mode
   type2tc target_type = get_uint_type(src_width);

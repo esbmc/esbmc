@@ -513,10 +513,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   {
     const unsigned width = eq.side_1->type->get_width();
     if (
-      auto it = int_mode_fp_bits_of.find({side2, width});
+      auto it = int_mode_fp_bits_of.find({ir_ieee_api->payload(side2), width});
       it != int_mode_fp_bits_of.end())
       int_mode_fp_bits_of.insert(
-        {{side1, width}, {it->second.first, ctx_level}});
+        {{ir_ieee_api->payload(side1), width}, {it->second.first, ctx_level}});
   }
 
   if (

@@ -54,6 +54,7 @@ enum Type {
     Reference = 10,
     Tuple = 11,
     Struct = 12,
+    Array = 13,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -92,6 +93,7 @@ enum Op {
     Call = 30,
     Ref = 31,
     Aggregate = 32,
+    Repeat = 33,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -125,10 +127,18 @@ struct FfiOperand {
     ty: Type,
     is_local: u32,
     value: u64,
-    projection: Slice<u32>,
+    projection: Slice<Projection>,
 }
-// Mirrors rust_deref in rust_ffi.h.
-const DEREF: u32 = u32::MAX;
+// Mirrors rust_projectiont in rust_ffi.h; the payloads are read by C++.
+#[repr(C, u32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+enum Projection {
+    Field(u32) = 0,
+    Deref = 1,
+    Index(u32) = 2,
+    ConstantIndex(u32) = 3,
+}
 #[repr(C)]
 struct FfiType {
     kind: Type,
@@ -136,6 +146,7 @@ struct FfiType {
     name: Slice<u8>,
     fields: Slice<usize>,
     field_names: Slice<Slice<u8>>,
+    length: u64,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -203,10 +214,11 @@ struct FfiMir {
 }
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
-    use std::mem::{offset_of, size_of};
-    assert!(size_of::<FfiType>() == 64 && offset_of!(FfiType, pointee) == 8);
+    use std::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<FfiType>() == 72 && offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
-    assert!(offset_of!(FfiType, field_names) == 48);
+    assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
+    assert!(size_of::<Projection>() == 8 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
@@ -243,7 +255,7 @@ struct Block {
 // Projections and aggregate operands that the FFI statements point into.
 #[derive(Default)]
 struct Arena {
-    projections: Vec<Box<[u32]>>,
+    projections: Vec<Box<[Projection]>>,
     operands: Vec<Box<[FfiOperand]>>,
 }
 struct Function {
@@ -260,6 +272,7 @@ struct TypeInfo {
     name: String,
     fields: Vec<usize>,
     field_names: Vec<String>,
+    length: u64,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -318,6 +331,14 @@ impl<'tcx> Types<'tcx> {
                     ..Default::default()
                 })
             }
+            ty::Array(element, length) => {
+                return Some(TypeInfo {
+                    kind: Type::Array,
+                    pointee: self.index(tcx, *element)?,
+                    length: length.try_to_target_usize(tcx)?,
+                    ..Default::default()
+                })
+            }
             ty::Tuple(ts) => (
                 Type::Tuple,
                 ts.iter()
@@ -367,7 +388,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         ))
     }
     // Returns the local and its projection.
-    fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<u32>), String> {
+    fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         let span = self.body.local_decls[p.local].source_info.span;
         if let Some(overflow) = overflow {
@@ -383,15 +404,28 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .projection
             .iter()
             .map(|e| match e {
-                ProjectionElem::Deref => Ok(DEREF),
-                ProjectionElem::Field(field, _) => Ok(field.as_u32()),
+                ProjectionElem::Deref => Ok(Projection::Deref),
+                ProjectionElem::Field(field, _) => Ok(Projection::Field(field.as_u32())),
+                ProjectionElem::Index(i) => match self.locals[i.as_usize()] {
+                    (id, None) => Ok(Projection::Index(id as u32)),
+                    _ => self.fail(span, "place"),
+                },
+                // Array patterns; the C++ side checks the offset against the length.
+                ProjectionElem::ConstantIndex {
+                    offset,
+                    from_end: false,
+                    ..
+                } => match u32::try_from(offset) {
+                    Ok(offset) => Ok(Projection::ConstantIndex(offset)),
+                    _ => self.fail(span, "place"),
+                },
                 _ => self.fail(span, "place"),
             })
             .collect::<Result<_, _>>()?;
         Ok((id, projection))
     }
-    fn slot(&self, id: usize, projection: Vec<u32>) -> FfiOperand {
-        let projection: Box<[u32]> = projection.into();
+    fn slot(&self, id: usize, projection: Vec<Projection>) -> FfiOperand {
+        let projection: Box<[Projection]> = projection.into();
         let slice = Slice::from_slice(&projection);
         self.arena.borrow_mut().projections.push(projection);
         FfiOperand {
@@ -475,9 +509,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
+            // `()` is a unit scalar, not a tuple.
+            Rvalue::Aggregate(kind, fields)
+                if matches!(**kind, AggregateKind::Tuple) && fields.is_empty() =>
+            {
+                s.op = Op::Use;
+            }
             Rvalue::Aggregate(kind, fields) => {
                 let ok = match **kind {
-                    AggregateKind::Tuple => true,
+                    AggregateKind::Tuple | AggregateKind::Array(_) => true,
                     AggregateKind::Adt(def, _, _, None, None) => self.tcx.adt_def(def).is_struct(),
                     _ => false,
                 };
@@ -492,6 +532,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     .into();
                 s.operands = Slice::from_slice(&operands);
                 self.arena.borrow_mut().operands.push(operands);
+            }
+            Rvalue::Repeat(o, _) => {
+                s.op = Op::Repeat;
+                s.lhs = self.operand(o)?;
             }
             Rvalue::UnaryOp(op, o) => {
                 s.op = match op {
@@ -698,6 +742,7 @@ fn lower<'tcx>(
                     AssertKind::Overflow(BinOp::Shr, ..) => "attempt to shift right with overflow",
                     AssertKind::OverflowNeg(..) => "attempt to negate with overflow",
                     AssertKind::DivisionByZero(..) => "attempt to divide by zero",
+                    AssertKind::BoundsCheck { .. } => "index out of bounds",
                     AssertKind::RemainderByZero(..) => {
                         "attempt to calculate the remainder with a divisor of zero"
                     }
@@ -898,6 +943,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                 name: Slice::from_slice(t.name.as_bytes()),
                 fields: Slice::from_slice(&t.fields),
                 field_names: Slice::from_slice(names),
+                length: t.length,
             })
             .collect();
         let ffi = FfiMir {
