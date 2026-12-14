@@ -938,17 +938,35 @@ fn lower<'tcx>(
                 target,
                 ..
             } => {
-                let ty::FnDef(id, _) = *func.ty(&body.local_decls, tcx).kind() else {
+                let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
+                };
+                // A trait method call resolves to the method of its impl.
+                let env = ty::TypingEnv::fully_monomorphized();
+                let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
+                    Ok(Some(instance)) => match instance.def {
+                        ty::InstanceKind::Item(def) if def.is_local() => Some(def),
+                        _ => None,
+                    },
+                    _ => None,
                 };
                 let name = tcx.def_path_str(id);
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
-                    _ if id.is_local() => {
-                        if tcx.def_kind(id) != DefKind::Fn || tcx.generics_of(id).count() != 0 {
-                            return ctx.fail(term.source_info.span, "generic or associated call");
-                        }
+                    _ if id.is_local() || resolved.is_some() => {
+                        let id = match resolved {
+                            Some(def)
+                                if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+                                    && tcx.generics_of(def).count() == 0 =>
+                            {
+                                def
+                            }
+                            _ => {
+                                return ctx
+                                    .fail(term.source_info.span, "generic or associated call")
+                            }
+                        };
                         let Some(target) = target else {
                             return ctx.fail(term.source_info.span, "diverging call");
                         };

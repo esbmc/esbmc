@@ -23,6 +23,8 @@ limitations.
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
+| calls to non-generic `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn with no generics (own or parent, lifetimes included) is lowered; `self`, `&self`, `&mut self` are ordinary parameters |
+| trait default methods, methods of generic or lifetime-generic impls, blanket impls, derived `!=`, `PartialOrd`, `Clone`, `Default`, derived `PartialEq` on enums with payloads | none | rejected | `unsupported_trait_default`, `unsupported_generic_impl_method`, `unsupported_derive_ne` | `unsupported Rust generic or associated call` (generic callee) / `call` (core body, e.g. `PartialEq::ne`, `<&u8 as PartialEq>::eq`) |
 | generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
@@ -33,7 +35,7 @@ limitations.
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
 | subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust call` |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
-| enum constants (`const S: E = E::A`), `#[derive(PartialEq)]` comparisons, `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_enum_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| enum constants (`const S: E = E::A`, and enum values that rustc promotes, as in `x == E::A`), `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_enum_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
 | unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
@@ -181,7 +183,24 @@ at enum and struct constants (`Enum/variants_single_len_1_fields_arbitrary_*`,
 `Array/array_init/*`). `assert_eq!`'s `AssertKind` local is now a
 representable enum, so its panic-metadata check runs before the type table.
 
-The slices increment (item 10 below), same adaptation method as the enums
+The `impl` methods increment (item 10 below) re-implements the enums
+increment's adaptation as described above (725 harnesses, same counts) and
+ran it under Z3, 60 s and 6 GB each, 2 at a time (Bitwuzla could not be built
+in that run); master (enums merged) was re-measured the same way:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 42 (5.8%) | 44 (6.1%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 230 (31.7%) | 228 (31.4%) |
+| rejected by rustc | 447 (61.7%) | 447 (61.7%) |
+
+New matches: `Enum/niche_many_variants/{check_niche_data_ful,check_niche_no_fields}`.
+`check_niche_zst_struct` and `PhantomData/phantom_data` now stop at a later
+library or generic call.
+
+The slices increment (item 11 below), same adaptation method as the enums
 increment, re-implemented as a script (each harness copy gets its own
 directory; 725 harnesses, as before). This run had no Bitwuzla build, so
 both columns ran under Z3, 60 s and 6 GB each, 2 at a time; master
@@ -291,7 +310,12 @@ changed line were each reported as disagreements.
    `unreachable` becomes a failing assertion. No IREP2 extension. The new
    fixtures agree with native execution (6/6; 256 exhaustive inputs for
    `enum_match_pass`) and with Kani (6/6).
-10. Slices borrowed from arrays: the type table carries `[T]` with its element
+10. `impl` method calls: each call is resolved with `Instance::try_resolve`,
+    so inherent methods, trait methods of crate-local impls and derived
+    `PartialEq::eq` lower like free functions; generic and non-local callees
+    stay rejected. No IREP2 extension. The new fixtures agree with native
+    execution and Kani (4/4).
+11. Slices borrowed from arrays: the type table carries `[T]` with its element
    type, and a reference (or rustc's fake raw borrow) to it is a
    `{data, len}` struct; unsize coercion, `PtrMetadata`, `<[T]>::len`,
    indexing and constant indices from the end lower to it. No IREP2
@@ -314,8 +338,10 @@ changed line were each reported as disagreements.
   constants (`&[1, 2]` promoted), slice methods other than `len` (`iter`,
   `is_empty`, `==`), `&str`, array constants (`const A: [u8; 2]`, statics)
   and `kani::any()`-style nondet arrays are rejected.
-- Generic, associated (`impl`) and diverging user functions, closures and
-  function pointers are rejected.
+- Generic user functions, methods of generic impls, trait default methods,
+  diverging user functions, closures and function pointers are rejected.
+  Derived traits other than `PartialEq::eq` on structs and fieldless enums
+  call core bodies and are rejected.
 - Library calls other than the `esbmc` runtime and constant-message panics
   are rejected.
 - Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a

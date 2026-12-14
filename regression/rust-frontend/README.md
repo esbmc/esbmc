@@ -9,10 +9,10 @@ It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
 arithmetic panics, tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 patterns), constant references to scalars, `assert_eq!` and
-`assert_ne!`, and calls to non-generic free functions of the same crate;
-`esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, generic and associated
-functions, diverging user calls, enum constants, subslices and range slicing, raw pointers, unsafe code, and
+`assert_ne!`, and calls to non-generic free functions and `impl` methods of
+the same crate, including derived `==`; `esbmc::any_<type>()` returns a nondet
+value of that scalar type and `esbmc::assume` restricts it. Cargo projects,
+generic functions and impls, trait default methods, diverging user calls, enum constants, subslices and range slicing, raw pointers, unsafe code, and
 formatted panic messages (including `assert_eq!` with a message) are not
 supported. `COVERAGE.md` records the feature matrix and Kani results.
 
