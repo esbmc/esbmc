@@ -30,10 +30,11 @@ frontend cannot pass a NumPy row to a function.
 """
 
 
-def _any_order_score(s: float, a: float, b: float, n: int) -> float:
+def _any_order_score(s: float, a: float, b: float, n: int, exact: bool) -> float:
     """A double that BLAS may compute for d + b, where d is the dot product
     that sums to s in feature order and a is the sum of its products'
-    magnitudes.
+    magnitudes. exact says every product has a zero factor: each product is
+    then exactly zero, and every order sums to s + b.
 
     Each product and sum is rounded to nearest, with error at most
     2**-53 relative or 2**-1075 absolute (subnormal). Both s and any BLAS
@@ -42,6 +43,8 @@ def _any_order_score(s: float, a: float, b: float, n: int) -> float:
     (n + 3) * 2**-52 * (a + |b|) covers twice that, the rounding of a and of
     the bound itself; (4n + 4) * 2**-1074 covers the subnormal terms.
     """
+    if exact:
+        return s + b
     z: float = nondet_float()
     size: float = a + abs(b)
     # Below DBL_MAX / 2, no partial sum in any order overflows.
@@ -140,17 +143,20 @@ class LogisticRegression:
                 raise ValueError("X has a different number of features than the model")
             s: float = 0.0
             a: float = 0.0
+            exact: bool = True
             i: int = 0
             while i < n:
                 x: float = row[i]
                 # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
                 if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                     raise ValueError("Input X contains NaN or infinity")
-                p: float = self.coef_[0][i] * x
+                c: float = self.coef_[0][i]
+                p: float = c * x
+                exact = exact and (c == 0.0 or x == 0.0)
                 s = s + p
                 a = a + abs(p)
                 i = i + 1
-            scores.append(_any_order_score(s, a, self.intercept_[0], n))
+            scores.append(_any_order_score(s, a, self.intercept_[0], n, exact))
         return scores
 
     def predict(self, X: list[list[float]]) -> _IntArray:
@@ -202,17 +208,20 @@ class LinearRegression:
                 raise ValueError("X has a different number of features than the model")
             s: float = 0.0
             a: float = 0.0
+            exact: bool = True
             i: int = 0
             while i < n:
                 x: float = row[i]
                 # Every comparison with NaN is false; DBL_MAX bounds the finite doubles.
                 if not -1.7976931348623157e308 <= x <= 1.7976931348623157e308:
                     raise ValueError("Input X contains NaN or infinity")
-                p: float = self.coef_[i] * x
+                c: float = self.coef_[i]
+                p: float = c * x
+                exact = exact and (c == 0.0 or x == 0.0)
                 s = s + p
                 a = a + abs(p)
                 i = i + 1
-            outputs.append(_any_order_score(s, a, self.intercept_, n))
+            outputs.append(_any_order_score(s, a, self.intercept_, n, exact))
         return outputs
 
     def fit(self, X: list[list[float]], y: list[float]) -> None:
