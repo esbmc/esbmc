@@ -3655,3 +3655,24 @@ Z3, the assert-enabled build, trace-text classification, `witnesses_validate`
 and SV-COMP stay open. The two Phase 4 gate items that CI flagged,
 `get_command_line_options` going from CCN 93 to 94 and `split_structst::enabled`
 from 7 to 9, are not addressed.
+
+### 8.72 Phase 4: C suite under Z3, ctest indices 1600 to 3100, partial
+
+Build: this branch at `51a6fd8a9f`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Boolector), flag on by default, 4 cores. Two runs of `ctest -j4 -L esbmc/
+--timeout 60`, each cut at the 10-minute cap:
+
+| run | ctest index range | tests run | passed | failed | skipped |
+|---|---|---|---|---|---|
+| 1 | 1600-2600 | 995 of 1001 | 990 | 3 | 2 |
+| 2 | 2601-3100 | 329 of 500 | 329 | 0 | 0 |
+
+The three failures are `github_536_boolector` (`--boolector`), `github_8706`
+and `github_8706_fail` (`--bitwuzla`); none of those solvers is built. The two
+skips are `github_7891_mfp8` and `github_7891_mfp8_fail`. The runs were not
+repeated with `--no-field-sensitive-ssa`, since no failure involves a verdict.
+Together with §8.70 and §8.71 the C suite under Z3 is covered up to about ctest
+index 3100 minus the 171 tests of run 2 and the 6 of run 1 that did not
+start; the tail of the suite, the C++ and Python suites under Z3, the
+assert-enabled build, trace-text classification, `witnesses_validate` and
+SV-COMP stay open.
