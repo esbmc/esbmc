@@ -3712,3 +3712,25 @@ as a Z3 issue present on master). Not run: the `filesystem_*` tests (a first att
 suite, the Python suite under Z3, the assert-enabled build, trace-text
 classification, `witnesses_validate` and SV-COMP stay open. The two CCN items
 of §8.71 are still not addressed.
+
+### 8.75 Phase 4: C++ suite under Z3, positions 995 to 1552
+
+Build: this branch at `01b34d819e`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Python frontend), flag on by default, 4 cores. `ctest -L esbmc-cpp/cpp -E
+filesystem --timeout 60`, each run under the 10-minute cap.
+
+| run | positions | passed | failed |
+|---|---|---|---|
+| 1 (`-j3`) | 995-1070 | 76 | 0 |
+| 2 (`-j4`) | 1071-1552 | 472 | 0 |
+
+Run 1 was cut at the cap after 76 tests. Run 2 was cut with the last two
+tests (`vptr_cross_tu_ctor_fail`, `while_declaration`) in flight; both were
+seen passing in the run's output, and `neon_load_store` was skipped by its own
+rule. With §8.74 the C++ suite under Z3 is covered except the `filesystem_*`
+tests: a `-j1` run of them did not finish its first test,
+`filesystem_directory_entry_convert`, in 500 s here, so they are not measured.
+No verdict change was seen, and the two `github_6310_typeid_dynamic` failures
+of §8.74 remain a Z3 issue present with the flag off. The Python suite under
+Z3, the assert-enabled build, trace-text classification, `witnesses_validate`
+and SV-COMP stay open.
