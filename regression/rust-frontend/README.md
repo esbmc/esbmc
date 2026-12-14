@@ -64,3 +64,15 @@ preprocessed source. Neither result is a Rust verification.
 
 The `Linux / Rust frontend regressions` PR job runs every fixture under both
 solvers.
+
+`oracle/run_oracle.py` checks each expected verdict independently of ESBMC's
+translation: it runs the fixture natively against a test-only `esbmc` crate
+(`oracle/esbmc.rs`), replaying ESBMC's counterexample for a `_fail` fixture
+and enumerating inputs for a passing one, and with `--kani` also verifies a
+mechanical Kani copy. Every new or changed fixture must agree:
+
+```sh
+python3 regression/rust-frontend/oracle/run_oracle.py --esbmc "$ESBMC" \
+  --rustc "$(rustup which --toolchain nightly-2026-05-01 rustc)" \
+  [--esbmc-flag=--z3] [--kani "$(command -v kani)"] [fixture ...]
+```
