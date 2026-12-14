@@ -70,6 +70,8 @@ TEST_CASE(
   const std::string text = pytest_generator::python_float_literal(single);
   CAPTURE(text);
   CHECK(same_bits(read_back(text), static_cast<double>(0.1f)));
+  // The shortest binary32 form, 0.1, is another double in CPython.
+  CHECK(text == "0.10000000149011612");
 }
 
 TEST_CASE("pytest float literals are Python float syntax", "[testgen][pytest]")
