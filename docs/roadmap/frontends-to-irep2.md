@@ -6447,3 +6447,18 @@ tests pass. Mutation check: negating the first numeric test and the float test f
 `list_eq_empty_inner_fail`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label (a wider
 `python.*(list|eq|compar)` run was cut off by its time cap), `--goto-functions-only` diff, clang-format 23 (local is 18;
 its warnings are on lines this change does not touch).
+
+## 180. The Python list mutation scalar tests read the IREP2 type (2026-12-14)
+
+`list_mutation.cpp` tests a value type for bool, int and float in two places: `kind_of`, which picks the store
+kind of an element assignment, and the float arm of the type-id argument of `set_at`. The tests now read
+`is_bool_type`, `is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type` of one migrated type: the same type ids.
+A nil type migrates as the empty type, which fails every scalar test as the legacy nil did, so `kind_of` still falls
+through to the array, pointer and tuple tests. The `is_integer_type` lambda of the repeat path is unused and is left.
+
+Evidence, Z3: unit tests 1059/1059; the 72 `python` tests matching `list.*(assign|setitem|mutat|store|repeat|append)`
+passed (a wider `list` run was killed by the memory limit). `kind_of` is reached by a store that changes the slot's
+type. `list_store_retype` (bool over int, int over float, float over int) passes, and negating the bool test in
+`kind_of` makes it fail, which the earlier list-assignment tests did not. `list_store_retype_fail` pins the failing
+verdict. Not run: SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff against a base binary,
+clang-format 23 (local is 18; the diff is clean under it).
