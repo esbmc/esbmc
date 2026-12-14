@@ -8446,6 +8446,9 @@ size_t function_call_expr::bind_call_receiver(
   }
   else if (function_type_ == FunctionType::InstanceMethod)
   {
+    converter_.reject_model_private_name(
+      func_symbol->name.as_string(),
+      func_symbol->location.get_file().as_string());
     if (obj_symbol)
     {
       call.arguments().push_back(bind_instance_receiver_symbol(*obj_symbol));

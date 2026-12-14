@@ -146,11 +146,6 @@ public:
     return (typet &)(find(s_type));
   }
 
-  inline bool is_identifier_set() const
-  {
-    return (get(a_identifier) != "");
-  }
-
   inline const irep_idt &identifier() const
   {
     return get(a_identifier);
@@ -234,11 +229,6 @@ public:
   inline const irep_idt &event() const
   {
     return get(a_event);
-  }
-
-  inline const irept &event_irep() const
-  {
-    return find(a_event);
   }
 
   inline const irep_idt &literal() const
@@ -424,11 +414,6 @@ public:
   inline const irept &decl_ident() const
   {
     return find(s_decl_ident);
-  }
-
-  inline bool is_decl_ident_set() const
-  {
-    return (get(s_decl_ident) != "");
   }
 
   inline const irept &elements() const
@@ -1156,14 +1141,6 @@ public:
   inline bool is_member() const
   {
     return id() == id_member;
-  }
-  inline bool is_not() const
-  {
-    return id() == id_not;
-  }
-  inline bool is_notequal() const
-  {
-    return id() == id_notequal;
   }
   inline bool is_pointer() const
   {

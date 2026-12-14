@@ -6,6 +6,7 @@ item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
+races on two parts of an array or struct read in one statement,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -513,9 +514,11 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 names the element or field it touches, with its indices renamed, and two
 accesses race only if those overlap (`partial_order_race_array*`,
 `partial_order_race_struct*`). The scope check still rejects, under the
-flag, taking the address of such a global, an index into one that
-dereferences a pointer, and a statement that reads two parts of one
-(`partial_order_reject_race_*`).
+flag, taking the address of such a global and an index into one that
+dereferences a pointer (`partial_order_reject_race_*`). A statement that
+reads two parts of one is one read event per part; the events share the
+value read, and each compares only its own part of it
+(`partial_order_race_two_parts*`, `partial_order_race_struct_two_parts*`).
 
 `pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
@@ -720,9 +723,9 @@ scalar local, but not on the hidden object that marks its lifetime
 (`partial_order_race_thread_arg_local*`). It claims them on an array or
 struct local too: an access through a pointer names the element its offset
 selects, or the field, so two accesses race only if those overlap. A
-statement that reads two parts of one is rejected
-(`partial_order_race_thread_arg_local_{array,struct}*`,
-`partial_order_reject_race_thread_arg_local_two_parts`).
+statement that reads two parts of one is one read event per part, as for a
+global (`partial_order_race_thread_arg_local_{array,struct}*`,
+`partial_order_race_thread_arg_local_two_parts*`).
 
 Done, item 4, third part: a global pointer may
 point to a heap object main allocates. Once a pointer's targets name the

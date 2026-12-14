@@ -118,6 +118,19 @@ inline bool is_name(const nlohmann::json &node, const std::string &name)
          node.value("id", "") == name;
 }
 
+/// Whether any Name node lies under `node`.
+inline bool contains_name(const nlohmann::json &node)
+{
+  if (is_name(node))
+    return true;
+  if (!node.is_structured())
+    return false;
+  for (const auto &child : node)
+    if (contains_name(child))
+      return true;
+  return false;
+}
+
 inline bool
 is_attribute_named(const nlohmann::json &node, const std::string &attr)
 {
