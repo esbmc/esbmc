@@ -42,9 +42,9 @@ limitations.
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
 | function pointers, closures coerced to `fn`, fn items passed as `F: Fn` (rustc's `FnPtrShim`), `dyn` | none | rejected | `unsupported_fn_pointer`, `unsupported_fn_item_as_closure` | `unsupported Rust local type` / `constant` |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
-| `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the target enum must have the variants `Less`, `Equal`, `Greater` in that order, else the statement is rejected; integer operands only (rustc emits `Cmp` on no other type) |
+| `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
 | `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | its `assert!(min <= max)` has a formatted message: `unsupported Rust local type` in core |
-| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_ord_clamp`, `unsupported_slice` | `unsupported Rust call` / `local type` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
+| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
@@ -353,6 +353,23 @@ runs to a nondet `u32` and needs Kani's `#[kani::unwind(10)]` with
 harnesses call float methods (`abs`, `is_nan`, `sqrt`, `to_bits`) and stay
 rejected as library calls.
 
+The three-way comparison increment (item 18 below), same
+`oracle/adapt_kani.py` (791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 2 at a time; master (`f7749a84f`, floats merged) against
+this PR, with only the frontend sources swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 65 (8.2%) | 66 (8.3%) |
+| verdict differs (see the core-calls increment) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 206 (26.0%) | 205 (25.9%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New match: `Cast/main` (`(left as u8).cmp(&0) == Ordering::Equal`). No
+other harness changes outcome; Kani's suite has few `Ord`/`PartialOrd`
+harnesses that avoid other Kani APIs.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -511,6 +528,14 @@ changed line were each reported as disagreements.
     rejected. No IREP2 extension. The 5 new verdict fixtures agree with native
     execution and with Kani (5/5, Bitwuzla and Z3 counterexamples).
 
+18. Three-way comparison: MIR `BinOp::Cmp` builds the `Ordering` enum
+    value from an `if2t` over `lessthan2t`/`equality2t` of the operands, so
+    `Ord::cmp` and `partial_cmp` on integers, derived `PartialOrd` and `Ord`
+    and `Ordering` methods lower through core's MIR. No IREP2 extension. The
+    5 new verdict fixtures agree with native execution (Bitwuzla and Z3
+    counterexamples; 65536 exhaustive inputs for `derive_ord_pass`) and
+    with Kani (5/5).
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -525,7 +550,8 @@ changed line were each reported as disagreements.
   as a library call; references to statics and to non-scalar constants are
   rejected.
 
-- 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected. Float
+- 128-bit integers, `char`, `f16`, `f128` and float `%` are rejected.
+  `Ord::clamp` is rejected at its formatted `assert!` (`unsupported_ord_clamp`). Float
   methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
   rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
   once `to_bits` or a transmute is supported.
