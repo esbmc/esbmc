@@ -245,7 +245,9 @@ void convertert::statement(const rust_statementt &object)
 void convertert::terminator(const rust_terminatort &object)
 {
   const auto op = object.op;
-  if (op == rust_opt::return_)
+  switch (op)
+  {
+  case rust_opt::return_:
   {
     const auto &result = locals.front();
     body.push_back(code_return2tc(
@@ -253,7 +255,7 @@ void convertert::terminator(const rust_terminatort &object)
       location(object.line)));
     return;
   }
-  if (op == rust_opt::panic)
+  case rust_opt::panic:
   {
     auto loc = location(object.line);
     loc.user_provided(true);
@@ -262,7 +264,7 @@ void convertert::terminator(const rust_terminatort &object)
     body.push_back(code_assume2tc(gen_false_expr(), loc));
     return;
   }
-  if (op == rust_opt::switch_)
+  case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
     if (arg.second == rust_typet::unit)
@@ -279,12 +281,9 @@ void convertert::terminator(const rust_terminatort &object)
     branch(object.otherwise, gen_true_expr(), object.line);
     return;
   }
-  if (op == rust_opt::goto_)
-  {
-    branch(object.target, gen_true_expr(), object.line);
-    return;
-  }
-  if (op == rust_opt::nondet)
+  case rust_opt::goto_:
+    break;
+  case rust_opt::nondet:
   {
     const auto dst = index(object.dst, locals.size());
     if (locals[dst].kind == rust_typet::unit)
@@ -293,8 +292,10 @@ void convertert::terminator(const rust_terminatort &object)
       locals[dst].symbol,
       gen_nondet(locals[dst].symbol->type),
       location(object.line)));
+    break;
   }
-  else if (op == rust_opt::assert_ || op == rust_opt::assume)
+  case rust_opt::assert_:
+  case rust_opt::assume:
   {
     const auto arg = operand(object.arg);
     if (arg.second != rust_typet::boolean)
@@ -311,11 +312,14 @@ void convertert::terminator(const rust_terminatort &object)
       body.push_back(code_assert2tc(condition, loc));
     }
     body.push_back(code_assume2tc(condition, location(object.line)));
+    break;
   }
-  else if (op == rust_opt::call)
+  case rust_opt::call:
     call(object);
-  else
+    break;
+  default:
     invalid("unknown terminator");
+  }
   branch(object.target, gen_true_expr(), object.line);
 }
 
