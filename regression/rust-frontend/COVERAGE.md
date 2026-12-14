@@ -42,6 +42,7 @@ limitations.
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
+| constant references to aggregates and slices (`&[1, 2, 3]`, `const T: &[u8]`, `&Some(3)`, references inside constants) | | in progress (this PR) | | |
 | constant references to scalars (`&5`, `const R: &u8 = &A[1]`) | a static object per borrow, assigned the constant before `address_of2t` | supported | `ref_constant_*`, `assert_eq_pass` | the pointee is read from the evaluated constant's allocation; references to statics and to non-scalar constants are rejected (`unsupported_ref_constant`) |
 | formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | `unsupported_assert_eq_message` | `unsupported Rust local type` at the `fmt::Arguments` local |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
