@@ -37,7 +37,8 @@ limitations.
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
-| formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
+| `assert_eq!`, `assert_ne!` without a message; promoted scalar references (`&5`) | `code_assert2t` + `code_assume2t` | in progress (this PR) | | |
+| formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | | |
 
 ## Kani suite
 
