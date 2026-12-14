@@ -199,19 +199,22 @@ No run may panic, and at least one must satisfy every `assume`. `--kani` verifie
 for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
 its own nightly-2026-08-21).
 
-Master at `a10a6de69` (82 fixtures):
+Master at `bdaf9cc677` (89 fixtures):
 
 | Check | Result |
 |---|---|
-| fixtures with a verdict | 52 (16 SUCCESSFUL, 36 FAILED); 30 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
-| native, Bitwuzla counterexamples | 52/52 agree (100%) |
-| native, Z3 counterexamples (`_fail` only) | 36/36 agree (100%) |
-| Kani | 52/52 agree (100%) |
-| passing fixtures run exhaustively | 10/16; the other 6 boundary + random |
+| fixtures with a verdict | 57 (18 SUCCESSFUL, 39 FAILED); 32 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
+| native, Bitwuzla counterexamples | 57/57 agree (100%) |
+| native, Z3 counterexamples (`_fail` only) | 39/39 agree (100%) |
+| Kani | 57/57 agree (100%) |
+| passing fixtures run exhaustively | 11/18; the other 7 boundary + random |
 
 The message ESBMC reports must equal the native (or Kani) panic message, or
 be its prefix before `: `: rustc and Kani append runtime operands to
 `index out of bounds` (`array_bounds_fail`), which ESBMC reports without them.
+Kani expands `assert_eq!(a, b)` to `assert!(a == b)`, so for
+``assertion `left == right` failed`` (and `!=`) it reports
+`assertion failed: a == b` with the operator unchanged.
 `cast_signed_pass` has 1 feasible run of 10549: its `assume`s pin each
 value. The oracle bites: an overflow behind `assume(x < 200)`, an overflow
 only at `usize::MAX`, an assert failing only at a source literal (`77777`,
