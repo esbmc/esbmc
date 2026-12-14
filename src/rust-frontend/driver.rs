@@ -55,6 +55,7 @@ enum Type {
     Tuple = 11,
     Struct = 12,
     Array = 13,
+    Enum = 14,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -94,6 +95,8 @@ enum Op {
     Ref = 31,
     Aggregate = 32,
     Repeat = 33,
+    Discriminant = 34,
+    Unreachable = 35,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -138,6 +141,7 @@ enum Projection {
     Deref = 1,
     Index(u32) = 2,
     ConstantIndex(u32) = 3,
+    Downcast(u32) = 4,
 }
 #[repr(C)]
 struct FfiType {
@@ -147,6 +151,7 @@ struct FfiType {
     fields: Slice<usize>,
     field_names: Slice<Slice<u8>>,
     length: u64,
+    discriminants: Slice<u64>,
 }
 #[repr(C)]
 struct FfiLocal {
@@ -163,6 +168,7 @@ struct Statement {
     lhs: FfiOperand,
     rhs: FfiOperand,
     operands: Slice<FfiOperand>,
+    variant: usize,
 }
 #[repr(C)]
 struct SwitchTarget {
@@ -215,17 +221,18 @@ struct FfiMir {
 // Mirrors the static_asserts in rust_ffi.h.
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
-    assert!(size_of::<FfiType>() == 72 && offset_of!(FfiType, pointee) == 8);
+    assert!(size_of::<FfiType>() == 88 && offset_of!(FfiType, pointee) == 8);
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
+    assert!(offset_of!(FfiType, discriminants) == 72);
     assert!(size_of::<Projection>() == 8 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 24 && offset_of!(FfiLocal, name) == 8);
-    assert!(size_of::<Statement>() == 136 && offset_of!(Statement, line) == 8);
+    assert!(size_of::<Statement>() == 144 && offset_of!(Statement, line) == 8);
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 48);
     assert!(offset_of!(Statement, lhs) == 56 && offset_of!(Statement, rhs) == 88);
-    assert!(offset_of!(Statement, operands) == 120);
+    assert!(offset_of!(Statement, operands) == 120 && offset_of!(Statement, variant) == 136);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
     assert!(size_of::<FfiTerminator>() == 160);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
@@ -273,6 +280,7 @@ struct TypeInfo {
     fields: Vec<usize>,
     field_names: Vec<String>,
     length: u64,
+    discriminants: Vec<u64>,
 }
 // Types used by locals, each after the types it refers to.
 #[derive(Default)]
@@ -348,6 +356,7 @@ impl<'tcx> Types<'tcx> {
             ),
             // Field types are not normalized: one naming an associated type
             // stays an alias, which is rejected.
+            ty::Adt(def, args) if def.is_enum() => return self.enumeration(tcx, t, *def, args),
             ty::Adt(def, args) if def.is_struct() => (
                 Type::Struct,
                 def.non_enum_variant()
@@ -369,12 +378,68 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+    // The discriminant comes first, then one struct per variant, named after
+    // it; Downcast(v) selects field v + 1.
+    fn enumeration(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        t: Ty<'tcx>,
+        def: ty::AdtDef<'tcx>,
+        args: ty::GenericArgsRef<'tcx>,
+    ) -> Option<TypeInfo> {
+        if def.variants().is_empty() {
+            return None;
+        }
+        let mut info = TypeInfo {
+            kind: Type::Enum,
+            name: t.to_string(),
+            fields: vec![self.index(tcx, t.discriminant_ty(tcx))?],
+            field_names: vec!["discriminant".into()],
+            ..Default::default()
+        };
+        for (index, variant) in def.variants().iter_enumerated() {
+            let name = variant.name.to_string();
+            if name == "discriminant" {
+                return None;
+            }
+            let mut payload = TypeInfo {
+                kind: Type::Struct,
+                name: format!("{t}::{name}"),
+                ..Default::default()
+            };
+            for f in &variant.fields {
+                payload.fields.push(self.index(tcx, f.ty(tcx, args))?);
+                payload.field_names.push(f.name.to_string());
+            }
+            self.list.push(payload);
+            info.fields.push(self.list.len() - 1);
+            info.field_names.push(name);
+            let discr = def.discriminant_for_variant(tcx, index);
+            info.discriminants.push(u64::try_from(discr.val).ok()?);
+        }
+        Some(info)
+    }
 }
 struct Lower<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
     locals: Vec<(usize, Option<usize>)>,
     arena: std::cell::RefCell<Arena>,
+}
+// Marks a local that only carries panic-message data (see panic_metadata).
+const METADATA: usize = usize::MAX;
+// `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
+// `assert_failed`; they only shape the panic message.
+fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    let ty::Adt(def, args) = t.kind() else {
+        return false;
+    };
+    let core_item = |id: DefId, name: &str| {
+        tcx.crate_name(id.krate).as_str() == "core" && tcx.item_name(id).as_str() == name
+    };
+    core_item(def.did(), "AssertKind")
+        || (core_item(def.did(), "Option")
+            && matches!(args.type_at(0).kind(), ty::Adt(inner, _) if core_item(inner.did(), "Arguments")))
 }
 impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn line(&self, span: rustc_span::Span) -> usize {
@@ -391,6 +456,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         let span = self.body.local_decls[p.local].source_info.span;
+        if id == METADATA {
+            return self.fail(span, "use of panic metadata");
+        }
         if let Some(overflow) = overflow {
             return match p.projection.as_slice() {
                 [ProjectionElem::Field(field, _)] if field.as_usize() == 0 => Ok((id, vec![])),
@@ -410,6 +478,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     (id, None) => Ok(Projection::Index(id as u32)),
                     _ => self.fail(span, "place"),
                 },
+                ProjectionElem::Downcast(_, variant) => Ok(Projection::Downcast(variant.as_u32())),
                 // Array patterns; the C++ side checks the offset against the length.
                 ProjectionElem::ConstantIndex {
                     offset,
@@ -467,6 +536,39 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => self.fail(self.body.span, "operand"),
         }
     }
+    // A promoted shared reference to a scalar constant (`&5`): the operand is
+    // the pointee's value.
+    fn pointee_constant(&self, c: &ConstOperand<'tcx>) -> Option<FfiOperand> {
+        let ty::Ref(_, inner, ty::Mutability::Not) = *c.const_.ty().kind() else {
+            return None;
+        };
+        let ty = scalar(inner)?;
+        let env = ty::TypingEnv::fully_monomorphized();
+        let value = if ty == Type::Unit {
+            0
+        } else {
+            let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) =
+                c.const_.eval(self.tcx, env, c.span).ok()?
+            else {
+                return None;
+            };
+            let (provenance, offset) = ptr.into_raw_parts();
+            let interpret::GlobalAlloc::Memory(memory) =
+                self.tcx.global_alloc(provenance.alloc_id())
+            else {
+                return None;
+            };
+            let size = self.tcx.layout_of(env.as_query_input(inner)).ok()?.size;
+            let range = interpret::alloc_range(offset, size);
+            let bits = memory.inner().read_scalar(&self.tcx, range, false).ok()?;
+            bits.to_scalar_int().discard_err()?.to_bits(size) as u64
+        };
+        Some(FfiOperand {
+            ty,
+            value,
+            ..Default::default()
+        })
+    }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
         let (id, projection) = self.place(p)?;
         Ok(self.slot(id, projection))
@@ -475,8 +577,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let mut s = Statement::default();
         match rv {
             Rvalue::Use(o) => {
-                s.op = Op::Use;
-                s.lhs = self.operand(o)?;
+                let pointee = match o {
+                    Operand::Constant(c) => self.pointee_constant(c),
+                    _ => None,
+                };
+                (s.op, s.lhs) = match pointee {
+                    Some(value) => (Op::Ref, value),
+                    None => (Op::Use, self.operand(o)?),
+                };
             }
             Rvalue::Cast(CastKind::IntToInt, o, _) => {
                 s.op = Op::Cast;
@@ -516,13 +624,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
             }
             Rvalue::Aggregate(kind, fields) => {
-                let ok = match **kind {
-                    AggregateKind::Tuple | AggregateKind::Array(_) => true,
-                    AggregateKind::Adt(def, _, _, None, None) => self.tcx.adt_def(def).is_struct(),
-                    _ => false,
-                };
-                if !ok {
-                    return self.fail(span, "aggregate");
+                match **kind {
+                    AggregateKind::Tuple | AggregateKind::Array(_) => {}
+                    AggregateKind::Adt(def, variant, _, None, None)
+                        if !self.tcx.adt_def(def).is_union() =>
+                    {
+                        s.variant = variant.as_usize()
+                    }
+                    _ => return self.fail(span, "aggregate"),
                 }
                 s.op = Op::Aggregate;
                 let operands: Box<[FfiOperand]> = fields
@@ -536,6 +645,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Repeat(o, _) => {
                 s.op = Op::Repeat;
                 s.lhs = self.operand(o)?;
+            }
+            Rvalue::Discriminant(p) => {
+                s.op = Op::Discriminant;
+                s.lhs = self.local(*p)?;
             }
             Rvalue::UnaryOp(op, o) => {
                 s.op = match op {
@@ -602,6 +715,11 @@ fn lower<'tcx>(
         }
     }
     for (i, decl) in body.local_decls.iter().enumerate() {
+        // Checked before the type table: `AssertKind` is a representable enum.
+        if panic_metadata(tcx, decl.ty) {
+            locals.push((METADATA, None));
+            continue;
+        }
         let (t, split) = if checked[i] {
             match decl.ty.kind() {
                 ty::Tuple(ts) if ts.len() == 2 && scalar(ts[1]) == Some(Type::Boolean) => {
@@ -643,6 +761,8 @@ fn lower<'tcx>(
         locals,
         arena: Default::default(),
     };
+    // The `AssertKind` variant each metadata local holds.
+    let mut assert_kinds: Vec<Option<String>> = vec![None; body.local_decls.len()];
     let mut blocks = Vec::new();
     for bb in body.basic_blocks.iter() {
         let mut stmts = Vec::new();
@@ -652,6 +772,31 @@ fn lower<'tcx>(
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Nop => {}
+                StatementKind::Assign(pair)
+                    if ctx.locals[pair.0.local.as_usize()].0 == METADATA =>
+                {
+                    let (p, rv) = &**pair;
+                    let kind = match rv {
+                        Rvalue::Aggregate(kind, fields) if fields.is_empty() => match **kind {
+                            AggregateKind::Adt(id, variant, _, None, None) => {
+                                let name = tcx.adt_def(id).variant(variant).name.to_string();
+                                Some(name).filter(|n| n != "None")
+                            }
+                            _ => return ctx.fail(s.source_info.span, "panic message"),
+                        },
+                        Rvalue::Use(Operand::Move(q) | Operand::Copy(q))
+                            if q.projection.is_empty()
+                                && ctx.locals[q.local.as_usize()].0 == METADATA =>
+                        {
+                            assert_kinds[q.local.as_usize()].clone()
+                        }
+                        _ => return ctx.fail(s.source_info.span, "panic message"),
+                    };
+                    if !p.projection.is_empty() {
+                        return ctx.fail(s.source_info.span, "panic message");
+                    }
+                    assert_kinds[p.local.as_usize()] = kind;
+                }
                 StatementKind::Assign(pair) => {
                     let (p, rv) = &**pair;
                     if let Rvalue::BinaryOp(
@@ -707,6 +852,7 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
+            TerminatorKind::Unreachable => t.op = Op::Unreachable,
             TerminatorKind::SwitchInt { discr, targets } => {
                 t.op = Op::Switch;
                 t.arg = ctx.operand(discr)?;
@@ -757,17 +903,35 @@ fn lower<'tcx>(
                 target,
                 ..
             } => {
-                let ty::FnDef(id, _) = *func.ty(&body.local_decls, tcx).kind() else {
+                let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
+                };
+                // A trait method call resolves to the method of its impl.
+                let env = ty::TypingEnv::fully_monomorphized();
+                let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
+                    Ok(Some(instance)) => match instance.def {
+                        ty::InstanceKind::Item(def) if def.is_local() => Some(def),
+                        _ => None,
+                    },
+                    _ => None,
                 };
                 let name = tcx.def_path_str(id);
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
                 match (krate, name.as_str(), &args[..], target) {
-                    _ if id.is_local() => {
-                        if tcx.def_kind(id) != DefKind::Fn || tcx.generics_of(id).count() != 0 {
-                            return ctx.fail(term.source_info.span, "generic or associated call");
-                        }
+                    _ if id.is_local() || resolved.is_some() => {
+                        let id = match resolved {
+                            Some(def)
+                                if matches!(tcx.def_kind(def), DefKind::Fn | DefKind::AssocFn)
+                                    && tcx.generics_of(def).count() == 0 =>
+                            {
+                                def
+                            }
+                            _ => {
+                                return ctx
+                                    .fail(term.source_info.span, "generic or associated call")
+                            }
+                        };
                         let Some(target) = target else {
                             return ctx.fail(term.source_info.span, "diverging call");
                         };
@@ -792,6 +956,18 @@ fn lower<'tcx>(
                         t.op = Op::Assume;
                         t.arg = ctx.operand(&arg.node)?;
                         t.target = target.as_usize();
+                    }
+                    ("core", "core::panicking::assert_failed", [kind, ..], None) => {
+                        let Operand::Move(p) = kind.node else {
+                            return ctx.fail(term.source_info.span, "panic message");
+                        };
+                        let operator = match assert_kinds[p.local.as_usize()].as_deref() {
+                            Some("Eq") if p.projection.is_empty() => "==",
+                            Some("Ne") if p.projection.is_empty() => "!=",
+                            _ => return ctx.fail(term.source_info.span, "panic message"),
+                        };
+                        t.op = Op::Panic;
+                        message = format!("assertion `left {operator} right` failed");
                     }
                     ("core", "core::panicking::panic", [arg], None) => {
                         let Operand::Constant(c) = &arg.node else {
@@ -944,6 +1120,7 @@ unsafe extern "C" fn esbmc_rust_compile(
                 fields: Slice::from_slice(&t.fields),
                 field_names: Slice::from_slice(names),
                 length: t.length,
+                discriminants: Slice::from_slice(&t.discriminants),
             })
             .collect();
         let ffi = FfiMir {

@@ -23,21 +23,27 @@ limitations.
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
 | calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
+| calls to non-generic `impl` methods of the crate: inherent methods and associated fns, trait methods of crate-local impls, derived `PartialEq::eq` (`==`) on structs and fieldless enums | each call is resolved with `Instance::try_resolve`; the impl method becomes a function symbol like any free fn, called through `code_function_call2t` | supported | `method_pass`, `method_mut_fail`, `derive_eq_fail`, `trait_dispatch_fail` | only an `InstanceKind::Item` of a crate-local `fn`/associated fn with no generics (own or parent, lifetimes included) is lowered; `self`, `&self`, `&mut self` are ordinary parameters |
+| trait default methods, methods of generic or lifetime-generic impls, blanket impls, derived `!=`, `PartialOrd`, `Clone`, `Default`, derived `PartialEq` on enums with payloads | none | rejected | `unsupported_trait_default`, `unsupported_generic_impl_method`, `unsupported_derive_ne` | `unsupported Rust generic or associated call` (generic callee) / `call` (core body, e.g. `PartialEq::ne`, `<&u8 as PartialEq>::eq`) |
 | generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
-| references to constants (`&5`, promoted) | none | rejected | `unsupported_ref_constant` | `unsupported Rust constant` |
 | raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | subslice patterns (`[x, rest @ ..]`), slices `&[T]` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
-| enums (`Option`, `Result`, user enums), unions, slices, strings | none | rejected | `unsupported_enum` | `unsupported Rust local type` |
+| enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
+| enum constants (`const S: E = E::A`, and enum values that rustc promotes, as in `x == E::A`), `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_enum_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| unions, slices, strings | none | rejected | `unsupported_union`, `unsupported_slice` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
-| formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
+| `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
+| constant references to scalars (`&5`, `const R: &u8 = &A[1]`) | a static object per borrow, assigned the constant before `address_of2t` | supported | `ref_constant_*`, `assert_eq_pass` | the pointee is read from the evaluated constant's allocation; references to statics and to non-scalar constants are rejected (`unsupported_ref_constant`) |
+| formatted panics (`panic!("{}")`, `assert_eq!(a, b, "{}")`) | none | rejected | `unsupported_assert_eq_message` | `unsupported Rust local type` at the `fmt::Arguments` local |
+| native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
 
@@ -130,6 +136,111 @@ get past their array locals and stop at `assert_eq!` (its `fmt::Arguments`
 local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
 `CodegenStatic/*` stop at array or struct constants.
 
+The `assert_eq!` increment (item 7 below), same 538 harnesses, script and
+limits, master (arrays merged) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 27 (5.0%) | 32 (5.9%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`) | 1 (0.2%) | 1 (0.2%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.7%) | 4 (0.7%) |
+| rejected by the frontend | 212 (39.4%) | 207 (38.5%) |
+| rejected by rustc | 294 (54.6%) | 294 (54.6%) |
+
+New matches: `Array/array_init/{init_int,mutate_array}`,
+`ConstEval/limit/check_eval`, `DerefCopy/check_deref_copy` and
+`Slice/const_subslice/check_element_ref` (named `&u8`/`&u32` constants
+into constant slices, read as 2 and 30, as in Rust). Two
+`BitwiseShiftOperators/shift_neg_vals` harnesses and one `Static` harness
+now stop later, at a library or generic call.
+
+The enums increment (item 9 below) uses a new adaptation script, so its
+numbers are not comparable with the tables above; master was re-measured
+with it (`assert_eq!` merged). One copy per `#[kani::proof]` fn: that fn is renamed `main` and the
+other harness fns of the file are removed; `#[cfg(kani)]`,
+`#[kani::proof]` and `#[kani::unwind]` are stripped and doc comments become
+plain comments; `kani::any::<T>()`, `let x: T = kani::any()` on a scalar `T`
+and `kani::assume` are rewritten. A harness whose own body (attributes
+included) still names `kani::`, or whose file defines a `main` that is not a
+harness, is dropped. The expected verdict is FAILED when the file contains
+`kani-verify-fail`, otherwise SUCCESSFUL. 725 harnesses, Bitwuzla, 60 s and
+6 GB each, 2 at a time:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 37 (5.1%) | 41 (5.7%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`: timeout or solver out of memory) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 234 (32.3%) | 230 (31.7%) |
+| rejected by rustc (unstable features, `unsafe`, other Kani APIs outside the harness) | 445 (61.4%) | 445 (61.4%) |
+
+New matches: `Enum/{min_offset,neg_discriminant,one_two,variants_multiple_len_2}`.
+Twenty more harnesses get past their enum locals and stop later: at
+`Option`/`Result` methods and derived trait calls (`Enum/niche_many_variants`,
+`Invariants/niche_opt`, `MemReplace`, `Array/array_64`, `Cast/main`, ...) or
+at enum and struct constants (`Enum/variants_single_len_1_fields_arbitrary_*`,
+`Array/array_init/*`). `assert_eq!`'s `AssertKind` local is now a
+representable enum, so its panic-metadata check runs before the type table.
+
+The `impl` methods increment (item 10 below) re-implements the enums
+increment's adaptation as described above (725 harnesses, same counts) and
+ran it under Z3, 60 s and 6 GB each, 2 at a time (Bitwuzla could not be built
+in that run); master (enums merged) was re-measured the same way:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 42 (5.8%) | 44 (6.1%) |
+| verdict differs (`Unwind-Attribute/fixme_lib`, 2 harnesses) | 2 (0.3%) | 2 (0.3%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 230 (31.7%) | 228 (31.4%) |
+| rejected by rustc | 447 (61.7%) | 447 (61.7%) |
+
+New matches: `Enum/niche_many_variants/{check_niche_data_ful,check_niche_no_fields}`.
+`check_niche_zst_struct` and `PhantomData/phantom_data` now stop at a later
+library or generic call.
+
+## Verdict oracle
+
+`oracle/run_oracle.py` checks every fixture whose `test.desc` expects
+SUCCESSFUL or FAILED without trusting ESBMC's translation. Each fixture is
+built with the pinned rustc (`-Coverflow-checks=on -Cdebug-assertions=on`)
+against `oracle/esbmc.rs`, whose `any_*` read a value list and whose
+`assume(false)` exits 0. A `_fail` fixture replays the nondet values of
+ESBMC's counterexample (from `--generate-testcase`, in trace order); it must
+consume exactly those values and panic at the reported line with the
+reported message. A passing fixture runs
+every `bool`/`u8`/`i8` input sequence when there are at most 70000 of them;
+otherwise each value takes MIN, MIN+1, -1, 0, 1, MAX-1, MAX and every source
+integer literal (negated, off by one), followed by 10000 seeded random runs.
+No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+`kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
+`KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
+for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
+its own nightly-2026-08-21).
+
+Master at `bdaf9cc677` (89 fixtures):
+
+| Check | Result |
+|---|---|
+| fixtures with a verdict | 57 (18 SUCCESSFUL, 39 FAILED); 32 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
+| native, Bitwuzla counterexamples | 57/57 agree (100%) |
+| native, Z3 counterexamples (`_fail` only) | 39/39 agree (100%) |
+| Kani | 57/57 agree (100%) |
+| passing fixtures run exhaustively | 11/18; the other 7 boundary + random |
+
+The message ESBMC reports must equal the native (or Kani) panic message, or
+be its prefix before `: `: rustc and Kani append runtime operands to
+`index out of bounds` (`array_bounds_fail`), which ESBMC reports without them.
+Kani expands `assert_eq!(a, b)` to `assert!(a == b)`, so for
+``assertion `left == right` failed`` (and `!=`) it reports
+`assertion failed: a == b` with the operator unchanged.
+`cast_signed_pass` has 1 feasible run of 10549: its `assume`s pin each
+value. The oracle bites: an overflow behind `assume(x < 200)`, an overflow
+only at `usize::MAX`, an assert failing only at a source literal (`77777`,
+and hex `0x1_0005`), unsatisfiable `assume`s, a FAILED expectation on a safe
+program, and counterexamples with a changed input, an extra input or a
+changed line were each reported as disagreements.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -160,18 +271,46 @@ local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
    extension. The new fixtures were replayed natively (counterexample values
    for `_fail`, 76560 inputs for `array_pass`, none panicking) and agree
    with Kani (5/5).
+7. `assert_eq!`/`assert_ne!` without a message and constant references to
+   scalars: `core::panicking::assert_failed` lowers to an assert/assume pair
+   with rustc's message, and its `AssertKind` and `Option<fmt::Arguments>`
+   arguments are dropped as panic metadata; a constant `&T` borrows a static
+   object holding the pointee read from the constant's allocation. No IREP2
+   extension.
+8. Verdict oracle (`oracle/`): native execution and Kani confirm all 52
+   fixture verdicts on master; test infrastructure only, not linked into
+   ESBMC.
+9. Enums: the type table carries an enum as its discriminant type plus one
+   payload struct per variant, with each variant's discriminant value;
+   `Downcast` is a projection element, `Rvalue::Discriminant` reads the
+   `discriminant` member, an enum aggregate builds the whole struct, and MIR
+   `unreachable` becomes a failing assertion. No IREP2 extension. The new
+   fixtures agree with native execution (6/6; 256 exhaustive inputs for
+   `enum_match_pass`) and with Kani (6/6).
+10. `impl` method calls: each call is resolved with `Instance::try_resolve`,
+    so inherent methods, trait methods of crate-local impls and derived
+    `PartialEq::eq` lower like free functions; generic and non-local callees
+    stay rejected. No IREP2 extension. The new fixtures agree with native
+    execution and Kani (4/4).
 
 ## Open limitations
 
 - References are supported to scalars, tuples, structs and arrays only.
   Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
-  as a library call; references to constants are rejected.
+  as a library call; references to statics and to non-scalar constants are
+  rejected.
 
 - 128-bit integers, `char` and floats are rejected.
+- Enum constants, enum comparison through `PartialEq`, `Option`/`Result`
+  library methods, unions and nondet enums are rejected. MIR `unreachable`
+  asserts false; if a havoc ever produced an invalid discriminant (none does
+  today) that assertion would fail rather than be assumed away.
 - Slices, subslice patterns, array constants (`const A: [u8; 2]`, statics)
   and `kani::any()`-style nondet arrays are rejected.
-- Generic, associated (`impl`) and diverging user functions, closures and
-  function pointers are rejected.
+- Generic user functions, methods of generic impls, trait default methods,
+  diverging user functions, closures and function pointers are rejected.
+  Derived traits other than `PartialEq::eq` on structs and fieldless enums
+  call core bodies and are rejected.
 - Library calls other than the `esbmc` runtime and constant-message panics
   are rejected.
 - Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a
@@ -184,3 +323,6 @@ local), `kani::any()` on an array, enums or `.len()`; `Static/*` and
   through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;
   no fixture can observe it.
+- The oracle samples wide nondet values (boundaries, source literals,
+  random); for those fixtures it is evidence, not a proof. Fixtures with no
+  `test.desc` verdict are not checked.

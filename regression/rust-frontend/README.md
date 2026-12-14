@@ -6,13 +6,14 @@ library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR t
 bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()` and 8- to 64-bit integer locals with Rust's
-arithmetic panics, tuples, structs and fixed-size arrays of them, shared and
-mutable references, and calls to non-generic free functions of the same crate;
-`esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, generic and associated
-functions, diverging user calls, enums, slices, raw pointers, unsafe code, and
-formatted panic messages are not supported. `COVERAGE.md` records the feature
-matrix and Kani results.
+arithmetic panics, tuples, structs, enums and fixed-size arrays of them, shared and
+mutable references, constant references to scalars, `assert_eq!` and
+`assert_ne!`, and calls to non-generic free functions and `impl` methods of
+the same crate, including derived `==`; `esbmc::any_<type>()` returns a nondet
+value of that scalar type and `esbmc::assume` restricts it. Cargo projects,
+generic functions and impls, trait default methods, diverging user calls, enum constants, slices, raw pointers, unsafe code, and
+formatted panic messages (including `assert_eq!` with a message) are not
+supported. `COVERAGE.md` records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:
 
@@ -48,7 +49,7 @@ done
 
 The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
 solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
-`x` and `y` must sum to 42; no particular pair is required. The enum must be
+`x` and `y` must sum to 42; no particular pair is required. The enum constant must be
 rejected by the frontend, malformed source must produce a compiler diagnostic
 without a verification verdict, and the successful loop must report an
 inductive-step solution rather than finish unwinding.
@@ -63,3 +64,15 @@ preprocessed source. Neither result is a Rust verification.
 
 The `Linux / Rust frontend regressions` PR job runs every fixture under both
 solvers.
+
+`oracle/run_oracle.py` checks each expected verdict independently of ESBMC's
+translation: it runs the fixture natively against a test-only `esbmc` crate
+(`oracle/esbmc.rs`), replaying ESBMC's counterexample for a `_fail` fixture
+and enumerating inputs for a passing one, and with `--kani` also verifies a
+mechanical Kani copy. Every new or changed fixture must agree:
+
+```sh
+python3 regression/rust-frontend/oracle/run_oracle.py --esbmc "$ESBMC" \
+  --rustc "$(rustup which --toolchain nightly-2026-05-01 rustc)" \
+  [--esbmc-flag=--z3] [--kani "$(command -v kani)"] [fixture ...]
+```
