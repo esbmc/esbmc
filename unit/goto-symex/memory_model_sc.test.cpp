@@ -1651,3 +1651,24 @@ TEST_CASE("a read of an element compares only that element", "[po]")
   CHECK(compares_one);
   CHECK_FALSE(compares_two);
 }
+
+TEST_CASE("each level-1 instance of a local is an object of its own", "[po]")
+{
+  contextt ctx;
+  namespacet ns{ctx};
+  symex_target_equationt eq{ns};
+  const auto v = [](unsigned l1, unsigned l2) {
+    return symbol2tc(
+      get_int32_type(),
+      "c:@F@main@v",
+      symbol2t::renaming_level::level2,
+      l1,
+      l2);
+  };
+  add_event(eq, 1, symex_targett::SHARED_WRITE, v(1, 1));
+  add_event(eq, 0, symex_targett::SHARED_WRITE, v(2, 1));
+  add_event(eq, 0, symex_targett::SHARED_READ, v(2, 2));
+  memory_model_sct().run(eq.SSA_steps);
+  for (const auto &step : eq.SSA_steps)
+    CHECK_FALSE(mentions(step.cond, rf(0, 2)));
+}

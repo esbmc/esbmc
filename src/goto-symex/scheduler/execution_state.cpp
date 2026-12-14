@@ -1621,6 +1621,13 @@ expr2tc execution_statet::live_object(const irep_idt &object) const
   return hidden_object("__ESBMC_po_live$" + id2string(object), get_bool_type());
 }
 
+expr2tc execution_statet::local_live_object(const symbol2t &local) const
+{
+  return live_object(
+    id2string(local.thename) + "$" + std::to_string(local.level1_num) + "$" +
+    std::to_string(local.thread_num));
+}
+
 expr2tc execution_statet::size_object(const irep_idt &object) const
 {
   return hidden_object("__ESBMC_po_size$" + id2string(object), size_type2());
@@ -1970,17 +1977,11 @@ void execution_statet::record_local_lifetime(const irep_idt &name, bool live)
     return;
   if (!shared_locals.count(name))
     return;
-  if (live && !declared_locals.insert(name).second)
-  {
-    log_error(
-      "--partial-order does not support a thread argument that points to a "
-      "local declared more than once yet, at {}",
-      cur_state->source.pc->location.as_string());
-    abort();
-  }
-
+  expr2tc local = symbol2tc(get_empty_type(), name);
+  cur_state->top().level1.get_ident_name(local);
   record_flag_write(
-    live_object(name), live ? gen_true_expr() : gen_false_expr());
+    local_live_object(to_symbol2t(local)),
+    live ? gen_true_expr() : gen_false_expr());
 }
 
 void execution_statet::record_flag_write(
@@ -2008,7 +2009,7 @@ void execution_statet::claim_local_live(
     !is_foreign_shared_local(local))
     return;
   const symbol2t &sym = to_symbol2t(local);
-  const expr2tc live = fresh_shared_value(live_object(sym.thename));
+  const expr2tc live = fresh_shared_value(local_live_object(sym));
   target->event(
     cur_state->guard.as_expr(),
     symex_targett::SHARED_READ,

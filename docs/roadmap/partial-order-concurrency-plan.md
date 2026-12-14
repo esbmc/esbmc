@@ -14,9 +14,9 @@ Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
 arrays and structs of them, including through pointers and through global
 pointers that point only to globals and to heap objects,
-and through thread arguments that point to a function's locals, parameters or heap objects, with threads created
+and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
-condition variables, `pthread_exit`, the C11 `<threads.h>` calls built on them,
+condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
@@ -564,7 +564,10 @@ The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
 and `sem_timedwait` runs its model, as `sem_wait` does
 (`partial_order_c11_timed*`, `partial_order_sem_timedwait*`).
-`pthread_cond_timedwait` has no model and stays rejected. On
+`pthread_cond_timedwait` now has a model: it returns `ETIMEDOUT` or runs
+`pthread_cond_wait`, as its operational model chooses, so the default no
+longer keeps the mutex held across the wait. `--deadlock-check` rejects it,
+as it does `cnd_timedwait` (`partial_order_cond_timedwait*`). On
 `partial_order_sem_timedwait_fail` the default reports no violation, though
 main may time out before the post; `--partial-order` finds it.
 
@@ -701,12 +704,15 @@ not null or a shared global stops the run (`partial_order_pointer_copy*`).
 Done, item 4, second part: a thread argument may
 point to a local of main, or to an element or field of one. Its accesses
 are events, named by the local, and a thread's access claims that the local
-has not ended yet, as the default does once main's frame is gone. A local
-declared again, in a loop or by a second call, is still rejected
+has not ended yet, as the default does once main's frame is gone
 (`partial_order_thread_arg_local*`). A parameter is accepted: the call's
-declaration starts its lifetime and the end of its function ends it; a
-function called twice declares it again and stays rejected
-(`partial_order_thread_arg_param*`). A local of any function or
+declaration starts its lifetime and the end of its function ends it
+(`partial_order_thread_arg_param*`). A local declared again, in a loop or
+by a second call, is a new object, as its level-1 instance in symex is:
+its events and its liveness are named by that instance, so a thread that
+points to an ended instance fails while another is live
+(`partial_order_thread_arg_local_loop*`,
+`partial_order_thread_arg_param_twice*`). A local of any function or
 thread may be passed, and a thread's access after the function returns
 fails, as after main's block ends (`partial_order_thread_arg_callee_local*`,
 `partial_order_thread_arg_nested_local*`). `--data-races-check` claims races on a

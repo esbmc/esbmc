@@ -1,6 +1,5 @@
 regression/esbmc-unix/partial_order_in_scope
 regression/esbmc-unix/partial_order_reject_address
-regression/esbmc-unix/partial_order_reject_cond
 regression/esbmc-unix/partial_order_reject_schedule
 regression/esbmc-unix/partial_order_reject_falsify
 regression/esbmc-unix/partial_order_events_order

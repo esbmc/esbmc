@@ -65,6 +65,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_signal",
     "pthread_cond_broadcast",
     "pthread_cond_wait_nocheck",
+    "pthread_cond_timedwait",
     "pthread_exit",
     "pthread_once",
     "pthread_self",
@@ -499,9 +500,11 @@ private:
     // pthread_once and sem_wait wait by an assumption, which --deadlock-check
     // reads as a bound cut. The deadlock claim takes main's end for the
     // process's end unless main calls pthread_exit, which records its end.
+    // A condition wait wakes at will here, so it never deadlocks.
     if (
-      deadlocks && (name == "__ESBMC_terminate_thread" ||
-                    name == "pthread_once" || name.starts_with("sem_")))
+      deadlocks &&
+      (name == "__ESBMC_terminate_thread" || name == "pthread_once" ||
+       name == "pthread_cond_timedwait" || name.starts_with("sem_")))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -517,7 +520,8 @@ private:
     const std::string &name,
     const code_function_call2t &call) const
   {
-    const bool wait = name.starts_with("pthread_cond_wait");
+    const bool wait =
+      name.starts_with("pthread_cond_wait") || name == "pthread_cond_timedwait";
     if (
       !wait && !name.starts_with("pthread_mutex_lock") &&
       !name.starts_with("pthread_mutex_unlock") &&
