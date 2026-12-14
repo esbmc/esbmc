@@ -475,6 +475,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
+            // `()` is a unit scalar, not a tuple.
+            Rvalue::Aggregate(kind, fields)
+                if matches!(**kind, AggregateKind::Tuple) && fields.is_empty() =>
+            {
+                s.op = Op::Use;
+            }
             Rvalue::Aggregate(kind, fields) => {
                 let ok = match **kind {
                     AggregateKind::Tuple => true,

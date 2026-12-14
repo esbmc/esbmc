@@ -58,6 +58,11 @@ bool is_signed(rust_typet kind)
   }
 }
 
+bool is_aggregate(rust_typet kind)
+{
+  return kind == rust_typet::tuple || kind == rust_typet::struct_;
+}
+
 bool is_integer(rust_typet kind)
 {
   switch (kind)
@@ -70,6 +75,11 @@ bool is_integer(rust_typet kind)
   default:
     return is_signed(kind);
   }
+}
+
+bool is_scalar(rust_typet kind)
+{
+  return kind == rust_typet::boolean || is_integer(kind);
 }
 
 // MIR shifts by the amount modulo the width of the left operand; overflow
@@ -91,8 +101,6 @@ shift(rust_opt op, const expr2tc &value, const expr2tc &amount, bool arithmetic)
     return ashr2tc(t, value, masked);
   return lshr2tc(t, value, masked);
 }
-
-constexpr rust_typet reference = rust_typet::reference;
 
 // type indexes rust_mirt::types.
 struct localt
@@ -186,12 +194,12 @@ void convertert::declare_types()
   for (size_t i = 0; i < mir.types.size; ++i)
   {
     const auto &info = mir.types.data[i];
-    if (info.kind == reference)
+    if (info.kind == rust_typet::reference)
     {
       types.push_back(pointer_type2tc(types[index(info.pointee, i)]));
       continue;
     }
-    if (info.kind != rust_typet::tuple && info.kind != rust_typet::struct_)
+    if (!is_aggregate(info.kind))
     {
       types.push_back(type(info.kind));
       continue;
@@ -235,14 +243,12 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
   {
     const auto &info = mir.types.data[type];
     const uint32_t element = value.projection.data[i];
-    if (element == rust_deref && info.kind == reference)
+    if (element == rust_deref && info.kind == rust_typet::reference)
     {
       type = info.pointee;
       result = dereference2tc(types[type], result);
     }
-    else if (
-      element != rust_deref &&
-      (info.kind == rust_typet::tuple || info.kind == rust_typet::struct_))
+    else if (element != rust_deref && is_aggregate(info.kind))
     {
       type = info.fields.data[index(element, info.fields.size)];
       result =
@@ -258,9 +264,7 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
   validate_slice(value.operands);
-  if (
-    (info.kind != rust_typet::tuple && info.kind != rust_typet::struct_) ||
-    value.operands.size != info.fields.size)
+  if (!is_aggregate(info.kind) || value.operands.size != info.fields.size)
     invalid("aggregate does not match the type");
   std::vector<expr2tc> members;
   for (size_t i = 0; i < value.operands.size; ++i)
@@ -396,9 +400,9 @@ std::pair<expr2tc, rust_typet> convertert::expression(
   case rust_opt::ref:
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
-    return {address_of2tc(lhs->type, lhs), reference};
+    return {address_of2tc(lhs->type, lhs), rust_typet::reference};
   case rust_opt::cast:
-    if ((kind != boolean && !is_integer(kind)) || !is_integer(destination))
+    if (!is_scalar(kind) || !is_integer(destination))
       invalid("unsupported cast");
     return {typecast2tc(type(destination), lhs), destination};
   case rust_opt::shl:
@@ -501,7 +505,7 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
-    if (arg.second != rust_typet::boolean && !is_integer(arg.second))
+    if (!is_scalar(arg.second))
       invalid("switch on a non-scalar");
     validate_slice(object.targets);
     for (size_t i = 0; i < object.targets.size; ++i)
@@ -520,7 +524,7 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::nondet:
   {
     const auto [dst, type] = place(object.dst);
-    if (kind(type) != rust_typet::boolean && !is_integer(kind(type)))
+    if (!is_scalar(kind(type)))
       invalid("nondet of a non-scalar");
     body.push_back(
       code_assign2tc(dst, gen_nondet(dst->type), location(object.line)));
@@ -572,7 +576,8 @@ void convertert::call(const rust_terminatort &object)
     args.push_back(arg);
   }
   const auto [dst, dst_type] = place(object.dst);
-  if (dst_type != type_index(input.locals.data[0].type))
+  const size_t result = type_index(input.locals.data[0].type);
+  if (kind(dst_type) != kind(result) || dst->type != types[result])
     invalid("call result type mismatch");
   body.push_back(code_function_call2tc(
     kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
