@@ -258,6 +258,8 @@ public:
     const bool hidden,
     const guard2tc &guard) override;
 
+  void symex_decl(const expr2tc &code) override;
+
   /**
    *  Symbolically assert something.
    *  Implemented by calling goto_symext::claim. However, we also pass the
@@ -513,8 +515,13 @@ public:
   /** --partial-order: record the declaration or, if not \p live, the end
    *  of a local whose address main passes to a thread as a write to its
    *  liveness. The front end assigns the local a nondet value after its
-   *  declaration, which is its first write. */
-  void record_local_lifetime(const expr2tc &code, bool live);
+   *  declaration, and a call assigns a parameter its argument, which is its
+   *  first write. */
+  void record_local_lifetime(const irep_idt &name, bool live);
+
+  /** --partial-order: end the parameters of \p function that are shared
+   *  locals, which have no DEAD instruction. */
+  void record_parameter_ends(const irep_idt &function);
 
   /** --partial-order: claim that \p local, if another thread's, is live
    *  where \p ptr points to it. */
