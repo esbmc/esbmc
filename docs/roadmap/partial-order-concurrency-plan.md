@@ -20,7 +20,7 @@ and through thread arguments that point to a function's locals, parameters or he
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
-lists, without assumptions, and checks data races on scalars and on the
+lists, and calls through local function pointers, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
 counterexamples list steps in the order the solver's clocks give them, and its
@@ -191,6 +191,21 @@ operational model takes one at will, so signals and broadcasts change nothing.
 `__ESBMC_really_atomic_*` opens and closes an atomic section like
 `__ESBMC_atomic_*`; a read of the operational model's thread counters, such as
 `__ESBMC_blocked_threads_count`, is rejected.
+
+A call through a function pointer is accepted: symex runs each target in its
+value set as an ordinary call, so the events in its body are recorded as for
+a direct call. Taking the address of a function without a user body, such as
+`pthread_mutex_lock`, is rejected, since symex records a sync call's events by
+the callee's name (`partial_order_function_pointer*`,
+`partial_order_race_function_pointer*`,
+`partial_order_reject_function_pointer_lock`). A global function pointer is
+still rejected as a global pointer assigned other than a global's address.
+Of the 32 `unreach-call` and `no-data-race` tasks in sv-benchmarks
+`eb5dbd4` that the scope check rejected for such a call, 4 enter scope
+(Z3 4.13.3, `--unwind 3 --no-unwinding-assertions`, 120 s); both modes
+agree where both decide, and `--partial-order` decides in at most 1.9 s the
+3 runs the default times out on. The other 28 stop later: 22 at a global
+that is not a scalar or an array or struct of them, 6 at a global pointer.
 
 ### Phase 2 — properties (3–4 weeks)
 

@@ -31,8 +31,9 @@ enum class rust_typet : uint32_t
   // `dyn Trait` with fields data (opaque) and vtable (u64): the concrete
   // type's tag. A reference to it shares that representation.
   dyn_ = 19,
+  fn_pointer = 20,
   // A Unicode scalar value: at most 0x10FFFF and not a surrogate.
-  char_ = 20
+  char_ = 21
 };
 
 enum class rust_opt : uint32_t
@@ -82,7 +83,11 @@ enum class rust_opt : uint32_t
   saturating_add = 41,
   saturating_sub = 42,
   // Ordering of two integers.
-  cmp = 43
+  cmp = 43,
+  // The address of the function the statement's variant indexes.
+  function_address = 44,
+  // A call through the fn pointer in arg.
+  call_indirect = 45
 };
 
 template <typename T>
@@ -96,9 +101,10 @@ using rust_textt = rust_slicet<char>;
 
 // A reference has a pointee; an array has its element type in pointee and a
 // length; a slice has its element type in pointee; a tuple or struct has
-// fields. An enum has its discriminant type as field 0 and the payload struct
-// of variant v as field v + 1, with one discriminant value per variant. Field
-// and pointee indices refer to earlier entries of rust_mirt::types.
+// fields; a fn pointer has its parameter types in fields and its result type
+// in pointee. An enum has its discriminant type as field 0 and the payload
+// struct of variant v as field v + 1, with one discriminant value per variant.
+// Field and pointee indices refer to earlier entries of rust_mirt::types.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -158,7 +164,8 @@ struct rust_statementt
   rust_operandt rhs;
   // Fields of an aggregate, in declaration order.
   rust_slicet<rust_operandt> operands;
-  // Variant of an enum aggregate.
+  // Variant of an enum aggregate, or the function_address target as an index
+  // into rust_mirt::functions.
   size_t variant;
 };
 
