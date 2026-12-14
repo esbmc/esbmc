@@ -348,6 +348,7 @@ set(REGRESSIONS_CPP03 esbmc-cpp/cpp
                       esbmc-cpp/algorithm
                       esbmc-cpp/deque
                       esbmc-cpp/list
+                      esbmc-cpp/forward_list
                       esbmc-cpp/map
                       esbmc-cpp/unordered_map
                       esbmc-cpp/multimap
