@@ -1,7 +1,7 @@
 # pylint: disable=invalid-name,unused-argument,missing-class-docstring,missing-function-docstring,undefined-variable
 # Argument names follow the scikit-learn API (X, y), and fit keeps its
-# signature though it only raises. `nondet_float` and `__ESBMC_assume` are
-# ESBMC intrinsics with no Python binding.
+# signature though it only refuses. `nondet_float`, `__ESBMC_assert` and
+# `__ESBMC_assume` are ESBMC intrinsics with no Python binding.
 """Inference of scikit-learn 1.7.2 linear models with parameters the program
 assigns (coef_, intercept_, classes_); training is not modelled.
 
@@ -9,11 +9,12 @@ As scikit-learn's validate_data does, an empty X, a row of the wrong length
 and NaN or infinity in X raise ValueError. LogisticRegression covers binary
 models only.
 
-predict and decision_function return an object in place of the NumPy array:
-len(), indexing and a for loop over it are modelled. ==, != and its truth
-value, which NumPy computes elementwise, raise NotImplementedError; sum(),
-max() and `in` over it do not terminate. coef_ must hold floats;
-LogisticRegression takes integer classes_ and one intercept_, and
+What the model does not cover fails verification with an assertion, which no
+except clause catches. predict and decision_function return an object in
+place of the NumPy array: len(), indexing and a for loop over it are
+modelled; ==, != and its truth value, which NumPy computes elementwise, are
+refused; sum(), max() and `in` over it do not terminate. coef_ must hold
+floats; LogisticRegression takes integer classes_ and one intercept_, and
 LinearRegression a 1-D coef_ and a scalar intercept_, the shapes
 scikit-learn gives a single target. A 1-D coef_ or a scalar intercept_ for
 LogisticRegression is refused at conversion. A coef_ that is not a NumPy
@@ -59,13 +60,19 @@ class _FloatArray:
         self._values: list[float] = values
 
     def __eq__(self, other: object) -> bool:
-        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assert(False, "comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assume(False)
+        return False
 
     def __ne__(self, other: object) -> bool:
-        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assert(False, "comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assume(False)
+        return False
 
     def __bool__(self) -> bool:
-        raise NotImplementedError("the truth value of a prediction is not modelled by ESBMC")
+        __ESBMC_assert(False, "the truth value of a prediction is not modelled by ESBMC")
+        __ESBMC_assume(False)
+        return False
 
     def __getitem__(self, i: int) -> float:
         return self._values[i]
@@ -80,13 +87,19 @@ class _IntArray:
         self._values: list[int] = values
 
     def __eq__(self, other: object) -> bool:
-        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assert(False, "comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assume(False)
+        return False
 
     def __ne__(self, other: object) -> bool:
-        raise NotImplementedError("comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assert(False, "comparing a prediction is not modelled by ESBMC")
+        __ESBMC_assume(False)
+        return False
 
     def __bool__(self) -> bool:
-        raise NotImplementedError("the truth value of a prediction is not modelled by ESBMC")
+        __ESBMC_assert(False, "the truth value of a prediction is not modelled by ESBMC")
+        __ESBMC_assume(False)
+        return False
 
     def __getitem__(self, i: int) -> int:
         return self._values[i]
@@ -108,16 +121,19 @@ class LogisticRegression:
 
     def _scores(self, X: list[list[float]]) -> list[float]:
         if len(self.classes_) != 2 or len(self.coef_) != 1 or len(self.intercept_) != 1:
-            raise NotImplementedError("only binary LogisticRegression is modelled by ESBMC")
+            __ESBMC_assert(False, "only binary LogisticRegression is modelled by ESBMC")
+            __ESBMC_assume(False)
         # predict returns classes_ through a list[int].
         if not isinstance(self.classes_[0], int):
-            raise NotImplementedError("LogisticRegression is modelled with integer classes_")
+            __ESBMC_assert(False, "LogisticRegression is modelled with integer classes_")
+            __ESBMC_assume(False)
         n: int = len(self.coef_[0])
         if len(X) == 0 or n == 0:
             raise ValueError("X needs at least one sample and one feature")
         # Integer coefficients make NumPy compute in int64, which wraps.
         if not isinstance(self.coef_[0][0], float):
-            raise NotImplementedError("LogisticRegression is modelled with float coef_")
+            __ESBMC_assert(False, "LogisticRegression is modelled with float coef_")
+            __ESBMC_assume(False)
         scores: list[float] = []
         for row in X:
             if len(row) != n:
@@ -154,7 +170,8 @@ class LogisticRegression:
         return _IntArray(labels)
 
     def fit(self, X: list[list[float]], y: list[int]) -> None:
-        raise NotImplementedError("fit is not modelled by ESBMC")
+        __ESBMC_assert(False, "fit is not modelled by ESBMC")
+        __ESBMC_assume(False)
 
 
 class LinearRegression:
@@ -169,14 +186,16 @@ class LinearRegression:
 
     def _outputs(self, X: list[list[float]]) -> list[float]:
         if not isinstance(self.intercept_, float) and not isinstance(self.intercept_, int):
-            raise NotImplementedError("LinearRegression is modelled with a scalar intercept_")
+            __ESBMC_assert(False, "LinearRegression is modelled with a scalar intercept_")
+            __ESBMC_assume(False)
         n: int = len(self.coef_)
         if len(X) == 0 or n == 0:
             raise ValueError("X needs at least one sample and one feature")
         # Integer coefficients make NumPy compute in int64, which wraps; a
         # 2-D coef_ is a multi-target model.
         if not isinstance(self.coef_[0], float):
-            raise NotImplementedError("LinearRegression is modelled with a 1-D float coef_")
+            __ESBMC_assert(False, "LinearRegression is modelled with a 1-D float coef_")
+            __ESBMC_assume(False)
         outputs: list[float] = []
         for row in X:
             if len(row) != n:
@@ -197,4 +216,5 @@ class LinearRegression:
         return outputs
 
     def fit(self, X: list[list[float]], y: list[float]) -> None:
-        raise NotImplementedError("fit is not modelled by ESBMC")
+        __ESBMC_assert(False, "fit is not modelled by ESBMC")
+        __ESBMC_assume(False)

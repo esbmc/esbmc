@@ -19,7 +19,7 @@ regression/python/private_name_program_class
 regression/python/private_name_program_class_fail
 regression/python/sklearn_decision_function_private_unsupported_fail
 regression/python/sklearn_decision_function_truth_fail
-regression/python/sklearn_fit
+regression/python/sklearn_fit_caught_fail
 regression/python/sklearn_fit_fail
 regression/python/sklearn_linear_bounds
 regression/python/sklearn_linear_bounds_fail
@@ -41,7 +41,7 @@ regression/python/sklearn_logistic_float_classes_fail
 regression/python/sklearn_logistic_int_coef_fail
 regression/python/sklearn_logistic_intercept_shape
 regression/python/sklearn_logistic_intercept_shape_fail
-regression/python/sklearn_logistic_multiclass
+regression/python/sklearn_logistic_multiclass_caught_fail
 regression/python/sklearn_logistic_multiclass_fail
 regression/python/sklearn_logistic_nonfinite
 regression/python/sklearn_logistic_nonfinite_fail
@@ -51,6 +51,7 @@ regression/python/sklearn_logistic_private_method_unsupported_fail
 regression/python/sklearn_logistic_robust
 regression/python/sklearn_logistic_robust_fail
 regression/python/sklearn_predict_array
+regression/python/sklearn_predict_array_eq_caught_fail
 regression/python/sklearn_predict_array_eq_fail
 regression/python/sklearn_predict_array_fail
 regression/python/sklearn_predict_private_unsupported_fail
