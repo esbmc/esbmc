@@ -30,11 +30,11 @@ limitations.
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | struct or tuple constants (`const P: Point`) | none | rejected | `unsupported_struct_constant` | `unsupported Rust constant` |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
-| slices `&[T]`/`&mut [T]` from arrays: `.len()` (also on arrays), indexing, slice patterns | | in progress (this PR) | | |
-| subslice patterns (`[x, rest @ ..]`), slices `&[T]` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust local type`; `.len()`, `==` and iteration on arrays go through library calls and are rejected |
+| slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
+| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), slice `==`, iteration and other slice methods, `&str` | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `unsupported Rust call` |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | enum constants (`const S: E = E::A`), `#[derive(PartialEq)]` comparisons, `Option`/`Result` methods (`unwrap`, `is_some`, `?`), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_enum_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
-| unions, slices, strings | none | rejected | `unsupported_union`, `unsupported_slice` | `unsupported Rust local type` |
+| unions, strings | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | generics, traits, closures, function pointers, `dyn` | none | rejected | | |
 | core/std library calls (`wrapping_add`, ...) | none | rejected | | `unsupported Rust call` |
 | heap (`Box`, `Vec`), drops | none | rejected | | |
@@ -282,7 +282,9 @@ changed line were each reported as disagreements.
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
-- Slices, subslice patterns, array constants (`const A: [u8; 2]`, statics)
+- Slices exist only as borrows of arrays: subslices, range slicing, slice
+  constants (`&[1, 2]` promoted), slice methods other than `len` (`iter`,
+  `is_empty`, `==`), `&str`, array constants (`const A: [u8; 2]`, statics)
   and `kani::any()`-style nondet arrays are rejected.
 - Generic, associated (`impl`) and diverging user functions, closures and
   function pointers are rejected.

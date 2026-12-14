@@ -141,8 +141,10 @@ private:
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
+  expr2tc unsize(const rust_operandt &value, size_t type) const;
+  expr2tc length(const rust_operandt &value) const;
   std::pair<expr2tc, rust_typet>
-  expression(const rust_statementt &value, rust_typet destination) const;
+  expression(const rust_statementt &value, size_t destination) const;
   locationt location(size_t line) const;
   void branch(size_t destination, const expr2tc &guard, size_t line);
   rust_operandt
@@ -187,6 +189,7 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::struct_:
   case rust_typet::array:
   case rust_typet::enum_:
+  case rust_typet::slice:
     break;
   }
   invalid("unknown scalar type");
@@ -201,9 +204,25 @@ void convertert::declare_types()
   for (size_t i = 0; i < mir.types.size; ++i)
   {
     const auto &info = mir.types.data[i];
+    // `[T]` is unsized: a reference to it is the address of its first element
+    // and its length, and the slice place shares that representation.
+    if (info.kind == rust_typet::slice)
+    {
+      const std::vector<irep_idt> names{"data", "len"};
+      types.push_back(struct_type2tc(
+        std::vector<type2tc>{
+          pointer_type2tc(types[index(info.pointee, i)]), size_type2()},
+        names,
+        names,
+        "tag-" + text(info.name)));
+      continue;
+    }
     if (info.kind == rust_typet::reference)
     {
-      types.push_back(pointer_type2tc(types[index(info.pointee, i)]));
+      const size_t pointee = index(info.pointee, i);
+      types.push_back(
+        kind(pointee) == rust_typet::slice ? types[pointee]
+                                           : pointer_type2tc(types[pointee]));
       continue;
     }
     if (info.kind == rust_typet::array)
@@ -253,8 +272,9 @@ rust_typet convertert::kind(size_t type) const
 }
 
 // Applies the projection of a local operand: a dereference, a field or an
-// array element. rustc asserts that a dynamic index is in bounds before the
-// access.
+// array or slice element. rustc asserts that a dynamic index is in bounds
+// before the access, and checks a slice's length before a slice pattern reads
+// a constant index.
 std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
 {
   if (value.is_local != 1)
@@ -274,7 +294,8 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
       if (info.kind != rust_typet::reference)
         invalid("dereference of a non-reference");
       type = info.pointee;
-      result = dereference2tc(types[type], result);
+      if (kind(type) != rust_typet::slice)
+        result = dereference2tc(types[type], result);
       continue;
     case rust_projection_kindt::field:
     case rust_projection_kindt::downcast:
@@ -299,14 +320,37 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
     }
     case rust_projection_kindt::constant_index:
       offset = constant_int2tc(
-        size_type2(), BigInt(index(element.value, info.length)));
+        size_type2(),
+        BigInt(
+          info.kind == rust_typet::slice ? element.value
+                                         : index(element.value, info.length)));
+      break;
+    case rust_projection_kindt::constant_index_from_end:
+      if (!element.value)
+        invalid("index from the end must be positive");
+      offset =
+        info.kind == rust_typet::slice
+          ? sub2tc(
+              size_type2(),
+              member2tc(size_type2(), result, "len"),
+              constant_int2tc(size_type2(), BigInt(element.value)))
+          : constant_int2tc(
+              size_type2(),
+              BigInt(info.length - index(element.value, info.length + 1)));
       break;
     default:
       invalid("unknown projection");
     }
+    type = info.pointee;
+    if (info.kind == rust_typet::slice)
+    {
+      const expr2tc data =
+        member2tc(pointer_type2tc(types[type]), result, "data");
+      result = dereference2tc(types[type], add2tc(data->type, data, offset));
+      continue;
+    }
     if (info.kind != rust_typet::array)
       invalid("index of a non-array");
-    type = info.pointee;
     result = index2tc(types[type], result, offset);
   }
   return {result, type};
@@ -362,6 +406,43 @@ expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
     element->type != types[info.pointee])
     invalid("repeat does not match the type");
   return constant_array_of2tc(types[type], element);
+}
+
+// Borrows an array `&[T; N]` as a slice `&[T]`.
+expr2tc convertert::unsize(const rust_operandt &value, size_t type) const
+{
+  const auto [source, source_type] = place(value);
+  const auto &from = mir.types.data[source_type];
+  const auto &to = mir.types.data[type];
+  if (
+    from.kind != rust_typet::reference ||
+    kind(from.pointee) != rust_typet::array ||
+    to.kind != rust_typet::reference || kind(to.pointee) != rust_typet::slice)
+    invalid("unsize of a non-array reference");
+  const auto &array = mir.types.data[from.pointee];
+  const type2tc &element = types[mir.types.data[to.pointee].pointee];
+  if (types[array.pointee] != element)
+    invalid("unsize element type mismatch");
+  const expr2tc first = index2tc(
+    element,
+    dereference2tc(types[from.pointee], source),
+    gen_zero(size_type2()));
+  return constant_struct2tc(
+    types[type],
+    std::vector<expr2tc>{
+      address_of2tc(element, first),
+      constant_int2tc(size_type2(), BigInt(array.length))});
+}
+
+expr2tc convertert::length(const rust_operandt &value) const
+{
+  const auto [slice, type] = place(value);
+  const auto &info = mir.types.data[type];
+  if (
+    info.kind != rust_typet::reference ||
+    kind(info.pointee) != rust_typet::slice)
+    invalid("length of a non-slice");
+  return member2tc(size_type2(), slice, "len");
 }
 
 // MIR passes integer constants as their two's-complement bits.
@@ -472,21 +553,32 @@ arithmetic(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
   }
 }
 
-std::pair<expr2tc, rust_typet> convertert::expression(
-  const rust_statementt &value,
-  rust_typet destination) const
+std::pair<expr2tc, rust_typet>
+convertert::expression(const rust_statementt &value, size_t destination) const
 {
   const auto [lhs, kind] = operand(value.lhs);
   const auto [rhs, rhs_kind] = operand(value.rhs);
   const auto boolean = rust_typet::boolean;
+  const auto reference = rust_typet::reference;
   switch (value.op)
   {
   case rust_opt::use:
     return {lhs, kind};
+  case rust_opt::aggregate:
+    return {aggregate(value, destination), this->kind(destination)};
+  case rust_opt::repeat:
+    return {repeat(value, destination), this->kind(destination)};
+  case rust_opt::unsize:
+    return {unsize(value.lhs, destination), reference};
+  case rust_opt::length:
+    return {length(value.lhs), rust_typet::u64};
   case rust_opt::ref:
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
-    return {address_of2tc(lhs->type, lhs), rust_typet::reference};
+    // A reborrow of a slice copies its address and length.
+    if (kind == rust_typet::slice)
+      return {lhs, reference};
+    return {address_of2tc(lhs->type, lhs), reference};
   case rust_opt::discriminant:
   {
     const auto [value_place, value_type] = place(value.lhs);
@@ -499,9 +591,12 @@ std::pair<expr2tc, rust_typet> convertert::expression(
       this->kind(tag)};
   }
   case rust_opt::cast:
-    if (!is_scalar(kind) || !is_integer(destination))
+  {
+    const rust_typet to = this->kind(destination);
+    if (!is_scalar(kind) || !is_integer(to))
       invalid("unsupported cast");
-    return {typecast2tc(type(destination), lhs), destination};
+    return {typecast2tc(type(to), lhs), to};
+  }
   case rust_opt::shl:
   case rust_opt::shr:
     if (!is_integer(kind) || !is_integer(rhs_kind))
@@ -602,12 +697,7 @@ void convertert::statement(const rust_statementt &object)
     value.lhs = promote(object.lhs, dst_type, loc);
   if (value.op != object.op)
     overflow = &locals[index(object.overflow, locals.size())];
-  const auto [rhs, rhs_kind] =
-    value.op == rust_opt::aggregate
-      ? std::pair{aggregate(value, dst_type), dst_kind}
-    : value.op == rust_opt::repeat
-      ? std::pair{repeat(value, dst_type), dst_kind}
-      : expression(value, dst_kind);
+  const auto [rhs, rhs_kind] = expression(value, dst_type);
   if (
     rhs_kind != dst_kind || rhs->type != dst->type ||
     (overflow && kind(overflow->type) != rust_typet::boolean))
@@ -693,6 +783,16 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::call:
     call(object);
     break;
+  case rust_opt::length:
+  {
+    rust_statementt value{};
+    value.op = op;
+    value.line = object.line;
+    value.dst = object.dst;
+    value.lhs = object.arg;
+    statement(value);
+    break;
+  }
   default:
     invalid("unknown terminator");
   }
@@ -803,6 +903,8 @@ void convertert::function(size_t which)
     const auto &local = input.locals.data[i];
     const auto name = text(local.name);
     const size_t type = type_index(local.type);
+    if (kind(type) == rust_typet::slice)
+      invalid("unsized local");
     const auto &local_type = types[type];
     const auto id = local_id(function_id, i, name);
     symbolt symbol;

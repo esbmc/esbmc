@@ -22,7 +22,8 @@ enum class rust_typet : uint32_t
   tuple = 11,
   struct_ = 12,
   array = 13,
-  enum_ = 14
+  enum_ = 14,
+  slice = 15
 };
 
 enum class rust_opt : uint32_t
@@ -62,7 +63,9 @@ enum class rust_opt : uint32_t
   aggregate = 32,
   repeat = 33,
   discriminant = 34,
-  unreachable = 35
+  unreachable = 35,
+  unsize = 36,
+  length = 37
 };
 
 template <typename T>
@@ -75,10 +78,10 @@ struct rust_slicet
 using rust_textt = rust_slicet<char>;
 
 // A reference has a pointee; an array has its element type in pointee and a
-// length; a tuple or struct has fields. An enum has its discriminant type as
-// field 0 and the payload struct of variant v as field v + 1, with one
-// discriminant value per variant. Field and pointee indices refer to earlier
-// entries of rust_mirt::types.
+// length; a slice has its element type in pointee; a tuple or struct has
+// fields. An enum has its discriminant type as field 0 and the payload struct
+// of variant v as field v + 1, with one discriminant value per variant. Field
+// and pointee indices refer to earlier entries of rust_mirt::types.
 struct rust_type_infot
 {
   rust_typet kind;
@@ -98,7 +101,9 @@ enum class rust_projection_kindt : uint32_t
   index = 2,
   constant_index = 3,
   // value is the variant index.
-  downcast = 4
+  downcast = 4,
+  // value counts back from the end: 1 is the last element.
+  constant_index_from_end = 5
 };
 
 struct rust_projectiont
