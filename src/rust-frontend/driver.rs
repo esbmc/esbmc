@@ -320,7 +320,12 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<Vec<Function>, String>
     let mut functions = Vec::new();
     while functions.len() < ids.len() {
         let id = ids[functions.len()];
-        functions.push(lower(tcx, id, &mut ids)?);
+        let mut function = lower(tcx, id, &mut ids)?;
+        // def_path_str omits the disambiguator of same-named nested fns.
+        if functions.iter().any(|f: &Function| f.name == function.name) {
+            function.name = format!("{}#{}", function.name, functions.len());
+        }
+        functions.push(function);
     }
     Ok(functions)
 }

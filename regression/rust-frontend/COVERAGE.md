@@ -14,7 +14,7 @@ limitations.
 | `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*` | |
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | formatted panics rejected |
 | `esbmc::any_u8()`, `esbmc::assume` | nondet `sideeffect2t`, `code_assume2t` | supported | most | |
-| calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
+| calls to non-generic free functions of the crate, recursion | one `code_type2t` symbol per function; `code_function_call2t`, `code_return2t` of MIR `_0` | supported | `call_*`, `recursion_*` | parameters are bound by symex, not declared in the body; same-named nested fns get a `#<index>` suffix (`call_nested_same_name_*`); unbounded recursion needs `--incremental-bmc` or `--k-induction` (`recursion_bound_unknown`) |
 | generic or associated function calls | none | rejected | `unsupported_generic_call` | `unsupported Rust generic or associated call` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | signed integers, `*`, `/`, `%`, shifts, bit operations | none | rejected | | open PRs #12034 and #12035 |
@@ -70,5 +70,11 @@ now verifies; 6 stop at a later construct: a local type (`Closure/main`,
   function pointers are rejected.
 - Library calls other than the `esbmc` runtime and constant-message panics
   are rejected.
+- Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a
+  nondet argument without bound and never terminates; `--unwind` is rejected
+  for Rust in that mode, so there is no way to bound it there.
+- The driver relies on parameters and `_0` never being split checked-arithmetic
+  tuples (they are scalars); the C++ side rejects a mismatch as an argument or
+  result type mismatch.
 - `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
   through `--goto-functions-only` only.
