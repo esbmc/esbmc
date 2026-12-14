@@ -193,6 +193,7 @@ private:
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_operandt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
+  expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
   expression(const rust_statementt &value, size_t destination) const;
   locationt location(size_t line) const;
@@ -242,6 +243,7 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::array:
   case rust_typet::enum_:
   case rust_typet::slice:
+  case rust_typet::fn_pointer:
     break;
   }
   invalid("unknown scalar type");
@@ -256,9 +258,11 @@ void convertert::declare_types()
   for (size_t i = 0; i < mir.types.size; ++i)
   {
     const auto &info = mir.types.data[i];
+    switch (info.kind)
+    {
     // `[T]` is unsized: a reference to it is the address of its first element
     // and its length, and the slice place shares that representation.
-    if (info.kind == rust_typet::slice)
+    case rust_typet::slice:
     {
       const std::vector<irep_idt> names{"data", "len"};
       types.push_back(struct_type2tc(
@@ -269,7 +273,7 @@ void convertert::declare_types()
         "tag-" + text(info.name)));
       continue;
     }
-    if (info.kind == rust_typet::reference)
+    case rust_typet::reference:
     {
       const size_t pointee = index(info.pointee, i);
       types.push_back(
@@ -277,13 +281,29 @@ void convertert::declare_types()
                                            : pointer_type2tc(types[pointee]));
       continue;
     }
-    if (info.kind == rust_typet::array)
+    // Calls through the pointer bind no parameter names, so they are empty.
+    case rust_typet::fn_pointer:
     {
+      validate_slice(info.fields);
+      std::vector<type2tc> parameters;
+      for (size_t j = 0; j < info.fields.size; ++j)
+        parameters.push_back(types[index(info.fields.data[j], i)]);
+      const size_t result = index(info.pointee, i);
+      types.push_back(pointer_type2tc(code_type2tc(
+        parameters,
+        kind(result) == rust_typet::unit ? get_empty_type() : types[result],
+        std::vector<irep_idt>(parameters.size()),
+        false)));
+      continue;
+    }
+    case rust_typet::array:
       types.push_back(array_type2tc(
         types[index(info.pointee, i)],
         constant_int2tc(size_type2(), BigInt(info.length)),
         false));
       continue;
+    default:
+      break;
     }
     const bool enumeration = info.kind == rust_typet::enum_;
     if (!is_aggregate(info.kind) && !enumeration)
@@ -497,6 +517,23 @@ expr2tc convertert::length(const rust_operandt &value) const
   return member2tc(size_type2(), slice, "len");
 }
 
+// The pointer type drops the parameter names of the function's signature.
+expr2tc convertert::function_address(size_t function, size_t type) const
+{
+  const size_t which = index(function, mir.functions.size);
+  const auto &target = to_code_type(signatures[which]);
+  if (kind(type) != rust_typet::fn_pointer)
+    invalid("function address of a non-fn-pointer");
+  const auto &pointer = to_code_type(to_pointer_type(types[type]).subtype);
+  if (
+    target.arguments != pointer.arguments ||
+    target.ret_type != pointer.ret_type)
+    invalid("function address type mismatch");
+  return typecast2tc(
+    types[type],
+    address_of2tc(signatures[which], symbol2tc(signatures[which], ids[which])));
+}
+
 // MIR passes integer constants as their two's-complement bits and floats as
 // their IEEE 754 encoding.
 expr2tc convertert::constant(rust_typet kind, uint64_t value) const
@@ -657,6 +694,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {unsize(value.lhs, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
+  case rust_opt::function_address:
+    return {
+      function_address(value.variant, destination), rust_typet::fn_pointer};
   case rust_opt::ref:
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
@@ -883,6 +923,7 @@ void convertert::terminator(const rust_terminatort &object)
     break;
   }
   case rust_opt::call:
+  case rust_opt::call_indirect:
     call(object);
     break;
   case rust_opt::length:
@@ -901,29 +942,49 @@ void convertert::terminator(const rust_terminatort &object)
   branch(object.target, gen_true_expr(), object.line);
 }
 
+// A direct call names the callee's symbol; a call through a fn pointer
+// dereferences it, and symbolic execution calls each function it may hold.
 void convertert::call(const rust_terminatort &object)
 {
-  const size_t callee = index(object.callee, mir.functions.size);
-  const auto &input = mir.functions.data[callee];
+  std::vector<size_t> parameters;
+  size_t result;
+  expr2tc function;
+  if (object.op == rust_opt::call)
+  {
+    const size_t callee = index(object.callee, mir.functions.size);
+    const auto &input = mir.functions.data[callee];
+    for (size_t i = 1; i <= input.arg_count; ++i)
+      parameters.push_back(type_index(input.locals.data[i].type));
+    result = type_index(input.locals.data[0].type);
+    function = symbol2tc(signatures[callee], ids[callee]);
+  }
+  else
+  {
+    const auto [pointer, pointer_type] = place(object.arg);
+    const auto &info = mir.types.data[pointer_type];
+    if (info.kind != rust_typet::fn_pointer)
+      invalid("call through a non-fn-pointer");
+    parameters.assign(info.fields.data, info.fields.data + info.fields.size);
+    result = info.pointee;
+    function = dereference2tc(to_pointer_type(pointer->type).subtype, pointer);
+  }
   validate_slice(object.args);
-  if (object.args.size != input.arg_count)
+  if (object.args.size != parameters.size())
     invalid("argument count mismatch");
   std::vector<expr2tc> args;
   for (size_t i = 0; i < object.args.size; ++i)
   {
     const auto [arg, arg_kind] = operand(object.args.data[i]);
-    const size_t parameter = type_index(input.locals.data[i + 1].type);
-    if (arg_kind != kind(parameter) || arg->type != types[parameter])
+    if (arg_kind != kind(parameters[i]) || arg->type != types[parameters[i]])
       invalid("argument type mismatch");
     args.push_back(arg);
   }
   const auto [dst, dst_type] = place(object.dst);
-  const size_t result = type_index(input.locals.data[0].type);
   if (kind(dst_type) != kind(result) || dst->type != types[result])
     invalid("call result type mismatch");
   body.push_back(code_function_call2tc(
     kind(dst_type) == rust_typet::unit ? expr2tc() : dst,
-    symbol2tc(signatures[callee], ids[callee]),
+    function,
     args,
     location(object.line)));
 }

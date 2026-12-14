@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust constant at .*main\.rs:10:
+unsupported Rust fn pointer at .*main\.rs:4:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
