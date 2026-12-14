@@ -176,13 +176,3 @@ BigInt power(const BigInt &base, const BigInt &exponent)
 
   return result;
 }
-
-/// ceil(log2(size))
-BigInt address_bits(const BigInt &size)
-{
-  BigInt result, x = 2;
-  for (result = 1; x < size; result += 1, x *= 2)
-    ;
-
-  return result;
-}
