@@ -907,7 +907,6 @@ smt_astt smt_solver_baset::int_mode_fp_from_bits(
   }
   smt_astt bits = convert_ast(from);
   smt_astt modulus = mk_smt_int(BigInt::power2(width));
-  smt_astt zero = mk_smt_int(BigInt(0));
   bits = mk_mod(bits, modulus);
 
   smt_astt fresh = mk_fresh(mk_real_sort(), "int_mode_fp_from_bits::", nullptr);
@@ -915,14 +914,8 @@ smt_astt smt_solver_baset::int_mode_fp_from_bits(
   smt_astt nan = int_mode_bits_are_nan(bits, type);
   smt_astt sign_set = mk_le(sign_bit, bits);
   smt_astt is_zero = mk_eq(fresh, get_zero_real());
-  smt_astt zero_magnitude = mk_eq(mk_mod(bits, sign_bit), zero);
   ir_ieee_api->store_nan_pred(fresh, nan);
   ir_ieee_api->store_neg_zero_pred(fresh, mk_and(is_zero, sign_set));
-  assert_ast(mk_implies(
-    mk_not(nan),
-    mk_and(
-      mk_eq(ir_ieee_api->is_negative(fresh), sign_set),
-      mk_eq(is_zero, zero_magnitude))));
 
   smt_astt value = fresh;
   for (const auto &[key, entry] : int_mode_fp_bits_of)
