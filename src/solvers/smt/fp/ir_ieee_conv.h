@@ -189,6 +189,16 @@ public:
     const floatbv_type2t &fbv_type,
     const expr2tc &rounding_mode);
 
+  /** Rounding is monotone and an operand is representable, so adding a
+   *  non-negative value never lowers `result` = a + b (a - b if `negate_b`)
+   *  below the other operand, and a non-positive one never raises it. */
+  void assert_sum_monotone(
+    smt_astt result,
+    smt_astt a,
+    smt_astt b,
+    bool negate_b,
+    smt_astt guard);
+
   /** Record on `result` the sign of an exact zero sum of addends whose signs
    *  are `a_neg` and `b_neg` (IEEE 754-2019 6.3). */
   void store_zero_sum_sign(
