@@ -341,6 +341,12 @@ public:
     return current_python_file;
   }
 
+  bool imports_sklearn() const
+  {
+    const auto it = module_ast_pool_.lower_bound("sklearn.");
+    return it != module_ast_pool_.end() && it->first.starts_with("sklearn.");
+  }
+
   const std::string &main_python_filename() const
   {
     return main_python_file;

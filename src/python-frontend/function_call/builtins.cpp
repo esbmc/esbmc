@@ -13,6 +13,7 @@
 #include <python-frontend/math/python_round.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/model_path.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/string/string_builder.h>
@@ -319,6 +320,20 @@ void function_call_expr::refuse_isinstance_on_path_dependent_number(
     });
   if (asks_number)
     refuse_on_path_dependent_number(obj_arg, "isinstance");
+}
+
+/// scikit-learn predicts NumPy integers, which are not int, but the model
+/// returns them as int.
+void function_call_expr::refuse_int_check_with_sklearn(
+  const std::string &builtin) const
+{
+  if (
+    converter_.imports_sklearn() &&
+    !model_path::in_models(converter_.python_file()))
+    throw std::runtime_error(
+      builtin +
+      "() of an int in a program that uses scikit-learn is not supported: "
+      "its predictions are NumPy integers, which are not int");
 }
 
 /// Plants an assertion that the SV-COMP wrapper reads as Unknown, or stops the
@@ -784,6 +799,10 @@ exprt function_call_expr::handle_isinstance() const
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
+  if (std::any_of(types.begin(), types.end(), [](const nlohmann::json &t) {
+        return t.value("id", "") == "int";
+      }))
+    refuse_int_check_with_sklearn("isinstance");
   refuse_isinstance_on_guessed_return(obj_arg, types);
   refuse_type_of_symbolic_int_power(obj_arg, obj_expr);
 
@@ -1575,6 +1594,8 @@ exprt function_call_expr::handle_type_call() const
   exprt arg_expr = converter_.get_expr(args[0]);
   refuse_type_of_symbolic_int_power(args[0], arg_expr);
   refuse_on_path_dependent_number(args[0], "type");
+  if (arg_expr.type().is_signedbv())
+    refuse_int_check_with_sklearn("type");
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);
