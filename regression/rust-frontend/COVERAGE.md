@@ -285,6 +285,23 @@ Kani's generic harnesses mostly use `kani::any()` on a generic `T`, other
 Kani APIs, or core trait calls on `T` (`T: PartialEq`, `T: Add`), which stay
 rejected as library calls.
 
+The closures increment (item 15 below), same script, Bitwuzla, 60 s and 6 GB
+each, 2 at a time; master (`8fa155153`, generic calls merged) against this
+PR, with only the driver library swapped between the two runs:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 53 (7.3%) | 53 (7.3%) |
+| verdict differs | 3 (0.4%) | 3 (0.4%) |
+| resource-limited (`Loop*_NonReturning`) | 4 (0.6%) | 4 (0.6%) |
+| rejected by the frontend | 218 (30.1%) | 218 (30.1%) |
+| rejected by rustc | 446 (61.6%) | 446 (61.6%) |
+
+No harness changes outcome. The three `Closure/*` harnesses the frontend
+rejects now get past their closures and stop at slice iteration
+(`fn_mut_closure`), a `Vec` (`main`) and a fn item passed as `F: Fn`
+(`tupled_closure`).
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -413,9 +430,11 @@ changed line were each reported as disagreements.
     closure body untuples its argument tuple; `FnOnce::call_once` on a
     `Fn`/`FnMut` closure calls the body on a fresh `&mut` to the closure
     instead of rustc's shim. Struct names that collide (a closure prints
-    without its parent's generic arguments) get a `#<index>` suffix. No C++
+    without its parent's generic arguments), enum payloads included, get a
+    `#<index>` suffix. No C++
     or IREP2 change. The 5 new verdict fixtures agree with native execution
-    (5/5, Bitwuzla and Z3 counterexamples) and with Kani (5/5).
+    (5/5, Bitwuzla and Z3 counterexamples) and with Kani (5/5). Kani suite
+    matches stay at 53 of 724.
 
 ## Open limitations
 
