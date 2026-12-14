@@ -1,0 +1,4 @@
+CORE
+main.c
+--unwind 21 --loop-invariant-check
+^VERIFICATION SUCCESSFUL$
