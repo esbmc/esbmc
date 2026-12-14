@@ -406,9 +406,11 @@ try_extract_scalar_constant(const nlohmann::json &node, scalar_value &out)
   }
 }
 
-static bool try_extract_scalar_1d_list(
+template <typename T>
+static bool try_extract_list_1d(
   const nlohmann::json &list_node,
-  std::vector<scalar_value> &values)
+  std::vector<T> &values,
+  bool (*extract)(const nlohmann::json &, T &))
 {
   if (
     !list_node.is_object() || !list_node.contains("_type") ||
@@ -419,17 +421,19 @@ static bool try_extract_scalar_1d_list(
   values.reserve(list_node["elts"].size());
   for (const auto &elem : list_node["elts"])
   {
-    scalar_value value;
-    if (!try_extract_scalar_constant(elem, value))
+    T value;
+    if (!extract(elem, value))
       return false;
     values.push_back(value);
   }
   return true;
 }
 
-static bool try_extract_scalar_2d_list(
+template <typename T>
+static bool try_extract_list_2d(
   const nlohmann::json &list_node,
-  std::vector<std::vector<scalar_value>> &values)
+  std::vector<std::vector<T>> &values,
+  bool (*extract)(const nlohmann::json &, T &))
 {
   if (
     !list_node.is_object() || !list_node.contains("_type") ||
@@ -440,12 +444,26 @@ static bool try_extract_scalar_2d_list(
   values.reserve(list_node["elts"].size());
   for (const auto &row : list_node["elts"])
   {
-    std::vector<scalar_value> row_values;
-    if (!try_extract_scalar_1d_list(row, row_values))
+    std::vector<T> row_values;
+    if (!try_extract_list_1d(row, row_values, extract))
       return false;
     values.push_back(row_values);
   }
   return true;
+}
+
+static bool try_extract_scalar_1d_list(
+  const nlohmann::json &list_node,
+  std::vector<scalar_value> &values)
+{
+  return try_extract_list_1d(list_node, values, try_extract_scalar_constant);
+}
+
+static bool try_extract_scalar_2d_list(
+  const nlohmann::json &list_node,
+  std::vector<std::vector<scalar_value>> &values)
+{
+  return try_extract_list_2d(list_node, values, try_extract_scalar_constant);
 }
 
 static bool is_square_matrix(
@@ -1581,42 +1599,14 @@ static bool try_extract_numeric_1d_list(
   const nlohmann::json &list_node,
   std::vector<numeric_value> &values)
 {
-  if (
-    !list_node.is_object() || !list_node.contains("_type") ||
-    list_node["_type"] != "List" || !list_node.contains("elts"))
-    return false;
-
-  values.clear();
-  values.reserve(list_node["elts"].size());
-  for (const auto &elem : list_node["elts"])
-  {
-    numeric_value value;
-    if (!try_extract_numeric_constant(elem, value))
-      return false;
-    values.push_back(value);
-  }
-  return true;
+  return try_extract_list_1d(list_node, values, try_extract_numeric_constant);
 }
 
 static bool try_extract_numeric_2d_list(
   const nlohmann::json &list_node,
   std::vector<std::vector<numeric_value>> &values)
 {
-  if (
-    !list_node.is_object() || !list_node.contains("_type") ||
-    list_node["_type"] != "List" || !list_node.contains("elts"))
-    return false;
-
-  values.clear();
-  values.reserve(list_node["elts"].size());
-  for (const auto &row : list_node["elts"])
-  {
-    std::vector<numeric_value> row_values;
-    if (!try_extract_numeric_1d_list(row, row_values))
-      return false;
-    values.push_back(row_values);
-  }
-  return true;
+  return try_extract_list_2d(list_node, values, try_extract_numeric_constant);
 }
 
 static bool is_finite_numeric_value(const numeric_value &value)
