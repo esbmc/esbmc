@@ -19,7 +19,7 @@ pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
+`pthread_once`, `pthread_self`, semaphores, barriers and the scheduler intrinsics phase 1
 lists, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
@@ -598,6 +598,20 @@ rwlocks and condition variables among its fields. Each lock field is a lock
 object of its own, named by its field, and only the operational model writes
 it (`partial_order_struct_mutex*`, `partial_order_struct_cond_wait*`,
 `partial_order_race_struct_mutex*`).
+
+`pthread_barrier_init`, `pthread_barrier_wait`, `pthread_barrier_destroy` and
+the `pthread_barrierattr_*` calls run their operational model, whose atomic
+sections count as events, as the semaphore calls' do, since they guard the
+user's `pthread_barrier_t`; a global barrier is an event object, as a `sem_t`
+is. A waiter whose round never completes halts at the model's assumption.
+`--deadlock-check` rejects a barrier wait (`partial_order_barrier*`,
+`partial_order_race_barrier*`, `partial_order_reject_deadlock_barrier`). Of
+the 32 `unreach-call` and `no-data-race` tasks in sv-benchmarks `eb5dbd4`
+that the scope check rejected for a barrier call (33 runs, Z3 4.8.12,
+`--unwind 3 --no-unwinding-assertions`, 60 s), `--partial-order` decides 31,
+every verdict right (median 1.6 s, against 0.7 s for the default on the 29
+both decide); one stops at a global pointer and one times out. The default
+times out on 3, and `--partial-order` decides 2 of them, in 2.0 and 12.7 s.
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 

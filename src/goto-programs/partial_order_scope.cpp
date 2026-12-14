@@ -80,6 +80,10 @@ bool is_supported_thread_call(const std::string &name)
     "sem_trywait",
     "sem_timedwait",
     "sem_wait_nocheck",
+    "pthread_barrier_init",
+    "pthread_barrier_destroy",
+    "pthread_barrier_wait",
+    "pthread_barrier_wait_check",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
     "__ESBMC_really_atomic_begin",
@@ -90,9 +94,10 @@ bool is_supported_thread_call(const std::string &name)
     // Inserted ahead of every atomic section; each thread runs to completion,
     // so it does nothing.
     "__ESBMC_yield"};
-  // The operational model ignores a thread's attributes, and these calls
-  // have no body, so they only set the caller's attribute object.
-  return supported.count(name) != 0 || name.starts_with("pthread_attr_");
+  // The operational model ignores thread and barrier attributes, so these
+  // calls only set or read the caller's attribute object.
+  return supported.count(name) != 0 || name.starts_with("pthread_attr_") ||
+         name.starts_with("pthread_barrierattr_");
 }
 
 bool is_rwlock_lock(const std::string &name)
@@ -487,14 +492,16 @@ private:
 
   bool check_deadlock_call(const std::string &name) const
   {
-    // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // reads as a bound cut. The deadlock claim takes main's end for the
-    // process's end unless main calls pthread_exit, which records its end.
-    // A condition wait wakes at will here, so it never deadlocks.
+    // pthread_once, sem_wait and pthread_barrier_wait wait by an assumption,
+    // which --deadlock-check reads as a bound cut. The deadlock claim takes
+    // main's end for the process's end unless main calls pthread_exit, which
+    // records its end. A condition wait wakes at will here, so it never
+    // deadlocks.
     if (
       deadlocks &&
       (name == "__ESBMC_terminate_thread" || name == "pthread_once" ||
-       name == "pthread_cond_timedwait" || name.starts_with("sem_")))
+       name == "pthread_cond_timedwait" || name.starts_with("sem_") ||
+       name == "pthread_barrier_wait_check"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
@@ -732,11 +739,14 @@ bool is_partial_order_type(const type2tc &t, bool locks)
     return is_partial_order_type(to_array_type(t).subtype, locks);
   // The operational model's sync objects are ordered by LOCK and UNLOCK
   // events, not by their fields. In a global struct they are fields that
-  // only the model writes, and a lock names its own object (#10990).
+  // only the model writes, and a lock names its own object (#10990). A
+  // barrier is ordered by its fields, as a sem_t is.
   if (is_struct_type(t))
   {
     const struct_type2t &s = to_struct_type(t);
-    return s.name.as_string().find("pthread_") == std::string::npos &&
+    const std::string name = s.name.as_string();
+    return (name.find("pthread_") == std::string::npos ||
+            name.find("pthread_barrier_t") != std::string::npos) &&
            std::all_of(
              s.members.begin(), s.members.end(), [locks](const type2tc &m) {
                return is_partial_order_type(m, locks) ||
