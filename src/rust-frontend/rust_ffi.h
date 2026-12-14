@@ -73,7 +73,9 @@ enum class rust_opt : uint32_t
   unchecked_sub = 39,
   unchecked_mul = 40,
   saturating_add = 41,
-  saturating_sub = 42
+  saturating_sub = 42,
+  // Ordering of two integers.
+  cmp = 43
 };
 
 template <typename T>
