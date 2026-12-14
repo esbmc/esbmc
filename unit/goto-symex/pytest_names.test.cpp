@@ -61,7 +61,7 @@ TEST_CASE(
       pytest_generator::python_float_literal(binary64(d));
     CAPTURE(text);
     // Without '.' or an exponent, Python reads an int, and -0 loses its sign.
-    CHECK(text.find_first_of(".eE") != std::string::npos);
+    CHECK(text.find_first_of(".e") != std::string::npos);
     CHECK(same_bits(read_back(text), d));
   }
 
