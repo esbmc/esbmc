@@ -7,6 +7,7 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 races on two parts of an array or struct read in one statement,
+locks that are fields of a global struct,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -592,6 +593,11 @@ A mutex, spinlock or rwlock may be an element of a global array. Each
 element is a lock object of its own; a lock at a symbolic index is one
 event per element, under the condition that the index names it
 (`partial_order_mutex_array*`, `partial_order_deadlock_mutex_array*`).
+A global struct, or an array of them, may also hold mutexes, spinlocks,
+rwlocks and condition variables among its fields. Each lock field is a lock
+object of its own, named by its field, and only the operational model writes
+it (`partial_order_struct_mutex*`, `partial_order_struct_cond_wait*`,
+`partial_order_race_struct_mutex*`).
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 
