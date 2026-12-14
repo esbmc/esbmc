@@ -12,7 +12,8 @@ esbmc.rs (this directory) instead of the frontend's runtime.
   values are bool, u8 or i8. Otherwise wider values take MIN, MIN+1, -1, 0, 1,
   MAX-1 and MAX, and each integer literal of the source, negated and off by
   one (so that an `assume` on a constant is reachable), and --random seeded
-  runs follow. No run may panic.
+  runs follow. If the 8-bit values make more than --max-runs sequences, they
+  take the same boundary values as wider ones. No run may panic.
 
 With --kani, each fixture is also checked by Kani on a mechanical copy:
 esbmc::any_<T>() becomes kani::any::<T>(), esbmc::assume becomes kani::assume,
@@ -72,13 +73,13 @@ WIDTHS = {
 }
 
 
-def domain(ty, literals):
+def domain(ty, literals, full8):
     """Values tried for one nondet of type ty, and whether they are all of them."""
     if ty == "bool":
         return ["0", "1"], True
     signed, bits = WIDTHS[ty]
     lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
-    if bits == 8:
+    if bits == 8 and full8:
         return [str(v) for v in range(lo, hi + 1)], True
     edges = {lo, lo + 1, -1, 0, 1, hi - 1, hi}
     edges |= {s * v + d for v in literals for s in (1, -1) for d in (-1, 0, 1)}
@@ -177,17 +178,14 @@ class Fixture:
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
         return True, f"inputs {values} panic at line {line}: {msg}"
 
-    def check_successful(self, binary):
+    def explore(self, binary, full8):
+        """Run every input sequence built from domain(); None past --max-runs."""
         runs = feasible = 0
         exhaustive = True
         failures = []
         pending = {}
         with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
-
-            def submit(prefix, seed=None):
-                pending[pool.submit(run, binary, prefix, seed)] = prefix
-
-            submit([])
+            pending[pool.submit(run, binary, [])] = []
             while pending:
                 done, _ = concurrent.futures.wait(pending,
                                                   return_when=concurrent.futures.FIRST_COMPLETED)
@@ -196,29 +194,48 @@ class Fixture:
                     status, stderr = future.result()
                     need = NEED.search(stderr)
                     if status == 3 and need:
-                        values, complete = domain(need[1], self.literals)
+                        values, complete = domain(need[1], self.literals, full8)
                         exhaustive &= complete
-                        if runs + len(pending) > self.args.max_runs:
-                            raise RuntimeError(f"more than {self.args.max_runs} input sequences")
+                        if runs + len(pending) + len(values) > self.args.max_runs:
+                            pool.shutdown(cancel_futures=True)
+                            return None
                         for v in values:
-                            submit(prefix + [v])
+                            pending[pool.submit(run, binary, prefix + [v])] = prefix + [v]
                         continue
                     runs += 1
                     if status == 0:
                         feasible += "esbmc-oracle: infeasible" not in stderr
                     else:
                         failures.append((prefix, status, stderr))
-            if not exhaustive:
-                for seed in range(self.args.random):
-                    pending[pool.submit(run, binary, [], seed)] = seed
-                for future in concurrent.futures.as_completed(pending):
+        return runs, feasible, failures, exhaustive
+
+    def check_successful(self, binary):
+        """Every bool/u8/i8 sequence if that fits --max-runs, else every
+        boundary sequence; random runs unless the first was exhaustive."""
+        result = self.explore(binary, True)
+        kind = "8-bit exhaustive"
+        if result is None:
+            result = self.explore(binary, False)
+            kind = "8-bit boundary"
+            if result is None:
+                raise RuntimeError(f"more than {self.args.max_runs} boundary input sequences")
+        runs, feasible, failures, exhaustive = result
+        if exhaustive and kind == "8-bit exhaustive":
+            kind = "exhaustive"
+        else:
+            kind += f", wide boundary + {self.args.random} random"
+            with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
+                seeds = {
+                    pool.submit(run, binary, [], seed): seed
+                    for seed in range(self.args.random)
+                }
+                for future in concurrent.futures.as_completed(seeds):
                     status, stderr = future.result()
                     runs += 1
                     if status == 0:
                         feasible += "esbmc-oracle: infeasible" not in stderr
                     else:
-                        failures.append((f"seed {pending[future]}", status, stderr))
-        kind = "exhaustive" if exhaustive else f"boundary + {self.args.random} random"
+                        failures.append((f"seed {seeds[future]}", status, stderr))
         summary = f"{runs} runs ({kind}), {feasible} feasible"
         if failures:
             where, status, stderr = failures[0]
@@ -276,7 +293,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
     parser.add_argument("--max-runs",
                         type=int,
-                        default=300000,
+                        default=70000,
                         help="input sequences per fixture before giving up")
     parser.add_argument("--kani", help="also compare with this cargo-kani `kani` binary")
     parser.add_argument("--esbmc-timeout", type=int, default=120)

@@ -36,7 +36,7 @@ limitations.
 | heap (`Box`, `Vec`), drops | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | formatted panics (`assert_eq!`, `panic!("{}")`) | none | rejected | | |
-| native-execution oracle for every fixture (test infrastructure) | none | in progress (this PR) | `oracle/` | |
+| native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
 
@@ -106,6 +106,40 @@ passes as zero-sized constants. `Closure/tupled_closure`,
 generic call. Struct constants, `impl` methods and `#[derive(PartialEq)]`
 comparisons are what the `Structs` harnesses need next.
 
+## Verdict oracle
+
+`oracle/run_oracle.py` checks every fixture whose `test.desc` expects
+SUCCESSFUL or FAILED without trusting ESBMC's translation. Each fixture is
+built with the pinned rustc (`-Coverflow-checks=on -Cdebug-assertions=on`)
+against `oracle/esbmc.rs`, whose `any_*` read a value list and whose
+`assume(false)` exits 0. A `_fail` fixture replays the nondet values of
+ESBMC's counterexample (from `--generate-testcase`, in trace order) and must
+panic at the reported line with the reported message. A passing fixture runs
+every `bool`/`u8`/`i8` input sequence when there are at most 70000 of them;
+otherwise each value takes MIN, MIN+1, -1, 0, 1, MAX-1, MAX and every source
+literal (negated, off by one), followed by 10000 seeded random runs. No run
+may panic. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+`kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
+`KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
+for `recursion_pass`, 7 for `recursion_fail`). Kani 0.68.0 (CBMC 6.11.0,
+its own nightly-2026-08-21).
+
+Master at `ef7fc5678` (74 fixtures):
+
+| Check | Result |
+|---|---|
+| fixtures with a verdict | 46 (15 SUCCESSFUL, 31 FAILED); 28 skipped (rejections, `malformed_source`, `recursion_bound_unknown`) |
+| native, Bitwuzla counterexamples | 46/46 agree (100%) |
+| native, Z3 counterexamples (`_fail` only) | 31/31 agree (100%) |
+| Kani | 46/46 agree (100%) |
+| passing fixtures run exhaustively | 10/15; the other 5 boundary + random |
+
+`cast_signed_pass` has 1 feasible run of 10549: its `assume`s pin each
+value. The oracle bites: an overflow behind `assume(x < 200)`, an overflow
+only at `usize::MAX`, an assert failing only at a source literal (`77777`),
+a FAILED expectation on a safe program, a counterexample with a changed
+input and one with a changed line were each reported as disagreements.
+
 ## Development record
 
 1. Initial slice (#12025): unsigned scalars, `+`/`-`, comparisons, casts,
@@ -128,6 +162,9 @@ comparisons are what the `Structs` harnesses need next.
    tuples, structs) and each place as a local plus a projection of field and
    deref steps; tuples and structs lower to `struct_type2t`, literals to
    `constant_struct2t` and field accesses to `member2t`. No IREP2 extension.
+6. Verdict oracle (`oracle/`): native execution and Kani confirm all 46
+   fixture verdicts on master; test infrastructure only, not linked into
+   ESBMC.
 
 ## Open limitations
 
@@ -150,3 +187,6 @@ comparisons are what the `Structs` harnesses need next.
   through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;
   no fixture can observe it.
+- The oracle samples wide nondet values (boundaries, source literals,
+  random); for those fixtures it is evidence, not a proof. Fixtures with no
+  `test.desc` verdict are not checked.
