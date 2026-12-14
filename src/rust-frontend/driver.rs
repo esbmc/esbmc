@@ -525,13 +525,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn expr(&self, rv: &Rvalue<'tcx>, span: rustc_span::Span) -> Result<Statement, String> {
         let mut s = Statement::default();
         match rv {
-            Rvalue::Use(Operand::Constant(c)) if self.pointee_constant(c).is_some() => {
-                s.op = Op::Ref;
-                s.lhs = self.pointee_constant(c).unwrap();
-            }
             Rvalue::Use(o) => {
-                s.op = Op::Use;
-                s.lhs = self.operand(o)?;
+                let pointee = match o {
+                    Operand::Constant(c) => self.pointee_constant(c),
+                    _ => None,
+                };
+                (s.op, s.lhs) = match pointee {
+                    Some(value) => (Op::Ref, value),
+                    None => (Op::Use, self.operand(o)?),
+                };
             }
             Rvalue::Cast(CastKind::IntToInt, o, _) => {
                 s.op = Op::Cast;
