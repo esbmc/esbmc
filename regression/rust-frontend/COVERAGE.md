@@ -44,7 +44,8 @@ limitations.
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`) and referenced from constants (`const R: &u8 = &S`) | a borrow of a static is a constant `&S`; the driver maps the static's allocation to its initializer (`eval_static_initializer`) and lowers it as a constant reference: the pointee is built into a static local (`static_lifetime`, no DECL) assigned before the borrow, then `address_of2t` | supported | `static_table_*`, `static_nested_*`, `static_in_const_*` | each borrow reads a copy of the initializer, which is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and those are rejected; distinct copies make `&S` addresses differ between borrows, which safe code cannot observe while raw pointer comparison is rejected |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
-| `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| enums with no variants (`enum Empty {}`, `Infallible`) as locals, fields and payloads (`Result<T, Infallible>`, `?` on it, `Option<Empty>`, `ControlFlow`) | `struct_type2t` holding only the `discriminant` member (rustc's discriminant type, `isize` by default); no variant structs, so no aggregate of it can be built | supported | `empty_enum_*`, `unsupported_empty_enum_return` | no value exists: a match on one is MIR `unreachable` (asserted, then assumed), and a payload of this type in a `Result`/`Option` literal is zero-filled and never read; a function returning one never returns, and its call is rejected as a diverging call |
 | unions, `String` | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
@@ -654,6 +655,36 @@ changes outcome. The other `Box<dyn` harnesses stop at core/std traits
 (`Fn`/`FnMut`/`FnOnce`, `Error`, `Future`, `io::Write`) or at
 `DynTrait/unsized_cast`.
 
+The enums-with-no-variants increment (item 31 below), same
+`oracle/adapt_kani.py` (Kani checkout `4343409`: 791 harnesses, 317 files
+dropped), Bitwuzla, 60 s and 6 GB each, 3 at a time; master (`3f49e8fb6`,
+`Box<dyn Trait>` merged) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 116 (14.7%) | 120 (15.2%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 155 (19.6%) | 151 (19.1%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Enum/niche` (`?` on a `Result<(), MyError>`, whose residual
+holds an `Infallible`), `Enum/result1`, `Enum/result2` and
+`FunctionSymbols/issue1243/example2` (`Iterator::try_fold`). No other
+harness changes outcome. `Enum/main` and
+`Enum/variants_single_len_2_fields_arbitrary_1` now stop at
+`Result::unwrap`'s `&dyn Debug`, `Iterator/try_fold` at a slice iterator's
+`NonNull` arithmetic. What master's 155 frontend rejections stop at (the
+first diagnostic, with the rejected local's type or the callee printed by a
+scratch driver): calls 60 (float math intrinsics 18, `Vec` constructors 16,
+`to_string`/`From::from`/`format!`/`to_owned`/`from_str` 10, `println!` 5,
+pointer `wrapping_add` 3, `black_box` 2, the rest 1-2 each), local types 37
+(enums with no variants 7, `Box<dyn>` of core/std traits 6,
+`Box<MaybeUninit>` 6, other `dyn` 5, `Rc`/`Arc` 4, 128-bit integers and
+discriminants 3, the rest 1 each), expressions 18, constants 14 (statics 9,
+claimed by #12139), places 7 (subslices, claimed by #12136), unsize
+coercions 7, raw pointer operations 4, float `%` 3, the rest 1-2 each.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -980,6 +1011,15 @@ changed line were each reported as disagreements.
     Kani suite matches rise from 108 to 116 of 791 (re-measured after
     merging atomics, range loops and drop glue; 94 to 101 before them).
 
+31. Enums with no variants: the type table no longer rejects an enum
+    without variants; it is a struct holding only its discriminant, and
+    the C++ side accepts an enum with one field. This admits
+    `Result<T, Infallible>`, `?` on any `Result` (its residual holds an
+    `Infallible`), `Option<Empty>` and `ControlFlow`. No IREP2 extension.
+    Fixtures 271/271 under Bitwuzla and 271/271 under Z3. New verdict
+    fixtures: native 4/4 agree (both passing ones exhaustive over `u8`),
+    Kani 0.68.0 4/4 agree. Kani suite matches rise from 116 to 120 of 791.
+
 ## Open limitations
 
 - Atomics are sequentially consistent and fences do nothing because
@@ -1026,7 +1066,10 @@ changed line were each reported as disagreements.
   the bounds (`for _ in 0..n { for _ in 0..n {} }`, n <= 3: k = 10, 15 s).
   `step_by` is rejected in `NonZero`.
 - Enum comparison through `PartialEq`, `Option`/`Result`
-  library methods, unions and nondet enums are rejected. MIR `unreachable`
+  library methods, unions and nondet enums are rejected. A function
+  returning an enum with no variants is a diverging call and is rejected
+  (`unsupported_empty_enum_return`), as is `Result::unwrap` (its
+  `&dyn Debug`). MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
 - Slices exist only as borrows of arrays and constants: subslices, range
