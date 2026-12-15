@@ -70,6 +70,7 @@ KANI_UNWIND = {
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
+KANI_FORMAT = re.compile(r'"((?:[^"\\]|\\.)*)"(?:, .*)?')
 KANI_FAILED = re.compile(r'^Failed Checks: (?P<msg>.*)\n File: "[^"]*", line (?P<line>\d+)', re.M)
 
 WIDTHS = {
@@ -165,17 +166,24 @@ def domain(ty, literals, full8):
 
 def same_property(message, esbmc_message):
     """rustc and Kani append runtime operands (`index out of bounds: the len
-    is 3 but the index is 3`) to the property ESBMC names."""
-    message = message.strip()
-    return message == esbmc_message or message.startswith(esbmc_message + ": ")
+    is 3 but the index is 3`) to the property ESBMC names, and ESBMC prints
+    each placeholder of a formatted panic as `{}`, which matches any text."""
+    pattern = ".*".join(re.escape(piece) for piece in esbmc_message.split("{}"))
+    return re.fullmatch(rf"{pattern}(: .*)?", message.strip(), re.DOTALL) is not None
 
 
 def same_kani_property(message, esbmc_message):
     """Kani expands assert_eq!(a, b) to assert!(a == b), so its message names
-    the operands where rustc says `left == right`."""
+    the operands where rustc says `left == right`. For a formatted message
+    Kani prints the macro's tokens (`"x = {}", x`) instead, and drops the
+    `assertion ... failed: ` that assert_eq! puts before it."""
     cmp = ASSERT_CMP.match(esbmc_message)
     if cmp and re.match(rf"assertion failed: .+ {cmp[1]} .+$", message.strip()):
         return True
+    tokens = KANI_FORMAT.fullmatch(message.strip())
+    if tokens:
+        custom = re.sub(r"^assertion `left (==|!=) right` failed: ", "", esbmc_message)
+        return same_property(tokens[1], custom)
     return same_property(message, esbmc_message)
 
 
