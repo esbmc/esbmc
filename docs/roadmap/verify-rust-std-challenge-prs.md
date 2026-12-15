@@ -219,4 +219,4 @@ contract annotations in the `core` sources. Nothing was opened there.
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#TBD | `vrs/core-int-log-panic` | in progress (this PR): `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| esbmc#12177 | `vrs/core-int-log-panic` | in progress (this PR): `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
