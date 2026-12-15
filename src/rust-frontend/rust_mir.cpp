@@ -3,6 +3,7 @@
 #include <irep2/irep2_utils.h>
 #include <util/arith/ieee_float.h>
 #include <util/arith/mp_arith.h>
+#include <util/expr/type_byte_size.h>
 #include <util/symtab/context.h>
 
 #include <rust-frontend/rust_ffi.h>
@@ -233,6 +234,7 @@ private:
     const type2tc &type,
     const expr2tc &value);
   void add_allocation_arrays();
+  expr2tc malloc_function();
 };
 
 type2tc convertert::type(rust_typet kind) const
@@ -808,6 +810,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cast:
   {
     const rust_typet to = this->kind(destination);
+    // The driver casts a thin raw pointer only to another or to its address.
+    if (is_pointer_type(lhs))
+      return {typecast2tc(types[destination], lhs), to};
     if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
     return {cast(type(to), lhs), to};
@@ -1033,6 +1038,33 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::call_indirect:
     call(object);
     break;
+  // Box::new aborts when allocation fails, so its pointer is never null.
+  case rust_opt::box_new:
+  {
+    const expr2tc pointer = place(object.dst).first;
+    const expr2tc value = operand(object.arg).first;
+    if (pointer->type != pointer_type2tc(value->type))
+      invalid("box of a mismatched type");
+    const auto loc = location(object.line);
+    // GOTO conversion turns a call of `malloc` into an allocation of the
+    // type its sizeof measures, as it does for C.
+    const expr2tc size = sizeof2tc(
+      size_type2(),
+      constant_int2tc(size_type2(), type_byte_size(value->type)),
+      value->type);
+    body.push_back(code_function_call2tc(
+      pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+    body.push_back(code_assume2tc(
+      notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+    body.push_back(
+      code_assign2tc(dereference2tc(value->type, pointer), value, loc));
+    break;
+  }
+  // The driver frees only the pointer a box holds.
+  case rust_opt::free_:
+    body.push_back(
+      code_free2tc(operand(object.arg).first, location(object.line)));
+    break;
   case rust_opt::length:
   {
     rust_statementt value{};
@@ -1110,6 +1142,28 @@ void convertert::add_function_symbol(
   symbol.set_value(value);
   if (context.move(symbol))
     invalid("duplicate function symbol " + id);
+}
+
+// Declared without a body on first use: GOTO conversion lowers its calls.
+expr2tc convertert::malloc_function()
+{
+  const type2tc type = code_type2tc(
+    std::vector<type2tc>{size_type2()},
+    pointer_type2tc(get_empty_type()),
+    std::vector<irep_idt>{"size"},
+    false);
+  const std::string id = "c:@F@malloc";
+  if (!context.find_symbol(id))
+  {
+    symbolt symbol;
+    symbol.id = id;
+    symbol.name = "malloc";
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.set_type(type);
+    context.move(symbol);
+  }
+  return symbol2tc(type, id);
 }
 
 // Symbolic execution reads these when a dereference may hit an invalid

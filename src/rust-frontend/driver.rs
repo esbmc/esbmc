@@ -116,6 +116,8 @@ enum Op {
     Cmp = 43,
     FunctionAddress = 44,
     CallIndirect = 45,
+    BoxNew = 46,
+    Free = 47,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -361,6 +363,11 @@ impl<'tcx> Types<'tcx> {
         if t.is_str() {
             return self.index(tcx, Ty::new_slice(tcx, tcx.types.u8));
         }
+        // A pattern type (`NonNull`'s `*const T is !null`) restricts the
+        // values of its base type, not their representation.
+        if let ty::Pat(base, _) = t.kind() {
+            return self.index(tcx, *base);
+        }
         if let Some(&i) = self.ids.get(&t) {
             return Some(i);
         }
@@ -409,8 +416,13 @@ impl<'tcx> Types<'tcx> {
                 })
             }
             // Safe code makes a raw slice pointer only for `PtrMetadata`; see
-            // `Rvalue::RawPtr` below.
-            ty::Ref(_, inner, _) | ty::RawPtr(inner, _) if t.is_ref() || inner.is_slice() => {
+            // `Rvalue::RawPtr` below. A thin raw pointer is an address like a
+            // reference: what reads one (a `Box` deref) is checked by symex.
+            ty::Ref(_, inner, _) | ty::RawPtr(inner, _)
+                if t.is_ref()
+                    || inner.is_slice()
+                    || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
+            {
                 return Some(TypeInfo {
                     kind: Type::Reference,
                     pointee: self.index(tcx, *inner)?,
@@ -556,6 +568,41 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         }
         _ => false,
     }
+}
+// From a `Box<T>` to the raw pointer it holds: `Box.0: Unique`,
+// `Unique.pointer: NonNull`, `NonNull.pointer`.
+const BOX_POINTER: [Projection; 3] = [Projection::Field(0); 3];
+// T, if t is a `Box<T>` of the global allocator laid out as BOX_POINTER says.
+fn boxed<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    if !def.is_box()
+        || !matches!(args.type_at(1).kind(),
+        ty::Adt(a, _) if tcx.is_lang_item(a.did(), LangItem::GlobalAlloc))
+    {
+        return None;
+    }
+    let mut field = t;
+    for _ in 0..3 {
+        let ty::Adt(def, args) = field.kind() else {
+            return None;
+        };
+        field = def.non_enum_variant().fields.iter().next()?.ty(tcx, args);
+    }
+    let pointee = args.type_at(0);
+    if let ty::Pat(base, _) = field.kind() {
+        field = *base;
+    }
+    match field.kind() {
+        ty::RawPtr(p, _) if *p == pointee => Some(pointee),
+        _ => None,
+    }
+}
+// A raw pointer to a sized type: an address without metadata.
+fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::RawPtr(pointee, _)
+        if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -813,9 +860,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // rustc cannot destructure a primitive such as a u128 or a fn pointer.
+        // rustc cannot destructure a primitive such as a u128, a fn pointer
+        // or a raw pointer.
         self.types.borrow_mut().index(self.tcx, t)?;
-        if t.is_fn_ptr() {
+        if t.is_fn_ptr() || t.is_raw_ptr() || matches!(t.kind(), ty::Pat(..)) {
             return None;
         }
         // A closure constant captures nothing.
@@ -1108,6 +1156,30 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
+            // A `Box` dereference reads the raw pointer inside its `NonNull`.
+            Rvalue::Cast(CastKind::Transmute, Operand::Copy(p) | Operand::Move(p), to)
+                if matches!(
+                    (p.ty(&self.body.local_decls, self.tcx).ty.kind(), to.kind()),
+                    (ty::Adt(def, args), ty::RawPtr(pointee, _))
+                        if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
+                            && args.type_at(0) == *pointee
+                ) =>
+            {
+                let (id, mut projection) = self.place(*p)?;
+                projection.push(Projection::Field(0));
+                s.op = Op::Use;
+                s.lhs = self.slot(id, projection);
+            }
+            // Thin raw pointers to and from each other, and to their address
+            // (a `Box` dereference's null and alignment checks).
+            Rvalue::Cast(kind @ (CastKind::PtrToPtr | CastKind::Transmute), o, to)
+                if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                    && (thin_pointer(self.tcx, *to)
+                        || (*kind == CastKind::Transmute && *to == self.tcx.types.usize)) =>
+            {
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
                 o,
@@ -1188,6 +1260,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_fn_ptr() =>
             {
                 return self.fail(span, "fn pointer comparison");
+            }
+            // Rust compares raw pointers by address, which ESBMC's object
+            // and offset model does not give across objects.
+            Rvalue::BinaryOp(_, pair)
+                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() =>
+            {
+                return self.fail(span, "raw pointer operation");
             }
             Rvalue::UnaryOp(UnOp::PtrMetadata, o) => {
                 s.op = Op::Length;
@@ -1747,6 +1826,17 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
+            // Dropping a box whose contents have no drop glue frees it.
+            TerminatorKind::Drop { place, target, .. }
+                if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
+                    .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
+            {
+                let (id, mut projection) = ctx.place(*place)?;
+                projection.extend(BOX_POINTER);
+                t.op = Op::Free;
+                t.arg = ctx.slot(id, projection);
+                t.target = target.as_usize();
+            }
             // Generic bodies drop their by-value parameters; the drop of a
             // type without drop glue does nothing.
             TerminatorKind::Drop { place, target, .. }
@@ -1794,6 +1884,11 @@ fn lower<'tcx>(
                     AssertKind::BoundsCheck { .. } => "index out of bounds",
                     AssertKind::RemainderByZero(..) => {
                         "attempt to calculate the remainder with a divisor of zero"
+                    }
+                    // rustc's checks before a raw pointer dereference (a `Box`'s).
+                    AssertKind::NullPointerDereference => "null pointer dereference occurred",
+                    AssertKind::MisalignedPointerDereference { .. } => {
+                        "misaligned pointer dereference"
                     }
                     _ => return ctx.fail(term.source_info.span, "assertion"),
                 }
@@ -1983,6 +2078,19 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                         t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // alloc's body allocates through raw pointers; the C++ side
+                    // allocates the box's object and moves the value into it.
+                    ("alloc", _, [value], Some(target))
+                        if tcx.is_diagnostic_item(rustc_span::sym::box_new, id)
+                            && boxed(tcx, destination.ty(&body.local_decls, tcx).ty).is_some() =>
+                    {
+                        let (dst, mut projection) = ctx.place(*destination)?;
+                        projection.extend(BOX_POINTER);
+                        t.op = Op::BoxNew;
+                        t.dst = ctx.slot(dst, projection);
+                        t.arg = ctx.operand(&value.node)?;
                         t.target = target.as_usize();
                     }
                     // Not exported as MIR; its body panics with this message.

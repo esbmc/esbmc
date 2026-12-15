@@ -87,7 +87,11 @@ enum class rust_opt : uint32_t
   // The address of the function the statement's variant indexes.
   function_address = 44,
   // A call through the fn pointer in arg.
-  call_indirect = 45
+  call_indirect = 45,
+  // Allocates the object the pointer dst points to and moves arg into it.
+  box_new = 46,
+  // Frees the object the pointer arg points to.
+  free_ = 47
 };
 
 template <typename T>
