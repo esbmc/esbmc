@@ -231,4 +231,4 @@ diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 | PR | Branch | Status |
 |---|---|---|
 | esbmc#12177 | `vrs/core-int-log-panic` | merged: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
-| esbmc#TBD | `vrs/int128` | in progress (this PR): 128-bit integers, the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
+| esbmc#12184 | `vrs/int128` | in progress (this PR): 128-bit integers, the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
