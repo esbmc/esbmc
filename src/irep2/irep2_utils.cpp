@@ -174,7 +174,7 @@ expr2tc gen_zero(const type2tc &type, bool array_as_array_of)
   {
     auto union_type = to_union_type(type);
 
-    if (union_type.members.empty())
+    if (is_empty_union(type))
       return constant_union2tc(type, irep_idt{}, std::vector<expr2tc>{});
 
     std::vector<expr2tc> members = {
