@@ -798,8 +798,8 @@ swapped:
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
-| verdict matches Kani | 134 (16.9%) | 145 (18.3%) |
-| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| verdict matches Kani | 134 (16.9%) | 143 (18.1%) |
+| verdict differs (see the core-calls and constant references increments, and below) | 8 (1.0%) | 10 (1.3%) |
 | resource-limited | 7 (0.9%) | 7 (0.9%) |
 | rejected by the frontend | 137 (17.3%) | 126 (15.9%) |
 | rejected by rustc | 505 (63.8%) | 505 (63.8%) |
@@ -808,10 +808,13 @@ New matches: `AssociatedTypes/into_iter/check_into_iter_type`,
 `Closure/fn_mut_closure`, `DynTrait/encode_utf8`,
 `Iterator/flat_map/check_flat_map_char`, `Iterator/try_fold`,
 `Projection/slice_dyn_projection/check_slice_boxed_iterator`,
-`Static/pointer_to_const_alloc`,
-`Static/static_value/{check_diff_value_diff_address,check_same_value_diff_address}`,
-`Str/utf8/check_utf8` and `SwitchInt/main`. No other harness changes
-outcome. `Static/pointer_to_const_alloc` compares the data pointers of two
+`Static/pointer_to_const_alloc`, `Str/utf8/check_utf8` and
+`SwitchInt/main`. New differences:
+`Static/static_value/{check_diff_value_diff_address,check_same_value_diff_address}`
+assert that two statics have different addresses, which fails ESBMC's
+same-object assertion on raw pointer comparisons (a false alarm, see Open
+limitations); before that assertion both matched, unsoundly. No other
+harness changes outcome. `Static/pointer_to_const_alloc` compares the data pointers of two
 statics that borrow one allocation; with per-borrow copies it read FAILED,
 which is why allocations became one global each. What master's 137 frontend
 rejections stop at, by first diagnostic: calls 61, local types 29,
@@ -1255,7 +1258,7 @@ changed line were each reported as disagreements.
     `const#19=(unsigned long int)_15`, `_6=const#18 == const#19`.
     Fixtures 323/323 under Bitwuzla and 323/323 under Z3. New verdict
     fixtures: native 14/14 agree (Bitwuzla counterexamples; Z3 9/9 on the
-    `_fail` ones), `slice_iter_pass` exhaustive over two `u8`; Kani 0.68.0
+    `_fail` ones), plus `raw_pointer_compare_objects_fail` (below), `slice_iter_pass` exhaustive over two `u8`; Kani 0.68.0
     14/14 agree (`str_iter_pass` needs `#[kani::unwind(8)]`: with 5 Kani
     reported an unwinding failure). Mutations: lowering every MIR block makes
     all iteration fixtures rejected; swapping the comparison operands makes
@@ -1264,7 +1267,12 @@ changed line were each reported as disagreements.
     reading the discriminant of a single-variant layout makes
     `enumerate_*` report the `intrinsics::assume` failure; copying each
     allocation per borrow flips both `const_alloc_shared_*`. Kani suite
-    matches rise from 134 to 145 of 791.
+    matches rise from 134 to 143 of 791 (two diff-address harnesses now
+    differ). `raw_pointer_compare_objects_fail` disagrees with both oracles
+    by design: natively A's end is B's start, so the binary panics at the
+    same line with the assertion's own message; Kani, whose layout also
+    keeps objects apart, reports SUCCESSFUL. ESBMC fails the same-object
+    assertion there instead.
 
 ## Open limitations
 
