@@ -5918,7 +5918,8 @@ exprt python_converter::int_float_comparison(
   // holds then).
   const bool chained =
     element.contains("comparators") && element["comparators"].size() > 1;
-  if (!chained && can_emit_operand_statement() && int_float_pair(lhs, rhs, true))
+  if (
+    !chained && can_emit_operand_statement() && int_float_pair(lhs, rhs, true))
   {
     lhs = hoist_side_effecting_operand(lhs, element, "$cmp_lhs$");
     rhs = hoist_side_effecting_operand(rhs, element, "$cmp_rhs$");
