@@ -41,7 +41,7 @@ limitations.
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); `&raw const *s` is a raw slice pointer with the same address and length (`raw_pointer_*`) |
 | subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), iteration and other slice methods | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
-| immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`) and referenced from constants (`const R: &u8 = &S`) | a borrow of a static is a constant `&S`; the driver maps the static's allocation to its initializer (`eval_static_initializer`) and lowers it as a constant reference: the pointee is built into a static local (`static_lifetime`, no DECL) assigned before the borrow, then `address_of2t` | supported | `static_table_*`, `static_nested_*`, `static_in_const_*` | each borrow reads a copy of the initializer, which is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and those are rejected; distinct copies make `&S` addresses differ between borrows, which safe code cannot observe while raw pointer comparison is rejected |
+| immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
@@ -685,6 +685,31 @@ discriminants 3, the rest 1 each), expressions 18, constants 14 (statics 9,
 claimed by #12139), places 7 (subslices, claimed by #12136), unsize
 coercions 7, raw pointer operations 4, float `%` 3, the rest 1-2 each.
 
+The immutable statics increment (item 33 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 3 at a time; master (`c1d61966c`, enums with no variants
+merged) against this PR merged onto it, with only `src/rust-frontend`
+swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 120 (15.2%) | 124 (15.7%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 151 (19.1%) | 147 (18.6%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `CodegenStatic/main/check_static`,
+`CodegenStatic/struct/nested_struct`, `Static/table_of_pairs` and
+`Static/table_of_pairs2`. No other harness changes outcome. The other
+`Static` harnesses stop at a raw pointer comparison (`as_ptr()` equality,
+`&A as *const u8` inequality), at a slice method (`contains`) or at an
+atomic static, or are rejected by rustc (`static mut`, `extern`). This
+PR's 147 frontend rejections by directory: `Intrinsics` 25, `DynTrait` 14,
+`Slice` 10, `Vectors` 9, `SubSlice` 7 (claimed by #12136), `Enum` 6,
+`Static` 5, `FunctionSymbols` 5, `FatPointers` 5, `Strings` 4, `Print` 4,
+the rest 1-3 each.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -1020,14 +1045,31 @@ changed line were each reported as disagreements.
     fixtures: native 4/4 agree (both passing ones exhaustive over `u8`),
     Kani 0.68.0 4/4 agree. Kani suite matches rise from 116 to 120 of 791.
 
+33. Immutable statics: a constant `&S` whose allocation is a static is
+    lowered from the static's initializer when rustc interned it immutable.
+    Each static is one global symbol named by its path (FFI `is_static` 2),
+    assigned the initializer before each borrow, so every borrow shares one
+    address (a reviewer's `addr()` counterexample showed per-borrow copies
+    unsound). The Rust entry point now zeroes `__ESBMC_alloc`,
+    `__ESBMC_is_dynamic` and `__ESBMC_alloc_size`, as clang_c_main does:
+    left free they produced a false `invalid pointer` on `r[i]` for
+    `r: &[&u16; 2]` (`ref_array_index_*`). No IREP2 extension. Fixtures
+    282/282 under Bitwuzla and 282/282 under Z3. New and changed verdict
+    fixtures: native 10/10 agree (Bitwuzla and Z3 counterexamples), Kani
+    0.68.0 10/10 agree. Kani suite matches rise from 120 to 124 of 791.
+
 ## Open limitations
 
 - Atomics are sequentially consistent and fences do nothing because
   threads are rejected; once threads are supported, `Relaxed`, `Acquire`
   and `Release` need a weaker model than ESBMC's interleavings. `AtomicPtr`
   compare-exchange and pointer arithmetic, `AtomicU128`/`AtomicI128` and
-  atomic statics are rejected. Interior-mutable statics need one global
-  object initialised once at entry, which the frontend does not build yet.
+  atomic statics are rejected. An interior-mutable static needs its global
+  initialised once at entry instead of before each borrow.
+- A `const` borrowed twice is two objects, so `(&C as *const T).addr()`
+  differs between the borrows; Rust leaves a constant's address unspecified
+  (natively both borrows usually share one), so ESBMC misses the run where
+  they are equal.
 - A weak compare-exchange may fail spuriously any number of times, so a
   retry loop over it (`fetch_update`) has no bound: plain BMC does not
   terminate and k-induction reports UNKNOWN. An atomic intrinsic whose
