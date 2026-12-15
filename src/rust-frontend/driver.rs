@@ -811,7 +811,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     .and_then(|value| self.materialize(value, c.const_.ty()))
                     .map_or_else(|| self.fail(c.span, "constant"), Ok)
             }
-            _ => self.fail(self.body.span, "operand"),
+            // `ub_checks()` and its kin read the session that lowers the
+            // body: UB and overflow checks are on, contract checks off.
+            Operand::RuntimeChecks(checks) => Ok(FfiOperand {
+                ty: Type::Boolean,
+                value: checks.value(self.tcx.sess).into(),
+                ..Default::default()
+            }),
         }
     }
     // The text of a `&str` constant.
@@ -1568,7 +1574,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 match **kind {
                     AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
                     }
-                    AggregateKind::Adt(def, variant, _, None, None)
+                    // A user type annotation only constrains borrowck.
+                    AggregateKind::Adt(def, variant, _, _, None)
                         if !self.tcx.adt_def(def).is_union() =>
                     {
                         s.variant = variant.as_usize()
@@ -2326,7 +2333,12 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = "{}".into();
                     }
-                    (_, _, [arguments], None) if tcx.is_lang_item(id, LangItem::PanicFmt) => {
+                    // A failed `assert_unsafe_precondition!` in core panics
+                    // through `panic_nounwind_fmt`.
+                    (_, callee, [arguments, ..], None)
+                        if tcx.is_lang_item(id, LangItem::PanicFmt)
+                            || callee == "core::panicking::panic_nounwind_fmt" =>
+                    {
                         let Operand::Move(p) = &arguments.node else {
                             return ctx.fail(term.source_info.span, "panic message");
                         };
