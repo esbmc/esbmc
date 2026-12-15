@@ -138,22 +138,6 @@ public:
     return c;
   }
 
-  // maximum representable finite floating-point number
-  static ieee_floatt fltmax(const ieee_float_spect &_spec)
-  {
-    ieee_floatt c(_spec);
-    c.make_fltmax();
-    return c;
-  }
-
-  // minimum normalized positive floating-point number
-  static ieee_floatt fltmin(const ieee_float_spect &_spec)
-  {
-    ieee_floatt c(_spec);
-    c.make_fltmin();
-    return c;
-  }
-
   // set to next representable number towards plus infinity
   void increment(bool distinguish_zero = false)
   {
@@ -237,6 +221,9 @@ public:
   void extract_base2(BigInt &_fraction, BigInt &_exponent) const;
   void extract_base10(BigInt &_fraction, BigInt &_exponent) const;
   BigInt to_integer() const; // this always rounds to zero
+  /// IEEE 754 roundToIntegral under rounding_mode, which must be one of the
+  /// five IEEE modes; a zero result keeps the sign of *this.
+  ieee_floatt round_to_integral() const;
 
   // performs conversion from ieee floating point format
   void change_spec(const ieee_float_spect &dest_spec);

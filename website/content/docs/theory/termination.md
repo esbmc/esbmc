@@ -33,9 +33,8 @@ only the concrete one.
 The two k-induction obligations then read directly as termination verdicts:
 
 - **Forward condition unsatisfiable at *k*** — from the concrete initial state,
-  no execution reaches a loop exit within *k* unwindings *because the loop has
-  fully unwound*. Every iteration is dominated by the guard, so the loop always
-  exits. **The program terminates.**
+  every execution leaves every loop within *k* iterations: all unwinding
+  assertions hold, for every input. **The program terminates.**
 - **Inductive step unsatisfiable at *k*** — from a havoc'd in-loop state, no
   execution can leave the loop within *k* iterations. An adversary controlling
   the inputs can stay inside forever. **A non-terminating execution exists.**

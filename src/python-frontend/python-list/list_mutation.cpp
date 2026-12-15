@@ -772,11 +772,12 @@ store_kind kind_of(const typet &type, python_converter &converter)
   // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
   if (type == none_type())
     return store_kind::none;
-  if (type.is_bool())
+  const type2tc type2 = scalar_probe_type(type);
+  if (is_bool_type(type2))
     return store_kind::boolean;
-  if (type.is_signedbv() || type.is_unsignedbv())
+  if (is_signedbv_type(type2) || is_unsignedbv_type(type2))
     return store_kind::integer;
-  if (type.is_floatbv())
+  if (is_floatbv_type(type2))
     return store_kind::floating;
   if (
     (type.is_array() || type.is_pointer()) &&
@@ -880,7 +881,7 @@ std::optional<exprt> python_list::build_element_replacement(
       ? build_symbol(*info.elem_symbol)
       : build_address_of(build_symbol(*info.elem_symbol));
   const exprt float_type_id =
-    value_type.is_floatbv()
+    is_floatbv_type(scalar_probe_type(value_type))
       ? static_cast<exprt>(build_symbol(*info.elem_type_sym))
       : from_integer(BigInt(0), size_type());
 
@@ -1487,16 +1488,17 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
     // A tuple is stored inline, so its byte width is as static as a scalar's;
     // a nested list or a dict is stored by pointer, where a byte width says
     // nothing about the value and the models must keep their identity paths.
-    if (!(elem_type.is_signedbv() || elem_type.is_unsignedbv() ||
-          elem_type.is_floatbv() || elem_type.is_bool() ||
-          elem_type.is_struct()))
+    const type2tc elem_type2 =
+      elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
+    if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
+          is_floatbv_type(elem_type2) || is_bool_type(elem_type2) ||
+          is_struct_type(elem_type2)))
       return 0;
 
     BigInt entry_width;
     try
     {
-      entry_width =
-        type_byte_size(migrate_type(elem_type), &converter_.name_space());
+      entry_width = type_byte_size(elem_type2, &converter_.name_space());
     }
     catch (const array_type2t::array_size_excp &)
     {
@@ -2032,12 +2034,13 @@ exprt python_list::build_shallow_copy_call(
       // which would otherwise dangle past this statement.
       const typet elem_type =
         converter_.ns.follow(elem_types().last_element_type(src_id));
+      const type2tc elem_type2 =
+        elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
       if (
-        elem_type.is_signedbv() || elem_type.is_unsignedbv() ||
-        elem_type.is_floatbv() || elem_type.is_bool())
+        is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
+        is_floatbv_type(elem_type2) || is_bool_type(elem_type2))
       {
-        elem_size_bytes =
-          type_byte_size(migrate_type(elem_type), &converter_.name_space());
+        elem_size_bytes = type_byte_size(elem_type2, &converter_.name_space());
       }
     }
     int type_flag = 0;

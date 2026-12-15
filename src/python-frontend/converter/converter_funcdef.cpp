@@ -5520,11 +5520,52 @@ bool python_converter::reads_mixed_param_element(
   return false;
 }
 
+/// \p callee names `inner` defined in module-level `outer` as
+/// `outer@F@inner`: its parameter \p param_index is tagged when a call
+/// `outer` makes passes a name bound to divergent literal kinds or to an
+/// element of a list mixing strs and numbers.
+bool python_converter::infer_nested_dynamic_param(
+  const std::string &callee,
+  const std::string &param_name,
+  size_t param_index) const
+{
+  const std::size_t sep = callee.find("@F@");
+  const std::string outer_name = callee.substr(0, sep);
+  const std::string inner_name = callee.substr(sep + 3);
+  const nlohmann::json &module_body = (*ast_json)["body"];
+  const nlohmann::json *outer = find_function_def(module_body, outer_name);
+  const nlohmann::json *inner =
+    outer ? find_function_def((*outer)["body"], inner_name) : nullptr;
+  if (
+    inner == nullptr ||
+    tagged_param_return_unsafe(*inner, param_name, module_body))
+    return false;
+
+  std::vector<call_context> sites;
+  collect_call_contexts((*outer)["body"], outer, "", sites);
+  const nlohmann::json callables = kind_module_body();
+  return std::any_of(sites.begin(), sites.end(), [&](const call_context &site) {
+    const nlohmann::json &call = *site.call;
+    if (
+      site.function != outer || call["func"].value("_type", "") != "Name" ||
+      call["func"].value("id", "") != inner_name ||
+      call["args"].size() <= param_index ||
+      call["args"][param_index].value("_type", "") != "Name")
+      return false;
+    const std::string arg = call["args"][param_index].value("id", "");
+    return dynamic_type_handler_.scope_assigns_divergent_literal_types(
+             arg, (*outer)["body"], callables) ||
+           reads_mixed_param_element(arg, *outer, outer_name);
+  });
+}
+
 bool python_converter::try_infer_dynamic_param_type(
   const std::string &callee,
   const std::string &param_name,
   size_t param_index) const
 {
+  if (callee.find("@F@") != std::string::npos)
+    return infer_nested_dynamic_param(callee, param_name, param_index);
   std::set<std::string> visiting;
   return infer_dynamic_param_forwarded(
     callee, param_name, param_index, visiting);

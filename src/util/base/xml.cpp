@@ -76,38 +76,6 @@ std::string xmlt::escape(const std::string &s)
   return result;
 }
 
-std::string xmlt::escape_attribute(const std::string &s)
-{
-  std::string result;
-
-  for (char ch : s)
-  {
-    switch (ch)
-    {
-    case '&':
-      result += "&amp;";
-      break;
-
-    case '<':
-      result += "&lt;";
-      break;
-
-    case '>':
-      result += "&gt;";
-      break;
-
-    case '"':
-      result += "&quot;";
-      break;
-
-    default:
-      result += ch;
-    }
-  }
-
-  return result;
-}
-
 void xmlt::do_indent(std::ostream &out, unsigned indent)
 {
   for (unsigned i = 0; i < indent; i++)

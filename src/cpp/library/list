@@ -99,10 +99,16 @@ public:
 
   reference operator*() const
   {
+    __ESBMC_assert(
+      owner->_storage.buf[idx].prev_idx != list<T, Allocator>::ERASED,
+      "Dereference of an erased list iterator");
     return owner->_storage.buf[idx].data;
   }
   pointer operator->() const
   {
+    __ESBMC_assert(
+      owner->_storage.buf[idx].prev_idx != list<T, Allocator>::ERASED,
+      "Dereference of an erased list iterator");
     return &owner->_storage.buf[idx].data;
   }
 
@@ -163,6 +169,9 @@ public:
   // the role of the sentinel node's prev/next fields. SENTINEL marks
   // "off the end" — equivalent to a null next/prev or to end().
   static const size_type SENTINEL = LIST_MAX_SIZE;
+  // Written to an erased node's prev_idx. Slots are never reused, so the mark
+  // stays until the list is destroyed.
+  static const size_type ERASED = LIST_MAX_SIZE + 1;
 
   struct node
   {
@@ -257,6 +266,12 @@ public:
     }
   }
 
+  void _erase_node(size_type n_idx)
+  {
+    _unlink(n_idx);
+    _storage.buf[n_idx].prev_idx = ERASED;
+  }
+
   void _unlink(size_type n_idx)
   {
     size_type p = _storage.buf[n_idx].prev_idx;
@@ -322,10 +337,16 @@ public:
 
     reference operator*() const
     {
+      __ESBMC_assert(
+        owner->_storage.buf[idx].prev_idx != ERASED,
+        "Dereference of an erased list iterator");
       return owner->_storage.buf[idx].data;
     }
     pointer operator->() const
     {
+      __ESBMC_assert(
+        owner->_storage.buf[idx].prev_idx != ERASED,
+        "Dereference of an erased list iterator");
       return &owner->_storage.buf[idx].data;
     }
 
@@ -623,14 +644,14 @@ public:
   void pop_back()
   {
     __ESBMC_assert(_size > 0, "pop_back on empty list");
-    _unlink(_sentinel_prev);
+    _erase_node(_sentinel_prev);
     --_size;
   }
 
   void pop_front()
   {
     __ESBMC_assert(_size > 0, "pop_front on empty list");
-    _unlink(_sentinel_next);
+    _erase_node(_sentinel_next);
     --_size;
   }
 
@@ -676,7 +697,7 @@ public:
   iterator erase(iterator position)
   {
     size_type nx = _storage.buf[position.idx].next_idx;
-    _unlink(position.idx);
+    _erase_node(position.idx);
     --_size;
     return iterator(this, nx);
   }
@@ -697,6 +718,8 @@ public:
 
   void clear()
   {
+    for (size_type i = 0; i < _next_free; i++)
+      _storage.buf[i].prev_idx = ERASED;
     _init();
   }
 

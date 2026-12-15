@@ -236,7 +236,7 @@ def _lift_returner(module, receiver, method, fn, table, anchor):
     """The module-level function for `receiver.method`, and the names it returns."""
     import copy
     names = _returned_methods(fn, table)
-    if names is None or len(set(names)) < 2 or not _self_is_contained(fn):
+    if names is None or not _self_is_contained(fn):
         return None
     if not all(_method_is_plain(table[m]) for m in set(names)):
         return None

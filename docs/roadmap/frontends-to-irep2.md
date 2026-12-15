@@ -6114,3 +6114,434 @@ string-padding and `github_10495` tests pass.
 Mutation check: negating the test fails the dispatch test, `padding_width_bv_guard` and six `github_10495` tests; the `_fail`
 test still passes, since the refusal is an assertion failure either way. Not run: SV-COMP, other solvers, the full python
 label, clang-format 23 (local is 18).
+
+## 156. The Python tuple-repeat count test reads the IREP2 type (2026-12-12)
+
+`handle_tuple_operations` (`converter_binop.cpp`), for `tuple * n`, tested `count.type().is_signedbv() ||
+count.type().is_unsignedbv()` and passed `count.type().is_signedbv()` to `binary2integer`. Both now read
+`migrate_type(count.type())` through `is_bv_type` and `is_signedbv_type`: the same type ids.
+
+Evidence, Z3: `tuple_repeat_const` (`(1, 2) * 2` has length 4 and the right members), `tuple_repeat_const_fail` (a wrong
+member fails) and `tuple_repeat_zero` (`* 0` is empty). The 67 tuple, `github_8377` and `github_10505` tests pass.
+
+Mutation check: forcing the guard to return nil fails all three new tests. `(1, 2) * -1` is not constant here (unary
+minus), takes the existing non-constant path and is unchanged. Not run: SV-COMP, Bitwuzla, the full python label, unit
+tests, clang-format 23 (local is 18).
+## 157. The NumPy array element-store integer tests read the IREP2 type (2026-12-12)
+
+`raise_if_weak_store_outside` and `fit_numpy_integer_store` (`converter_stmt.cpp`) tested
+`type().is_signedbv() || type().is_unsignedbv()` on the stored value and on the array element type. Both are now
+`is_bv_type(migrate_type(..))`, the same two type ids.
+
+Evidence, Z3: `numpy_store_weak_int_fits` (127 into int8), `numpy_store_weak_int_overflow_fail` (300 into int8 raises
+`OverflowError`) and `numpy_store_float_to_int_trunc` (2.7 stored into an int array reads back 2). The 89 numpy
+`advanced_dtype*`, `float_store*` and new tests pass.
+
+Mutation check: negating the value test makes the overflow test report SUCCESSFUL; negating the element test breaks the
+float-store test. `numpy_store_weak_int_fits` is a boundary case and passes under both. Not run: SV-COMP, Bitwuzla (not
+built here), the full numpy label (the 10-minute cap), clang-format 23 (local is 18).
+
+## 158. The NumPy scalar-crossing width test reads the IREP2 type (2026-12-11)
+
+`python_converter::reject_numpy_scalar_crossing` (`converter_numpy_dtype.cpp`) exempts a signed 64-bit element, which has
+the model of a Python integer. The test was `type.is_signedbv() && to_signedbv_type(type).get_width() == 64`; it is now
+`is_signedbv_type(type2) && type2->get_width() == 64` on `migrate_type(type)`, the same type id and width.
+
+Evidence, Z3: `numpy_scalar_crossing_{int32,uint64}_str_fail` pin the `TypeError` for a narrow signed and a 64-bit
+unsigned element (`str(a[0])`). The 89 `advanced_dtype*` and new tests pass.
+
+Mutation check: negating the exemption fails the `uint64` test; dropping the width comparison fails the `int32` test.
+`int64` is not rejected under either mutation, so no `int64` test was added. Not run: SV-COMP, other solvers, the full
+suite, clang-format 23 (local is 18).
+
+Surveyed and left alone: the bv guards in `converter_funcall.cpp` (`resolve_function_call`,
+`get_function_constant_return`). No probe program and none of 600 sampled Python regressions reached them, so a migration
+there could not be mutation-checked.
+
+## 159. The Python string-repeat operand selection reads the IREP2 type (2026-12-12)
+
+`handle_string_repetition` (`string_builder.cpp`) chose the count operand of `str * n` and `n * str` with
+`type().is_signedbv() || type().is_bool()` on the right and then the left operand. Both now read
+`migrate_type(..)` through `is_signedbv_type` and `is_bool_type`: the same type ids. The `make_repeat_call` cast test
+(`is_signedbv() || is_unsignedbv()`) is unchanged: the call argument is converted to the parameter type anyway, so no
+test can pin it.
+
+Evidence, Z3: `str_repeat_int_count` (`"ab" * n`), `str_repeat_lhs_count` (`n * "ab"`), `str_repeat_bool_count`
+(`"ab" * True`) verify and `str_repeat_int_count_fail` (wrong expected value) fails.
+
+Mutation check: negating the right-operand test makes the first three tests and `string-repeat-fresh-target` report
+`Unsupported string repetition type` or a typecast error; negating the left-operand test fails `str_repeat_lhs_count`.
+Not run: SV-COMP, Bitwuzla, unit tests, the full python label, clang-format 23 (local is 18).
+
+## 160. The Python unary bool-promotion test reads the IREP2 type (2026-12-12)
+
+`python_converter::get_unary_operator_expr` (`converter_unop.cpp`) promotes a bool operand to int for every unary
+operator but `not`, with `unary_sub.type().is_bool()`. It now reads `is_bool_type(migrate_type(unary_sub.type()))`: the
+same type id.
+
+Evidence, Z3: `github_7551_unary_on_bool` (`-True`, `~True`, `-x`, `~b`, `-(1 == 1)`) and
+`github_7551_unary_on_bool_fail` pass; the 23 unary and `not` tests pass.
+
+Mutation check: negating the test fails both `github_7551` tests. Not migrated: the `!value.type().is_bool() &&
+str_truth.type().is_bool()` guard in the `not <str>` path of the same file. Negating either operand leaves every
+`unary_not_string*`, `github_9661*`, `list_not_truthiness*` and `dict_condition_truthiness*` test passing (for a bool
+`value` the branch returns the same `not` as the fall-through), so no test can pin it. Not run: SV-COMP, Bitwuzla (not
+built here), the full python label, clang-format 23 (local is 18).
+## 161. The Python `math.comb` argument type guard reads the IREP2 type (2026-12-12)
+
+`handle_math_comb` (`builtins.cpp`) rejected a non-integer `n` or `k` with
+`!type().is_signedbv() && !type().is_unsignedbv()`. Both guards now read `migrate_type(..)` through `is_signedbv_type` and
+`is_unsignedbv_type`: the same type ids.
+
+Evidence, Z3: `comb_int_args` (`math.comb(n, k)` with variables) verifies, `comb_int_args_fail` (wrong expected value) fails,
+and `combo1`, `combo2`, `combo3`, `combo4`, `math2`, `math_edge_comb_{fail,success}`, `harness_math_comb` pass.
+
+Mutation check: inverting both guards makes `comb_int_args`, `combo1`, `combo3` and `math2` report an uncaught `TypeError`.
+The rejection arm cannot be pinned by itself: with both guards inverted, `math.comb(5.5, 2)` and `math.comb(5, 2.5)` still end in
+`TypeError` through a later path, so no test written for that arm failed under the mutation, and none was added.
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 162. The Python `complex_handler::normalize_numeric_expr` int/bool test is not migrated (2026-12-12)
+
+`normalize_numeric_expr` (`complex_handler.cpp`), reached from `complex(x, y)` in `builtins.cpp`, promotes an int or bool
+operand to double with `type().is_signedbv() || type().is_unsignedbv() || type().is_bool()`. The test maps to
+`is_bv_type(..) || is_bool_type(..)` on `migrate_type(..)`, the same type ids.
+
+Not migrated: no test can pin it. With the test negated, `complex(n, b)` and `complex(n)` over a non-constant `int` and
+`bool` (the new probes), and the existing `complex_attr_int_promotion`, still give the same verdicts, because the operand is
+converted to double again further down. A change that no test can distinguish from its negation is not taken. Same site
+class as the `not <str>` guard in §160.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 163. The Python constant char-comparison folder reads the IREP2 type (2026-12-12)
+
+`python_converter::compare_constants_internal` (`converter_compare.cpp`) folds a comparison of constant chars and
+strings. Its four int-typed operand tests (`is_unsignedbv() || is_signedbv()`) now share one lambda reading
+`is_unsignedbv_type(migrate_type(..)) || is_signedbv_type(migrate_type(..))`: the same type ids.
+
+Evidence, Z3: unit tests 1058/1058; 65 of the 66 python tests matching `compar|ordered|string-comparison` pass (the 66th
+did not finish inside the 9-minute cap).
+
+Mutation check: negating the lambda fails `str_ordered_compare`, `string-comparison` and `class_object_ordered_compare_fail`,
+so no test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 164. The Python inexact number-join check reads the IREP2 type (2026-12-12)
+
+`python_converter::reject_inexact_number_join` (`converter_expr.cpp`) refuses a read of a name that holds an int on one
+path and a float on another when the int is not stored exactly (#8418). Its two type tests (`is_floatbv()`,
+`is_signedbv()`) now read `is_floatbv_type(migrate_type(..))` and `is_signedbv_type(..)` of one migrated type: the same
+type ids.
+
+No existing test reached the refusal with a `signedbv` read. New `github_8418_loop_inexact_int_join_unsupported` pins it
+(a `while` loop reading `x` before the block that rebinds it to a float).
+
+Evidence, Z3: unit tests 1058/1058; python tests matching `path_dependent|number_join|8407|8971|8408|8417|11093|9936|8418`
+pass. Mutation check: negating the predicate fails the new test and no other. Not run: SV-COMP, Bitwuzla, the full
+python label.
+## 165. Two Python `str_conv.cpp` int-type tests are not migrated (2026-12-12)
+
+`function_call_expr::handle_int_to_bytes` widens the source value with `!value.type().is_unsignedbv()` and picks the width
+with `is_signedbv() || is_unsignedbv()`. `extract_string_from_symbol` decodes a single constant char with
+`val.is_constant() && val.type().is_signedbv()`. Each maps to `is_unsignedbv_type`/`is_signedbv_type` on
+`migrate_type(..)`, the same type ids.
+
+Not migrated: no test can pin either one. With the `int.to_bytes` guard negated and the width selection negated, the eight
+tests matching `int_to_bytes*` and `python_irep2_adjust_only_to_bytes*` still pass. With the `extract_string_from_symbol`
+test negated, the eight `complex_str*` tests still pass, as does `complex(s)` over a single-char `s = "7"` (the
+`complex()` string path in `builtins.cpp`, the only caller outside `str_conv.cpp` that passes a symbol of that shape). A
+change that no test can distinguish from its negation is not taken. Same site class as §160 and §162.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 166. The Python `divmod` bool-operand widening reads the IREP2 type (2026-12-13)
+
+`python_math::handle_divmod` (`python_math.cpp`) widens a bool dividend or divisor to an int (`divmod(7, True) == (7, 0)`).
+Its two tests (`dividend.type().is_bool()`, `divisor.type().is_bool()`) now read `is_bool_type(migrate_type(..))`: the same
+type id.
+
+The divisor test was already pinned by the `github_10243_bool_divisor*` tests. New `divmod_bool_dividend` (`divmod(True, 2)
+== (0, 1)`) and `divmod_bool_operands_fail` pin the dividend test.
+
+Evidence, Z3: unit tests 1058/1058; 27 python tests matching `divmod|github_10243` pass. Mutation check: negating the
+dividend predicate fails both new tests and three existing ones (`divmod_float`, `divmod_negative_float`,
+`github_10243_bool_divisor`). Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 167. The Python `--function` harness scalar-pointee test reads the IREP2 type (2026-12-13)
+
+`python_converter` builds the `--function` harness argument for a bytes or list parameter, which decays to a pointer to a
+scalar element, as a nondet-length static array. The test for that shape (`is_pointer()` with a `signedbv`, `unsignedbv`,
+`bool` or `floatbv` subtype) now reads `is_pointer_type(..)` and `is_bv_type`/`is_bool_type`/`is_floatbv_type` of the
+pointee of one `migrate_type(..)`: the same type ids.
+
+Evidence, Z3: unit tests 1058/1058; the 10 python tests matching `bytes_param_harness|harness_bytes_param|function-option|
+github_5658` pass. Mutation check: negating the pointee test fails `bytes_param_harness_backing`, `github_5658` and
+`harness_bytes_param_len_bound`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23
+(local is 18).
+## 168. The bounded-math `literal_double` type tests read the IREP2 type; `constant_value` is not migrated (2026-12-13)
+
+`literal_double` (`bounded_math.cpp`), reached from `math.pow` and the other bounded `math.*`/`numpy.*` calls, reads a
+number literal with `is_floatbv()` and `is_signedbv() || is_unsignedbv()`. Both now read `is_floatbv_type`,
+`is_signedbv_type` and `is_unsignedbv_type` of one `migrate_type(..)`: the same type ids.
+
+Mutation check: negating both the float and the integer arm fails `math_pow_exact_runtime_edge`, `math_pow_no_fold_success`,
+`math_pow_runtime_success` and `math_pow_special_edge`, so no test was added.
+
+Not migrated: the same two tests in `constant_value` (the `math.hypot` n-ary fold). With both arms negated, a new test over
+`math.hypot` of int, float and mixed literals (with its `_fail` twin) still gave the same verdicts, so no test can pin it, and
+the test pair was dropped. Same site class as §160 and §162.
+
+Evidence, Z3: unit tests 1058/1058; `math_pow_exact_runtime_edge`, `math_pow_no_fold_success`, `math_pow_runtime_success`,
+`math_pow_special_edge` and `math_pow_cube_fail` pass. `math_pow_domain_fail` did not finish inside 300 s, with or without
+this change (`origin/master` build), so it is not evidence either way.
+
+Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 169. The Python list-literal int/float classification reads the IREP2 type (2026-12-13)
+
+`python_list::get` (`list_construction.cpp`) classifies each element of a list literal as float, int-like or other, then
+promotes the int-like elements to double in a mixed int/float literal. Both classifications (`is_floatbv()`,
+`is_signedbv() || is_unsignedbv() || is_bool()`) now read `is_floatbv_type`, `is_bv_type` and `is_bool_type` of one
+`migrate_type(..)`: the same type ids.
+
+Evidence, Z3: 53 python tests matching list/float/promotion/mixed names pass. Mutation check: negating the float test and
+the promotion test fails `list_int_float_promotion`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python
+label, clang-format 23 (local is 18).
+
+## 170. The Python dict-value scalar tests read the IREP2 type (2026-12-13)
+
+`dict_get_optional_type` (`converter_class.cpp`) and `param_list_dict_value_type` (`converter_expr.cpp`) accept a dict
+value annotation only when it is an int, float or bool. Both tests (`is_signedbv()`, `is_floatbv()`, `is_bool()`) now
+read `is_signedbv_type`, `is_floatbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. Unsigned
+stays excluded, as before. `lacks_binary_dunder` (`converter_dunder.cpp`) was left alone: its operand type can have an
+empty id, which `migrate_type` throws on where the legacy test returned false.
+
+Evidence, Z3: unit tests 1058/1058; 161 python tests matching dict/optional names pass. Mutation check: negating the
+signed-int test in each function fails `github_10831_dict_get_attr` and `dict_value_from_list_param_annotated`, so no
+test was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 171. The Python scalar-subscript rejection reads the IREP2 type (2026-12-13)
+
+`python_converter::reject_scalar_subscript` (`converter_expr.cpp`) raises `TypeError: '<int|float|bool>' object is not
+subscriptable` for a subscripted scalar. The scalar test and the choice of name (`is_signedbv()`, `is_unsignedbv()`,
+`is_floatbv()`, `is_bool()`) now read `is_bv_type`, `is_floatbv_type` and `is_bool_type` of one `migrate_type(..)`: the
+same type ids. The array/pointer/struct early return stays on the legacy type, so `migrate_type` runs only on the
+remaining types.
+
+Evidence, Z3: unit tests 1058/1058; the 10 python tests whose `test.desc` names "not subscriptable" pass; 123 further
+python tests matching subscript/index/tuple/list/numpy names passed before the 9-minute cap cut the run (no failure
+seen). Mutation check: inverting the integer test fails `github_4665_fail`, so no test was added. Not run: SV-COMP,
+Bitwuzla, the full python label, clang-format 23 (local is 18; the touched lines are clean under 18).
+
+## 172. The Python dict pop/popitem scalar tests read the IREP2 type (2026-12-13)
+
+`retrieve_list_value` (`dict_methods.cpp`), shared by `handle_dict_pop` and `handle_dict_popitem`, picks how to read a
+`PyObj` value from the result type: float, int (signed or unsigned), then bool. The three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`char*` test and the `result_type` chains in the two `__ESBMC_list_at` readers of the same file are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; 157 of the 159 python tests using `.pop(`/`.popitem(` pass, the other two
+(`list_pop11_nondet`, `object-empty-not-found`) need Boolector, which is not built here. Mutation check: negating the
+three tests fails `github_9082_pop_method` and `github_9082_class_value`, so no test was added. Not run: SV-COMP,
+Bitwuzla, the full python label, clang-format 23 (local is 18).
+
+## 173. The Python dict get/setdefault scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_get` and `handle_dict_setdefault` (`dict_methods.cpp`) pick how to read a `PyObj` value from the result
+type: float, int (signed or unsigned), then bool. In each, the three tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The
+`handle_dict_pop` reader is section 172.
+
+Evidence, Z3: unit tests 1058/1058; the 52 python tests matching dict/get/setdefault/optional names pass. Mutation check,
+per site: inverting the three tests in `handle_dict_get` fails `github_9625_get_str{,_fail}` and `github_9625_dict_call`;
+in `handle_dict_setdefault` it fails `dict_setdefault_list`, so no test was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
+
+
+## 174. The Python string-repeat count tests read the IREP2 type (2026-12-13)
+
+`make_repeat_call` (`string_builder.cpp`) casts the repeat count of `str * n` to `long long` unless it is an int. The
+int test and the bool test (`is_signedbv()`, `is_unsignedbv()`, `is_bool()`) now read `is_signedbv_type`,
+`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The bool arm was already
+unreachable, since it sits behind the int test.
+
+Evidence, Z3: unit tests 1058/1058; 25 python tests (the string-repeat set and `github_9337_repeat*`,
+`github_10535_repeat*`) pass. Mutation check: inverting the int test passes the same 25 tests, because casting an int
+count to `long long` is a no-op, so no test can pin this site and none was added. Not run: SV-COMP, Bitwuzla, the full
+python label, clang-format 23 (local is 18).
+
+## 175. The Python dict subscript scalar tests read the IREP2 type (2026-12-13)
+
+`handle_dict_subscript` (`dict_access.cpp`) picks how to read a `PyObj` value from the resolved value type: the
+mixed int/float check, then float, int (signed or unsigned) and bool. The four tests now read `is_floatbv_type`,
+`is_signedbv_type`/`is_unsignedbv_type` and `is_bool_type` of one `migrate_type(..)`: the same type ids. The resolved
+type can still be nil here (no annotation to infer from), and `migrate_type` cannot take a nil type, so a nil type
+migrates as the empty type, which fails every scalar test as the legacy nil did. The pointer, struct and dict tests
+that follow are unchanged.
+
+Evidence, Z3: unit tests 1058/1058; `--goto-functions-only` output is identical before and after for `dict23`,
+`github_8947_nondet_dict_fn_fail` and `github_9625_dict_call`; 531 of the 533 `regression/python/*dict*` tests passed,
+and the other two (`dict23`, `github_8947_nondet_dict_fn_fail`) exceeded the time cap under Z3 here on 4 cores, with the
+same GOTO as before. Mutation check: negating the int, float and bool tests fails `dict1` and `dict3`, so no test was
+added. Not run: SV-COMP, Bitwuzla, clang-format 23 (local is 18).
+
+## 176. The Python list element-width scalar tests read the IREP2 type (2026-12-13)
+
+`python_list::uniform_elem_size` and `build_shallow_copy_call` (`list_mutation.cpp`) decide whether a recorded element
+type has a static byte width: signed/unsigned int, float, bool and (in `uniform_elem_size`) struct. Both already
+migrated the type to measure it. The tests now read `is_signedbv_type`, `is_unsignedbv_type`, `is_floatbv_type`,
+`is_bool_type` and `is_struct_type` of that one `type2tc`, which is also what `type_byte_size` receives: the same type
+ids. A nil element type migrates as the empty type, which fails every test as the legacy nil did, so an unrecorded or
+unmeasurable element still leaves the width at 0.
+
+Evidence, Z3: `--goto-functions-only` output is identical before and after (timing lines aside) for
+`github_10428_copies`, `github_10023_copy` and `github_10428_nondet`; 58 of 58 tests matching `github_10428`,
+`github_10023`, `list_copy`, `list_concat` and `list_eq` pass. A wider `list` run was cut off by the time and memory
+caps. Mutation check: dropping the float test at both sites passes the same 58 tests, so no test pins the float arm of
+these sites and none was added. Not run: SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18; its
+warnings are on lines this change does not touch).
+
+## 177. The Python complex handler scalar tests read the IREP2 type (2026-12-13)
+
+`complex_handler.cpp` decides whether an operand is a real number (float, signed or unsigned int, bool) in four places:
+the operand promotion to double, `normalize_numeric_expr`, the Python type name used in `TypeError` messages, and the
+`is_real_numeric` lambda of the binary-operator path. The tests now read `is_floatbv_type`, `is_signedbv_type`,
+`is_unsignedbv_type` and `is_bool_type` of one migrated type: the same type ids. A nil type migrates as the empty type,
+which fails every test as the legacy nil did, so an untyped operand is still not treated as numeric. The complex, array
+and `type_to_string` branches are unchanged.
+
+Evidence, Z3: unit tests 1059/1059; `--goto-functions-only` output is identical before and after (temp-dir names aside)
+for `complex_nondet`, `complex_cmath_log` and `complex_cmath_log_errors`; the 7 tests matching
+`complex_(add|mul|sub|div|abs|binop|mixed|real)` pass. In the 120-test `python.*complex` run, `complex_cmath_log`,
+`complex_cmath_log_base` and `complex_cmath_log_errors` fail at the solver time and memory cap here (about 7 GB, no
+output change in the GOTO), so they were not used as evidence. Mutation check: negating the bool test and the
+`normalize_numeric_expr` int test fails `complex_binop_promotion`, so no test was added. Not run: SV-COMP, Bitwuzla, the
+full python label, clang-format 23 (local is 18).
+
+## 178. The Python list access scalar tests read the IREP2 type (2026-12-14)
+
+`list_access.cpp` tests an element type for bool, int and float in five places: the accumulator type of a diagonal
+`trace`, `prefer_float` and `record_float_slice_type` for a slice of a mixed int/float literal,
+`dispatches_numeric_read`, and the float arm of `extract_pyobject_value`. The tests now read `is_bool_type`,
+`is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type` of one migrated type: the same type ids. A nil type
+(an unrecorded numeric element type, for instance) migrates as the empty type, which fails every test as the legacy nil
+did. The width comparison in `trace` still reads the legacy type.
+
+Evidence, Z3: unit tests 1059/1059; 88 of the 90 `regression/python` tests matching `trace|slice` pass,
+`list-slice-step-reverse` fails because this build has no Bitwuzla (the test passes `--bitwuzla`), and one slice test
+hit the time cap. Mutation check: negating the bool test in `trace` and the float tests in `dispatches_numeric_read` and
+`extract_pyobject_value` makes the Python operational-model conversion fail ("Element size cannot be zero"), so these
+sites are reached on every Python run. Not run: SV-COMP, Bitwuzla, the full python label, `--goto-functions-only`
+diff against a base binary, clang-format 23 (local is 18; the diff is clean under it).
+## 179. The Python list equality scalar tests read the IREP2 type (2026-12-14)
+
+`list_query.cpp` tests element types in four places: the numeric check of `fast_elem_equality`, the `may_hold_int`
+test of the unrecorded-operand path, the numeric check of the nested-equality builder, and the int/float mix test. They
+now read `is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type` of one migrated type: the same type ids. A nil
+type migrates as the empty type, which fails every scalar test as the legacy nil did. The bool and tuple tests are
+unchanged.
+
+Evidence, Z3: unit tests 1059/1059; the 18 `python/(list_eq|list.*compar|list_equal|list_mixed|list_nested_eq|list_float)`
+tests pass. Mutation check: negating the first numeric test and the float test fails 5 of those 18
+(`list_eq_appended_nested`, `list_eq_appended_nested_in_function`, `list_eq_bounded`, `list_eq_empty_inner` and
+`list_eq_empty_inner_fail`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label (a wider
+`python.*(list|eq|compar)` run was cut off by its time cap), `--goto-functions-only` diff, clang-format 23 (local is 18;
+its warnings are on lines this change does not touch).
+
+## 180. The Python list mutation scalar tests read the IREP2 type (2026-12-14)
+
+`list_mutation.cpp` tests a value type for bool, int and float in two places: `kind_of`, which picks the store
+kind of an element assignment, and the float arm of the type-id argument of `set_at`. The tests now read
+`is_bool_type`, `is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type` of one migrated type: the same type ids.
+A nil type migrates as the empty type, which fails every scalar test as the legacy nil did, so `kind_of` still falls
+through to the array, pointer and tuple tests. The `is_integer_type` lambda of the repeat path is unused and is left.
+
+Evidence, Z3: unit tests 1059/1059; the 72 `python` tests matching `list.*(assign|setitem|mutat|store|repeat|append)`
+passed (a wider `list` run was killed by the memory limit). `kind_of` is reached by a store that changes the slot's
+type. `list_store_retype` (bool over int, int over float, float over int) passes, and negating the bool test in
+`kind_of` makes it fail, which the earlier list-assignment tests did not. `list_store_retype_fail` pins the failing
+verdict. Not run: SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff against a base binary,
+clang-format 23 (local is 18; the diff is clean under it).
+
+## 181. The Python literal element scalar tests read the IREP2 type (2026-12-14)
+
+`python_list::infer_literal_element_type` classifies each element of a list literal as float or as int/bool to decide
+whether the literal is a mixed int/float list that construction promotes to doubles. The tests now read
+`is_floatbv_type`, `is_signedbv_type`, `is_unsignedbv_type` and `is_bool_type` of one migrated type: the same type ids.
+A nil type migrates as the empty type, which fails every test as the legacy nil did. The remaining legacy tests in
+`list_construction.cpp` (range bound, constant decoding) and `list_strided_consumers.cpp` are unchanged.
+
+Evidence, Z3: unit tests 1059/1059; the 194 `python` tests matching
+`list_literal|github_6640|github_3788|github_29|builtin_all|github_10393|github_10461` pass. Mutation check: negating
+the float test, and negating the int/bool test, each make `list_literal_mixed_index` fail (the existing tests did not
+catch either); the unmutated build passes it. `list_literal_mixed_index_fail` pins the failing verdict. Not run:
+SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff against a base binary, clang-format 23 (local is
+18).
+
+## 182. The symbolic numpy view sum type reads the IREP2 type (2026-12-14)
+
+`python_list::try_reduce_symbolic_view` picks the accumulator type of `sum`/`mean` over a symbolic-shape view: the
+element type if it is a float, else `ll_type()`. The test now reads `is_floatbv_type` of the migrated element type; a
+nil type migrates as the empty type and fails it as before. Other legacy tests in `list_strided_consumers.cpp` and the
+range-bound and constant-decoding tests in `list_construction.cpp` are unchanged.
+
+Evidence, Z3: unit tests 1059/1059; 199 `numpy` tests matching `nd_view|reducer|sum` pass. Mutation check: negating the
+float test makes `nd_view_symbolic_float_sum_success` fail (the existing integer-only reducer tests did not catch it);
+the unmutated build passes it. `nd_view_symbolic_float_sum_fail` pins the failing verdict. Not run: SV-COMP, Bitwuzla,
+the full numpy label, `--goto-functions-only` diff against a base binary, clang-format 23 (local is 18). `mean` over a
+float view compared with `10.25 / 3` fails under `--incremental-bmc` on this build; it is independent of this change and
+is not pinned.
+
+## 183. The symbolic range bound type test reads the IREP2 type (2026-12-14)
+
+`python_list::handle_symbolic_range` falls back to the empty list when the stop bound has no integer type (the
+unresolved return type of `github_4525`). The test now reads `is_signedbv_type` and `is_unsignedbv_type` of the migrated
+bound type: the same type ids. A nil type migrates as the empty type and fails both, as the legacy nil did, so the
+fallback is still taken. The bool test of `build_element_replacement` in `list_mutation.cpp` is left on the legacy type:
+no test distinguishes it (`xs[0] = True` over float and parameter lists fail identically before and after).
+
+Evidence, Z3 only (no Bitwuzla build here): unit tests 1060/1060; the 10 `python` tests matching
+`range36-nondet|typed_list_gate_range|github_4525` pass; `--goto-functions-only` output for `github_4525_wrapper` differs
+from the base binary only in timings. Mutation check: inverting the test fails `range36-nondet` and
+`typed_list_gate_range_float_fail`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+clang-format 23 (local is 18; the diff is clean under it).
+
+## 184. The range constant decoding reads the IREP2 type (2026-12-14)
+
+`python_list::build_list_from_range` decodes a constant bound, or the operand of a unary minus, with
+`binary2integer(value, is_signed)`. The flag now reads `is_signedbv_type` of the migrated type: the same type ids. A nil
+type migrates as the empty type and decodes as unsigned, as the legacy nil did.
+
+The flag is not observable here. The result goes through `to_int64()`, and a 64-bit negative value decoded as unsigned
+wraps back to the same `int64`. Inverting both flags leaves `list(range(-3, 3))` verifying, so no test was added: the
+mutation check could not be met, and this step is a type-source change only.
+
+Evidence, Z3 only (no Bitwuzla build here): unit tests 1060/1060; the 100 `python` tests matching `range` pass. Not run:
+SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18; the diff is clean under it).
+
+## 185. The Python dict scalar tests read the IREP2 type (2026-12-15)
+
+`python_dict_handler::resolve_dict_subscript_types` decides whether a comparison operand is a primitive (signed or
+unsigned integer, bool, float) before it retypes a dict read, and `recorded_value_type` leaves a float out. Both tests
+now read the type ids of the migrated type. A nil type migrates as the empty type and fails every test, as the legacy
+nil did.
+
+Evidence, Z3 only: unit tests 1060/1060; the 278 `regression/python/dict*` tests pass, except `dict23` (THOROUGH, over
+150 s on the base binary too) and `dict_splat_symbolic_key_mixed` (76 s, passes). Mutation check on the primitive test:
+inverting it fails 19 existing tests (`dict3`, `dict4`, `dictcomp`, `dict_union`, ...), so no test was added. The float
+test in `recorded_value_type` was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full python label,
+`--goto-functions-only` diff, clang-format 23 (local is 18).
+
+## 186. The remaining Python dict scalar tests read the IREP2 type (2026-12-15)
+
+`scalar_kind` in `dict_access.cpp` (str or number classification of a dict's value type) and the all-float test of
+`create_dict_from_literal` in `dict_construction.cpp` now read the type ids of the migrated type. The nil-safe
+`scalar_probe_type` moves from `dict_type_resolution.cpp` to `python_dict_internal.h` so the three dict files share it.
+A nil type migrates as the empty type and fails every test, as the legacy nil did. A `get_typet` throw in the all-float
+loop is still caught and declines the float path.
+
+Evidence, Z3 only: unit tests 1060/1060; the 281 `regression/python/dict*` tests pass, except `dict23` and
+`dict_splat_symbolic_key_mixed` (not run, slow). Mutation checks: inverting the `scalar_kind` number test fails 18 dict
+tests (`dict3`, `dict4`, `dict14`, ...). The all-float test was not mutation-checked: inverting it changes no test that
+runs under Z3 (`github_3719_4-nondet` needs Boolector, which this build lacks). Not run: SV-COMP, Bitwuzla, the full
+python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are clean).

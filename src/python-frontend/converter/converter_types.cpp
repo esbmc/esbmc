@@ -1019,7 +1019,8 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
     if (operand_type.is_empty() || operand_type.is_bool())
       continue;
 
-    has_str |= decay_str_operand(operand_type);
+    has_str |= decay_str_operand(operand_type) ||
+               type_utils::is_string_type(operand_type);
     if (operand_type.is_array())
       return gen_zero(any_type());
 

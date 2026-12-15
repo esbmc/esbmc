@@ -124,10 +124,13 @@ exprt python_converter::compare_constants_internal(
     return binary2integer(e.value().as_string(), false);
   };
 
+  auto is_char_int = [](const exprt &e) {
+    const type2tc t = migrate_type(e.type());
+    return is_unsignedbv_type(t) || is_signedbv_type(t);
+  };
+
   // Single character comparisons
-  if (
-    (lhs.type().is_unsignedbv() || lhs.type().is_signedbv()) &&
-    (rhs.type().is_unsignedbv() || rhs.type().is_signedbv()))
+  if (is_char_int(lhs) && is_char_int(rhs))
   {
     const BigInt l = char_value(lhs);
     const BigInt r = char_value(rhs);
@@ -158,9 +161,7 @@ exprt python_converter::compare_constants_internal(
   }
 
   // Mixed character vs array comparisons
-  if (
-    (lhs.type().is_unsignedbv() || lhs.type().is_signedbv()) &&
-    rhs.type().is_array())
+  if (is_char_int(lhs) && rhs.type().is_array())
   {
     const exprt::operandst &rhs_ops = rhs.operands();
     if (rhs_ops.size() == 1)
@@ -173,9 +174,7 @@ exprt python_converter::compare_constants_internal(
                                          : nil_exprt();
   }
 
-  if (
-    lhs.type().is_array() &&
-    (rhs.type().is_unsignedbv() || rhs.type().is_signedbv()))
+  if (lhs.type().is_array() && is_char_int(rhs))
   {
     const exprt::operandst &lhs_ops = lhs.operands();
     if (lhs_ops.size() == 1)

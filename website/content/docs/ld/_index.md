@@ -6,8 +6,10 @@ weight: 130
 SAFE-LD is ESBMC's frontend for **IEC 61131-3 Ladder Diagram (LD)** programs —
 the graphical language used to program Programmable Logic Controllers (PLCs).
 It turns a Ladder Diagram, exported as PLCopen XML, into ESBMC's internal
-representation so the engine's bounded model checker and SMT backend can verify
-safety properties of the control logic — or prove their absence.
+representation so the engine's bounded model checker and SMT backend can check
+safety properties of the control logic: find a violation, or prove there is
+none (see [Verification strategies](/docs/ld/overview#verification-strategies)
+for what each result covers).
 
 Properties are not written in the LD program itself; you supply them separately
 in a small YAML file. The frontend models the PLC's cyclic scan (read inputs →

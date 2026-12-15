@@ -3059,9 +3059,10 @@ python_list::build_trace_reduction(const exprt &array, long long k)
   // wrapping/truncating), while a float or already-default-width-or-wider
   // int element type keeps its own type.
   typet accumulator_type = shape->elem_type;
+  const type2tc accumulator_t2 = scalar_probe_type(accumulator_type);
   if (
-    accumulator_type.is_bool() ||
-    ((accumulator_type.is_signedbv() || accumulator_type.is_unsignedbv()) &&
+    is_bool_type(accumulator_t2) ||
+    ((is_signedbv_type(accumulator_t2) || is_unsignedbv_type(accumulator_t2)) &&
      bv_width(accumulator_type) < bv_width(long_long_int_type())))
     accumulator_type = long_long_int_type();
 
@@ -3656,7 +3657,8 @@ source_numeric_type(const element_type_registry &registry, const exprt &array)
 
 static typet prefer_float(const typet &source_numeric, const typet &element)
 {
-  return source_numeric.is_floatbv() ? source_numeric : element;
+  return is_floatbv_type(scalar_probe_type(source_numeric)) ? source_numeric
+                                                            : element;
 }
 
 static void record_float_slice_type(
@@ -3667,7 +3669,7 @@ static void record_float_slice_type(
   if (registry.size(sliced_id) != 0)
     return;
   const typet source_numeric = source_numeric_type(registry, array);
-  if (source_numeric.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(source_numeric)))
     registry.record(sliced_id, std::string(), source_numeric);
 }
 
@@ -4800,114 +4802,148 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   size_t index,
   typet &elem_type)
 {
-  // Check for nested list access
-  if (array.type() == converter_.get_type_handler().get_list_type())
+  const typet list_type = converter_.get_type_handler().get_list_type();
+  if (array.type() != list_type)
+    return std::nullopt;
+
+  // A list attribute annotated list[list[T]] takes T from its annotation:
+  // every instance-attribute list shares the empty identifier, so the record
+  // under it may be another attribute's.
+  const typet annotated_inner = nested_attribute_elem_type(array);
+  std::string elem_id;
+  if (annotated_inner != typet())
+    elem_type = list_type;
+  else
   {
-    if (const auto *recorded = recorded_elem_types(array))
-    {
-      // Homogeneous lists (e.g. list comprehensions) record a single
-      // element-type entry; ESBMC models lists as homogeneous, so reuse
-      // that entry for any in-structure index.  Without this, a constant
-      // outer index >= 1 into a comprehension-built nested list skips the
-      // nested-element handling below, the inner element type (float) is
-      // lost, and the value reaches the SMT FP encoder as a non-FP sort
-      // (get_exponent_width abort / Z3 "rm and fp sorts", #5129).  Literal
-      // lists record one entry per element, so for an in-bounds index
-      // eff_index == index and behaviour is unchanged.  The runtime value
-      // is still read at pos_expr below, so only the static type is taken
-      // from the homogeneous entry.
-      const size_t eff_index =
-        index < recorded->size() ? index : recorded->size() - 1;
-      const std::string &elem_id = recorded->at(eff_index).first;
-      elem_type = recorded->at(eff_index).second;
-
-      if (elem_type == converter_.get_type_handler().get_list_type())
-      {
-        // Nested-list element.  The recorded elem_id names the inner-list
-        // symbol, but assign_from copies that id verbatim across a
-        // function-return boundary (Q = build()), where it is a *callee*
-        // frame local — returning build_symbol(elem_id) would reference a
-        // symbol that is never assigned in the caller's symex frame, so its
-        // value is nondet (float_buf OOB / wrong value, #5103/#5102).
-        //
-        // Instead, read the inner list pointer at runtime from `array`
-        // (valid in every scope: list_at returns the stored pointer, so
-        // aliasing/mutation semantics are preserved), bind it to a fresh
-        // caller-scope symbol, and copy the inner element-type map onto
-        // that symbol so deeper subscripts (Q[i][j]) still resolve
-        // int/float.  For parameter-annotation-only entries (elem_id
-        // empty) fall through to the dynamic __ESBMC_list_at path below.
-        if (!elem_id.empty())
-        {
-          exprt list_at_call =
-            build_list_at_call(array, pos_expr, list_value_, true);
-          exprt inner_ptr = extract_pyobject_value(list_at_call, elem_type);
-
-          // As a store target the subscript must stay an lvalue into the
-          // slot: binding it to the temporary below sends `xs[0] = xs[1]`
-          // into a dead local and leaves xs untouched, so len(xs[0]) keeps
-          // answering the overwritten element's length (#7360). Reads
-          // nested inside a target still take the temp path. A type probe
-          // skips the IndexError guard, so a temp read there would run
-          // unguarded ahead of the real build (#9909).
-          if (
-            converter_.is_store_target(list_value_) ||
-            converter_.in_rhs_type_probe_)
-            return inner_ptr;
-
-          const locationt loc = converter_.get_location_from_decl(list_value_);
-
-          symbolt &inner_sym = converter_.create_tmp_symbol(
-            list_value_, "$nested_list$", elem_type, exprt());
-          code_declt inner_decl(build_symbol(inner_sym));
-          inner_decl.location() = loc;
-          converter_.add_instruction(inner_decl);
-
-          code_assignt inner_assign(build_symbol(inner_sym), inner_ptr);
-          inner_assign.location() = loc;
-          converter_.add_instruction(inner_assign);
-
-          elem_types().assign_from(elem_id, inner_sym.id.as_string());
-          return build_symbol(inner_sym);
-        }
-      }
-    }
+    const auto *recorded = recorded_elem_types(array);
+    if (!recorded)
+      return std::nullopt;
+    // Homogeneous lists (e.g. list comprehensions) record a single
+    // element-type entry; ESBMC models lists as homogeneous, so reuse
+    // that entry for any in-structure index.  Without this, a constant
+    // outer index >= 1 into a comprehension-built nested list skips the
+    // nested-element handling below, the inner element type (float) is
+    // lost, and the value reaches the SMT FP encoder as a non-FP sort
+    // (get_exponent_width abort / Z3 "rm and fp sorts", #5129).  Literal
+    // lists record one entry per element, so for an in-bounds index
+    // eff_index == index and behaviour is unchanged.  The runtime value
+    // is still read at pos_expr below, so only the static type is taken
+    // from the homogeneous entry.
+    const size_t eff_index =
+      index < recorded->size() ? index : recorded->size() - 1;
+    elem_id = recorded->at(eff_index).first;
+    elem_type = recorded->at(eff_index).second;
+    // For parameter-annotation-only entries (elem_id empty) fall through to
+    // the dynamic __ESBMC_list_at path.
+    if (elem_type != list_type || elem_id.empty())
+      return std::nullopt;
   }
-  return std::nullopt;
+
+  // Nested-list element.  The recorded elem_id names the inner-list
+  // symbol, but assign_from copies that id verbatim across a
+  // function-return boundary (Q = build()), where it is a *callee*
+  // frame local — returning build_symbol(elem_id) would reference a
+  // symbol that is never assigned in the caller's symex frame, so its
+  // value is nondet (float_buf OOB / wrong value, #5103/#5102).
+  //
+  // Instead, read the inner list pointer at runtime from `array`
+  // (valid in every scope: list_at returns the stored pointer, so
+  // aliasing/mutation semantics are preserved), bind it to a fresh
+  // caller-scope symbol, and give that symbol the inner element types
+  // so deeper subscripts (Q[i][j]) still resolve int/float.
+  exprt list_at_call = build_list_at_call(array, pos_expr, list_value_, true);
+  exprt inner_ptr = extract_pyobject_value(list_at_call, elem_type);
+
+  // As a store target the subscript must stay an lvalue into the
+  // slot: binding it to the temporary below sends `xs[0] = xs[1]`
+  // into a dead local and leaves xs untouched, so len(xs[0]) keeps
+  // answering the overwritten element's length (#7360). Reads
+  // nested inside a target still take the temp path. A type probe
+  // skips the IndexError guard, so a temp read there would run
+  // unguarded ahead of the real build (#9909).
+  if (converter_.is_store_target(list_value_) || converter_.in_rhs_type_probe_)
+    return inner_ptr;
+
+  const locationt loc = converter_.get_location_from_decl(list_value_);
+
+  symbolt &inner_sym = converter_.create_tmp_symbol(
+    list_value_, "$nested_list$", elem_type, exprt());
+  code_declt inner_decl(build_symbol(inner_sym));
+  inner_decl.location() = loc;
+  converter_.add_instruction(inner_decl);
+
+  code_assignt inner_assign(build_symbol(inner_sym), inner_ptr);
+  inner_assign.location() = loc;
+  converter_.add_instruction(inner_assign);
+
+  if (annotated_inner != typet())
+    elem_types().assign(inner_sym.id.as_string(), annotated_inner);
+  else
+    elem_types().assign_from(elem_id, inner_sym.id.as_string());
+  return build_symbol(inner_sym);
 }
 
-typet python_list::attribute_elem_type(const exprt &array) const
+nlohmann::json python_list::attribute_annotation(const exprt &array) const
 {
   if (array.id() != "member")
-    return typet();
+    return nlohmann::json();
   const member_exprt &member = to_member_expr(array);
   const typet &object_type = converter_.ns.follow(member.struct_op().type());
   if (!object_type.is_struct())
-    return typet();
+    return nlohmann::json();
 
   const auto mro = converter_.class_mro(converter_.extract_class_name_from_tag(
     to_struct_type(object_type).tag().as_string()));
   if (!mro)
-    return typet();
+    return nlohmann::json();
   const std::string attr = member.get_component_name().as_string();
   for (const std::string &cls : *mro)
   {
-    nlohmann::json decl;
-    decl["annotation"] =
+    nlohmann::json annotation =
       json_utils::find_attr_annotation(*converter_.sole_binding(cls), attr);
-    if (decl["annotation"].empty())
-      continue;
-    // A bare `list`, as the annotation pass writes, names no element type,
-    // and a nested list's inner element types live only in the type map.
-    const typet elem_type =
-      decl["annotation"].value("_type", "") == "Subscript"
-        ? get_elem_type_from_annotation(decl, converter_.get_type_handler())
-        : typet();
-    return elem_type == converter_.get_type_handler().get_list_type()
-             ? typet()
-             : elem_type;
+    if (!annotation.empty())
+      return annotation;
   }
-  return typet();
+  return nlohmann::json();
+}
+
+typet python_list::attribute_elem_type(const exprt &array) const
+{
+  return annotation_elem_type(attribute_annotation(array));
+}
+
+typet python_list::annotation_elem_type(const nlohmann::json &annotation) const
+{
+  nlohmann::json decl;
+  decl["annotation"] = annotation;
+  // A bare `list`, as the annotation pass writes, names no element type,
+  // and a nested list's inner element types live only in the type map.
+  const typet elem_type =
+    decl["annotation"].is_object() &&
+        decl["annotation"].value("_type", "") == "Subscript"
+      ? get_elem_type_from_annotation(decl, converter_.get_type_handler())
+      : typet();
+  return elem_type == converter_.get_type_handler().get_list_type() ? typet()
+                                                                    : elem_type;
+}
+
+typet python_list::nested_attribute_elem_type(const exprt &array) const
+{
+  const nlohmann::json annotation = attribute_annotation(array);
+  const std::string base =
+    annotation.is_object() && annotation.value("_type", "") == "Subscript"
+      ? annotation["value"].value("id", "")
+      : "";
+  if (base != "list" && base != "List")
+    return typet();
+  nlohmann::json inner;
+  inner["annotation"] = annotation["slice"];
+  if (inner["annotation"].value("_type", "") != "Subscript")
+    return typet();
+  const typet elem_type =
+    get_elem_type_from_annotation(inner, converter_.get_type_handler());
+  return elem_type == converter_.get_type_handler().get_list_type() ? typet()
+                                                                    : elem_type;
 }
 
 const element_type_registry::entries *
@@ -4937,7 +4973,7 @@ typet python_list::unrecorded_base_elem_type()
   if (base.contains("id") && base["id"].is_string())
     return get_elem_type_from_annotation(
       json_utils::get_var_value(
-        base["id"], converter_.current_function_name(), converter_.ast()),
+        base["id"], converter_.current_ast_scope(), converter_.ast()),
       converter_.get_type_handler());
 
   // An inline call, as in g()[0], declares it in g's return annotation.
@@ -5221,7 +5257,7 @@ exprt python_list::handle_index_access(
   {
     list_node = json_utils::find_var_decl(
       list_value_["value"]["id"],
-      converter_.current_function_name(),
+      converter_.current_ast_scope(),
       converter_.ast());
   }
 
@@ -6061,7 +6097,7 @@ bool python_list::dispatches_numeric_read(
   const typet &elem_type,
   bool mixed_numeric)
 {
-  if (mixed_numeric || elem_type.is_floatbv())
+  if (mixed_numeric || is_floatbv_type(scalar_probe_type(elem_type)))
     return true;
   // The other way round, a list[int] parameter can receive a mixed int/float
   // literal, whose ints construction promoted to double (#10970). Only a
@@ -6128,7 +6164,7 @@ exprt python_list::extract_pyobject_value(
   // size_t (no sort mismatch in BV mode), and float_buf is a typed global
   // double array (real-sorted in --ir mode), so the array read gives the
   // correct real value.
-  if (elem_type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(elem_type)))
   {
     // Helper: build (*pyobject_expr).field for a given field/type.
     auto member_of = [&](const char *field, const typet &ftype) -> exprt {

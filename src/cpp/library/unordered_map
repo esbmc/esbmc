@@ -69,10 +69,14 @@ public:
 
     // Dereference operators
     reference operator*() const {
+        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+                       "dereference of an invalidated unordered_map iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
+        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+                       "dereference of an invalidated unordered_map iterator");
         return &data_[pos_];
     }
 
@@ -137,10 +141,14 @@ public:
 
     // Dereference operators
     reference operator*() const {
+        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+                       "dereference of an invalidated unordered_map iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
+        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+                       "dereference of an invalidated unordered_map iterator");
         return &data_[pos_];
     }
 

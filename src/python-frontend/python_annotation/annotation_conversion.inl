@@ -1549,6 +1549,9 @@ std::string python_annotation<Json>::get_argument_type(const Json &arg)
       }
       if (operand_types.size() == 1 && !operand_types.begin()->empty())
         return *operand_types.begin();
+      // A str next to another type: the value is either operand, not a bool.
+      if (operand_types.size() > 1 && operand_types.count("str"))
+        return "Any";
       static const std::set<std::string> containers = {
         "list", "dict", "set", "tuple"};
       if (operand_bases.size() == 1 && containers.count(*operand_bases.begin()))
@@ -4408,6 +4411,10 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   }
 
   std::string obj_type;
+  // The class an unannotated receiver is constructed as, whose methods are
+  // the ones that run, so an unannotated method's return type can be read
+  // from its body.
+  std::string constructed;
   if (
     obj_node.contains("annotation") && !obj_node["annotation"].is_null() &&
     obj_node["annotation"].contains("id") &&
@@ -4415,8 +4422,18 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
   {
     obj_type = obj_node["annotation"]["id"].template get<std::string>();
   }
-  else
-    obj_type = "Any"; // Default fallback type
+  const Json &value = obj_node.value("value", Json());
+  const std::string called =
+    value.is_object() && value.value("_type", "") == "Call" &&
+        value["func"].value("_type", "") == "Name"
+      ? value["func"]["id"].template get<std::string>()
+      : "";
+  if (
+    !json_utils::find_class(ast_["body"], called).empty() &&
+    (obj_type.empty() || obj_type == called))
+    constructed = called;
+  if (obj_type.empty())
+    obj_type = constructed.empty() ? "Any" : constructed;
 
   // Handle built-in types
   if (type_utils::is_builtin_type(obj_type))
@@ -4502,6 +4519,8 @@ std::string python_annotation<Json>::get_type_from_method(const Json &call)
           {
             return member["returns"]["id"];
           }
+          if (!constructed.empty())
+            return infer_method_return_type(member, obj_type);
         }
       }
     }
@@ -6769,6 +6788,8 @@ void python_annotation<Json>::preprocess_method_calls(const Json &node)
                   !param["annotation"].is_null())
                   continue;
                 const Json &arg = call_args[i - 1];
+                if (is_dynamically_typed_name(arg, ast_["body"]))
+                  continue;
                 std::string arg_type = get_argument_type(arg);
                 if (!arg_type.empty())
                   add_parameter_annotation(param, arg_type);

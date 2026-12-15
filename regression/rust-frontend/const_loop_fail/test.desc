@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+assertion failed: entry.1 \|\| entry.0 != 30

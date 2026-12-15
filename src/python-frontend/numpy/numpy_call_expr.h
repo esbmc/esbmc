@@ -611,6 +611,7 @@ private:
     const exprt &im);
   exprt runtime_singular_values(const std::vector<std::vector<exprt>> &m);
   exprt runtime_singular_values_of(const std::vector<std::vector<exprt>> &m);
+  exprt runtime_hermitian_values(const std::vector<std::vector<exprt>> &m);
   exprt runtime_svd_factors(const std::vector<std::vector<exprt>> &m);
   exprt dense_svd_factors(const std::vector<std::vector<double>> &m);
   void bind_complex_eigenvector(
@@ -647,13 +648,36 @@ private:
   exprt stored(const exprt &value);
   exprt symbolic_det(const std::vector<std::vector<exprt>> &m);
   exprt symbolic_norm(const nlohmann::json &arg, norm_order order);
+  exprt runtime_spectral_norm(
+    const std::vector<std::vector<exprt>> &m,
+    norm_order order);
+  exprt spectral_norm(const exprt &s, std::size_t k, norm_order order);
+  exprt constant_matrix_norm(
+    const std::vector<std::vector<double>> &m,
+    norm_order order);
   exprt linalg_norm(const std::function<void(nlohmann::json &)> &unwrap);
+  exprt linalg_norm_axes(
+    const std::vector<std::vector<double>> &matrix,
+    std::size_t rank,
+    const std::pair<long long, long long> &axes,
+    norm_order order,
+    bool keepdims);
+  exprt linalg_norm_axis(
+    const std::vector<std::vector<double>> &matrix,
+    long long axis,
+    norm_order order,
+    double power,
+    bool keepdims);
   exprt norm_array(const std::vector<std::vector<exprt>> &rows, bool as_matrix);
   exprt bounded_norm(const norm_value &norm);
   exprt linalg_solve(
     const std::string &function,
     const std::vector<std::vector<double>> &m,
     const std::vector<double> &b);
+  exprt linalg_solve_matrix(
+    const std::vector<std::vector<double>> &m,
+    const std::vector<std::vector<double>> &b);
+  exprt column_matrix(const std::vector<exprt> &columns, std::size_t rows);
   exprt svd_factors(const std::vector<std::vector<double>> &m);
   exprt lapack_vector(const std::vector<double> &exact, double radius);
   exprt

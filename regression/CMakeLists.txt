@@ -238,6 +238,10 @@ function(add_esbmc_regression folder modes)
         # WP3 benchmark dataset, not a CTest test (no test.desc)
         list(REMOVE_ITEM SUBDIRS benchmarks)
     endif()
+    if(${folder} STREQUAL "rust-frontend")
+        # Native-execution oracle, not a CTest test (no test.desc)
+        list(REMOVE_ITEM SUBDIRS oracle)
+    endif()
     foreach(test ${SUBDIRS})
         add_esbmc_regression_test(${folder} "${modes}" ${test} ${ARGN})
     endforeach()
@@ -280,6 +284,9 @@ endif()
 if(ENABLE_MATHSAT)
     set(REGRESSIONS_MATHSAT mathsat)
 endif()
+if(ENABLE_YICES)
+    set(REGRESSIONS_YICES yices)
+endif()
 if(ENABLE_SMTLIB)
     set(REGRESSIONS_SMTLIB smtlib)
 endif()
@@ -297,6 +304,9 @@ if(ENABLE_JIMPLE_FRONTEND)
 endif()
 if(ENABLE_LD_FRONTEND)
     set(REGRESSIONS_LD ld)
+endif()
+if(ENABLE_RUST_FRONTEND)
+    set(REGRESSIONS_RUST rust-frontend)
 endif()
 if(ENABLE_LLM)
     set(REGRESSIONS_LLM llm)
@@ -338,6 +348,7 @@ set(REGRESSIONS_CPP03 esbmc-cpp/cpp
                       esbmc-cpp/algorithm
                       esbmc-cpp/deque
                       esbmc-cpp/list
+                      esbmc-cpp/forward_list
                       esbmc-cpp/map
                       esbmc-cpp/unordered_map
                       esbmc-cpp/multimap
@@ -409,6 +420,7 @@ if(APPLE)
                     ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_Z3}
                     incremental-smt
                     ${REGRESSIONS_CPP03}
@@ -431,6 +443,7 @@ if(APPLE)
                     ${REGRESSIONS_PYTHON_CONTRACTS}
                     ${REGRESSIONS_AI_GENERATED_CODE}
                     ${REGRESSIONS_LD}
+                    ${REGRESSIONS_RUST}
                     ${REGRESSIONS_LLM}
                     ${TEST_GENERATION}
                     ltl
@@ -456,6 +469,7 @@ elseif(WIN32)
                     ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_SMTLIB}
                     ${REGRESSIONS_Z3}
                     ltl
@@ -486,6 +500,7 @@ else()
                     ${REGRESSIONS_NEUROSYM}
                     ${REGRESSIONS_CVC}
                     ${REGRESSIONS_MATHSAT}
+                    ${REGRESSIONS_YICES}
                     ${REGRESSIONS_SMTLIB}
                     ${REGRESSIONS_Z3}
                     incremental-smt
@@ -513,6 +528,7 @@ else()
                     ${REGRESSIONS_PYTHON_CONTRACTS}
                     ${REGRESSIONS_AI_GENERATED_CODE}
                     ${REGRESSIONS_LD}
+                    ${REGRESSIONS_RUST}
                     ${REGRESSIONS_LLM}
                     ${TEST_GENERATION}
                     ltl

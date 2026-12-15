@@ -33,6 +33,8 @@ public:
   smt_astt mk_bvsub(smt_astt a, smt_astt b) override;
   smt_astt mk_mul(smt_astt a, smt_astt b) override;
   smt_astt mk_bvmul(smt_astt a, smt_astt b) override;
+  smt_astt mk_mod(smt_astt a, smt_astt b) override;
+  smt_astt mk_div(smt_astt a, smt_astt b) override;
   smt_astt mk_bvsmod(smt_astt a, smt_astt b) override;
   smt_astt mk_bvumod(smt_astt a, smt_astt b) override;
   smt_astt mk_bvsdiv(smt_astt a, smt_astt b) override;
@@ -60,6 +62,9 @@ public:
   smt_astt mk_eq(smt_astt a, smt_astt b) override;
   smt_astt mk_store(smt_astt a, smt_astt b, smt_astt c) override;
   smt_astt mk_select(smt_astt a, smt_astt b) override;
+  smt_astt mk_real2int(smt_astt a) override;
+  smt_astt mk_int2real(smt_astt a) override;
+  smt_astt mk_isint(smt_astt a) override;
 
   smt_sortt mk_bool_sort() override;
   smt_sortt mk_real_sort() override;
@@ -156,6 +161,12 @@ public:
   // Flag to workaround the fact that MathSAT does not support fma. It's
   // set to true so every operation is converted using the fpapi
   bool use_fp_api;
+
+private:
+  smt_astt mk_bitwise(
+    smt_astt a,
+    smt_astt b,
+    msat_term (*op)(msat_env, msat_term, msat_term));
 };
 
 #endif /* _ESBMC_SOLVERS_MATHSAT_MATHSAT_CONV_H_ */

@@ -1,0 +1,4 @@
+CORE
+main.c
+--unwind 21 --loop-invariant --goto-functions-only
+^WARNING: loop invariant at .* has a quantifier: --loop-invariant still unwinds the loop

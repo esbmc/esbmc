@@ -29,7 +29,7 @@ contract.solast (JSON AST)
    ▼  (2) AST normalisation & multi-file merge
 clean AST
    │
-   ▼  (3) AST → IRep2 (type/expr/decl converters)
+   ▼  (3) AST → symbol table (type/expr/decl converters)
 symbol table
    │
    ▼  (4) harness generation
@@ -57,9 +57,9 @@ esbmc --sol contract.sol contract.solast --contract MyContract
 
 The frontend strips JSON-null fields (which different solc versions emit inconsistently) and merges multi-file imports into a single AST.
 
-### 3. AST → IRep2
+### 3. AST → symbol table
 
-The cleaned AST is traversed and each contract, function, type, and expression is mapped to ESBMC's typed internal representation (IRep2). State variables become module-level symbols; functions become first-class methods; `mapping`, dynamic arrays, and structs lower to operational models in `src/c2goto/library/solidity/`.
+The cleaned AST is traversed and each contract, function, type, and expression is mapped to ESBMC's typed internal representation (`exprt`/`typet` symbols, as the C frontend produces). State variables become module-level symbols; functions become first-class methods; `mapping`, dynamic arrays, and structs lower to operational models in `src/c2goto/library/solidity/`.
 
 ### 4. Harness Generation
 

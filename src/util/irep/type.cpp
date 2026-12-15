@@ -1,12 +1,5 @@
 #include <util/irep/type.h>
 
-void typet::move_to_subtypes(typet &type)
-{
-  subtypest &sub = subtypes();
-  sub.push_back(static_cast<const typet &>(get_nil_irep()));
-  sub.back().swap(type);
-}
-
 bool is_number(const typet &type)
 {
   const std::string &id = type.id_string();

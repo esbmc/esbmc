@@ -1,0 +1,5 @@
+CORE
+main.rs
+--inductive-step
+Rust does not support option inductive-step
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

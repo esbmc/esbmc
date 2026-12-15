@@ -367,6 +367,9 @@ protected:
   /// A destructor call on the destructor stack, possibly guarded by
   /// guard_arm_destructors; the other entries are DEADs.
   static bool is_destructor_entry(const codet &entry);
+  /// Whether a scope exit must run `entry`: a destructor, or a caught
+  /// marker's DEAD, where remove_exceptions destroys the exception object.
+  static bool runs_at_exit(const codet &entry);
   /// End a loop condition's temporaries, pushed since @p stack_size, on
   /// both edges of its @p branch, so each iteration's instance dies in that
   /// iteration (#9150): after @p branch, and ahead of the break target that
@@ -390,6 +393,10 @@ protected:
   //
 
   void convert_catch(const codet &code, goto_programt &dest);
+  void convert_cpp_handler(
+    const codet &block,
+    const irep_idt &exception_id,
+    goto_programt &dest);
   void convert_throw(const exprt &expr, goto_programt &dest);
 
   //
@@ -470,20 +477,6 @@ protected:
     {
       return_set = true;
       return_target = _return_target;
-    }
-
-    void set_throw(goto_programt::targett _throw_target)
-    {
-      throw_set = true;
-      throw_target = _throw_target;
-      throw_stack_size = destructor_stack.size();
-    }
-
-    void set_leave(goto_programt::targett _leave_target)
-    {
-      leave_set = true;
-      leave_target = _leave_target;
-      leave_stack_size = destructor_stack.size();
     }
   } targets;
 
@@ -678,11 +671,6 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest);
   void do_free(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
-  void do_sync(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,

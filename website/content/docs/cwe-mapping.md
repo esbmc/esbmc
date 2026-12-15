@@ -36,7 +36,7 @@ The CWE ids appear in:
 
 ## Mapping table
 
-The mapping is implemented in `src/util/cwe_mapping.cpp` as a first-match-wins
+The mapping is implemented in `src/util/base/cwe_mapping.cpp` as a first-match-wins
 substring table ordered longest-substring-first.
 
 | ESBMC violation comment substring                            | CWE ids                                     |

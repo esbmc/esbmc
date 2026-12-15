@@ -217,13 +217,6 @@ void write_correctness_witnesses(
     {},
   const std::vector<std::pair<locationt, std::string>> &loop_invariants = {});
 
-void generate_goto_trace_in_correctness_graphml_format(
-  std::string &witness_output,
-  bool is_detailed_mode,
-  int &specification,
-  const namespacet &ns,
-  const goto_tracet &goto_trace);
-
 /// A trace value as text. Under --ir a bit-vector is not bounded by its width,
 /// so it is printed as the model's integer rather than wrapped by from_expr.
 std::string trace_value_string(const namespacet &ns, const expr2tc &value);

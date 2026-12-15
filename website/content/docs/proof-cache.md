@@ -74,7 +74,7 @@ straight from the cache:
 
 ```
 $ esbmc example.c --multi-property --proof-cache .esbmc-cache
-Solving claim 'assertion v < hi + 1 at file example.c line 14 column 3 function clamp'
+Solving claim 'assertion v < hi + 1 at file example.c line 14 column 3 function clamp' with solver Bitwuzla 0.9.1
 Proof cache: 6 claim(s) reused, 1 solved
 VERIFICATION SUCCESSFUL
 ```

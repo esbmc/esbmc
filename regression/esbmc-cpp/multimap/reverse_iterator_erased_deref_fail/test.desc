@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --incremental-bmc
+^VERIFICATION FAILED$
+Dereference of an erased or end iterator

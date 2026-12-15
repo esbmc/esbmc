@@ -18,7 +18,6 @@ public:
   typedef std::map<std::string, std::string> attributest;
 
   static std::string escape(const std::string &s);
-  static std::string escape_attribute(const std::string &s);
   static std::string unescape(const std::string &s);
 
   std::string name, data;
@@ -38,27 +37,6 @@ public:
     attributest::const_iterator i = attributes.find(attribute);
     if (i != attributes.end())
       return i->second;
-    return "";
-  }
-
-  void set_attribute_bool(const std::string &attribute, bool value)
-  {
-    set_attribute(attribute, value ? "true" : "false");
-  }
-
-  bool get_attribute_bool(const std::string &attribute) const
-  {
-    attributest::const_iterator i = attributes.find(attribute);
-    if (i != attributes.end())
-      return (i->second == "true");
-    return false;
-  }
-
-  std::string get_element(const std::string &element) const
-  {
-    elementst::const_iterator i = find(element);
-    if (i != elements.end())
-      return i->data;
     return "";
   }
 

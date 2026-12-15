@@ -14,7 +14,7 @@ For issue tracking, we used the strategies below:
 - Label each C++ issue with “C++”
 - Use the filter “is:issue is:open label:C++” to see a list of C++ pertaining issues
 - For a major feature or bug fixes, we usually raise an umbrella bug to break it into smaller tasks and work our way up to the point when we get a good passing rate, e.g.
-  - https://github.com/esbmc/esbmc/issues/1156  (WIP)
+  - https://github.com/esbmc/esbmc/issues/1156  (Done)
   - https://github.com/esbmc/esbmc/issues/989  (Done)
 - To implement the best Agile practices, Github provides the ‘Projects’ tab to create and plan you iterations, e.g. https://github.com/esbmc/esbmc/projects/2
 

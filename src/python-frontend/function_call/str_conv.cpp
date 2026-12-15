@@ -160,21 +160,13 @@ exprt function_call_expr::handle_chr(nlohmann::json &arg) const
   bool is_constant = false;
 
   // Check for unary minus: e.g., chr(-1)
-  if (arg.contains("_type") && arg["_type"] == "UnaryOp")
+  if (
+    arg.value("_type", "") == "UnaryOp" && arg["op"]["_type"] == "USub" &&
+    arg["operand"].contains("value") &&
+    arg["operand"]["value"].is_number_integer())
   {
-    const auto &op = arg["op"];
-    const auto &operand = arg["operand"];
-
-    if (
-      op["_type"] == "USub" && operand.contains("value") &&
-      operand["value"].is_number_integer())
-    {
-      int_value = -operand["value"].get<int>();
-      is_constant = true;
-    }
-    else
-      return converter_.get_exception_handler().gen_exception_raise(
-        "TypeError", "Unsupported UnaryOp in chr()");
+    int_value = -arg["operand"]["value"].get<int>();
+    is_constant = true;
   }
 
   // Handle integer input
@@ -596,26 +588,16 @@ exprt function_call_expr::handle_base_conversion(
   bool is_negative = false;
 
   // Extract integer value from argument
-  if (arg.contains("_type") && arg["_type"] == "UnaryOp")
+  if (
+    arg.value("_type", "") == "UnaryOp" && arg["op"]["_type"] == "USub" &&
+    arg["operand"].contains("value") &&
+    arg["operand"]["value"].is_number_integer())
   {
-    const auto &op = arg["op"];
-    const auto &operand = arg["operand"];
+    int_value = arg["operand"]["value"].get<long long>();
 
-    if (
-      op["_type"] == "USub" && operand.contains("value") &&
-      operand["value"].is_number_integer())
-    {
-      int_value = operand["value"].get<long long>();
-
-      // Treat -0 as 0 (consistent with Python behavior)
-      if (int_value != 0)
-        is_negative = true;
-    }
-    else
-    {
-      return converter_.get_exception_handler().gen_exception_raise(
-        "TypeError", "Unsupported UnaryOp in " + func_name + "()");
-    }
+    // Treat -0 as 0 (consistent with Python behavior)
+    if (int_value != 0)
+      is_negative = true;
   }
   else if (arg.contains("value") && arg["value"].is_number_integer())
   {
