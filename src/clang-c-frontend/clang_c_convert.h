@@ -358,6 +358,10 @@ protected:
 
   void get_location_from_decl(const clang::Decl &decl, locationt &location);
 
+  /// "file_function_line_column" of where decl begins, to name a declaration
+  /// that has no name in the source.
+  std::string get_decl_location_name(const clang::Decl &decl);
+
   void set_location(
     clang::PresumedLoc &PLoc,
     std::string &function_name,
