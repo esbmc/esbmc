@@ -699,8 +699,27 @@ public:
    *  \p read, a pthread_rwlock_tryrdlock: an RDLOCK or an RDBUSY event. */
   void try_lock(
     const code_function_call2t &call,
-    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
-    bool read);
+    std::vector<std::pair<expr2tc, expr2tc>> mutexes,
+    bool read,
+    const expr2tc &recursive);
+
+  /** --partial-order: whether the pthread mutex that \p mutex points to is
+   *  recursive, or false if the call \p name is not a pthread mutex call.
+   *  POSIX leaves a condition wait on a recursive mutex undefined, so a
+   *  wait never nests. */
+  expr2tc recursive_mutex(const std::string &name, const expr2tc &mutex);
+
+  /** --partial-order: a lock of a recursive mutex its owner already holds,
+   *  and an unlock that leaves it held, nest instead of recording an event.
+   *  Narrows each condition in \p mutexes to the calls that do record one,
+   *  updates the active thread's depth on each mutex, and returns the
+   *  condition under which the call nests. A trylock that is not nested
+   *  takes its mutex if \p taken holds. */
+  expr2tc nest_recursive(
+    std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    const expr2tc &recursive,
+    bool lock,
+    const expr2tc &taken = expr2tc());
 
   /** --partial-order: a lock may wait forever, as on a mutex its holder
    *  never releases. The thread then halts before the lock, and the other
@@ -1046,6 +1065,9 @@ protected:
   unsigned named_values = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
+  /** --partial-order: per thread and recursive mutex, how many times the
+   *  thread holds it. */
+  std::map<std::pair<unsigned int, expr2tc>, expr2tc> lock_depths;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base
    *  goto_symext slice is left untouched (the copy constructor's

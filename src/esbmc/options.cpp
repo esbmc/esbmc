@@ -1238,8 +1238,12 @@ const struct group_opt_templ all_cmd_options[] = {
      "variable of its own, so that writing a field does not copy the struct"},
     {"field-sensitive-ssa",
      NULL,
-     "Experimental: give each field of a local struct whose address is never "
-     "taken its own SSA name in symex (single-threaded programs only)"},
+     "Give each field of a struct object that pointers reach only as a whole "
+     "or through one member its own SSA name in symex (single-threaded "
+     "programs only; on by default)"},
+    {"no-field-sensitive-ssa",
+     NULL,
+     "Keep every struct object a single SSA variable in symex"},
     {"gcse",
      NULL,
      "Adds intermediate variables to precompute common sub-expressions between "
