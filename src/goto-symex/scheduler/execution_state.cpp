@@ -2348,11 +2348,25 @@ bool execution_statet::mutex_parts(
   const expr2tc &cond,
   std::vector<std::pair<expr2tc, expr2tc>> &parts) const
 {
+  // A local mutex is named by its level-1 instance, as a shared local is.
+  const auto part = [&obj](const expr2tc &whole, const std::string &suffix) {
+    const symbol2t &s = to_symbol2t(whole);
+    return symbol2tc(
+      obj->type,
+      s.thename.as_string() + suffix,
+      s.rlevel,
+      s.level1_num,
+      0,
+      s.thread_num,
+      0);
+  };
   if (is_symbol2t(obj))
   {
-    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
-      return false;
-    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    const irep_idt &name = to_symbol2t(obj).thename;
+    parts.emplace_back(
+      cond,
+      is_partial_order_global(ns, name) ? symbol2tc(obj->type, name)
+                                        : part(obj, ""));
     return true;
   }
   if (is_member2t(obj))
@@ -2362,11 +2376,7 @@ bool execution_statet::mutex_parts(
     if (!mutex_parts(field.source_value, cond, structs))
       return false;
     for (const auto &[struct_cond, s] : structs)
-      parts.emplace_back(
-        struct_cond,
-        symbol2tc(
-          obj->type,
-          to_symbol2t(s).thename.as_string() + "." + field.member.as_string()));
+      parts.emplace_back(struct_cond, part(s, "." + field.member.as_string()));
     return true;
   }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
@@ -2381,9 +2391,7 @@ bool execution_statet::mutex_parts(
   for (const auto &[array_cond, array] : arrays)
   {
     const auto element = [&](const BigInt &i) {
-      return symbol2tc(
-        obj->type,
-        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+      return part(array, "[" + integer2string(i) + "]");
     };
     if (is_constant_int2t(index.index))
     {
@@ -2413,7 +2421,7 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
     !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a global known during "
+      "--partial-order needs a mutex that is a variable known during "
       "symbolic execution, at {}",
       location.as_string());
     abort();
