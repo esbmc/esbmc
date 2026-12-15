@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x\.floor\(\) == 0\.0$
+^VERIFICATION FAILED$

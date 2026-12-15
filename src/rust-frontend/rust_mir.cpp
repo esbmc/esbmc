@@ -102,7 +102,8 @@ bool is_scalar(rust_typet kind)
 }
 
 // Rust rounds every float operation to nearest, ties to even, and offers no
-// rounding-mode control.
+// rounding-mode control; only rounding to an integer (floor, ceil, trunc,
+// round) names another mode.
 expr2tc rounding(ieee_floatt::rounding_modet mode)
 {
   return constant_int2tc(get_int32_type(), BigInt(mode));
@@ -220,6 +221,8 @@ private:
   expr2tc unsize(const rust_statementt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
+  std::pair<expr2tc, rust_typet>
+  float_intrinsic(const rust_statementt &value) const;
   std::pair<expr2tc, rust_typet>
   expression(const rust_statementt &value, size_t destination) const;
   locationt location(size_t line) const;
@@ -767,6 +770,69 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
   }
 }
 
+// The IEEE 754 operations core's float intrinsics compute, each rounding its
+// exact result once. The SMT encoding leaves a NaN's sign bit free
+// (esbmc/esbmc#7021), which only widens what copysign may return for a NaN
+// sign.
+std::pair<expr2tc, rust_typet>
+convertert::float_intrinsic(const rust_statementt &value) const
+{
+  std::vector<rust_operandt> inputs{value.lhs};
+  if (value.op == rust_opt::copysign)
+    inputs.push_back(value.rhs);
+  if (value.op == rust_opt::mul_add)
+  {
+    validate_slice(value.operands);
+    if (value.operands.size != 3)
+      invalid("malformed float intrinsic");
+    inputs.assign(
+      value.operands.data, value.operands.data + value.operands.size);
+  }
+  std::vector<expr2tc> args;
+  const rust_typet kind = operand(inputs.front()).second;
+  for (const auto &input : inputs)
+  {
+    const auto [arg, arg_kind] = operand(input);
+    if (!is_float(kind) || arg_kind != kind)
+      invalid("float intrinsic operand type mismatch");
+    args.push_back(arg);
+  }
+  const type2tc &t = args[0]->type;
+  const expr2tc nearest = rounding(ieee_floatt::ROUND_TO_EVEN);
+  switch (value.op)
+  {
+  case rust_opt::float_abs:
+    return {abs2tc(t, args[0]), kind};
+  case rust_opt::sqrt:
+    return {ieee_sqrt2tc(t, args[0], nearest), kind};
+  case rust_opt::mul_add:
+    return {ieee_fma2tc(t, args[0], args[1], args[2], nearest), kind};
+  case rust_opt::round_to_integral:
+    if (value.variant > ieee_floatt::ROUND_TO_ZERO)
+      break;
+    return {
+      nearbyint2tc(
+        t,
+        args[0],
+        rounding(static_cast<ieee_floatt::rounding_modet>(value.variant))),
+      kind};
+  case rust_opt::copysign:
+  {
+    const expr2tc magnitude = abs2tc(t, args[0]);
+    return {
+      if2tc(
+        t,
+        typecast2tc(get_bool_type(), signbit2tc(args[1])),
+        neg2tc(t, magnitude),
+        magnitude),
+      kind};
+  }
+  default:
+    break;
+  }
+  invalid("malformed float intrinsic");
+}
+
 std::pair<expr2tc, rust_typet>
 convertert::expression(const rust_statementt &value, size_t destination) const
 {
@@ -827,6 +893,12 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return unary(value.op, lhs, kind);
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
+  case rust_opt::float_abs:
+  case rust_opt::sqrt:
+  case rust_opt::mul_add:
+  case rust_opt::round_to_integral:
+  case rust_opt::copysign:
+    return float_intrinsic(value);
   default:
     if (kind != rhs_kind)
       break;
