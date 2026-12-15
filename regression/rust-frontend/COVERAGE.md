@@ -1461,7 +1461,7 @@ changed line were each reported as disagreements.
 equal to `a`, `lo` or `hi`), `ord_clamp_fail` (`min > max` reachable, reported
 at the inlined `assert!` with its message), `ord_clamp_bounds_fail` (wrong
 claim on the result). Environment of this run: Z3 only (Bitwuzla's CaDiCaL
-download is blocked), LLVM 20, Kani not run. All 309 Rust fixtures pass under
+download is blocked), LLVM 20, Kani not run. All 331 Rust fixtures pass under
 `--z3`; the three new ones agree with the native oracle (10343 runs for the
 passing one; both failing ones panic at the reported line with the same
 message). The Kani column was not re-measured in this run.
