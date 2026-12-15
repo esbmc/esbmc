@@ -997,9 +997,29 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         });
         Some(self.slot(temp, vec![]))
     }
-    // The pointee lives in rustc's allocation for the constant; a slice or
-    // `str` borrows it as an array of its length. References to statics and
-    // `dyn` are rejected.
+    // An immutable static reads as a constant of its initializer. A static
+    // whose memory may change (`static mut`, interior mutability) is rejected:
+    // each borrow copies the pointee, so writes would not persist.
+    fn constant_alloc(&self, alloc_id: interpret::AllocId) -> Option<interpret::AllocId> {
+        match self.tcx.global_alloc(alloc_id) {
+            interpret::GlobalAlloc::Memory(_) => Some(alloc_id),
+            interpret::GlobalAlloc::Static(def_id)
+                if !self.tcx.is_thread_local_static(def_id)
+                    && !self.tcx.is_foreign_item(def_id) =>
+            {
+                let memory = self.tcx.eval_static_initializer(def_id).ok()?;
+                memory
+                    .inner()
+                    .mutability
+                    .is_not()
+                    .then(|| self.tcx.reserve_and_set_memory_alloc(memory))
+            }
+            _ => None,
+        }
+    }
+    // The pointee lives in rustc's allocation for the constant or static; a
+    // slice or `str` borrows it as an array of its length. References to
+    // mutable statics and `dyn` are rejected.
     fn borrow_constant(
         &self,
         value: ConstValue,
@@ -1060,15 +1080,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let contents = match place {
             // A zero-sized pointee has no allocation behind its address.
             _ if layout.is_zst() => ConstValue::ZeroSized,
-            Some((alloc_id, offset))
-                if matches!(
-                    self.tcx.global_alloc(alloc_id),
-                    interpret::GlobalAlloc::Memory(_)
-                ) =>
-            {
-                ConstValue::Indirect { alloc_id, offset }
-            }
-            _ => return None,
+            Some((alloc_id, offset)) => ConstValue::Indirect {
+                alloc_id: self.constant_alloc(alloc_id)?,
+                offset,
+            },
+            None => return None,
         };
         let contents = self.materialize(contents, object)?;
         let holder = self.build(object, true, Op::Use, contents)?;
