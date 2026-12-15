@@ -3,6 +3,7 @@
 #include <irep2/irep2_utils.h>
 #include <util/arith/ieee_float.h>
 #include <util/arith/mp_arith.h>
+#include <util/expr/type_byte_size.h>
 #include <util/symtab/context.h>
 
 #include <rust-frontend/rust_ffi.h>
@@ -101,7 +102,8 @@ bool is_scalar(rust_typet kind)
 }
 
 // Rust rounds every float operation to nearest, ties to even, and offers no
-// rounding-mode control.
+// rounding-mode control; only rounding to an integer (floor, ceil, trunc,
+// round) names another mode.
 expr2tc rounding(ieee_floatt::rounding_modet mode)
 {
   return constant_int2tc(get_int32_type(), BigInt(mode));
@@ -220,12 +222,15 @@ private:
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
+  float_intrinsic(const rust_statementt &value) const;
+  std::pair<expr2tc, rust_typet>
   expression(const rust_statementt &value, size_t destination) const;
   locationt location(size_t line) const;
   void branch(size_t destination, const expr2tc &guard, size_t line);
   void statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
+  void slice_equality(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
   void add_function_symbol(
@@ -233,6 +238,7 @@ private:
     const type2tc &type,
     const expr2tc &value);
   void add_allocation_arrays();
+  expr2tc malloc_function();
 };
 
 type2tc convertert::type(rust_typet kind) const
@@ -765,6 +771,69 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
   }
 }
 
+// The IEEE 754 operations core's float intrinsics compute, each rounding its
+// exact result once. The SMT encoding leaves a NaN's sign bit free
+// (esbmc/esbmc#7021), which only widens what copysign may return for a NaN
+// sign.
+std::pair<expr2tc, rust_typet>
+convertert::float_intrinsic(const rust_statementt &value) const
+{
+  std::vector<rust_operandt> inputs{value.lhs};
+  if (value.op == rust_opt::copysign)
+    inputs.push_back(value.rhs);
+  if (value.op == rust_opt::mul_add)
+  {
+    validate_slice(value.operands);
+    if (value.operands.size != 3)
+      invalid("malformed float intrinsic");
+    inputs.assign(
+      value.operands.data, value.operands.data + value.operands.size);
+  }
+  std::vector<expr2tc> args;
+  const rust_typet kind = operand(inputs.front()).second;
+  for (const auto &input : inputs)
+  {
+    const auto [arg, arg_kind] = operand(input);
+    if (!is_float(kind) || arg_kind != kind)
+      invalid("float intrinsic operand type mismatch");
+    args.push_back(arg);
+  }
+  const type2tc &t = args[0]->type;
+  const expr2tc nearest = rounding(ieee_floatt::ROUND_TO_EVEN);
+  switch (value.op)
+  {
+  case rust_opt::float_abs:
+    return {abs2tc(t, args[0]), kind};
+  case rust_opt::sqrt:
+    return {ieee_sqrt2tc(t, args[0], nearest), kind};
+  case rust_opt::mul_add:
+    return {ieee_fma2tc(t, args[0], args[1], args[2], nearest), kind};
+  case rust_opt::round_to_integral:
+    if (value.variant > ieee_floatt::ROUND_TO_ZERO)
+      break;
+    return {
+      nearbyint2tc(
+        t,
+        args[0],
+        rounding(static_cast<ieee_floatt::rounding_modet>(value.variant))),
+      kind};
+  case rust_opt::copysign:
+  {
+    const expr2tc magnitude = abs2tc(t, args[0]);
+    return {
+      if2tc(
+        t,
+        typecast2tc(get_bool_type(), signbit2tc(args[1])),
+        neg2tc(t, magnitude),
+        magnitude),
+      kind};
+  }
+  default:
+    break;
+  }
+  invalid("malformed float intrinsic");
+}
+
 std::pair<expr2tc, rust_typet>
 convertert::expression(const rust_statementt &value, size_t destination) const
 {
@@ -808,6 +877,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cast:
   {
     const rust_typet to = this->kind(destination);
+    // The driver casts a thin raw pointer only to another or to its address.
+    if (is_pointer_type(lhs))
+      return {typecast2tc(types[destination], lhs), to};
     if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
     return {cast(type(to), lhs), to};
@@ -822,6 +894,12 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return unary(value.op, lhs, kind);
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
+  case rust_opt::float_abs:
+  case rust_opt::sqrt:
+  case rust_opt::mul_add:
+  case rust_opt::round_to_integral:
+  case rust_opt::copysign:
+    return float_intrinsic(value);
   default:
     if (kind != rhs_kind)
       break;
@@ -1033,6 +1111,36 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::call_indirect:
     call(object);
     break;
+  case rust_opt::slice_eq:
+    slice_equality(object);
+    break;
+  // Box::new aborts when allocation fails, so its pointer is never null.
+  case rust_opt::box_new:
+  {
+    const expr2tc pointer = place(object.dst).first;
+    const expr2tc value = operand(object.arg).first;
+    if (pointer->type != pointer_type2tc(value->type))
+      invalid("box of a mismatched type");
+    const auto loc = location(object.line);
+    // GOTO conversion turns a call of `malloc` into an allocation of the
+    // type its sizeof measures, as it does for C.
+    const expr2tc size = sizeof2tc(
+      size_type2(),
+      constant_int2tc(size_type2(), type_byte_size(value->type)),
+      value->type);
+    body.push_back(code_function_call2tc(
+      pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+    body.push_back(code_assume2tc(
+      notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+    body.push_back(
+      code_assign2tc(dereference2tc(value->type, pointer), value, loc));
+    break;
+  }
+  // The driver frees only the pointer a box holds.
+  case rust_opt::free_:
+    body.push_back(
+      code_free2tc(operand(object.arg).first, location(object.line)));
+    break;
   case rust_opt::length:
   {
     rust_statementt value{};
@@ -1047,6 +1155,53 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+// Two slices are equal when their lengths are and every pair of elements is;
+// the loop stops at the first difference, as core's does.
+void convertert::slice_equality(const rust_terminatort &object)
+{
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("slice equality takes two slices and an index");
+  const auto [result, result_type] = place(object.dst);
+  const auto [index, index_type] = place(object.args.data[1]);
+  const expr2tc lhs = operand(object.arg).first;
+  const expr2tc rhs = operand(object.args.data[0]).first;
+  if (
+    kind(result_type) != rust_typet::boolean ||
+    kind(index_type) != rust_typet::u64 || lhs->type != rhs->type ||
+    !is_struct_type(lhs->type))
+    invalid("slice equality type mismatch");
+  const auto &members = to_struct_type(lhs->type).members;
+  if (members.size() != 2 || !is_pointer_type(members[0]))
+    invalid("slice equality of a non-slice");
+  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const auto len = [](const expr2tc &slice) {
+    return member2tc(size_type2(), slice, "len");
+  };
+  const auto at = [&](const expr2tc &slice) {
+    const expr2tc data = member2tc(members[0], slice, "data");
+    return dereference2tc(element, add2tc(members[0], data, index));
+  };
+  const auto loc = location(object.line);
+  const std::string label =
+    "slice_eq" + std::to_string(object.args.data[1].value);
+  body.push_back(code_assign2tc(result, equality2tc(len(lhs), len(rhs)), loc));
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    or2tc(not2tc(result), greaterthanequal2tc(index, len(lhs))),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(result, equality2tc(at(lhs), at(rhs)), loc));
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
 // A direct call names the callee's symbol; a call through a fn pointer
@@ -1110,6 +1265,28 @@ void convertert::add_function_symbol(
   symbol.set_value(value);
   if (context.move(symbol))
     invalid("duplicate function symbol " + id);
+}
+
+// Declared without a body on first use: GOTO conversion lowers its calls.
+expr2tc convertert::malloc_function()
+{
+  const type2tc type = code_type2tc(
+    std::vector<type2tc>{size_type2()},
+    pointer_type2tc(get_empty_type()),
+    std::vector<irep_idt>{"size"},
+    false);
+  const std::string id = "c:@F@malloc";
+  if (!context.find_symbol(id))
+  {
+    symbolt symbol;
+    symbol.id = id;
+    symbol.name = "malloc";
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.set_type(type);
+    context.move(symbol);
+  }
+  return symbol2tc(type, id);
 }
 
 // Symbolic execution reads these when a dereference may hit an invalid

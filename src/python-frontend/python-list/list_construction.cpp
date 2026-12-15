@@ -2,12 +2,6 @@
 
 using namespace python_expr;
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 element_type_registry &python_list::elem_types()
 {
   return converter_.get_element_type_registry();

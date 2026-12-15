@@ -670,6 +670,11 @@ public:
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+  /// The objects of each target a dereference \p obj chooses among.
+  bool mutex_targets(
+    const expr2tc &obj,
+    const expr2tc &cond,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
 
   /** --partial-order: an UNLOCK event on each of \p mutexes, which with
    *  \p checked also claims that the mutex is held. */
