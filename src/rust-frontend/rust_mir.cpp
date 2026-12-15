@@ -972,8 +972,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
   // Pointer arithmetic scales by the pointee's size; symex checks the bounds
-  // of the address when it is dereferenced. The assignment checks that lhs
-  // has the destination's pointer type.
+  // of the address when it is dereferenced.
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
   case rust_opt::float_abs:
@@ -1115,6 +1114,12 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assert2tc(valid_char(rhs), check));
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
+    break;
+  case rust_opt::offset:
+    if (
+      !is_pointer_type(rhs->type) ||
+      operand(object.rhs).second != rust_typet::u64)
+      invalid("offset of a non-pointer or by a non-usize");
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
