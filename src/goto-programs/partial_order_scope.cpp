@@ -79,6 +79,11 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_destroy",
     "pthread_mutexattr_gettype",
     "pthread_mutexattr_settype",
+    // Each thread reads and writes only its own cancellation slots, and with
+    // pthread_cancel unsupported no request is ever pending.
+    "pthread_setcancelstate",
+    "pthread_setcanceltype",
+    "pthread_testcancel",
     "sem_init",
     "sem_destroy",
     "sem_getvalue",
@@ -536,8 +541,10 @@ private:
       name == "pthread_key_create" && calls_exit &&
       !is_null(call.operands.at(1)))
       return reject("a key destructor in a program that calls pthread_exit");
-    if (name == "pthread_mutexattr_settype" && !is_supported_kind(call))
-      return reject("a mutex kind that may be error-checking");
+    if (
+      name == "pthread_mutexattr_settype" &&
+      !is_constant_int2t(strip_typecasts(call.operands.at(1))))
+      return reject("a mutex kind that is not a constant");
     return true;
   }
 
@@ -567,14 +574,6 @@ private:
           &instruction.location);
     }
     return true;
-  }
-
-  /// An error-checking mutex would return errors that no event models.
-  static bool is_supported_kind(const code_function_call2t &call)
-  {
-    const expr2tc kind = strip_typecasts(call.operands.at(1));
-    // PTHREAD_MUTEX_ERRORCHECK in pthread.h.
-    return is_constant_int2t(kind) && to_constant_int2t(kind).value != 2;
   }
 
   /// A join reads the value a thread ends with before that thread runs in
