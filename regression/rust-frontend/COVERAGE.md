@@ -479,6 +479,37 @@ atomics/`Arc`/`Mutex`/`Rc`/cells 19, other local types 18, `fmt::Arguments`
 other `dyn` 5, slice iterators 4, unsize coercions 4, float `%` 3, `fn`
 pointer comparisons 2.
 
+The `Box<T>` increment (item 24 below), same `oracle/adapt_kani.py` (Kani
+checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla could
+not be built in this run: its CaDiCaL download was refused), 60 s and 6 GB
+each, 3 at a time; master (`d44c0f078`, `&str` merged) against this PR, with
+only the driver library swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 85 (10.7%) | 87 (11.0%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 186 (23.5%) | 184 (23.3%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Uninit/box-new-valid-value/{box_new_u32,box_new_struct}`. No
+other harness changes outcome. Of the four harnesses master rejected at a
+`Box<T>` local, the other two (`DynTrait/boxed_trait{,_fail}`) now stop at
+`Box<dyn Shape>`; `vec![]` now stops at alloc's `Box<MaybeUninit<[T; N]>>`.
+What master's 186 frontend rejections stop at (the rejected local's type or
+the callee, printed by a scratch driver): float std methods 25 (claimed by
+#12107), raw pointers 23, `Vec` 21, atomics/`Arc`/`Mutex`/`Rc`/cells 19,
+other local types 18, `Box<dyn>` 16, `String`/`Chars` 13, other library
+calls 6, subslice places 6, constants 6, other `dyn` 5, `println!` 5, slice
+iterators 4, `Box<T>` 4, unsize coercions 4, float `%` 3, the rest 1-2 each.
+This PR's 184: library calls 29 (`vec![]`, `format!`, `ToOwned`, ...), float
+std methods 25, `Box<dyn>` 18, atomics/cells 17, other local types 17,
+`println!`/`format!` 7, `Box<MaybeUninit>` 7, other `dyn` 5, raw pointers 2
+(`NonNull<fmt::rt::Argument>`, an `extern "C"` fn pointer); the raw pointer
+locals of the other 21 are now accepted and those harnesses stop at a
+raw-pointer expression (`&raw const`, `ptr::null`) or a library call.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -499,10 +530,12 @@ A `char` takes the ends of the scalar range, of the surrogate gap and of the
 1-, 2- and 3-byte UTF-8 ranges, and every integer or char literal of the
 source with its neighbours; random chars are redrawn until they are scalar
 values.
-No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+No run may panic, and at least one must satisfy every `assume`. A fixture verified with `--memory-leak-check` is built with
+`-Zsanitizer=leak`: ESBMC's `forgotten memory` must be a LeakSanitizer report on
+the replayed inputs, and no run of a passing one may leak. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
-for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`). Kani 0.68.0 (CBMC 6.11.0,
+for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`, 5 for `box_recursion_pass`). Kani 0.68.0 (CBMC 6.11.0,
 its own nightly-2026-08-21).
 
 Master at `bdaf9cc677` (89 fixtures):
@@ -705,6 +738,19 @@ changed line were each reported as disagreements.
     range slicing and iteration stay rejected in core. No IREP2 or C++
     change. The 6 new verdict fixtures agree with native execution (6/6, Z3
     counterexamples) and with Kani 0.68.0 (6/6); Bitwuzla not run.
+
+24. `Box<T>`: thin raw pointers are pointer types, `NonNull`'s pattern type
+    its base, and `Box<T>` its own struct; `Box::new` is a call of a bodiless
+    `malloc` measured by `sizeof2t`, which GOTO conversion lowers to a typed
+    dynamic object, then an assumed non-null pointer and a store; dropping a
+    box of a type without drop glue frees it; rustc's null and alignment
+    checks before the dereference are lowered. Raw pointer comparisons and
+    constants are rejected. No IREP2 change. The 8 new verdict fixtures agree
+    with native execution (8/8, Z3 counterexamples; `box_leak_*` through
+    LeakSanitizer, which the oracle now runs for `--memory-leak-check`
+    fixtures) and with Kani 0.68.0 (7/7; Kani has no leak check, so
+    `box_leak_fail` is not given to it); Bitwuzla not run. Kani suite
+    matches rise from 85 to 87 of 791.
 
 ## Open limitations
 
