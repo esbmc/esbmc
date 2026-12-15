@@ -8,9 +8,12 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 64-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them (`==` on arrays of
+scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-and subslice patterns, range slicing), string slices (`&str` literals, `len`, `as_bytes`), constant
+and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
+core's iterator adaptors), string slices (`&str` literals, `len`, `as_bytes`,
+`bytes`, `chars`), thin raw pointer comparisons by address, constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
@@ -23,8 +26,8 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
-traits, `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
-crate-local traits on types without drop glue (dynamic calls, drop), drop glue (boxes inside
+traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
+crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
 `Option`, structs, enums, tuples and arrays, user `Drop` impls), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
 creating raw pointers (`&raw const`), and `for` loops over integer and
@@ -35,8 +38,8 @@ checks enabled;
 functions without exported MIR, polymorphic recursion, diverging user
 calls, statics with interior mutability,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, comparing raw
-pointers, threads, unsafe code, and other uses of
+pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>`, iterating
+slices of zero-sized types, comparing wide raw pointers, threads, unsafe code, and other uses of
 `fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

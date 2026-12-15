@@ -234,17 +234,7 @@ void clang_cpp_convertert::get_decl_name(
     if (name.empty())
     {
       // Anonymous constructor, generate a name based on the location
-      const clang::CXXConstructorDecl &cd =
-        static_cast<const clang::CXXConstructorDecl &>(nd);
-
-      locationt location_begin;
-      get_location_from_decl(cd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      name = "__anon_constructor_at_" + location_begin_str;
+      name = "__anon_constructor_at_" + get_decl_location_name(nd);
       std::replace(name.begin(), name.end(), '.', '_');
       // "id" will be derived from USR so break instead of return here
       break;
@@ -257,13 +247,7 @@ void clang_cpp_convertert::get_decl_name(
     // location since the DecompositionDecl is unnamed in the source.
     // Clang's USR generator does not handle DecompositionDecl, so derive
     // the id from the location too rather than falling through.
-    locationt location_begin;
-    get_location_from_decl(nd, location_begin);
-    std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                     location_begin.function().as_string() +
-                                     "_" + location_begin.line().as_string() +
-                                     "_" + location_begin.column().as_string();
-    name = "__decomp_at_" + location_begin_str;
+    name = "__decomp_at_" + get_decl_location_name(nd);
     std::replace(name.begin(), name.end(), '.', '_');
     id = "c:@" + name;
     return;
