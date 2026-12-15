@@ -13,3 +13,4 @@ regression/esbmc-unix/partial_order_cancel_other
 regression/esbmc-unix/partial_order_cancel_other_fail
 regression/esbmc-unix/partial_order_cancel_main
 regression/esbmc-unix/partial_order_cancel_main_fail
+regression/esbmc-unix/partial_order_reject_cleanup_cancel

@@ -79,8 +79,6 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_destroy",
     "pthread_mutexattr_gettype",
     "pthread_mutexattr_settype",
-    // Each thread reads and writes only its own cancellation slots, and with
-    // pthread_cancel unsupported no request is ever pending.
     "pthread_cancel",
     "pthread_setcancelstate",
     "pthread_setcanceltype",
@@ -567,7 +565,8 @@ private:
         pthread_name(to_code_function_call2t(instruction.code));
       if (name == "pthread_cleanup_push" && calls_exit)
         return reject(
-          "a cleanup handler in a program that calls pthread_exit",
+          "a cleanup handler in a program that calls pthread_exit or "
+          "pthread_cancel",
           &instruction.location);
       if (name == "pthread_cleanup_push")
         ++pushed;
