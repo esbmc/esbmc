@@ -9,6 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
+recursive mutexes,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -567,8 +568,7 @@ no release, so two readers never deadlock (`partial_order_deadlock_rwlock*`).
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
-`mtx_*` and `cnd_*` calls, and `call_once`. `mtx_init` must name a constant
-type without `mtx_recursive`, since an owner's second LOCK would wait for itself
+`mtx_*` and `cnd_*` calls, and `call_once`, `mtx_recursive` included
 (`partial_order_c11_*`, `partial_order_reject_c11_*`). `--deadlock-check`
 accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
@@ -600,10 +600,18 @@ main may time out before the post; `--partial-order` finds it.
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
 (`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
-too, but a kind other than a constant that is neither recursive nor
-error-checking is rejected, since a LOCK event cannot model an owner's relock
-or the errors such a mutex returns (`partial_order_mutexattr*`,
-`partial_order_reject_mutexattr_recursive`).
+too, but a kind other than a constant, or an error-checking one, is rejected,
+since no event models the errors such a mutex returns
+(`partial_order_mutexattr*`, `partial_order_reject_mutexattr_errorcheck`).
+A recursive mutex nests: symex counts, per thread and mutex, how often the
+thread holds it, and a lock or trylock while it is held, or an unlock that
+leaves it held, records no event. The kind is read as the operational model
+lays the mutex out, so a program built against glibc's `<pthread.h>` nests
+too (`partial_order_recursive_*`, `partial_order_deadlock_recursive*`). The 10
+tasks in sv-benchmarks `eb5dbd4` that set a recursive kind, which the scope
+check rejected, now enter scope (Z3 4.13.3, `--unwind 3
+--no-unwinding-assertions`, 60 s): `--partial-order` gets every verdict right,
+each in under 1 s, and so does the default, which takes 21 to 56 s on three.
 
 `pthread_detach` runs its operational model, so detaching a thread twice
 fails, whichever thread detaches first. Its result is rejected: the model
