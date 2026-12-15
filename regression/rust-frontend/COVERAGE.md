@@ -40,8 +40,8 @@ limitations.
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); `&raw const *s` is a raw slice pointer with the same address and length (`raw_pointer_*`) |
-| subslice patterns (`[x, rest @ ..]`, `[.., tail @ ..]`) on arrays and slices | | in progress (this PR) | | |
-| subslice patterns (`[x, rest @ ..]`), range slicing (`&a[1..]`), iteration and other slice methods, statics | none | rejected | `unsupported_array_subslice`, `unsupported_slice` | `unsupported Rust place` / `call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
+| subslice patterns on arrays and slices (`[x, rest @ ..]`, `[_, mid @ .., _]`, by value, by reference and by `&mut`, nested, after other projections), moving boxes out through them | the driver passes `Subslice{from, to}` with the result type's index; an array's subarray `[T; to - from]` is `dereference2t(typecast2t(&a[from]))` to that array type, an lvalue that reads and writes the original elements; a slice's is `constant_struct2t{data + from, len - from - to}` | supported | `subarray_*`, `subslice_pattern_*` | rustc checks a slice's length before the pattern matches, so `len - from - to` cannot wrap; rustc's own bounds assert on a subarray index uses the subarray length and ESBMC's array-bounds check on the cast array agrees (`subarray_bounds_fail`); drop elaboration drops a moved-out subarray through `drop_in_place::<[T; M]>` (`subarray_box_leak_*`) |
+| range slicing (`&a[1..]`), iteration and other slice methods, statics | none | rejected | `unsupported_slice` | `unsupported Rust call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
@@ -632,6 +632,31 @@ harness changes outcome: the `Drop/*` harnesses count drops in a
 `Arc`, which stay rejected at their local types. Master's column equals the
 atomics increment's under Z3.
 
+The subslice patterns increment (item 30 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each; master (`1e4f844d0`, range loops and drop glue merged, 3 at a
+time) against this PR (2 at a time):
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 108 (13.7%) | 111 (14.0%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 163 (20.6%) | 160 (20.2%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `SubSlice/subslice1`, `SubSlice/projection_after_subslice/check_issue_2682`
+and `SubSlice/subarray_pattern/subarray_of_empty_array`. No other harness
+changes outcome. The other `SubSlice` and `Slice/const_subslice` harnesses
+now stop after their subslice pattern, at range slicing (`&slice[1..]`,
+`subslice2`, `subslice3`), at array equality (`assert_eq!(y, [2, 3])`,
+`subarray_middle`; core compares arrays through raw pointers) or at
+`String` (`move_out_by_subslice_and_subslice`). Range slicing and array or
+slice-to-array equality are what these harnesses need next.
+This PR's 160 frontend rejections by directory: `Intrinsics` 25,
+`DynTrait` 19 (claimed by #12123), `Slice` 10, `Enum` 9, `Vectors` 9,
+`FatPointers` 7, `Static` 7, `FunctionSymbols` 6, `SubSlice` 4, `Strings` 4.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -949,6 +974,19 @@ changed line were each reported as disagreements.
     Kani 0.68.0 (4/4; the leak fixture is not given to Kani). Kani suite
     matches rise from 107 to 108 of 791.
 
+30. Subslice patterns: MIR's `Subslice` projection is lowered in place. A
+    subarray `[T; to - from]` is the original array's storage reached through
+    `typecast2t(address_of2t(index2t(a, from)))`, so reads, writes through
+    `&mut`, moves of boxes out of it and its drop glue all act on the
+    original elements; a subslice is `{data + from, len - from - to}`. The
+    FFI projection grows to 16 bytes to carry from, to and the result type.
+    No IREP2 change. The 11 new verdict fixtures agree with native execution
+    (11/11, Bitwuzla and Z3 counterexamples) and 4/4 slice fixtures with
+    Kani 0.68.0; Kani 0.68.0 rejects sub-array binding (kani#707), so the 6
+    array fixtures given to it get an unsupported-construct failure or a
+    compiler panic, not a verdict. Kani suite matches rise from 108 to 111
+    of 791.
+
 ## Open limitations
 
 - Atomics are sequentially consistent and fences do nothing because
@@ -997,7 +1035,8 @@ changed line were each reported as disagreements.
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
-- Slices exist only as borrows of arrays and constants: subslices, range
+- Slices exist only as borrows of arrays and constants and as subslice
+  patterns of them: range
   slicing, slice methods other than `len` (`iter`,
   `is_empty`, `==`), statics and `kani::any()`-style nondet arrays
   are rejected. Borrows of aggregate constants (`&Some(3)`, `&P`) and
