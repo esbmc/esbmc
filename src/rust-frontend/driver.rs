@@ -512,7 +512,8 @@ impl<'tcx> Types<'tcx> {
         Some(info)
     }
     // The discriminant comes first, then one struct per variant, named after
-    // it; Downcast(v) selects field v + 1.
+    // it; Downcast(v) selects field v + 1. An enum without variants has no
+    // values, so code holding one is unreachable.
     fn enumeration(
         &mut self,
         tcx: TyCtxt<'tcx>,
@@ -520,9 +521,6 @@ impl<'tcx> Types<'tcx> {
         def: ty::AdtDef<'tcx>,
         args: ty::GenericArgsRef<'tcx>,
     ) -> Option<TypeInfo> {
-        if def.variants().is_empty() {
-            return None;
-        }
         let mut info = TypeInfo {
             kind: Type::Enum,
             name: t.to_string(),

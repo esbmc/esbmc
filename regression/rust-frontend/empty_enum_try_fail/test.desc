@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 15 function rust::main$
+assertion failed: q < 63
+^VERIFICATION FAILED$
