@@ -5745,15 +5745,8 @@ void clang_c_convertert::get_decl_name(
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       !rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
-      name = kind_name + " __anon_" + kind_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_" + kind_name + "_at_" +
+             get_decl_location_name(rd);
 
       /* A lambda closure declared inside a function template is a distinct
        * type in every instantiation, but file/line/column are shared by all
@@ -5813,14 +5806,6 @@ void clang_c_convertert::get_decl_name(
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
 #if CLANG_VERSION_MAJOR >= 22
       std::string tag_name = getFullyQualifiedName(
         ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
@@ -5829,13 +5814,13 @@ void clang_c_convertert::get_decl_name(
       std::string tag_name =
         getFullyQualifiedName(ASTContext->getTagDeclType(&rd), *ASTContext);
 #endif
-      name =
-        kind_name + " __anon_typedef_" + tag_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_typedef_" + tag_name + "_at_" +
+             get_decl_location_name(rd);
       std::replace(name.begin(), name.end(), '.', '_');
     }
     else
 #if CLANG_VERSION_MAJOR >= 22
-      name = rd.getKindName().str() + " " +
+      name = kind_name + " " +
              getFullyQualifiedName(
                ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
                *ASTContext);
@@ -5891,14 +5876,7 @@ void clang_c_convertert::get_decl_name(
       // Anonymous variable, generate a name based on the location,
       // see regression union1
       const clang::VarDecl &vd = static_cast<const clang::VarDecl &>(nd);
-      locationt location_begin;
-      get_location_from_decl(vd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      name = "__anon_var_at_" + location_begin_str;
+      name = "__anon_var_at_" + get_decl_location_name(vd);
       id = getFullyQualifiedName(vd.getType(), *ASTContext);
       return;
     }
@@ -6001,6 +5979,15 @@ void clang_c_convertert::get_location_from_decl(
   get_presumed_location(decl.getSourceRange().getBegin(), PLoc);
 
   set_location(PLoc, function_name, location);
+}
+
+std::string clang_c_convertert::get_decl_location_name(const clang::Decl &decl)
+{
+  locationt location;
+  get_location_from_decl(decl, location);
+  return location.file().as_string() + "_" + location.function().as_string() +
+         "_" + location.line().as_string() + "_" +
+         location.column().as_string();
 }
 
 void clang_c_convertert::get_presumed_location(

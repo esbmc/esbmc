@@ -6572,3 +6572,18 @@ Mutation check: inverting the operand test in `lacks_binary_dunder` fails `binop
 `binop_missing_dunder_fail` and `binop_missing_rdunder_fail`, so no test was added; the restored build passes all 40
 `dunder` tests. The `retype_placeholder_to_class` test was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full
 python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the touched lines are clean).
+
+## 189. The Python str_conv scalar tests read the IREP2 type (2026-12-15)
+
+`function_call_expr::handle_int_to_bytes` (the unsigned test and the signed/unsigned width test on the value) and
+`function_call_expr::extract_string_from_symbol` (the signed constant test) in `str_conv.cpp` now read the type ids of
+`python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails every test, as the
+legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; 98 `regression/python` tests matching
+`to_bytes|bytes|decode|bytearray|int_to` and 24 matching the int/float-from-string and `to_bytes` names pass. Mutation
+check not met, so no test was added: inverting the unsigned test, forcing the width fallback, and negating the signed
+constant test each leave all those tests green. The first two are equivalent mutants (a cast to the same unsigned type
+is a no-op, and Python ints are 64-bit either way); the signed constant arm was not reached by any test tried. Not run:
+SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are
+clean).
