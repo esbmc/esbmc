@@ -1376,7 +1376,7 @@ changed line were each reported as disagreements.
     now lowered as a copy of its argument beside `likely` and `unlikely`
     (`Op::Use`); no IREP2 extension. Lowered body of `black_box::<u8>`:
     `_0=dummy; RETURN: _0`. Fixtures 332/332 under Bitwuzla and 332/332
-    under Z3 (341/341 under each after merging `dyn Fn`). New verdict fixtures: native 3/3 agree (`black_box_pass`
+    under Z3 (343/343 under each after merging `dyn Fn` and `Ord::clamp`). New verdict fixtures: native 3/3 agree (`black_box_pass`
     exhaustive over `u8`); Kani 0.68.0 3/3 agree. Mutation: making the
     intrinsic yield the unit value fails `black_box_pass` and
     `black_box_fail`; `black_box_unit_pass` cannot tell (`()` has one value).
