@@ -727,7 +727,8 @@ expr2tc convertert::function_address(size_t function, size_t type) const
 
 // MIR passes integer constants as their two's-complement bits and floats as
 // their IEEE 754 encoding.
-expr2tc convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
+expr2tc
+convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
 {
   const type2tc t = type(kind);
   if (kind == rust_typet::boolean)
@@ -737,22 +738,17 @@ expr2tc convertert::constant(rust_typet kind, uint64_t value, uint64_t high) con
     return value ? gen_true_expr() : gen_false_expr();
   }
   const unsigned width = t->get_width();
-  if (
-    (kind == rust_typet::unit && value != 0) ||
-    (width < 64 && value >= (uint64_t(1) << width)) ||
-    (width <= 64 && high != 0) || (high && is_float(kind)))
+  BigInt number(value);
+  number += BigInt(high) * BigInt::power2(64);
+  if ((kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
     invalid("integer constant out of range");
   if (is_float(kind))
   {
-    ieee_floatt number{ieee_float_spect(to_floatbv_type(t))};
-    number.unpack(BigInt(value));
-    return constant_floatbv2tc(number);
+    ieee_floatt bits{ieee_float_spect(to_floatbv_type(t))};
+    bits.unpack(number);
+    return constant_floatbv2tc(bits);
   }
-  BigInt number(value);
-  if (high)
-    number += BigInt(high) * BigInt::power2(64);
-  const bool negative = width > 64 ? (high >> 63) : (value >> (width - 1));
-  if (is_signed(kind) && negative)
+  if (is_signed(kind) && number >= BigInt::power2(width - 1))
     number -= BigInt::power2(width);
   const expr2tc result = constant_int2tc(t, number);
   if (kind == rust_typet::char_)
