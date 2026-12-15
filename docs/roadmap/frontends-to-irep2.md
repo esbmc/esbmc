@@ -6599,3 +6599,17 @@ Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the six `m
 check not met, so no test was added: negating the float test leaves all of them green. Not run: SV-COMP, Bitwuzla,
 the full python label, ctest on the python label (it timed out in this container), `--goto-functions-only` diff,
 clang-format 23 (local is 18; touched lines are clean).
+
+## 191. The Python unary and truthiness scalar tests read the IREP2 type (2026-12-15)
+
+`unary_numeric_type` (float operand of unary `+`/`-`) and `python_converter::build_emptiness_check` (the two bool tests
+that decide whether a string truth value is negated) in `converter_unop.cpp` now read `is_floatbv_type` and
+`is_bool_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails every
+test, as the legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla or cvc5): unit tests 1063/1063; the 310 `regression/python` tests matching
+`unary|usub|neg|truth|invert|not` pass, and `object-empty-not-found` fails because it pins `--bitwuzla`. Mutation checks:
+inverting the float test fails `unary_call_operand`; inverting the first bool test fails `github_8713_str_literal_truth`,
+`github_8713_str_literal_truth_fail` and `dict_empty_store_expr`, so no test was added. `complex_pow_float_exponent`
+(THOROUGH, `--fp2bv`) was killed by the container's memory limit under Z3 and is not a result. Not run: SV-COMP,
+Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
