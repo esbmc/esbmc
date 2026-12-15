@@ -229,12 +229,6 @@ exprt complex_handler::complex_exp(
 // Numeric normalisation helpers
 // -----------------------------------------------------------------------
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 static bool is_real_numeric_type(const type2tc &t)
 {
   return is_floatbv_type(t) || is_signedbv_type(t) || is_unsignedbv_type(t) ||
@@ -290,7 +284,7 @@ exprt complex_handler::promote_int_arith_to_double(
     return input_expr;
 
   const typet &expr_type = input_expr.type();
-  if (!is_real_numeric_type(scalar_probe_type(expr_type)))
+  if (!is_real_numeric_type(python_expr::scalar_probe_type(expr_type)))
     return input_expr;
 
   return python_expr::build_plain_typecast(input_expr, dt);
@@ -303,7 +297,7 @@ exprt complex_handler::normalize_numeric_expr(const exprt &value) const
   if (is_complex_type(value.type()))
     return value;
 
-  const type2tc value_type = scalar_probe_type(value.type());
+  const type2tc value_type = python_expr::scalar_probe_type(value.type());
   if (
     is_signedbv_type(value_type) || is_unsignedbv_type(value_type) ||
     is_bool_type(value_type))
@@ -397,7 +391,7 @@ exprt complex_handler::handle_binary_op(
     const typet &t = e.type();
     if (is_complex_type(t))
       return "complex";
-    const type2tc t2 = scalar_probe_type(t);
+    const type2tc t2 = python_expr::scalar_probe_type(t);
     if (is_bool_type(t2))
       return "bool";
     if (is_floatbv_type(t2))
@@ -417,7 +411,7 @@ exprt complex_handler::handle_binary_op(
   };
 
   auto is_real_numeric = [](const typet &t) -> bool {
-    return is_real_numeric_type(scalar_probe_type(t));
+    return is_real_numeric_type(python_expr::scalar_probe_type(t));
   };
 
   auto is_compatible_numeric = [&](const exprt &e) -> bool {

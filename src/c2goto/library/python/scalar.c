@@ -58,6 +58,16 @@ __ESBMC_HIDE:;
   return copied;
 }
 
+// Copies a float into storage of its own type: a byte-level copy reads the
+// double as an integer, which --ir cannot undo (the float comes back unknown).
+void *__python_scalar_double_copy(double value)
+{
+__ESBMC_HIDE:;
+  double *copied = __ESBMC_alloca(sizeof(double));
+  *copied = value;
+  return copied;
+}
+
 // Three-way compares (-1/0/1) of numbers, giving 2 when a NaN leaves them
 // unordered. An int, a bool and a float all compare by value, as in CPython.
 static inline int __python_scalar_cmp_float_float(double a, double b)

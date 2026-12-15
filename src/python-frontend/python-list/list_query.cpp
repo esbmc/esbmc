@@ -56,12 +56,6 @@ python_list::list_eq_target python_list::select_list_eq(
      th.tagged_scalar_type_id(double_type())}};
 }
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 static bool is_int_or_float_type(const type2tc &t)
 {
   return is_signedbv_type(t) || is_unsignedbv_type(t) || is_floatbv_type(t);
