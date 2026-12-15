@@ -53,7 +53,8 @@ limitations.
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
 | slice equality on tuple and struct elements (`PartialEq` per element) | core's `SlicePartialEq` MIR: a loop reading both slices through `Offset` pointers | supported | `slice_eq_tuple_*` | each read is a dereference symex checks |
-| array equality (`==`, `!=` on `[T; N]`, between arrays and slices, `assert_eq!` on arrays) | | in progress (this PR) | | |
+| array equality (`==`, `!=`, `assert_eq!`/`assert_ne!` on `[T; N]` of integers, `bool` or `char`; between arrays and slices; references to arrays) | core's `SpecArrayEq` MIR; its transmute of `&[U; N]` to `&[T; N]` (the same type) is a copy; the `raw_eq` intrinsic on two `&[T; N]` unsizes each to a `&[T]` temporary (`constant_struct2t{&(*a)[0], N}`) and reuses the slice equality loop; `[T; N] == [U]` goes through core's `as_array` | supported | `array_eq_*`, `array_ne_fail`, `array_slice_eq_*` | `raw_eq` compares bytes, which for integers, `bool` and `char` is value equality; `raw_eq` on any other type is rejected; float arrays never reach it (core compares them as slices, `NaN != NaN`), and were already supported |
+| equality of nested arrays (`[[T; M]; N]`) | none | rejected | `unsupported_array_eq_nested` | `unsupported Rust call` at `raw_eq` in `array/equality.rs`; the element compare would be an array `equality2t` |
 | slice equality on array or slice elements, slice ordering (`<`, `cmp`) | none | rejected | `unsupported_slice_eq_array` | `unsupported Rust call` / `expression` in core's `slice/cmp.rs` |
 | `str` ordering (`<`, `cmp`), range slicing (`&s[1..]`), `chars`/`bytes` iteration | none | rejected | `unsupported_str_range` | core's slice comparison and range indexing go through raw pointers: `unsupported Rust local type` / `call` in core |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
@@ -789,6 +790,32 @@ outcome. The increment was taken ahead of larger rows (`dyn` of core traits,
 `Vec`, `String`) because range slicing is a core construct that the subslice
 increment named as the next blocker and that fits one run.
 
+The array equality increment (item 36 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 2 at a time; master (`e668a17da`, range slicing and immutable
+statics merged) against this PR, with only the driver library swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 134 (16.9%) | 141 (17.8%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 137 (17.3%) | 130 (16.4%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Array/array_64`, `Slice/const_subslice/{check_slice_pattern,
+check_split_at,check_split_at_prefix,check_split_first,check_wide_split_at}`
+and `SubSlice/subarray_pattern/subarray_middle`: all 7 master harnesses
+rejected in `array/equality.rs`. No other harness changes outcome. This
+PR's 130 frontend rejections by first diagnostic: crate-local types 23
+(atomics, `Vec`, `String`, `Box<dyn>` of core traits), crate calls 19,
+core's `NonNull` 10 (slice iteration, claimed by #12156), std float methods
+18, alloc macros (`vec![]`, `format!`) 13, unsize coercions 7, `println!` 5,
+constants 4, raw pointer operations 4, float `%` 3, the rest 1-3 each. The
+increment was taken ahead of larger rows (`dyn` of core traits, `Vec`,
+`String`) because array equality was master's largest unclaimed core
+rejection site that fits one run.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -1187,6 +1214,26 @@ changed line were each reported as disagreements.
     and end in the `slice_index_fail` call changes the message of all four
     out-of-range fixtures. Kani suite matches rise from 125 to 130 of 791.
 
+36. Array equality: core's `PartialEq` for `[T; N]` calls `SpecArrayEq`,
+    whose specialisation for bytewise-comparable elements (integers, `bool`,
+    `char`) transmutes `&[U; N]` to `&[T; N]` and calls the `raw_eq`
+    intrinsic. A transmute between identical types is now a copy, and
+    `raw_eq` on references to arrays of those elements is the slice equality
+    terminator on two `&[T]` temporaries unsized from the references, so the
+    C++ side is unchanged. Arrays and slices compare through core's
+    `as_array`; float arrays already went through slice equality. Nested
+    arrays reach `raw_eq` with array elements and are rejected. `const` and
+    `static` arrays compare as operands too (`array_eq_pass`). No IREP2
+    extension. Lowered body of `SpecArrayEq<u16, 4>::spec_eq`:
+    `_3=b; const#4={ .data=&(*a)[0], .len=4 }; const#5={ .data=&(*_3)[0], .len=4 }`,
+    then the slice loop. Fixtures 313/313 under Bitwuzla and 313/313 under
+    Z3. New verdict fixtures: native 5/5 agree (Bitwuzla and Z3
+    counterexamples; `array_slice_eq_pass` exhaustive over `u8`), Kani 0.68.0
+    5/5 agree. Mutations: comparing the left operand with itself makes
+    `array_eq_last_fail` read SUCCESSFUL; an initial result of false makes
+    `array_ne_fail` and `array_slice_eq_fail` read SUCCESSFUL. Kani suite
+    matches rise from 134 to 141 of 791.
+
 ## Open limitations
 
 - `Result::expect` and `Option::expect` report a message held in a
@@ -1246,6 +1293,9 @@ changed line were each reported as disagreements.
   `&dyn Debug`). MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
+- Equality of nested arrays (`[[T; M]; N]`) and of slices of arrays is
+  rejected: core compares them bytewise (`raw_eq`, `compare_bytes`) on
+  array elements.
 - Slices exist only as borrows of arrays and constants and as subslice
   patterns and range slices of them: slice methods reaching `NonNull`
   (`iter`), `split_at` (a call in core's `uint_macros.rs`) and
