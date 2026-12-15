@@ -216,6 +216,10 @@ private:
   size_t type_index(size_t value) const;
   rust_typet kind(size_t type) const;
   std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
+  expr2tc subslice(
+    const expr2tc &base,
+    size_t type,
+    const rust_projectiont &element) const;
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
@@ -241,7 +245,7 @@ private:
     const std::string &id,
     const type2tc &type,
     const expr2tc &value);
-  void add_allocation_arrays();
+  std::vector<expr2tc> add_allocation_arrays();
   expr2tc malloc_function();
 };
 
@@ -356,7 +360,7 @@ void convertert::declare_types()
     if (info.fields.size != info.field_names.size)
       invalid("field name count mismatch");
     if (
-      enumeration && (info.fields.size < 2 ||
+      enumeration && (info.fields.size < 1 ||
                       info.discriminants.size + 1 != info.fields.size ||
                       !is_integer(kind(index(info.fields.data[0], i)))))
       invalid("malformed enum");
@@ -449,6 +453,10 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
               size_type2(),
               BigInt(info.length - index(element.value, info.length + 1)));
       break;
+    case rust_projection_kindt::subslice:
+      result = subslice(result, type, element);
+      type = element.type;
+      continue;
     default:
       invalid("unknown projection");
     }
@@ -465,6 +473,45 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
     result = index2tc(types[type], result, offset);
   }
   return {result, type};
+}
+
+// A subarray is the array of its length at the address of its first element;
+// a subslice is a slice of the same data. rustc checks a slice's length
+// before a pattern takes a subslice of it.
+expr2tc convertert::subslice(
+  const expr2tc &base,
+  size_t type,
+  const rust_projectiont &element) const
+{
+  const auto &info = mir.types.data[type];
+  const size_t result = type_index(element.type);
+  const auto &result_info = mir.types.data[result];
+  const expr2tc from = constant_int2tc(size_type2(), BigInt(element.value));
+  if (info.kind == rust_typet::slice && result == type)
+  {
+    const type2tc &data_type = to_struct_type(types[type]).members[0];
+    return constant_struct2tc(
+      types[type],
+      std::vector<expr2tc>{
+        add2tc(data_type, member2tc(data_type, base, "data"), from),
+        sub2tc(
+          size_type2(),
+          member2tc(size_type2(), base, "len"),
+          constant_int2tc(
+            size_type2(), BigInt(element.value) + BigInt(element.to)))});
+  }
+  if (
+    info.kind != rust_typet::array || result_info.kind != rust_typet::array ||
+    result_info.pointee != info.pointee || element.value > element.to ||
+    element.to > info.length ||
+    result_info.length != element.to - element.value)
+    invalid("malformed subslice");
+  const type2tc &element_type = types[info.pointee];
+  return dereference2tc(
+    types[result],
+    typecast2tc(
+      pointer_type2tc(types[result]),
+      address_of2tc(element_type, index2tc(element_type, base, from))));
 }
 
 expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
@@ -1327,9 +1374,12 @@ expr2tc convertert::malloc_function()
 }
 
 // Symbolic execution reads these when a dereference may hit an invalid
-// pointer, as with references havocked by the k-induction step.
-void convertert::add_allocation_arrays()
+// pointer, as with references havocked by the k-induction step. The returned
+// assignments zero them at entry, as the C frontend's static initialisation
+// does; left free, they let a stack object look dynamic and freed.
+std::vector<expr2tc> convertert::add_allocation_arrays()
 {
+  std::vector<expr2tc> init;
   const type2tc flags = array_type2tc(get_bool_type(), expr2tc(), true);
   const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
   for (const auto &[name, array] :
@@ -1346,9 +1396,12 @@ void convertert::add_allocation_arrays()
     symbol.static_lifetime = true;
     symbol.set_type(array);
     symbol.set_value(gen_zero(array, true));
+    init.push_back(
+      code_assign2tc(symbol2tc(array, symbol.id), gen_zero(array, true)));
     if (context.move(symbol))
       invalid("duplicate allocation array");
   }
+  return init;
 }
 
 void convertert::declare(const rust_functiont &input)
@@ -1389,11 +1442,15 @@ void convertert::function(size_t which)
     const size_t type = type_index(local.type);
     if (kind(type) == rust_typet::slice)
       invalid("unsized local");
-    // Only a non-parameter local (is_static 0 or 1) can be static.
-    if (local.is_static > (i > input.arg_count))
+    // Only a non-parameter local (is_static 0 to 2) can be static.
+    if (local.is_static > 2 * (i > input.arg_count))
       invalid("invalid static local");
     const auto &local_type = types[type];
-    const auto id = local_id(function_id, i, name);
+    // A static item (2) is one global, declared by each function using it;
+    // the driver gives it one type.
+    const bool global = local.is_static == 2;
+    const auto id =
+      global ? "rust::static::" + name : local_id(function_id, i, name);
     symbolt symbol;
     symbol.id = id;
     symbol.name = name.empty() ? id : name;
@@ -1402,11 +1459,11 @@ void convertert::function(size_t which)
     symbol.lvalue = true;
     symbol.is_parameter = i >= 1 && i <= input.arg_count;
     // Assigned the borrowed constant before each borrow.
-    symbol.static_lifetime = local.is_static;
+    symbol.static_lifetime = local.is_static != 0;
     symbol.set_type(local_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
-    if (context.move(symbol))
+    if (context.move(symbol) && !global)
       invalid("duplicate local symbol");
     locals.push_back({type, symbol2tc(local_type, id)});
     // Symbolic execution declares parameters when it binds the arguments.
@@ -1439,16 +1496,16 @@ void convertert::convert()
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)
     function(i);
-  add_allocation_arrays();
+  std::vector<expr2tc> entry = add_allocation_arrays();
+  entry.push_back(code_function_call2tc(
+    expr2tc(),
+    symbol2tc(signatures.front(), ids.front()),
+    std::vector<expr2tc>()));
   add_function_symbol(
     "__ESBMC_main",
     code_type2tc(
       std::vector<type2tc>(), get_empty_type(), std::vector<irep_idt>(), false),
-    code_block2tc(
-      std::vector<expr2tc>{code_function_call2tc(
-        expr2tc(),
-        symbol2tc(signatures.front(), ids.front()),
-        std::vector<expr2tc>())}));
+    code_block2tc(entry));
 }
 } // namespace
 
