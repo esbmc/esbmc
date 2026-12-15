@@ -168,8 +168,9 @@ struct rust_operandt
   rust_slicet<rust_projectiont> projection;
 };
 
-// type indexes rust_mirt::types. A static local holds a borrowed constant
-// and outlives the function.
+// type indexes rust_mirt::types. A static local (is_static 1) holds a
+// borrowed constant and outlives the function; is_static 2 is the static
+// item named `name`, one global shared by every function.
 struct rust_localt
 {
   size_t type;
