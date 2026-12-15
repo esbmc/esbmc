@@ -102,7 +102,7 @@ enum class rust_opt : uint32_t
   // Whether the slices arg and args[0] of scalars are equal; args[1] is a
   // usize local for the loop index.
   slice_eq = 53,
-  // As a statement: lhs if operands[0] holds, otherwise rhs.
+  // A statement assigning lhs if operands[0] holds, otherwise rhs.
   select = 54
 };
 

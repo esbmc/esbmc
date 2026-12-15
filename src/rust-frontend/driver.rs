@@ -1211,7 +1211,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         (fresh(self.tcx.types.bool)?, fresh(self.tcx.types.bool)?);
                     statements.extend([
                         assign(Op::Eq, equal, old, value(0)?),
-                        assign(Op::Nondet, spurious, unit, unit),
+                        assign(
+                            Op::Nondet,
+                            spurious,
+                            FfiOperand {
+                                ty: Type::Boolean,
+                                ..unit
+                            },
+                            unit,
+                        ),
                         assign(Op::BitAnd, ok, equal, spurious),
                     ]);
                 }

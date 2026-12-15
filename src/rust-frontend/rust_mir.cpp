@@ -131,11 +131,14 @@ expr2tc valid_char(const expr2tc &value)
 
 // An integer or float becomes a float rounded to nearest, ties to even. A
 // float becomes an integer truncated toward zero and saturated: NaN is 0 and
-// values beyond the range are MIN or MAX.
+// values beyond the range are MIN or MAX. A raw slice pointer becomes the
+// address of its data.
 expr2tc cast(const type2tc &to, const expr2tc &from)
 {
   if (is_floatbv_type(to))
     return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
+  if (is_struct_type(from))
+    return typecast2tc(to, member2tc(to, from, "data"));
   if (!is_floatbv_type(from))
     return typecast2tc(to, from);
   const unsigned width = to->get_width();
@@ -879,18 +882,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     const rust_typet to = this->kind(destination);
     // The driver casts a thin raw pointer only to another or to its address,
     // and a raw slice pointer only to the thin pointer to its data.
-    if (is_pointer_type(lhs))
-      return {typecast2tc(types[destination], lhs), to};
-    if (kind == reference && is_struct_type(lhs))
-    {
-      const auto &slice = to_struct_type(lhs->type);
-      if (slice.member_names.front() != "data")
-        invalid("unsupported cast");
-      return {
-        typecast2tc(
-          types[destination], member2tc(slice.members.front(), lhs, "data")),
-        to};
-    }
+    if (kind == reference)
+      return {cast(types[destination], lhs), to};
     if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
     return {cast(type(to), lhs), to};
@@ -905,21 +898,6 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return unary(value.op, lhs, kind);
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
-  case rust_opt::select:
-  {
-    validate_slice(value.operands);
-    if (value.operands.size != 1 || kind != rhs_kind || lhs->type != rhs->type)
-      break;
-    const auto [condition, condition_kind] = operand(value.operands.data[0]);
-    if (condition_kind != boolean)
-      break;
-    return {if2tc(lhs->type, condition, lhs, rhs), kind};
-  }
-  // A spurious failure of a weak compare-exchange.
-  case rust_opt::nondet:
-    if (this->kind(destination) != boolean)
-      break;
-    return {gen_nondet(get_bool_type()), boolean};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -959,11 +937,15 @@ void convertert::branch(size_t destination, const expr2tc &guard, size_t line)
     is_true(guard) ? jump : code_ifthenelse2tc(guard, jump, expr2tc(), loc));
 }
 
-// The wrapping operation underlying a checked, unchecked or saturating one.
+// The wrapping operation underlying a checked, unchecked or saturating one;
+// a select or nondet statement starts from its lhs.
 rust_opt wrapping(rust_opt op)
 {
   switch (op)
   {
+  case rust_opt::select:
+  case rust_opt::nondet:
+    return rust_opt::use;
   case rust_opt::checked_add:
   case rust_opt::unchecked_add:
   case rust_opt::saturating_add:
@@ -1056,6 +1038,21 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
     break;
+  // A spurious failure of a weak compare-exchange; lhs is a bool.
+  case rust_opt::nondet:
+    rhs = gen_nondet(rhs->type);
+    break;
+  case rust_opt::select:
+  {
+    validate_slice(object.operands);
+    const expr2tc otherwise = operand(object.rhs).first;
+    if (object.operands.size != 1 || otherwise->type != rhs->type)
+      invalid("malformed select");
+    const expr2tc condition = operand(object.operands.data[0]).first;
+    rhs =
+      if2tc(rhs->type, typecast2tc(get_bool_type(), condition), rhs, otherwise);
+    break;
+  }
   case rust_opt::saturating_add:
   case rust_opt::saturating_sub:
     rhs = if2tc(
