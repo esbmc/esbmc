@@ -56,6 +56,7 @@ FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?
 CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
+CLEANUP_ABORT = "panic in a destructor during cleanup"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -76,6 +77,8 @@ KANI_UNWIND = {
     "box_recursion_pass": 5,
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
+    "box_dyn_pass": 4,
+    "option_expect_fail": 4,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -303,7 +306,9 @@ class Fixture:
         if msg == FORGOTTEN:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
-        elif status != 101 or not panic:
+        # ESBMC compiles with -Cpanic=abort, so the first panic ends the run;
+        # natively, a destructor panicking while that panic unwinds aborts.
+        elif not panic or (status != 101 and CLEANUP_ABORT not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]

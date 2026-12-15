@@ -719,7 +719,7 @@ loop reads ([#10825](https://github.com/esbmc/esbmc/pull/10825)).
 ## Splitting struct variables into fields
 
 Writing one field of a struct normally makes a new value of the whole struct.
-Two opt-in options avoid that for structs whose address is never taken
+Two mechanisms avoid that for structs whose address is never taken
 ([#7521](https://github.com/esbmc/esbmc/issues/7521)):
 
 - `--scalarize-structs` is a GOTO pass that gives each field of such a struct
@@ -727,11 +727,14 @@ Two opt-in options avoid that for structs whose address is never taken
   extern, a call result, or a variable assigned an expression that reads it or
   has another type keeps its struct. The pass does nothing on a program that
   may create threads ([#10527](https://github.com/esbmc/esbmc/pull/10527)).
-- `--field-sensitive-ssa` (experimental) does the same inside symbolic
-  execution, giving each field of a local, parameter or return slot its own SSA
-  name. It is ignored, with a warning, for programs that may create threads and
-  under `--all-witnesses` and the test-generation options, and it has no effect
-  under `--stack-limit` or `--total-stack-limit`
+- Field-sensitive SSA does the same inside symbolic execution, giving each
+  field of a local, parameter or return slot its own SSA name. It is on by
+  default ([#11957](https://github.com/esbmc/esbmc/pull/11957));
+  `--no-field-sensitive-ssa` turns it off. It does not apply to programs that
+  may create threads, under `--all-witnesses` or the test-generation options,
+  or under `--stack-limit` or `--total-stack-limit`. Giving
+  `--field-sensitive-ssa` explicitly prints a warning when one of the first
+  three cases makes it ineffective
   ([#10778](https://github.com/esbmc/esbmc/pull/10778)).
 
 ## Selecting the floating-point rounding mode

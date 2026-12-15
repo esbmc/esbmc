@@ -79,6 +79,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_settype",
     "sem_init",
     "sem_destroy",
+    "sem_getvalue",
     "sem_post",
     "sem_trywait",
     "sem_timedwait",

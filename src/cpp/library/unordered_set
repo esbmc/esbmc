@@ -371,9 +371,9 @@ public:
     
     // Clear all elements
     void clear() noexcept {
-        size_ = 0;
-        erased_ = 0;
-        dead_ = 0;
+        // Mark every slot erased, so an iterator taken earlier fails its check.
+        dead_ = size_ == MAX_SIZE ? ~0ULL : (1ULL << size_) - 1;
+        erased_ = size_;
     }
 
     // Lookup operations
@@ -625,7 +625,10 @@ public:
         return removed;
     }
 
-    void clear() { size_ = 0; erased_ = 0; dead_ = 0; }
+    void clear() {
+        dead_ = size_ == MAX_SIZE ? ~0ULL : (1ULL << size_) - 1;
+        erased_ = size_;
+    }
 
     iterator find(const key_type& key) const {
         size_type idx = find_index(key);

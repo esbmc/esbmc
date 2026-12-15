@@ -10,9 +10,9 @@ arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
 `mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
+and subslice patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
-constants, `assert_eq!` and `assert_ne!`, formatted panic messages
+constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
 reported with each placeholder as `{}`), and calls to free functions,
 `impl` methods and trait default methods of the same crate, generic ones
@@ -22,17 +22,20 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
-`Option` methods), once per call site, and `&dyn Trait` calls on crate-local
-traits, `Box<T>` of types without drop glue (allocation, dereference,
-drop), single-threaded atomics (`AtomicBool` and the integer atomics:
+`Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
+traits, `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
+crate-local traits on types without drop glue (dynamic calls, drop), drop glue (boxes inside
+`Option`, structs, enums, tuples and arrays, user `Drop` impls), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-creating raw pointers (`&raw const`);
+creating raw pointers (`&raw const`), and `for` loops over integer and
+`char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
+checks enabled;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
-functions without exported MIR, polymorphic recursion, dropping a
-value with drop glue, diverging user calls, references to statics,
-subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `Box<dyn Trait>` and `Box<[T]>`, comparing raw
+functions without exported MIR, polymorphic recursion, diverging user
+calls, statics with interior mutability,
+range slicing, `str` comparison, closures coerced to `fn`, `fn`
+pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, comparing raw
 pointers, threads, unsafe code, and other uses of
 `fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
@@ -71,8 +74,8 @@ done
 
 The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
 solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
-`x` and `y` must sum to 42; no particular pair is required. The constant holding a
-reference must be rejected by the frontend, malformed source must produce a compiler diagnostic
+`x` and `y` must sum to 42; no particular pair is required. The atomic static
+must be rejected by the frontend, malformed source must produce a compiler diagnostic
 without a verification verdict, and the successful loop must report an
 inductive-step solution rather than finish unwinding.
 

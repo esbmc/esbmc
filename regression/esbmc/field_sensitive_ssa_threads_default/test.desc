@@ -1,0 +1,5 @@
+CORE
+main.c
+
+\A(?![\s\S]*field-sensitive-ssa is ignored)[\s\S]*\Z
+^VERIFICATION SUCCESSFUL$
