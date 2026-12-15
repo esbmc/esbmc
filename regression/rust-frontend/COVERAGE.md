@@ -62,7 +62,7 @@ limitations.
 | closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`), calls through a pointer to a diverging fn | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant`, `unsupported_diverging_fn_pointer` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant` / `diverging call`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
-| `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | core's MIR for it inlines the `fmt::Argument` constructors of its formatted `assert!`: `unsupported Rust local type` at `fmt::rt::ArgumentType` in core |
+| `Ord::clamp` | core's MIR inlines the `fmt::Argument` constructors of its formatted `assert!(min <= max)`. They only shape the panic message, so the `ArgumentType` aggregate, the `fmt` fn pointer (and its reify and transmute), the `NonNull<()>` made from `&T` and the `NonNull<u8>` template transmute are panic-metadata, not lowered | supported (this PR) | `ord_clamp_pass`, `ord_clamp_fail`, `ord_clamp_bounds_fail` | the `min > max` assert is lowered (message has each placeholder as `{}`); Kani not run, native oracle agrees |
 | std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...) | none | rejected | `unsupported_slice_eq_array` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
 | `Box<dyn Trait>` on crate-local traits whose concrete types have no drop glue: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop is `code_free2t` of `data` | supported | `box_dyn_*`, `unsupported_box_dyn`, `unsupported_box_dyn_generic` | the drop runs no drop glue, so a concrete type with drop glue is rejected at the coercion (`unsupported Rust Box<dyn> of a type with drop glue`); the check runs on the monomorphised body, so generic coercions are covered; a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
@@ -1227,8 +1227,7 @@ changed line were each reported as disagreements.
   unsupported. `&str` ordering, `str` range slicing (`str_index_overflow_fail`
   and the char-boundary panics) and slice and `str` iteration (core's
   `NonNull` code) are rejected.
-  `Ord::clamp` is rejected at the inlined `fmt::Argument` constructors of its
-  formatted `assert!` (`unsupported_ord_clamp`). Float
+  `Ord::clamp` is supported (see the ordering row). Float
   methods without an exactly specified result (`sin`, `exp`, `powi`, ...),
   `min`/`max` and `to_bits` are rejected. A NaN's bit pattern is unspecified
   in ESBMC, which matters once `to_bits` or a transmute is supported.
@@ -1282,8 +1281,8 @@ changed line were each reported as disagreements.
 - A formatted panic reports its template with `{}` for each placeholder, not
   the formatted values; the `Display`/`Debug` impls are never lowered. Other
   consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
-  bodies whose exported MIR inlines the `fmt::Argument` constructors
-  (`Ord::clamp`) are rejected.
+  bodies whose exported MIR inlines other `fmt::Argument` constructors
+  are rejected.
 - `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`
   covers only crate-local traits whose concrete types have no drop glue.
   `Box<dyn>` of core/std traits, `Box<[T]>` and
@@ -1303,3 +1302,16 @@ changed line were each reported as disagreements.
 - The oracle samples wide nondet values (boundaries, source literals,
   random); for those fixtures it is evidence, not a proof. Fixtures with no
   `test.desc` verdict are not checked.
+
+## `Ord::clamp` increment (formatted-assert metadata in core bodies)
+
+`Ord::clamp` on integers, `char` and other scalars no longer stops at
+`fmt::rt::ArgumentType`. The new fixtures replace `unsupported_ord_clamp`:
+`ord_clamp_pass` (symbolic bounds, `lo <= hi` assumed; result in range and
+equal to `a`, `lo` or `hi`), `ord_clamp_fail` (`min > max` reachable, reported
+at the inlined `assert!` with its message), `ord_clamp_bounds_fail` (wrong
+claim on the result). Environment of this run: Z3 only (Bitwuzla's CaDiCaL
+download is blocked), LLVM 20, Kani not run. All 309 Rust fixtures pass under
+`--z3`; the three new ones agree with the native oracle (10343 runs for the
+passing one; both failing ones panic at the reported line with the same
+message). The Kani column was not re-measured in this run.

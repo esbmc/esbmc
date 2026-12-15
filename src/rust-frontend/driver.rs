@@ -696,11 +696,17 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
             tcx.is_lang_item(id, LangItem::FormatArguments)
                 || tcx.is_lang_item(id, LangItem::FormatArgument)
                 || (tcx.crate_name(id.krate).as_str() == "core"
-                    && tcx.item_name(id).as_str() == "AssertKind")
+                    && matches!(tcx.item_name(id).as_str(), "AssertKind" | "ArgumentType"))
                 || ((tcx.is_lang_item(id, LangItem::Option)
                     || tcx.is_diagnostic_item(rustc_span::sym::NonNull, id))
                     && panic_metadata(tcx, args.type_at(0)))
         }
+        // The `fmt` function `fmt::Argument::new` stores beside the value.
+        ty::FnPtr(sig, _) => sig.skip_binder().inputs().last().is_some_and(|a| {
+            matches!(a.kind(), ty::Ref(_, inner, _) if matches!(inner.kind(),
+                ty::Adt(def, _) if tcx.crate_name(def.did().krate).as_str() == "core"
+                    && tcx.item_name(def.did()).as_str() == "Formatter"))
+        }),
         _ => false,
     }
 }
@@ -930,7 +936,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 }
                 Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
                     op = match self.assigned(p)? {
-                        Rvalue::Use(next) => next.clone(),
+                        Rvalue::Use(next) | Rvalue::Cast(CastKind::Transmute, next, _) => {
+                            next.clone()
+                        }
                         Rvalue::Ref(_, _, q)
                             if q.projection.as_slice() == [ProjectionElem::Deref] =>
                         {
@@ -1500,6 +1508,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     projection.extend(std::iter::repeat_n(Projection::Field(0), depth));
                     s.lhs = self.slot(id, projection);
                 }
+            }
+            // `NonNull::from_ref` after erasing the pointee: a thin raw
+            // pointer becomes the `NonNull`'s own pointer field, cast to
+            // the field's type.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if (thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                    || matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
+                        ty::Ref(_, pointee, _) if pointee.is_array()))
+                    && matches!(to.kind(), ty::Adt(def, args)
+                        if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
+                            && thin_pointer(self.tcx,
+                                Ty::new_ptr(self.tcx, args.type_at(0), ty::Mutability::Not))) =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                projection.push(Projection::Field(0));
+                s.dst = self.slot(id, projection);
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
             }
             // `str::as_ptr`: a raw slice pointer's address.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
@@ -2140,7 +2166,18 @@ fn lower<'tcx>(
                             (
                                 AggregateKind::Adt(..),
                                 [template, Operand::Move(q) | Operand::Copy(q)],
-                            ) if read(q).is_some() => ctx.traced_str(template).map(Some),
+                            ) if read(q).is_some() => ctx
+                                .format_message(template)
+                                .or_else(|| ctx.traced_str(template))
+                                .map(Some),
+                            // `ArgumentType::Placeholder`: the erased value and
+                            // its `fmt` function, neither of which shapes the
+                            // message.
+                            (AggregateKind::Adt(id, ..), _)
+                                if tcx.item_name(*id).as_str() == "ArgumentType" =>
+                            {
+                                Some(None)
+                            }
                             // The `fmt::Argument`s of a template.
                             (AggregateKind::Array(_), fields) => fields
                                 .iter()
@@ -2163,6 +2200,21 @@ fn lower<'tcx>(
                             _,
                             to,
                         ) if debug_object(tcx, *to) => Some(None),
+                        // The `fmt` function `fmt::Argument::new` records.
+                        Rvalue::Cast(
+                            CastKind::PointerCoercion(
+                                adjustment::PointerCoercion::ReifyFnPointer(_),
+                                _,
+                            ),
+                            _,
+                            _,
+                        ) => Some(None),
+                        // The same `fmt` function, as an unsafe pointer.
+                        Rvalue::Cast(
+                            CastKind::Transmute,
+                            Operand::Move(q) | Operand::Copy(q),
+                            _,
+                        ) if q.projection.is_empty() && read(q).is_some() => read(q),
                         // The length `from_str` stores in place of arguments.
                         Rvalue::Cast(CastKind::Transmute, o, _)
                             if o.ty(&body.local_decls, tcx) == tcx.types.usize =>
