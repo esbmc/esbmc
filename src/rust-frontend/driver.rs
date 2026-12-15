@@ -2536,7 +2536,7 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     // Intrinsics with a defined result: cold_path does
-                    // nothing, likely and unlikely return their argument,
+                    // nothing, likely, unlikely and black_box return their argument,
                     // is_val_statically_known may always return false,
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
@@ -2553,7 +2553,7 @@ fn lower<'tcx>(
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
                                 (Op::Use, unit, unit)
                             }
-                            ("likely" | "unlikely", [arg]) => {
+                            ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
                             }
                             ("is_val_statically_known", [_]) => {
