@@ -1665,9 +1665,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
             }
-            // Rust compares raw pointers by address; the C++ side compares
-            // thin ones as integer addresses. Wide ones also compare their
-            // metadata.
+            // Rust compares raw pointers by address: a thin one is cast to
+            // the address ESBMC's memory model gives it. A wide one also
+            // compares its metadata.
             Rvalue::BinaryOp(op, pair)
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr()
                     && !(thin_pointer(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx))
@@ -1722,6 +1722,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 };
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
+                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
+                    let usize = self.tcx.types.usize;
+                    let (Some(lhs), Some(rhs)) = (
+                        self.build(usize, 0, Op::Cast, s.lhs),
+                        self.build(usize, 0, Op::Cast, s.rhs),
+                    ) else {
+                        return self.fail(span, "raw pointer operation");
+                    };
+                    (s.lhs, s.rhs) = (lhs, rhs);
+                }
             }
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;

@@ -989,14 +989,6 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   default:
     if (kind != rhs_kind)
       break;
-    // A thin raw pointer comparison (the driver admits no other operation on
-    // pointers) compares addresses, which symex lays out without overlap.
-    if (kind == reference)
-      return arithmetic(
-        value.op,
-        cast(size_type2(), lhs),
-        cast(size_type2(), rhs),
-        rust_typet::u64);
     if (kind == boolean)
       return {logical(value.op, lhs, rhs), boolean};
     if (is_integer(kind))
@@ -1131,8 +1123,6 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::offset_from:
   {
     const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
-    if (!is_pointer_type(a) || a->type != b->type)
-      invalid("offset_from of non-pointers");
     auto check = loc;
     check.comment("ptr_offset_from_unsigned of pointers to different objects");
     body.push_back(code_assert2tc(same_object2tc(a, b), check));
@@ -1140,11 +1130,8 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   case rust_opt::offset:
-    if (
-      !is_pointer_type(rhs->type) ||
-      (operand(object.rhs).second != rust_typet::u64 &&
-       operand(object.rhs).second != rust_typet::i64))
-      invalid("offset of a non-pointer or by a non-usize/isize");
+    if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
+      invalid("offset of a non-pointer or by a non-integer");
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
