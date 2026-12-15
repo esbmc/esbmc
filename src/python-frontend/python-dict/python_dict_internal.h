@@ -25,12 +25,6 @@
 #include <functional>
 #include <sstream>
 
-/// A nil type migrates as the empty type, which fails every scalar test.
-inline type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 /// The Constant that statement @p node binds to @p name alone, as in
 /// `name = c` or `name: T = c`, else null.
 inline const nlohmann::json *
