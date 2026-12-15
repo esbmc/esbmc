@@ -1575,8 +1575,9 @@ The two `FloatingPoint/float_remainder.rs` harnesses (`check_f32_rem`,
 resource-limited: they are translated but Z3 does not finish in 60 s. No
 harness gained a match.
 
-Frontend rejections on master by stopping construct (114): float methods in
-std (`exp`, `ln`, ... in `std/src/num/f*.rs`) 18, `fmt::Debug` derive and
-`alloc` macros 7, `Box<[T]>`/`Box<dyn>` locals 6, `println!` 5, `powf`/`powi`
-3, raw pointer `wrapping_add` 3, `mem` size/niche 2, `dyn` unsize coercions
-and upcasts 8, `Vec` 7, 128-bit integers 5, the rest 1-2 each.
+Frontend rejections on master (114) by the first message: calls into std
+float methods (`exp`, `ln`, ...) 18, `alloc` macro code (`derive(Debug)`,
+`vec!`) 13, `println!` 5, `Vec` methods 7, unsize coercions 7, `powf`/`powi`
+3, raw pointer `wrapping_add` 3, 128-bit integers 4, the rest 1-2 each. These
+are the stopping messages of the first rejected construct, not a per-feature
+count.
