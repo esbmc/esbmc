@@ -6558,3 +6558,16 @@ fail (the run was cut at 540 s after 215 of 560, so the rest were not run). Muta
 fails `string-repetition`, `string-repetition-edge`, `string-repeat-fresh-target` and `github_10535_repeat_fail`, so no
 test was added. The symbol-value test was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full python label,
 `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 188. The string builder character tests read the IREP2 type (2026-12-15)
+
+`string_builder::extract_string_chars` and `ensure_null_terminated_string` test whether a single character operand is a
+signed or unsigned bit-vector, and decode a constant character with `binary2integer(value, is_signed)`. The tests and
+the signedness flags now read `is_signedbv_type` and `is_unsignedbv_type` of `python_expr::scalar_probe_type`: the same
+type ids. A nil type migrates as the empty type and fails both, as the legacy nil did.
+
+Evidence, Z3 only: unit tests 1063/1063; the 429 `regression/python/string*` tests pass. Mutation check not met:
+inverting the two single-character tests left the first 93 `python/string*` tests passing (the run was stopped there),
+and probes with `strip`, `startswith`, `endswith` and `find` on one-character arguments still verified, so no test was
+added; the signedness flags are unobservable for the reason in §184. Not run: SV-COMP, Bitwuzla, the rest of the mutated
+run, `--goto-functions-only` diff, clang-format 23 (local is 18).
