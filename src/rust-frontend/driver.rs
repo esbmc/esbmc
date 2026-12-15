@@ -1241,19 +1241,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 else {
                     return self.fail(span, "unsize coercion");
                 };
+                // Joining `if` and `match` arms coerces between equal types.
                 if from == *to {
                     s.op = Op::Use;
                     s.lhs = self.operand(&Operand::Copy(*p))?;
                     return Ok(s);
                 }
                 let env = ty::TypingEnv::fully_monomorphized();
-                if concrete.needs_drop(self.tcx, env) {
-                    return self.fail(span, "Box<dyn> of a type with drop glue");
-                }
                 if !concrete.is_sized(self.tcx, env)
                     || self.types.borrow_mut().index(self.tcx, *to).is_none()
                 {
                     return self.fail(span, "unsize coercion");
+                }
+                if concrete.needs_drop(self.tcx, env) {
+                    return self.fail(span, "Box<dyn> of a type with drop glue");
                 }
                 let (id, mut projection) = self.place(*p)?;
                 projection.extend(BOX_POINTER);
@@ -1915,7 +1916,8 @@ fn lower<'tcx>(
             {
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
-                if boxed(tcx, place.ty(&body.local_decls, tcx).ty).is_some_and(|t| t.is_trait()) {
+                let boxed_dyn = place.ty(&body.local_decls, tcx).ty.boxed_ty();
+                if boxed_dyn.is_some_and(|t| t.is_trait()) {
                     projection.extend([Projection::Deref, Projection::Field(0)]);
                 }
                 t.op = Op::Free;

@@ -23,14 +23,14 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods), once per call site, and `&dyn Trait` calls on crate-local
-traits, and `Box<T>` of types without drop glue (allocation, dereference,
-drop);
+traits, and `Box<T>` and `Box<dyn Trait>` of types without drop glue
+(allocation, dereference, dynamic calls, drop);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, dropping a
 value with drop glue, diverging user calls, references to statics,
 subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `Box<dyn Trait>` and `Box<[T]>`, creating or comparing
+pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, creating or comparing
 raw pointers, unsafe code, and other uses of
 `fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
