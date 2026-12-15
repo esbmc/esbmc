@@ -1395,11 +1395,21 @@ void convertert::function(size_t which)
     const size_t type = type_index(local.type);
     if (kind(type) == rust_typet::slice)
       invalid("unsized local");
-    // Only a non-parameter local (is_static 0 or 1) can be static.
-    if (local.is_static > (i > input.arg_count))
+    // Only a non-parameter local can be static.
+    if (local.is_static > 2 || (local.is_static && i <= input.arg_count))
       invalid("invalid static local");
     const auto &local_type = types[type];
-    const auto id = local_id(function_id, i, name);
+    // A static item (2) is one global, declared by each function using it.
+    const auto id = local.is_static == 2 ? "rust::static::" + name
+                                         : local_id(function_id, i, name);
+    if (local.is_static == 2)
+      if (const symbolt *global = context.find_symbol(id))
+      {
+        if (global->get_type2() != local_type)
+          invalid("static " + name + " has two types");
+        locals.push_back({type, symbol2tc(local_type, id)});
+        continue;
+      }
     symbolt symbol;
     symbol.id = id;
     symbol.name = name.empty() ? id : name;
@@ -1408,7 +1418,7 @@ void convertert::function(size_t which)
     symbol.lvalue = true;
     symbol.is_parameter = i >= 1 && i <= input.arg_count;
     // Assigned the borrowed constant before each borrow.
-    symbol.static_lifetime = local.is_static;
+    symbol.static_lifetime = local.is_static != 0;
     symbol.set_type(local_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
