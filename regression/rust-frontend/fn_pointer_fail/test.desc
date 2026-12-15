@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 21 function rust::main$
+^\s+assertion failed: run\(f, x, 1\) >= x$
+^VERIFICATION FAILED$

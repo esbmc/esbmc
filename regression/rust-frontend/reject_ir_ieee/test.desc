@@ -1,0 +1,5 @@
+CORE
+main.rs
+--ir-ieee
+Rust does not support option ir-ieee
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

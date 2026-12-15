@@ -1,0 +1,14 @@
+CORE
+main.c
+--ir-ieee --z3 --multi-property
+^  FAILED .* line +13  x - x$
+^  FAILED .* line +14  x \+ -x$
+^  FAILED .* line +15  -0 \+ -0$
+^  FAILED .* line +16  \+0 \+ -0$
+^  FAILED .* line +17  \+0 \+ \+0$
+^  FAILED .* line +18  -0 - \+0$
+^  FAILED .* line +19  \+0 - \+0$
+^  FAILED .* line +20  fma\(\+0, -1, \+0\)$
+^  FAILED .* line +21  fma\(-0, 1, -0\)$
+^  FAILED .* line +22  fma\(x, 1, -x\)$
+^VERIFICATION FAILED$

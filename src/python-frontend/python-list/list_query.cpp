@@ -56,6 +56,11 @@ python_list::list_eq_target python_list::select_list_eq(
      th.tagged_scalar_type_id(double_type())}};
 }
 
+static bool is_int_or_float_type(const type2tc &t)
+{
+  return is_signedbv_type(t) || is_unsignedbv_type(t) || is_floatbv_type(t);
+}
+
 std::optional<expr2tc> python_list::fast_elem_equality(
   exprt lhs_val,
   exprt rhs_val,
@@ -63,7 +68,7 @@ std::optional<expr2tc> python_list::fast_elem_equality(
   const typet &rhs_type) const
 {
   auto is_numeric = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv();
+    return is_int_or_float_type(scalar_probe_type(t));
   };
   const tuple_handler &tuples = converter_.get_tuple_handler();
   const bool lhs_tuple = tuples.is_tuple_type(lhs_type);
@@ -152,7 +157,8 @@ size_t python_list::eq_float_type_id(
   const element_type_registry::entries *known = lhs ? lhs : rhs;
   const bool may_hold_int =
     !known || std::any_of(known->begin(), known->end(), [](const auto &e) {
-      return e.second.is_signedbv() || e.second.is_unsignedbv();
+      const type2tc t = scalar_probe_type(e.second);
+      return is_signedbv_type(t) || is_unsignedbv_type(t);
     });
   return may_hold_int
            ? std::hash<std::string>{}(th.type_to_string(double_type()))
@@ -399,7 +405,7 @@ exprt python_list::compare(
     const std::string lhs_id = resolve_map_id(lhs_symbol);
     const std::string rhs_id = resolve_map_id(rhs_symbol);
     auto is_numeric = [](const typet &t) {
-      return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv();
+      return is_int_or_float_type(scalar_probe_type(t));
     };
     auto is_bool = [](const typet &t) { return t == bool_type(); };
     // A tuple is stored inline and compares by content, so it can be read out
@@ -441,9 +447,10 @@ exprt python_list::compare(
       {
         const symbolt *elem_sym = converter_.find_symbol(entry.first);
         const typet t = elem_sym ? elem_sym->get_type() : entry.second;
-        if (t.is_floatbv())
+        const type2tc t2 = scalar_probe_type(t);
+        if (is_floatbv_type(t2))
           has_float = true;
-        else if (t.is_signedbv() || t.is_unsignedbv())
+        else if (is_signedbv_type(t2) || is_unsignedbv_type(t2))
           has_int = true;
       }
       return has_int && has_float;

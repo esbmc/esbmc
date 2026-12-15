@@ -165,6 +165,8 @@ public:
   /// tagged return type, or an element of a list mixing strs and numbers
   /// (#8921).
   bool returns_tagged_value(const nlohmann::json &function_node) const;
+  bool
+  returns_divergent_self_attribute(const nlohmann::json &function_node) const;
   /// `n.attr`, `n` bound once in @p function_node to an instance of a module
   /// class whose `attr` holds a str or a number by path.
   bool reads_tagged_attribute(
@@ -272,6 +274,9 @@ private:
 
   /// A fresh, int-typed copy of the int @p value as a tag's `.value`.
   exprt int_payload(const exprt &value) const;
+
+  /// A fresh, double-typed copy of the float @p value as a tag's `.value`.
+  exprt double_payload(const exprt &value) const;
 
   /// A fresh copy of @p rhs as a tag's `.value`; sets @p elem_size.
   exprt build_scalar_payload(

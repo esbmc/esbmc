@@ -22,13 +22,6 @@ public:
     return result;
   }
 
-  class literalt cond_negation(bool cond) const
-  {
-    literalt result(*this);
-    result.cond_invert(cond);
-    return result;
-  }
-
   friend inline bool operator==(const literalt a, const literalt b)
   {
     return a.l == b.l;
@@ -73,11 +66,6 @@ public:
   inline void invert()
   {
     l ^= 1;
-  }
-
-  inline void cond_invert(bool a)
-  {
-    l ^= (a ? 1 : 0);
   }
 
   void clear()

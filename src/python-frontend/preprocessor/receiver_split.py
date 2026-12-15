@@ -302,8 +302,9 @@ def _bound_methods(module, copies):
     }
 
 
-def _calls_known(module, classes, receivers):
-    """Whether every call in the split statement of `module` is of a builtin,
+def _calls_known(module, classes, receivers, split=None):
+    """Whether every call in `split`, by default the split statement of
+    `module`, is of a builtin,
     `_sv_verifier`, a plain or receiver function, a class of `classes` or a
     method with no arguments. A lambda, a decorated function or a function value has one body
     for every call, so the split must not call one with values of each
@@ -315,7 +316,8 @@ def _calls_known(module, classes, receivers):
         _is_builtin_call(n, bound) or isinstance(n.func, ast.Name) and n.func.id in plain
         or not (n.args or n.keywords) and
         (isinstance(n.func, ast.Attribute) or isinstance(n.func, ast.Name) and n.func.id in methods)
-        for n in _own_nodes(module.body[-1:]) if isinstance(n, ast.Call))
+        for n in _own_nodes(module.body[-1:] if split is None else split)
+        if isinstance(n, ast.Call))
 
 
 def _from_imported(module):
@@ -825,6 +827,36 @@ def _unannotate_class_unions(module, classes):
                 ]
 
 
+def _split_function_receivers(module, module_name, classes, returns):
+    """Split each module-level function where it binds a local to instances of
+    different classes, as the module is split, when that clears the refusal."""
+    candidate = copy.deepcopy(module)
+    receivers, splits = set(), []
+    for fn in candidate.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list:
+            continue
+        names = set(_scope_receivers(fn, candidate, classes, returns))
+        args = fn.args
+        params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+        try:
+            body = _Splitter(names, _nested_reads(fn)).block(copy.deepcopy(fn.body),
+                                                             frozenset(params))
+        except _Refused:
+            continue
+        if ast.dump(ast.Module(body=body, type_ignores=[])) != ast.dump(
+                ast.Module(body=fn.body, type_ignores=[])):
+            fn.body = body
+            receivers |= names
+            splits.append(body[-1])
+    if not splits:
+        return
+    ast.fix_missing_locations(candidate)
+    _unannotate_class_unions(candidate, classes)
+    if (not _refused(candidate, module_name) and _calls_known(candidate, classes, receivers, splits)
+            and not _passes_receiver(candidate, receivers)):
+        module.body = candidate.body
+
+
 def split_path_dependent_receivers(module, module_name):
     """Split the entry module where it binds a receiver, when that clears the
     refusal, or else where it binds a name to an int or a float by path
@@ -833,6 +865,7 @@ def split_path_dependent_receivers(module, module_name):
     classes, returns = _module_classes(module)
     receivers = set()
     if len(classes) >= 2 and _refused(module, module_name):
+        _split_function_receivers(module, module_name, classes, returns)
         receivers = set(_scope_receivers(module, module, classes, returns))
     if not receivers:
         _split_module_holders(module, module_name, classes)

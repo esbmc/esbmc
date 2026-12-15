@@ -341,6 +341,12 @@ public:
     return current_python_file;
   }
 
+  bool imports_sklearn() const
+  {
+    const auto it = module_ast_pool_.lower_bound("sklearn.");
+    return it != module_ast_pool_.end() && it->first.starts_with("sklearn.");
+  }
+
   const std::string &main_python_filename() const
   {
     return main_python_file;
@@ -1113,8 +1119,6 @@ private:
 
   codet convert_expression_to_code(exprt &expr);
 
-  std::string remove_quotes_from_type_string(const std::string &type_string);
-
   bool function_has_missing_return_paths(const nlohmann::json &function_node);
 
   bool function_is_generator(const nlohmann::json &function_node);
@@ -1167,6 +1171,17 @@ private:
     const std::string &var_name,
     const std::string &class_tag);
 
+  /// Refuses @p name, a private name the scikit-learn model in @p file
+  /// defines, when the program reads it: the ndarray or estimator the model
+  /// stands in for has no such attribute. Other models, such as Decimal's,
+  /// mirror private fields the real class has.
+  void reject_model_private_name(
+    const std::string &name,
+    const std::string &file) const;
+  /// reject_model_private_name for attribute @p attr_name of @p object_type.
+  void reject_model_private_attribute(
+    const typet &object_type,
+    const std::string &attr_name) const;
   /// Refuses a read of `obj.attr` through the instance field when the class
   /// also has a class attribute `attr` and the instance write is not certain
   /// to have run: on a path that skipped it, CPython reads the class's.
@@ -1289,10 +1304,6 @@ private:
   // scalar) to a class-pointer binding. Only those types are widened: a
   // struct-shaped one may already back an expression built elsewhere.
   void retype_placeholder_to_class(symbolt &sym, const typet &new_type);
-
-  exprt resolve_identity_function_call(
-    const exprt &func_expr,
-    const exprt &args_expr);
 
   bool is_identity_function(
     const exprt &func_value,
@@ -1916,6 +1927,8 @@ private:
   void get_attributes_from_self(
     const nlohmann::json &func_node,
     struct_typet &clazz);
+  typet numpy_call_type(const nlohmann::json &value);
+  typet numpy_self_store_type(const nlohmann::json &stmt, std::string &attr);
 
   // Infer the static type of `class_name.attr_name` by scanning non-None
   // assignments to that attribute — both `self.attr = <rhs>` within the

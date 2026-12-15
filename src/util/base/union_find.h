@@ -63,15 +63,6 @@ public:
       resize(a + 1);
   }
 
-  unsigned count_roots() const
-  {
-    unsigned c = 0;
-    for (auto node : nodes)
-      if (node.root)
-        c++;
-    return c;
-  }
-
   void re_root(unsigned old, unsigned new_root);
 
   unsigned get_other(unsigned a);
@@ -119,11 +110,6 @@ public:
   unsigned find_number(const T &a)
   {
     return uuf.find(number(a));
-  }
-
-  bool is_root_number(unsigned a) const
-  {
-    return uuf.is_root(a);
   }
 
   bool is_root(const T &a)

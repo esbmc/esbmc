@@ -1,3 +1,4 @@
+#include <python-frontend/model_path.h>
 #include <python-frontend/converter/converter_internal.h>
 #include <optional>
 #include <limits>
@@ -380,6 +381,12 @@ exprt python_converter::get_literal(const nlohmann::json &element)
   if (element.contains("_bigint"))
   {
     const std::string &digits = element["_bigint"].get<std::string>();
+    // A tagged literal never fits 64 bits, so this only fires under --ir,
+    // whose wide int type the SMT layer encodes as an unbounded Int.
+    const BigInt value = string2integer(digits);
+    if (
+      python_math::fits_in_width(value, type_handler::python_int_width(), true))
+      return from_integer(value, type_handler::python_int_typet());
     throw python_int_overflow_excp(
       "Python int overflow: literal " + digits +
       " does not fit in 64-bit int. ESBMC approximates Python int as a "
@@ -1939,8 +1946,9 @@ typet python_converter::param_list_dict_value_type(const std::string &list)
       ? dict_handler_->get_dict_value_type_from_annotation(
           (*annotation)["slice"])
       : typet(empty_typet());
-  return annotated.is_signedbv() || annotated.is_floatbv() ||
-             annotated.is_bool()
+  const type2tc annotated2 = migrate_type(annotated);
+  return is_signedbv_type(annotated2) || is_floatbv_type(annotated2) ||
+             is_bool_type(annotated2)
            ? annotated
            : empty_typet();
 }
@@ -2360,16 +2368,18 @@ void python_converter::reject_scalar_subscript(
   // a tuple from a Counter.most_common() result and chains a second
   // subscript onto an int).
   if (
-    array_type.is_array() || array_type.is_pointer() ||
-    array_type.is_struct() ||
-    !(array_type.is_signedbv() || array_type.is_unsignedbv() ||
-      array_type.is_floatbv() || array_type.is_bool()))
+    array_type.is_array() || array_type.is_pointer() || array_type.is_struct())
+    return;
+  const type2tc array_type2 = migrate_type(array_type);
+  if (
+    !is_bv_type(array_type2) && !is_floatbv_type(array_type2) &&
+    !is_bool_type(array_type2))
     return;
 
   std::string type_name;
-  if (array_type.is_bool())
+  if (is_bool_type(array_type2))
     type_name = "bool";
-  else if (array_type.is_floatbv())
+  else if (is_floatbv_type(array_type2))
     type_name = "float";
   else
     type_name = "int";
@@ -2982,6 +2992,33 @@ reject_function_name_read(const typet &type, const std::string &attr_name)
   if (type.is_code() && attr_name == "__name__")
     throw std::runtime_error(
       "__name__ of a function not known statically is not supported");
+}
+
+void python_converter::reject_model_private_name(
+  const std::string &name,
+  const std::string &file) const
+{
+  if (
+    name.starts_with('_') && !name.starts_with("__") &&
+    model_path::in_sklearn_model(file) &&
+    !model_path::in_models(current_python_file))
+    throw std::runtime_error(
+      "'" + name + "' of an operational model is not visible to the program");
+}
+
+void python_converter::reject_model_private_attribute(
+  const typet &object_type,
+  const std::string &attr_name) const
+{
+  const typet &followed = ns.follow(object_type);
+  if (!followed.is_struct())
+    return;
+  const symbolt *class_symbol = symbol_table_.find_symbol(
+    "tag-" +
+    extract_class_name_from_tag(to_struct_type(followed).tag().as_string()));
+  if (class_symbol)
+    reject_model_private_name(
+      attr_name, class_symbol->location.get_file().as_string());
 }
 
 // `f.__name__` when the one binding of `f` is a module-level def or lambda
@@ -3739,6 +3776,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         symbol_is_ptr ? symbol->get_type().subtype() : symbol->get_type();
       const type2tc &value_type2 = pointee_or_self(symbol_type2, symbol_is_ptr);
       reject_function_name_read(symbol_type, attr_name);
+      reject_model_private_attribute(symbol_type, attr_name);
 
       // Handle union types
       if (

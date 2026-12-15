@@ -258,6 +258,8 @@ public:
     const bool hidden,
     const guard2tc &guard) override;
 
+  void symex_decl(const expr2tc &code) override;
+
   /**
    *  Symbolically assert something.
    *  Implemented by calling goto_symext::claim. However, we also pass the
@@ -513,8 +515,13 @@ public:
   /** --partial-order: record the declaration or, if not \p live, the end
    *  of a local whose address main passes to a thread as a write to its
    *  liveness. The front end assigns the local a nondet value after its
-   *  declaration, which is its first write. */
-  void record_local_lifetime(const expr2tc &code, bool live);
+   *  declaration, and a call assigns a parameter its argument, which is its
+   *  first write. */
+  void record_local_lifetime(const irep_idt &name, bool live);
+
+  /** --partial-order: end the parameters of \p function that are shared
+   *  locals, which have no DEAD instruction. */
+  void record_parameter_ends(const irep_idt &function);
 
   /** --partial-order: claim that \p local, if another thread's, is live
    *  where \p ptr points to it. */
@@ -576,6 +583,10 @@ public:
    *  or heap object \p object is live. */
   expr2tc live_object(const irep_idt &object) const;
 
+  /** --partial-order: the liveness object of the level-1 instance \p local
+   *  of a shared local, which each declaration starts anew. */
+  expr2tc local_live_object(const symbol2t &local) const;
+
   /** --partial-order: the hidden event object that holds the size of the
    *  heap object \p object. */
   expr2tc size_object(const irep_idt &object) const;
@@ -604,6 +615,11 @@ public:
    *  reached through a pointer is named on \p pointee, the object the
    *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
+
+  /** --partial-order: one footprint per read event of \p object, which
+   *  \p parts of it are read in one statement. */
+  std::vector<expr2tc>
+  read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
 
   /** --partial-order: the element of the array \p pointee, or the field of
    *  the struct \p pointee, that \p root, a dereference of its type, names
@@ -651,6 +667,11 @@ public:
   std::vector<std::pair<expr2tc, expr2tc>>
   mutex_objects(expr2tc mutex, const locationt &location);
   bool mutex_parts(
+    const expr2tc &obj,
+    const expr2tc &cond,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+  /// The objects of each target a dereference \p obj chooses among.
+  bool mutex_targets(
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
@@ -1017,8 +1038,6 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
-  /** --partial-order: the shared locals declared so far. */
-  std::set<irep_idt> declared_locals;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */

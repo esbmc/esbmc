@@ -123,6 +123,11 @@ unreachability up to the unwind bound is established.
 | `response`         | Yes    | Bounded          | Requires a justified `max_scans`                 |
 | `reachability`     | Yes    | No (BMC-bounded) | k-induction unreachability proof is complete     |
 
+"Sound" and "complete" describe the encoding: the assertion fails exactly when
+the property is violated. They do not promise a verdict. BMC checks only up to
+its bound, and k-induction proves a property only if it finds a `k` at which the
+property is inductive; with `--unlimited-k-steps` it may not terminate.
+
 ## Example: motor interlock
 
 ```yaml

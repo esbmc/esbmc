@@ -1254,6 +1254,15 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
     return;
   }
 
+  // Likewise through ?: and !, or a hoisted leaf would read the bound
+  // variable at its pre-quantifier value (#11997).
+  if (expr->id() == "if" || expr->id() == "not")
+  {
+    for (auto &op : expr->operands())
+      remove_sideeffects_for_quantifier_body(op, bound_vars, dest);
+    return;
+  }
+
   // If the leaf is a nested quantifier call, convert it to a quantifier
   // expression inline instead of creating a temp variable.  This keeps the
   // full expression tree intact so that goto_check's guard propagation from

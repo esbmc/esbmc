@@ -840,35 +840,6 @@ code_contractst::extract_ensures_from_body(const goto_programt &function_body)
   return extract_clauses_from_body(function_body, "contract::ensures");
 }
 
-expr2tc code_contractst::extract_requires_clause(const symbolt &contract_symbol)
-{
-  // Extract from contract symbol's value field
-  // The value field should contain a struct with requires/ensures expressions
-  if (contract_symbol.get_value().is_nil())
-    return gen_true_expr();
-
-  // For now, return the entire value as requires
-  // TODO: Parse structured contract data if needed
-  expr2tc req;
-  migrate_symbol_value(contract_symbol, req);
-  return req;
-}
-
-expr2tc code_contractst::extract_ensures_clause(const symbolt &contract_symbol)
-{
-  // Extract from contract symbol's value field
-  if (contract_symbol.get_value().is_nil())
-    return gen_true_expr();
-
-  // TODO: Implement proper separation of requires and ensures from contract
-  // symbol Currently, we extract ensures clauses from function body instead
-  // This function is used for contract replacement mode which is not fully
-  // implemented yet
-  log_warning(
-    "extract_ensures_clause from contract symbol not fully implemented");
-  return gen_true_expr();
-}
-
 // Helper function to check if function has an explicit empty assigns clause
 // This distinguishes __ESBMC_assigns(0) from no assigns clause at all
 static bool has_empty_assigns_marker(const goto_programt &function_body)
@@ -1096,77 +1067,6 @@ code_contractst::extract_assigns_from_body(const goto_programt &function_body)
     "extract_assigns_from_body: found {} assigns targets",
     assigns_targets.size());
   return assigns_targets;
-}
-
-expr2tc
-code_contractst::extract_assigns_clause(const symbolt & /* contract_symbol */)
-{
-  // TODO: Extract assigns clause from contract symbol
-  log_warning("extract_assigns_clause is not yet implemented");
-  return expr2tc();
-}
-
-std::vector<expr2tc>
-code_contractst::extract_assigns_targets(const expr2tc &assigns_clause)
-{
-  std::vector<expr2tc> targets;
-  if (is_nil_expr(assigns_clause))
-    return targets;
-
-  // TODO: Parse assigns clause to extract target list
-  targets.push_back(assigns_clause);
-  return targets;
-}
-
-void code_contractst::havoc_assigns_targets(
-  const expr2tc &assigns_clause,
-  goto_programt &dest,
-  const locationt &location)
-{
-  std::vector<expr2tc> targets = extract_assigns_targets(assigns_clause);
-  if (targets.empty())
-    return;
-
-  for (const auto &target : targets)
-  {
-    expr2tc rhs = gen_nondet(target->type);
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(target, rhs);
-    t->location = location;
-    t->location.comment("contract assigns: assign non-deterministic value");
-  }
-}
-
-void code_contractst::havoc_function_parameters(
-  const symbolt &original_func,
-  goto_programt &dest,
-  const locationt &location)
-{
-  if (!is_code_type(migrate_symbol_type(original_func)))
-    return;
-
-  const code_typet &code_type = to_code_type(original_func.get_type());
-  const code_typet::argumentst &params = code_type.arguments();
-
-  for (const auto &param : params)
-  {
-    // Build LHS symbol for the parameter
-    type2tc param_type = migrate_type(param.type());
-    expr2tc lhs = symbol2tc(param_type, param.get_identifier());
-
-    // Do not assign nondeterministic values to pointers when value-set based
-    // symex objects are enabled, to be consistent with loop invariant havoc.
-    if (
-      config.options.get_bool_option("add-symex-value-sets") &&
-      is_pointer_type(lhs))
-      continue;
-
-    expr2tc rhs = gen_nondet(lhs->type);
-    goto_programt::targett t = dest.add_instruction(ASSIGN);
-    t->code = code_assign2tc(lhs, rhs);
-    t->location = location;
-    t->location.comment("contract havoc parameter");
-  }
 }
 
 // Python module-level globals carry static_lifetime=false so the C-side
@@ -4813,10 +4713,11 @@ expr2tc code_contractst::fix_comparison_types(
     return new_expr;
   }
 
-  // Step 2: Handle logical operators (AND, OR) that may contain comparisons.
-  // Recurse into every operand so that nested logical sub-expressions (e.g.
-  // and(or(equality(rv, 0), ...), equality(...))) are fully processed.
-  if (is_and2t(expr) || is_or2t(expr))
+  // Step 2: Handle logical operators (AND, OR) and quantifiers that may
+  // contain comparisons. Recurse into every operand so that nested logical
+  // sub-expressions (e.g. and(or(equality(rv, 0), ...), equality(...))) are
+  // fully processed.
+  if (is_and2t(expr) || is_or2t(expr) || is_forall2t(expr) || is_exists2t(expr))
     return transform_operands_if_changed(
       expr, [this, &ret_val](const expr2tc &op) {
         return fix_comparison_types(op, ret_val);

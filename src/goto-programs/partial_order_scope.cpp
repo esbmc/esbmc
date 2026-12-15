@@ -65,6 +65,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_signal",
     "pthread_cond_broadcast",
     "pthread_cond_wait_nocheck",
+    "pthread_cond_timedwait",
     "pthread_exit",
     "pthread_once",
     "pthread_self",
@@ -79,6 +80,10 @@ bool is_supported_thread_call(const std::string &name)
     "sem_trywait",
     "sem_timedwait",
     "sem_wait_nocheck",
+    "pthread_barrier_init",
+    "pthread_barrier_destroy",
+    "pthread_barrier_wait",
+    "pthread_barrier_wait_check",
     "__ESBMC_atomic_begin",
     "__ESBMC_atomic_end",
     "__ESBMC_really_atomic_begin",
@@ -89,17 +94,10 @@ bool is_supported_thread_call(const std::string &name)
     // Inserted ahead of every atomic section; each thread runs to completion,
     // so it does nothing.
     "__ESBMC_yield"};
-  // The operational model ignores a thread's attributes, and these calls
-  // have no body, so they only set the caller's attribute object.
-  return supported.count(name) != 0 || name.starts_with("pthread_attr_");
-}
-
-bool is_rwlock_lock(const std::string &name)
-{
-  return name.starts_with("pthread_rwlock_rdlock") ||
-         name.starts_with("pthread_rwlock_wrlock") ||
-         name == "pthread_rwlock_tryrdlock" ||
-         name == "pthread_rwlock_trywrlock";
+  // The operational model ignores thread and barrier attributes, so these
+  // calls only set or read the caller's attribute object.
+  return supported.count(name) != 0 || name.starts_with("pthread_attr_") ||
+         name.starts_with("pthread_barrierattr_");
 }
 
 /// The pthread call a C11 <threads.h> call's operational model makes, which
@@ -254,20 +252,17 @@ void each_pointer_assignment(
     }
 }
 
-/// A local whose address \p arg, a thread argument, is, or nil. A parameter
-/// has no DECL to record when its lifetime starts.
+/// A local or parameter whose address \p arg, a thread argument, is, or nil.
 expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
 {
   const expr2tc a = strip_typecasts(arg);
   if (!is_address_of2t(a))
     return expr2tc();
   const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
-  if (!is_symbol2t(obj) || !is_partial_order_type(obj->type))
+  if (!is_symbol2t(obj) || !is_partial_order_type(obj->type, true))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
-  return symbol && !symbol->static_lifetime && !symbol->is_parameter
-           ? obj
-           : expr2tc();
+  return symbol && !symbol->static_lifetime ? obj : expr2tc();
 }
 
 /// Calls \p f on each pthread_create in \p goto_functions.
@@ -346,7 +341,9 @@ private:
     {
       const code_function_call2t &call =
         to_code_function_call2t(instruction.code);
-      return check_c11_call(call) && check_call(call);
+      // A direct callee is not an address taken.
+      return (is_symbol2t(call.function) || check_expr(call.function)) &&
+             check_c11_call(call) && check_call(call);
     }
     if (rejects_assumptions && instruction.is_assume())
       return reject("an assumption under --deadlock-check");
@@ -359,7 +356,6 @@ private:
   /// the race claims compare by its index, renamed but not dereferenced.
   bool check_race_footprints(const goto_programt::instructiont &instr) const
   {
-    std::map<irep_idt, std::set<expr2tc>> parts;
     bool ok = true;
     std::function<void(const expr2tc &)> on_read, locate;
     on_read = [&](const expr2tc &e) {
@@ -367,12 +363,8 @@ private:
         return;
       if (is_address_of2t(e))
         return locate(to_address_of2t(e).ptr_obj);
-      const expr2tc root = root_of_part(e);
-      if (is_shared_aggregate(root))
-      {
-        parts[to_symbol2t(root).thename].insert(e);
+      if (is_shared_aggregate(root_of_part(e)))
         return locate(e);
-      }
       e->foreach_operand(on_read);
     };
     // The indices that locating an lvalue reads.
@@ -393,11 +385,6 @@ private:
     };
 
     visit_accesses(instr, on_read, locate);
-    for (const auto &[name, read_parts] : parts)
-      if (ok && read_parts.size() > 1)
-        ok = reject(
-          "checking data races on two parts of the global " + name.as_string() +
-          " read in one statement");
     return ok;
   }
 
@@ -446,8 +433,6 @@ private:
 
   bool check_call(const code_function_call2t &call) const
   {
-    if (!is_symbol2t(call.function))
-      return reject("a call through a function pointer");
     const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
@@ -499,40 +484,27 @@ private:
 
   bool check_deadlock_call(const std::string &name) const
   {
-    // pthread_once and sem_wait wait by an assumption, which --deadlock-check
-    // reads as a bound cut. The deadlock claim takes main's end for the
-    // process's end unless main calls pthread_exit, which records its end.
+    // pthread_once, sem_wait and pthread_barrier_wait wait by an assumption,
+    // which --deadlock-check reads as a bound cut. The deadlock claim takes
+    // main's end for the process's end unless main calls pthread_exit, which
+    // records its end. A condition wait wakes at will here, so it never
+    // deadlocks.
     if (
-      deadlocks && (name == "__ESBMC_terminate_thread" ||
-                    name == "pthread_once" || name.starts_with("sem_")))
+      deadlocks &&
+      (name == "__ESBMC_terminate_thread" || name == "pthread_once" ||
+       name == "pthread_cond_timedwait" || name.starts_with("sem_") ||
+       name == "pthread_barrier_wait_check"))
       return reject("checking deadlocks with a call to " + name);
     return true;
   }
 
+  /// An indirect call reaches only user functions, as check_expr ensures.
   bool has_body(const code_function_call2t &call) const
   {
+    if (!is_symbol2t(call.function))
+      return true;
     auto it = functions->function_map.find(to_symbol2t(call.function).thename);
     return it != functions->function_map.end() && it->second.body_available;
-  }
-
-  /// A lock event names its mutex by the global it is.
-  bool check_mutex_arg(
-    const std::string &name,
-    const code_function_call2t &call) const
-  {
-    const bool wait = name.starts_with("pthread_cond_wait");
-    if (
-      !wait && !name.starts_with("pthread_mutex_lock") &&
-      !name.starts_with("pthread_mutex_unlock") &&
-      name != "pthread_mutex_trylock" &&
-      !name.starts_with("pthread_spin_lock") && name != "pthread_spin_unlock" &&
-      name != "pthread_spin_trylock" && !is_rwlock_lock(name) &&
-      name != "pthread_rwlock_unlock")
-      return true;
-    const expr2tc &m = call.operands.at(wait ? 1 : 0);
-    if (is_address_of2t(m) && !is_shared_address(m))
-      return reject("a mutex that is not a global");
-    return true;
   }
 
   bool check_thread_args(
@@ -540,8 +512,6 @@ private:
     const code_function_call2t &call) const
   {
     const bool create = name == "pthread_create";
-    if (!check_mutex_arg(name, call))
-      return false;
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
@@ -634,17 +604,12 @@ private:
     if (is_nil_expr(e))
       return true;
 
-    // Symex resolves the pointer to the global, or to the element of a global
-    // array, when it is locked.
-    if (is_address_of2t(e) && is_mutex_type(to_address_of2t(e).ptr_obj->type))
-    {
-      expr2tc obj = to_address_of2t(e).ptr_obj;
-      bool ok = true;
-      for (; ok && is_index2t(obj); obj = to_index2t(obj).source_value)
-        ok = check_expr(to_index2t(obj).index);
-      if (!ok || is_symbol2t(obj))
-        return ok;
-    }
+    // Symex resolves the pointer to the global, or to an element or field of
+    // one, when it is locked.
+    if (
+      is_address_of2t(e) && is_mutex_type(to_address_of2t(e).ptr_obj->type) &&
+      is_symbol2t(root_of(e)))
+      return check_indices(to_address_of2t(e).ptr_obj);
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");
@@ -663,6 +628,15 @@ private:
         ok = check_expr(op);
     });
     return ok;
+  }
+
+  /// Checks the indices that locate \p part, not the object they index.
+  bool check_indices(const expr2tc &part) const
+  {
+    if (is_index2t(part))
+      return check_expr(to_index2t(part).index) &&
+             check_indices(to_index2t(part).source_value);
+    return !is_member2t(part) || check_indices(to_member2t(part).source_value);
   }
 
   /// A write through it would escape the pointer's value set.
@@ -686,18 +660,41 @@ private:
 
   /// Global initialisers run in __ESBMC_main, which the walk over user
   /// functions skips (#11234).
-  bool check_initialisers(const goto_functionst &goto_functions) const
+  bool check_initialisers(const goto_functionst &goto_functions)
   {
     for (const auto &[name, fn] : goto_functions.function_map)
     {
       if (is_partial_order_user_function(name, fn))
         continue;
       for (const auto &instruction : fn.body.instructions)
-        if (instruction.is_assign() && takes_pointer_address(instruction.code))
+      {
+        if (!instruction.is_assign())
+          continue;
+        if (takes_pointer_address(instruction.code))
           return reject(
             "taking the address of a global pointer", &instruction.location);
+        const code_assign2t &assign = to_code_assign2t(instruction.code);
+        where = &instruction.location;
+        if (
+          is_shared_pointer(ns, assign.target) &&
+          !check_function_addresses(assign.source))
+          return false;
+      }
     }
     return true;
+  }
+
+  bool check_function_addresses(const expr2tc &e) const
+  {
+    if (is_nil_expr(e))
+      return true;
+    if (is_symbol2t(e) && is_code_type(e->type))
+      return check_symbol(e);
+    bool ok = true;
+    e->foreach_operand([this, &ok](const expr2tc &op) {
+      ok = ok && check_function_addresses(op);
+    });
+    return ok;
   }
 
   bool check_symbol(const expr2tc &e) const
@@ -705,6 +702,15 @@ private:
     const symbol2t &sym = to_symbol2t(e);
     if (const std::string state = scheduler_state_name(sym); !state.empty())
       return reject("the scheduler state " + state);
+    // Symex records a sync call's events by its callee's name, which a call
+    // through a pointer does not give.
+    if (is_code_type(e->type) && !is_user_function(sym.thename))
+    {
+      const std::string name = sym.thename.as_string();
+      return reject(
+        "taking the address of " +
+        (name.starts_with(fn_prefix) ? name.substr(fn_prefix.size()) : name));
+    }
 
     if (!is_shared(sym))
       return true;
@@ -712,6 +718,13 @@ private:
       return reject(
         "a global that is not a scalar or an array or struct of them");
     return true;
+  }
+
+  bool is_user_function(const irep_idt &name) const
+  {
+    auto it = functions->function_map.find(name);
+    return it != functions->function_map.end() &&
+           is_partial_order_user_function(name, it->second);
   }
 
   bool is_shared(const symbol2t &sym) const
@@ -731,19 +744,27 @@ private:
 };
 } // namespace
 
-bool is_partial_order_type(const type2tc &t)
+bool is_partial_order_type(const type2tc &t, bool locks)
 {
   if (is_array_type(t))
-    return is_partial_order_type(to_array_type(t).subtype);
+    return is_partial_order_type(to_array_type(t).subtype, locks);
   // The operational model's sync objects are ordered by LOCK and UNLOCK
-  // events, not by their fields.
+  // events, not by their fields. In a global struct they are fields that
+  // only the model writes, and a lock names its own object (#10990). A
+  // barrier is ordered by its fields, as a sem_t is.
   if (is_struct_type(t))
   {
     const struct_type2t &s = to_struct_type(t);
-    return s.name.as_string().find("pthread_") == std::string::npos &&
+    const std::string name = s.name.as_string();
+    return (name.find("pthread_") == std::string::npos ||
+            name.find("pthread_barrier_t") != std::string::npos) &&
            std::all_of(
-             s.members.begin(), s.members.end(), [](const type2tc &m) {
-               return is_partial_order_type(m);
+             s.members.begin(), s.members.end(), [locks](const type2tc &m) {
+               return is_partial_order_type(m, locks) ||
+                      (locks && (is_mutex_type(m) ||
+                                 (is_struct_type(m) &&
+                                  to_struct_type(m).name.as_string().find(
+                                    "pthread_cond_t") != std::string::npos)));
              });
   }
   return is_bv_type(t) || is_bool_type(t) || is_fixedbv_type(t) ||
@@ -752,7 +773,7 @@ bool is_partial_order_type(const type2tc &t)
 
 bool is_partial_order_global_type(const type2tc &t)
 {
-  return is_pointer_type(t) || is_partial_order_type(t);
+  return is_pointer_type(t) || is_partial_order_type(t, true);
 }
 
 std::map<irep_idt, std::vector<expr2tc>> partial_order_pointer_values(

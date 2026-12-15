@@ -58,7 +58,7 @@ This page is a reference of Solidity language constructs and built-ins currently
 - `require(cond)` — modelled as `__ESBMC_assume(cond)`
 - `assert(cond)` — modelled as a verification claim
 - `revert(msg)` / `revert MyError(...)` — modelled as `__ESBMC_assume(false)`
-- `unchecked { ... }` blocks (overflow checks bypassed inside; `--overflow-check` re-enables them)
+- `unchecked { ... }` blocks: arithmetic inside is never checked for overflow, even under `--overflow-check` or `--unsigned-overflow-check`, and wraps as Solidity specifies. A left shift is never checked for overflow, inside or outside such a block, since Solidity truncates its result
 
 ## Operators
 

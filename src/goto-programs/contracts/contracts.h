@@ -243,6 +243,11 @@ public:
   std::string
   diagnose_contract_target(const std::string &function_name, bool for_replace);
 
+  /// \brief Find function symbol
+  /// \param function_name Function name (can be full ID or simple name)
+  /// \return Pointer to function symbol, or nullptr if not found
+  symbolt *find_function_symbol(const std::string &function_name);
+
 private:
   goto_functionst &goto_functions;
   contextt &context;
@@ -263,11 +268,6 @@ private:
   /// and produce the spurious "array bounds violated" of #5314, so prefer a
   /// recorded extent whenever one exists.
   static constexpr size_t WITNESS_IDX_FALLBACK_ELEMS = 100;
-
-  /// \brief Find function symbol
-  /// \param function_name Function name (can be full ID or simple name)
-  /// \return Pointer to function symbol, or nullptr if not found
-  symbolt *find_function_symbol(const std::string &function_name);
 
   /// \brief Rename function
   /// \param old_id Original function ID
@@ -322,16 +322,6 @@ private:
     goto_programt::targett call_instruction,
     goto_programt &caller_body);
 
-  /// \brief Extract requires clause from contract symbol
-  /// \param contract_symbol Contract symbol
-  /// \return Requires expression, or true_exprt() if not present
-  expr2tc extract_requires_clause(const symbolt &contract_symbol);
-
-  /// \brief Extract ensures clause from contract symbol
-  /// \param contract_symbol Contract symbol
-  /// \return Ensures expression, or true_exprt() if not present
-  expr2tc extract_ensures_clause(const symbolt &contract_symbol);
-
   /// \brief Extract requires clauses from function body
   /// \param function_body Function goto program
   /// \return Requires expression (conjunction of all requires), or true_exprt()
@@ -349,11 +339,6 @@ private:
   /// \return Vector of assign target expressions from __ESBMC_assigns()
   std::vector<expr2tc>
   extract_assigns_from_body(const goto_programt &function_body);
-
-  /// \brief Extract assigns clause from contract symbol
-  /// \param contract_symbol Contract symbol
-  /// \return Assigns expression, or nil_exprt() if not present
-  expr2tc extract_assigns_clause(const symbolt &contract_symbol);
 
   /// \brief Replace __ESBMC_return_value symbols in expression with actual
   /// return value
@@ -804,29 +789,6 @@ private:
     const expr2tc &expr,
     const std::vector<is_fresh_mapping_t> &mappings,
     bool require_dynamic) const;
-
-  /// \brief Havoc assigns targets (similar to loop invariant approach)
-  /// \param assigns_clause Assigns clause expression
-  /// \param dest Destination goto program
-  /// \param location Location information
-  void havoc_assigns_targets(
-    const expr2tc &assigns_clause,
-    goto_programt &dest,
-    const locationt &location);
-
-  /// \brief Extract target variable list from assigns clause
-  /// \param assigns_clause Assigns clause expression
-  /// \return List of target variable expressions
-  std::vector<expr2tc> extract_assigns_targets(const expr2tc &assigns_clause);
-
-  /// \brief Havoc function parameters before checking the contract
-  /// \param original_func Original function symbol
-  /// \param dest Destination goto program (wrapper body)
-  /// \param location Location information
-  void havoc_function_parameters(
-    const symbolt &original_func,
-    goto_programt &dest,
-    const locationt &location);
 
   /// \brief Havoc static lifetime global variables before checking the contract
   /// \param dest Destination goto program (wrapper body)

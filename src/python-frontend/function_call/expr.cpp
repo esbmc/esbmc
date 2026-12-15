@@ -5119,6 +5119,9 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
 
 static std::string math_function_name(const std::string &raw_func_name)
 {
+  // Kept apart from math.remainder, whose model checks its arguments first.
+  if (raw_func_name == "__ESBMC_remainder")
+    return raw_func_name;
   return raw_func_name.rfind("__ESBMC_", 0) == 0 ? raw_func_name.substr(8)
                                                  : raw_func_name;
 }
@@ -8446,6 +8449,9 @@ size_t function_call_expr::bind_call_receiver(
   }
   else if (function_type_ == FunctionType::InstanceMethod)
   {
+    converter_.reject_model_private_name(
+      func_symbol->name.as_string(),
+      func_symbol->location.get_file().as_string());
     if (obj_symbol)
     {
       call.arguments().push_back(bind_instance_receiver_symbol(*obj_symbol));
@@ -8675,7 +8681,6 @@ exprt function_call_expr::int_power_of_two_argument(
     node["left"]["value"].get<long long>() != 2 ||
     node["right"].value("_type", "") != "Name" ||
     config.ansi_c.double_width != 64 ||
-    config.options.get_bool_option("int-encoding") ||
     !converter_.can_emit_runtime_guard())
     return arg;
 

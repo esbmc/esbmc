@@ -78,7 +78,7 @@ This page is a reference of all Python language constructs, data structures, and
 
 - Basic variable interpolation: `f"Hello {name}!"`; multiple variables in one f-string
 - Built-in variable access in f-strings: `f"Running as: {__name__}"`
-- Integer format specs: `f"{num:d}"`, `f"{num:i}"`
+- Integer format specs: `f"{num:d}"`, `f"{num:i}"`, and `x`, `X`, `o`, `b` (`f"{n:x}"` → `"ff"` for `n = 255`), also for an `int` known only at run time ([#11985](https://github.com/esbmc/esbmc/pull/11985))
 - Float format specs: `f"{val:.2f}"`, `f"{price:.1f}"`
 - Full format specs applied to f-string fields: fill/alignment (`<`, `>`, `^`, and sign-aware `=`), width, zero-padding, and the `+`/`-`/space sign flags — e.g. `f"{x:03d}"` → `"007"`, `f"{n:05d}"` → `"-0042"`, `f"{s:>5}"` → `"   ab"`, `f"{v:07.2f}"` → `"0001.50"`
 - Boolean formatting: automatic conversion to `True`/`False` strings
@@ -397,8 +397,8 @@ Supported on a tagged variable:
   reuses the literal's own length as the loop bound, so it stays a compile-time
   constant. A `str` against a number raises `TypeError`; an `int` against a
   `float` is compared exactly.
-- **`+`, `-`, `*`, `/` against a literal**, numeric (not for a tag holding a
-  `float`), plus string concatenation
+- **`+`, `-`, `*`, `/` against a literal**, numeric (for a tag holding a `float`,
+  only `/`), plus string concatenation
   for `+`; **`+`, `-` and `/` between two tagged operands**, raising `TypeError`
   when either turns out non-numeric. The result of `+` is itself tagged, since
   whether it added or concatenated is not known until run time — and an
@@ -424,6 +424,7 @@ The `--strict-types` flag enables type compatibility validation for function arg
 - **`__name__`**: Set to `"__main__"` when run directly; set to the module name when imported. Enables `if __name__ == "__main__":` idioms.
 - **Imports**: Standard `import` and `from ... import ...` styles validated at verification time. Module-level and function-local imports are also processed when verifying a single function with `--function`, so calls through imported modules (including operational models such as `math` and `random`) resolve there too
 - **Multiple files on the command line**: `esbmc a.py b.py` converts each file as its own translation unit of the same program — its own imports, its own global pre-registration, its own `__name__`/`__file__` — and appends each into `python_user_main`, mirroring how the C frontend merges several `.c` files. (Earlier releases kept only the last file, so a violated assertion in `a.py` silently dropped out of verification.)
+- **Source encoding**: a source file is decoded by its byte-order mark or its PEP 263 `coding` declaration, as CPython decodes it, so a `# -*- coding: latin-1 -*-` file verifies ([#11794](https://github.com/esbmc/esbmc/pull/11794))
 - **Relative imports**: `from .module import X` resolves as before. The no-module forms `from . import X` and `from .. import X` are treated as *unresolved* — the importing module still converts and verifies — instead of aborting
 - **Base classes bound by `from ... import`**: a class spelled `class T(Base)` after `from module import Base` resolves its inherited methods and `__init__` against the imported module, as the dotted `module.Base` spelling already did. The last binding of the name wins, and a local binding that shadows the import is respected
 - **Local bindings shadow imported modules**: When a name is both an imported module and a local binding (e.g. a parameter `node` while `from node import Node` is in scope), attribute access such as `node.value` resolves to the local binding, following Python's LEGB rule, rather than to a module member.
@@ -445,11 +446,11 @@ The `--strict-types` flag enables type compatibility validation for function arg
 | `range` | Used in `for` loops |
 | `min(a, b)`, `max(a, b)` | Two-argument form only; promotes `int` to `float` |
 | `min([...])`, `max([...])` | Single-list form; supports `int`, `float`, and `str` element types. `key=` is folded over **constant** lists for the `lambda x: x[K]`, `key=abs`, and `key=len` forms, and otherwise lowered to an explicit linear scan, so a lambda or a named function applies to a list literal of symbolic scalars too (`max([a, a + 1], key=neg)`). Ties keep the first occurrence, as CPython does; an empty iterable raises `IndexError` where CPython raises `ValueError`. A shape the scan cannot lower is refused rather than answered with the key dropped |
-| `sum([...])` | Sum of list elements; supports `int` and `float` |
+| `sum([...])` | Sum of list elements; supports `int` and `float`. Floats are summed with Neumaier compensation, as CPython 3.12 does, so `sum([0.1] * 10) == 1.0` holds ([#11559](https://github.com/esbmc/esbmc/pull/11559)) |
 | `sum(range(EXPR))` | Single-arg `sum` of a single-arg `range` is rewritten to the Gauss closed form `EXPR * (EXPR - 1) // 2 if EXPR > 0 else 0`, yielding an exact value (and `0` for `EXPR <= 0`) instead of a nondet result |
 | `sorted(iterable)` | Returns a new sorted list; supports `int`, `float`, and `str` elements and homogeneous lists of tuples, whose element types are carried through (as `reversed()` and `list()` also do). `key=` is applied wherever the iterable's shape is known at conversion time: a list literal of symbolic scalars, a constant list literal, and a constant dict literal ordered by value through `d.__getitem__`; the key itself may be a lambda or an undecorated, never-rebound module-level `def`. A list of *tuples* has only the constant-fold path — the scan declines it, so its elements must be constants. This holds when the call is a `for` loop's iterable (`for edge in sorted(w, key=w.__getitem__):`) as well. A dict with a symbolic value, a bound method other than `__getitem__` such as `d.get`, and any other unfoldable shape are refused with `sorted() with key= is only supported over a constant iterable` rather than silently sorted in natural order |
-| `any([...])` | List literals only; short-circuit OR logic |
-| `all([...])` | List literals only; short-circuit AND logic |
+| `any(iterable)` | A list, tuple or set (literal or variable), a `range()` or a generator expression; other iterables are refused (see [Limitations](/docs/python/limitations#built-in-functions)) |
+| `all(iterable)` | Same arguments as `any()` |
 | `enumerate(iterable, start=0)` | Tuple unpacking and single-variable forms; optional `start` |
 | `zip(a, b, ...)` | Lowered to an index-based `while` loop in `for` form, mirroring `enumerate` |
 | `reversed(iter)` | Lowered to an index-based `while` loop in `for` form; `reversed(range(...))` is rewritten to an equivalent forward `range(...)` |
@@ -462,6 +463,9 @@ The `--strict-types` flag enables type compatibility validation for function arg
 | `int(s)` | An invalid literal raises a catchable `ValueError`, as `float()` does |
 | `input()` | Modelled as nondeterministic string, max 256 chars |
 | `print(...)` | Arguments evaluated for side effects; no output produced |
+
+`sum`, `min`, `max`, `sorted`, `any` and `all` over a `range()` with run-time
+bounds read its elements ([#11532](https://github.com/esbmc/esbmc/pull/11532)).
 
 `sum`, `min`, `max` and `sorted` over a **generator expression** keep the
 generator's `if` clauses, so `sum(x for x in xs if x > 2)` filters rather than
@@ -549,7 +553,7 @@ See also: [Random Operational Model](/docs/python/random-operational-model)
 ## Collections Module (`collections`)
 
 - **`defaultdict(default_factory)`**: Dict subclass that returns a default value for missing keys; modelled as a plain `dict` with a nondeterministic default. When the dict has no value annotation, the value type is inferred from the factory or from a subscript assignment in the enclosing function: built-in type factories (`defaultdict(int)`, `float`, `bool`, `str`), nullary `lambda` factories whose body is a constant or a built-in constructor call (`defaultdict(lambda: float('inf'))`), and constant literal assignments (`d[k] = 5`, `0.0`, `True`, `"x"`) all map to the matching value type, so `min`/`max`/comparisons over `d[k]` no longer fall back to `char *`
-- **`Counter`**: Mapping of elements to integer counts, constructed empty (`Counter()` or `Counter([])`; a non-empty argument fails a check, see [Limitations](/docs/python/limitations#collections-module)); supports `__getitem__` and `__setitem__` with `int`, `str` or `(int, int)` keys (a missing key reads 0), `values()`, `clear()`, `update()` with no argument, and boolean truthiness ([#10551](https://github.com/esbmc/esbmc/pull/10551), [#10697](https://github.com/esbmc/esbmc/pull/10697))
+- **`Counter`**: Mapping of elements to integer counts, constructed empty (`Counter()` or `Counter([])`; a non-empty argument fails a check, see [Limitations](/docs/python/limitations#collections-module)); supports `__getitem__` and `__setitem__` with `int`, `str` or `(int, int)` keys (a missing key reads 0), `values()`, `items()`, `keys()` ([#11533](https://github.com/esbmc/esbmc/pull/11533)), `clear()`, `update()` with no argument, and boolean truthiness ([#10551](https://github.com/esbmc/esbmc/pull/10551), [#10697](https://github.com/esbmc/esbmc/pull/10697))
 - **`deque`**: List-backed double-ended queue; supports construction, indexing, `__setitem__`, `append()`, and the FIFO-front methods `popleft()` (front pop) and `appendleft()` (front insert), enabling FIFO/BFS patterns. Aliased imports such as `from collections import deque as Queue` resolve correctly
 - **`OrderedDict`**: Supports construction and basic indexing / `append` / `__setitem__`
 - **`namedtuple`**: a module-level `namedtuple` class is lowered to plain tuples: each constructor call becomes the tuple of its arguments in field order (keywords and constant `defaults=` included), and a field read on a name bound only by that constructor becomes a subscript. Other uses of the class, and field reads on values whose class is unknown, are refused
@@ -679,7 +683,7 @@ programs that read it back.
 
 ## Array Module (`array`)
 
-`array.array(typecode[, initializer])` is modelled as a list for the integer typecodes and for `'d'`. Each store into an integer array is range-checked against the typecode and raises `OverflowError`, and an unknown typecode raises `ValueError`. Indexing, element assignment, `append()`, `len()`, `tolist()`, iteration, truthiness and repetition bound to a name (`c = a * n`) are supported. The `'f'`, `'u'` and `'w'` typecodes, a typecode that is not a literal, an aliased import such as `from array import array as A`, and `array.array` used as a value next to a `'d'` array (in `isinstance` or `type`) are refused
+`array.array(typecode[, initializer])` is modelled as a list for the integer typecodes and for `'d'`. Each store into an integer array is range-checked against the typecode and raises `OverflowError`, and an unknown typecode raises `ValueError`. Indexing, element assignment, slicing without a step (`v[1:]`, `w[:] = v[:]`, [#11535](https://github.com/esbmc/esbmc/pull/11535)), `append()`, `len()`, `tolist()`, iteration, truthiness and repetition bound to a name (`c = a * n`) are supported. A slice with a step (`v[::2]`) stops conversion with an argument type mismatch. The `'f'`, `'u'` and `'w'` typecodes, a typecode that is not a literal, an aliased import such as `from array import array as A`, and `array.array` used as a value next to a `'d'` array (in `isinstance` or `type`) are refused
 
 ## Functools and Itertools
 

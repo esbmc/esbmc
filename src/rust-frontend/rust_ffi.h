@@ -1,0 +1,285 @@
+#ifndef ESBMC_RUST_FFI_H
+#define ESBMC_RUST_FFI_H
+
+#include <cstddef>
+#include <cstdint>
+
+// Mirrored in driver.rs: keep the discriminants and the layout asserts below in
+// step with it.
+enum class rust_typet : uint32_t
+{
+  unit = 0,
+  boolean = 1,
+  u8 = 2,
+  u16 = 3,
+  u32 = 4,
+  u64 = 5,
+  i8 = 6,
+  i16 = 7,
+  i32 = 8,
+  i64 = 9,
+  reference = 10,
+  tuple = 11,
+  struct_ = 12,
+  array = 13,
+  enum_ = 14,
+  slice = 15,
+  f32 = 16,
+  f64 = 17,
+  // The address of a `dyn` value's concrete object, of unknown type.
+  opaque = 18,
+  // `dyn Trait` with fields data (opaque) and vtable (u64): the concrete
+  // type's tag. A reference to it shares that representation.
+  dyn_ = 19,
+  fn_pointer = 20,
+  // A Unicode scalar value: at most 0x10FFFF and not a surrogate.
+  char_ = 21
+};
+
+enum class rust_opt : uint32_t
+{
+  use = 0,
+  cast = 1,
+  add = 2,
+  sub = 3,
+  eq = 4,
+  ne = 5,
+  lt = 6,
+  le = 7,
+  gt = 8,
+  ge = 9,
+  checked_add = 10,
+  checked_sub = 11,
+  goto_ = 12,
+  switch_ = 13,
+  return_ = 14,
+  panic = 15,
+  assert_ = 16,
+  nondet = 17,
+  assume = 18,
+  mul = 19,
+  div = 20,
+  rem = 21,
+  shl = 22,
+  shr = 23,
+  bitand_ = 24,
+  bitor_ = 25,
+  bitxor_ = 26,
+  neg = 27,
+  not_ = 28,
+  checked_mul = 29,
+  call = 30,
+  ref = 31,
+  aggregate = 32,
+  repeat = 33,
+  discriminant = 34,
+  unreachable = 35,
+  unsize = 36,
+  length = 37,
+  // UB on overflow, which is asserted.
+  unchecked_add = 38,
+  unchecked_sub = 39,
+  unchecked_mul = 40,
+  saturating_add = 41,
+  saturating_sub = 42,
+  // Ordering of two integers.
+  cmp = 43,
+  // The address of the function the statement's variant indexes.
+  function_address = 44,
+  // A call through the fn pointer in arg.
+  call_indirect = 45,
+  float_abs = 46,
+  sqrt = 47,
+  // The fused multiply-add of the statement's three operands.
+  mul_add = 48,
+  // Rounds to an integer in the ieee_floatt::rounding_modet the variant holds.
+  round_to_integral = 49,
+  copysign = 50,
+  // Allocates the object the pointer dst points to and moves arg into it.
+  box_new = 51,
+  // Frees the object the pointer arg points to.
+  free_ = 52,
+  // Whether the slices arg and args[0] of scalars are equal; args[1] is a
+  // usize local for the loop index.
+  slice_eq = 53
+};
+
+template <typename T>
+struct rust_slicet
+{
+  const T *data;
+  size_t size;
+};
+
+using rust_textt = rust_slicet<char>;
+
+// A reference has a pointee; an array has its element type in pointee and a
+// length; a slice has its element type in pointee; a tuple or struct has
+// fields; a fn pointer has its parameter types in fields and its result type
+// in pointee. An enum has its discriminant type as field 0 and the payload
+// struct of variant v as field v + 1, with one discriminant value per variant.
+// Field and pointee indices refer to earlier entries of rust_mirt::types.
+struct rust_type_infot
+{
+  rust_typet kind;
+  size_t pointee;
+  rust_textt name;
+  rust_slicet<size_t> fields;
+  rust_slicet<rust_textt> field_names;
+  uint64_t length;
+  rust_slicet<uint64_t> discriminants;
+};
+
+enum class rust_projection_kindt : uint32_t
+{
+  field = 0,
+  deref = 1,
+  // value is the local holding the usize index.
+  index = 2,
+  constant_index = 3,
+  // value is the variant index.
+  downcast = 4,
+  // value counts back from the end: 1 is the last element.
+  constant_index_from_end = 5
+};
+
+struct rust_projectiont
+{
+  rust_projection_kindt kind;
+  uint32_t value;
+};
+
+// A local operand uses value as an index and applies projection to it; its
+// type comes from the local table. A constant has a scalar type.
+struct rust_operandt
+{
+  rust_typet type;
+  uint32_t is_local;
+  uint64_t value;
+  rust_slicet<rust_projectiont> projection;
+};
+
+// type indexes rust_mirt::types. A static local holds a borrowed constant
+// and outlives the function.
+struct rust_localt
+{
+  size_t type;
+  rust_textt name;
+  uint64_t is_static;
+};
+
+struct rust_statementt
+{
+  rust_opt op;
+  size_t line;
+  rust_operandt dst;
+  size_t overflow;
+  rust_operandt lhs;
+  rust_operandt rhs;
+  // Fields of an aggregate, in declaration order.
+  rust_slicet<rust_operandt> operands;
+  // Variant of an enum aggregate, or the function_address target as an index
+  // into rust_mirt::functions.
+  size_t variant;
+};
+
+struct rust_switch_targett
+{
+  uint64_t value;
+  size_t target;
+};
+
+struct rust_terminatort
+{
+  rust_opt op;
+  size_t line;
+  rust_operandt dst;
+  size_t target;
+  size_t otherwise;
+  uint32_t expected;
+  rust_operandt arg;
+  rust_textt message;
+  rust_slicet<rust_switch_targett> targets;
+  rust_slicet<rust_operandt> args;
+  // Index into rust_mirt::functions.
+  size_t callee;
+};
+
+struct rust_blockt
+{
+  rust_slicet<rust_statementt> statements;
+  rust_terminatort terminator;
+};
+
+// Locals follow MIR numbering: 0 is the return place, 1..=arg_count are the
+// parameters.
+struct rust_functiont
+{
+  rust_textt name;
+  size_t arg_count;
+  rust_slicet<rust_localt> locals;
+  rust_slicet<rust_blockt> blocks;
+};
+
+// functions[0] is the entry point.
+struct rust_mirt
+{
+  rust_slicet<rust_functiont> functions;
+  rust_slicet<rust_type_infot> types;
+};
+
+static_assert(
+  sizeof(rust_type_infot) == 88 && offsetof(rust_type_infot, pointee) == 8 &&
+  offsetof(rust_type_infot, name) == 16 &&
+  offsetof(rust_type_infot, fields) == 32 &&
+  offsetof(rust_type_infot, field_names) == 48 &&
+  offsetof(rust_type_infot, length) == 64 &&
+  offsetof(rust_type_infot, discriminants) == 72);
+static_assert(
+  sizeof(rust_projectiont) == 8 && offsetof(rust_projectiont, value) == 4);
+static_assert(
+  sizeof(rust_operandt) == 32 && offsetof(rust_operandt, is_local) == 4 &&
+  offsetof(rust_operandt, value) == 8 &&
+  offsetof(rust_operandt, projection) == 16);
+static_assert(
+  sizeof(rust_localt) == 32 && offsetof(rust_localt, name) == 8 &&
+  offsetof(rust_localt, is_static) == 24);
+static_assert(
+  sizeof(rust_statementt) == 144 && offsetof(rust_statementt, line) == 8 &&
+  offsetof(rust_statementt, dst) == 16 &&
+  offsetof(rust_statementt, overflow) == 48 &&
+  offsetof(rust_statementt, lhs) == 56 &&
+  offsetof(rust_statementt, rhs) == 88 &&
+  offsetof(rust_statementt, operands) == 120 &&
+  offsetof(rust_statementt, variant) == 136);
+static_assert(
+  sizeof(rust_switch_targett) == 16 &&
+  offsetof(rust_switch_targett, target) == 8);
+static_assert(
+  sizeof(rust_terminatort) == 160 && offsetof(rust_terminatort, line) == 8 &&
+  offsetof(rust_terminatort, dst) == 16 &&
+  offsetof(rust_terminatort, target) == 48 &&
+  offsetof(rust_terminatort, otherwise) == 56 &&
+  offsetof(rust_terminatort, expected) == 64 &&
+  offsetof(rust_terminatort, arg) == 72 &&
+  offsetof(rust_terminatort, message) == 104 &&
+  offsetof(rust_terminatort, targets) == 120 &&
+  offsetof(rust_terminatort, args) == 136 &&
+  offsetof(rust_terminatort, callee) == 152);
+static_assert(
+  sizeof(rust_blockt) == 176 && offsetof(rust_blockt, terminator) == 16);
+static_assert(
+  sizeof(rust_functiont) == 56 && offsetof(rust_functiont, arg_count) == 16 &&
+  offsetof(rust_functiont, locals) == 24 &&
+  offsetof(rust_functiont, blocks) == 40);
+static_assert(sizeof(rust_mirt) == 32 && offsetof(rust_mirt, types) == 16);
+
+// MIR storage is borrowed only for the duration of the callback.
+using rust_mir_callbackt = void (*)(void *, const rust_mirt *) noexcept;
+extern "C" int esbmc_rust_compile(
+  const char *source,
+  const char *runtime,
+  rust_mir_callbackt callback,
+  void *user) noexcept;
+
+#endif

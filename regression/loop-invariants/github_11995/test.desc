@@ -1,0 +1,4 @@
+CORE
+main.c
+--function fill --enforce-contract fill --loop-invariant-check --multi-property --z3
+^VERIFICATION SUCCESSFUL$

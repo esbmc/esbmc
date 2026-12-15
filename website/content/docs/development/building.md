@@ -9,6 +9,11 @@ heavier dependencies (LLVM/Clang, fmt, nlohmann-json, yaml-cpp and immer) are
 downloaded and built automatically with `-DDOWNLOAD_DEPENDENCIES=1` where the
 platform supports it.
 
+ESBMC needs CMake 3.22 or newer, a C++23 compiler, and LLVM/Clang 18 or newer;
+22 is the newest supported version. CMake stops with an error on an LLVM older
+than 18 and warns on one newer than 22 (`CMakeLists.txt`,
+`scripts/cmake/SetupLocalLLVM.cmake`).
+
 > [!NOTE] At least 6 GB of RAM is recommended. ESBMC is distributed mainly under
 > the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
@@ -464,6 +469,7 @@ cd esbmc && cmake -GNinja -Bbuild -DBUILD_TESTING=On -DENABLE_REGRESSION=On \
   -DBoolector_DIR=$PWD/../boolector-release -DZ3_DIR=$PWD/../z3 \
   -DENABLE_MATHSAT=ON -DMathsat_DIR=$PWD/../mathsat \
   -DENABLE_YICES=On -DYices_DIR=$PWD/../yices -DCVC4_DIR=$PWD/../cvc4 \
+  -DCVC5_DIR=$PWD/../cvc5 \
   -DGMP_DIR=$PWD/../gmp -DBitwuzla_DIR=$PWD/../bitwuzla-release \
   -DCMAKE_INSTALL_PREFIX:PATH=$PWD/../release
 ninja -C build && ninja -C build install

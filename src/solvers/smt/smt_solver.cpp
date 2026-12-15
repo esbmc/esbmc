@@ -181,6 +181,21 @@ void smt_solver_baset::delete_all_asts()
   live_asts.clear();
 }
 
+smt_astt smt_solver_baset::int_shift_power(const expr2tc &count)
+{
+  // The table stops at 2^63, so a constant count uses the exact power
+  // (#11173). A symbolic count keeps the table, whose entries past 63 are
+  // unconstrained: a power of one would be a nonlinear term every shift
+  // carried. So does a negative or huge constant count.
+  if (is_constant_int2t(count))
+  {
+    const BigInt &k = to_constant_int2t(count).value;
+    if (k >= 0 && k <= 65536)
+      return mk_smt_int(power(2, k));
+  }
+  return int_shift_op_array->select(this, count);
+}
+
 void smt_solver_baset::smt_post_init()
 {
   boolean_sort = mk_bool_sort();
@@ -498,10 +513,10 @@ smt_astt smt_solver_baset::convert_assign(const expr2tc &expr)
   {
     const unsigned width = eq.side_1->type->get_width();
     if (
-      auto it = int_mode_fp_bits_of.find({side2, width});
+      auto it = int_mode_fp_bits_of.find({ir_ieee_api->payload(side2), width});
       it != int_mode_fp_bits_of.end())
       int_mode_fp_bits_of.insert(
-        {{side1, width}, {it->second.first, ctx_level}});
+        {{ir_ieee_api->payload(side1), width}, {it->second.first, ctx_level}});
   }
 
   if (
@@ -1081,15 +1096,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       // sqrt is monotone increasing on [0, ∞), so the exact hull is:
       //   lo_r = sqrt(iv.lo),  hi_r = sqrt(iv.hi)
       // Each bound is a fresh real pinned by the same quadratic axiom.
-      // Mode-dispatch follows the same five-case pattern as add/sub/mul/div.
       bool interval_lifted = false;
+      // A symbolic mode would put an Int into the nonlinear sqrt enclosure,
+      // which Z3's QF_NRA fallback declines (#11956).
       if (
-        options.get_bool_option("ir-ieee") &&
-        (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_away(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode) ||
-         smt_fp_rounding_utils::is_round_to_zero(rounding_mode)))
+        options.get_bool_option("ir-ieee") && is_constant_int2t(rounding_mode))
       {
         const auto double_spec = ieee_float_spect::double_precision();
         const auto single_spec = ieee_float_spect::single_precision();
@@ -1125,22 +1136,8 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
           // Enclosure is applied to sqrt_pos, not to the final ITE result.
           // The containment assertions (ra_lo <= sqrt_pos <= ra_hi) therefore
           // do not constrain the result when operand < 0.
-          std::pair<smt_astt, smt_astt> bounds;
-          if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rne_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rna_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rup_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
-            bounds = ir_ieee_api->apply_ieee754_rdn_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
-          else
-            bounds = ir_ieee_api->apply_ieee754_rtz_enclosure(
-              sqrt_pos, lo_r, hi_r, fbv_type);
+          std::pair<smt_astt, smt_astt> bounds = ir_ieee_api->apply_enclosure(
+            sqrt_pos, lo_r, hi_r, fbv_type, rounding_mode);
 
           // is_int over a symbolic square root stalls Z3, so only a
           // constant operand is checked for a perfect square.
@@ -1216,7 +1213,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
         "Assigned tuple member has type mismatch");
 #endif
 
-      a = srcval->update(this, convert_ast(with.update_value), idx);
+      a = srcval->update(this, ir_ieee_api->stored(with.update_value), idx);
     }
     else if (is_union_type(expr))
     {
@@ -1357,7 +1354,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       }
 
       if (ir_ieee)
+      {
         ir_ieee_api->propagate_nan_pred(a, operand);
+        // IEEE 754-2019 5.9: a zero result keeps the operand's sign.
+        ir_ieee_api->store_zero_sign(a, operand, false);
+      }
     }
     else
     {
@@ -1376,16 +1377,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     args[2] = convert_ast(if_ref.false_value);
     a = args[1]->ite(this, args[0], args[2]);
     if (ir_ieee && is_floatbv_type(expr->type))
-    {
-      smt_astt np_t = ir_ieee_api->get_nan_pred(args[1]);
-      smt_astt np_f = ir_ieee_api->get_nan_pred(args[2]);
-      if (np_t || np_f)
-      {
-        smt_astt t = np_t ? np_t : mk_smt_bool(false);
-        smt_astt f = np_f ? np_f : mk_smt_bool(false);
-        ir_ieee_api->store_nan_pred(a, mk_ite(args[0], t, f));
-      }
-    }
+      ir_ieee_api->merge_preds(a, args[0], args[1], args[2]);
     break;
   }
   case expr2t::isnan_id:
@@ -1524,19 +1516,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
       args[1] = convert_ast(shift_count(shl.side_1, shl.side_2));
 
     if (int_encoding)
-    {
-      // Raise 2^shift, then multiply first operand by that value. If it's
-      // negative, what to do? FIXME.
-      // The table stops at 2^63; a constant count past it is a real power
-      // (#11173). A symbolic count keeps the table, as a power of one is a
-      // nonlinear term every shift would carry.
-      if (
-        is_constant_int2t(shl.side_2) &&
-        to_constant_int2t(shl.side_2).value >= 64)
-        a = mk_shl(args[0], args[1]);
-      else
-        a = mk_mul(args[0], int_shift_op_array->select(this, shl.side_2));
-    }
+      a = mk_mul(args[0], int_shift_power(shl.side_2));
     else
     {
       a = mk_bvshl(args[0], args[1]);
@@ -1553,9 +1533,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       // Raise 2^shift, then divide first operand by that value. If it's
       // negative, I suspect the correct operation is to latch to -1,
-      smt_astt powval = int_shift_op_array->select(this, ashr.side_2);
-      args[1] = powval;
-      a = mk_div(args[0], args[1]);
+      a = mk_div(args[0], int_shift_power(ashr.side_2));
     }
     else
     {
@@ -1571,11 +1549,7 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
     if (int_encoding)
     {
-      // Raise 2^shift, then divide first operand by that value. If it's
-      // negative, I suspect the correct operation is to latch to -1,
-      smt_astt powval = int_shift_op_array->select(this, lshr.side_2);
-      args[1] = powval;
-      a = mk_div(args[0], args[1]);
+      a = mk_div(args[0], int_shift_power(lshr.side_2));
     }
     else
     {
@@ -1615,7 +1589,11 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
 
       a = convert_ast(ite);
       if (ir_ieee && is_floatbv_type(abs.value))
+      {
         ir_ieee_api->propagate_nan_pred(a, args[0]);
+        // abs clears the sign bit, so it never gives -0.0.
+        ir_ieee_api->store_neg_zero_pred(a, mk_smt_bool(false));
+      }
     }
     break;
   }
@@ -1840,7 +1818,10 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     {
       a = mk_neg(args[0]);
       if (ir_ieee && is_floatbv_type(neg.value))
+      {
         ir_ieee_api->propagate_nan_pred(a, args[0]);
+        ir_ieee_api->store_zero_sign(a, args[0], true);
+      }
     }
     else if (is_floatbv_type(neg.value))
     {
@@ -2446,7 +2427,10 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
     ir_ieee_api->assert_symbol_range(name, sym_ast, sym);
 
     if (int_encoding && name.rfind("nondet$symex::nondet", 0) == 0)
+    {
       assert_nondet_float_representable(sym_ast, sym.type);
+      assert_nondet_unsigned_range(sym_ast, sym.type);
+    }
 
     return sym_ast;
   }
@@ -2495,6 +2479,18 @@ void smt_solver_baset::assert_nondet_float_representable(
   // while a math.h isinf() that compares against INFINITY tests
   // |x| == sentinel. Left unconstrained, 0*f was reported non-zero.
   ir_ieee_api->assert_representable_magnitude(sym_ast, fbv_type);
+}
+
+void smt_solver_baset::assert_nondet_unsigned_range(
+  smt_astt sym_ast,
+  const type2tc &type)
+{
+  if (!is_unsignedbv_type(type))
+    return;
+
+  // Under integer encoding an unsigned symbol is an unbounded integer (#12007).
+  assert_ast(mk_ge(sym_ast, mk_smt_int(BigInt(0))));
+  assert_ast(mk_lt(sym_ast, mk_smt_int(BigInt::power2(type->get_width()))));
 }
 
 std::string smt_solver_baset::mk_fresh_name(const std::string &tag)
@@ -2702,6 +2698,17 @@ smt_astt smt_solver_baset::round_real_to_int(smt_astt a)
   return mk_ite(is_lt_zero, selected, as_int);
 }
 
+smt_astt smt_solver_baset::rounding_mode_is(
+  const expr2tc &rounding_mode,
+  ieee_floatt::rounding_modet m)
+{
+  if (is_nil_expr(rounding_mode))
+    return mk_smt_bool(false);
+  if (is_constant_int2t(rounding_mode))
+    return mk_smt_bool(to_constant_int2t(rounding_mode).value == BigInt(m));
+  return mk_eq(convert_ast(rounding_mode), mk_smt_int(BigInt(m)));
+}
+
 smt_astt smt_solver_baset::round_int_to_fp(
   smt_astt int_val,
   const floatbv_type2t &fbv_type,
@@ -2725,9 +2732,7 @@ smt_astt smt_solver_baset::round_int_to_fp(
 
   // A symbolic mode (fesetround on some paths) selects among all five.
   auto mode_is = [&](ieee_floatt::rounding_modet m) {
-    if (is_constant_int2t(rounding_mode))
-      return mk_smt_bool(to_constant_int2t(rounding_mode).value == BigInt(m));
-    return mk_eq(convert_ast(rounding_mode), mk_smt_int(BigInt(m)));
+    return rounding_mode_is(rounding_mode, m);
   };
   smt_astt nearest = mk_or(
     mode_is(ieee_floatt::ROUND_TO_EVEN), mode_is(ieee_floatt::ROUND_TO_AWAY));
@@ -3515,7 +3520,7 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
         expr2tc val = bools_as_bv
                         ? expr2tc(typecast2tc(get_uint_type(1), s.value))
                         : s.value;
-        src = src->update(this, convert_ast(val), 0, idx);
+        src = src->update(this, ir_ieee_api->stored(val), 0, idx);
       }
       return src;
     }
@@ -3541,7 +3546,7 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
   }
   else
   {
-    update = convert_ast(update_val);
+    update = ir_ieee_api->stored(update_val);
   }
 
   src = convert_ast(with.source_value);
@@ -4619,7 +4624,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
               is_bool_type(elem->type) && !int_encoding &&
               !array_api->supports_bools_in_arrays)
               elem = typecast2tc(unsignedbv_type2tc(1), elem);
-            ast = ast->update(this, convert_ast(elem), base + i);
+            ast = ast->update(this, ir_ieee_api->stored(elem), base + i);
           }
         }
       };
@@ -4666,7 +4671,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
       !array_api->supports_bools_in_arrays)
       init = typecast2tc(unsignedbv_type2tc(1), init);
 
-    newsym_ast = newsym_ast->update(this, convert_ast(init), i);
+    newsym_ast = newsym_ast->update(this, ir_ieee_api->stored(init), i);
   }
 
   return newsym_ast;
@@ -4735,7 +4740,8 @@ smt_astt smt_solver_baset::convert_array_of_prep(const expr2tc &expr)
   if (is_pointer_type(base_init->type))
     return pointer_array_of(base_init, array_size);
   else
-    return array_api->convert_array_of(convert_ast(base_init), array_size);
+    return array_api->convert_array_of(
+      ir_ieee_api->stored(base_init), array_size);
 }
 
 smt_astt array_iface::default_convert_array_of(

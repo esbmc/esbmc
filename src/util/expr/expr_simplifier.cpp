@@ -3620,6 +3620,35 @@ expr2tc ashr2t::do_simplify() const
   return do_bit_munge_operation<ashr2t>(op, type, side_1, side_2);
 }
 
+/* Under --ir the solver does not fold a bitcast, so a frexp or ldexp that goes
+ * through the bits of a constant would stay symbolic. */
+static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
+{
+  const unsigned width = from->type->get_width();
+  if (
+    !config.options.get_bool_option("int-encoding") ||
+    type->get_width() != width || (width != 32 && width != 64))
+    return expr2tc();
+
+  if (is_constant_floatbv2t(from) && is_bv_type(type))
+  {
+    BigInt bits = to_constant_floatbv2t(from).value.pack();
+    if (is_signedbv_type(type) && bits >= BigInt::power2(width - 1))
+      bits -= BigInt::power2(width);
+    return constant_int2tc(type, bits);
+  }
+  if (is_constant_int2t(from) && is_floatbv_type(type))
+  {
+    BigInt bits = to_constant_int2t(from).value;
+    if (bits.is_negative())
+      bits += BigInt::power2(width);
+    ieee_floatt value(to_floatbv_type(type));
+    value.unpack(bits);
+    return constant_floatbv2tc(value);
+  }
+  return expr2tc();
+}
+
 expr2tc bitcast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -3650,6 +3679,9 @@ expr2tc bitcast2t::do_simplify() const
    * identify a pointer (#7855). */
   if (is_pointer_type(type) || is_pointer_type(from->type))
     return expr2tc();
+
+  if (expr2tc folded = fold_constant_bitcast(type, from); !is_nil_expr(folded))
+    return folded;
 
   // This should be fine, just use typecast
   if (
@@ -4295,15 +4327,19 @@ expr2tc nearbyint2t::do_simplify() const
   if (!is_constant_floatbv2t(from))
     return expr2tc();
 
-  // Constants whose values are unaffected by rounding: NaN propagates,
-  // signed zero stays itself, and +/- inf stays itself for every IEEE
-  // rounding mode. Other finite constants need actual round-to-integral
-  // arithmetic — leave that to the SMT layer for now.
+  // NaN, zeros and infinities are unaffected by rounding in every mode.
   ieee_floatt n = to_constant_floatbv2t(from).value;
   if (n.is_NaN() || n.is_zero() || n.is_infinity())
     return typecast_check_return(type, from);
 
-  return expr2tc();
+  if (!is_constant_int2t(rounding_mode))
+    return expr2tc();
+  const BigInt &mode = to_constant_int2t(rounding_mode).value;
+  if (mode < ieee_floatt::ROUND_TO_EVEN || mode > ieee_floatt::ROUND_TO_ZERO)
+    return expr2tc();
+  n.rounding_mode = static_cast<ieee_floatt::rounding_modet>(mode.to_int64());
+  return typecast_check_return(
+    type, constant_floatbv2tc(n.round_to_integral()));
 }
 
 /// Linearise the constant-indexed rows enclosing @p idx: for `&a[c1]..[cn][e]`

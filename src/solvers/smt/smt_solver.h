@@ -821,6 +821,8 @@ public:
   smt_astt convert_terminal(const expr2tc &expr);
   /** Constrain a nondet float symbol under --ir to values a float can hold. */
   void assert_nondet_float_representable(smt_astt sym_ast, const type2tc &type);
+  /** Constrain a nondet unsigned symbol under --ir to [0, 2^width). */
+  void assert_nondet_unsigned_range(smt_astt sym_ast, const type2tc &type);
 
   /** Flatten pointer arithmetic. When faced with an addition or subtraction
    *  between a pointer and some integer or other pointer, perform whatever
@@ -949,6 +951,12 @@ public:
   smt_astt
   convert_int_mode_bitcast_to_bv(const expr2tc &from, const type2tc &to_type);
   smt_astt int_mode_fp_bits(const expr2tc &from);
+  smt_astt int_mode_fp_from_bits(expr2tc from, const floatbv_type2t &type);
+  smt_astt
+  int_mode_fresh_fp_bits(smt_astt fp, smt_astt nan, const floatbv_type2t &type);
+  /** The boolean that the unsigned integer `bits` of a float of `type` is the
+   *  encoding of a NaN. */
+  smt_astt int_mode_bits_are_nan(smt_astt bits, const floatbv_type2t &type);
   /** Flatten a pointer to the machine representation a bitcast reinterprets,
    *  and rebuild it from one; see the comment on the definitions in
    *  smt_bitcast.cpp. */
@@ -1198,6 +1206,10 @@ public:
   /** Round a fixedbv to an integer. */
   smt_astt
   round_fixedbv_to_int(smt_astt a, unsigned int width, unsigned int towidth);
+  /** Whether `rounding_mode`, constant or symbolic, is `m`; false if nil. */
+  smt_astt
+  rounding_mode_is(const expr2tc &rounding_mode, ieee_floatt::rounding_modet m);
+
   /** Round an SMT integer from a \p source_width-bit type to \p fbv_type
    *  under \p rounding_mode, overflowing to the infinity sentinel. Used for
    *  int->fp casts under --ir-ieee. */
@@ -1510,6 +1522,8 @@ public:
   // Workaround for integer shifts. This is an array of the powers of two,
   // up to 2^64.
   smt_astt int_shift_op_array;
+  /** 2^count under integer encoding, for the shift operators. */
+  smt_astt int_shift_power(const expr2tc &count);
 
 private:
   // A solver's native interface is the solver itself, so only these are freed.

@@ -354,7 +354,7 @@ protected:
    *  variables (which is what entering a function and declaring variables
    *  does).
    */
-  void symex_decl(const expr2tc &code);
+  virtual void symex_decl(const expr2tc &code);
 
   /**
    *  Interpret an DEAD instruction.

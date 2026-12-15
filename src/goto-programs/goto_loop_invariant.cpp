@@ -1053,6 +1053,36 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // assume the side-effect-dependent conjuncts.
   for (const auto &conjunct : pure)
     emit_assume(conjunct);
+
+  // The havoc leaves a pointer with no value set, so a dereference of it
+  // reports an invalid pointer even when the invariant pins it (#11995).
+  // Re-assign it the value the invariant gives it, so symex tracks its target.
+  for (const auto &conjunct : pure)
+  {
+    if (!is_equality2t(conjunct))
+      continue;
+    const equality2t &eq = to_equality2t(conjunct);
+    for (const auto &[lhs, rhs] :
+         {std::pair{eq.side_1, eq.side_2}, std::pair{eq.side_2, eq.side_1}})
+    {
+      std::set<irep_idt> rhs_symbols;
+      collect_symbols_local(rhs, rhs_symbols);
+      if (
+        !is_symbol2t(lhs) || !is_pointer_type(lhs) || !loop_vars.count(lhs) ||
+        rhs_symbols.count(to_symbol2t(lhs).get_symbol_name()))
+        continue;
+      goto_programt::targett t = dest.add_instruction(ASSIGN);
+      t->code = code_assign2tc(
+        lhs,
+        use_frame_rule && active_frame_enforcer
+          ? active_frame_enforcer->replace_old_with_snapshots(rhs)
+          : rhs);
+      t->location = loop_head->location;
+      t->location.comment("loop invariant step case");
+      break;
+    }
+  }
+
   for (const auto &instr : side_effects.instructions)
     dest.instructions.push_back(instr);
   for (const auto &conjunct : impure)

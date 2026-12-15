@@ -478,20 +478,6 @@ protected:
       return_set = true;
       return_target = _return_target;
     }
-
-    void set_throw(goto_programt::targett _throw_target)
-    {
-      throw_set = true;
-      throw_target = _throw_target;
-      throw_stack_size = destructor_stack.size();
-    }
-
-    void set_leave(goto_programt::targett _leave_target)
-    {
-      leave_set = true;
-      leave_target = _leave_target;
-      leave_stack_size = destructor_stack.size();
-    }
   } targets;
 
   struct break_continue_targetst
@@ -685,11 +671,6 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest);
   void do_free(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
-  void do_sync(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,

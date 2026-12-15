@@ -1,0 +1,98 @@
+# Experimental Rust frontend regressions
+
+This experimental frontend supports standalone Rust 2021 files on native
+Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
+library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
+bodies for shared GOTO conversion. It is off by default and runs from the build
+tree only. An unrecoverable compiler abort also terminates ESBMC.
+It handles `bool`, `()`, 8- to 64-bit integer locals with Rust's
+arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
+saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
+mutable references, slices borrowed from arrays (indexing, `.len()`, slice
+patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
+references (to scalars, aggregates and slices), tuple, struct, enum and array
+constants, `assert_eq!` and `assert_ne!`, formatted panic messages
+(`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
+reported with each placeholder as `{}`), and calls to free functions,
+`impl` methods and trait default methods of the same crate, generic ones
+lowered once per instantiation, including derived `==`, `PartialOrd` and
+`Ord`, closures called
+directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
+(fn items coerced to `fn`, calls through them, fn items and pointers passed
+as `Fn` bounds), and calls into
+`core` functions whose MIR rustc exports (integer methods, operator traits,
+`Option` methods), once per call site, and `&dyn Trait` calls on crate-local
+traits, and `Box<T>` of types without drop glue (allocation, dereference,
+drop);
+`esbmc::any_<type>()` returns a nondet value of that scalar type and
+`esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
+functions without exported MIR, polymorphic recursion, dropping a
+value with drop glue, diverging user calls, references to statics,
+subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn`
+pointer comparisons, `Box<dyn Trait>` and `Box<[T]>`, creating or comparing
+raw pointers, unsafe code, and other uses of
+`fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
+records the feature matrix and Kani results.
+
+Install the toolchain yourself, then add these options to a normal ESBMC build:
+
+```sh
+rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
+cmake -S . -B build -G Ninja -DENABLE_RUST_FRONTEND=ON \
+  -DRUSTC="$(rustup which --toolchain nightly-2026-05-01 rustc)" \
+  -DENABLE_BITWUZLA=ON -DENABLE_Z3=ON
+cmake --build build
+```
+
+With the frontend enabled, the fixtures are registered with CTest.
+From the repository root:
+
+```sh
+ctest --test-dir build -R '^regression/rust-frontend/' --output-on-failure
+```
+
+To run each fixture with both solvers:
+
+```sh
+ESBMC="$PWD/build/src/esbmc/esbmc"
+export LOG_DIR="$(mktemp -d)"
+for solver in "" --z3; do
+  for descriptor in regression/rust-frontend/*/test.desc; do
+    name=$(basename "$(dirname "$descriptor")")
+    python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
+      --regression=rust-frontend --file="$name" --modes CORE --timeout 45 || exit 1
+  done
+  grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
+done
+```
+
+The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
+solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
+`x` and `y` must sum to 42; no particular pair is required. The constant holding a
+reference must be rejected by the frontend, malformed source must produce a compiler diagnostic
+without a verification verdict, and the successful loop must report an
+inductive-step solution rather than finish unwinding.
+
+The normal Rust parse lifecycle rejects incompatible verification options,
+including integer/real encoding, depth limits, disabled assertions or unwinding
+assertions, partial loops, isolated k-induction phases and witness validation;
+each guard has a `reject_*` fixture. Mixed-language inputs are not supported.
+The shared driver handles `--preprocess` before language selection: it invokes
+the C preprocessor when the old frontend is enabled and otherwise emits no
+preprocessed source. Neither result is a Rust verification.
+
+The `Linux / Rust frontend regressions` PR job runs every fixture under both
+solvers.
+
+`oracle/run_oracle.py` checks each expected verdict independently of ESBMC's
+translation: it runs the fixture natively against a test-only `esbmc` crate
+(`oracle/esbmc.rs`), replaying ESBMC's counterexample for a `_fail` fixture
+and enumerating inputs for a passing one, and with `--kani` also verifies a
+mechanical Kani copy. Every new or changed fixture must agree:
+
+```sh
+python3 regression/rust-frontend/oracle/run_oracle.py --esbmc "$ESBMC" \
+  --rustc "$(rustup which --toolchain nightly-2026-05-01 rustc)" \
+  [--esbmc-flag=--z3] [--kani "$(command -v kani)"] [fixture ...]
+```

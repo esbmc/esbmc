@@ -10,6 +10,11 @@
 
 namespace python_expr
 {
+type2tc scalar_probe_type(const typet &t)
+{
+  return t.is_nil() ? get_empty_type() : migrate_type(t);
+}
+
 bool contains_dyn_array(const typet &t)
 {
   if (t.is_array())

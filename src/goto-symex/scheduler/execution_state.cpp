@@ -397,6 +397,7 @@ void execution_statet::symex_step(reachability_treet &art)
   switch (instruction.type)
   {
   case END_FUNCTION:
+    record_parameter_ends(instruction.function);
     symex_end_function(art, instruction);
     break;
   case ATOMIC_BEGIN:
@@ -412,12 +413,8 @@ void execution_statet::symex_step(reachability_treet &art)
   case FUNCTION_CALL:
     symex_call(art, instruction);
     break;
-  case DECL:
-    goto_symext::symex_step(art);
-    record_local_lifetime(instruction.code, true);
-    break;
   case DEAD:
-    record_local_lifetime(instruction.code, false);
+    record_local_lifetime(to_code_dead2t(instruction.code).value, false);
     goto_symext::symex_step(art);
     break;
   case RETURN:
@@ -1212,6 +1209,7 @@ void partial_order_reads(
   {
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
+    walk(call.function);
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1265,34 +1263,43 @@ void execution_statet::record_shared_reads(
 
   std::vector<expr2tc> values;
   for (const auto &[sym, parts] : reads)
-  {
-    // One read event has one footprint, and a whole one would race with a
-    // write to any other part.
-    if (
-      parts.size() > 1 && options.get_bool_option("data-races-check") &&
-      (is_array_type(sym->type) || is_struct_type(sym->type)))
-    {
-      log_error(
-        "--partial-order does not support checking data races on two parts "
-        "of {} read in one statement yet, at {}",
-        to_symbol2t(sym).thename,
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
     values.push_back(fresh_shared_value(sym));
-  }
   // After the fresh names, so that an index reading a shared global names
   // the value this instruction reads.
   auto value = values.begin();
   for (const auto &[sym, parts] : reads)
-    target->event(
-      cur_state->guard.as_expr(),
-      symex_targett::SHARED_READ,
-      *value++,
-      cur_state->source,
-      expr2tc(),
-      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc(),
-      reached_through(through[sym], sym));
+  {
+    const expr2tc reached = reached_through(through[sym], sym);
+    for (const expr2tc &part : read_footprints(sym, parts))
+      target->event(
+        cur_state->guard.as_expr(),
+        symex_targett::SHARED_READ,
+        *value,
+        cur_state->source,
+        expr2tc(),
+        part,
+        reached);
+    ++value;
+  }
+}
+
+std::vector<expr2tc> execution_statet::read_footprints(
+  const expr2tc &object,
+  const std::set<expr2tc> &parts)
+{
+  // A whole read is exact without the race check, and costs one event.
+  if (parts.size() > 1 && !options.get_bool_option("data-races-check"))
+    return {expr2tc()};
+  // Under it, a whole read would race with a write to any other part. The
+  // events share one value, and each compares only its own part of it.
+  std::vector<expr2tc> footprints;
+  for (const expr2tc &part : parts)
+  {
+    footprints.push_back(footprint(part, object));
+    if (is_nil_expr(footprints.back()))
+      return {expr2tc()};
+  }
+  return footprints;
 }
 
 expr2tc
@@ -1459,7 +1466,8 @@ static bool is_heap_object(const expr2tc &e)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global or a heap object.
+/// if \p object is not null, part of a shared global, a heap object or a
+/// function. The scope check admits only user functions.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
@@ -1470,7 +1478,8 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
     return symbol2tc(type, "NULL");
   if (
     !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object))
+    !is_heap_object(d.object) &&
+    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
   const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
@@ -1622,6 +1631,13 @@ expr2tc execution_statet::hidden_object(
 expr2tc execution_statet::live_object(const irep_idt &object) const
 {
   return hidden_object("__ESBMC_po_live$" + id2string(object), get_bool_type());
+}
+
+expr2tc execution_statet::local_live_object(const symbol2t &local) const
+{
+  return live_object(
+    id2string(local.thename) + "$" + std::to_string(local.level1_num) + "$" +
+    std::to_string(local.thread_num));
 }
 
 expr2tc execution_statet::size_object(const irep_idt &object) const
@@ -1952,25 +1968,32 @@ void execution_statet::record_shared_write(const expr2tc &code)
     cur_state->source);
 }
 
-void execution_statet::record_local_lifetime(const expr2tc &code, bool live)
+void execution_statet::symex_decl(const expr2tc &code)
+{
+  goto_symext::symex_decl(code);
+  record_local_lifetime(to_code_decl2t(code).value, true);
+}
+
+void execution_statet::record_parameter_ends(const irep_idt &function)
+{
+  const auto it = goto_functions.function_map.find(function);
+  if (!partial_order || it == goto_functions.function_map.end())
+    return;
+  for (const irep_idt &name : to_code_type(it->second.type).argument_names)
+    record_local_lifetime(name, false);
+}
+
+void execution_statet::record_local_lifetime(const irep_idt &name, bool live)
 {
   if (!partial_order || cur_state->guard.is_false())
     return;
-  const irep_idt &name =
-    live ? to_code_decl2t(code).value : to_code_dead2t(code).value;
   if (!shared_locals.count(name))
     return;
-  if (live && !declared_locals.insert(name).second)
-  {
-    log_error(
-      "--partial-order does not support a thread argument that points to a "
-      "local declared more than once yet, at {}",
-      cur_state->source.pc->location.as_string());
-    abort();
-  }
-
+  expr2tc local = symbol2tc(get_empty_type(), name);
+  cur_state->top().level1.get_ident_name(local);
   record_flag_write(
-    live_object(name), live ? gen_true_expr() : gen_false_expr());
+    local_live_object(to_symbol2t(local)),
+    live ? gen_true_expr() : gen_false_expr());
 }
 
 void execution_statet::record_flag_write(
@@ -1998,7 +2021,7 @@ void execution_statet::claim_local_live(
     !is_foreign_shared_local(local))
     return;
   const symbol2t &sym = to_symbol2t(local);
-  const expr2tc live = fresh_shared_value(live_object(sym.thename));
+  const expr2tc live = fresh_shared_value(local_live_object(sym));
   target->event(
     cur_state->guard.as_expr(),
     symex_targett::SHARED_READ,
@@ -2044,15 +2067,18 @@ void execution_statet::record_atomic_event(
 {
   // The operational model's own atomic sections guard its bookkeeping, which
   // --partial-order renames sequentially rather than as events. Those of
-  // pthread_once and the semaphore calls guard the user's once_control or
-  // sem_t, whose accesses are events.
+  // pthread_once, the semaphore and the barrier calls guard the user's
+  // once_control, sem_t or pthread_barrier_t, whose accesses are events.
   static const std::set<irep_idt> user_object_models{
     "c:@F@pthread_once",
     "c:@F@sem_init",
     "c:@F@sem_destroy",
     "c:@F@sem_post",
     "c:@F@sem_trywait",
-    "c:@F@sem_wait_nocheck"};
+    "c:@F@sem_wait_nocheck",
+    "c:@F@pthread_barrier_init",
+    "c:@F@pthread_barrier_destroy",
+    "c:pthread_lib.c@F@__ESBMC_barrier_wait_impl"};
   if (
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
@@ -2325,11 +2351,35 @@ bool execution_statet::mutex_parts(
   const expr2tc &cond,
   std::vector<std::pair<expr2tc, expr2tc>> &parts) const
 {
+  // A local mutex is named by its level-1 instance, as a shared local is.
+  const auto part = [&obj](const expr2tc &whole, const std::string &suffix) {
+    const symbol2t &s = to_symbol2t(whole);
+    return symbol2tc(
+      obj->type,
+      s.thename.as_string() + suffix,
+      s.rlevel,
+      s.level1_num,
+      0,
+      s.thread_num,
+      0);
+  };
   if (is_symbol2t(obj))
   {
-    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
+    const irep_idt &name = to_symbol2t(obj).thename;
+    parts.emplace_back(
+      cond,
+      is_partial_order_global(ns, name) ? symbol2tc(obj->type, name)
+                                        : part(obj, ""));
+    return true;
+  }
+  if (is_member2t(obj))
+  {
+    const member2t &field = to_member2t(obj);
+    std::vector<std::pair<expr2tc, expr2tc>> structs;
+    if (!mutex_parts(field.source_value, cond, structs))
       return false;
-    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    for (const auto &[struct_cond, s] : structs)
+      parts.emplace_back(struct_cond, part(s, "." + field.member.as_string()));
     return true;
   }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
@@ -2344,9 +2394,7 @@ bool execution_statet::mutex_parts(
   for (const auto &[array_cond, array] : arrays)
   {
     const auto element = [&](const BigInt &i) {
-      return symbol2tc(
-        obj->type,
-        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+      return part(array, "[" + integer2string(i) + "]");
     };
     if (is_constant_int2t(index.index))
     {
@@ -2365,19 +2413,45 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::mutex_targets(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (!is_if2t(obj))
+    return mutex_parts(obj, cond, parts);
+  const if2t &choice = to_if2t(obj);
+  expr2tc taken = choice.cond;
+  cur_state->rename(taken);
+  expr2tc other = and2tc(cond, not2tc(taken));
+  taken = and2tc(cond, taken);
+  simplify(taken);
+  simplify(other);
+  return mutex_targets(choice.true_value, taken, parts) &&
+         mutex_targets(choice.false_value, other, parts);
+}
+
 std::vector<std::pair<expr2tc, expr2tc>>
 execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
-  cur_state->rename(mutex);
-  simplify(mutex);
+  // A pointer to a mutex is one lock object per target its dereference
+  // chooses, under the condition that the pointer names it.
+  expr2tc obj = is_address_of2t(mutex)
+                  ? to_address_of2t(mutex).ptr_obj
+                  : dereference2tc(to_pointer_type(mutex->type).subtype, mutex);
+  if (has_dereference(obj))
+    dereference(obj, dereferencet::READ);
+  expr2tc address = address_of2tc(obj->type, obj);
+  cur_state->rename(address);
+  simplify(address);
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    !is_address_of2t(mutex) ||
-    !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
+    !is_address_of2t(address) ||
+    !mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a global known during "
-      "symbolic execution, at {}",
+      "--partial-order needs a mutex that is a variable or a pointer to "
+      "variables, at {}",
       location.as_string());
     abort();
   }
