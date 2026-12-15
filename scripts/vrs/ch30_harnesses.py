@@ -4,8 +4,10 @@ Rust frontend, one directory per harness, each with a main.rs.
 
 Public `ilog2`/`ilog10`/`checked_ilog*` harnesses call core directly.
 The internal helpers are `pub(in crate::num)`, so their six arithmetic
-functions are copied verbatim from library/core/src/num/imp/int_log10.rs of a
-verify-rust-std checkout (the commit is the ledger's); only `const` is dropped.
+functions and the wrappers over them are copied verbatim from
+library/core/src/num/imp/int_log10.rs of a verify-rust-std checkout (the commit
+is the ledger's). Edits: `pub(in crate::num)` becomes `pub`, `crate::hint`
+becomes `core::hint`, and `use std::num::NonZero` replaces `crate::num::NonZero`.
 
 usage: ch30_harnesses.py <verify-rust-std checkout> <output directory>
 """
@@ -35,7 +37,13 @@ def main():
         text=True)
     start = source.index("// 0 < val <= u8::MAX")
     end = source.index("macro_rules! define_unsigned_ilog10")
-    helpers = source[start:end].replace("const fn", "fn")
+    helpers = source[start:end]
+    wrappers = (
+        source[end:]
+        .replace("pub(in crate::num) ", "pub ")
+        .replace("crate::hint", "core::hint")
+    )
+    wrappers = wrappers[: wrappers.index("/// Instantiate this panic logic")]
     cases = {}
     for ty in ["u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128"]:
         for base, name in ((2, "ilog2"), (10, "ilog10")):
@@ -74,6 +82,27 @@ fn main() {{
     assert!(is_ilog(x as u128, 10, {name}(x)));
 }}
 """
+    for ty in ["u8", "u16", "u32", "u64", "u128", "usize"]:
+        cases[f"check_wrap_{ty}"] = (
+            "use std::num::NonZero;\n" + SPEC + helpers + wrappers + f"""
+fn main() {{
+    let x = esbmc::any_{ty}();
+    esbmc::assume(x > 0);
+    let r = {ty}(NonZero::new(x).unwrap());
+    assert!(is_ilog(x as u128, 10, r));
+}}
+""")
+    for ty in ["i8", "i16", "i32", "i64", "i128"]:
+        cases[f"check_wrap_{ty}"] = (
+            "use std::num::NonZero;\n" + SPEC + helpers + wrappers + f"""
+fn main() {{
+    let x = esbmc::any_{ty}();
+    match {ty}(x) {{
+        Some(log) => assert!(x > 0 && is_ilog(x as u128, 10, log)),
+        None => assert!(x <= 0),
+    }}
+}}
+""")
     for name, text in cases.items():
         (out / name).mkdir(parents=True, exist_ok=True)
         (out / name / "main.rs").write_text(text)

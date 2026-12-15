@@ -175,31 +175,32 @@ run, so the "CBMC" column is the expected verdict from the challenge text
 
 | Group | Harnesses | Expected | Z3 | Bitwuzla | Time (Z3) |
 |---|---|---|---|---|---|
-| `ilog2_<T>`, `ilog10_<T>` (`T` in `u8..u64`, `i8..i64`): result is the exact logarithm, `checked_*` returns `Some` | 16 | SUCCESSFUL | 16 SUCCESSFUL | not run | 0.3 to 3.6 s |
-| `*_nonpos`: `checked_*` is `None` for `x <= 0` | 16 | SUCCESSFUL | 16 SUCCESSFUL | not run | under 1 s |
-| `*_panic_fail`: `ilog*` panics for `x <= 0` | 16 | FAILED | 16 FAILED | not run | under 1 s |
-| `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl` (contract `is_ilog`, overflow checks on) | 5 | SUCCESSFUL | 5 SUCCESSFUL | not run | 0.1 to 3.9 s |
+| `ilog2_<T>`, `ilog10_<T>` (`T` in `u8..u128`, `i8..i128`): result is the exact logarithm, `checked_*` returns `Some` | 20 | SUCCESSFUL | 20 SUCCESSFUL | not run | 0.2 to 8 s; 45 to 53 s for `ilog10` on 128 bits |
+| `*_nonpos`: `checked_*` is `None` for `x <= 0` | 20 | SUCCESSFUL | 20 SUCCESSFUL | not run | under 1 s |
+| `*_panic_fail`: `ilog*` panics for `x <= 0` | 20 | FAILED | 20 FAILED | not run | under 1 s |
+| `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl`, `check_u128_impl` (contract `is_ilog`, overflow checks on) | 6 | SUCCESSFUL | 6 SUCCESSFUL | not run | 0.1 to 49 s |
+| `check_wrap_<T>`: the `int_log10` wrappers (`NonZero` argument, `assert_unchecked` result bound, `NonZero::new_unchecked` in `usize`), `T` in `u8..u128`, `usize`, `i8..i128` | 11 | SUCCESSFUL | 11 SUCCESSFUL | not run | 0.5 to 46 s |
 
-53 of 53 harnesses give the expected verdict under Z3 (100%).
+77 of 77 harnesses give the expected verdict under Z3 (100%). The wrappers'
+`unsafe` blocks are lowered with their checks: the `assert_unchecked` result
+bound and the `new_unchecked` non-zero argument are asserted, so these runs
+prove them for every input.
 
-**Not covered.** `u128`/`i128` (the frontend has no 128-bit integers: `u128_impl`,
-`check_u128`, `check_i128`, the `u128` and `i128` wrappers); the `NonZero<T>`
-wrappers `int_log10::u8..u64` and `usize` (their `assert_unchecked` and
-`NonZero::new_unchecked` are `unsafe`, which the driver forbids); the
-`NonZero<T>::ilog2/ilog10` harnesses; `isize`/`usize` public methods (not
-run; 64-bit aliases of `i64`/`u64`).
-A bounded result here means none: these are all-input proofs for the types
-listed, not bounded ones.
+**Not covered.** The `NonZero<T>::ilog2/ilog10` harnesses (`nonzero.rs`);
+`isize` public methods (not run; a 64-bit alias of `i64`); Kani's
+`#[requires]`/`#[ensures]` contracts as such (they became `assume` and
+`assert!`). A bounded result here means none: these are all-input proofs for
+the types listed, not bounded ones.
 
-**First rejection per stopping construct** (before this PR):
+**First rejection per stopping construct** (before the PRs):
 
 | Construct | Harnesses blocked | Fixed by |
 |---|---|---|
-| `int_log10::panic_for_nonpositive_argument` (no exported MIR) | 32 (`ilog2`/`ilog10`, panicking) | this PR |
-| `NonZero::new`: transmute of `T` to `Option<NonZero<T>>` | 32 (every `checked_ilog*`) | this PR |
-| `ctlz_nonzero` on integers | 32 (`ilog2`, `checked_ilog2`) | this PR |
-| `u128`/`i128` locals | 12 | open |
-| unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 12 | open |
+| `int_log10::panic_for_nonpositive_argument` (no exported MIR) | 40 (`ilog2`/`ilog10`, panicking) | esbmc#12177 |
+| `NonZero::new`: transmute of `T` to `Option<NonZero<T>>` | 40 (every `checked_ilog*`) | esbmc#12177 |
+| `ctlz_nonzero` on integers | 40 (`ilog2`, `checked_ilog2`) | esbmc#12177 |
+| `u128`/`i128` locals | 24 | this PR |
+| unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 11 | this PR |
 
 **What a submission would need.** A solution PR to verify-rust-std must use a
 tool that verify-rust-std has approved through its tool-application process;
@@ -208,15 +209,26 @@ ESBMC is not known to be approved. The harnesses above use ESBMC's own
 `#[kani::proof_for_contract]` harnesses, so a submission would also need the
 contract annotations in the `core` sources. Nothing was opened there.
 
+**Unsafe code admitted in the crate.** The driver no longer passes
+`--forbid=unsafe_code`. In the crate's own bodies the lowering accepts only
+calls to `NonZero::new_unchecked` and `hint::assert_unchecked` (both assert
+their documented safety condition through core's `assert_unsafe_precondition!`)
+and to functions of the crate, a transmute to `char` (validity asserted), of a
+pointer to its address, or of a type to itself. It rejects raw pointer
+dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
+`copy`, ...), other transmutes, `static mut` and union reads, each with a
+diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
+
 ### Next increment by the ranking
 
-1. 128-bit integer locals (12 harnesses; also needed by every Ch11 `u128`
-   method).
-2. `unsafe` admission for `assert_unchecked` and `NonZero::new_unchecked`
-   (12 harnesses), with the precondition checks the contract requires.
+1. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
+   the crate, with validity, bounds, alignment and non-overlap checks (blocks
+   the unsafe-heavy challenges: Ch2, Ch3, Ch13).
+2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#12177 | `vrs/core-int-log-panic` | in progress (this PR): `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| esbmc#12177 | `vrs/core-int-log-panic` | merged: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| esbmc#TBD | `vrs/int128` | in progress (this PR): 128-bit integers, the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |

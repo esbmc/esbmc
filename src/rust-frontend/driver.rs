@@ -13,6 +13,7 @@ extern crate rustc_span;
 use rustc_driver::{Callbacks, Compilation};
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::DefId;
+use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::LangItem;
 use rustc_interface::interface::Compiler;
 use rustc_middle::{
@@ -578,6 +579,38 @@ impl<'tcx> Types<'tcx> {
         Some(info)
     }
 }
+// Whether the crate wrote an `unsafe` block, or an `unsafe fn`, in a body.
+struct UserUnsafe<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    found: bool,
+}
+impl<'tcx> Visitor<'tcx> for UserUnsafe<'tcx> {
+    type NestedFilter = rustc_middle::hir::nested_filter::OnlyBodies;
+    fn maybe_tcx(&mut self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+    fn visit_block(&mut self, block: &'tcx rustc_hir::Block<'tcx>) {
+        self.found |= matches!(
+            block.rules,
+            rustc_hir::BlockCheckMode::UnsafeBlock(rustc_hir::UnsafeSource::UserProvided)
+        );
+        intravisit::walk_block(self, block);
+    }
+}
+fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    let Some(local) = id.as_local() else {
+        return false;
+    };
+    if tcx.def_kind(id) != DefKind::Closure && tcx.fn_sig(id).skip_binder().safety().is_unsafe() {
+        return true;
+    }
+    let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
+        return false;
+    };
+    let mut visitor = UserUnsafe { tcx, found: false };
+    visitor.visit_body(body);
+    visitor.found
+}
 struct Lower<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     body: &'a Body<'tcx>,
@@ -591,6 +624,8 @@ struct Lower<'a, 'tcx> {
     pending: std::cell::RefCell<Vec<Statement>>,
     // Set for a core function: the crate's call that entered core.
     entry: Option<rustc_span::Span>,
+    // The crate wrote `unsafe` in this body, so its operations are restricted.
+    user_unsafe: bool,
     // The function instances found so far, and the one being lowered.
     ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
     index: usize,
@@ -844,6 +879,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let projection = p
             .iter_projections()
             .map(|(base, e)| match e {
+                // Only core's own raw pointer dereferences are lowered; in the
+                // crate they need `unsafe`, whose pointer rules are not modelled.
+                ProjectionElem::Deref
+                    if self.user_unsafe && base.ty(self.body, self.tcx).ty.is_raw_ptr() =>
+                {
+                    self.fail(span, "raw pointer dereference in the crate")
+                }
                 ProjectionElem::Deref => Ok(Projection::Deref),
                 ProjectionElem::Field(field, _) => Ok(Projection::Field(field.as_u32())),
                 ProjectionElem::Index(i) => match self.locals[i.as_usize()] {
@@ -1609,6 +1651,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             dst: self.local(dst)?,
             ..Default::default()
         };
+        // A transmute is lowered by representation, which core's callers keep
+        // valid; in the crate only a char (checked), a pointer's address and the
+        // identity are.
+        if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
+            if self.user_unsafe
+                && *to.kind() != ty::Char
+                && !(*to == self.tcx.types.usize
+                    && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
+                && o.ty(&self.body.local_decls, self.tcx) != *to)
+        {
+            return self.fail(span, "transmute in the crate");
+        }
         match rv {
             Rvalue::Use(o) => {
                 s.op = Op::Use;
@@ -2368,6 +2422,7 @@ fn lower<'tcx>(
         first_temp: declarations.len(),
         pending: Default::default(),
         entry,
+        user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
         ids: std::cell::RefCell::new(ids),
         index,
     };
@@ -2658,7 +2713,10 @@ fn lower<'tcx>(
                     })
                     .collect();
                 // The switch constants are 64 bits wide.
-                if targets.iter().any(|(value, _)| value > u128::from(u64::MAX)) {
+                if targets
+                    .iter()
+                    .any(|(value, _)| value > u128::from(u64::MAX))
+                {
                     return ctx.fail(term.source_info.span, "switch constant");
                 }
             }
@@ -2723,6 +2781,24 @@ fn lower<'tcx>(
                 let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
+                // `unsafe` in the crate may call only what is lowered with its
+                // safety condition checked: `NonZero::new_unchecked`
+                // and `hint::assert_unchecked` assert theirs, and a callee in
+                // the crate is lowered like the caller.
+                if ctx.user_unsafe
+                    && !term
+                        .source_info
+                        .span
+                        .in_external_macro(tcx.sess.source_map())
+                    && !id.is_local()
+                    && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+                    && !(matches!(
+                        tcx.item_name(id).as_str(),
+                        "new_unchecked" | "assert_unchecked"
+                    ) && tcx.crate_name(id.krate).as_str() == "core")
+                {
+                    return ctx.fail(term.source_info.span, "unsafe call");
+                }
                 // A trait method call resolves to the method of its impl, or
                 // to the trait's default method.
                 // `FnOnce::call_once` on a closure that only borrows its
@@ -3168,7 +3244,6 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
             "-Zallow-features=".into(),
-            "--forbid=unsafe_code".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];
