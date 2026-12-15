@@ -226,6 +226,7 @@ private:
   void statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
+  void slice_equality(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
   void add_function_symbol(
@@ -1033,6 +1034,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::call_indirect:
     call(object);
     break;
+  case rust_opt::slice_eq:
+    slice_equality(object);
+    break;
   case rust_opt::length:
   {
     rust_statementt value{};
@@ -1047,6 +1051,53 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+// Two slices are equal when their lengths are and every pair of elements is;
+// the loop stops at the first difference, as core's does.
+void convertert::slice_equality(const rust_terminatort &object)
+{
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("slice equality takes two slices and an index");
+  const auto [result, result_type] = place(object.dst);
+  const auto [index, index_type] = place(object.args.data[1]);
+  const expr2tc lhs = operand(object.arg).first;
+  const expr2tc rhs = operand(object.args.data[0]).first;
+  if (
+    kind(result_type) != rust_typet::boolean ||
+    kind(index_type) != rust_typet::u64 || lhs->type != rhs->type ||
+    !is_struct_type(lhs->type))
+    invalid("slice equality type mismatch");
+  const auto &members = to_struct_type(lhs->type).members;
+  if (members.size() != 2 || !is_pointer_type(members[0]))
+    invalid("slice equality of a non-slice");
+  const type2tc &element = to_pointer_type(members[0]).subtype;
+  const auto len = [](const expr2tc &slice) {
+    return member2tc(size_type2(), slice, "len");
+  };
+  const auto at = [&](const expr2tc &slice) {
+    const expr2tc data = member2tc(members[0], slice, "data");
+    return dereference2tc(element, add2tc(members[0], data, index));
+  };
+  const auto loc = location(object.line);
+  const std::string label =
+    "slice_eq" + std::to_string(object.args.data[1].value);
+  body.push_back(code_assign2tc(result, equality2tc(len(lhs), len(rhs)), loc));
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    or2tc(not2tc(result), greaterthanequal2tc(index, len(lhs))),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(result, equality2tc(at(lhs), at(rhs)), loc));
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
 // A direct call names the callee's symbol; a call through a fn pointer
