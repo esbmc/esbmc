@@ -2099,7 +2099,10 @@ void execution_statet::symex_call(
     partial_order_exit(instruction))
     return;
   if (partial_order)
+  {
     share_thread_arg_targets(instruction);
+    claim_unlocked_at_destroy(instruction);
+  }
 
   const expr2tc &function = to_code_function_call2t(instruction.code).function;
   const irep_idt name =
@@ -2305,6 +2308,32 @@ bool execution_statet::partial_order_mutex(
   return true;
 }
 
+void execution_statet::claim_unlocked_at_destroy(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (
+    !is_symbol2t(call.function) ||
+    to_symbol2t(call.function).thename != "c:@F@pthread_mutex_destroy_check" ||
+    cur_state->guard.is_false())
+    return;
+  // The model's check that the mutex is unlocked reads a lock field that
+  // LOCK and UNLOCK events leave alone, so the memory model decides it
+  // through an UNLOCK event, which happens only if the mutex is not held
+  // and so releases nothing.
+  for (const auto &[cond, mutex] :
+       mutex_objects(call.operands.at(0), instruction.location))
+  {
+    const expr2tc held = claim_held(cond, false);
+    target->event(
+      and2tc(and_guard(cond), not2tc(held)),
+      symex_targett::UNLOCK,
+      mutex,
+      cur_state->source,
+      held);
+  }
+}
+
 execution_statet::mutex_kindt
 execution_statet::mutex_kind(const std::string &name, const expr2tc &mutex)
 {
@@ -2406,15 +2435,17 @@ void execution_statet::record_unlocks(
       checked ? claim_held(cond) : expr2tc());
 }
 
-expr2tc execution_statet::claim_held(const expr2tc &cond)
+expr2tc execution_statet::claim_held(const expr2tc &cond, bool held_expected)
 {
   expr2tc held = symbol2tc(
     get_bool_type(), "__ESBMC_po_held$" + std::to_string(held_claims++));
   // An L2 name, which claim() leaves as it is.
   cur_state->rename(held);
+  const expr2tc expected = held_expected ? held : not2tc(held);
   claim(
-    is_true(cond) ? held : implies2tc(cond, held),
-    "must hold lock upon unlock");
+    is_true(cond) ? expected : implies2tc(cond, expected),
+    held_expected ? "must hold lock upon unlock"
+                  : "attempt to destroy a locked mutex");
   return held;
 }
 

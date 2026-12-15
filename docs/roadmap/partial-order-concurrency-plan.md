@@ -10,6 +10,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data,
+`pthread_mutex_destroy` under `--lock-order-check`,
 `sem_getvalue`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -255,7 +256,13 @@ symex renames the operational model's state in thread order
 `--deadlock-check`'s; symex records that claim with the UNLOCK event, and
 the memory model states that some lock of the mutex has no release between
 it and the unlock (`partial_order_lock_order*`,
-`partial_order_deadlock_unlock_unheld_fail`).
+`partial_order_deadlock_unlock_unheld_fail`). Its `pthread_mutex_destroy`
+claims the opposite at the destroy, an UNLOCK event that happens only if the
+mutex is not held, so it releases nothing; only main may
+destroy a mutex, and then only main may initialise one, since the model's
+check for a second destroy reads a field that symex renames in its own
+thread order (`partial_order_lock_order_destroy*`,
+`partial_order_reject_lock_order_*_thread`).
 
 `--memory-leak-check` checks for leaks once every thread has run in symex,
 where the operational model's valid bits hold every thread's frees, and
