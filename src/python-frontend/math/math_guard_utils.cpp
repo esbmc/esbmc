@@ -154,7 +154,8 @@ const std::unordered_set<std::string> &math_wrapper_function_names()
     "__ESBMC_fmod",  "__ESBMC_copysign", "__ESBMC_tan",   "__ESBMC_asin",
     "__ESBMC_sinh",  "__ESBMC_cosh",     "__ESBMC_tanh",  "__ESBMC_log10",
     "__ESBMC_expm1", "__ESBMC_log1p",    "__ESBMC_exp2",  "__ESBMC_asinh",
-    "__ESBMC_acosh", "__ESBMC_atanh",    "__ESBMC_hypot", "__ESBMC_ldexp"};
+    "__ESBMC_acosh", "__ESBMC_atanh",    "__ESBMC_hypot", "__ESBMC_ldexp",
+    "__ESBMC_remainder"};
   return names;
 }
 
