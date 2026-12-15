@@ -125,6 +125,8 @@ enum Op {
     Free = 52,
     SliceEq = 53,
     Select = 54,
+    Offset = 55,
+    SliceIndexFail = 56,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1623,6 +1625,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 return self.fail(span, "fn pointer comparison");
             }
+            // `intrinsics::offset` by a `usize`, in core's range indexing
+            // after its bounds checks.
+            Rvalue::BinaryOp(BinOp::Offset, pair)
+                if thin_pointer(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx))
+                    && pair.1.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
+            {
+                s.op = Op::Offset;
+                s.lhs = self.operand(&pair.0)?;
+                s.rhs = self.operand(&pair.1)?;
+            }
             // Rust compares raw pointers by address, which ESBMC's object
             // and offset model does not give across objects.
             Rvalue::BinaryOp(_, pair)
@@ -1689,6 +1701,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 match **kind {
                     AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
                     }
+                    // `intrinsics::aggregate_raw_ptr`: a raw slice pointer
+                    // from its data pointer and length.
+                    AggregateKind::RawPtr(pointee, _) if pointee.is_slice() => {}
                     // A user type annotation only constrains borrowck.
                     AggregateKind::Adt(def, variant, _, _, None)
                         if !self.tcx.adt_def(def).is_union() =>
@@ -2653,6 +2668,13 @@ fn lower<'tcx>(
                         } else {
                             text
                         };
+                    }
+                    // Its body formats the failing bound into the message.
+                    ("core", "core::slice::index::slice_index_fail", [start, end, len], None) => {
+                        t.op = Op::SliceIndexFail;
+                        t.arg = ctx.operand(&start.node)?;
+                        call_args.push(ctx.operand(&end.node)?);
+                        call_args.push(ctx.operand(&len.node)?);
                     }
                     ("core", "core::panicking::panic", [arg], None) => {
                         let Some(text) = ctx.constant_str(&arg.node) else {

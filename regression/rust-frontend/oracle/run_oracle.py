@@ -79,6 +79,10 @@ KANI_UNWIND = {
     "str_eq_symbolic_pass": 7,
     "box_dyn_pass": 4,
     "option_expect_fail": 4,
+    "range_slice_pass": 5,
+    "range_slice_mut_pass": 4,
+    "slice_eq_tuple_pass": 3,
+    "slice_eq_tuple_fail": 3,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)

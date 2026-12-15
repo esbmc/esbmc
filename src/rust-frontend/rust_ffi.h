@@ -103,7 +103,9 @@ enum class rust_opt : uint32_t
   // usize local for the loop index.
   slice_eq = 53,
   // A statement assigning lhs if operands[0] holds, otherwise rhs.
-  select = 54
+  select = 54,
+  offset = 55,
+  slice_index_fail = 56
 };
 
 template <typename T>
