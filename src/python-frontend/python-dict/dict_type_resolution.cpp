@@ -11,12 +11,6 @@ bool python_dict_handler::is_retypable_subscript(const nlohmann::json &node)
          !converter_.call_dict_value_type(node["value"]).has_value();
 }
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 /// A dict read whose value type is still unknown. A str value is already read
 /// as its char pointer.
 static bool is_untyped_value_ptr(const typet &t)
