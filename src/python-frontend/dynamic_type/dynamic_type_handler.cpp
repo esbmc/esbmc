@@ -1086,8 +1086,7 @@ exprt dynamic_type_handler::double_payload(const exprt &value) const
 {
   const symbolt *copy_func =
     converter_.symbol_table().find_symbol("c:@F@__python_scalar_double_copy");
-  assert(
-    copy_func && "__python_scalar_double_copy not found in symbol table");
+  assert(copy_func && "__python_scalar_double_copy not found in symbol table");
   return build_call_expr(*copy_func, pointer_typet(empty_typet()), {value});
 }
 
