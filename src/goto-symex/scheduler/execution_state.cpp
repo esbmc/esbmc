@@ -2074,6 +2074,7 @@ void execution_statet::record_atomic_event(
     "c:@F@pthread_once",
     "c:@F@sem_init",
     "c:@F@sem_destroy",
+    "c:@F@sem_getvalue",
     "c:@F@sem_post",
     "c:@F@sem_trywait",
     "c:@F@sem_wait_nocheck",
