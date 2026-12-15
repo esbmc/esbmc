@@ -129,11 +129,15 @@ expr2tc valid_char(const expr2tc &value)
       lessthan2tc(value, bound(0xD800)), greaterthan2tc(value, bound(0xDFFF))));
 }
 
-// The leading zero bits of an unsigned integer as a u32: w - 1 - i for the
-// highest set bit i, w for zero.
-expr2tc leading_zeros(const expr2tc &value)
+// The leading zero bits of an integer's bit pattern as a u32: w - 1 - i for
+// the highest set bit i, w for zero.
+expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
 {
-  const unsigned width = value->type->get_width();
+  if (!is_integer(kind))
+    invalid("leading zeros of a non-integer");
+  const unsigned width = operand->type->get_width();
+  const expr2tc value =
+    is_signed(kind) ? typecast2tc(unsignedbv_type2tc(width), operand) : operand;
   const type2tc u32 = unsignedbv_type2tc(32);
   expr2tc result = constant_int2tc(u32, BigInt(width));
   for (unsigned i = 0; i < width; ++i)
@@ -1000,14 +1004,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
       rust_typet::u64};
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
-    if (!is_integer(kind))
-      invalid("leading zeros of a non-integer");
-    return {
-      leading_zeros(
-        is_signed(kind) ? typecast2tc(
-                            unsignedbv_type2tc(lhs->type->get_width()), lhs)
-                        : lhs),
-      rust_typet::u32};
+    return {leading_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
