@@ -127,6 +127,7 @@ enum Op {
     Select = 54,
     Offset = 55,
     SliceIndexFail = 56,
+    OffsetFrom = 57,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -335,6 +336,9 @@ struct Types<'tcx> {
     // The object type of each static borrowed so far: a static is one
     // object, shared by every function.
     statics: std::collections::HashMap<DefId, Ty<'tcx>>,
+    // Likewise for each allocation of a constant: codegen emits one global
+    // per allocation, which every borrow of it shares.
+    allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
 }
 
 // rustc targets the host, and CMake admits only 64-bit hosts.
@@ -641,7 +645,15 @@ fn wrapped<'tcx>(
 ) -> Option<usize> {
     let env = ty::TypingEnv::fully_monomorphized();
     let mut depth = 0;
-    while outer != inner && !(widen && inner.is_bool() && outer == tcx.types.u8) {
+    // `NonNull::as_ptr` transmutes the `*const T` inside to a `*mut T`, and
+    // core's precondition checks to a `*const ()`.
+    let same = |a: Ty<'tcx>, b: Ty<'tcx>| match (a.kind(), b.kind()) {
+        (ty::RawPtr(p, _), ty::RawPtr(q, _)) => {
+            p == q || (thin_pointer(tcx, a) && thin_pointer(tcx, b))
+        }
+        _ => a == b,
+    };
+    while !same(outer, inner) && !(widen && inner.is_bool() && outer == tcx.types.u8) {
         if let ty::Pat(base, _) = outer.kind() {
             outer = *base;
             continue;
@@ -1057,22 +1069,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
     }
     // A static is one object, whose address every borrow shares: a global
-    // assigned its immutable initializer before each borrow. A borrow into it
-    // at an offset or as another type is rejected.
-    fn static_object(
-        &self,
-        def_id: DefId,
-        offset: rustc_abi::Size,
-        t: Ty<'tcx>,
-        contents: FfiOperand,
-    ) -> Option<FfiOperand> {
-        if offset != rustc_abi::Size::ZERO
-            || *self.types.borrow_mut().statics.entry(def_id).or_insert(t) != t
-        {
-            return None;
-        }
+    // assigned its immutable initializer before each borrow.
+    fn global_object(&self, name: String, t: Ty<'tcx>, contents: FfiOperand) -> Option<FfiOperand> {
         let object = self.build(t, 2, Op::Use, contents)?;
-        self.temps.borrow_mut().last_mut()?.name = self.tcx.def_path_str(def_id);
+        self.temps.borrow_mut().last_mut()?.name = name;
         Some(object)
     }
     // The pointee lives in rustc's allocation for the constant or static; a
@@ -1145,11 +1145,33 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             None => return None,
         };
         let contents = self.materialize(contents, object)?;
-        let holder = match place.map(|(id, offset)| (self.tcx.global_alloc(id), offset)) {
-            Some((interpret::GlobalAlloc::Static(def_id), offset)) => {
-                self.static_object(def_id, offset, object, contents)?
+        // A borrow into a static at an offset or as another type is
+        // rejected; one into an allocation copies its pointee.
+        let at_start = |offset| offset == rustc_abi::Size::ZERO;
+        let shared = match place.map(|(id, offset)| (id, self.tcx.global_alloc(id), offset)) {
+            Some((_, interpret::GlobalAlloc::Static(def_id), offset)) => {
+                if !at_start(offset)
+                    || *self
+                        .types
+                        .borrow_mut()
+                        .statics
+                        .entry(def_id)
+                        .or_insert(object)
+                        != object
+                {
+                    return None;
+                }
+                Some(self.tcx.def_path_str(def_id))
             }
-            _ => self.build(object, 1, Op::Use, contents)?,
+            Some((id, interpret::GlobalAlloc::Memory(_), offset)) if at_start(offset) => {
+                (*self.types.borrow_mut().allocs.entry(id).or_insert(object) == object)
+                    .then(|| format!("#{id:?}"))
+            }
+            _ => None,
+        };
+        let holder = match shared {
+            Some(name) => self.global_object(name, object, contents)?,
+            None => self.build(object, 1, Op::Use, contents)?,
         };
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
         let borrow = self.build(reference, 0, Op::Ref, holder)?;
@@ -1471,6 +1493,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // `[T; N] == [U; N]` transmutes `&[U; N]` to `&[T; N]`, a copy
+            // when T and U are the same type.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if o.ty(&self.body.local_decls, self.tcx) == *to =>
+            {
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
             // core's `str::as_bytes` and `from_utf8_unchecked`: both sides
             // share the representation of `&[u8]`.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -1496,7 +1526,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     .is_some() =>
             {
                 let from = o.ty(&self.body.local_decls, self.tcx);
-                s.op = if from.is_bool() { Op::Cast } else { Op::Use };
+                s.op = if from.is_bool()
+                    || thin_pointer(self.tcx, from)
+                    || thin_pointer(self.tcx, *to)
+                {
+                    Op::Cast
+                } else {
+                    Op::Use
+                };
                 if let Some(depth) = wrapped(self.tcx, *to, from, true) {
                     let (id, mut projection) = self.place(dst)?;
                     projection.extend(std::iter::repeat_n(Projection::Field(0), depth));
@@ -1651,20 +1688,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 return self.fail(span, "fn pointer comparison");
             }
-            // `intrinsics::offset` by a `usize`, in core's range indexing
-            // after its bounds checks.
+            // `intrinsics::offset` by a `usize` or `isize`, in core's range
+            // indexing after its bounds checks and in slice iterators.
             Rvalue::BinaryOp(BinOp::Offset, pair)
                 if thin_pointer(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx))
-                    && pair.1.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
+                    && [self.tcx.types.usize, self.tcx.types.isize]
+                        .contains(&pair.1.ty(&self.body.local_decls, self.tcx)) =>
             {
                 s.op = Op::Offset;
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
             }
-            // Rust compares raw pointers by address, which ESBMC's object
-            // and offset model does not give across objects.
-            Rvalue::BinaryOp(_, pair)
-                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() =>
+            // Rust compares raw pointers by address: a thin one is cast to
+            // the address ESBMC's memory model gives it. A wide one also
+            // compares its metadata.
+            Rvalue::BinaryOp(op, pair)
+                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr()
+                    && !(thin_pointer(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx))
+                        && matches!(
+                            op,
+                            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                        )) =>
             {
                 return self.fail(span, "raw pointer operation");
             }
@@ -1712,6 +1756,28 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 };
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
+                // ESBMC's layout never puts one object right after another,
+                // and merges no constants, so pointers into different
+                // objects compare only after a same-object assertion (the
+                // one `offset_from` makes), which fails for them.
+                if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
+                    let usize = self.tcx.types.usize;
+                    let (Some(_), Some(lhs), Some(rhs)) = (
+                        self.build(usize, 0, Op::OffsetFrom, s.lhs),
+                        self.build(usize, 0, Op::Cast, s.lhs),
+                        self.build(usize, 0, Op::Cast, s.rhs),
+                    ) else {
+                        return self.fail(span, "raw pointer operation");
+                    };
+                    self.pending
+                        .borrow_mut()
+                        .iter_mut()
+                        .rev()
+                        .nth(2)
+                        .unwrap()
+                        .rhs = s.rhs;
+                    (s.lhs, s.rhs) = (lhs, rhs);
+                }
             }
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;
@@ -1751,9 +1817,35 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Repeat;
                 s.lhs = self.operand(o)?;
             }
+            // A type laid out as a single variant (`Option<Infallible>`) has
+            // that variant's discriminant without reading the value, which
+            // core's `?` on an `Option` reads uninitialised.
             Rvalue::Discriminant(p) => {
-                s.op = Op::Discriminant;
-                s.lhs = self.local(*p)?;
+                let t = p.ty(&self.body.local_decls, self.tcx).ty;
+                let env = ty::TypingEnv::fully_monomorphized();
+                let single = match self.tcx.layout_of(env.as_query_input(t)) {
+                    Ok(layout) => match layout.variants {
+                        rustc_abi::Variants::Single { index } => {
+                            t.discriminant_for_variant(self.tcx, index)
+                        }
+                        _ => None,
+                    },
+                    Err(_) => None,
+                };
+                match single.and_then(|d| Some((scalar(d.ty)?, d.val))) {
+                    Some((ty, value)) => {
+                        s.op = Op::Use;
+                        s.lhs = FfiOperand {
+                            ty,
+                            value: value as u64,
+                            ..Default::default()
+                        };
+                    }
+                    None => {
+                        s.op = Op::Discriminant;
+                        s.lhs = self.local(*p)?;
+                    }
+                }
             }
             Rvalue::UnaryOp(op, o) => {
                 s.op = match op {
@@ -1771,8 +1863,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
 // `<[T] as PartialEq>::eq` on scalar elements, called through the trait or,
 // inside core, through the impl, and `<str as PartialEq>::eq`, whose body
 // inlines the one on `[u8]`; the C++ side compares element by element, as
-// core's body does through raw pointers.
+// core's body does through raw pointers. `==` on arrays of integers, `bool`
+// or `char` calls the `raw_eq` intrinsic on references to them, whose bytes
+// are equal exactly when the elements are.
 fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<'tcx>) -> bool {
+    if tcx
+        .intrinsic(id)
+        .is_some_and(|i| i.name.as_str() == "raw_eq")
+    {
+        return matches!(args.type_at(0).kind(), ty::Array(e, _)
+            if scalar(*e).is_some() && (e.is_integral() || e.is_bool() || e.is_char()));
+    }
     let method = tcx.trait_item_of(id).unwrap_or(id);
     let is_eq = tcx
         .trait_of_assoc(method)
@@ -2102,10 +2203,13 @@ fn lower<'tcx>(
     // holds.
     let mut metadata: Vec<Option<String>> = vec![None; body.local_decls.len()];
     let mut blocks = Vec::new();
-    for bb in body.basic_blocks.iter() {
+    // Codegen skips the blocks a switch on a monomorphic constant (core's
+    // `T::IS_ZST`, `ub_checks()`) never reaches; so does the lowering.
+    let reachable = traversal::mono_reachable_as_bitset(body, tcx, instance);
+    for (id, bb) in body.basic_blocks.iter_enumerated() {
         // Core is built to unwind, but only unwinding reaches a cleanup block
         // and -Cpanic=abort never unwinds.
-        if bb.is_cleanup {
+        if bb.is_cleanup || !reachable.contains(id) {
             blocks.push(Block {
                 statements: Vec::new(),
                 terminator: Terminator {
@@ -2480,10 +2584,28 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     (_, _, [lhs, rhs], Some(target)) if scalar_slice_eq(tcx, id, fn_args) => {
+                        // `raw_eq` takes references to arrays, compared as
+                        // slices of them.
+                        let slice = |o: &Operand<'tcx>| {
+                            let operand = ctx.operand(o)?;
+                            let ty::Ref(_, pointee, _) = o.ty(&body.local_decls, tcx).kind() else {
+                                return Ok(operand);
+                            };
+                            let &ty::Array(element, _) = pointee.kind() else {
+                                return Ok(operand);
+                            };
+                            let reference = Ty::new_imm_ref(
+                                tcx,
+                                tcx.lifetimes.re_erased,
+                                Ty::new_slice(tcx, element),
+                            );
+                            ctx.build(reference, 0, Op::Unsize, operand)
+                                .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)
+                        };
                         t.op = Op::SliceEq;
                         t.dst = ctx.local(*destination)?;
-                        t.arg = ctx.operand(&lhs.node)?;
-                        call_args.push(ctx.operand(&rhs.node)?);
+                        t.arg = slice(&lhs.node)?;
+                        call_args.push(slice(&rhs.node)?);
                         // The loop index.
                         let index = ctx
                             .temp(tcx.types.usize, 0)
@@ -2610,6 +2732,13 @@ fn lower<'tcx>(
                             }
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), unit)
+                            }
+                            // `offset_from_unsigned` after core checked
+                            // `self >= origin`.
+                            ("ptr_offset_from_unsigned", [a, b])
+                                if thin_pointer(tcx, a.node.ty(&body.local_decls, tcx)) =>
+                            {
+                                (Op::OffsetFrom, ctx.operand(&a.node)?, ctx.operand(&b.node)?)
                             }
                             ("saturating_add", [a, b]) => (
                                 Op::SaturatingAdd,
