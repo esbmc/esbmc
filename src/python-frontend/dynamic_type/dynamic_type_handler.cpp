@@ -1082,6 +1082,14 @@ exprt dynamic_type_handler::int_payload(const exprt &value) const
   return build_call_expr(*copy_func, pointer_typet(empty_typet()), {value});
 }
 
+exprt dynamic_type_handler::double_payload(const exprt &value) const
+{
+  const symbolt *copy_func =
+    converter_.symbol_table().find_symbol("c:@F@__python_scalar_double_copy");
+  assert(copy_func && "__python_scalar_double_copy not found in symbol table");
+  return build_call_expr(*copy_func, pointer_typet(empty_typet()), {value});
+}
+
 exprt dynamic_type_handler::build_scalar_payload(
   const exprt &rhs,
   const locationt &location,
@@ -1127,6 +1135,9 @@ exprt dynamic_type_handler::build_scalar_payload(
 
   if (value_to_store.type() == long_long_int_type())
     return int_payload(build_symbol(backing));
+
+  if (value_to_store.type() == double_type())
+    return double_payload(build_symbol(backing));
 
   const symbolt *copy_func =
     converter_.symbol_table().find_symbol("c:@F@__python_scalar_tag_copy");

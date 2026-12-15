@@ -38,14 +38,14 @@ CC_DIAGNOSTIC_POP()
 //   - Boost >= 1.88: the `boost/process/v1.hpp` umbrella was removed;
 //                    v1 is still shipped under `boost/process/v1/*.hpp`
 //                    subheaders. Include the ones we use.
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
+#if BOOST_VERSION >= 108800
 #  include <boost/process/v1/child.hpp>
 #  include <boost/process/v1/io.hpp>
 #  include <boost/process/v1/pipe.hpp>
 #  include <boost/process/v1/search_path.hpp>
+namespace bp = boost::process::v1;
+#elif defined(__APPLE__) || (BOOST_VERSION == 108700)
+#  include <boost/process/v1.hpp>
 namespace bp = boost::process::v1;
 #else
 #  include <boost/process.hpp>

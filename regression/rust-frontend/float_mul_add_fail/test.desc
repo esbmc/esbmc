@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: a\.mul_add\(a, b\) == a \* a \+ b$
+^VERIFICATION FAILED$

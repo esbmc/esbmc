@@ -2,4 +2,4 @@ regression/esbmc-unix/partial_order_cond_timedwait
 regression/esbmc-unix/partial_order_cond_timedwait_fail
 regression/esbmc-unix/partial_order_cond_timedwait_result_fail
 regression/esbmc-unix/partial_order_reject_deadlock_cond_timedwait
-regression/esbmc-unix/partial_order_reject_cond_timedwait_local_mutex
+regression/esbmc-unix/partial_order_cond_timedwait_local_mutex

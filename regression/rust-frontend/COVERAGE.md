@@ -15,6 +15,8 @@ limitations.
 | `char` methods whose core MIR panics with a formatted message (`to_digit`, `from_digit`), Unicode tables (`is_alphabetic`, `to_uppercase`), `String` | none | rejected | `unsupported_char_to_digit` | `unsupported Rust local type` at a `NonNull<u8>` local of core's `fmt` code, which builds `to_digit`'s panic message |
 | `i128`, `u128`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
+| float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
+| float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified), `to_bits`/`from_bits`/`is_sign_negative` (a NaN's bits do not survive the SMT float sort) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
 | float `%` | none | rejected | `unsupported_float_rem` | `unsupported Rust floating-point remainder`: MIR's `%` is fmod, and `ieee_rem2t` is IEEE remainder |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
 | `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
@@ -32,7 +34,8 @@ limitations.
 | dropping a value with drop glue, polymorphic recursion | none | rejected | `unsupported_generic_drop`, `unsupported_generic_recursion` | `unsupported Rust terminator` / `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
-| raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
+| thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize` | `pointer_type2t`, as a reference; casts are `typecast2t` (to `usize`: the object's address) | supported | `box_*` | safe code gets one only from rustc's lowering of a `Box` dereference (or core code): creating one (`&raw const`, `as *const`), comparing two, and raw pointer constants are rejected; `NonNull`'s pattern type `*const T is !null` is its base type |
+| raw pointer creation, comparison and constants, `unsafe` | none | rejected | `unsupported_raw_pointer`, `unsupported_raw_pointer_compare`, `unsupported_raw_pointer_constant` | `--forbid=unsafe_code`; `unsupported Rust expression` / `raw pointer operation` / `constant`: Rust compares addresses, which ESBMC's object and offset model does not give across objects |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
@@ -54,7 +57,9 @@ limitations.
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
 | `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | core's MIR for it inlines the `fmt::Argument` constructors of its formatted `assert!`: `unsupported Rust local type` at `fmt::rt::ArgumentType` in core |
 | std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
-| heap (`Box`, `Vec`), drops | none | rejected | | |
+| `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
+| `Box<dyn Trait>`, `Box<[T]>`, boxes of types with drop glue (`Box<Box<T>>`, `Option<Box<T>>`, structs holding a box), `vec![]` (`Box<MaybeUninit<[T; N]>>`) | none | rejected | `unsupported_box_dyn`, `unsupported_box_slice`, `unsupported_box_box` | `unsupported Rust local type` (`*const dyn Trait`) / `unsize coercion` / `terminator` (drop with drop glue) |
+| `Vec`, other drops with drop glue | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
@@ -478,6 +483,62 @@ atomics/`Arc`/`Mutex`/`Rc`/cells 19, other local types 18, `fmt::Arguments`
 other `dyn` 5, slice iterators 4, unsize coercions 4, float `%` 3, `fn`
 pointer comparisons 2.
 
+The exact float methods increment (item 24 below), same `oracle/adapt_kani.py`
+(791 harnesses, 317 files dropped), Bitwuzla, 60 s and 6 GB each; master
+(`b153bfd79`, `char` merged) against this PR, with only the driver library
+swapped between the two runs (the PR's C++ side accepts both); not re-measured
+with formatted panics and `&str` merged:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 78 (9.9%) | 82 (10.4%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 193 (24.4%) | 189 (23.9%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Intrinsics/Math/Arith/sqrt/{verify_sqrt32,verify_sqrt64}` and
+`Intrinsics/Math/Arith/fma/{verify_fma_32,verify_fma_64}`. The other 20
+`Intrinsics/Math` harnesses (`sin`, `cos`, `exp`, `exp2`, `ln`, `log2`,
+`log10`, `powi`, `powf`) stay rejected at their intrinsics: Rust does not
+specify those results. Root causes of the 193 master rejections, from the
+rejected local's type or callee: `Vec` 20, raw pointers 16, `Box` 18,
+`fmt::Arguments` 12 and `&str` 12 (both since merged), atomics 11, float math
+intrinsics 25 (4 now lowered), `String` 5, range `for` loops and other
+`UbChecks` users 1 (most range loops also need other features first).
+
+The `Box<T>` increment (item 25 below), same `oracle/adapt_kani.py` (Kani
+checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla could
+not be built in this run: its CaDiCaL download was refused), 60 s and 6 GB
+each, 3 at a time; master (`d44c0f078`, `&str` merged) against this PR, with
+only the driver library swapped; not re-measured with exact float
+methods merged:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 85 (10.7%) | 87 (11.0%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 186 (23.5%) | 184 (23.3%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Uninit/box-new-valid-value/{box_new_u32,box_new_struct}`. No
+other harness changes outcome. Of the four harnesses master rejected at a
+`Box<T>` local, the other two (`DynTrait/boxed_trait{,_fail}`) now stop at
+`Box<dyn Shape>`; `vec![]` now stops at alloc's `Box<MaybeUninit<[T; N]>>`.
+What master's 186 frontend rejections stop at (the rejected local's type or
+the callee, printed by a scratch driver): float std methods 25 (claimed by
+#12107), raw pointers 23, `Vec` 21, atomics/`Arc`/`Mutex`/`Rc`/cells 19,
+other local types 18, `Box<dyn>` 16, `String`/`Chars` 13, other library
+calls 6, subslice places 6, constants 6, other `dyn` 5, `println!` 5, slice
+iterators 4, `Box<T>` 4, unsize coercions 4, float `%` 3, the rest 1-2 each.
+This PR's 184: library calls 29 (`vec![]`, `format!`, `ToOwned`, ...), float
+std methods 25, `Box<dyn>` 18, atomics/cells 17, other local types 17,
+`println!`/`format!` 7, `Box<MaybeUninit>` 7, other `dyn` 5, raw pointers 2
+(`NonNull<fmt::rt::Argument>`, an `extern "C"` fn pointer); the raw pointer
+locals of the other 21 are now accepted and those harnesses stop at a
+raw-pointer expression (`&raw const`, `ptr::null`) or a library call.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -498,10 +559,12 @@ A `char` takes the ends of the scalar range, of the surrogate gap and of the
 1-, 2- and 3-byte UTF-8 ranges, and every integer or char literal of the
 source with its neighbours; random chars are redrawn until they are scalar
 values.
-No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+No run may panic, and at least one must satisfy every `assume`. A fixture verified with `--memory-leak-check` is built with
+`-Zsanitizer=leak`: ESBMC's `forgotten memory` must be a LeakSanitizer report on
+the replayed inputs, and no run of a passing one may leak. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
-for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`). Kani 0.68.0 (CBMC 6.11.0,
+for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`, 5 for `box_recursion_pass`). Kani 0.68.0 (CBMC 6.11.0,
 its own nightly-2026-08-21).
 
 Master at `bdaf9cc677` (89 fixtures):
@@ -705,7 +768,31 @@ changed line were each reported as disagreements.
     change. The 6 new verdict fixtures agree with native execution (6/6, Z3
     counterexamples) and with Kani 0.68.0 (6/6); Bitwuzla not run.
 
-24. Slice and `str` equality: `PartialEq::eq` on two slices of the same
+24. Exact float methods: std's inherent `f32`/`f64` methods are lowered from
+    their MIR, as core's are, and core's `fabs`, `sqrt`, `fma`, `floor`,
+    `ceil`, `trunc`, `round`, `round_ties_even` and `copysign` intrinsics
+    become `abs2t`, `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with the
+    matching `ieee_floatt` mode and a `signbit2t` select. No IREP2 extension.
+    The 12 new verdict fixtures agree with native execution (12/12, Bitwuzla
+    and Z3 counterexamples) and 10/12 with Kani 0.68.0: Kani fails
+    `float_sqrt_pass` on "NaN on division" inside its own sqrt model and
+    proves `float_sqrt_fail`, whose counterexample (`x = 1.0000001`, sqrt
+    rounds to 1.0) native execution confirms.
+
+25. `Box<T>`: thin raw pointers are pointer types, `NonNull`'s pattern type
+    its base, and `Box<T>` its own struct; `Box::new` is a call of a bodiless
+    `malloc` measured by `sizeof2t`, which GOTO conversion lowers to a typed
+    dynamic object, then an assumed non-null pointer and a store; dropping a
+    box of a type without drop glue frees it; rustc's null and alignment
+    checks before the dereference are lowered. Raw pointer comparisons and
+    constants are rejected. No IREP2 change. The 8 new verdict fixtures agree
+    with native execution (8/8, Z3 counterexamples; `box_leak_*` through
+    LeakSanitizer, which the oracle now runs for `--memory-leak-check`
+    fixtures) and with Kani 0.68.0 (7/7; Kani has no leak check, so
+    `box_leak_fail` is not given to it); Bitwuzla not run. Kani suite
+    matches rise from 85 to 87 of 791.
+
+26. Slice and `str` equality: `PartialEq::eq` on two slices of the same
     scalar element type, or on two `str`, becomes one terminator that the C++
     side lowers to a length comparison and an element loop in the caller;
     core's own body compares through raw pointers and `compare_bytes`. No
@@ -733,9 +820,14 @@ changed line were each reported as disagreements.
   range slicing and iteration reach core's raw-pointer code and are rejected.
   `Ord::clamp` is rejected at the inlined `fmt::Argument` constructors of its
   formatted `assert!` (`unsupported_ord_clamp`). Float
-  methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
-  rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
-  once `to_bits` or a transmute is supported.
+  methods without an exactly specified result (`sin`, `exp`, `powi`, ...),
+  `min`/`max` and `to_bits` are rejected. A NaN's bit pattern is unspecified
+  in ESBMC, which matters once `to_bits` or a transmute is supported.
+- `for` loops over integer ranges stop at core's `UbChecks` operand
+  (`Range::next` reaches `assert_unsafe_precondition!`). Lowering it to
+  `RuntimeChecks::value` (true in a debug session) moves the rejection to the
+  `&str` message local of `precondition_check` and its `panic_nounwind_fmt`
+  call, which the `&str` and formatted-panic increments address.
 - Enum comparison through `PartialEq`, `Option`/`Result`
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
@@ -778,6 +870,14 @@ changed line were each reported as disagreements.
   consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
   bodies whose exported MIR inlines the `fmt::Argument` constructors
   (`Ord::clamp`) are rejected.
+- `Box<T>` covers only `T` without drop glue and the global allocator;
+  `Box<dyn Trait>`, `Box<[T]>`, `vec![]` and drops with drop glue are
+  rejected. Allocation failure is assumed away (natively `Box::new` aborts;
+  Kani does the same). A box of a zero-sized type is allocated as a 1-byte
+  (`()`) or empty object, where Rust allocates nothing, so a forgotten
+  zero-sized box is a false `forgotten memory` failure under
+  `--memory-leak-check`; an over-aligned `T` (`#[repr(align(64))]`) gets
+  ESBMC's unpadded size, which safe code cannot observe.
 - `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
   through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;
