@@ -1,11 +1,11 @@
 # Scope: field-sensitive SSA in goto-symex (#7521)
 
 > Phase 4, first part (this branch): `--field-sensitive-ssa` is on by
-> default and `--no-field-sensitive-ssa` turns it off (§8.68). Multithreaded
+> default and `--no-field-sensitive-ssa` turns it off (§8.68, §8.76). Multithreaded
 > programs stay an explicit exclusion and `--scalarize-structs` is kept. The
-> gate is not met: the SV-COMP run with witness validation was skipped at the
-> maintainer's request, and Z3, k-induction and assert-enabled runs are not
-> measured.
+> gate is not met: the SV-COMP run with witness validation is not reported,
+> and the Python suite under Z3, the assert-enabled build and trace-text
+> classification are not measured.
 > **Status at 2026-11-21: Phase 0 merged (#10773); Phase 1 merged (#10778),
 > with the trace fixes #10799 (§8.7) and #10808 (§8.8) and the whole-read fix
 > #10839 (§8.13). On master `48d5f770e` with the flag forced on, the full
@@ -3734,3 +3734,26 @@ No verdict change was seen, and the two `github_6310_typeid_dynamic` failures
 of §8.74 remain a Z3 issue present with the flag off. The Python suite under
 Z3, the assert-enabled build, trace-text classification, `witnesses_validate`
 and SV-COMP stay open.
+
+### 8.76 Phase 4: option handling without a new branch, merge with master
+
+`get_command_line_options` no longer gains a decision point (CCN 93 stays 93;
+`ccn_report.py --gate` lists only `split_structst::enabled`, 7 to 9, below the
+threshold). `field-sensitive-ssa` is now `!isset(no-field-sensitive-ssa)` and
+`field-sensitive-ssa-default` is `!isset(field-sensitive-ssa)`. One behaviour
+differs from §8.68: with both `--field-sensitive-ssa` and
+`--no-field-sensitive-ssa` given, the split is off (it was on).
+
+Build: this branch merged with master `13f77a9a41`, RelWithDebInfo, Z3 4.13
+from the distribution (no Bitwuzla, no Python frontend), 4 cores. A threaded
+program prints no warning by default, the warning with `--field-sensitive-ssa`,
+and none with `--no-field-sensitive-ssa`; a struct program reports "Field-
+sensitive SSA splits 1 struct object(s)" by default and not with the opt-out.
+`ctest -R "field|counterexample_aggregate|counterexample_unresolved|
+vector_member_trace|tagged_attr"` ran 241 tests with one failure,
+`goto-transcoder/cbmc_contract_assigns_field` ("datatype is not well-founded"
+from Z3), which fails identically with `--no-field-sensitive-ssa`.
+
+Not measured: the Python suite under Z3, the assert-enabled build, trace-text
+classification, `witnesses_validate`, and SV-COMP (maintainer runs of
+2026-12-13 pending).
