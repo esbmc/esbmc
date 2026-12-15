@@ -481,12 +481,13 @@ exprt function_call_expr::handle_int_to_bytes() const
   exprt result = gen_zero(bytes_type);
   const typet &elem_type = bytes_type.subtype();
 
-  if (!value.type().is_unsignedbv())
+  const type2tc value_type2 = python_expr::scalar_probe_type(value.type());
+  if (!is_unsignedbv_type(value_type2))
   {
     // Convert the source value to an unsigned integer type before extracting
     // individual bytes with shifts and masks.
     const unsigned width =
-      (value.type().is_signedbv() || value.type().is_unsignedbv())
+      (is_signedbv_type(value_type2) || is_unsignedbv_type(value_type2))
         ? std::max(1u, bv_width(value.type()))
         : 64;
     value = typecast_exprt(value, unsignedbv_typet(width));
@@ -1265,7 +1266,9 @@ function_call_expr::extract_string_from_symbol(const symbolt *sym) const
       result += *decoded;
     }
   }
-  else if (val.is_constant() && val.type().is_signedbv())
+  else if (
+    val.is_constant() &&
+    is_signedbv_type(python_expr::scalar_probe_type(val.type())))
   {
     auto decoded = decode_char(val);
     if (!decoded)

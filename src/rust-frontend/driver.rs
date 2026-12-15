@@ -1514,6 +1514,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // `[T; N] == [U; N]` transmutes `&[U; N]` to `&[T; N]`, a copy
+            // when T and U are the same type.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if o.ty(&self.body.local_decls, self.tcx) == *to =>
+            {
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
             // core's `str::as_bytes` and `from_utf8_unchecked`: both sides
             // share the representation of `&[u8]`.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -1860,8 +1868,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
 // `<[T] as PartialEq>::eq` on scalar elements, called through the trait or,
 // inside core, through the impl, and `<str as PartialEq>::eq`, whose body
 // inlines the one on `[u8]`; the C++ side compares element by element, as
-// core's body does through raw pointers.
+// core's body does through raw pointers. `==` on arrays of integers, `bool`
+// or `char` calls the `raw_eq` intrinsic on references to them, whose bytes
+// are equal exactly when the elements are.
 fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<'tcx>) -> bool {
+    if tcx
+        .intrinsic(id)
+        .is_some_and(|i| i.name.as_str() == "raw_eq")
+    {
+        return matches!(args.type_at(0).kind(), ty::Array(e, _)
+            if scalar(*e).is_some() && (e.is_integral() || e.is_bool() || e.is_char()));
+    }
     let method = tcx.trait_item_of(id).unwrap_or(id);
     let is_eq = tcx
         .trait_of_assoc(method)
@@ -2578,10 +2595,28 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     (_, _, [lhs, rhs], Some(target)) if scalar_slice_eq(tcx, id, fn_args) => {
+                        // `raw_eq` takes references to arrays, compared as
+                        // slices of them.
+                        let slice = |o: &Operand<'tcx>| {
+                            let operand = ctx.operand(o)?;
+                            let ty::Ref(_, pointee, _) = o.ty(&body.local_decls, tcx).kind() else {
+                                return Ok(operand);
+                            };
+                            let &ty::Array(element, _) = pointee.kind() else {
+                                return Ok(operand);
+                            };
+                            let reference = Ty::new_imm_ref(
+                                tcx,
+                                tcx.lifetimes.re_erased,
+                                Ty::new_slice(tcx, element),
+                            );
+                            ctx.build(reference, 0, Op::Unsize, operand)
+                                .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)
+                        };
                         t.op = Op::SliceEq;
                         t.dst = ctx.local(*destination)?;
-                        t.arg = ctx.operand(&lhs.node)?;
-                        call_args.push(ctx.operand(&rhs.node)?);
+                        t.arg = slice(&lhs.node)?;
+                        call_args.push(slice(&rhs.node)?);
                         // The loop index.
                         let index = ctx
                             .temp(tcx.types.usize, 0)
