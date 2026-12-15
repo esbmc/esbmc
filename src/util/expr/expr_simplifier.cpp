@@ -6246,6 +6246,11 @@ expr2tc same_object2t::do_simplify() const
     return obj_equals_addr_of(
       to_address_of2t(op1).ptr_obj, to_address_of2t(op2).ptr_obj);
 
+  // Addresses into one named object, whatever the constant offsets
+  if (expr2tc root = named_root_object(op1);
+      !is_nil_expr(root) && root == named_root_object(op2))
+    return gen_true_expr();
+
   // Handle direct pointer comparisons (symbols that represent pointers)
   if (is_symbol2t(op1) && is_symbol2t(op2))
   {
