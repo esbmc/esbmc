@@ -171,7 +171,6 @@ enum Projection {
     ConstantIndex(u32) = 3,
     Downcast(u32) = 4,
     ConstantIndexFromEnd(u32) = 5,
-    // From, to and the type index of the result.
     Subslice(u32, u32, u32) = 6,
 }
 #[repr(C)]
