@@ -22,7 +22,7 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
-`Option` methods), once per call site, and `&dyn Trait` calls on crate-local
+`Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
 traits, `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
 crate-local traits on types without drop glue (dynamic calls, drop), drop glue (boxes inside
 `Option`, structs, enums, tuples and arrays, user `Drop` impls), single-threaded atomics (`AtomicBool` and the integer atomics:

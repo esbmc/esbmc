@@ -45,7 +45,8 @@ limitations.
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
-| `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| `?`, `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| `Result::unwrap`, `Result::expect`, `unwrap_err`, `expect_err`, `Option::expect` | core's MIR for the method; its call to `unwrap_failed`/`expect_failed` (no exported MIR) becomes `code_assert2t(false)` + `code_assume2t(false)` with the message, and the `&dyn Debug` it passes is panic metadata (only inside core bodies) | supported | `result_unwrap_*`, `result_expect_fail`, `result_unwrap_err_fail`, `option_expect_fail`, `unsupported_dyn_debug_local` | the error's `Debug` impl is not run: it only shapes the message, and the path ends in the panic; a non-constant `msg` (`expect`) is reported as `{}`. A `&dyn Debug` in crate code stays `unsupported Rust local type` |
 | enums with no variants (`enum Empty {}`, `Infallible`) as locals, fields and payloads (`Result<T, Infallible>`, `?` on it, `Option<Empty>`, `ControlFlow`) | `struct_type2t` holding only the `discriminant` member (rustc's discriminant type, `isize` by default); no variant structs, so no aggregate of it can be built | supported | `empty_enum_*`, `unsupported_empty_enum_return` | no value exists: a match on one is MIR `unreachable` (asserted, then assumed), and a payload of this type in a `Result`/`Option` literal is zero-filled and never read; a function returning one never returns, and its call is rejected as a diverging call |
 | unions, `String` | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
@@ -715,6 +716,32 @@ matches there), the same run gives 123 matches (15.5%), 8 differ (1.0%), 7
 resource-limited (0.9%), 148 rejected by the frontend (18.7%) and 505 by
 rustc (63.8%): the same three new matches.
 
+The `Result::unwrap` and `expect` increment (item 33 below), same
+`oracle/adapt_kani.py` (Kani checkout `4343409`: 791 harnesses, 317 files
+dropped), Bitwuzla, 60 s and 6 GB each; master (`0c60c96cf`, enums with no
+variants merged; 3 at a time) against this PR (4 at a time), with only the
+driver library swapped; not re-measured with subslice patterns merged:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 120 (15.2%) | 122 (15.4%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 151 (19.1%) | 149 (18.8%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Enum/main` and `Enum/variants_single_len_2_fields_arbitrary_1`,
+which stopped at `Result::unwrap`'s `&dyn Debug`. No other harness changes
+outcome. This PR's 149 frontend rejections by first diagnostic: calls 60,
+local types 29, expressions 20, constants 14 (statics, claimed by #12139),
+places 7 (subslices, claimed by #12136), unsize coercions 7, raw pointer
+operations 4, float `%` 3, `fn` pointer comparisons 2, the rest 1 each; by
+directory: `Intrinsics` 25, `DynTrait` 14, `Slice` 10, `Vectors` 9,
+`Static` 7, `SubSlice` 7, `FatPointers` 5, `FunctionSymbols` 5, `Enum` 4,
+`Print` 4, `Strings` 4, `FunctionCall` 3. The increment was taken ahead of
+larger rows (`Vec` constructors, `String`) because `unwrap`/`expect` on
+`Result` are core constructs that fit one run.
+
 The immutable statics increment (item 34 below), same `oracle/adapt_kani.py`
 (Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
 and 6 GB each, 3 at a time; master (`c1d61966c`, enums with no variants
@@ -1089,6 +1116,20 @@ changed line were each reported as disagreements.
     of 791 (108 to 111 before merging items 30 and 31). Fixtures 281/281
     under Bitwuzla and 281/281 under Z3.
 
+33. `Result::unwrap`, `expect`, `unwrap_err`, `expect_err` and
+    `Option::expect`: core's `unwrap_failed` and `expect_failed` have no
+    exported MIR and are lowered as panics, as `Option::unwrap_failed`
+    already was; the `&dyn Debug` passed to `unwrap_failed` is panic
+    metadata inside core bodies, so the error's `Debug` impl is never
+    lowered. No IREP2 extension. Fixtures 277/277 under Bitwuzla and
+    277/277 under Z3. New verdict fixtures: native 5/5 agree (the passing
+    one exhaustive over `u8`); Kani 0.68.0 5/5 verdicts agree, and on the 4
+    `_fail` fixtures Kani reports the check inside core's `unwrap_failed`/
+    `expect_failed` with a placeholder message rather than at the
+    `#[track_caller]` call site (an oracle difference, as for
+    `atomic_load_order_fail`). Kani suite matches rise from 120 to 122 of
+    791.
+
 34. Immutable statics: a constant `&S` whose allocation is a static is
     lowered from the static's initializer when rustc interned it immutable.
     Each static is one global symbol named by its path (FFI `is_static` 2),
@@ -1104,6 +1145,8 @@ changed line were each reported as disagreements.
 
 ## Open limitations
 
+- `Result::expect` and `Option::expect` report a message held in a
+  parameter of core's body as `{}`; the error's `Debug` text is always `{}`.
 - Atomics are sequentially consistent and fences do nothing because
   threads are rejected; once threads are supported, `Relaxed`, `Acquire`
   and `Release` need a weaker model than ESBMC's interleavings. `AtomicPtr`
