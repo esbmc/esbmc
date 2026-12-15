@@ -2357,17 +2357,6 @@ bool execution_statet::mutex_parts(
       s.thread_num,
       0);
   };
-  if (is_if2t(obj))
-  {
-    const if2t &choice = to_if2t(obj);
-    expr2tc taken = choice.cond;
-    cur_state->rename(taken);
-    const auto under = [&cond](const expr2tc &c) {
-      return is_true(cond) ? c : and2tc(cond, c);
-    };
-    return mutex_parts(choice.true_value, under(taken), parts) &&
-           mutex_parts(choice.false_value, under(not2tc(taken)), parts);
-  }
   if (is_symbol2t(obj))
   {
     const irep_idt &name = to_symbol2t(obj).thename;
@@ -2418,6 +2407,24 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::mutex_targets(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (!is_if2t(obj))
+    return mutex_parts(obj, cond, parts);
+  const if2t &choice = to_if2t(obj);
+  expr2tc taken = choice.cond;
+  cur_state->rename(taken);
+  expr2tc other = and2tc(cond, not2tc(taken));
+  taken = and2tc(cond, taken);
+  simplify(taken);
+  simplify(other);
+  return mutex_targets(choice.true_value, taken, parts) &&
+         mutex_targets(choice.false_value, other, parts);
+}
+
 std::vector<std::pair<expr2tc, expr2tc>>
 execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
@@ -2434,7 +2441,7 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
     !is_address_of2t(address) ||
-    !mutex_parts(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
+    !mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
       "--partial-order needs a mutex that is a variable or a pointer to "
