@@ -360,7 +360,7 @@ void convertert::declare_types()
     if (info.fields.size != info.field_names.size)
       invalid("field name count mismatch");
     if (
-      enumeration && (info.fields.size < 2 ||
+      enumeration && (info.fields.size < 1 ||
                       info.discriminants.size + 1 != info.fields.size ||
                       !is_integer(kind(index(info.fields.data[0], i)))))
       invalid("malformed enum");

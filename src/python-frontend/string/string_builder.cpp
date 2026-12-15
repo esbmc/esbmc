@@ -96,8 +96,9 @@ std::vector<exprt> string_builder::extract_string_chars(
         {
           try
           {
-            BigInt char_val =
-              binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+            BigInt char_val = binary2integer(
+              ch.value().as_string(),
+              is_signedbv_type(python_expr::scalar_probe_type(ch.type())));
             if (char_val == 0)
               break;
           }
@@ -124,8 +125,9 @@ std::vector<exprt> string_builder::extract_string_chars(
       {
         try
         {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = binary2integer(
+            ch.value().as_string(),
+            is_signedbv_type(python_expr::scalar_probe_type(ch.type())));
           if (char_val == 0)
             break;
         }
@@ -140,14 +142,15 @@ std::vector<exprt> string_builder::extract_string_chars(
   }
 
   // Handle single character (constant or symbolic)
-  if (expr.type().is_signedbv() || expr.type().is_unsignedbv())
+  const type2tc expr_type = python_expr::scalar_probe_type(expr.type());
+  if (is_signedbv_type(expr_type) || is_unsignedbv_type(expr_type))
   {
     if (expr.is_constant())
     {
       try
       {
         BigInt char_val =
-          binary2integer(expr.value().as_string(), expr.type().is_signedbv());
+          binary2integer(expr.value().as_string(), is_signedbv_type(expr_type));
         if (char_val != 0)
           chars.push_back(expr);
       }
@@ -216,10 +219,12 @@ exprt string_builder::ensure_null_terminated_string(exprt &e)
     return e;
 
   // Single character constant - convert to null-terminated string
-  if (e.is_constant() && (e.type().is_signedbv() || e.type().is_unsignedbv()))
+  const type2tc e_type = python_expr::scalar_probe_type(e.type());
+  if (
+    e.is_constant() && (is_signedbv_type(e_type) || is_unsignedbv_type(e_type)))
   {
     BigInt char_val =
-      binary2integer(e.value().as_string(), e.type().is_signedbv());
+      binary2integer(e.value().as_string(), is_signedbv_type(e_type));
 
     std::vector<exprt> chars;
     chars.push_back(

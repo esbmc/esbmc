@@ -44,7 +44,8 @@ limitations.
 | range slicing (`&a[1..]`), iteration and other slice methods, statics | none | rejected | `unsupported_slice` | `unsupported Rust call`; range indexing reaches core's raw-pointer code, rejected as a local type there |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
-| `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants or no variants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| `?`, `expect`, `Result::unwrap` (a `&dyn Debug` argument), `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | `unsupported_ref_in_constant` | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
+| enums with no variants (`enum Empty {}`, `Infallible`) as locals, fields and payloads (`Result<T, Infallible>`, `?` on it, `Option<Empty>`, `ControlFlow`) | `struct_type2t` holding only the `discriminant` member (rustc's discriminant type, `isize` by default); no variant structs, so no aggregate of it can be built | supported | `empty_enum_*`, `unsupported_empty_enum_return` | no value exists: a match on one is MIR `unreachable` (asserted, then assumed), and a payload of this type in a `Result`/`Option` literal is zero-filled and never read; a function returning one never returns, and its call is rejected as a diverging call |
 | unions, `String` | none | rejected | `unsupported_union` | `unsupported Rust local type` |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
@@ -52,7 +53,7 @@ limitations.
 | `str` ordering (`<`, `cmp`), range slicing (`&s[1..]`), `chars`/`bytes` iteration, `&str` statics | none | rejected | `unsupported_str_range` | core's slice comparison and range indexing go through raw pointers: `unsupported Rust local type` / `call` in core |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
 | `&dyn Trait`/`&mut dyn Trait` on crate-local traits (generic traits, auto-trait bounds such as `+ Send`, supertrait and default methods, generic impls): unsize coercion and dynamic method calls | a reference to `dyn Trait` is a `struct_type2t` `{data: pointer_type2t(empty_type2t), vtable: u64}`; the unsize coercion builds `constant_struct2t{typecast2t(&x), tag}`, the tag numbering each (dyn type, concrete type) coercion; a dyn call calls a dispatcher function that switches on `vtable` over every type coerced to that exact dyn type, `typecast2t`s `data` back to `&T` and calls T's method; any other tag reaches `code_assert2t(false)` | supported | `dyn_*` | the program is closed: every coercion is lowered before the dispatchers are final, and they are rebuilt until no function or coercion is new (at most rustc's recursion limit rounds, which no fixture reaches: rustc rejects the growing case first with E0275); upcasts are rejected, so a dyn value keeps the exact dyn type it was coerced to (`dyn_key_pass`) |
-| `Box<dyn>`, `dyn` of core/std traits (`&dyn Debug`, `&dyn Fn`), dyn upcasts, `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_box`, `unsupported_dyn_core_trait`, `unsupported_dyn_upcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
+| `dyn` of core/std traits (`&dyn Debug`, `&dyn Fn`, `Box<dyn Fn>`), dyn upcasts, `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_box`, `unsupported_dyn_core_trait`, `unsupported_dyn_upcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`), calls through a pointer to a diverging fn | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant`, `unsupported_diverging_fn_pointer` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant` / `diverging call`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
@@ -60,7 +61,8 @@ limitations.
 | `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | core's MIR for it inlines the `fmt::Argument` constructors of its formatted `assert!`: `unsupported Rust local type` at `fmt::rt::ArgumentType` in core |
 | std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...) | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
-| `Box<dyn Trait>`, `Box<[T]>`, `vec![]` (`Box<MaybeUninit<[T; N]>>`) | none | rejected | `unsupported_box_dyn`, `unsupported_box_slice` | `unsupported Rust local type` (`*const dyn Trait`) / `unsize coercion` |
+| `Box<dyn Trait>` on crate-local traits whose concrete types have no drop glue: `Box<T>` to `Box<dyn Trait>` coercion (also in generic code), dynamic calls through the box (`&`/`&mut` receivers, supertrait and default methods, generic impls), `&*b`, boxes as parameters, results, in `match` arms and loops, drop, also by the drop glue of an `Option` or struct holding the box (`box_dyn_nested_*`) | the raw `*const dyn Trait` a box holds is the existing dyn `struct_type2t` `{void *data; u64 vtable}`; the coercion projects both boxes to that pointer and assigns `constant_struct2t`(`typecast2t` of the `*const T`, the tag), as `&dyn` coercions do; calls reuse the dyn dispatcher; a drop is `code_free2t` of `data` | supported | `box_dyn_*`, `unsupported_box_dyn`, `unsupported_box_dyn_generic` | the drop runs no drop glue, so a concrete type with drop glue is rejected at the coercion (`unsupported Rust Box<dyn> of a type with drop glue`); the check runs on the monomorphised body, so generic coercions are covered; a dispatch that ignored the tag fails `box_dyn_dispatch_fail`, a missing free fails `box_dyn_leak_pass` under `--memory-leak-check` |
+| `Box<dyn Trait>` of a type with drop glue, `Box<dyn>` of core/std traits (`Box<dyn Fn>`), `Box<[T]>`, `vec![]` (`Box<MaybeUninit<[T; N]>>`) | none | rejected | `unsupported_box_dyn`, `unsupported_box_dyn_generic`, `unsupported_dyn_box`, `unsupported_box_slice` | `Box<dyn> of a type with drop glue` / `unsupported Rust local type` (`*const dyn Fn`) / `unsize coercion` |
 | `Vec`, `String`, `Rc`, drops whose glue reaches std or alloc code, drops of `dyn` values | none | rejected | | `unsupported Rust local type` before any drop; a drop of a `dyn` value is rejected as `unsupported Rust drop`, which no program reaches while `Box<dyn>` is rejected |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
 | single-threaded atomics: `AtomicBool`, `AtomicU8`-`AtomicU64`, `AtomicI8`-`AtomicI64`, `AtomicUsize`, `AtomicIsize` locals and references to them: `new`, `into_inner`, `get_mut`, `load`, `store`, `swap`, `fetch_add`/`sub`/`and`/`or`/`xor`/`nand`/`max`/`min`, `compare_exchange`, `compare_exchange_weak`, `fence`; `AtomicPtr` `load`/`store`/`swap` | core's MIR down to its `atomic_*` intrinsics, each a `dereference2t` read into the result then a store: `add2t`/`sub2t` (wrapping), `bitand2t`/`bitor2t`/`bitxor2t`, `bitnot2t` of the and, an `if2t` of `>`/`<` for max/min and of `old == expected` for compare-exchange, whose weak form also ands a nondet `bool`; `Atomic::new` writes the innermost field of `UnsafeCell<AlignN<T>>` | supported | `atomic_*` | with threads rejected every ordering behaves as `SeqCst` and fences do nothing; invalid orderings panic as core does (`atomic_load_order_fail`); a weak compare-exchange may fail spuriously, as Rust allows (`atomic_cas_weak_fail`) |
@@ -632,7 +634,58 @@ harness changes outcome: the `Drop/*` harnesses count drops in a
 `Arc`, which stay rejected at their local types. Master's column equals the
 atomics increment's under Z3.
 
-The subslice patterns increment (item 30 below), same `oracle/adapt_kani.py`
+The `Box<dyn Trait>` increment (item 30 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 3 at a time; master (`1e4f844d0`, atomics, range loops and
+drop glue merged) against this PR, with only the driver library swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 108 (13.7%) | 116 (14.7%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 163 (20.6%) | 155 (19.6%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `DynTrait/{boxed_trait,boxed_trait_fail,object_safe_trait,
+vtable_duplicate_fields,vtable_duplicate_field_override}`,
+`FatPointers/{boxtrait,boxtrait_fail}` and
+`Projection/slice_dyn_projection/check_slice_boxed`. No other harness
+changes outcome. The other `Box<dyn` harnesses stop at core/std traits
+(`Fn`/`FnMut`/`FnOnce`, `Error`, `Future`, `io::Write`) or at
+`DynTrait/unsized_cast`.
+
+The enums-with-no-variants increment (item 31 below), same
+`oracle/adapt_kani.py` (Kani checkout `4343409`: 791 harnesses, 317 files
+dropped), Bitwuzla, 60 s and 6 GB each, 3 at a time; master (`3f49e8fb6`,
+`Box<dyn Trait>` merged) against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 116 (14.7%) | 120 (15.2%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 155 (19.6%) | 151 (19.1%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Enum/niche` (`?` on a `Result<(), MyError>`, whose residual
+holds an `Infallible`), `Enum/result1`, `Enum/result2` and
+`FunctionSymbols/issue1243/example2` (`Iterator::try_fold`). No other
+harness changes outcome. `Enum/main` and
+`Enum/variants_single_len_2_fields_arbitrary_1` now stop at
+`Result::unwrap`'s `&dyn Debug`, `Iterator/try_fold` at a slice iterator's
+`NonNull` arithmetic. What master's 155 frontend rejections stop at (the
+first diagnostic, with the rejected local's type or the callee printed by a
+scratch driver): calls 60 (float math intrinsics 18, `Vec` constructors 16,
+`to_string`/`From::from`/`format!`/`to_owned`/`from_str` 10, `println!` 5,
+pointer `wrapping_add` 3, `black_box` 2, the rest 1-2 each), local types 37
+(enums with no variants 7, `Box<dyn>` of core/std traits 6,
+`Box<MaybeUninit>` 6, other `dyn` 5, `Rc`/`Arc` 4, 128-bit integers and
+discriminants 3, the rest 1 each), expressions 18, constants 14 (statics 9,
+claimed by #12139), places 7 (subslices, claimed by #12136), unsize
+coercions 7, raw pointer operations 4, float `%` 3, the rest 1-2 each.
+
+The subslice patterns increment (item 32 below), same `oracle/adapt_kani.py`
 (Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
 and 6 GB each; master (`1e4f844d0`, range loops and drop glue merged, 3 at a
 time) against this PR (2 at a time):
@@ -654,8 +707,12 @@ now stop after their subslice pattern, at range slicing (`&slice[1..]`,
 `String` (`move_out_by_subslice_and_subslice`). Range slicing and array or
 slice-to-array equality are what these harnesses need next.
 This PR's 160 frontend rejections by directory: `Intrinsics` 25,
-`DynTrait` 19 (claimed by #12123), `Slice` 10, `Enum` 9, `Vectors` 9,
+`DynTrait` 19 (`Box<dyn>`, since merged), `Slice` 10, `Enum` 9, `Vectors` 9,
 `FatPointers` 7, `Static` 7, `FunctionSymbols` 6, `SubSlice` 4, `Strings` 4.
+After merging master (`Box<dyn Trait>` and enums with no variants, 120
+matches there), the same run gives 123 matches (15.5%), 8 differ (1.0%), 7
+resource-limited (0.9%), 148 rejected by the frontend (18.7%) and 505 by
+rustc (63.8%): the same three new matches.
 
 ## Verdict oracle
 
@@ -933,7 +990,6 @@ changed line were each reported as disagreements.
     `str_eq_fail` and `str_eq_symbolic_pass` need `#[kani::unwind(7)]` for
     Kani's byte loop over at most 6 bytes). Bitwuzla not run locally. Kani
     suite matches rise from 91 to 94 of 791.
-
 27. Single-threaded atomics: core's `Atomic<T>` methods are lowered from
     their MIR; its `atomic_*` intrinsics become a read of the pointee into
     the result and a store (wrapping `add2t`/`sub2t`, bitwise ops, an
@@ -948,7 +1004,6 @@ changed line were each reported as disagreements.
     changed verdict fixtures agree with native execution and with Kani
     0.68.0 on 9/11 (Bitwuzla counterexamples), the other two explained in
     the oracle section. Kani suite matches rise from 94 to 107 of 791.
-
 28. Range loops: `Operand::RuntimeChecks` (`ub_checks()`, `overflow_checks()`)
     is lowered to the value the session gives it, true for UB and overflow
     checks, so core's `assert_unsafe_precondition!` checks run and a failed
@@ -974,7 +1029,27 @@ changed line were each reported as disagreements.
     Kani 0.68.0 (4/4; the leak fixture is not given to Kani). Kani suite
     matches rise from 107 to 108 of 791.
 
-30. Subslice patterns: MIR's `Subslice` projection is lowered in place. A
+30. `Box<dyn Trait>`: `*const dyn Trait` (the pointer inside the box) is
+    the dyn struct a `&dyn` already is; a `Box<T>` to `Box<dyn Trait>`
+    coercion projects source and destination to that pointer and reuses the
+    `&dyn` unsize with a tag from the same table, so dispatchers need no
+    change. A drop frees `data`; T's drop glue is not run, so a T with drop
+    glue is rejected at the coercion. No IREP2 extension. Fixtures 242/242
+    under Z3 (Bitwuzla not built: CaDiCaL download refused). New verdict
+    fixtures: native 5/5 agree, Kani 4/4 agree (Kani has no leak check).
+    Kani suite matches rise from 108 to 116 of 791 (re-measured after
+    merging atomics, range loops and drop glue; 94 to 101 before them).
+
+31. Enums with no variants: the type table no longer rejects an enum
+    without variants; it is a struct holding only its discriminant, and
+    the C++ side accepts an enum with one field. This admits
+    `Result<T, Infallible>`, `?` on any `Result` (its residual holds an
+    `Infallible`), `Option<Empty>` and `ControlFlow`. No IREP2 extension.
+    Fixtures 271/271 under Bitwuzla and 271/271 under Z3. New verdict
+    fixtures: native 4/4 agree (both passing ones exhaustive over `u8`),
+    Kani 0.68.0 4/4 agree. Kani suite matches rise from 116 to 120 of 791.
+
+32. Subslice patterns: MIR's `Subslice` projection is lowered in place. A
     subarray `[T; to - from]` is the original array's storage reached through
     `typecast2t(address_of2t(index2t(a, from)))`, so reads, writes through
     `&mut`, moves of boxes out of it and its drop glue all act on the
@@ -984,8 +1059,9 @@ changed line were each reported as disagreements.
     (11/11, Bitwuzla and Z3 counterexamples) and 4/4 slice fixtures with
     Kani 0.68.0; Kani 0.68.0 rejects sub-array binding (kani#707), so the 6
     array fixtures given to it get an unsupported-construct failure or a
-    compiler panic, not a verdict. Kani suite matches rise from 108 to 111
-    of 791.
+    compiler panic, not a verdict. Kani suite matches rise from 120 to 123
+    of 791 (108 to 111 before merging items 30 and 31). Fixtures 281/281
+    under Bitwuzla and 281/281 under Z3.
 
 ## Open limitations
 
@@ -1032,7 +1108,10 @@ changed line were each reported as disagreements.
   the bounds (`for _ in 0..n { for _ in 0..n {} }`, n <= 3: k = 10, 15 s).
   `step_by` is rejected in `NonZero`.
 - Enum comparison through `PartialEq`, `Option`/`Result`
-  library methods, unions and nondet enums are rejected. MIR `unreachable`
+  library methods, unions and nondet enums are rejected. A function
+  returning an enum with no variants is a diverging call and is rejected
+  (`unsupported_empty_enum_return`), as is `Result::unwrap` (its
+  `&dyn Debug`). MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
 - Slices exist only as borrows of arrays and constants and as subslice
@@ -1073,11 +1152,13 @@ changed line were each reported as disagreements.
   consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
   bodies whose exported MIR inlines the `fmt::Argument` constructors
   (`Ord::clamp`) are rejected.
-- `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`,
-  `Box<[T]>` and `vec![]` are rejected. Drop glue is rustc's
-  `drop_in_place` shim; a drop of a `dyn` value is rejected, and a shim
-  reaching std or alloc code (`Vec`, `Rc`) is rejected there. Unwinding is
-  not modelled (`-Cpanic=abort`): after a panic no destructor runs. Allocation failure is assumed away (natively `Box::new` aborts;
+- `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`
+  covers only crate-local traits whose concrete types have no drop glue.
+  `Box<dyn>` of core/std traits, `Box<[T]>` and
+  `vec![]` are rejected. Drop glue is rustc's `drop_in_place` shim; a drop of
+  a `dyn` value is rejected, and a shim reaching std or alloc code (`Vec`,
+  `Rc`) is rejected there. Unwinding is not modelled (`-Cpanic=abort`): after
+  a panic no destructor runs. Allocation failure is assumed away (natively `Box::new` aborts;
   Kani does the same). A box of a zero-sized type is allocated as a 1-byte
   (`()`) or empty object, where Rust allocates nothing, so a forgotten
   zero-sized box is a false `forgotten memory` failure under
