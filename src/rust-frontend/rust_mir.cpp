@@ -976,6 +976,7 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
   // Elements from rhs to lhs; the statement asserts they share an object.
+  // The driver also emits it before a raw pointer comparison.
   case rust_opt::offset_from:
     return {
       typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
@@ -1124,7 +1125,7 @@ void convertert::statement(const rust_statementt &object)
   {
     const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
     auto check = loc;
-    check.comment("ptr_offset_from_unsigned of pointers to different objects");
+    check.comment("distance or comparison of pointers to different objects");
     body.push_back(code_assert2tc(same_object2tc(a, b), check));
     body.push_back(code_assume2tc(same_object2tc(a, b), loc));
     break;

@@ -1722,14 +1722,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 };
                 s.lhs = self.operand(&pair.0)?;
                 s.rhs = self.operand(&pair.1)?;
+                // ESBMC's layout never puts one object right after another,
+                // and merges no constants, so pointers into different
+                // objects compare only after a same-object assertion (the
+                // one `offset_from` makes), which fails for them.
                 if pair.0.ty(&self.body.local_decls, self.tcx).is_raw_ptr() {
                     let usize = self.tcx.types.usize;
-                    let (Some(lhs), Some(rhs)) = (
+                    let (Some(_), Some(lhs), Some(rhs)) = (
+                        self.build(usize, 0, Op::OffsetFrom, s.lhs),
                         self.build(usize, 0, Op::Cast, s.lhs),
                         self.build(usize, 0, Op::Cast, s.rhs),
                     ) else {
                         return self.fail(span, "raw pointer operation");
                     };
+                    self.pending
+                        .borrow_mut()
+                        .iter_mut()
+                        .rev()
+                        .nth(2)
+                        .unwrap()
+                        .rhs = s.rhs;
                     (s.lhs, s.rhs) = (lhs, rhs);
                 }
             }

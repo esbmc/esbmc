@@ -36,7 +36,7 @@ limitations.
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize`; `&raw const`/`&raw mut` of any place; raw slice and `str` pointers (`len`, cast to their data pointer, unsized from `*mut [T; N]`) | `pointer_type2t`, as a reference (a raw slice pointer is the slice struct); `&raw` is `address_of2t`; casts are `typecast2t` (to `usize`: the object's address; from a raw slice pointer: its `data` member) | supported | `box_*`, `raw_pointer_*` | dereferencing one needs `unsafe`, which the driver forbids in the crate; `NonNull`'s pattern type `*const T is !null` is its base type |
-| thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), in the crate and in core bodies (`NonNull` equality, `offset_from_unsigned`'s precondition) | both operands become `typecast2t` to `size_type2()`, compared as integers: the address ESBMC's SMT memory model gives each object (disjoint objects, start plus offset), so pointers into different objects compare as their addresses do | supported | `raw_pointer_compare_*`, `const_alloc_shared_*` | an address is the object's address plus its offset; ESBMC lays objects out without overlap, which a one-past-the-end pointer of one object may still equal the start of another, as in Rust |
+| thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) of pointers into one object, in the crate and in core bodies (`NonNull` equality, `offset_from_unsigned`'s precondition) | `code_assert2t(same_object2t(a, b))` ("distance or comparison of pointers to different objects"), then both operands `typecast2t` to `size_type2()` temporaries compared as integers | supported | `raw_pointer_compare_*`, `const_alloc_shared_*` | within one object the address order is the offset order, so the comparison is exact; across objects ESBMC's layout reserves one byte past each object and keeps each constant allocation apart, while natively the end of one object may be the start of the next and equal constants may be merged, so such a comparison fails the assertion instead of returning a layout-dependent result (`raw_pointer_compare_objects_fail`) |
 | raw pointer constants, wide raw pointer comparisons (`*const [T]`), `unsafe` | none | rejected | `unsupported_raw_pointer_constant`, `unsupported_raw_slice_pointer_compare` | `--forbid=unsafe_code`; `unsupported Rust raw pointer operation` / `constant`: a wide comparison also compares the metadata |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
@@ -1231,7 +1231,15 @@ changed line were each reported as disagreements.
     the pointer inside; `intrinsics::offset` also takes an `isize`
     (`rev`, `nth_back`); `ptr_offset_from_unsigned` (`len`) is a pointer
     `sub2t` after a same-object assertion. Thin raw pointer comparisons,
-    in the crate and in core, compare `typecast2t` addresses. Blocks a
+    in the crate and in core, make the same assertion, then compare `usize`
+    temporaries the driver assigns the `typecast2t` addresses. A review
+    found that comparing the addresses of different objects is unsound:
+    ESBMC's layout reserves `[start, start + size]` per object, so a
+    one-past-the-end pointer never equals the next object's start, and two
+    equal constants are never merged; natively both can be equal
+    (`A.as_ptr_range().end == B.as_ptr()`, two `&[7u8, 9]`), and ESBMC read
+    SUCCESSFUL on an assertion that they differ. The assertion makes those
+    comparisons fail. Blocks a
     switch on a monomorphic constant never reaches are skipped with rustc's
     `mono_reachable_as_bitset`, as codegen skips them: core's `T::IS_ZST`
     branch of `Iter::next` transmutes an integer to a pointer, so slices of
@@ -1243,14 +1251,15 @@ changed line were each reported as disagreements.
     one global (`rust::static::#allocN`), so borrows of it share an address.
     No IREP2 extension. Lowered `Iter::len`:
     `ASSERT SAME-OBJECT(self, origin)`, `len=(unsigned long int)(self - origin)`;
-    `NonNull::eq`: `_6=(unsigned long int)_14 == (unsigned long int)_15`.
-    Fixtures 322/322 under Bitwuzla and 322/322 under Z3. New verdict
+    `NonNull::eq`: `const#18=(unsigned long int)_14`,
+    `const#19=(unsigned long int)_15`, `_6=const#18 == const#19`.
+    Fixtures 323/323 under Bitwuzla and 323/323 under Z3. New verdict
     fixtures: native 14/14 agree (Bitwuzla counterexamples; Z3 9/9 on the
     `_fail` ones), `slice_iter_pass` exhaustive over two `u8`; Kani 0.68.0
     14/14 agree (`str_iter_pass` needs `#[kani::unwind(8)]`: with 5 Kani
     reported an unwinding failure). Mutations: lowering every MIR block makes
     all iteration fixtures rejected; swapping the comparison operands makes
-    `raw_pointer_compare_pass` and `slice_iter_*` fail; swapping the
+    `raw_pointer_compare_pass` and `slice_iter_pass` fail; swapping the
     `offset_from` operands makes `slice_iter_len_fail` read SUCCESSFUL;
     reading the discriminant of a single-variant layout makes
     `enumerate_*` report the `intrinsics::assume` failure; copying each
@@ -1267,6 +1276,12 @@ changed line were each reported as disagreements.
   compare-exchange and pointer arithmetic, `AtomicU128`/`AtomicI128` and
   atomic statics are rejected. An interior-mutable static needs its global
   initialised once at entry instead of before each borrow.
+- Raw pointer comparisons between different objects fail a same-object
+  assertion, even where Rust defines the result (`&x != &y` for two live
+  locals): ESBMC's layout cannot give the cases where natively they are
+  equal. Comparing `addr()` results (integers, `transmute` to `usize`)
+  makes no such assertion, as on master, so `A.as_ptr_range().end.addr() ==
+  B.as_ptr().addr()` can still read a layout-dependent verdict.
 - Each allocation of a constant is one global, so borrows of the same
   allocation share an address (`const_alloc_shared_*`), as in codegen. Two
   allocations with equal contents (a `const` borrowed in two places) are two
