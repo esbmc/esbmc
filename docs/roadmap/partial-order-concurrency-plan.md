@@ -10,7 +10,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data,
-`sem_getvalue`,
+`sem_getvalue`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -642,6 +642,14 @@ slots, so symex's thread order keeps them right, and the old state the call
 stores through its pointer is an event. `pthread_cancel` is still rejected,
 so no request is ever pending and `pthread_testcancel` does nothing
 (`partial_order_cancel_state*`, `partial_order_reject_cancel`).
+
+`pthread_cleanup_push` and `pthread_cleanup_pop` run their operational
+model, whose handler stack has slots only their thread reads. Its flag that a
+pop asserts is set by any thread's push, so a pop must follow a push in its
+own function, as POSIX pairs them in one lexical scope, and a handler is
+rejected if the program calls `pthread_exit`, where symex ends the thread
+without running it (`partial_order_cleanup*`,
+`partial_order_reject_cleanup_*`).
 
 A lock may name a local or `__thread` mutex, or an element or field of a
 local. Its events name the variable's level-1 instance, so each call, each
