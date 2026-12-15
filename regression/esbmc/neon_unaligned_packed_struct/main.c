@@ -1,6 +1,6 @@
 // vld1q_u32 on a byte array inside a packed struct, at offset 0 and 1, is
-// valid on AArch64, but ESBMC still reports "Incorrect alignment" because a
-// packed object's base address is not assumed aligned.
+// valid on AArch64, so it must not be reported as "Incorrect alignment" even
+// though a packed object's base address is not assumed aligned.
 #include <arm_neon.h>
 #include <stdint.h>
 
