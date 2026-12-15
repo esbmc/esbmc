@@ -6545,3 +6545,30 @@ Evidence, Z3 only: unit tests 1060/1060; the 281 `regression/python/dict*` tests
 tests (`dict3`, `dict4`, `dict14`, ...). The all-float test was not mutation-checked: inverting it changes no test that
 runs under Z3 (`github_3719_4-nondet` needs Boolector, which this build lacks). Not run: SV-COMP, Bitwuzla, the full
 python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are clean).
+
+## 187. The string repetition count bool test reads the IREP2 type (2026-12-15)
+
+`string_builder::handle_string_repetition` folds `"s" * True` and `"s" * x` for a constant bool `x` through the
+`get_repeat_count` lambda. Its two bool tests, on the count operand and on the value of a symbol it names, now read
+`is_bool_type` of `python_expr::scalar_probe_type`: the same type id. A nil type migrates as the empty type and fails
+the test, as the legacy nil did, so the lambda still falls through to the integer path.
+
+Evidence, Z3 only: unit tests 1063/1063; 215 `python` tests matching `string|str_|github_3140|github_10535` pass, none
+fail (the run was cut at 540 s after 215 of 560, so the rest were not run). Mutation check: inverting the operand test
+fails `string-repetition`, `string-repetition-edge`, `string-repeat-fresh-target` and `github_10535_repeat_fail`, so no
+test was added. The symbol-value test was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full python label,
+`--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 188. The Python dunder scalar tests read the IREP2 type (2026-12-15)
+
+`python_converter::retype_placeholder_to_class` (the placeholder-type test on the existing symbol type) and
+`python_converter::lacks_binary_dunder` (the scalar-operand test) in `converter_dunder.cpp` now read the type ids of
+`python_expr::scalar_probe_type`: signed, unsigned, float and bool. Same type ids; a nil type migrates as the empty type
+and fails every test, as the legacy nil did. The `none_type()` and pointer-to-empty tests are unchanged.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 565 `regression/python` tests matching
+`dunder|class|operator|add|ops|inherit` ran, 559 pass and the 6 failures need Bitwuzla or cvc5, which are not built.
+Mutation check: inverting the operand test in `lacks_binary_dunder` fails `binop_missing_dunder`,
+`binop_missing_dunder_fail` and `binop_missing_rdunder_fail`, so no test was added; the restored build passes all 40
+`dunder` tests. The `retype_placeholder_to_class` test was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full
+python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the touched lines are clean).

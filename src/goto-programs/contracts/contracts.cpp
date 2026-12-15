@@ -2526,8 +2526,15 @@ code_contractst::extract_is_fresh_mappings_from_body(
 // to one reached through another pointer. Nil for any other shape, including
 // `&p[i]` and `&p->f`, whose base symbol is itself a pointer and so says
 // nothing about what it points at.
-static expr2tc named_base_object(const expr2tc &ptr)
+static expr2tc named_base_object(const expr2tc &ptr_arg)
 {
+  // A pointer cast, such as the conversion to a `void *` parameter, names the
+  // same object at the same offset.
+  expr2tc ptr = ptr_arg;
+  while (is_typecast2t(ptr) && is_pointer_type(ptr) &&
+         is_pointer_type(to_typecast2t(ptr).from))
+    ptr = to_typecast2t(ptr).from;
+
   if (!is_address_of2t(ptr))
     return expr2tc();
 
@@ -5856,14 +5863,18 @@ void code_contractst::generate_replacement_at_call(
       if (!assigns_target_exprs.empty())
         continue;
 
-      // Build  *actual_arg  dereference expression
-      expr2tc deref = dereference2tc(pointee_type, actual_args[i]);
-
-      // Generate NONDET rhs of the pointee type
-      expr2tc rhs = gen_nondet(pointee_type);
-
-      goto_programt::targett t = replacement.add_instruction(ASSIGN);
-      t->code = code_assign2tc(deref, rhs);
+      // The callee may write anywhere in the object the argument points
+      // into, not only at the element it names: f(a) may write a[1]. Havoc
+      // every object the argument may point to, without the write checks of
+      // the checked form, since a contract without assigns makes no claim
+      // that the callee writes at all.
+      goto_programt::targett t = replacement.add_instruction(FUNCTION_CALL);
+      t->code = code_function_call2tc(
+        expr2tc(),
+        symbol2tc(
+          to_symbol2t(havoc_object_function()).type,
+          "c:@F@__ESBMC_havoc_object_unchecked"),
+        std::vector<expr2tc>{actual_args[i]});
       t->location = call_location;
       t->location.comment("contract havoc pointer param");
 

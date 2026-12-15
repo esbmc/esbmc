@@ -1891,7 +1891,16 @@ void dereferencet::construct_from_array(
   // alignment 1, whether it is the member being read or the whole struct.
   const bool packed_type = is_structure_type(type) && struct_union_packed(type);
   if (!is_correctly_aligned && !mode.unaligned && !packed_type)
-    check_alignment(deref_size, std::move(mod), guard, value, whole_element);
+  {
+    /* An array access is as aligned as its element, not as wide as its whole
+     * extent (#12133). */
+    const BigInt access_bits =
+      is_array_type(type)
+        ? checked_access_bits(get_base_array_subtype(type), ns)
+        : BigInt(deref_size);
+    if (access_bits != 0)
+      check_alignment(access_bits, std::move(mod), guard, value, whole_element);
+  }
 
   if (!overflows_boundaries)
   {
