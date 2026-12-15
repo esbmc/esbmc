@@ -171,6 +171,7 @@ enum Projection {
     ConstantIndex(u32) = 3,
     Downcast(u32) = 4,
     ConstantIndexFromEnd(u32) = 5,
+    Subslice(u32, u32, u32) = 6,
 }
 #[repr(C)]
 struct FfiType {
@@ -255,7 +256,7 @@ const _: () = {
     assert!(offset_of!(FfiType, name) == 16 && offset_of!(FfiType, fields) == 32);
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72);
-    assert!(size_of::<Projection>() == 8 && align_of::<Projection>() == 4);
+    assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
     assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 32 && offset_of!(FfiLocal, name) == 8);
@@ -764,9 +765,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             };
         }
         let projection = p
-            .projection
-            .iter()
-            .map(|e| match e {
+            .iter_projections()
+            .map(|(base, e)| match e {
                 ProjectionElem::Deref => Ok(Projection::Deref),
                 ProjectionElem::Field(field, _) => Ok(Projection::Field(field.as_u32())),
                 ProjectionElem::Index(i) => match self.locals[i.as_usize()] {
@@ -783,6 +783,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     (Ok(offset), true) => Ok(Projection::ConstantIndexFromEnd(offset)),
                     _ => self.fail(span, "place"),
                 },
+                // An array's `to` is absolute, a slice's counts back from its
+                // end; the C++ side tells them apart by the base type.
+                ProjectionElem::Subslice { from, to, from_end } => {
+                    let base = base.ty(self.body, self.tcx);
+                    let t = base.projection_ty(self.tcx, e).ty;
+                    match (
+                        from_end == base.ty.is_slice(),
+                        u32::try_from(from),
+                        u32::try_from(to),
+                        self.types
+                            .borrow_mut()
+                            .index(self.tcx, t)
+                            .map(u32::try_from),
+                    ) {
+                        (true, Ok(from), Ok(to), Some(Ok(ty))) => {
+                            Ok(Projection::Subslice(from, to, ty))
+                        }
+                        _ => self.fail(span, "place"),
+                    }
+                }
                 _ => self.fail(span, "place"),
             })
             .collect::<Result<_, _>>()?;

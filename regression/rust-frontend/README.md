@@ -10,7 +10,7 @@ arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
 `mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
+and subslice patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
@@ -34,7 +34,7 @@ checks enabled;
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, diverging user
 calls, references to statics,
-subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn`
+range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, comparing raw
 pointers, threads, unsafe code, and other uses of
 `fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
