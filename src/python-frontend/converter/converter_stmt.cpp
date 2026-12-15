@@ -25,6 +25,7 @@
 #include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
+#include <util/arith/mp_arith.h>
 #include <util/expr/base_type.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_expr2string.h>
@@ -869,7 +870,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
         binary2integer(rhs.value().as_string(), rhs_type.is_signedbv()));
 
       // Create a float literal string (e.g., "42.0")
-      std::string rhs_float = std::to_string(value.to_int64()) + ".0";
+      std::string rhs_float = integer2string(value) + ".0";
 
       // Replace RHS with a float expression
       convert_float_literal(rhs_float, rhs);

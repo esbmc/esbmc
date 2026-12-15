@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*has a quantifier)

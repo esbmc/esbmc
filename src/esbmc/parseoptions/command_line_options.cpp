@@ -546,6 +546,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // Copy all flags that are set to non-default values in CMD into options
   options.cmdline(cmdline);
+
+  options.set_option(
+    "field-sensitive-ssa-default", !cmdline.isset("field-sensitive-ssa"));
+  options.set_option(
+    "field-sensitive-ssa", !cmdline.isset("no-field-sensitive-ssa"));
   set_verbosity_msg();
 
   // Resolve --color option: validate and convert to boolean
