@@ -1,0 +1,6 @@
+CORE
+main.py
+--generate-pytest-testcase
+^  file .*main.py line 5 column 0$
+^VERIFICATION FAILED$
+CHECK_FILE esbmc-pytest/test_main.py contains ^    -0\.0,$

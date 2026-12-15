@@ -1416,13 +1416,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         Ok(s)
     }
 }
-// Lowers the entry point and every function instance reachable from it that
-// is crate-local or a core function with exported MIR; the entry point comes
-// first. A generic function is lowered once per instantiation, from its MIR
-// with the instance's arguments substituted. Each instance records the index
-// of the function that first called it and, for a core function, the crate's
-// call that entered core: a core function is lowered once per such call, whose
-// line every location in its body reports.
 // `<[T] as PartialEq>::eq` on scalar elements, called through the trait or,
 // inside core, through the impl, and `<str as PartialEq>::eq`, whose body
 // inlines the one on `[u8]`; the C++ side compares element by element, as
@@ -1444,6 +1437,13 @@ fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<
     let sig = tcx.fn_sig(id).instantiate(tcx, args).skip_binder();
     is_eq && matches!(sig.inputs(), &[a, b] if element(a).is_some() && element(a) == element(b))
 }
+// Lowers the entry point and every function instance reachable from it that
+// is crate-local or a core function with exported MIR; the entry point comes
+// first. A generic function is lowered once per instantiation, from its MIR
+// with the instance's arguments substituted. Each instance records the index
+// of the function that first called it and, for a core function, the crate's
+// call that entered core: a core function is lowered once per such call, whose
+// line every location in its body reports.
 // A dyn call's dispatcher can only be built once every coercion to its trait
 // is known, so dispatchers are rebuilt until no function or coercion is new.
 fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
