@@ -699,7 +699,9 @@ public:
     const expr2tc &recursive);
 
   /** --partial-order: whether the pthread mutex that \p mutex points to is
-   *  recursive, or false if the call \p name is not a pthread mutex call. */
+   *  recursive, or false if the call \p name is not a pthread mutex call.
+   *  POSIX leaves a condition wait on a recursive mutex undefined, so a
+   *  wait never nests. */
   expr2tc recursive_mutex(const std::string &name, const expr2tc &mutex);
 
   /** --partial-order: a lock of a recursive mutex its owner already holds,

@@ -2263,15 +2263,12 @@ bool execution_statet::partial_order_mutex(
     const bool wait = kind == lock_callt::wait;
     const expr2tc &operand = call.operands.at(wait ? 1 : 0);
     auto mutexes = mutex_objects(operand, instruction.location);
-    // POSIX leaves a condition wait on a recursive mutex undefined.
-    const expr2tc recursive =
-      wait ? gen_false_expr() : recursive_mutex(name, operand);
+    const expr2tc recursive = recursive_mutex(name, operand);
     if (kind == lock_callt::trylock || kind == lock_callt::read_trylock)
       try_lock(call, mutexes, kind == lock_callt::read_trylock, recursive);
     else
     {
-      if (!wait)
-        nest_recursive(mutexes, recursive, kind != lock_callt::unlock);
+      nest_recursive(mutexes, recursive, kind != lock_callt::unlock);
       if (kind == lock_callt::unlock || wait)
         record_unlocks(
           mutexes,
