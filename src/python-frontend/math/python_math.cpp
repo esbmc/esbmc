@@ -1636,8 +1636,7 @@ exprt python_math::handle_remainder(
     rhs_const = try_resolve_constant_double(rhs);
     lhs_const.has_value() && rhs_const.has_value())
   {
-    return from_double(
-      std::remainder(*lhs_const, *rhs_const), double_type());
+    return from_double(std::remainder(*lhs_const, *rhs_const), double_type());
   }
 
   lhs = promote_to_double_if_needed(std::move(lhs));
