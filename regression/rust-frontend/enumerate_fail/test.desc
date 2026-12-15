@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^VERIFICATION FAILED$
+the last index is n - 1
