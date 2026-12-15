@@ -31,8 +31,9 @@ void python_dict_handler::resolve_dict_subscript_types(
   bool rhs_is_ptr = rhs.type().is_pointer();
 
   auto is_primitive_type = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_bool() ||
-           t.is_floatbv();
+    const type2tc t2 = scalar_probe_type(t);
+    return is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_bool_type(t2) ||
+           is_floatbv_type(t2);
   };
 
   bool lhs_is_primitive = is_primitive_type(lhs.type());
@@ -1044,7 +1045,7 @@ typet python_dict_handler::recorded_value_type(const exprt &dict_expr) const
   const typet uniform =
     converter_.get_element_type_registry().uniform_element_type(
       vals_id, type_slot::dict_value_types);
-  return uniform.is_floatbv() ? typet() : uniform;
+  return is_floatbv_type(scalar_probe_type(uniform)) ? typet() : uniform;
 }
 
 /// Homogeneous tuple values: the struct type recorded at construction

@@ -2,12 +2,6 @@
 
 using namespace python_expr;
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 element_type_registry &python_list::elem_types()
 {
   return converter_.get_element_type_registry();
@@ -343,7 +337,9 @@ exprt python_list::build_list_from_range(
     exprt expr = converter.get_expr(arg);
 
     if (expr.is_constant())
-      return binary2integer(expr.value().as_string(), expr.type().is_signedbv())
+      return binary2integer(
+               expr.value().as_string(),
+               is_signedbv_type(scalar_probe_type(expr.type())))
         .to_int64();
 
     // Handle UnaryOp (e.g., -1)
@@ -352,10 +348,10 @@ exprt python_list::build_list_from_range(
       const exprt &operand = expr.operands()[0];
       if (operand.is_constant())
       {
-        long long val =
-          binary2integer(
-            operand.value().as_string(), operand.type().is_signedbv())
-            .to_int64();
+        long long val = binary2integer(
+                          operand.value().as_string(),
+                          is_signedbv_type(scalar_probe_type(operand.type())))
+                          .to_int64();
         return -val;
       }
     }

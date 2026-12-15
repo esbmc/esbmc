@@ -16,6 +16,10 @@ esbmc.rs (this directory) instead of the frontend's runtime.
   subnormal and normal, MAX, +-0.5, +-1, and each literal of the source
   negated and with its neighbouring floats. If the 8-bit values make more than --max-runs sequences, they
   take the same boundary values as wider ones. No run may panic.
+- A fixture verified with --memory-leak-check is built with LeakSanitizer:
+  ESBMC's `forgotten memory` must be a leak report on the replayed inputs,
+  and no run of a SUCCESSFUL one may leak. Kani has no leak check, so a
+  FAILED one is not given to Kani.
 
 With --kani, each fixture is also checked by Kani on a mechanical copy:
 esbmc::any_<T>() becomes kani::any::<T>(), esbmc::assume becomes kani::assume,
@@ -50,6 +54,8 @@ LITERAL = re.compile(
 FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?)(?:f32|f64)?\b")
 # Rust char literals: one character or a `\u{...}` escape.
 CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
+LEAK = "LeakSanitizer: detected memory leaks"
+FORGOTTEN = "dereference failure: forgotten memory"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -67,9 +73,13 @@ KANI_UNWIND = {
     "recursion_fail": 7,
     "generic_bound_pass": 10,
     "generic_bound_fail": 10,
+    "box_recursion_pass": 5,
+    "str_eq_fail": 7,
+    "str_eq_symbolic_pass": 7,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
+KANI_FORMAT = re.compile(r'"((?:[^"\\]|\\.)*)"(?:, .*)?')
 KANI_FAILED = re.compile(r'^Failed Checks: (?P<msg>.*)\n File: "[^"]*", line (?P<line>\d+)', re.M)
 
 WIDTHS = {
@@ -165,17 +175,24 @@ def domain(ty, literals, full8):
 
 def same_property(message, esbmc_message):
     """rustc and Kani append runtime operands (`index out of bounds: the len
-    is 3 but the index is 3`) to the property ESBMC names."""
-    message = message.strip()
-    return message == esbmc_message or message.startswith(esbmc_message + ": ")
+    is 3 but the index is 3`) to the property ESBMC names, and ESBMC prints
+    each placeholder of a formatted panic as `{}`, which matches any text."""
+    pattern = ".*".join(re.escape(piece) for piece in esbmc_message.split("{}"))
+    return re.fullmatch(rf"{pattern}(: .*)?", message.strip(), re.DOTALL) is not None
 
 
 def same_kani_property(message, esbmc_message):
     """Kani expands assert_eq!(a, b) to assert!(a == b), so its message names
-    the operands where rustc says `left == right`."""
+    the operands where rustc says `left == right`. For a formatted message
+    Kani prints the macro's tokens (`"x = {}", x`) instead, and drops the
+    `assertion ... failed: ` that assert_eq! puts before it."""
     cmp = ASSERT_CMP.match(esbmc_message)
     if cmp and re.match(rf"assertion failed: .+ {cmp[1]} .+$", message.strip()):
         return True
+    tokens = KANI_FORMAT.fullmatch(message.strip())
+    if tokens:
+        custom = re.sub(r"^assertion `left (==|!=) right` failed: ", "", esbmc_message)
+        return same_property(tokens[1], custom)
     return same_property(message, esbmc_message)
 
 
@@ -218,6 +235,7 @@ class Fixture:
         self.name = name
         self.dir = SUITE_DIR / name
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
+        self.leaks = "--memory-leak-check" in self.flags
         self.args = args
         text = (self.dir / self.source).read_text()
         chars = {
@@ -231,8 +249,10 @@ class Fixture:
 
     def compile(self, workdir):
         binary = Path(workdir) / self.name
+        sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
+        rlib = self.args.leak_rlib if self.leaks else self.args.rlib
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, "--extern", f"esbmc={self.args.rlib}", "-o",
+            self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
             str(binary),
             str(self.dir / self.source)
         ],
@@ -268,6 +288,9 @@ class Fixture:
         if not values and ANY_CALL.search((self.dir / self.source).read_text()):
             raise RuntimeError("ESBMC wrote no test case")
         prop = PROPERTY.search(out)
+        if not prop and self.leaks and FORGOTTEN in out:
+            self.cex = values, None, FORGOTTEN
+            return self.cex
         if not prop:
             raise RuntimeError(f"no violated property in ESBMC's output:\n{out[-2000:]}")
         self.cex = values, int(prop["line"]), prop["msg"].strip()
@@ -277,7 +300,10 @@ class Fixture:
         values, line, msg = self.counterexample()
         status, stderr = run(binary, values)
         panic = PANIC.search(stderr)
-        if status != 101 or not panic:
+        if msg == FORGOTTEN:
+            if status == 0 or panic or LEAK not in stderr:
+                return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
+        elif status != 101 or not panic:
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
@@ -285,6 +311,8 @@ class Fixture:
                 same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
                 for (ty, v), expected in zip(used, values)):
             return False, f"replay consumed {used}, counterexample has {values}"
+        if msg == FORGOTTEN:
+            return True, f"inputs {values} leak: {LEAK}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -421,11 +449,15 @@ def main():
     counts = {"agree": 0, "disagree": 0, "skipped": 0, "kani agree": 0, "kani disagree": 0}
     with tempfile.TemporaryDirectory() as workdir:
         args.rlib = str(Path(workdir) / "libesbmc.rlib")
-        subprocess.run([
-            args.rustc, *RUSTFLAGS, "--crate-type=rlib", "--crate-name=esbmc", "-o", args.rlib,
-            str(ORACLE_DIR / "esbmc.rs")
-        ],
-                       check=True)
+        args.leak_rlib = str(Path(workdir) / "leak" / "libesbmc.rlib")
+        Path(args.leak_rlib).parent.mkdir()
+        for rlib, sanitizer in ((args.rlib, []), (args.leak_rlib, ["-Zsanitizer=leak"])):
+            subprocess.run([
+                args.rustc, *RUSTFLAGS, *sanitizer, "--crate-type=rlib", "--crate-name=esbmc",
+                "-o", rlib,
+                str(ORACLE_DIR / "esbmc.rs")
+            ],
+                           check=True)
         for name in names:
             try:
                 fixture = Fixture(name, args)
@@ -444,7 +476,7 @@ def main():
             counts["agree" if ok else "disagree"] += 1
             tag = "AGREE   " if ok else "DISAGREE"
             print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
-            if args.kani:
+            if args.kani and not (fixture.leaks and fixture.verdict == "FAILED"):
                 try:
                     ok, detail = fixture.check_kani(workdir)
                 except (RuntimeError, subprocess.TimeoutExpired) as e:

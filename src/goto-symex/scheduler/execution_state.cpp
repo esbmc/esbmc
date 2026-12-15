@@ -1209,6 +1209,7 @@ void partial_order_reads(
   {
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
+    walk(call.function);
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1465,7 +1466,8 @@ static bool is_heap_object(const expr2tc &e)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global or a heap object.
+/// if \p object is not null, part of a shared global, a heap object or a
+/// function. The scope check admits only user functions.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
@@ -1476,7 +1478,8 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
     return symbol2tc(type, "NULL");
   if (
     !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object))
+    !is_heap_object(d.object) &&
+    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
   const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
@@ -2064,15 +2067,18 @@ void execution_statet::record_atomic_event(
 {
   // The operational model's own atomic sections guard its bookkeeping, which
   // --partial-order renames sequentially rather than as events. Those of
-  // pthread_once and the semaphore calls guard the user's once_control or
-  // sem_t, whose accesses are events.
+  // pthread_once, the semaphore and the barrier calls guard the user's
+  // once_control, sem_t or pthread_barrier_t, whose accesses are events.
   static const std::set<irep_idt> user_object_models{
     "c:@F@pthread_once",
     "c:@F@sem_init",
     "c:@F@sem_destroy",
     "c:@F@sem_post",
     "c:@F@sem_trywait",
-    "c:@F@sem_wait_nocheck"};
+    "c:@F@sem_wait_nocheck",
+    "c:@F@pthread_barrier_init",
+    "c:@F@pthread_barrier_destroy",
+    "c:pthread_lib.c@F@__ESBMC_barrier_wait_impl"};
   if (
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
@@ -2345,11 +2351,25 @@ bool execution_statet::mutex_parts(
   const expr2tc &cond,
   std::vector<std::pair<expr2tc, expr2tc>> &parts) const
 {
+  // A local mutex is named by its level-1 instance, as a shared local is.
+  const auto part = [&obj](const expr2tc &whole, const std::string &suffix) {
+    const symbol2t &s = to_symbol2t(whole);
+    return symbol2tc(
+      obj->type,
+      s.thename.as_string() + suffix,
+      s.rlevel,
+      s.level1_num,
+      0,
+      s.thread_num,
+      0);
+  };
   if (is_symbol2t(obj))
   {
-    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
-      return false;
-    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    const irep_idt &name = to_symbol2t(obj).thename;
+    parts.emplace_back(
+      cond,
+      is_partial_order_global(ns, name) ? symbol2tc(obj->type, name)
+                                        : part(obj, ""));
     return true;
   }
   if (is_member2t(obj))
@@ -2359,11 +2379,7 @@ bool execution_statet::mutex_parts(
     if (!mutex_parts(field.source_value, cond, structs))
       return false;
     for (const auto &[struct_cond, s] : structs)
-      parts.emplace_back(
-        struct_cond,
-        symbol2tc(
-          obj->type,
-          to_symbol2t(s).thename.as_string() + "." + field.member.as_string()));
+      parts.emplace_back(struct_cond, part(s, "." + field.member.as_string()));
     return true;
   }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
@@ -2378,9 +2394,7 @@ bool execution_statet::mutex_parts(
   for (const auto &[array_cond, array] : arrays)
   {
     const auto element = [&](const BigInt &i) {
-      return symbol2tc(
-        obj->type,
-        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+      return part(array, "[" + integer2string(i) + "]");
     };
     if (is_constant_int2t(index.index))
     {
@@ -2399,19 +2413,45 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::mutex_targets(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (!is_if2t(obj))
+    return mutex_parts(obj, cond, parts);
+  const if2t &choice = to_if2t(obj);
+  expr2tc taken = choice.cond;
+  cur_state->rename(taken);
+  expr2tc other = and2tc(cond, not2tc(taken));
+  taken = and2tc(cond, taken);
+  simplify(taken);
+  simplify(other);
+  return mutex_targets(choice.true_value, taken, parts) &&
+         mutex_targets(choice.false_value, other, parts);
+}
+
 std::vector<std::pair<expr2tc, expr2tc>>
 execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
-  cur_state->rename(mutex);
-  simplify(mutex);
+  // A pointer to a mutex is one lock object per target its dereference
+  // chooses, under the condition that the pointer names it.
+  expr2tc obj = is_address_of2t(mutex)
+                  ? to_address_of2t(mutex).ptr_obj
+                  : dereference2tc(to_pointer_type(mutex->type).subtype, mutex);
+  if (has_dereference(obj))
+    dereference(obj, dereferencet::READ);
+  expr2tc address = address_of2tc(obj->type, obj);
+  cur_state->rename(address);
+  simplify(address);
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    !is_address_of2t(mutex) ||
-    !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
+    !is_address_of2t(address) ||
+    !mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a global known during "
-      "symbolic execution, at {}",
+      "--partial-order needs a mutex that is a variable or a pointer to "
+      "variables, at {}",
       location.as_string());
     abort();
   }
