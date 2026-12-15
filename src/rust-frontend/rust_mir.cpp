@@ -740,7 +740,8 @@ convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
   const unsigned width = t->get_width();
   BigInt number(value);
   number += BigInt(high) * BigInt::power2(64);
-  if ((kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
+  if (
+    (kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
     invalid("integer constant out of range");
   if (is_float(kind))
   {
