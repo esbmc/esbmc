@@ -65,6 +65,8 @@ enum Type {
     Dyn = 19,
     FnPointer = 20,
     Char = 21,
+    U128 = 22,
+    I128 = 23,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -164,6 +166,8 @@ struct FfiOperand {
     is_local: u32,
     value: u64,
     projection: Slice<Projection>,
+    // Bits 64 to 127 of a 128-bit constant.
+    high: u64,
 }
 // Mirrors rust_projectiont in rust_ffi.h; the payloads are read by C++.
 #[repr(C, u32)]
@@ -262,25 +266,26 @@ const _: () = {
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72);
     assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
-    assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
+    assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
+    assert!(offset_of!(FfiOperand, high) == 32);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
     assert!(size_of::<FfiLocal>() == 32 && offset_of!(FfiLocal, name) == 8);
     assert!(offset_of!(FfiLocal, is_static) == 24);
-    assert!(size_of::<Statement>() == 144 && offset_of!(Statement, line) == 8);
-    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 48);
-    assert!(offset_of!(Statement, lhs) == 56 && offset_of!(Statement, rhs) == 88);
-    assert!(offset_of!(Statement, operands) == 120 && offset_of!(Statement, variant) == 136);
+    assert!(size_of::<Statement>() == 168 && offset_of!(Statement, line) == 8);
+    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
+    assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
+    assert!(offset_of!(Statement, operands) == 144 && offset_of!(Statement, variant) == 160);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 160);
+    assert!(size_of::<FfiTerminator>() == 176);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
-    assert!(offset_of!(FfiTerminator, target) == 48);
-    assert!(offset_of!(FfiTerminator, otherwise) == 56);
-    assert!(offset_of!(FfiTerminator, expected) == 64);
-    assert!(offset_of!(FfiTerminator, arg) == 72);
-    assert!(offset_of!(FfiTerminator, message) == 104);
-    assert!(offset_of!(FfiTerminator, targets) == 120);
-    assert!(offset_of!(FfiTerminator, args) == 136 && offset_of!(FfiTerminator, callee) == 152);
-    assert!(size_of::<FfiBlock>() == 176 && offset_of!(FfiBlock, terminator) == 16);
+    assert!(offset_of!(FfiTerminator, target) == 56);
+    assert!(offset_of!(FfiTerminator, otherwise) == 64);
+    assert!(offset_of!(FfiTerminator, expected) == 72);
+    assert!(offset_of!(FfiTerminator, arg) == 80);
+    assert!(offset_of!(FfiTerminator, message) == 120);
+    assert!(offset_of!(FfiTerminator, targets) == 136);
+    assert!(offset_of!(FfiTerminator, args) == 152 && offset_of!(FfiTerminator, callee) == 168);
+    assert!(size_of::<FfiBlock>() == 192 && offset_of!(FfiBlock, terminator) == 16);
     assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
     assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
     assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, types) == 16);
@@ -352,10 +357,12 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         ty::Uint(ty::UintTy::U16) => Some(Type::U16),
         ty::Uint(ty::UintTy::U32) => Some(Type::U32),
         ty::Uint(ty::UintTy::U64 | ty::UintTy::Usize) => Some(Type::U64),
+        ty::Uint(ty::UintTy::U128) => Some(Type::U128),
         ty::Int(ty::IntTy::I8) => Some(Type::I8),
         ty::Int(ty::IntTy::I16) => Some(Type::I16),
         ty::Int(ty::IntTy::I32) => Some(Type::I32),
         ty::Int(ty::IntTy::I64 | ty::IntTy::Isize) => Some(Type::I64),
+        ty::Int(ty::IntTy::I128) => Some(Type::I128),
         ty::Float(ty::FloatTy::F32) => Some(Type::F32),
         ty::Float(ty::FloatTy::F64) => Some(Type::F64),
         ty::Char => Some(Type::Char),
@@ -1007,7 +1014,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // borrows a static copy of its pointee.
     fn materialize(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
         if let Some(ty) = scalar(t) {
-            let value = match ty {
+            let bits = match ty {
                 Type::Unit => 0,
                 _ => {
                     let v = match value {
@@ -1026,12 +1033,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         }
                         _ => value.try_to_scalar_int()?,
                     };
-                    v.to_bits(v.size()) as u64
+                    v.to_bits(v.size())
                 }
             };
             return Some(FfiOperand {
                 ty,
-                value,
+                value: bits as u64,
+                high: (bits >> 64) as u64,
                 ..Default::default()
             });
         }
@@ -2649,6 +2657,10 @@ fn lower<'tcx>(
                         target: target.as_usize(),
                     })
                     .collect();
+                // The switch constants are 64 bits wide.
+                if targets.iter().any(|(value, _)| value > u128::from(u64::MAX)) {
+                    return ctx.fail(term.source_info.span, "switch constant");
+                }
             }
             TerminatorKind::Assert {
                 cond,

@@ -85,6 +85,7 @@ macro_rules! any {
                     .parse::<i128>()
                     .ok()
                     .and_then(|raw| <$t>::try_from(raw).ok())
+                    .or_else(|| text.parse::<$t>().ok())
                     .unwrap_or_else(|| panic!("esbmc-oracle: bad input {text:?} for {ty}")),
                 Err(bits) => bits as $t,
             };
@@ -94,8 +95,8 @@ macro_rules! any {
     )*};
 }
 
-any!(any_u8: u8, any_u16: u16, any_u32: u32, any_u64: u64, any_usize: usize,
-     any_i8: i8, any_i16: i16, any_i32: i32, any_i64: i64, any_isize: isize);
+any!(any_u8: u8, any_u16: u16, any_u32: u32, any_u64: u64, any_u128: u128, any_usize: usize,
+     any_i8: i8, any_i16: i16, any_i32: i32, any_i64: i64, any_i128: i128, any_isize: isize);
 
 // Half the draws are any bit pattern, NaNs and infinities included; the
 // other half are integers, which `assume`s and casts tend to select.

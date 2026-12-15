@@ -104,11 +104,13 @@ WIDTHS = {
     "u16": (False, 16),
     "u32": (False, 32),
     "u64": (False, 64),
+    "u128": (False, 128),
     "usize": (False, 64),
     "i8": (True, 8),
     "i16": (True, 16),
     "i32": (True, 32),
     "i64": (True, 64),
+    "i128": (True, 128),
     "isize": (True, 64),
 }
 
