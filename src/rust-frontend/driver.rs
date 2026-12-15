@@ -124,6 +124,7 @@ enum Op {
     BoxNew = 51,
     Free = 52,
     SliceEq = 53,
+    Select = 54,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -421,13 +422,15 @@ impl<'tcx> Types<'tcx> {
                     ..Default::default()
                 })
             }
-            // Safe code makes a raw slice pointer only for `PtrMetadata`; see
-            // `Rvalue::RawPtr` below. A thin raw pointer is an address like a
-            // reference: what reads one (a `Box` deref) is checked by symex.
-            // A raw `dyn` pointer is the one a `Box<dyn Trait>` holds.
+            // A raw slice or `str` pointer is a slice like a reference; only
+            // its length and address are read. A thin raw pointer is an
+            // address like a reference: what reads one (a `Box` deref) is
+            // checked by symex. A raw `dyn` pointer is the one a
+            // `Box<dyn Trait>` holds.
             ty::Ref(_, inner, _) | ty::RawPtr(inner, _)
                 if t.is_ref()
                     || inner.is_slice()
+                    || inner.is_str()
                     || inner.is_trait()
                     || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
             {
@@ -477,16 +480,23 @@ impl<'tcx> Types<'tcx> {
                     .map(|(i, f)| (i.to_string(), f))
                     .collect(),
             ),
-            // Field types are not normalized: one naming an associated type
-            // stays an alias, which is rejected.
             ty::Adt(def, args) if def.is_enum() => return self.enumeration(tcx, t, *def, args),
+            // A field naming an associated type (`Atomic<T>`'s
+            // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
             ty::Adt(def, args) if def.is_struct() => (
                 Type::Struct,
                 def.non_enum_variant()
                     .fields
                     .iter()
-                    .map(|f| (f.name.to_string(), f.ty(tcx, args)))
-                    .collect(),
+                    .map(|f| {
+                        let env = ty::TypingEnv::fully_monomorphized();
+                        let field = tcx.try_normalize_erasing_regions(
+                            env,
+                            ty::Unnormalized::new(f.ty(tcx, args)),
+                        );
+                        Some((f.name.to_string(), field.ok()?))
+                    })
+                    .collect::<Option<_>>()?,
             ),
             _ => return None,
         };
@@ -616,6 +626,37 @@ fn boxed<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
+// How many single-field structs `outer` nests around `inner` (`Atomic<T>`
+// holds `UnsafeCell<Align8<T>>`); with `widen`, a `bool` may sit in a `u8`.
+fn wrapped<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    mut outer: Ty<'tcx>,
+    inner: Ty<'tcx>,
+    widen: bool,
+) -> Option<usize> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let mut depth = 0;
+    while outer != inner && !(widen && inner.is_bool() && outer == tcx.types.u8) {
+        if let ty::Pat(base, _) = outer.kind() {
+            outer = *base;
+            continue;
+        }
+        let ty::Adt(def, args) = outer.kind() else {
+            return None;
+        };
+        if !def.is_struct() {
+            return None;
+        }
+        let [field] = &def.non_enum_variant().fields.raw[..] else {
+            return None;
+        };
+        outer = tcx
+            .try_normalize_erasing_regions(env, ty::Unnormalized::new(field.ty(tcx, args)))
+            .ok()?;
+        depth += 1;
+    }
+    (depth > 0).then_some(depth)
+}
 // A raw pointer to a sized type: an address without metadata.
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
@@ -651,7 +692,9 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
                 || tcx.is_lang_item(id, LangItem::FormatArgument)
                 || (tcx.crate_name(id.krate).as_str() == "core"
                     && tcx.item_name(id).as_str() == "AssertKind")
-                || (tcx.is_lang_item(id, LangItem::Option) && panic_metadata(tcx, args.type_at(0)))
+                || ((tcx.is_lang_item(id, LangItem::Option)
+                    || tcx.is_diagnostic_item(rustc_span::sym::NonNull, id))
+                    && panic_metadata(tcx, args.type_at(0)))
         }
         _ => false,
     }
@@ -786,6 +829,37 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let bytes = value.try_get_slice_bytes_for_diagnostics(self.tcx)?;
         String::from_utf8(bytes.to_vec()).ok()
     }
+    // The first value assigned to a place.
+    fn assigned(&self, p: Place<'tcx>) -> Option<&Rvalue<'tcx>> {
+        self.body
+            .basic_blocks
+            .iter()
+            .flat_map(|bb| &bb.statements)
+            .find_map(|s| match &s.kind {
+                StatementKind::Assign(pair) if pair.0 == p => Some(&pair.1),
+                _ => None,
+            })
+    }
+    // The `&str` constant a pointer was derived from, through the
+    // temporaries of `str::as_ptr` and its casts.
+    fn traced_str(&self, op: &Operand<'tcx>) -> Option<String> {
+        let mut op = op.clone();
+        while let Operand::Copy(p) | Operand::Move(p) = op {
+            if !p.projection.is_empty() {
+                return None;
+            }
+            op = match self.assigned(p)? {
+                Rvalue::Use(next) | Rvalue::Cast(_, next, _) => next.clone(),
+                Rvalue::RawPtr(_, q) | Rvalue::Ref(_, _, q)
+                    if q.projection.as_slice() == [ProjectionElem::Deref] =>
+                {
+                    Operand::Copy(q.local.into())
+                }
+                _ => return None,
+            };
+        }
+        self.constant_str(&op)
+    }
     // The message of the `&[u8; N]` format template passed to
     // `Arguments::new`, followed back through the temporaries holding it.
     fn format_message(&self, op: &Operand<'tcx>) -> Option<String> {
@@ -818,16 +892,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     return format_template(bytes);
                 }
                 Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
-                    let assigned = self
-                        .body
-                        .basic_blocks
-                        .iter()
-                        .flat_map(|bb| &bb.statements)
-                        .find_map(|s| match &s.kind {
-                            StatementKind::Assign(pair) if pair.0 == p => Some(&pair.1),
-                            _ => None,
-                        })?;
-                    op = match assigned {
+                    op = match self.assigned(p)? {
                         Rvalue::Use(next) => next.clone(),
                         Rvalue::Ref(_, _, q)
                             if q.projection.as_slice() == [ProjectionElem::Deref] =>
@@ -1051,6 +1116,140 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             _ => self.fail(self.body.span, "closure argument"),
         }
     }
+    // An atomic intrinsic on `*args[0]` of type `T`: it reads the old value
+    // into the destination, then stores the new one. Threads are rejected,
+    // so every ordering acts as sequentially consistent.
+    fn atomic(
+        &self,
+        name: &str,
+        fn_args: ty::GenericArgsRef<'tcx>,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        destination: Place<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<Vec<Statement>, String> {
+        let error = || self.fail::<()>(span, "atomic operation").unwrap_err();
+        let element = fn_args.type_at(0);
+        let ordered = name.ends_with("max") || name.ends_with("min");
+        // Only loads, stores and swaps move an `AtomicPtr`'s pointer: the
+        // others compare it by address or do arithmetic on it. `atomic_umax`
+        // compares unsigned, `atomic_max` signed.
+        let moves = matches!(name, "atomic_load" | "atomic_store" | "atomic_xchg");
+        if !(moves || element.is_integral())
+            || ordered && name.starts_with("atomic_u") == element.is_signed()
+        {
+            return Err(error());
+        }
+        // The old value is written to the destination before the operands
+        // are read, so they must not name it.
+        if args
+            .iter()
+            .any(|a| a.node.place().is_some_and(|q| q.local == destination.local))
+        {
+            return Err(error());
+        }
+        let Some((pointer, values)) = args.split_first() else {
+            return Err(error());
+        };
+        let value = |i: usize| {
+            values
+                .get(i)
+                .ok_or_else(error)
+                .and_then(|v| self.operand(&v.node))
+        };
+        let (id, mut projection) = self.operand_place(&pointer.node)?;
+        projection.push(Projection::Deref);
+        let target = self.slot(id, projection);
+        let (dst_id, dst_projection) = self.place(destination)?;
+        let dst = self.slot(dst_id, dst_projection.clone());
+        let field = |i| {
+            let mut projection = dst_projection.clone();
+            projection.push(Projection::Field(i));
+            self.slot(dst_id, projection)
+        };
+        let fresh = |t| {
+            self.temp(t, false)
+                .map(|t| self.slot(t, vec![]))
+                .ok_or_else(error)
+        };
+        let unit = FfiOperand::default();
+        let assign = |op, dst, lhs, rhs| Statement {
+            op,
+            dst,
+            lhs,
+            rhs,
+            ..Default::default()
+        };
+        let select = |condition: FfiOperand, lhs, rhs| {
+            let operands: Box<[FfiOperand]> = Box::new([condition]);
+            let statement = Statement {
+                operands: Slice::from_slice(&operands),
+                ..assign(Op::Select, target, lhs, rhs)
+            };
+            self.arena.borrow_mut().operands.push(operands);
+            statement
+        };
+        let read = || assign(Op::Use, dst, target, unit);
+        let update = |op| Ok(vec![read(), assign(op, target, dst, value(0)?)]);
+        match name {
+            "atomic_load" => Ok(vec![read()]),
+            "atomic_store" => Ok(vec![assign(Op::Use, target, value(0)?, unit)]),
+            "atomic_xchg" => Ok(vec![read(), assign(Op::Use, target, value(0)?, unit)]),
+            "atomic_xadd" => update(Op::Add),
+            "atomic_xsub" => update(Op::Sub),
+            "atomic_and" => update(Op::BitAnd),
+            "atomic_or" => update(Op::BitOr),
+            "atomic_xor" => update(Op::BitXor),
+            "atomic_nand" => {
+                let and = fresh(element)?;
+                Ok(vec![
+                    read(),
+                    assign(Op::BitAnd, and, dst, value(0)?),
+                    assign(Op::Not, target, and, unit),
+                ])
+            }
+            _ if ordered => {
+                let keep = fresh(self.tcx.types.bool)?;
+                let op = if name.ends_with("max") {
+                    Op::Gt
+                } else {
+                    Op::Lt
+                };
+                Ok(vec![
+                    read(),
+                    assign(op, keep, dst, value(0)?),
+                    select(keep, dst, value(0)?),
+                ])
+            }
+            // The result is `(old, old == expected)`; a weak exchange may
+            // also fail spuriously.
+            "atomic_cxchg" | "atomic_cxchgweak" => {
+                let (old, ok) = (field(0), field(1));
+                let mut statements = vec![assign(Op::Use, old, target, unit)];
+                if name == "atomic_cxchg" {
+                    statements.push(assign(Op::Eq, ok, old, value(0)?));
+                } else {
+                    let (equal, spurious) =
+                        (fresh(self.tcx.types.bool)?, fresh(self.tcx.types.bool)?);
+                    statements.extend([
+                        assign(Op::Eq, equal, old, value(0)?),
+                        assign(
+                            Op::Nondet,
+                            spurious,
+                            FfiOperand {
+                                ty: Type::Boolean,
+                                ..unit
+                            },
+                            unit,
+                        ),
+                        assign(Op::BitAnd, ok, equal, spurious),
+                    ]);
+                }
+                statements.push(select(ok, value(1)?, old));
+                Ok(statements)
+            }
+            _ => Err(error()),
+        }
+    }
     fn untuple(&self, op: &Operand<'tcx>) -> Result<Vec<FfiOperand>, String> {
         let ty::Tuple(fields) = op.ty(&self.body.local_decls, self.tcx).kind() else {
             return self.fail(self.body.span, "closure argument");
@@ -1148,8 +1347,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.build(r, false, Op::Ref, self.slot(id, projection))
             .map_or_else(|| self.fail(self.body.span, "closure argument"), Ok)
     }
-    fn expr(&self, rv: &Rvalue<'tcx>, span: rustc_span::Span) -> Result<Statement, String> {
-        let mut s = Statement::default();
+    fn expr(
+        &self,
+        dst: Place<'tcx>,
+        rv: &Rvalue<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<Statement, String> {
+        let mut s = Statement {
+            dst: self.local(dst)?,
+            ..Default::default()
+        };
         match rv {
             Rvalue::Use(o) => {
                 s.op = Op::Use;
@@ -1190,19 +1397,39 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
-            // A `Box` dereference reads the raw pointer inside its `NonNull`.
-            Rvalue::Cast(CastKind::Transmute, Operand::Copy(p) | Operand::Move(p), to)
-                if matches!(
-                    (p.ty(&self.body.local_decls, self.tcx).ty.kind(), to.kind()),
-                    (ty::Adt(def, args), ty::RawPtr(pointee, _))
-                        if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
-                            && args.type_at(0) == *pointee
-                ) =>
+            // `Atomic::new` and `into_inner` transmute between a value and the
+            // single-field structs wrapping it (`AtomicBool` stores a `u8`), a
+            // `Box` dereference reads the raw pointer inside its `NonNull`.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if wrapped(self.tcx, *to, o.ty(&self.body.local_decls, self.tcx), true)
+                    .or_else(|| {
+                        wrapped(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, false)
+                    })
+                    .is_some() =>
             {
-                let (id, mut projection) = self.place(*p)?;
-                projection.push(Projection::Field(0));
-                s.op = Op::Use;
-                s.lhs = self.slot(id, projection);
+                let from = o.ty(&self.body.local_decls, self.tcx);
+                s.op = if from.is_bool() { Op::Cast } else { Op::Use };
+                if let Some(depth) = wrapped(self.tcx, *to, from, true) {
+                    let (id, mut projection) = self.place(dst)?;
+                    projection.extend(std::iter::repeat_n(Projection::Field(0), depth));
+                    s.dst = self.slot(id, projection);
+                    s.lhs = self.operand(o)?;
+                } else {
+                    let depth = wrapped(self.tcx, from, *to, false).unwrap_or_default();
+                    let (id, mut projection) = self.operand_place(o)?;
+                    projection.extend(std::iter::repeat_n(Projection::Field(0), depth));
+                    s.lhs = self.slot(id, projection);
+                }
+            }
+            // `str::as_ptr`: a raw slice pointer's address.
+            Rvalue::Cast(CastKind::PtrToPtr, o, to)
+                if matches!(
+                    o.ty(&self.body.local_decls, self.tcx).kind(),
+                    ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str()
+                ) && thin_pointer(self.tcx, *to) =>
+            {
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
             }
             // Thin raw pointers to and from each other, and to their address
             // (a `Box` dereference's null and alignment checks).
@@ -1227,8 +1454,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.lhs = self.operand(o)?;
             }
-            // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds;
-            // the assignment's destination is projected the same way. Its
+            // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
+            // in both the source and the destination box. Its
             // drop frees the object without running T's drop glue, so a T
             // with drop glue is rejected.
             Rvalue::Cast(
@@ -1256,10 +1483,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 if concrete.needs_drop(self.tcx, env) {
                     return self.fail(span, "Box<dyn> of a type with drop glue");
                 }
-                let (id, mut projection) = self.place(*p)?;
-                projection.extend(BOX_POINTER);
+                let pointer = |place| {
+                    let (id, mut projection) = self.place(place)?;
+                    projection.extend(BOX_POINTER);
+                    Ok::<_, String>(self.slot(id, projection))
+                };
                 s.op = Op::Unsize;
-                s.lhs = self.slot(id, projection);
+                s.dst = pointer(dst)?;
+                s.lhs = pointer(*p)?;
                 s.rhs = self.dyn_tag(object, concrete);
             }
             // The tag of (trait, concrete type) selects the methods a dyn
@@ -1325,7 +1556,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Length;
                 s.lhs = self.operand(o)?;
             }
-            Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, p) => {
+            // `&raw const *self` in `UnsafeCell::get`, and `str::as_ptr`.
+            Rvalue::RawPtr(_, p) => {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
@@ -1774,6 +2006,21 @@ fn lower<'tcx>(
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Nop => {}
+                // A derived `PartialEq` on an enum assumes its discriminant
+                // is in range; the C++ side checks it first.
+                StatementKind::Intrinsic(intrinsic) => {
+                    let NonDivergingIntrinsic::Assume(condition) = &**intrinsic else {
+                        return ctx.fail(s.source_info.span, "statement");
+                    };
+                    let lhs = ctx.operand(condition)?;
+                    ctx.flush(&mut stmts, line);
+                    stmts.push(Statement {
+                        op: Op::Assume,
+                        line,
+                        lhs,
+                        ..Default::default()
+                    });
+                }
                 StatementKind::Assign(pair)
                     if ctx.locals[pair.0.local.as_usize()].0 == METADATA =>
                 {
@@ -1794,6 +2041,12 @@ fn lower<'tcx>(
                             {
                                 read(q)
                             }
+                            // `Arguments::from_str` inlined: a literal, with
+                            // no argument.
+                            (
+                                AggregateKind::Adt(..),
+                                [template, Operand::Move(q) | Operand::Copy(q)],
+                            ) if read(q).is_some() => ctx.traced_str(template).map(Some),
                             // The `fmt::Argument`s of a template.
                             (AggregateKind::Array(_), fields) => fields
                                 .iter()
@@ -1810,6 +2063,12 @@ fn lower<'tcx>(
                             if matches!(q.projection.as_slice(), [] | [ProjectionElem::Deref]) =>
                         {
                             read(q)
+                        }
+                        // The length `from_str` stores in place of arguments.
+                        Rvalue::Cast(CastKind::Transmute, o, _)
+                            if o.ty(&body.local_decls, tcx) == tcx.types.usize =>
+                        {
+                            Some(None)
                         }
                         _ => None,
                     };
@@ -1876,14 +2135,7 @@ fn lower<'tcx>(
                             ctx.arena.borrow_mut().operands.push(parts);
                         }
                     } else {
-                        let mut statement = ctx.expr(rv, s.source_info.span)?;
-                        let (id, mut projection) = ctx.place(*p)?;
-                        if matches!(statement.op, Op::Unsize)
-                            && boxed(tcx, p.ty(&body.local_decls, tcx).ty).is_some()
-                        {
-                            projection.extend(BOX_POINTER);
-                        }
-                        statement.dst = ctx.slot(id, projection);
+                        let mut statement = ctx.expr(*p, rv, s.source_info.span)?;
                         statement.line = line;
                         ctx.flush(&mut stmts, line);
                         stmts.push(statement);
@@ -2136,6 +2388,23 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = text;
                     }
+                    ("core", _, [_, ..], Some(target))
+                        if tcx
+                            .intrinsic(id)
+                            .is_some_and(|i| i.name.as_str().starts_with("atomic_")) =>
+                    {
+                        let atomic = ctx.atomic(
+                            tcx.item_name(id).as_str(),
+                            fn_args,
+                            args,
+                            *destination,
+                            term.source_info.span,
+                        )?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.extend(atomic.into_iter().map(|s| Statement { line, ..s }));
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
                     // Intrinsics with a defined result: cold_path does
                     // nothing, likely and unlikely return their argument,
                     // is_val_statically_known may always return false,
@@ -2150,7 +2419,10 @@ fn lower<'tcx>(
                         let mut operands: Box<[FfiOperand]> = Box::default();
                         let name = tcx.item_name(id);
                         let (op, lhs, rhs) = match (name.as_str(), &args[..]) {
-                            ("cold_path", []) => (Op::Use, unit, unit),
+                            // Without threads a fence orders nothing.
+                            ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
+                                (Op::Use, unit, unit)
+                            }
                             ("likely" | "unlikely", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
                             }

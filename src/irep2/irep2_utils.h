@@ -358,6 +358,9 @@ bool mentions_symbol(const expr2tc &e, const irep_idt &id);
 /// Whether @p e contains a sideeffect2t.
 bool contains_sideeffect(const expr2tc &e);
 
+/// Whether @p e contains a forall2t or exists2t.
+bool has_quantifier(const expr2tc &e);
+
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,
  *  pointer (NULL), struct (zero-of-each-member) and union (zero-of-
