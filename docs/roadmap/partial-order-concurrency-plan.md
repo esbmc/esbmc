@@ -585,10 +585,10 @@ operational model, whose atomic sections now count as events, as
 `pthread_once`'s do, since they guard the user's `sem_t`. A wait whose
 assumption fails halts its thread, as a lock that is never released does.
 `--deadlock-check` rejects every semaphore call, since a wait's assumption
-is kept (`partial_order_sem*`). `sem_getvalue` runs its model too, whose
-atomic section reads the user's `sem_t`, so its read and its store through
-the result pointer are events (`partial_order_sem_getvalue*`,
-`partial_order_race_sem_getvalue*`).
+is kept (`partial_order_sem*`). `sem_getvalue` runs its model too: its read
+of the user's `sem_t` and its store through the result pointer are events
+(`partial_order_sem_getvalue*`). `--data-races-check` still rejects every
+semaphore call, since it takes a global struct's address.
 
 The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
