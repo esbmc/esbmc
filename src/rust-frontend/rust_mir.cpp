@@ -216,6 +216,10 @@ private:
   size_t type_index(size_t value) const;
   rust_typet kind(size_t type) const;
   std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
+  expr2tc subslice(
+    const expr2tc &base,
+    size_t type,
+    const rust_projectiont &element) const;
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
@@ -449,6 +453,10 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
               size_type2(),
               BigInt(info.length - index(element.value, info.length + 1)));
       break;
+    case rust_projection_kindt::subslice:
+      result = subslice(result, type, element);
+      type = element.type;
+      continue;
     default:
       invalid("unknown projection");
     }
@@ -465,6 +473,45 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
     result = index2tc(types[type], result, offset);
   }
   return {result, type};
+}
+
+// A subarray is the array of its length at the address of its first element;
+// a subslice is a slice of the same data. rustc checks a slice's length
+// before a pattern takes a subslice of it.
+expr2tc convertert::subslice(
+  const expr2tc &base,
+  size_t type,
+  const rust_projectiont &element) const
+{
+  const auto &info = mir.types.data[type];
+  const size_t result = type_index(element.type);
+  const auto &result_info = mir.types.data[result];
+  const expr2tc from = constant_int2tc(size_type2(), BigInt(element.value));
+  if (info.kind == rust_typet::slice && result == type)
+  {
+    const type2tc &data_type = to_struct_type(types[type]).members[0];
+    return constant_struct2tc(
+      types[type],
+      std::vector<expr2tc>{
+        add2tc(data_type, member2tc(data_type, base, "data"), from),
+        sub2tc(
+          size_type2(),
+          member2tc(size_type2(), base, "len"),
+          constant_int2tc(
+            size_type2(), BigInt(element.value) + BigInt(element.to)))});
+  }
+  if (
+    info.kind != rust_typet::array || result_info.kind != rust_typet::array ||
+    result_info.pointee != info.pointee || element.value > element.to ||
+    element.to > info.length ||
+    result_info.length != element.to - element.value)
+    invalid("malformed subslice");
+  const type2tc &element_type = types[info.pointee];
+  return dereference2tc(
+    types[result],
+    typecast2tc(
+      pointer_type2tc(types[result]),
+      address_of2tc(element_type, index2tc(element_type, base, from))));
 }
 
 expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
