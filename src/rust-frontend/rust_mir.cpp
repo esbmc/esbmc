@@ -221,6 +221,7 @@ private:
     size_t type,
     const rust_projectiont &element) const;
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
+  expr2tc slice_pointer(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
@@ -239,6 +240,7 @@ private:
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
   void slice_equality(const rust_terminatort &object);
+  void slice_index_failure(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
   void add_function_symbol(
@@ -520,6 +522,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   if (info.kind == rust_typet::enum_)
     return variant(value, type);
   validate_slice(value.operands);
+  if (info.kind == rust_typet::reference)
+    return slice_pointer(value, type);
   const bool array = info.kind == rust_typet::array;
   if (
     !(array || is_aggregate(info.kind)) ||
@@ -537,6 +541,22 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   if (array)
     return constant_array2tc(types[type], members);
   return constant_struct2tc(types[type], members);
+}
+
+// `intrinsics::aggregate_raw_ptr`: a slice pointer from its data pointer and
+// its length.
+expr2tc
+convertert::slice_pointer(const rust_statementt &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  if (kind(info.pointee) != rust_typet::slice || value.operands.size != 2)
+    invalid("raw pointer aggregate of a non-slice");
+  const auto [data, data_kind] = operand(value.operands.data[0]);
+  const auto [len, len_kind] = operand(value.operands.data[1]);
+  const type2tc &data_type = to_struct_type(types[type]).members[0];
+  if (data->type != data_type || len_kind != rust_typet::u64)
+    invalid("raw pointer aggregate type mismatch");
+  return constant_struct2tc(types[type], std::vector<expr2tc>{data, len});
 }
 
 // The inactive payloads are zero; they are never read.
@@ -946,6 +966,12 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return unary(value.op, lhs, kind);
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
+  // Pointer arithmetic scales by the pointee's size; symex checks the bounds
+  // of the address when it is dereferenced.
+  case rust_opt::offset:
+    if (kind != reference || rhs_kind != rust_typet::u64)
+      break;
+    return {add2tc(lhs->type, lhs, rhs), reference};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -1141,6 +1167,9 @@ void convertert::terminator(const rust_terminatort &object)
     body.push_back(code_assume2tc(gen_false_expr(), loc));
     return;
   }
+  case rust_opt::slice_index_fail:
+    slice_index_failure(object);
+    return;
   case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
@@ -1239,6 +1268,39 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+// core's slice_index_fail(start, end, len) panics with the message of the
+// first of these conditions that holds, and otherwise with the last one
+// (an inclusive range ending at len).
+void convertert::slice_index_failure(const rust_terminatort &object)
+{
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("slice_index_fail takes a start, an end and a length");
+  const auto [start, start_kind] = operand(object.arg);
+  const auto [end, end_kind] = operand(object.args.data[0]);
+  const auto [len, len_kind] = operand(object.args.data[1]);
+  if (
+    start_kind != rust_typet::u64 || end_kind != rust_typet::u64 ||
+    len_kind != rust_typet::u64)
+    invalid("slice_index_fail bounds must be usize");
+  const std::string end_message =
+    "range end index {} out of range for slice of length {}";
+  const std::array<std::pair<expr2tc, std::string>, 4> failures{
+    {{greaterthan2tc(start, len),
+      "range start index {} out of range for slice of length {}"},
+     {greaterthan2tc(end, len), end_message},
+     {greaterthan2tc(start, end), "slice index starts at {} but ends at {}"},
+     {gen_true_expr(), end_message}}};
+  for (const auto &[condition, message] : failures)
+  {
+    auto loc = location(object.line);
+    loc.user_provided(true);
+    loc.comment(message);
+    body.push_back(code_assert2tc(not2tc(condition), loc));
+    body.push_back(code_assume2tc(not2tc(condition), loc));
+  }
 }
 
 // Two slices are equal when their lengths are and every pair of elements is;
