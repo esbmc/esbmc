@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+assertion failed: f\(x\) != x.wrapping_add\(1\) \|\| g\(x\) != x.wrapping_add\(2\)
