@@ -57,7 +57,7 @@ limitations.
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
 | `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | core's MIR for it inlines the `fmt::Argument` constructors of its formatted `assert!`: `unsupported Rust local type` at `fmt::rt::ArgumentType` in core |
-| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
+| std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...) | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
 | `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
 | `Box<dyn Trait>`, `Box<[T]>`, boxes of types with drop glue (`Box<Box<T>>`, `Option<Box<T>>`, structs holding a box), `vec![]` (`Box<MaybeUninit<[T; N]>>`) | none | rejected | `unsupported_box_dyn`, `unsupported_box_slice`, `unsupported_box_box` | `unsupported Rust local type` (`*const dyn Trait`) / `unsize coercion` / `terminator` (drop with drop glue) |
 | `Vec`, other drops with drop glue | none | rejected | | |
@@ -67,7 +67,8 @@ limitations.
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
 | formatted panics: `panic!` with a literal or format arguments, `assert!(c, "...")`, `assert_eq!`/`assert_ne!` with a message, `unreachable!("...")` | `fmt::Arguments`, `fmt::rt::Argument`, arrays and references of them and `Option<fmt::Arguments>` are panic metadata, never declared; calls to their constructors (`Argument::new_display`, ..., `Arguments::new`, `Arguments::from_str`) are a `code_goto2t` to the call's target; `panic_fmt` and `assert_failed` with `Some(arguments)` lower to `code_assert2t(false)` + `code_assume2t(false)` whose message is the template rustc encodes for `Arguments::new` (read from its constant), each placeholder printed as `{}` | supported | `panic_format_*`, `panic_literal_fail`, `assert_eq_message_*`, `unsupported_format_print`, `unsupported_panic_metadata_use` | the format arguments are ordinary MIR evaluated before the call, so a panic among them comes first (`panic_format_argument_fail`); the `Display`/`Debug` impls are never lowered: natively they run only once the panic has begun, so a side effect of theirs that would stop the panic (`process::exit`, a loop) is over-approximated as the failure; a metadata local used by anything else is rejected, so `println!`, `format!` and other `fmt::Arguments` consumers stay rejected (`unsupported_format_print`); core bodies whose exported MIR inlines the `Argument` constructors are rejected at `fmt::rt::ArgumentType` (`unsupported_ord_clamp`); an undecodable template is rejected (`unsupported Rust panic message`) |
-| `for` loops over integer ranges, core bodies that test `ub_checks()` preconditions (`UbChecks`, `const_eval_select`, `panic_nounwind_fmt`) | | in progress (this PR) | | |
+| `for` loops and `next()` over integer and `char` ranges (`a..b`, `a..=b`, `.rev()`, `Iterator::sum`); core bodies that test `ub_checks()` preconditions (`assert_unsafe_precondition!`) | core's `Range`/`RangeInclusive` MIR; `Operand::RuntimeChecks` becomes the `bool` constant the session gives it (UB and overflow checks on, contract checks off, as `rustc` decides for a debug build); a failed precondition's `panic_nounwind_fmt` is a `code_assert2t` + `code_assume2t` with core's message; `Adt` aggregates with a user type annotation (`RangeInclusive::new`) | supported | `range_*` | a violated precondition is reported, as in a debug build; safe code cannot reach one, so `range_ub_checks` pins the claims in the GOTO program. Plain BMC does not terminate on a range loop with a nondet bound (`--incremental-bmc` or `--k-induction`) |
+| `step_by` and iterator adaptors over `NonZero` | none | rejected | `unsupported_range_step_by` | `unsupported Rust expression` in `nonzero.rs` |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -592,6 +593,23 @@ this PR's 164 frontend rejections stop, by Kani directory (the first
 diagnostic: library calls 60, local types 47 (`Box<dyn>`, `Vec`, `Rc`/`Arc`,
 `dyn Iterator`), expressions 15, constants 13, places 7, unsize coercions 6.
 
+The range loops increment (item 28 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Z3, 60 s and
+6 GB each, 3 at a time; master (`20ee0a8ad`) against this PR, with only the
+driver library swapped: 107 matches (13.5%), 8 differ (1.0%), 7
+resource-limited (0.9%), 164 rejected by the frontend (20.7%) and 505 by
+rustc (63.8%) on both, with no harness changing outcome. Of the 13 Kani
+files with a range `for` loop, 5 have no adapted harness (other Kani APIs),
+7 are rejected by rustc (E0725 for `core_intrinsics`, `coroutines`,
+`c_variadic`, `x87_f80`) and `Coroutines/issue-2434` by the frontend at a
+local type before its loop. This PR's 164 frontend rejections by diagnostic:
+library calls 60, local types 47, expressions 17, constants 14, places 7,
+unsize coercions 6, raw pointer operations 4, other 9; by directory:
+`Intrinsics` 25, `DynTrait` 19, `Slice` 10, `Enum` 9, `Vectors` 9,
+`FatPointers` 7, `Static` 7, `SubSlice` 7, `FunctionSymbols` 6. The
+increment was taken ahead of the ranking because range loops are a core
+construct the previous open limitations named as blocked.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -879,6 +897,19 @@ changed line were each reported as disagreements.
     0.68.0 on 9/11 (Bitwuzla counterexamples), the other two explained in
     the oracle section. Kani suite matches rise from 94 to 107 of 791.
 
+28. Range loops: `Operand::RuntimeChecks` (`ub_checks()`, `overflow_checks()`)
+    is lowered to the value the session gives it, true for UB and overflow
+    checks, so core's `assert_unsafe_precondition!` checks run and a failed
+    one panics through `panic_nounwind_fmt` with core's message; `Adt`
+    aggregates carrying a user type annotation are accepted. This admits
+    `Range`/`RangeInclusive` iteration over integers and `char`, `.rev()`
+    and `Iterator::sum` (whose overflow is reported). The driver changes
+    only; no C++ or IREP2 change. The 8 new verdict fixtures agree with
+    native execution (8/8, Bitwuzla counterexamples) and with Kani 0.68.0
+    under `#[kani::unwind(8)]` (8/8; the oracle's copy has no unwind bound
+    and times out on 5). Kani suite matches stay at 107 of 791: no
+    harness that compiles stops only at a range loop.
+
 ## Open limitations
 
 - Atomics are sequentially consistent and fences do nothing because
@@ -917,11 +948,12 @@ changed line were each reported as disagreements.
   methods without an exactly specified result (`sin`, `exp`, `powi`, ...),
   `min`/`max` and `to_bits` are rejected. A NaN's bit pattern is unspecified
   in ESBMC, which matters once `to_bits` or a transmute is supported.
-- `for` loops over integer ranges stop at core's `UbChecks` operand
-  (`Range::next` reaches `assert_unsafe_precondition!`). Lowering it to
-  `RuntimeChecks::value` (true in a debug session) moves the rejection to the
-  `&str` message local of `precondition_check` and its `panic_nounwind_fmt`
-  call, which the `&str` and formatted-panic increments address.
+- Range loops are checked with `ub_checks()` true; a `for` loop with a
+  nondet bound needs `--incremental-bmc` or `--k-induction`, because plain
+  BMC unwinds `Range::next` without bound (a `while i < n` loop over `u8`
+  stops at 256 iterations). Nested range loops grow k with the product of
+  the bounds (`for _ in 0..n { for _ in 0..n {} }`, n <= 3: k = 10, 15 s).
+  `step_by` is rejected in `NonZero`.
 - Enum comparison through `PartialEq`, `Option`/`Result`
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
@@ -949,8 +981,7 @@ changed line were each reported as disagreements.
   (generic, `#[inline]` and small functions); std and alloc, core functions
   without MIR other than `Option::unwrap`'s panic, and intrinsics other than
   `cold_path`, `likely`, `unlikely`, `is_val_statically_known` and
-  `saturating_add`/`saturating_sub` are rejected. A core body that tests
-  its `ub_checks()` preconditions (`UbChecks`) is rejected, not checked.
+  `saturating_add`/`saturating_sub` are rejected.
 - A core function is lowered once per crate call into core, so a program
   calling one core helper from many lines grows with each call site.
 - Plain BMC (no `--incremental-bmc`/`--k-induction`) unwinds recursion on a

@@ -26,7 +26,9 @@ as `Fn` bounds), and calls into
 traits, `Box<T>` of types without drop glue (allocation, dereference,
 drop), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-creating raw pointers (`&raw const`);
+creating raw pointers (`&raw const`), and `for` loops over integer and
+`char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
+checks enabled;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, dropping a
