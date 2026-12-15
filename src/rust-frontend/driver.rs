@@ -116,6 +116,11 @@ enum Op {
     Cmp = 43,
     FunctionAddress = 44,
     CallIndirect = 45,
+    FloatAbs = 46,
+    Sqrt = 47,
+    MulAdd = 48,
+    RoundToIntegral = 49,
+    CopySign = 50,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -545,17 +550,26 @@ struct Lower<'a, 'tcx> {
 // core function, the crate's call that entered core.
 type Instances<'tcx> = Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>;
 // A crate-local function, or a core function whose MIR rustc exports;
-// intrinsics have none, or a fallback body a backend may replace.
+// intrinsics have none, or a fallback body a backend may replace. std's
+// inherent `f32`/`f64` methods forward to core or to an intrinsic.
 fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
-    match def {
-        ty::InstanceKind::Item(def) => {
-            def.is_local()
-                || (tcx.crate_name(def.krate).as_str() == "core"
-                    && tcx.is_mir_available(def)
-                    && tcx.intrinsic(def).is_none())
-        }
-        _ => false,
-    }
+    let ty::InstanceKind::Item(def) = def else {
+        return false;
+    };
+    let float_method = || {
+        tcx.inherent_impl_of_assoc(def).is_some_and(|i| {
+            let self_ty = tcx.type_of(i).instantiate_identity();
+            self_ty.skip_normalization().is_floating_point()
+        })
+    };
+    def.is_local()
+        || (tcx.is_mir_available(def)
+            && tcx.intrinsic(def).is_none()
+            && match tcx.crate_name(def.krate).as_str() {
+                "core" => true,
+                "std" => float_method(),
+                _ => false,
+            })
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -1309,7 +1323,8 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
             let function =
                 lower(tcx, index, &mut ids, &mut types).map_err(|e| match ids[index].2 {
                     Some(call) => format!(
-                        "{e} in core code called at {}",
+                        "{e} in {} code called at {}",
+                        tcx.crate_name(ids[index].0.def_id().krate),
                         tcx.sess
                             .source_map()
                             .span_to_diagnostic_string(call.source_callsite())
@@ -1944,22 +1959,24 @@ fn lower<'tcx>(
                     }
                     // Intrinsics with a defined result: cold_path does
                     // nothing, likely and unlikely return their argument,
-                    // is_val_statically_known may always return false, and
-                    // saturating_add/sub clamp.
+                    // is_val_statically_known may always return false,
+                    // saturating_add/sub clamp, and the float intrinsics are
+                    // IEEE 754 operations with one correctly rounded result.
                     ("core", _, _, Some(target)) if tcx.intrinsic(id).is_some() => {
                         let constant = |ty| FfiOperand {
                             ty,
                             ..Default::default()
                         };
-                        let (op, lhs, rhs) = match (tcx.item_name(id).as_str(), &args[..]) {
-                            ("cold_path", []) => {
-                                (Op::Use, constant(Type::Unit), constant(Type::Unit))
-                            }
+                        let unit = constant(Type::Unit);
+                        let mut operands: Box<[FfiOperand]> = Box::default();
+                        let name = tcx.item_name(id);
+                        let (op, lhs, rhs) = match (name.as_str(), &args[..]) {
+                            ("cold_path", []) => (Op::Use, unit, unit),
                             ("likely" | "unlikely", [arg]) => {
-                                (Op::Use, ctx.operand(&arg.node)?, constant(Type::Unit))
+                                (Op::Use, ctx.operand(&arg.node)?, unit)
                             }
                             ("is_val_statically_known", [_]) => {
-                                (Op::Use, constant(Type::Boolean), constant(Type::Unit))
+                                (Op::Use, constant(Type::Boolean), unit)
                             }
                             ("saturating_add", [a, b]) => (
                                 Op::SaturatingAdd,
@@ -1971,7 +1988,40 @@ fn lower<'tcx>(
                                 ctx.operand(&a.node)?,
                                 ctx.operand(&b.node)?,
                             ),
+                            ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
+                            ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
+                            ("copysignf32" | "copysignf64", [x, y]) => {
+                                (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            (
+                                "floorf32"
+                                | "floorf64"
+                                | "ceilf32"
+                                | "ceilf64"
+                                | "truncf32"
+                                | "truncf64"
+                                | "roundf32"
+                                | "roundf64"
+                                | "round_ties_even_f32"
+                                | "round_ties_even_f64",
+                                [x],
+                            ) => (Op::RoundToIntegral, ctx.operand(&x.node)?, unit),
+                            ("fmaf32" | "fmaf64", [..]) => {
+                                operands = args
+                                    .iter()
+                                    .map(|a| ctx.operand(&a.node))
+                                    .collect::<Result<_, _>>()?;
+                                (Op::MulAdd, unit, unit)
+                            }
                             _ => return ctx.fail(term.source_info.span, "call"),
+                        };
+                        // The ieee_floatt::rounding_modet of a rounding intrinsic.
+                        let variant = match name.as_str() {
+                            "roundf32" | "roundf64" => 1,
+                            "ceilf32" | "ceilf64" => 2,
+                            "floorf32" | "floorf64" => 3,
+                            "truncf32" | "truncf64" => 4,
+                            _ => 0,
                         };
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
@@ -1980,8 +2030,11 @@ fn lower<'tcx>(
                             dst: ctx.local(*destination)?,
                             lhs,
                             rhs,
+                            operands: Slice::from_slice(&operands),
+                            variant,
                             ..Default::default()
                         });
+                        ctx.arena.borrow_mut().operands.push(operands);
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }

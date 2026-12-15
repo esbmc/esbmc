@@ -87,7 +87,14 @@ enum class rust_opt : uint32_t
   // The address of the function the statement's variant indexes.
   function_address = 44,
   // A call through the fn pointer in arg.
-  call_indirect = 45
+  call_indirect = 45,
+  float_abs = 46,
+  sqrt = 47,
+  // The fused multiply-add of the statement's three operands.
+  mul_add = 48,
+  // Rounds to an integer in the ieee_floatt::rounding_modet the variant holds.
+  round_to_integral = 49,
+  copysign = 50
 };
 
 template <typename T>
