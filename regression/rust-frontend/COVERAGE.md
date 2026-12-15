@@ -83,7 +83,7 @@ limitations.
 | formatted panics: `panic!` with a literal or format arguments, `assert!(c, "...")`, `assert_eq!`/`assert_ne!` with a message, `unreachable!("...")` | `fmt::Arguments`, `fmt::rt::Argument`, arrays and references of them and `Option<fmt::Arguments>` are panic metadata, never declared; calls to their constructors (`Argument::new_display`, ..., `Arguments::new`, `Arguments::from_str`) are a `code_goto2t` to the call's target; `panic_fmt` and `assert_failed` with `Some(arguments)` lower to `code_assert2t(false)` + `code_assume2t(false)` whose message is the template rustc encodes for `Arguments::new` (read from its constant), each placeholder printed as `{}` | supported | `panic_format_*`, `panic_literal_fail`, `assert_eq_message_*`, `unsupported_format_print`, `unsupported_panic_metadata_use` | the format arguments are ordinary MIR evaluated before the call, so a panic among them comes first (`panic_format_argument_fail`); the `Display`/`Debug` impls are never lowered: natively they run only once the panic has begun, so a side effect of theirs that would stop the panic (`process::exit`, a loop) is over-approximated as the failure; a metadata local used by anything else is rejected, so `println!`, `format!` and other `fmt::Arguments` consumers stay rejected (`unsupported_format_print`); core bodies whose exported MIR inlines the `Argument` constructors are supported when the formatted message is a panic (`Ord::clamp`); an undecodable template is rejected (`unsupported Rust panic message`) |
 | `for` loops and `next()` over integer and `char` ranges (`a..b`, `a..=b`, `.rev()`, `Iterator::sum`); core bodies that test `ub_checks()` preconditions (`assert_unsafe_precondition!`) | core's `Range`/`RangeInclusive` MIR; `Operand::RuntimeChecks` becomes the `bool` constant the session gives it (UB and overflow checks on, contract checks off, as `rustc` decides for a debug build); a failed precondition's `panic_nounwind_fmt` is a `code_assert2t` + `code_assume2t` with core's message; `Adt` aggregates with a user type annotation (`RangeInclusive::new`) | supported | `range_*` | a violated precondition is reported, as in a debug build; safe code cannot reach one, so `range_ub_checks` pins the claims in the GOTO program. Plain BMC does not terminate on a range loop with a nondet bound (`--incremental-bmc` or `--k-induction`) |
 | `step_by` and iterator adaptors over `NonZero` | none | rejected | `unsupported_range_step_by` | `unsupported Rust expression` in `nonzero.rs` |
-| `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | in progress (this PR) | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected |
+| `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -1508,7 +1508,8 @@ changed line were each reported as disagreements.
   result type mismatch.
 - A formatted panic reports its template with `{}` for each placeholder, not
   the formatted values; the `Display`/`Debug` impls are never lowered. Other
-  consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
+  consumers of `fmt::Arguments` (`format!`, `write!`, and `print!` family calls whose
+  arguments are not scalars, `&str` or references to them) and core
   bodies whose exported MIR inlines other `fmt::Argument` constructors
   are rejected.
 - `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`
@@ -1543,3 +1544,43 @@ download is blocked), LLVM 20, Kani not run. All 331 Rust fixtures pass under
 `--z3`; the three new ones agree with the native oracle (10343 runs for the
 passing one; both failing ones panic at the reported line with the same
 message). The Kani column was not re-measured in this run.
+
+## Print macros increment
+
+`print!`, `println!`, `eprint!` and `eprintln!` lower `std::io::_print` and
+`_eprint` to a goto when the calling body builds `fmt::rt::Argument`s only for
+`bool`, `char`, integers, floats, `str` and references to them. The argument
+expressions still run, so their side effects and overflow checks remain
+(`print_macros_side_effect_fail`, `print_macros_overflow_fail`). Any other
+argument type (user `Display`/`Debug`, derived `Debug`, `{:?}` of arrays) keeps
+the `unsupported Rust call` diagnostic.
+
+Kani measured with `oracle/adapt_kani.py` (791 harnesses, Z3, 40 s, 3 GB, 2 at a
+time; Kani main shallow clone of 2026-12-15; 4 more harnesses than the 724 of
+the earlier measurement because the clone moved), master `a75dedafa` against
+this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 155 (19.6%) | 158 (20.0%) |
+| verdict differs | 10 (1.3%) | 10 (1.3%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 114 (14.4%) | 111 (14.0%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+The gain is `Print/{main,no_semicolon,side_effects}`. `Print/arg_not_moved`
+needs `#[derive(Debug)]`. Frontend rejections on master by callee or type
+(callees printed in a scratch driver build): `Vec::new` 11, `io::_print` 5,
+`vec::from_elem` 4, `ToString::to_string` 3, `From::from` 3, `fmt::format` 2,
+std float methods (`sin`, `cos`, `exp`, `log`) 18, unsize coercions 7 (`Rc`,
+tuple tails, `dyn` upcast), `Box<MaybeUninit<[T; N]>>` 5, `Box<dyn FnOnce>` 4,
+`Rc`/`Arc`/`Box<dyn Error>` 5. `Vec` (alloc) is the largest single construct;
+dyn upcast and `Box<dyn FnOnce>` are the smaller next candidates.
+
+Environment of this run: Z3 only (Bitwuzla's download is blocked), LLVM 18,
+Kani not run, coverage unmeasured. All 347 Rust fixtures pass under `--z3`;
+the four new `print_macros_*` fixtures agree with the native oracle (512
+exhaustive runs for the passing one; each failing one panics at the reported
+line with the same message). Mutation checks: removing the argument-type check
+makes `unsupported_print_user_display` verify SUCCESSFUL (the assertion inside
+`Display::fmt` is skipped); rejecting `_print` fails all four `print_macros_*`.
