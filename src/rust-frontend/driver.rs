@@ -1258,8 +1258,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
         // A new instance of a function on its own call chain may instantiate
         // without bound, and rustc's collector only rejects that at codegen.
+        // Drop glue shims share a def, and rustc's drop check (E0320) rejects
+        // a type whose drop glue nests ever deeper types.
+        let drop_glue = matches!(callee.def, ty::InstanceKind::DropGlue(..));
         let mut caller = Some(self.index);
-        while let (None, Some(i)) = (known, caller) {
+        while let (None, Some(i), false) = (known, caller, drop_glue) {
             // A dyn call and a method it dispatches to share a def.
             let virtual_call = |f: ty::Instance<'_>| matches!(f.def, ty::InstanceKind::Virtual(..));
             if ids[i].0.def_id() == callee.def_id()
@@ -1427,7 +1430,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 to,
             ) if matches!(
                 (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
-                (ty::Ref(_, from, _), ty::Ref(_, to, _))
+                (ty::Ref(_, from, _), ty::Ref(_, to, _)) | (ty::RawPtr(from, _), ty::RawPtr(to, _))
                     if matches!((from.kind(), to.kind()), (ty::Array(..), ty::Slice(_)))
             ) =>
             {
@@ -2135,6 +2138,32 @@ fn lower<'tcx>(
                 t.op = Op::Goto;
                 t.target = target.as_usize();
             }
+            // Drop glue is rustc's `drop_in_place::<T>` shim, called on a raw
+            // pointer to the place; a `dyn` value's glue is in its vtable.
+            TerminatorKind::Drop { place, target, .. } => {
+                let dropped = place.ty(&body.local_decls, tcx).ty;
+                let span = term.source_info.span;
+                let glue = ty::Instance::resolve_drop_in_place(tcx, dropped);
+                if dropped.is_trait() || !matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_)))
+                {
+                    return ctx.fail(span, "drop");
+                }
+                let pointer = ctx.build(
+                    Ty::new_mut_ptr(tcx, dropped),
+                    false,
+                    Op::Ref,
+                    ctx.local(*place)?,
+                );
+                let unit = ctx.temp(tcx.types.unit, false);
+                let (Some(pointer), Some(unit)) = (pointer, unit) else {
+                    return ctx.fail(span, "drop");
+                };
+                call_args.push(pointer);
+                t.op = Op::Call;
+                t.dst = ctx.slot(unit, vec![]);
+                t.callee = ctx.function_index(glue, span)?;
+                t.target = target.as_usize();
+            }
             TerminatorKind::Unreachable => t.op = Op::Unreachable,
             TerminatorKind::SwitchInt { discr, targets } => {
                 t.op = Op::Switch;
@@ -2451,6 +2480,19 @@ fn lower<'tcx>(
                         t.op = Op::BoxNew;
                         t.dst = ctx.slot(dst, projection);
                         t.arg = ctx.operand(&value.node)?;
+                        t.target = target.as_usize();
+                    }
+                    // A drop shim drops a box's contents before calling its
+                    // destructor, which only frees the allocation.
+                    ("core", _, [boxed_ref], Some(target))
+                        if tcx.is_lang_item(tcx.parent(id), LangItem::Drop)
+                            && boxed(tcx, receiver).is_some() =>
+                    {
+                        let (local, mut projection) = ctx.operand_place(&boxed_ref.node)?;
+                        projection.push(Projection::Deref);
+                        projection.extend(BOX_POINTER);
+                        t.op = Op::Free;
+                        t.arg = ctx.slot(local, projection);
                         t.target = target.as_usize();
                     }
                     // Not exported as MIR; its body panics with this message.
