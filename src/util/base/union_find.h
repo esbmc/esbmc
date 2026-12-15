@@ -112,11 +112,6 @@ public:
     return uuf.find(number(a));
   }
 
-  bool is_root_number(unsigned a) const
-  {
-    return uuf.is_root(a);
-  }
-
   bool is_root(const T &a)
   {
     return is_root(number(a));
