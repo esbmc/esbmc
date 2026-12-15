@@ -7,10 +7,14 @@ bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 64-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
-saturating `as` casts; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
+saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-patterns), constant references (to scalars, aggregates and slices), tuple, struct, enum and array
-constants, `assert_eq!` and `assert_ne!`, and calls to free functions,
+patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
+references (to scalars, aggregates and slices), tuple, struct, enum and array
+constants, `assert_eq!` and `assert_ne!`, formatted panic messages
+(`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
+reported with each placeholder as `{}`), and calls to free functions,
 `impl` methods and trait default methods of the same crate, generic ones
 lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
@@ -19,15 +23,17 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods), once per call site, and `&dyn Trait` calls on crate-local
-traits;
+traits, and `Box<T>` of types without drop glue (allocation, dereference,
+drop);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, dropping a
-value with drop glue, diverging user calls, constants holding references,
-subslices and range slicing, closures coerced to `fn`, `fn` pointer
-comparisons, raw pointers, unsafe code, and
-formatted panic messages (including `assert_eq!` with a message) are not
-supported. `COVERAGE.md` records the feature matrix and Kani results.
+value with drop glue, diverging user calls, references to statics,
+subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn`
+pointer comparisons, `Box<dyn Trait>` and `Box<[T]>`, creating or comparing
+raw pointers, unsafe code, and other uses of
+`fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
+records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:
 

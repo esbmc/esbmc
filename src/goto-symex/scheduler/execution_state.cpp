@@ -2064,15 +2064,18 @@ void execution_statet::record_atomic_event(
 {
   // The operational model's own atomic sections guard its bookkeeping, which
   // --partial-order renames sequentially rather than as events. Those of
-  // pthread_once and the semaphore calls guard the user's once_control or
-  // sem_t, whose accesses are events.
+  // pthread_once, the semaphore and the barrier calls guard the user's
+  // once_control, sem_t or pthread_barrier_t, whose accesses are events.
   static const std::set<irep_idt> user_object_models{
     "c:@F@pthread_once",
     "c:@F@sem_init",
     "c:@F@sem_destroy",
     "c:@F@sem_post",
     "c:@F@sem_trywait",
-    "c:@F@sem_wait_nocheck"};
+    "c:@F@sem_wait_nocheck",
+    "c:@F@pthread_barrier_init",
+    "c:@F@pthread_barrier_destroy",
+    "c:pthread_lib.c@F@__ESBMC_barrier_wait_impl"};
   if (
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
