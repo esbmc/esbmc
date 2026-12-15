@@ -6587,3 +6587,15 @@ constant test each leave all those tests green. The first two are equivalent mut
 is a no-op, and Python ints are 64-bit either way); the signed constant arm was not reached by any test tried. Not run:
 SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are
 clean).
+
+## 190. The bounded math constant decoding reads the IREP2 type (2026-12-15)
+
+`constant_value` in `bounded_math.cpp`, which decodes a literal argument of `math.hypot`, now reads the type ids of
+`python_expr::scalar_probe_type` for its float and int tests. Same type ids; a nil type migrates as the empty type and
+fails both tests, as the legacy nil did, so the argument is treated as non-constant and takes the runtime path.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the six `math_edge_hypot`, `math_import6`,
+`math34_geom` and `harness_cmath_abs_fail` tests give their expected verdicts when run directly with `--z3`. Mutation
+check not met, so no test was added: negating the float test leaves all of them green. Not run: SV-COMP, Bitwuzla,
+the full python label, ctest on the python label (it timed out in this container), `--goto-functions-only` diff,
+clang-format 23 (local is 18; touched lines are clean).
