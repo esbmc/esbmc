@@ -5291,7 +5291,7 @@ static std::vector<expr2tc> is_fresh_separations(
   const std::set<size_t> &fresh_params,
   const std::vector<expr2tc> &fresh_others,
   const std::vector<expr2tc> &clause_globals,
-  const std::map<size_t, expr2tc> &relief)
+  const std::vector<expr2tc> &relief)
 {
   std::vector<expr2tc> obligations;
 
@@ -5333,14 +5333,10 @@ static std::vector<expr2tc> is_fresh_separations(
       if (fresh_params.count(j) && j < i)
         continue;
 
-      expr2tc separate =
-        not2tc(same_object2tc(actual_args[i], actual_args[j]));
+      expr2tc separate = not2tc(same_object2tc(actual_args[i], actual_args[j]));
       // A parameter that is fresh only under a condition owes the separation
       // only where the clause needs that freshness (#12148).
-      auto cond = relief.find(j);
-      if (cond != relief.end())
-        separate = or2tc(cond->second, separate);
-      obligations.push_back(separate);
+      obligations.push_back(or2tc(relief[j], separate));
     }
 
     separate_from_globals(actual_args[i]);
@@ -5454,7 +5450,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
 
   // Where the clause holds without a conditionally fresh parameter being fresh,
   // that parameter may alias the others.
-  std::map<size_t, expr2tc> relief;
+  std::vector<expr2tc> relief(params.arguments.size(), gen_false_expr());
   for (const auto &[param, temps] : conditional_temps)
   {
     expr2tc without = original_clause;
