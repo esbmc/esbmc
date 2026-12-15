@@ -701,8 +701,29 @@ smt_astt ir_ieee_convt::round_to_format(
   // the result is any real in the rounding enclosure of the point interval.
   auto [lo, hi] =
     apply_enclosure(flushed, flushed, flushed, fbv_type, rounding_mode);
+  // A concrete mode rounds equal reals to equal results, so x / 2 and
+  // x * 0.5 agree; a symbolic mode keeps an independent result per use.
+  const char *mode_name = nullptr;
+  if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
+    mode_name = "rne";
+  else if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
+    mode_name = "rna";
+  else if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
+    mode_name = "rup";
+  else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
+    mode_name = "rdn";
+  else if (smt_fp_rounding_utils::is_round_to_zero(rounding_mode))
+    mode_name = "rtz";
   smt_astt rounded =
-    ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
+    mode_name ? ctx->mk_smt_uninterpreted_function(
+                  fmt::format(
+                    "ra_round::{}::{}::{}",
+                    mode_name,
+                    fbv_type.exponent,
+                    fbv_type.fraction),
+                  {flushed},
+                  ctx->mk_real_sort())
+              : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
   ctx->assert_ast(ctx->mk_le(lo, rounded));
   ctx->assert_ast(ctx->mk_le(rounded, hi));
 
