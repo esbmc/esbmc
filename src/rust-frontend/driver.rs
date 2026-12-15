@@ -284,8 +284,9 @@ const _: () = {
 struct Local {
     ty: usize,
     name: String,
-    // Holds a borrowed constant, which outlives the function.
-    is_static: bool,
+    // 1: holds a borrowed constant, which outlives the function; 2: the
+    // static item named `name`, one object shared by every function.
+    is_static: u64,
 }
 struct Block {
     statements: Vec<Statement>,
@@ -329,6 +330,9 @@ struct Types<'tcx> {
     // `dyn` value carries. Upcasts are rejected, so a dyn value keeps the
     // exact type it was coerced to.
     dyn_sources: Vec<(Ty<'tcx>, Ty<'tcx>)>,
+    // The object type of each static borrowed so far: a static is one
+    // object, shared by every function.
+    statics: std::collections::HashMap<DefId, Ty<'tcx>>,
 }
 
 // rustc targets the host, and CMake admits only 64-bit hosts.
@@ -981,7 +985,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         // A closure constant captures nothing.
         if t.is_closure() {
-            return self.build(t, false, Op::Aggregate, FfiOperand::default());
+            return self.build(t, 0, Op::Aggregate, FfiOperand::default());
         }
         let parts = self
             .tcx
@@ -992,7 +996,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .map(|(v, ft)| self.materialize(*v, *ft))
             .collect::<Option<Vec<_>>>()?
             .into();
-        let temp = self.build(t, false, Op::Aggregate, FfiOperand::default())?;
+        let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
         let mut pending = self.pending.borrow_mut();
         let statement = pending.last_mut().unwrap();
         statement.operands = Slice::from_slice(&operands);
@@ -1000,7 +1004,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
     }
-    fn temp(&self, t: Ty<'tcx>, is_static: bool) -> Option<usize> {
+    fn temp(&self, t: Ty<'tcx>, is_static: u64) -> Option<usize> {
         let ty = self.types.borrow_mut().index(self.tcx, t)?;
         let temp = self.first_temp + self.temps.borrow().len();
         self.temps.borrow_mut().push(Local {
@@ -1012,7 +1016,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     // A fresh local of type t, assigned op applied to lhs before the reading
     // statement.
-    fn build(&self, t: Ty<'tcx>, is_static: bool, op: Op, lhs: FfiOperand) -> Option<FfiOperand> {
+    fn build(&self, t: Ty<'tcx>, is_static: u64, op: Op, lhs: FfiOperand) -> Option<FfiOperand> {
         let temp = self.temp(t, is_static)?;
         self.pending.borrow_mut().push(Statement {
             op,
@@ -1022,9 +1026,48 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         });
         Some(self.slot(temp, vec![]))
     }
-    // The pointee lives in rustc's allocation for the constant; a slice or
-    // `str` borrows it as an array of its length. References to statics and
-    // `dyn` are rejected.
+    // An immutable static reads as a constant of its initializer. A static
+    // whose memory may change (`static mut`, interior mutability) is rejected:
+    // each borrow copies the pointee, so writes would not persist.
+    fn constant_alloc(&self, alloc_id: interpret::AllocId) -> Option<interpret::AllocId> {
+        match self.tcx.global_alloc(alloc_id) {
+            interpret::GlobalAlloc::Memory(_) => Some(alloc_id),
+            interpret::GlobalAlloc::Static(def_id)
+                if !self.tcx.is_thread_local_static(def_id)
+                    && !self.tcx.is_foreign_item(def_id) =>
+            {
+                let memory = self.tcx.eval_static_initializer(def_id).ok()?;
+                memory
+                    .inner()
+                    .mutability
+                    .is_not()
+                    .then(|| self.tcx.reserve_and_set_memory_alloc(memory))
+            }
+            _ => None,
+        }
+    }
+    // A static is one object, whose address every borrow shares: a global
+    // assigned its immutable initializer before each borrow. A borrow into it
+    // at an offset or as another type is rejected.
+    fn static_object(
+        &self,
+        def_id: DefId,
+        offset: rustc_abi::Size,
+        t: Ty<'tcx>,
+        contents: FfiOperand,
+    ) -> Option<FfiOperand> {
+        if offset != rustc_abi::Size::ZERO
+            || *self.types.borrow_mut().statics.entry(def_id).or_insert(t) != t
+        {
+            return None;
+        }
+        let object = self.build(t, 2, Op::Use, contents)?;
+        self.temps.borrow_mut().last_mut()?.name = self.tcx.def_path_str(def_id);
+        Some(object)
+    }
+    // The pointee lives in rustc's allocation for the constant or static; a
+    // slice or `str` borrows it as an array of its length. References to
+    // mutable statics and `dyn` are rejected.
     fn borrow_constant(
         &self,
         value: ConstValue,
@@ -1085,24 +1128,25 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let contents = match place {
             // A zero-sized pointee has no allocation behind its address.
             _ if layout.is_zst() => ConstValue::ZeroSized,
-            Some((alloc_id, offset))
-                if matches!(
-                    self.tcx.global_alloc(alloc_id),
-                    interpret::GlobalAlloc::Memory(_)
-                ) =>
-            {
-                ConstValue::Indirect { alloc_id, offset }
-            }
-            _ => return None,
+            Some((alloc_id, offset)) => ConstValue::Indirect {
+                alloc_id: self.constant_alloc(alloc_id)?,
+                offset,
+            },
+            None => return None,
         };
         let contents = self.materialize(contents, object)?;
-        let holder = self.build(object, true, Op::Use, contents)?;
+        let holder = match place.map(|(id, offset)| (self.tcx.global_alloc(id), offset)) {
+            Some((interpret::GlobalAlloc::Static(def_id), offset)) => {
+                self.static_object(def_id, offset, object, contents)?
+            }
+            _ => self.build(object, 1, Op::Use, contents)?,
+        };
         let reference = Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object);
-        let borrow = self.build(reference, false, Op::Ref, holder)?;
+        let borrow = self.build(reference, 0, Op::Ref, holder)?;
         if object == pointee {
             return Some(borrow);
         }
-        self.build(t, false, Op::Unsize, borrow)
+        self.build(t, 0, Op::Unsize, borrow)
     }
     // Moves the statements building constants read at line into stmts.
     fn flush(&self, stmts: &mut Vec<Statement>, line: usize) {
@@ -1198,7 +1242,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.slot(dst_id, projection)
         };
         let fresh = |t| {
-            self.temp(t, false)
+            self.temp(t, 0)
                 .map(|t| self.slot(t, vec![]))
                 .ok_or_else(error)
         };
@@ -1378,7 +1422,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let t = op.ty(&self.body.local_decls, self.tcx);
         let (id, projection) = self.operand_place(op)?;
         let r = Ty::new_mut_ref(self.tcx, self.tcx.lifetimes.re_erased, t);
-        self.build(r, false, Op::Ref, self.slot(id, projection))
+        self.build(r, 0, Op::Ref, self.slot(id, projection))
             .map_or_else(|| self.fail(self.body.span, "closure argument"), Ok)
     }
     fn expr(
@@ -2146,7 +2190,7 @@ fn lower<'tcx>(
                                 let ty::Tuple(ts) = *p.ty(&body.local_decls, tcx).ty.kind() else {
                                     return ctx.fail(s.source_info.span, "checked arithmetic");
                                 };
-                                let parts = (ctx.temp(ts[0], false), ctx.temp(ts[1], false));
+                                let parts = (ctx.temp(ts[0], 0), ctx.temp(ts[1], 0));
                                 let (Some(value), Some(flag)) = parts else {
                                     return ctx.fail(s.source_info.span, "checked arithmetic");
                                 };
@@ -2236,11 +2280,11 @@ fn lower<'tcx>(
                 }
                 let pointer = ctx.build(
                     Ty::new_mut_ptr(tcx, dropped),
-                    false,
+                    0,
                     Op::Ref,
                     ctx.local(*place)?,
                 );
-                let unit = ctx.temp(tcx.types.unit, false);
+                let unit = ctx.temp(tcx.types.unit, 0);
                 let (Some(pointer), Some(unit)) = (pointer, unit) else {
                     return ctx.fail(span, "drop");
                 };
@@ -2375,7 +2419,7 @@ fn lower<'tcx>(
                         call_args.push(ctx.operand(&rhs.node)?);
                         // The loop index.
                         let index = ctx
-                            .temp(tcx.types.usize, false)
+                            .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         call_args.push(ctx.slot(index, vec![]));
                         t.target = target.as_usize();
