@@ -718,6 +718,8 @@ public:
 
   void clear()
   {
+    for (size_type i = 0; i < _next_free; i++)
+      _storage.buf[i].prev_idx = ERASED;
     _init();
   }
 

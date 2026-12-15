@@ -1210,6 +1210,7 @@ void partial_order_reads(
   {
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
+    walk(call.function);
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1466,7 +1467,8 @@ static bool is_heap_object(const expr2tc &e)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global or a heap object.
+/// if \p object is not null, part of a shared global, a heap object or a
+/// function. The scope check admits only user functions.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
@@ -1477,7 +1479,8 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
     return symbol2tc(type, "NULL");
   if (
     !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object))
+    !is_heap_object(d.object) &&
+    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
   const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
@@ -2426,11 +2429,25 @@ bool execution_statet::mutex_parts(
   const expr2tc &cond,
   std::vector<std::pair<expr2tc, expr2tc>> &parts) const
 {
+  // A local mutex is named by its level-1 instance, as a shared local is.
+  const auto part = [&obj](const expr2tc &whole, const std::string &suffix) {
+    const symbol2t &s = to_symbol2t(whole);
+    return symbol2tc(
+      obj->type,
+      s.thename.as_string() + suffix,
+      s.rlevel,
+      s.level1_num,
+      0,
+      s.thread_num,
+      0);
+  };
   if (is_symbol2t(obj))
   {
-    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
-      return false;
-    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    const irep_idt &name = to_symbol2t(obj).thename;
+    parts.emplace_back(
+      cond,
+      is_partial_order_global(ns, name) ? symbol2tc(obj->type, name)
+                                        : part(obj, ""));
     return true;
   }
   if (is_member2t(obj))
@@ -2440,11 +2457,7 @@ bool execution_statet::mutex_parts(
     if (!mutex_parts(field.source_value, cond, structs))
       return false;
     for (const auto &[struct_cond, s] : structs)
-      parts.emplace_back(
-        struct_cond,
-        symbol2tc(
-          obj->type,
-          to_symbol2t(s).thename.as_string() + "." + field.member.as_string()));
+      parts.emplace_back(struct_cond, part(s, "." + field.member.as_string()));
     return true;
   }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
@@ -2459,9 +2472,7 @@ bool execution_statet::mutex_parts(
   for (const auto &[array_cond, array] : arrays)
   {
     const auto element = [&](const BigInt &i) {
-      return symbol2tc(
-        obj->type,
-        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+      return part(array, "[" + integer2string(i) + "]");
     };
     if (is_constant_int2t(index.index))
     {
@@ -2491,7 +2502,7 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
     !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a global known during "
+      "--partial-order needs a mutex that is a variable known during "
       "symbolic execution, at {}",
       location.as_string());
     abort();

@@ -507,7 +507,8 @@ private:
     return it != functions->function_map.end() && it->second.body_available;
   }
 
-  /// A lock event names its mutex by the global it is.
+  /// A lock event names its mutex by the global it is, or by the level-1
+  /// instance of the local it is.
   bool check_mutex_arg(
     const std::string &name,
     const code_function_call2t &call) const
@@ -523,8 +524,10 @@ private:
       name != "pthread_rwlock_unlock")
       return true;
     const expr2tc &m = call.operands.at(wait ? 1 : 0);
-    if (is_address_of2t(m) && !is_shared_address(m))
-      return reject("a mutex that is not a global");
+    if (
+      is_address_of2t(m) &&
+      !is_symbol2t(root_of_part(to_address_of2t(m).ptr_obj)))
+      return reject("a mutex reached through a pointer");
     return true;
   }
 
@@ -678,18 +681,41 @@ private:
 
   /// Global initialisers run in __ESBMC_main, which the walk over user
   /// functions skips (#11234).
-  bool check_initialisers(const goto_functionst &goto_functions) const
+  bool check_initialisers(const goto_functionst &goto_functions)
   {
     for (const auto &[name, fn] : goto_functions.function_map)
     {
       if (is_partial_order_user_function(name, fn))
         continue;
       for (const auto &instruction : fn.body.instructions)
-        if (instruction.is_assign() && takes_pointer_address(instruction.code))
+      {
+        if (!instruction.is_assign())
+          continue;
+        if (takes_pointer_address(instruction.code))
           return reject(
             "taking the address of a global pointer", &instruction.location);
+        const code_assign2t &assign = to_code_assign2t(instruction.code);
+        where = &instruction.location;
+        if (
+          is_shared_pointer(ns, assign.target) &&
+          !check_function_addresses(assign.source))
+          return false;
+      }
     }
     return true;
+  }
+
+  bool check_function_addresses(const expr2tc &e) const
+  {
+    if (is_nil_expr(e))
+      return true;
+    if (is_symbol2t(e) && is_code_type(e->type))
+      return check_symbol(e);
+    bool ok = true;
+    e->foreach_operand([this, &ok](const expr2tc &op) {
+      ok = ok && check_function_addresses(op);
+    });
+    return ok;
   }
 
   bool check_symbol(const expr2tc &e) const
