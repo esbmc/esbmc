@@ -106,7 +106,11 @@ enum class rust_opt : uint32_t
   select = 54,
   offset = 55,
   slice_index_fail = 56,
-  offset_from = 57
+  offset_from = 57,
+  // The leading zero bits of lhs, an unsigned integer; ctlz_nonzero
+  // asserts lhs is not zero.
+  ctlz = 58,
+  ctlz_nonzero = 59
 };
 
 template <typename T>
