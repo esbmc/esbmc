@@ -123,6 +123,7 @@ enum Op {
     CopySign = 50,
     BoxNew = 51,
     Free = 52,
+    SliceEq = 53,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1061,8 +1062,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let mut caller = Some(self.index);
         while let (None, Some(i)) = (known, caller) {
             // A dyn call and a method it dispatches to share a def.
-            let virtual_call =
-                |f: ty::Instance<'_>| matches!(f.def, ty::InstanceKind::Virtual(..));
+            let virtual_call = |f: ty::Instance<'_>| matches!(f.def, ty::InstanceKind::Virtual(..));
             if ids[i].0.def_id() == callee.def_id()
                 && !virtual_call(ids[i].0)
                 && !virtual_call(callee)
@@ -1384,6 +1384,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
 // of the function that first called it and, for a core function, the crate's
 // call that entered core: a core function is lowered once per such call, whose
 // line every location in its body reports.
+// `<[T] as PartialEq>::eq` on scalar elements, called through the trait or,
+// inside core, through the impl, and `<str as PartialEq>::eq`, whose body
+// inlines the one on `[u8]`; the C++ side compares element by element, as
+// core's body does through raw pointers.
+fn scalar_slice_eq<'tcx>(tcx: TyCtxt<'tcx>, id: DefId, args: ty::GenericArgsRef<'tcx>) -> bool {
+    let method = tcx.trait_item_of(id).unwrap_or(id);
+    let is_eq = tcx
+        .trait_of_assoc(method)
+        .is_some_and(|t| tcx.is_lang_item(t, LangItem::PartialEq))
+        && tcx.item_name(method).as_str() == "eq";
+    let element = |t: Ty<'tcx>| match t.kind() {
+        ty::Ref(_, pointee, _) => match pointee.kind() {
+            ty::Slice(e) if scalar(*e).is_some() => Some(*e),
+            ty::Str => Some(tcx.types.u8),
+            _ => None,
+        },
+        _ => None,
+    };
+    let sig = tcx.fn_sig(id).instantiate(tcx, args).skip_binder();
+    is_eq && matches!(sig.inputs(), &[a, b] if element(a).is_some() && element(a) == element(b))
+}
 // A dyn call's dispatcher can only be built once every coercion to its trait
 // is known, so dispatchers are rebuilt until no function or coercion is new.
 fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<TypeInfo>), String> {
@@ -1976,6 +1997,18 @@ fn lower<'tcx>(
                         t.op = Op::Length;
                         t.dst = ctx.local(*destination)?;
                         t.arg = ctx.operand(&arg.node)?;
+                        t.target = target.as_usize();
+                    }
+                    (_, _, [lhs, rhs], Some(target)) if scalar_slice_eq(tcx, id, fn_args) => {
+                        t.op = Op::SliceEq;
+                        t.dst = ctx.local(*destination)?;
+                        t.arg = ctx.operand(&lhs.node)?;
+                        call_args.push(ctx.operand(&rhs.node)?);
+                        // The loop index.
+                        let index = ctx
+                            .temp(tcx.types.usize, false)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        call_args.push(ctx.slot(index, vec![]));
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {

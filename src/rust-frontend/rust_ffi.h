@@ -98,7 +98,10 @@ enum class rust_opt : uint32_t
   // Allocates the object the pointer dst points to and moves arg into it.
   box_new = 51,
   // Frees the object the pointer arg points to.
-  free_ = 52
+  free_ = 52,
+  // Whether the slices arg and args[0] of scalars are equal; args[1] is a
+  // usize local for the loop index.
+  slice_eq = 53
 };
 
 template <typename T>
