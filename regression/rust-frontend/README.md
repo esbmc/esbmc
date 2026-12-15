@@ -23,16 +23,16 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 as `Fn` bounds), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods), once per call site, and `&dyn Trait` calls on crate-local
-traits, `Box<T>` of types without drop glue (allocation, dereference,
-drop), single-threaded atomics (`AtomicBool` and the integer atomics:
+traits, `Box<T>` (allocation, dereference, drop), drop glue (boxes inside
+`Option`, structs, enums, tuples and arrays, user `Drop` impls), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
 creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
-functions without exported MIR, polymorphic recursion, dropping a
-value with drop glue, diverging user calls, references to statics,
+functions without exported MIR, polymorphic recursion, diverging user
+calls, references to statics,
 subslices and range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `Box<dyn Trait>` and `Box<[T]>`, comparing raw
 pointers, threads, unsafe code, and other uses of
