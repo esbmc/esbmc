@@ -6247,20 +6247,15 @@ expr2tc same_object2t::do_simplify() const
       to_address_of2t(op1).ptr_obj, to_address_of2t(op2).ptr_obj);
 
   // Addresses into one named object, whatever the constant offsets
-  if (expr2tc root = named_root_object(op1);
-      !is_nil_expr(root) && root == named_root_object(op2))
+  if (
+    expr2tc root = named_root_object(op1);
+    !is_nil_expr(root) && root == named_root_object(op2))
     return gen_true_expr();
 
-  // Handle direct pointer comparisons (symbols that represent pointers)
-  if (is_symbol2t(op1) && is_symbol2t(op2))
-  {
-    if (op1 == op2)
-      return gen_true_expr();
-    else
-      // In symbolic execution, different symbols could potentially
-      // have the same value, so let the SMT solver decide
-      return expr2tc();
-  }
+  // One pointer symbol; different symbols may hold the same value, so the
+  // solver decides those
+  if (is_symbol2t(op1) && op1 == op2)
+    return gen_true_expr();
 
   // If we can't simplify, return empty expression
   return expr2tc();
