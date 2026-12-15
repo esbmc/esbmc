@@ -86,6 +86,18 @@ bool contains_sideeffect(const expr2tc &e)
   return found;
 }
 
+bool has_quantifier(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_forall2t(e) || is_exists2t(e))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&found](const expr2tc &op) { found = found || has_quantifier(op); });
+  return found;
+}
+
 bool layable(const type2tc &t)
 {
   if (!is_array_type(t))

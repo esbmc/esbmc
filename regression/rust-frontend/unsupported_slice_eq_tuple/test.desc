@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust expression at .*slice/mod\.rs:[0-9]+:[0-9]+: [0-9]+:[0-9]+ in core code called at .*main\.rs:6:
+unsupported Rust raw pointer operation at .*ptr/const_ptr\.rs:[0-9]+:[0-9]+: [0-9]+:[0-9]+ in core code called at .*main\.rs:6:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
