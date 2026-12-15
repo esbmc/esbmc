@@ -128,6 +128,8 @@ enum Op {
     Offset = 55,
     SliceIndexFail = 56,
     OffsetFrom = 57,
+    Ctlz = 58,
+    CtlzNonzero = 59,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -703,6 +705,14 @@ fn wrapped<'tcx>(
     }
     (depth > 0).then_some(depth)
 }
+// `Option<NonZero<T>>`, the result of `NonZero::new`.
+fn nonzero_option<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(option, args)
+        if tcx.is_diagnostic_item(rustc_span::sym::Option, option.did())
+            && matches!(args.type_at(0).kind(), ty::Adt(nonzero, _)
+                if tcx.item_name(nonzero.did()).as_str() == "NonZero"
+                    && tcx.crate_name(nonzero.did().krate).as_str() == "core"))
+}
 // A raw pointer to a sized type: an address without metadata.
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
@@ -1275,6 +1285,101 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             },
             _ => self.fail(self.body.span, "closure argument"),
         }
+    }
+    // `NonZero::new` transmutes `T` to `Option<NonZero<T>>`: `None` for
+    // zero, `Some` of the wrapped value otherwise.
+    fn nonzero_new(
+        &self,
+        dst: Place<'tcx>,
+        o: &Operand<'tcx>,
+        to: Ty<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<Vec<Statement>, String> {
+        let error = || self.fail::<()>(span, "NonZero::new").unwrap_err();
+        let from = o.ty(&self.body.local_decls, self.tcx);
+        let ty::Adt(_, args) = to.kind() else {
+            return Err(error());
+        };
+        let Some(int) = scalar(from).filter(|_| from.is_integral()) else {
+            return Err(error());
+        };
+        let fresh = |t| {
+            self.temp(t, 0)
+                .map(|t| self.slot(t, vec![]))
+                .ok_or_else(error)
+        };
+        let aggregate = |dst, variant, operands: Box<[FfiOperand]>| {
+            let statement = Statement {
+                op: Op::Aggregate,
+                dst,
+                variant,
+                operands: Slice::from_slice(&operands),
+                ..Default::default()
+            };
+            self.arena.borrow_mut().operands.push(operands);
+            statement
+        };
+        let value = self.operand(o)?;
+        // `NonZero<T>` wraps `T` in single-field structs (`NonZeroU32Inner`).
+        let env = ty::TypingEnv::fully_monomorphized();
+        let mut layers = vec![];
+        let mut layer = args.type_at(0);
+        while layer != from {
+            if let ty::Pat(base, _) = layer.kind() {
+                layer = *base;
+                continue;
+            }
+            let ty::Adt(def, field_args) = layer.kind() else {
+                return Err(error());
+            };
+            let [field] = &def.non_enum_variant().fields.raw[..] else {
+                return Err(error());
+            };
+            layers.push(layer);
+            layer = self
+                .tcx
+                .try_normalize_erasing_regions(
+                    env,
+                    ty::Unnormalized::new(field.ty(self.tcx, field_args)),
+                )
+                .map_err(|_| error())?;
+        }
+        let mut statements = vec![];
+        let mut inner = value;
+        for layer in layers.into_iter().rev() {
+            let wrapper = fresh(layer)?;
+            statements.push(aggregate(wrapper, 0, Box::new([inner])));
+            inner = wrapper;
+        }
+        let some = fresh(to)?;
+        let none = fresh(to)?;
+        let nonzero = fresh(self.tcx.types.bool)?;
+        let condition: Box<[FfiOperand]> = Box::new([nonzero]);
+        let select = Statement {
+            op: Op::Select,
+            dst: self.local(dst)?,
+            lhs: some,
+            rhs: none,
+            operands: Slice::from_slice(&condition),
+            ..Default::default()
+        };
+        self.arena.borrow_mut().operands.push(condition);
+        statements.extend([
+            aggregate(some, 1, Box::new([inner])),
+            aggregate(none, 0, Box::default()),
+            Statement {
+                op: Op::Ne,
+                dst: nonzero,
+                lhs: value,
+                rhs: FfiOperand {
+                    ty: int,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            select,
+        ]);
+        Ok(statements)
     }
     // An atomic intrinsic on `*args[0]` of type `T`: it reads the old value
     // into the destination, then stores the new one. Threads are rejected,
@@ -2472,6 +2577,14 @@ fn lower<'tcx>(
                             });
                             ctx.arena.borrow_mut().operands.push(parts);
                         }
+                    } else if let Rvalue::Cast(CastKind::Transmute, o, to) = rv {
+                        let statements = if nonzero_option(tcx, *to) {
+                            ctx.nonzero_new(*p, o, *to, s.source_info.span)?
+                        } else {
+                            vec![ctx.expr(*p, rv, s.source_info.span)?]
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.extend(statements.into_iter().map(|s| Statement { line, ..s }));
                     } else {
                         let mut statement = ctx.expr(*p, rv, s.source_info.span)?;
                         statement.line = line;
@@ -2830,6 +2943,19 @@ fn lower<'tcx>(
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
                                 (Op::Use, unit, unit)
                             }
+                            // The leading zeros of the bit pattern; a signed
+                            // operand counts as its unsigned counterpart.
+                            ("ctlz" | "ctlz_nonzero", [arg])
+                                if arg.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = if name.as_str() == "ctlz" {
+                                    Op::Ctlz
+                                } else {
+                                    Op::CtlzNonzero
+                                };
+                                (op, ctx.operand(&arg.node)?, unit)
+                            }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
                             }
@@ -2966,6 +3092,17 @@ fn lower<'tcx>(
                         };
                         t.op = Op::Panic;
                         message = text;
+                    }
+                    // Shared by every `ilog2` and `ilog10`; not inline, so
+                    // rustc exports no MIR for it.
+                    (
+                        "core",
+                        "core::num::imp::int_log10::panic_for_nonpositive_argument",
+                        [],
+                        None,
+                    ) => {
+                        t.op = Op::Panic;
+                        message = "argument of integer logarithm must be positive".into();
                     }
                     _ if id.is_local() || resolved.is_some() => {
                         let callee = match resolved {
