@@ -9,7 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
-recursive mutexes, thread-specific data,
+recursive and error-checking mutexes, thread-specific data,
 `sem_getvalue`,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -22,7 +22,7 @@ pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once`, `pthread_self`, semaphores, barriers and the scheduler intrinsics phase 1
+`pthread_once`, `pthread_self`, the cancellation state calls, semaphores, barriers and the scheduler intrinsics phase 1
 lists, and calls through local and global function pointers, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
@@ -604,9 +604,8 @@ main may time out before the post; `--partial-order` finds it.
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
 (`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
-too, but a kind other than a constant, or an error-checking one, is rejected,
-since no event models the errors such a mutex returns
-(`partial_order_mutexattr*`, `partial_order_reject_mutexattr_errorcheck`).
+too, but a kind other than a constant is rejected
+(`partial_order_mutexattr*`, `partial_order_reject_mutexattr_kind`).
 A recursive mutex nests: symex counts, per thread and mutex, how often the
 thread holds it, and a lock or trylock while it is held, or an unlock that
 leaves it held, records no event. The kind is read as the operational model
@@ -616,6 +615,10 @@ tasks in sv-benchmarks `eb5dbd4` that set a recursive kind, which the scope
 check rejected, now enter scope (Z3 4.13.3, `--unwind 3
 --no-unwinding-assertions`, 60 s): `--partial-order` gets every verdict right,
 each in under 1 s, and so does the default, which takes 21 to 56 s on three.
+An error-checking mutex keeps the same per-thread count: a lock by its owner
+returns `EDEADLK` and an unlock by a thread that does not hold it returns
+`EPERM`, and neither records an event; a trylock by its owner finds it busy
+(`partial_order_errorcheck_*`, `partial_order_deadlock_errorcheck*`).
 
 `pthread_detach` runs its operational model, so detaching a thread twice
 fails, whichever thread detaches first. Its result is rejected: the model
@@ -632,6 +635,13 @@ symex's thread order, and a key destructor is rejected if the program calls
 `pthread_exit`, where symex ends the thread without running it
 (`partial_order_thread_specific*`, `partial_order_c11_tss*`,
 `partial_order_reject_key_*`, `partial_order_reject_c11_tss_create_thread`).
+
+`pthread_setcancelstate`, `pthread_setcanceltype` and `pthread_testcancel`
+run their operational model. Each thread reads and writes only its own
+slots, so symex's thread order keeps them right, and the old state the call
+stores through its pointer is an event. `pthread_cancel` is still rejected,
+so no request is ever pending and `pthread_testcancel` does nothing
+(`partial_order_cancel_state*`, `partial_order_reject_cancel`).
 
 A lock may name a local or `__thread` mutex, or an element or field of a
 local. Its events name the variable's level-1 instance, so each call, each
