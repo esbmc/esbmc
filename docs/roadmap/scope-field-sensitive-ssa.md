@@ -2,10 +2,11 @@
 
 > Phase 4, first part (this branch): `--field-sensitive-ssa` is on by
 > default and `--no-field-sensitive-ssa` turns it off (§8.68, §8.76). Multithreaded
-> programs stay an explicit exclusion and `--scalarize-structs` is kept. The
-> gate is not met: the SV-COMP run with witness validation is not reported,
-> and the Python suite under Z3, the assert-enabled build and trace-text
-> classification are not measured.
+> programs stay an explicit exclusion and `--scalarize-structs` is kept.
+> SV-COMP with witness validation at 300 s (§8.77): score 47079 to 47088, no
+> new incorrect verdict. The Python suite under Z3, the assert-enabled build
+> and trace-text classification are not measured; the maintainer accepted
+> them as open on 2026-12-15.
 > **Status at 2026-11-21: Phase 0 merged (#10773); Phase 1 merged (#10778),
 > with the trace fixes #10799 (§8.7) and #10808 (§8.8) and the whole-read fix
 > #10839 (§8.13). On master `48d5f770e` with the flag forced on, the full
@@ -3757,3 +3758,43 @@ from Z3), which fails identically with `--no-field-sensitive-ssa`.
 Not measured: the Python suite under Z3, the assert-enabled build, trace-text
 classification, `witnesses_validate`, and SV-COMP (maintainer runs of
 2026-12-13 pending).
+
+### 8.77 Phase 4: SV-COMP run with witness validation, PR against its master
+
+Two r7a.16xlarge hosts, one per side, started 2026-12-13: this branch at
+`eb39066c89` against master `8e2cc8a314`, the master it merged. Both are
+Release builds with no flag given, `svcomp27-freeze` (`f3feef51a0`),
+bench-defs `edd3caad5d`, all C tasks (`-t 'C.*'`), 300 s, 7 GB, one core
+per task, 64 in parallel. The 900 s run was skipped at the maintainer's
+request (§8.68). Witnesses went to WitnessLint 2.4, CPAchecker and
+UAutomizer, violation and correctness. §8.76 changes only the case where
+both flags are given, which the SV-COMP wrapper never does, so the numbers
+hold for `bc83f52d2f`.
+
+| | master | branch |
+|---|---|---|
+| runs | 39204 | 39204 |
+| correct | 28783 | 28779 |
+| incorrect | 19 | 18 |
+| score | 47079 | 47088 |
+
+- No new incorrect verdict and no flip between `true` and `false`.
+- Gained 4: `cir2c-esbmc_list_list_splice` and `cir2c-esbmc_vector_vector11`
+  (`true`), `pals_lcr.7…Problem12_label07` and
+  `tdh_export_restore__expected__cover_proof_havoc_memory` (`false`).
+- Lost 8, each solved by master in 272 s to 299 s of CPU: `Problem13_label25`,
+  `square_5`, `hardness_operatoramount_amount500_file-56`, `pm80xx`,
+  `prop_bool_v5_c18_unsafe`, `ps6-ll`, `safe035_power`, `recursified_ps6-ll`.
+- `rekh_aso.2.M4-2` is incorrect on master at 293 s and a timeout on the
+  branch; it accounts for +16 of the +9 and is not a fix.
+- On the 28775 tasks both solve, CPU is 1.038x in total (median 1.042x);
+  two take more than twice as long and more than 10 s. `OUT OF MEMORY` falls
+  from 2816 to 2745.
+- Confirmed witnesses (branch / master): CPAchecker violation 6014 / 6014,
+  UAutomizer violation 3126 / 3124, CPAchecker correctness 10559 / 10561,
+  UAutomizer correctness 9683 / 9671. Master's WitnessLint step failed on a
+  missing `pycparser` and is being rerun.
+
+The SV-COMP part of the gate is met at 300 s. Not measured: the Python suite
+under Z3, the assert-enabled build, trace-text classification and
+`witnesses_validate`; the maintainer accepted these as open on 2026-12-15.
