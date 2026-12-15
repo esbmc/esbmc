@@ -10,9 +10,9 @@ arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
 `mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-and subslice patterns), string slices (`&str` literals, `len`, `as_bytes`), constant
+and subslice patterns, range slicing), string slices (`&str` literals, `len`, `as_bytes`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
-constants, `assert_eq!` and `assert_ne!`, formatted panic messages
+constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
 reported with each placeholder as `{}`), and calls to free functions,
 `impl` methods and trait default methods of the same crate, generic ones
@@ -33,8 +33,8 @@ checks enabled;
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, diverging user
-calls, references to statics,
-range slicing, `str` comparison, closures coerced to `fn`, `fn`
+calls, statics with interior mutability,
+`str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, comparing raw
 pointers, threads, unsafe code, and other uses of
 `fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
@@ -74,8 +74,8 @@ done
 
 The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
 solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
-`x` and `y` must sum to 42; no particular pair is required. The constant holding a
-reference must be rejected by the frontend, malformed source must produce a compiler diagnostic
+`x` and `y` must sum to 42; no particular pair is required. The atomic static
+must be rejected by the frontend, malformed source must produce a compiler diagnostic
 without a verification verdict, and the successful loop must report an
 inductive-step solution rather than finish unwinding.
 
