@@ -496,8 +496,8 @@ def strategy_flags(strat):
   exit(1)
 
 
-# Not no-data-race: --partial-order misses and reports false races on heap
-# objects (#11730).
+# Not no-data-race: a 900 s run found false races on heap objects (#11730), and
+# no-data-race has not been re-measured since the fixes that followed.
 PARTIAL_ORDER_PROPERTIES = (Property.reach,)
 
 

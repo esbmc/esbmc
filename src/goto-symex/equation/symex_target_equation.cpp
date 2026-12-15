@@ -975,9 +975,11 @@ void runtime_encoded_equationt::convert(
   // The --partial-order memory model splices its constraints in front of the
   // steps symex made, so it rejects every flag that flushes during symex
   // (#11196); a step spliced before the flushed ones would be dropped.
-  assert(
-    (cvt_progress == SSA_steps.end() || cvt_first == SSA_steps.begin()) &&
-    "a step was spliced in front of the steps already encoded");
+  if (cvt_progress != SSA_steps.end() && cvt_first != SSA_steps.begin())
+  {
+    log_error("A step was spliced in front of the steps already encoded");
+    abort();
+  }
 
   // Don't actually convert. We've already done most of the conversion by now
   // (probably), instead flush all unconverted instructions. We don't push

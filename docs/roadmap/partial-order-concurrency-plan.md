@@ -399,10 +399,12 @@ the program they build; a rejected program ends as `VERIFICATION UNKNOWN`, as
 a frontend error does there (`partial_order_k_induction_parallel*`).
 
 The SV-COMP wrapper's `--partial-order` flag runs a threaded `unreach-call`
-or `no-data-race` task as `--partial-order --incremental-bmc`, and falls back
+task as `--partial-order --incremental-bmc`, and falls back
 to the default command when that run reaches no verdict within half the time
 budget and 4 GB; `--sv-comp` no longer adds
-falsification rounds under `--partial-order` (`partial_order_sv_comp*`). No run
+falsification rounds under `--partial-order` (`partial_order_sv_comp*`).
+`no-data-race` is left out: a 900 s run found false races on heap objects
+(#11730), and it has not been re-measured since the fixes that followed. No run
 definition here passes it; a benchmark branch adds them to
 `ConcurrencySafety.xml`.
 
