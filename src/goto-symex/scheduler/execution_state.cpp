@@ -2365,16 +2365,21 @@ bool execution_statet::partial_order_mutex(
     {
       expr2tc refused;
       track_owner(mutexes, owner, kind != lock_callt::unlock, refused);
-      if (kind == lock_callt::unlock || wait)
+      switch (kind)
+      {
+      case lock_callt::unlock:
         record_unlocks(
           mutexes,
           name == "c:@F@pthread_mutex_unlock_nocheck" ||
             name == "c:@F@pthread_mutex_unlock_check");
-      // The model releases the mutex of a wait that is cancelled.
-      if (wait)
+        return_zero(call, refused, EPERM);
+        break;
+      case lock_callt::wait:
+        record_unlocks(mutexes, false);
+        // The model releases the mutex of a wait that is cancelled.
         cancel_point();
-      if (kind != lock_callt::unlock)
-      {
+        [[fallthrough]];
+      default:
         wait_forever_at_lock();
         for (const auto &[cond, mutex] : mutexes)
           target->event(
@@ -2383,8 +2388,8 @@ bool execution_statet::partial_order_mutex(
                                           : symex_targett::LOCK,
             mutex,
             cur_state->source);
+        return_zero(call, refused, EDEADLK);
       }
-      return_zero(call, refused, kind == lock_callt::unlock ? EPERM : EDEADLK);
     }
   }
   cur_state->source.pc++;
