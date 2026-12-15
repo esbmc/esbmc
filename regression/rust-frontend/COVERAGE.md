@@ -1325,7 +1325,7 @@ changed line were each reported as disagreements.
 38. `black_box`: core's `hint::black_box` calls the `black_box` intrinsic,
     now lowered as a copy of its argument beside `likely` and `unlikely`
     (`Op::Use`); no IREP2 extension. Lowered body of `black_box::<u8>`:
-    `_0=dummy; RETURN: _0`. Fixtures 310/310 under Bitwuzla and 310/310
+    `_0=dummy; RETURN: _0`. Fixtures 332/332 under Bitwuzla and 332/332
     under Z3. New verdict fixtures: native 3/3 agree (`black_box_pass`
     exhaustive over `u8`); Kani 0.68.0 3/3 agree. Mutation: making the
     intrinsic yield the unit value fails `black_box_pass` and
