@@ -544,17 +544,11 @@ private:
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
       return reject("using the result of pthread_detach");
-    if (name == "pthread_mutexattr_settype" && !is_supported_kind(call))
-      return reject("a mutex kind that may be error-checking");
+    if (
+      name == "pthread_mutexattr_settype" &&
+      !is_constant_int2t(strip_typecasts(call.operands.at(1))))
+      return reject("a mutex kind that is not a constant");
     return true;
-  }
-
-  /// An error-checking mutex would return errors that no event models.
-  static bool is_supported_kind(const code_function_call2t &call)
-  {
-    const expr2tc kind = strip_typecasts(call.operands.at(1));
-    // PTHREAD_MUTEX_ERRORCHECK in pthread.h.
-    return is_constant_int2t(kind) && to_constant_int2t(kind).value != 2;
   }
 
   /// A join reads the value a thread ends with before that thread runs in
