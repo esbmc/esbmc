@@ -1,5 +1,12 @@
 # Scope: field-sensitive SSA in goto-symex (#7521)
 
+> Phase 4, first part (this branch): `--field-sensitive-ssa` is on by
+> default and `--no-field-sensitive-ssa` turns it off (§8.68, §8.76). Multithreaded
+> programs stay an explicit exclusion and `--scalarize-structs` is kept.
+> SV-COMP with witness validation at 300 s (§8.77): score 47079 to 47088, no
+> new incorrect verdict. The Python suite under Z3, the assert-enabled build
+> and trace-text classification are not measured; the maintainer accepted
+> them as open on 2026-12-15.
 > **Status at 2026-11-21: Phase 0 merged (#10773); Phase 1 merged (#10778),
 > with the trace fixes #10799 (§8.7) and #10808 (§8.8) and the whole-read fix
 > #10839 (§8.13). On master `48d5f770e` with the flag forced on, the full
@@ -3578,3 +3585,216 @@ slowdowns or host noise needs the two sides on one host.
 Decision (2026-12-11): the maintainer skipped the same-host rerun of the 75
 tasks and accepted the timing half as a recorded exception, as for Phase 2
 (§8.37). The timing gate is not met; it is waived, not measured away.
+
+### 8.68 Phase 4: the flag on by default, first measurements
+
+Build: master `70f4f6c9b4` plus this branch, RelWithDebInfo, Bitwuzla 0.9.0 (no Z3
+test run, no Boolector in the build), no flag given on any command line.
+
+| suite | tests run | failures |
+|---|---|---|
+| `regression/esbmc` (label `esbmc/`) | 4184 | 3 trace-text differences, the other failures need Boolector or NEON |
+| `esbmc-cpp` labels | 3713 | 0 |
+| `python/` | 10444 | 2, both `--boolector` |
+
+The three C differences are `counterexample_aggregate_component_fail`,
+`counterexample_unresolved_component_fail` and `vector_member_trace_fail`
+(trace text, no verdict change). The first
+two fall under the §8.6 rows for a member write and a reassembled struct.
+`vector_member_trace_fail` drops the `x.m = { -1, 1, 2, 3 }` step with the flag
+on (17 sliced assignments against 15); the verdict and violated property are
+unchanged. The three tests now pass `--no-field-sensitive-ssa`.
+
+Not measured: Z3, k-induction suites, assert-enabled build, trace-text
+classification of the whole suite, `witnesses_validate`, and the 900 s SV-COMP
+run (skipped at the maintainer's request).
+
+### 8.69 Phase 4: k-induction suites under Z3
+
+Build: this branch at `eb39066c89`, RelWithDebInfo, Z3 4.8.12 and Bitwuzla 0.9.0,
+4 cores. Each test ran through `regression/testing_tool.py` with a wrapper that
+appends `--z3`, once with the default (flag on) and once with
+`--no-field-sensitive-ssa`.
+
+| suite | entries | failures, flag on | failures, flag off |
+|---|---|---|---|
+| `regression/k-induction` | 378 | 0 | 0 |
+| `regression/k-induction-parallel` | 81 | 0 | not run |
+
+`Makefile` in the directory listing is not a test and is excluded. The
+C, C++ and Python suites under Z3, the assert-enabled build, trace-text
+classification, `witnesses_validate` and the 900 s SV-COMP run stay open.
+
+### 8.70 Phase 4: C suite under Z3, partial
+
+Build: this branch at `df19d86b81`, RelWithDebInfo, Z3 4.13.3 only (Bitwuzla
+could not be built here: the CaDiCaL download is blocked), flag on by default.
+`ctest -j4 -L esbmc/ --timeout 60` was cut at the 10-minute cap after 918 of 4184
+tests: 916 passed and 2 failed, `02_eureka23` and `gcc_popcount_01`, both of
+which pass `--boolector` and fail because Boolector is not built. No verdict
+change was seen in the 918; the remaining 3266 tests, the C++ and Python suites
+under Z3, the assert-enabled build and SV-COMP stay open.
+
+### 8.71 Phase 4: C suite under Z3, tests 919 onward, partial
+
+Build: this branch at `749230369a`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Boolector), flag on by default, 4 cores. `ctest -j4 -L esbmc/ -I 919,1900
+--timeout 60` was cut at the 10-minute cap after 703 of 982 tests: 696 passed
+and 7 failed. This continues §8.70, which covered the first 918.
+
+| failure | cause | flag on | `--no-field-sensitive-ssa` |
+|---|---|---|---|
+| `github_10913`, `github_10913_two_inputs`, `github_1352-32bit`, `github_1352-fail-32bit` | pass `--boolector`, not built | n/a | n/a |
+| `github_11421_fail` | expects `FAILED` on `invalid-pointer-dereference.1`, gets `NOT CHECKED` | same output | same output |
+| `github_1172-3` | 60 s ctest timeout (`--fp2bv`) | no verdict in 100 s run | no verdict in 100 s run |
+| `github_1352-success-32bit` | 60 s ctest timeout | no verdict in 100 s run | no verdict in 100 s run |
+
+No failure depends on the flag. The 100 s reruns for the two timeouts ran
+while the kernel killed a process for memory, so their timings are not
+comparable. The remaining tests of the C suite, the C++ and Python suites under
+Z3, the assert-enabled build, trace-text classification, `witnesses_validate`
+and SV-COMP stay open. The two Phase 4 gate items that CI flagged,
+`get_command_line_options` going from CCN 93 to 94 and `split_structst::enabled`
+from 7 to 9, are not addressed.
+
+### 8.72 Phase 4: C suite under Z3, ctest indices 1600 to 3100, partial
+
+Build: this branch at `51a6fd8a9f`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Boolector), flag on by default, 4 cores. Two runs of `ctest -j4 -L esbmc/
+--timeout 60`, each cut at the 10-minute cap:
+
+| run | ctest index range | tests run | passed | failed | skipped |
+|---|---|---|---|---|---|
+| 1 | 1600-2600 | 995 of 1001 | 990 | 3 | 2 |
+| 2 | 2601-3100 | 329 of 500 | 329 | 0 | 0 |
+
+The three failures are `github_536_boolector` (`--boolector`), `github_8706`
+and `github_8706_fail` (`--bitwuzla`); none of those solvers is built. The two
+skips are `github_7891_mfp8` and `github_7891_mfp8_fail`. The runs were not
+repeated with `--no-field-sensitive-ssa`, since no failure involves a verdict.
+Together with §8.70 and §8.71 the C suite under Z3 is covered up to about ctest
+index 3100 minus the 171 tests of run 2 and the 6 of run 1 that did not
+start; the tail of the suite, the C++ and Python suites under Z3, the
+assert-enabled build, trace-text classification, `witnesses_validate` and
+SV-COMP stay open.
+
+### 8.73 Phase 4: C suite under Z3, ctest indices 3101 to 4184
+
+Build: this branch at `ae83a1157a`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Boolector, no Python frontend), flag on by default, 4 cores. `ctest -j4 -L
+esbmc/ -I 3101,4184 --timeout 60` finished inside the 10-minute cap: 1084
+tests, 1040 passed, 38 skipped (NEON) and 6 failed. The failures are
+`overflow_10_fir`, `overflow_16_fir_new` and four `tuple_const_array_*` tests;
+all six pass `--boolector`, which is not built. Their verdicts were not
+compared with `--no-field-sensitive-ssa`, since none ran. With §8.70 to
+§8.72 the C suite under Z3 is covered to its end; ctest indices 1 to 1599 and
+the gaps noted in §8.72 were not rerun. The C++ and Python suites under Z3,
+the assert-enabled build, trace-text classification, `witnesses_validate` and
+SV-COMP stay open.
+
+### 8.74 Phase 4: C++ suite under Z3, partial
+
+Build: this branch at `097a22c67f`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Python frontend), flag on by default, 4 cores. `ctest -L esbmc-cpp/cpp
+--timeout 60`; `-I` counts positions in the 1552-test label list, not test
+numbers.
+
+| run | positions | passed | failed |
+|---|---|---|---|
+| 1 (`-j4`) | 1-513 | 513 | 0 |
+| 2 (`-j3`, `-E filesystem`) | 514-994 | 478 | 2 |
+
+Run 2 was cut at the 10-minute cap after `github_7796_reentry_fail`. The two
+failures are `github_6310_typeid_dynamic` and `_fail`: Z3 reports a sort
+mismatch on `std::type_info`, with the same message under
+`--no-field-sensitive-ssa`, so the flag does not cause them (the plan records them
+as a Z3 issue present on master). Not run: the `filesystem_*` tests (a first attempt with
+`-j4` was killed for memory) and positions 995-1552. The rest of the C++
+suite, the Python suite under Z3, the assert-enabled build, trace-text
+classification, `witnesses_validate` and SV-COMP stay open. The two CCN items
+of §8.71 are still not addressed.
+
+### 8.75 Phase 4: C++ suite under Z3, positions 995 to 1552
+
+Build: this branch at `01b34d819e`, RelWithDebInfo, Z3 only (no Bitwuzla, no
+Python frontend), flag on by default, 4 cores. `ctest -L esbmc-cpp/cpp -E
+filesystem --timeout 60`, each run under the 10-minute cap.
+
+| run | positions | passed | failed |
+|---|---|---|---|
+| 1 (`-j3`) | 995-1070 | 76 | 0 |
+| 2 (`-j4`) | 1071-1552 | 472 | 0 |
+
+Run 1 was cut at the cap after 76 tests. Run 2 was cut with the last two
+tests (`vptr_cross_tu_ctor_fail`, `while_declaration`) in flight; both were
+seen passing in the run's output, and `neon_load_store` was skipped by its own
+rule. With §8.74 the C++ suite under Z3 is covered except the `filesystem_*`
+tests: a `-j1` run of them did not finish its first test,
+`filesystem_directory_entry_convert`, in 500 s here, so they are not measured.
+No verdict change was seen, and the two `github_6310_typeid_dynamic` failures
+of §8.74 remain a Z3 issue present with the flag off. The Python suite under
+Z3, the assert-enabled build, trace-text classification, `witnesses_validate`
+and SV-COMP stay open.
+
+### 8.76 Phase 4: option handling without a new branch, merge with master
+
+`get_command_line_options` no longer gains a decision point (CCN 93 stays 93;
+`ccn_report.py --gate` lists only `split_structst::enabled`, 7 to 9, below the
+threshold). `field-sensitive-ssa` is now `!isset(no-field-sensitive-ssa)` and
+`field-sensitive-ssa-default` is `!isset(field-sensitive-ssa)`. One behaviour
+differs from §8.68: with both `--field-sensitive-ssa` and
+`--no-field-sensitive-ssa` given, the split is off (it was on).
+
+Build: this branch merged with master `13f77a9a41`, RelWithDebInfo, Z3 4.13
+from the distribution (no Bitwuzla, no Python frontend), 4 cores. A threaded
+program prints no warning by default, the warning with `--field-sensitive-ssa`,
+and none with `--no-field-sensitive-ssa`; a struct program reports "Field-
+sensitive SSA splits 1 struct object(s)" by default and not with the opt-out.
+`ctest -R "field|counterexample_aggregate|counterexample_unresolved|
+vector_member_trace|tagged_attr"` ran 241 tests with one failure,
+`goto-transcoder/cbmc_contract_assigns_field` ("datatype is not well-founded"
+from Z3), which fails identically with `--no-field-sensitive-ssa`.
+
+Not measured: the Python suite under Z3, the assert-enabled build, trace-text
+classification, `witnesses_validate`, and SV-COMP (maintainer runs of
+2026-12-13 pending).
+
+### 8.77 Phase 4: SV-COMP run with witness validation, PR against its master
+
+Two r7a.16xlarge hosts, one per side, started 2026-12-13: this branch at
+`eb39066c89` against master `8e2cc8a314`, the master it merged. Both are
+Release builds with no flag given, `svcomp27-freeze` (`f3feef51a0`),
+bench-defs `edd3caad5d`, all C tasks (`-t 'C.*'`), 300 s, 7 GB, one core
+per task, 64 in parallel. The 900 s run was skipped at the maintainer's
+request (§8.68). Witnesses went to WitnessLint 2.4, CPAchecker and
+UAutomizer, violation and correctness. §8.76 changes only the case where
+both flags are given, which the SV-COMP wrapper never does, so the numbers
+hold for `bc83f52d2f`.
+
+| | master | branch |
+|---|---|---|
+| runs | 39204 | 39204 |
+| correct | 28783 | 28779 |
+| incorrect | 19 | 18 |
+| score | 47079 | 47088 |
+
+- No new incorrect verdict and no flip between `true` and `false`.
+- Gained 4: `cir2c-esbmc_list_list_splice` and `cir2c-esbmc_vector_vector11`
+  (`true`), `pals_lcr.7…Problem12_label07` and
+  `tdh_export_restore__expected__cover_proof_havoc_memory` (`false`).
+- Lost 8, each solved by master in 272 s to 299 s of CPU: `Problem13_label25`,
+  `square_5`, `hardness_operatoramount_amount500_file-56`, `pm80xx`,
+  `prop_bool_v5_c18_unsafe`, `ps6-ll`, `safe035_power`, `recursified_ps6-ll`.
+- `rekh_aso.2.M4-2` is incorrect on master at 293 s and a timeout on the
+  branch; it accounts for +16 of the +9 and is not a fix.
+- On the 28775 tasks both solve, CPU is 1.038x in total (median 1.042x);
+  two take more than twice as long and more than 10 s. `OUT OF MEMORY` falls
+  from 2816 to 2745.
+- Confirmed witnesses (branch / master): CPAchecker violation 6014 / 6014,
+  UAutomizer violation 3126 / 3124, CPAchecker correctness 10559 / 10561,
+  UAutomizer correctness 9683 / 9671. Master's WitnessLint step failed on a
+  missing `pycparser` and is being rerun.
+
+The SV-COMP part of the gate is met at 300 s. Not measured: the Python suite
+under Z3, the assert-enabled build, trace-text classification and
+`witnesses_validate`; the maintainer accepted these as open on 2026-12-15.
