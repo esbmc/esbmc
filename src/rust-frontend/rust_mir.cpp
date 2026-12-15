@@ -975,6 +975,11 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   // of the address when it is dereferenced.
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
+  // Elements from rhs to lhs; the statement asserts they share an object.
+  case rust_opt::offset_from:
+    return {
+      typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
+      rust_typet::u64};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -984,6 +989,14 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   default:
     if (kind != rhs_kind)
       break;
+    // A thin raw pointer comparison (the driver admits no other operation on
+    // pointers) compares addresses, which symex lays out without overlap.
+    if (kind == reference)
+      return arithmetic(
+        value.op,
+        cast(size_type2(), lhs),
+        cast(size_type2(), rhs),
+        rust_typet::u64);
     if (kind == boolean)
       return {logical(value.op, lhs, rhs), boolean};
     if (is_integer(kind))
@@ -1115,11 +1128,23 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
     break;
+  case rust_opt::offset_from:
+  {
+    const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
+    if (!is_pointer_type(a) || a->type != b->type)
+      invalid("offset_from of non-pointers");
+    auto check = loc;
+    check.comment("ptr_offset_from_unsigned of pointers to different objects");
+    body.push_back(code_assert2tc(same_object2tc(a, b), check));
+    body.push_back(code_assume2tc(same_object2tc(a, b), loc));
+    break;
+  }
   case rust_opt::offset:
     if (
       !is_pointer_type(rhs->type) ||
-      operand(object.rhs).second != rust_typet::u64)
-      invalid("offset of a non-pointer or by a non-usize");
+      (operand(object.rhs).second != rust_typet::u64 &&
+       operand(object.rhs).second != rust_typet::i64))
+      invalid("offset of a non-pointer or by a non-usize/isize");
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:

@@ -105,7 +105,8 @@ enum class rust_opt : uint32_t
   // A statement assigning lhs if operands[0] holds, otherwise rhs.
   select = 54,
   offset = 55,
-  slice_index_fail = 56
+  slice_index_fail = 56,
+  offset_from = 57
 };
 
 template <typename T>
