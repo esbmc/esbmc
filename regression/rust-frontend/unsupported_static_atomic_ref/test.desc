@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust place at .*main\.rs:2:
+unsupported Rust constant at .*main\.rs:7:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

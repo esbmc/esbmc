@@ -142,13 +142,18 @@ enum class rust_projection_kindt : uint32_t
   // value is the variant index.
   downcast = 4,
   // value counts back from the end: 1 is the last element.
-  constant_index_from_end = 5
+  constant_index_from_end = 5,
+  // Elements value to `to` of an array, or value to len - `to` of a slice;
+  // type is the result's type.
+  subslice = 6
 };
 
 struct rust_projectiont
 {
   rust_projection_kindt kind;
   uint32_t value;
+  uint32_t to;
+  uint32_t type;
 };
 
 // A local operand uses value as an index and applies projection to it; its
@@ -161,8 +166,9 @@ struct rust_operandt
   rust_slicet<rust_projectiont> projection;
 };
 
-// type indexes rust_mirt::types. A static local holds a borrowed constant
-// and outlives the function.
+// type indexes rust_mirt::types. A static local (is_static 1) holds a
+// borrowed constant and outlives the function; is_static 2 is the static
+// item named `name`, one global shared by every function.
 struct rust_localt
 {
   size_t type;
@@ -238,7 +244,9 @@ static_assert(
   offsetof(rust_type_infot, length) == 64 &&
   offsetof(rust_type_infot, discriminants) == 72);
 static_assert(
-  sizeof(rust_projectiont) == 8 && offsetof(rust_projectiont, value) == 4);
+  sizeof(rust_projectiont) == 16 && offsetof(rust_projectiont, value) == 4 &&
+  offsetof(rust_projectiont, to) == 8 &&
+  offsetof(rust_projectiont, type) == 12);
 static_assert(
   sizeof(rust_operandt) == 32 && offsetof(rust_operandt, is_local) == 4 &&
   offsetof(rust_operandt, value) == 8 &&
