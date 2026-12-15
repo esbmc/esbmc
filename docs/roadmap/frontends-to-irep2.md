@@ -6506,6 +6506,19 @@ from the base binary only in timings. Mutation check: inverting the test fails `
 `typed_list_gate_range_float_fail`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
 clang-format 23 (local is 18; the diff is clean under it).
 
+## 184. The range constant decoding reads the IREP2 type (2026-12-14)
+
+`python_list::build_list_from_range` decodes a constant bound, or the operand of a unary minus, with
+`binary2integer(value, is_signed)`. The flag now reads `is_signedbv_type` of the migrated type: the same type ids. A nil
+type migrates as the empty type and decodes as unsigned, as the legacy nil did.
+
+The flag is not observable here. The result goes through `to_int64()`, and a 64-bit negative value decoded as unsigned
+wraps back to the same `int64`. Inverting both flags leaves `list(range(-3, 3))` verifying, so no test was added: the
+mutation check could not be met, and this step is a type-source change only.
+
+Evidence, Z3 only (no Bitwuzla build here): unit tests 1060/1060; the 100 `python` tests matching `range` pass. Not run:
+SV-COMP, Bitwuzla, the full python label, clang-format 23 (local is 18; the diff is clean under it).
+
 ## 185. The Python dict scalar tests read the IREP2 type (2026-12-15)
 
 `python_dict_handler::resolve_dict_subscript_types` decides whether a comparison operand is a primitive (signed or
