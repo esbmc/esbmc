@@ -532,17 +532,11 @@ private:
       name == "pthread_key_create" && calls_exit &&
       !is_null(call.operands.at(1)))
       return reject("a key destructor in a program that calls pthread_exit");
-    if (name == "pthread_mutexattr_settype" && !is_supported_kind(call))
-      return reject("a mutex kind that may be error-checking");
+    if (
+      name == "pthread_mutexattr_settype" &&
+      !is_constant_int2t(strip_typecasts(call.operands.at(1))))
+      return reject("a mutex kind that is not a constant");
     return true;
-  }
-
-  /// An error-checking mutex would return errors that no event models.
-  static bool is_supported_kind(const code_function_call2t &call)
-  {
-    const expr2tc kind = strip_typecasts(call.operands.at(1));
-    // PTHREAD_MUTEX_ERRORCHECK in pthread.h.
-    return is_constant_int2t(kind) && to_constant_int2t(kind).value != 2;
   }
 
   /// A join reads the value a thread ends with before that thread runs in
