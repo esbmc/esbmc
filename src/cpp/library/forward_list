@@ -259,6 +259,8 @@ public:
 
   void clear()
   {
+    for (size_type i = 0; i < _free; i++)
+      _storage.buf[i].next_idx = ERASED;
     _head = SENTINEL;
     _free = 0;
   }
