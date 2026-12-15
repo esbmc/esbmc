@@ -56,11 +56,6 @@ public:
   /// raises TypeError (#8631).
   std::optional<exprt> check_explicit_super() const;
 
-  const symbol_id &get_function_id() const
-  {
-    return function_id_;
-  }
-
   /*
    * Removes temporary $ctor_self$ parameters from constructor call arguments.
    * Used when constructors are passed as arguments (e.g., foo(Positive(2))).
