@@ -356,6 +356,11 @@ impl<'tcx> Types<'tcx> {
     }
     // None for a type the frontend cannot represent, including recursive ones.
     fn index(&mut self, tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<usize> {
+        // `str` is `[u8]` holding UTF-8; core's `as_bytes` transmutes one
+        // into the other.
+        if t.is_str() {
+            return self.index(tcx, Ty::new_slice(tcx, tcx.types.u8));
+        }
         if let Some(&i) = self.ids.get(&t) {
             return Some(i);
         }
@@ -856,9 +861,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         });
         Some(self.slot(temp, vec![]))
     }
-    // The pointee lives in rustc's allocation for the constant; a slice
-    // borrows it as an array of its length. References to statics, `&str`
-    // and `dyn` are rejected.
+    // The pointee lives in rustc's allocation for the constant; a slice or
+    // `str` borrows it as an array of its length. References to statics and
+    // `dyn` are rejected.
     fn borrow_constant(
         &self,
         value: ConstValue,
@@ -874,17 +879,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             interpret::Scalar::Int(_) => None,
         };
         let array = |element, length| Ty::new_array(self.tcx, element, length);
+        let element = match pointee.kind() {
+            ty::Slice(element) => Some(*element),
+            ty::Str => Some(self.tcx.types.u8),
+            _ => None,
+        };
         // A dyn constant's coercion is never lowered, so its tag is unknown.
         if pointee.is_trait() {
             return None;
         }
-        let (place, object) = match (value, pointee.kind()) {
-            (ConstValue::Slice { alloc_id, meta }, ty::Slice(element)) => (
+        let (place, object) = match (value, element) {
+            (ConstValue::Slice { alloc_id, meta }, Some(element)) => (
                 Some((alloc_id, rustc_abi::Size::ZERO)),
-                array(*element, meta),
+                array(element, meta),
             ),
             // A reference stored in memory: the pointer, then a slice's length.
-            (ConstValue::Indirect { alloc_id, offset }, kind) => {
+            (ConstValue::Indirect { alloc_id, offset }, element) => {
                 let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
                     return None;
                 };
@@ -897,13 +907,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         .ok()
                 };
                 let data = target(read(offset, true)?);
-                match kind {
-                    ty::Slice(element) => {
+                match element {
+                    Some(element) => {
                         let length = read(offset + size, false)?;
                         let length = length.to_target_usize(&self.tcx).discard_err()?;
-                        (data, array(*element, length))
+                        (data, array(element, length))
                     }
-                    _ => (data, pointee),
+                    None => (data, pointee),
                 }
             }
             (ConstValue::Scalar(pointer), _) => (target(pointer), pointee),
@@ -1082,6 +1092,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         == ty::Uint(ty::UintTy::U32) =>
             {
                 s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // core's `str::as_bytes` and `from_utf8_unchecked`: both sides
+            // share the representation of `&[u8]`.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::Ref(_, from, a), ty::Ref(_, to, b))
+                        if a == b
+                            && from.is_str() != to.is_str()
+                            && [*from, *to].contains(&Ty::new_slice(self.tcx, self.tcx.types.u8))
+                ) =>
+            {
+                s.op = Op::Use;
                 s.lhs = self.operand(o)?;
             }
             Rvalue::Cast(
