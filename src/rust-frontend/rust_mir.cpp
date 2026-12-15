@@ -129,6 +129,23 @@ expr2tc valid_char(const expr2tc &value)
       lessthan2tc(value, bound(0xD800)), greaterthan2tc(value, bound(0xDFFF))));
 }
 
+// The leading zero bits of an unsigned integer as a u32: w - 1 - i for the
+// highest set bit i, w for zero.
+expr2tc leading_zeros(const expr2tc &value)
+{
+  const unsigned width = value->type->get_width();
+  const type2tc u32 = unsignedbv_type2tc(32);
+  expr2tc result = constant_int2tc(u32, BigInt(width));
+  for (unsigned i = 0; i < width; ++i)
+    result = if2tc(
+      u32,
+      greaterthanequal2tc(
+        value, constant_int2tc(value->type, BigInt::power2(i))),
+      constant_int2tc(u32, BigInt(width - 1 - i)),
+      result);
+  return result;
+}
+
 // An integer or float becomes a float rounded to nearest, ties to even. A
 // float becomes an integer truncated toward zero and saturated: NaN is 0 and
 // values beyond the range are MIN or MAX. A raw slice pointer becomes the
@@ -981,6 +998,16 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {
       typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
       rust_typet::u64};
+  case rust_opt::ctlz:
+  case rust_opt::ctlz_nonzero:
+    if (!is_integer(kind))
+      invalid("leading zeros of a non-integer");
+    return {
+      leading_zeros(
+        is_signed(kind) ? typecast2tc(
+                            unsignedbv_type2tc(lhs->type->get_width()), lhs)
+                        : lhs),
+      rust_typet::u32};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -1121,6 +1148,16 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
     break;
+  case rust_opt::ctlz_nonzero:
+  {
+    const expr2tc nonzero = notequal2tc(
+      operand(object.lhs).first, gen_zero(operand(object.lhs).first->type));
+    auto check = loc;
+    check.comment("ctlz_nonzero of zero");
+    body.push_back(code_assert2tc(nonzero, check));
+    body.push_back(code_assume2tc(nonzero, loc));
+    break;
+  }
   case rust_opt::offset_from:
   {
     const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
