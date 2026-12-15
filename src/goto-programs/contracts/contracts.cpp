@@ -2526,8 +2526,15 @@ code_contractst::extract_is_fresh_mappings_from_body(
 // to one reached through another pointer. Nil for any other shape, including
 // `&p[i]` and `&p->f`, whose base symbol is itself a pointer and so says
 // nothing about what it points at.
-static expr2tc named_base_object(const expr2tc &ptr)
+static expr2tc named_base_object(const expr2tc &ptr_arg)
 {
+  // A pointer cast, such as the conversion to a `void *` parameter, names the
+  // same object at the same offset.
+  expr2tc ptr = ptr_arg;
+  while (is_typecast2t(ptr) && is_pointer_type(ptr) &&
+         is_pointer_type(to_typecast2t(ptr).from))
+    ptr = to_typecast2t(ptr).from;
+
   if (!is_address_of2t(ptr))
     return expr2tc();
 
