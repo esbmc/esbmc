@@ -71,7 +71,9 @@ static char scalar_kind(const typet &t)
 {
   if (type_utils::is_string_type(t))
     return 's';
-  return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() || t.is_bool()
+  const type2tc t2 = scalar_probe_type(t);
+  return is_signedbv_type(t2) || is_unsignedbv_type(t2) ||
+             is_floatbv_type(t2) || is_bool_type(t2)
            ? 'n'
            : '\0';
 }

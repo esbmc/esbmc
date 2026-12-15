@@ -6531,3 +6531,17 @@ Evidence, Z3 only: unit tests 1060/1060; the 278 `regression/python/dict*` tests
 inverting it fails 19 existing tests (`dict3`, `dict4`, `dictcomp`, `dict_union`, ...), so no test was added. The float
 test in `recorded_value_type` was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full python label,
 `--goto-functions-only` diff, clang-format 23 (local is 18).
+
+## 186. The remaining Python dict scalar tests read the IREP2 type (2026-12-15)
+
+`scalar_kind` in `dict_access.cpp` (str or number classification of a dict's value type) and the all-float test of
+`create_dict_from_literal` in `dict_construction.cpp` now read the type ids of the migrated type. The nil-safe
+`scalar_probe_type` moves from `dict_type_resolution.cpp` to `python_dict_internal.h` so the three dict files share it.
+A nil type migrates as the empty type and fails every test, as the legacy nil did. A `get_typet` throw in the all-float
+loop is still caught and declines the float path.
+
+Evidence, Z3 only: unit tests 1060/1060; the 281 `regression/python/dict*` tests pass, except `dict23` and
+`dict_splat_symbolic_key_mixed` (not run, slow). Mutation checks: inverting the `scalar_kind` number test fails 18 dict
+tests (`dict3`, `dict4`, `dict14`, ...). The all-float test was not mutation-checked: inverting it changes no test that
+runs under Z3 (`github_3719_4-nondet` needs Boolector, which this build lacks). Not run: SV-COMP, Bitwuzla, the full
+python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are clean).
