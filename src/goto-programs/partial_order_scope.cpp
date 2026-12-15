@@ -68,6 +68,8 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_cond_timedwait",
     "pthread_exit",
     "pthread_once",
+    "pthread_cleanup_push",
+    "pthread_cleanup_pop",
     "pthread_self",
     "pthread_equal",
     "pthread_key_create",
@@ -309,6 +311,8 @@ public:
         continue;
       const bool starts_thread = start_functions.count(name) != 0;
       in_main = name == "c:@F@main";
+      if (!check_cleanup_pairs(fn))
+        return false;
       for (const auto &instruction : fn.body.instructions)
       {
         where = &instruction.location;
@@ -532,8 +536,33 @@ private:
       name == "pthread_key_create" && calls_exit &&
       !is_null(call.operands.at(1)))
       return reject("a key destructor in a program that calls pthread_exit");
+    if (name == "pthread_cleanup_push" && calls_exit)
+      return reject("a cleanup handler in a program that calls pthread_exit");
     if (name == "pthread_mutexattr_settype" && !is_supported_kind(call))
       return reject("a mutex kind that may be error-checking");
+    return true;
+  }
+
+  /// The model's pop asserts a flag that any thread's push sets, and symex
+  /// renames it in its own thread order, so each pop must follow a push of
+  /// its own function, as POSIX's pairing in one lexical scope ensures.
+  bool check_cleanup_pairs(const goto_functiont &fn) const
+  {
+    int pushed = 0;
+    for (const auto &instruction : fn.body.instructions)
+    {
+      if (!instruction.is_function_call())
+        continue;
+      const std::string name =
+        pthread_name(to_code_function_call2t(instruction.code));
+      if (name == "pthread_cleanup_push")
+        ++pushed;
+      else if (name == "pthread_cleanup_pop" && --pushed < 0)
+        return reject(
+          "a pthread_cleanup_pop without a pthread_cleanup_push before it in "
+          "its function",
+          &instruction.location);
+    }
     return true;
   }
 
