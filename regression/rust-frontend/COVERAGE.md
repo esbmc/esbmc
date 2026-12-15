@@ -743,6 +743,25 @@ directory: `Intrinsics` 25, `DynTrait` 14, `Slice` 10, `Vectors` 9,
 larger rows (`Vec` constructors, `String`) because `unwrap`/`expect` on
 `Result` are core constructs that fit one run.
 
+The range slicing increment (item 34 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 2 at a time; master (`234f902f4`, `Result::unwrap` merged)
+against this PR, with only the driver library swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 125 (15.8%) | 130 (16.4%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 146 (18.5%) | 141 (17.8%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `FatPointers/slice2`, `FatPointers/slice3`, `Slice/slice`,
+`SubSlice/subslice2` and `SubSlice/subslice3`. No other harness changes
+outcome. The increment was taken ahead of larger rows (`dyn` of core traits,
+`Vec`, `String`) because range slicing is a core construct that the subslice
+increment named as the next blocker and that fits one run.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -1105,6 +1124,28 @@ changed line were each reported as disagreements.
     `#[track_caller]` call site (an oracle difference, as for
     `atomic_load_order_fail`). Kani suite matches rise from 120 to 122 of
     791.
+
+34. Range slicing: core's `SliceIndex` MIR for `Range`, `RangeFrom`,
+    `RangeTo`, `RangeFull`, `RangeInclusive` and `RangeToInclusive` on
+    slices and arrays, also through `&mut` and `get`. MIR `Offset` (the
+    `intrinsics::offset` core calls after its bounds checks) is `add2t` on
+    the element pointer; `AggregateKind::RawPtr` of a slice is
+    `constant_struct2t{data, len}`; `slice_index_fail` has no exported MIR
+    and becomes an assert-assume pair per message in its body's order
+    (start beyond the length, end beyond it, start after end, otherwise the
+    end message), each reported with `{}` placeholders. `Offset` also lets
+    core's `SlicePartialEq` loop run, so slice equality on tuple and struct
+    elements is verified. No IREP2 extension. Lowered body of
+    `<RangeFrom<usize> as SliceIndex<[u32]>>::index`:
+    `_10=(unsigned int *)_9.data; _11=_10 + offset; _8={ .data=_11, .len=len }`.
+    Fixtures 296/296 under Bitwuzla and 296/296 under Z3. New verdict
+    fixtures: native 9/9 agree (`slice_eq_tuple_pass` exhaustive over
+    `u8`); Kani 0.68.0 9/9 verdicts agree, and on the 4 out-of-range
+    fixtures Kani reports the check inside core's `slice_index_fail` with a
+    placeholder message, as for `unwrap_failed`. Mutations: dropping the
+    offset makes `range_slice_offset_fail` read SUCCESSFUL; swapping start
+    and end in the `slice_index_fail` call changes the message of all four
+    out-of-range fixtures. Kani suite matches rise from 125 to 130 of 791.
 
 ## Open limitations
 
