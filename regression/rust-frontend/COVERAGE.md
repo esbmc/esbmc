@@ -539,6 +539,26 @@ std methods 25, `Box<dyn>` 18, atomics/cells 17, other local types 17,
 locals of the other 21 are now accepted and those harnesses stop at a
 raw-pointer expression (`&raw const`, `ptr::null`) or a library call.
 
+The slice and `str` equality increment (item 26 below), same
+`oracle/adapt_kani.py` (Kani checkout `4343409`: 791 harnesses, 317 files
+dropped), Z3 (Bitwuzla could not be built in this run: its CaDiCaL download
+was refused), 60 s and 6 GB each, 3 at a time; master (`ef2483b5e`, `Box<T>`
+and exact float methods merged) against #12109 merged onto it, with only
+the driver library swapped:
+
+| Outcome (per harness) | master | #12109 |
+|---|---|---|
+| verdict matches Kani | 91 (11.5%) | 94 (11.9%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 180 (22.8%) | 177 (22.4%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Slice/main` and
+`Slice/const_subslice/{check_str_split_at,check_str_split_at_prefix}`, the
+three harnesses the `&str` increment left at core's `str` comparison. No
+other harness changes outcome.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -797,8 +817,10 @@ changed line were each reported as disagreements.
     side lowers to a length comparison and an element loop in the caller;
     core's own body compares through raw pointers and `compare_bytes`. No
     IREP2 extension. The 9 new or changed verdict fixtures agree with native
-    execution (9/9, Z3 counterexamples); Bitwuzla and Kani not run here.
-    Kani suite not re-measured.
+    execution (9/9, Z3 counterexamples) and with Kani 0.68.0 (9/9;
+    `str_eq_fail` and `str_eq_symbolic_pass` need `#[kani::unwind(7)]` for
+    Kani's byte loop over at most 6 bytes). Bitwuzla not run locally. Kani
+    suite matches rise from 91 to 94 of 791.
 
 ## Open limitations
 
