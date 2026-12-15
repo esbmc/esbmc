@@ -479,14 +479,6 @@ private:
       deadlocks && (name == "mtx_timedlock" || name == "cnd_wait" ||
                     name == "cnd_timedwait"))
       return reject("checking deadlocks with a call to " + name);
-    // A LOCK event waits for every earlier lock of its mutex to be released,
-    // so a recursive mutex's owner could not lock it again.
-    if (name == "mtx_init")
-    {
-      const expr2tc type = strip_typecasts(call.operands.at(1));
-      if (!is_constant_int2t(type) || to_constant_int2t(type).value.is_odd())
-        return reject("a mutex that may be mtx_recursive");
-    }
     return true;
   }
 
@@ -552,22 +544,17 @@ private:
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
       return reject("using the result of pthread_detach");
-    if (name == "pthread_mutexattr_settype" && !is_plain_kind(call))
-      return reject("a mutex kind that may be recursive or error-checking");
+    if (name == "pthread_mutexattr_settype" && !is_supported_kind(call))
+      return reject("a mutex kind that may be error-checking");
     return true;
   }
 
-  /// A LOCK event waits for every earlier lock of its mutex to be released,
-  /// so an owner could not lock a recursive mutex again, and an
-  /// error-checking mutex would return errors that no event models.
-  static bool is_plain_kind(const code_function_call2t &call)
+  /// An error-checking mutex would return errors that no event models.
+  static bool is_supported_kind(const code_function_call2t &call)
   {
     const expr2tc kind = strip_typecasts(call.operands.at(1));
-    if (!is_constant_int2t(kind))
-      return false;
-    // PTHREAD_MUTEX_RECURSIVE and PTHREAD_MUTEX_ERRORCHECK in pthread.h.
-    const BigInt &v = to_constant_int2t(kind).value;
-    return v != 1 && v != 2;
+    // PTHREAD_MUTEX_ERRORCHECK in pthread.h.
+    return is_constant_int2t(kind) && to_constant_int2t(kind).value != 2;
   }
 
   /// A join reads the value a thread ends with before that thread runs in

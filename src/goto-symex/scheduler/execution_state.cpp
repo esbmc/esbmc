@@ -190,6 +190,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   try_locks = ex.try_locks;
   named_values = ex.named_values;
   held_claims = ex.held_claims;
+  lock_depths = ex.lock_depths;
 
   CS_number = ex.CS_number;
 
@@ -2260,12 +2261,17 @@ bool execution_statet::partial_order_mutex(
   if (!cur_state->guard.is_false())
   {
     const bool wait = kind == lock_callt::wait;
-    const auto mutexes =
-      mutex_objects(call.operands.at(wait ? 1 : 0), instruction.location);
+    const expr2tc &operand = call.operands.at(wait ? 1 : 0);
+    auto mutexes = mutex_objects(operand, instruction.location);
+    // POSIX leaves a condition wait on a recursive mutex undefined.
+    const expr2tc recursive =
+      wait ? gen_false_expr() : recursive_mutex(name, operand);
     if (kind == lock_callt::trylock || kind == lock_callt::read_trylock)
-      try_lock(call, mutexes, kind == lock_callt::read_trylock);
+      try_lock(call, mutexes, kind == lock_callt::read_trylock, recursive);
     else
     {
+      if (!wait)
+        nest_recursive(mutexes, recursive, kind != lock_callt::unlock);
       if (kind == lock_callt::unlock || wait)
         record_unlocks(
           mutexes,
@@ -2287,6 +2293,81 @@ bool execution_statet::partial_order_mutex(
   }
   cur_state->source.pc++;
   return true;
+}
+
+expr2tc
+execution_statet::recursive_mutex(const std::string &name, const expr2tc &mutex)
+{
+  // The operational model nests a lock only once the program has asked for
+  // an owner-tracking kind, and a mutex it never initialised has any kind.
+  const symbolt *tracking =
+    ns.lookup("c:pthread_lib.c@__ESBMC_mutex_owner_tracking");
+  // A program built against glibc's <pthread.h> has another mutex type, so
+  // the kind is read as the operational model's own type lays it out.
+  const symbolt *model = ns.lookup("c:@F@pthread_mutex_initializer");
+  if (!name.starts_with("c:@F@pthread_mutex_") || !tracking || !model)
+    return gen_false_expr();
+  expr2tc tracked = typecast2tc(
+    get_bool_type(), symbol2tc(tracking->get_type2(), tracking->id));
+  cur_state->rename(tracked);
+  simplify(tracked);
+  if (is_false(tracked))
+    return tracked;
+  const type2tc &pointer = to_code_type(model->get_type2()).arguments.at(0);
+  const type2tc type = ns.follow(to_pointer_type(pointer).subtype);
+  const std::optional<unsigned int> field =
+    struct_union_get_component_number(type, "__kind");
+  if (!field)
+    return gen_false_expr();
+  expr2tc kind = member2tc(
+    to_struct_type(type).members[*field],
+    dereference2tc(type, typecast2tc(pointer, mutex)),
+    "__kind");
+  dereference(kind, dereferencet::READ, true);
+  cur_state->rename(kind);
+  // PTHREAD_MUTEX_RECURSIVE in pthread.h.
+  expr2tc recursive =
+    and2tc(tracked, equality2tc(kind, constant_int2tc(kind->type, BigInt(1))));
+  simplify(recursive);
+  return recursive;
+}
+
+expr2tc execution_statet::nest_recursive(
+  std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  const expr2tc &recursive,
+  bool lock,
+  const expr2tc &taken)
+{
+  expr2tc nests = gen_false_expr();
+  if (is_false(recursive))
+    return nests;
+  const type2tc type = get_uint32_type();
+  const expr2tc zero = gen_zero(type);
+  const expr2tc one = constant_int2tc(type, BigInt(1));
+  for (auto &[cond, mutex] : mutexes)
+  {
+    expr2tc &depth = lock_depths[{active_thread, mutex}];
+    if (is_nil_expr(depth))
+      depth = zero;
+    expr2tc nested =
+      and2tc(recursive, greaterthan2tc(depth, lock ? zero : one));
+    simplify(nested);
+    const expr2tc outer = !lock                ? zero
+                          : is_nil_expr(taken) ? one
+                                               : if2tc(type, taken, one, depth);
+    const expr2tc next = if2tc(
+      type,
+      nested,
+      lock ? add2tc(type, depth, one) : sub2tc(type, depth, one),
+      outer);
+    expr2tc value = if2tc(type, and_guard(cond), next, depth);
+    simplify(value);
+    depth = is_constant_int2t(value) ? value : name_here(value);
+    nests = or2tc(nests, and2tc(cond, nested));
+    cond = and2tc(cond, not2tc(nested));
+    simplify(cond);
+  }
+  return nests;
 }
 
 void execution_statet::record_unlocks(
@@ -2423,13 +2504,15 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 
 void execution_statet::try_lock(
   const code_function_call2t &call,
-  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
-  bool read)
+  std::vector<std::pair<expr2tc, expr2tc>> mutexes,
+  bool read,
+  const expr2tc &recursive)
 {
   expr2tc taken = symbol2tc(
     get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
   // An L2 name, which renaming the assignment below leaves as it is.
   cur_state->rename(taken);
+  const expr2tc nests = nest_recursive(mutexes, recursive, true, taken);
   for (const auto &[cond, mutex] : mutexes)
   {
     target->event(
@@ -2450,7 +2533,8 @@ void execution_statet::try_lock(
   // EBUSY in the <errno.h> of Linux, macOS and the BSDs.
   const expr2tc busy = constant_int2tc(ret->type, BigInt(16));
   symex_assign(
-    code_assign2tc(ret, if2tc(ret->type, taken, gen_zero(ret->type), busy)),
+    code_assign2tc(
+      ret, if2tc(ret->type, or2tc(taken, nests), gen_zero(ret->type), busy)),
     true,
     guard2tc());
 }
