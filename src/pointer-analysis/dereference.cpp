@@ -1618,9 +1618,7 @@ void dereferencet::build_reference_rec(
     // irep2_expr.h, and the assert in build_reference_rec's constant_union2t
     // arm). A nondet symbol of the target type is a zero-width value nothing
     // reads, and keeps that invariant intact.
-    value = (is_union_type(type) && to_union_type(type).members.empty())
-              ? make_failed_symbol(type)
-              : gen_zero(type);
+    value = is_empty_union(type) ? make_failed_symbol(type) : gen_zero(type);
     return;
   }
 
@@ -1760,8 +1758,7 @@ void dereferencet::build_reference_rec(
   {
     const union_type2t &uni_type = to_union_type(value->type);
 
-    // Handle empty unions (size == 0, no members)
-    if (uni_type.members.size() == 0)
+    if (is_empty_union(value->type))
     {
       dereference_failure(
         "Bad dereference", "Cannot dereference through empty union", guard);
@@ -1769,7 +1766,6 @@ void dereferencet::build_reference_rec(
       break;
     }
 
-    assert(uni_type.members.size() != 0);
     const size_t selected_member_index =
       select_union_member(value->type, offset, type, ns);
     assert(selected_member_index < SIZE_MAX);
@@ -2877,12 +2873,12 @@ void dereferencet::construct_struct_ref_from_const_offset_array(
 
   if (is_union_type(type))
   {
-    const union_type2t &uniontype = to_union_type(type);
-    if (uniontype.members.empty())
+    if (is_empty_union(type))
     {
       value = make_failed_symbol(type);
       return;
     }
+    const union_type2t &uniontype = to_union_type(type);
     // For unions all members overlap at the same offset; reconstruct using
     // the widest member.
     const size_t i = widest_union_member(uniontype);
@@ -3106,7 +3102,7 @@ void dereferencet::construct_struct_ref_from_dyn_offset(
   modet mode)
 {
   if (
-    (is_union_type(type) && to_union_type(type).members.empty()) ||
+    is_empty_union(type) ||
     (is_struct_type(type) && to_struct_type(type).members.empty()))
   {
     value = make_failed_symbol(type);
@@ -3463,9 +3459,9 @@ void dereferencet::construct_struct_ref_from_dyn_offs_rec(
     }
     else if (is_union_type(type))
     {
-      const union_type2t &uniontype = to_union_type(type);
-      if (uniontype.members.empty())
+      if (is_empty_union(type))
         return;
+      const union_type2t &uniontype = to_union_type(type);
       const size_t i = widest_union_member(uniontype);
       expr2tc target = value; // The byte array
       expr2tc union_offs = offs;

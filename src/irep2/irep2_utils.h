@@ -84,6 +84,13 @@ inline bool is_scalar_type(const expr2tc &e)
   return is_scalar_type(e->type);
 }
 
+/** Test whether type is a union with no members, whose gen_zero constant has
+ * no initialiser (#7468). */
+inline bool is_empty_union(const type2tc &t)
+{
+  return is_union_type(t) && to_union_type(t).members.empty();
+}
+
 inline bool is_multi_dimensional_array(const type2tc &t)
 {
   if (is_array_type(t))
