@@ -9,7 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
-recursive mutexes,
+recursive mutexes, thread-specific data,
 `sem_getvalue`,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -622,6 +622,16 @@ fails, whichever thread detaches first. Its result is rejected: the model
 returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
 that symex renames in its own thread order (`partial_order_detach*`,
 `partial_order_reject_detach_result`).
+
+`pthread_key_create`, `pthread_getspecific` and `pthread_setspecific`, and
+C11's `tss_create`, `tss_get` and `tss_set`, run their operational model.
+Each thread's values are slots only that thread reads, so symex's thread
+order keeps them right, and a thread's return runs the key destructors.
+Only main may create a key, since the model's key count is renamed in
+symex's thread order, and a key destructor is rejected if the program calls
+`pthread_exit`, where symex ends the thread without running it
+(`partial_order_thread_specific*`, `partial_order_c11_tss*`,
+`partial_order_reject_key_*`, `partial_order_reject_c11_tss_create_thread`).
 
 A lock may name a local or `__thread` mutex, or an element or field of a
 local. Its events name the variable's level-1 instance, so each call, each
