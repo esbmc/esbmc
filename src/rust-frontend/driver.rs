@@ -425,11 +425,13 @@ impl<'tcx> Types<'tcx> {
             // A raw slice or `str` pointer is a slice like a reference; only
             // its length and address are read. A thin raw pointer is an
             // address like a reference: what reads one (a `Box` deref) is
-            // checked by symex.
+            // checked by symex. A raw `dyn` pointer is the one a
+            // `Box<dyn Trait>` holds.
             ty::Ref(_, inner, _) | ty::RawPtr(inner, _)
                 if t.is_ref()
                     || inner.is_slice()
                     || inner.is_str()
+                    || inner.is_trait()
                     || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
             {
                 return Some(TypeInfo {
@@ -1090,6 +1092,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let (id, projection) = self.place(p)?;
         Ok(self.slot(id, projection))
     }
+    // The tag of (dyn type, concrete type), registering the coercion.
+    fn dyn_tag(&self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> FfiOperand {
+        let mut types = self.types.borrow_mut();
+        let source = (object, concrete);
+        let sources = &mut types.dyn_sources;
+        let tag = sources
+            .iter()
+            .position(|s| *s == source)
+            .unwrap_or_else(|| {
+                sources.push(source);
+                sources.len() - 1
+            });
+        FfiOperand {
+            ty: Type::U64,
+            value: tag as u64,
+            ..Default::default()
+        }
+    }
     // The place an operand reads; a tuple or closure constant is first built
     // into a fresh local.
     fn operand_place(&self, op: &Operand<'tcx>) -> Result<(usize, Vec<Projection>), String> {
@@ -1443,6 +1463,45 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.lhs = self.operand(o)?;
             }
+            // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
+            // in both the source and the destination box. Its
+            // drop frees the object without running T's drop glue, so a T
+            // with drop glue is rejected.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                Operand::Copy(p) | Operand::Move(p),
+                to,
+            ) if boxed(self.tcx, *to).is_some_and(|t| t.is_trait()) => {
+                let from = p.ty(&self.body.local_decls, self.tcx).ty;
+                let (Some(concrete), Some(object)) = (boxed(self.tcx, from), boxed(self.tcx, *to))
+                else {
+                    return self.fail(span, "unsize coercion");
+                };
+                // Joining `if` and `match` arms coerces between equal types.
+                if from == *to {
+                    s.op = Op::Use;
+                    s.lhs = self.operand(&Operand::Copy(*p))?;
+                    return Ok(s);
+                }
+                let env = ty::TypingEnv::fully_monomorphized();
+                if !concrete.is_sized(self.tcx, env)
+                    || self.types.borrow_mut().index(self.tcx, *to).is_none()
+                {
+                    return self.fail(span, "unsize coercion");
+                }
+                if concrete.needs_drop(self.tcx, env) {
+                    return self.fail(span, "Box<dyn> of a type with drop glue");
+                }
+                let pointer = |place| {
+                    let (id, mut projection) = self.place(place)?;
+                    projection.extend(BOX_POINTER);
+                    Ok::<_, String>(self.slot(id, projection))
+                };
+                s.op = Op::Unsize;
+                s.dst = pointer(dst)?;
+                s.lhs = pointer(*p)?;
+                s.rhs = self.dyn_tag(object, concrete);
+            }
             // The tag of (trait, concrete type) selects the methods a dyn
             // call runs; upcasts between dyn types are rejected.
             Rvalue::Cast(
@@ -1472,25 +1531,9 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 {
                     return self.fail(span, "unsize coercion");
                 }
-                let tag = {
-                    let mut types = self.types.borrow_mut();
-                    let source = (*to, *from);
-                    let sources = &mut types.dyn_sources;
-                    sources
-                        .iter()
-                        .position(|s| *s == source)
-                        .unwrap_or_else(|| {
-                            sources.push(source);
-                            sources.len() - 1
-                        })
-                };
                 s.op = Op::Unsize;
                 s.lhs = self.operand(o)?;
-                s.rhs = FfiOperand {
-                    ty: Type::U64,
-                    value: tag as u64,
-                    ..Default::default()
-                };
+                s.rhs = self.dyn_tag(*to, *from);
             }
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::ReifyFnPointer(_), _),
@@ -2126,13 +2169,19 @@ fn lower<'tcx>(
                 t.target = target.as_usize();
             }
             TerminatorKind::Return => t.op = Op::Return,
-            // Dropping a box whose contents have no drop glue frees it.
+            // Dropping a box whose contents have no drop glue frees it. A
+            // `Box<dyn Trait>` holds a type without drop glue (see its
+            // coercion) and frees the object its data pointer addresses.
             TerminatorKind::Drop { place, target, .. }
                 if boxed(tcx, place.ty(&body.local_decls, tcx).ty)
-                    .is_some_and(|inner| !inner.needs_drop(tcx, env)) =>
+                    .is_some_and(|inner| inner.is_trait() || !inner.needs_drop(tcx, env)) =>
             {
                 let (id, mut projection) = ctx.place(*place)?;
                 projection.extend(BOX_POINTER);
+                let boxed_dyn = place.ty(&body.local_decls, tcx).ty.boxed_ty();
+                if boxed_dyn.is_some_and(|t| t.is_trait()) {
+                    projection.extend([Projection::Deref, Projection::Field(0)]);
+                }
                 t.op = Op::Free;
                 t.arg = ctx.slot(id, projection);
                 t.target = target.as_usize();
