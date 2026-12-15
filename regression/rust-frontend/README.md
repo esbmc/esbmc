@@ -10,7 +10,9 @@ arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
 `mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them, shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
-and subslice patterns, range slicing), string slices (`&str` literals, `len`, `as_bytes`), constant
+and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
+core's iterator adaptors), string slices (`&str` literals, `len`, `as_bytes`,
+`bytes`, `chars`), thin raw pointer comparisons by address, constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
 constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
 (`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
@@ -35,8 +37,8 @@ checks enabled;
 functions without exported MIR, polymorphic recursion, diverging user
 calls, statics with interior mutability,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, comparing raw
-pointers, threads, unsafe code, and other uses of
+pointer comparisons, `Box<dyn>` of core traits and `Box<[T]>`, iterating
+slices of zero-sized types, comparing wide raw pointers, threads, unsafe code, and other uses of
 `fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

@@ -36,13 +36,15 @@ limitations.
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
 | thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize`; `&raw const`/`&raw mut` of any place; raw slice and `str` pointers (`len`, cast to their data pointer, unsized from `*mut [T; N]`) | `pointer_type2t`, as a reference (a raw slice pointer is the slice struct); `&raw` is `address_of2t`; casts are `typecast2t` (to `usize`: the object's address; from a raw slice pointer: its `data` member) | supported | `box_*`, `raw_pointer_*` | dereferencing one needs `unsafe`, which the driver forbids in the crate; `NonNull`'s pattern type `*const T is !null` is its base type |
-| raw pointer comparison and constants, `unsafe` | none | rejected | `unsupported_raw_pointer_compare`, `unsupported_raw_pointer_constant` | `--forbid=unsafe_code`; `unsupported Rust raw pointer operation` / `constant`: Rust compares addresses, which ESBMC's object and offset model does not give across objects |
+| thin raw pointer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) of pointers into one object, in the crate and in core bodies (`NonNull` equality, `offset_from_unsigned`'s precondition) | `code_assert2t(same_object2t(a, b))` ("distance or comparison of pointers to different objects"), then both operands `typecast2t` to `size_type2()` temporaries compared as integers | supported | `raw_pointer_compare_*`, `const_alloc_shared_*` | within one object the address order is the offset order, so the comparison is exact; across objects ESBMC's layout reserves one byte past each object and keeps each constant allocation apart, while natively the end of one object may be the start of the next and equal constants may be merged, so such a comparison fails the assertion instead of returning a layout-dependent result (`raw_pointer_compare_objects_fail`) |
+| raw pointer constants, wide raw pointer comparisons (`*const [T]`), `unsafe` | none | rejected | `unsupported_raw_pointer_constant`, `unsupported_raw_slice_pointer_compare` | `--forbid=unsafe_code`; `unsupported Rust raw pointer operation` / `constant`: a wide comparison also compares the metadata |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); `&raw const *s` is a raw slice pointer with the same address and length (`raw_pointer_*`) |
 | subslice patterns on arrays and slices (`[x, rest @ ..]`, `[_, mid @ .., _]`, by value, by reference and by `&mut`, nested, after other projections), moving boxes out through them | the driver passes `Subslice{from, to}` with the result type's index; an array's subarray `[T; to - from]` is `dereference2t(typecast2t(&a[from]))` to that array type, an lvalue that reads and writes the original elements; a slice's is `constant_struct2t{data + from, len - from - to}` | supported | `subarray_*`, `subslice_pattern_*` | rustc checks a slice's length before the pattern matches, so `len - from - to` cannot wrap; rustc's own bounds assert on a subarray index uses the subarray length and ESBMC's array-bounds check on the cast array agrees (`subarray_bounds_fail`); drop elaboration drops a moved-out subarray through `drop_in_place::<[T; M]>` (`subarray_box_leak_*`) |
 | range slicing of slices and arrays (`&s[a..b]`, `&s[a..]`, `&s[..b]`, `&s[..]`, `&s[a..=b]`, `&s[..=b]`, `&mut` forms, `get` with a range), on any element type | core's `SliceIndex` MIR; `intrinsics::offset` (MIR `Offset`) is `add2t` on the element pointer, `aggregate_raw_ptr` builds `constant_struct2t{data, len}`; `slice_index_fail` (no exported MIR) becomes one `code_assert2t` + `code_assume2t` per message, in core's order | supported | `range_slice_*` | core checks the bounds before the offset; the offset itself is not checked against its object (only core reaches it, after its checks) |
-| slice iteration (`iter`) and other slice methods through `NonNull` | none | rejected | `unsupported_slice` | `unsupported Rust expression` in core's `non_null.rs` |
+| slice and `str` iteration: `iter`, `iter_mut`, `for x in &a`/`&mut a`, `rev`, `nth`, `len`, `count`, `enumerate`, `map`/`sum`/`any`/`all`/`position`/`zip`/`max` over them, `str::bytes`, `str::chars` (UTF-8 decoding) | core's `slice::Iter` MIR: `NonNull` transmutes to and from its pointer are `typecast2t`; `intrinsics::offset` by `usize` or `isize` is `add2t`; `ptr_offset_from_unsigned` is `typecast2t(size_type2(), sub2t(signed_size_type2(), a, b))` after `code_assert2t(same_object2t(a, b))`; blocks that a switch on a monomorphic constant never reaches (`T::IS_ZST`) are not lowered (rustc's `mono_reachable`, as codegen does) | supported | `slice_iter_*`, `str_iter_*`, `enumerate_*` | every element read is a dereference symex checks; the same-object assertion is unreachable from safe code (core's iterator derives both pointers from one slice) |
+| iteration over slices of zero-sized types, `str::chars().count()`, `Chars::nth`, `contains` on slices | none | rejected | `unsupported_slice_iter_zst`, `unsupported_str_chars_count` | `unsupported Rust expression` (an integer transmuted to a pointer) / `call` in core |
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
@@ -54,7 +56,7 @@ limitations.
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
 | slice equality on tuple and struct elements (`PartialEq` per element) | core's `SlicePartialEq` MIR: a loop reading both slices through `Offset` pointers | supported | `slice_eq_tuple_*` | each read is a dereference symex checks |
 | slice equality on array or slice elements, slice ordering (`<`, `cmp`) | none | rejected | `unsupported_slice_eq_array` | `unsupported Rust call` / `expression` in core's `slice/cmp.rs` |
-| `str` ordering (`<`, `cmp`), range slicing (`&s[1..]`), `chars`/`bytes` iteration | none | rejected | `unsupported_str_range` | core's slice comparison and range indexing go through raw pointers: `unsupported Rust local type` / `call` in core |
+| `str` ordering (`<`, `cmp`), range slicing (`&s[1..]`) | none | rejected | `unsupported_str_range` | core's slice comparison and range indexing go through raw pointers: `unsupported Rust local type` / `call` in core |
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
 | `&dyn Trait`/`&mut dyn Trait` on crate-local traits (generic traits, auto-trait bounds such as `+ Send`, supertrait and default methods, generic impls): unsize coercion and dynamic method calls | a reference to `dyn Trait` is a `struct_type2t` `{data: pointer_type2t(empty_type2t), vtable: u64}`; the unsize coercion builds `constant_struct2t{typecast2t(&x), tag}`, the tag numbering each (dyn type, concrete type) coercion; a dyn call calls a dispatcher function that switches on `vtable` over every type coerced to that exact dyn type, `typecast2t`s `data` back to `&T` and calls T's method; any other tag reaches `code_assert2t(false)` | supported | `dyn_*` | the program is closed: every coercion is lowered before the dispatchers are final, and they are rebuilt until no function or coercion is new (at most rustc's recursion limit rounds, which no fixture reaches: rustc rejects the growing case first with E0275); upcasts are rejected, so a dyn value keeps the exact dyn type it was coerced to (`dyn_key_pass`) |
 | `dyn` of core/std traits (`&dyn Debug`, `&dyn Fn`, `Box<dyn Fn>`), dyn upcasts, `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_box`, `unsupported_dyn_core_trait`, `unsupported_dyn_upcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
@@ -788,6 +790,46 @@ outcome. The increment was taken ahead of larger rows (`dyn` of core traits,
 `Vec`, `String`) because range slicing is a core construct that the subslice
 increment named as the next blocker and that fits one run.
 
+The slice iteration increment (item 36 below), same `oracle/adapt_kani.py`
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 2 at a time; master (`ea9c23296`, range slicing and
+immutable statics merged) against this PR, with only the driver library
+swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 134 (16.9%) | 143 (18.1%) |
+| verdict differs (see the core-calls and constant references increments, and below) | 8 (1.0%) | 10 (1.3%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 137 (17.3%) | 126 (15.9%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `AssociatedTypes/into_iter/check_into_iter_type`,
+`Closure/fn_mut_closure`, `DynTrait/encode_utf8`,
+`Iterator/flat_map/check_flat_map_char`, `Iterator/try_fold`,
+`Projection/slice_dyn_projection/check_slice_boxed_iterator`,
+`Static/pointer_to_const_alloc`, `Str/utf8/check_utf8` and
+`SwitchInt/main`. New differences:
+`Static/static_value/{check_diff_value_diff_address,check_same_value_diff_address}`
+assert that two statics have different addresses, which fails ESBMC's
+same-object assertion on raw pointer comparisons (a false alarm, see Open
+limitations); before that assertion both matched, unsoundly. No other
+harness changes outcome. `Static/pointer_to_const_alloc` compares the data pointers of two
+statics that borrow one allocation; with per-borrow copies it read FAILED,
+which is why allocations became one global each. What master's 137 frontend
+rejections stop at, by first diagnostic: calls 61, local types 29,
+expressions 22 (`non_null.rs` 10, the target of this PR), unsize coercions
+7, constants 5, raw pointer operations 4, float `%` 3, `fn` pointer
+comparisons 2, the rest 1 each; by directory: `Intrinsics` 25, `DynTrait`
+14, `Vectors` 9, `Slice` 9, `Static` 5, `FunctionSymbols` 5. This PR's 126:
+calls 62 (`vec!` 13, `f32`/`f64` methods 20, array equality 7, `println!`
+5), local types 29, expressions 13, constants 7, unsize coercions 7, float
+`%` 3, `fn` pointer comparisons 2, the rest 1 each; by directory:
+`Intrinsics` 25, `DynTrait` 13, `Vectors` 9, `Slice` 9, `FunctionSymbols` 5,
+`Strings` 4, `Print` 4, `Enum` 4. `Bool-BoolOperators/ordering/bool_other_comparisons`
+stops at `invalid Rust MIR: unsupported boolean operation` (`<` on `bool`)
+on both.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -1186,6 +1228,52 @@ changed line were each reported as disagreements.
     and end in the `slice_index_fail` call changes the message of all four
     out-of-range fixtures. Kani suite matches rise from 125 to 130 of 791.
 
+36. Slice and `str` iteration: core's `slice::Iter`/`IterMut` MIR, which
+    steps a `NonNull` pointer to an end pointer. A transmute between
+    `NonNull<T>` and a thin raw pointer of any pointee is a `typecast2t` of
+    the pointer inside; `intrinsics::offset` also takes an `isize`
+    (`rev`, `nth_back`); `ptr_offset_from_unsigned` (`len`) is a pointer
+    `sub2t` after a same-object assertion. Thin raw pointer comparisons,
+    in the crate and in core, make the same assertion, then compare `usize`
+    temporaries the driver assigns the `typecast2t` addresses. A review
+    found that comparing the addresses of different objects is unsound:
+    ESBMC's layout reserves `[start, start + size]` per object, so a
+    one-past-the-end pointer never equals the next object's start, and two
+    equal constants are never merged; natively both can be equal
+    (`A.as_ptr_range().end == B.as_ptr()`, two `&[7u8, 9]`), and ESBMC read
+    SUCCESSFUL on an assertion that they differ. The assertion makes those
+    comparisons fail. Blocks a
+    switch on a monomorphic constant never reaches are skipped with rustc's
+    `mono_reachable_as_bitset`, as codegen skips them: core's `T::IS_ZST`
+    branch of `Iter::next` transmutes an integer to a pointer, so slices of
+    zero-sized types are rejected. Two fixes the new matches needed: a
+    discriminant read of a type laid out as one variant (`Option<Infallible>`,
+    which core's `?` on an `Option` reads uninitialised) is that variant's
+    constant, removing a false `intrinsics::assume` failure that also hit
+    `enumerate` over ranges on master; and each allocation of a constant is
+    one global (`rust::static::#allocN`), so borrows of it share an address.
+    No IREP2 extension. Lowered `Iter::len`:
+    `ASSERT SAME-OBJECT(self, origin)`, `len=(unsigned long int)(self - origin)`;
+    `NonNull::eq`: `const#18=(unsigned long int)_14`,
+    `const#19=(unsigned long int)_15`, `_6=const#18 == const#19`.
+    Fixtures 323/323 under Bitwuzla and 323/323 under Z3. New verdict
+    fixtures: native 14/14 agree (Bitwuzla counterexamples; Z3 9/9 on the
+    `_fail` ones), plus `raw_pointer_compare_objects_fail` (below), `slice_iter_pass` exhaustive over two `u8`; Kani 0.68.0
+    14/14 agree (`str_iter_pass` needs `#[kani::unwind(8)]`: with 5 Kani
+    reported an unwinding failure). Mutations: lowering every MIR block makes
+    all iteration fixtures rejected; swapping the comparison operands makes
+    `raw_pointer_compare_pass` and `slice_iter_pass` fail; swapping the
+    `offset_from` operands makes `slice_iter_len_fail` read SUCCESSFUL;
+    reading the discriminant of a single-variant layout makes
+    `enumerate_*` report the `intrinsics::assume` failure; copying each
+    allocation per borrow flips both `const_alloc_shared_*`. Kani suite
+    matches rise from 134 to 143 of 791 (two diff-address harnesses now
+    differ). `raw_pointer_compare_objects_fail` disagrees with both oracles
+    by design: natively A's end is B's start, so the binary panics at the
+    same line with the assertion's own message; Kani, whose layout also
+    keeps objects apart, reports SUCCESSFUL. ESBMC fails the same-object
+    assertion there instead.
+
 ## Open limitations
 
 - `Result::expect` and `Option::expect` report a message held in a
@@ -1196,10 +1284,20 @@ changed line were each reported as disagreements.
   compare-exchange and pointer arithmetic, `AtomicU128`/`AtomicI128` and
   atomic statics are rejected. An interior-mutable static needs its global
   initialised once at entry instead of before each borrow.
-- A `const` borrowed twice is two objects, so `(&C as *const T).addr()`
-  differs between the borrows; Rust leaves a constant's address unspecified
-  (natively both borrows usually share one), so ESBMC misses the run where
-  they are equal.
+- Raw pointer comparisons between different objects fail a same-object
+  assertion, even where Rust defines the result (`&x != &y` for two live
+  locals): ESBMC's layout cannot give the cases where natively they are
+  equal. Comparing `addr()` results (integers, `transmute` to `usize`)
+  makes no such assertion, as on master, so `A.as_ptr_range().end.addr() ==
+  B.as_ptr().addr()` can still read a layout-dependent verdict.
+- Each allocation of a constant is one global, so borrows of the same
+  allocation share an address (`const_alloc_shared_*`), as in codegen. Two
+  allocations with equal contents (a `const` borrowed in two places) are two
+  objects, so `&C as *const T == &C as *const T` and their `addr()` differ;
+  Rust leaves a constant's address unspecified (an optimised build may merge
+  them), so ESBMC misses the run where they are equal. A borrow into an
+  allocation at an offset, or as another type than its first borrow, is
+  still a copy.
 - A weak compare-exchange may fail spuriously any number of times, so a
   retry loop over it (`fetch_update`) has no bound: plain BMC does not
   terminate and k-induction reports UNKNOWN. An atomic intrinsic whose
@@ -1225,8 +1323,8 @@ changed line were each reported as disagreements.
 - 128-bit integers, `f16`, `f128` and float `%` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
   unsupported. `&str` ordering, `str` range slicing (`str_index_overflow_fail`
-  and the char-boundary panics) and slice and `str` iteration (core's
-  `NonNull` code) are rejected.
+  and the char-boundary panics) `str` iteration helpers beyond `bytes` and `chars`
+  (`chars().count()`, `Chars::nth`) are rejected.
   `Ord::clamp` is rejected at the inlined `fmt::Argument` constructors of its
   formatted `assert!` (`unsupported_ord_clamp`). Float
   methods without an exactly specified result (`sin`, `exp`, `powi`, ...),
@@ -1246,11 +1344,13 @@ changed line were each reported as disagreements.
   asserts false; if a havoc ever produced an invalid discriminant (none does
   today) that assertion would fail rather than be assumed away.
 - Slices exist only as borrows of arrays and constants and as subslice
-  patterns and range slices of them: slice methods reaching `NonNull`
-  (`iter`), `split_at` (a call in core's `uint_macros.rs`) and
+  patterns and range slices of them: iteration over zero-sized elements,
+  `contains`, `split_at` (a call in core's `uint_macros.rs`) and
   `kani::any()`-style nondet arrays are rejected. Core's `Offset` is not
   checked against its object: core offsets only after its own bounds checks,
-  and every read through the result is a dereference symex checks. Borrows of aggregate constants (`&Some(3)`, `&P`) and
+  and every read through the result is a dereference symex checks; nor is
+  the distance `ptr_offset_from_unsigned` divides by the element size checked
+  to be a multiple of it (core's iterator pointers step by whole elements). Borrows of aggregate constants (`&Some(3)`, `&P`) and
   constants holding references are rejected as `unsupported Rust constant`.
 - Diverging user functions (called directly or through a pointer), closures
   coerced to `fn`, `fn` pointer comparisons and `fn` pointer constants are
