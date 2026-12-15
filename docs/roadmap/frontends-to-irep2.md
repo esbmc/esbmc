@@ -6505,3 +6505,16 @@ Evidence, Z3 only (no Bitwuzla build here): unit tests 1060/1060; the 10 `python
 from the base binary only in timings. Mutation check: inverting the test fails `range36-nondet` and
 `typed_list_gate_range_float_fail`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
 clang-format 23 (local is 18; the diff is clean under it).
+
+## 185. The Python dict scalar tests read the IREP2 type (2026-12-15)
+
+`python_dict_handler::resolve_dict_subscript_types` decides whether a comparison operand is a primitive (signed or
+unsigned integer, bool, float) before it retypes a dict read, and `recorded_value_type` leaves a float out. Both tests
+now read the type ids of the migrated type. A nil type migrates as the empty type and fails every test, as the legacy
+nil did.
+
+Evidence, Z3 only: unit tests 1060/1060; the 278 `regression/python/dict*` tests pass, except `dict23` (THOROUGH, over
+150 s on the base binary too) and `dict_splat_symbolic_key_mixed` (76 s, passes). Mutation check on the primitive test:
+inverting it fails 19 existing tests (`dict3`, `dict4`, `dictcomp`, `dict_union`, ...), so no test was added. The float
+test in `recorded_value_type` was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full python label,
+`--goto-functions-only` diff, clang-format 23 (local is 18).
