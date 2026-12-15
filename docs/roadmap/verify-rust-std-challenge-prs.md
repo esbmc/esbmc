@@ -219,4 +219,5 @@ contract annotations in the `core` sources. Nothing was opened there.
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#12177 | `vrs/core-int-log-panic` | in progress (this PR): `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| (this PR) | `vrs/rust-int128` | in progress (this PR): 128-bit integers (next increment 1 above) |
