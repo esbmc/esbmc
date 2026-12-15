@@ -633,25 +633,25 @@ harness changes outcome: the `Drop/*` harnesses count drops in a
 atomics increment's under Z3.
 
 The `Box<dyn Trait>` increment (item 30 below), same `oracle/adapt_kani.py`
-(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla not
-built), 60 s and 6 GB each, 3 at a time; master (`0fabcb151`, before single-threaded
-atomics merged) against this PR, with only the driver library
-swapped; not re-measured with atomics, range loops or drop glue merged:
+(Kani checkout `4343409`: 791 harnesses, 317 files dropped), Bitwuzla, 60 s
+and 6 GB each, 3 at a time; master (`1e4f844d0`, atomics, range loops and
+drop glue merged) against this PR, with only the driver library swapped:
 
 | Outcome (per harness) | master | this PR |
 |---|---|---|
-| verdict matches Kani | 94 (11.9%) | 101 (12.8%) |
+| verdict matches Kani | 108 (13.7%) | 116 (14.7%) |
 | verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
 | resource-limited | 7 (0.9%) | 7 (0.9%) |
-| rejected by the frontend | 177 (22.4%) | 170 (21.5%) |
+| rejected by the frontend | 163 (20.6%) | 155 (19.6%) |
 | rejected by rustc | 505 (63.8%) | 505 (63.8%) |
 
 New matches: `DynTrait/{boxed_trait,boxed_trait_fail,object_safe_trait,
-vtable_duplicate_fields,vtable_duplicate_field_override}` and
-`FatPointers/{boxtrait,boxtrait_fail}`. No other harness changes outcome.
-The 10 frontend-rejected files that still name `Box<dyn` stop at core/std
-traits (`Fn`/`FnMut`/`FnOnce` 5, `Error` 1, `Future` 1, `io::Write` 1) or at
-other constructs (`DynTrait/unsized_cast`, `Projection/slice_dyn_projection`).
+vtable_duplicate_fields,vtable_duplicate_field_override}`,
+`FatPointers/{boxtrait,boxtrait_fail}` and
+`Projection/slice_dyn_projection/check_slice_boxed`. No other harness
+changes outcome. The other `Box<dyn` harnesses stop at core/std traits
+(`Fn`/`FnMut`/`FnOnce`, `Error`, `Future`, `io::Write`) or at
+`DynTrait/unsized_cast`.
 
 ## Verdict oracle
 
@@ -976,7 +976,8 @@ changed line were each reported as disagreements.
     glue is rejected at the coercion. No IREP2 extension. Fixtures 242/242
     under Z3 (Bitwuzla not built: CaDiCaL download refused). New verdict
     fixtures: native 5/5 agree, Kani 4/4 agree (Kani has no leak check).
-    Kani suite matches rise from 94 to 101 of 791.
+    Kani suite matches rise from 108 to 116 of 791 (re-measured after
+    merging atomics, range loops and drop glue; 94 to 101 before them).
 
 ## Open limitations
 
