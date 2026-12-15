@@ -8,7 +8,8 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
-locks on a local or `__thread` mutex, recursive mutexes,
+locks on a local or `__thread` mutex and on a mutex reached through a pointer,
+recursive mutexes,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -620,11 +621,10 @@ that symex renames in its own thread order (`partial_order_detach*`,
 
 A lock may name a local or `__thread` mutex, or an element or field of a
 local. Its events name the variable's level-1 instance, so each call, each
-declaration in a loop and each thread has a mutex of its own. A mutex
-reached through a pointer is still rejected (`partial_order_local_mutex*`,
-`partial_order_thread_local_mutex*`,
+declaration in a loop and each thread has a mutex of its own
+(`partial_order_local_mutex*`, `partial_order_thread_local_mutex*`,
 `partial_order_cond_local_mutex*`, `partial_order_cond_timedwait_local_mutex*`,
-`partial_order_deadlock_local_mutex*`, `partial_order_reject_mutex_pointer`).
+`partial_order_deadlock_local_mutex*`).
 Of the 14 `unreach-call` and `no-data-race` tasks in sv-benchmarks
 `eb5dbd4` that the scope check rejected for a mutex that is not a global
 (21 runs, Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`, 60 s), one
@@ -632,6 +632,16 @@ enters scope:
 `pthread-race-patterns/mutex-local-mutex-race`, whose race `--partial-order`
 reports in 0.6 s and the default does not find in 60 s. The other 13 reach
 their mutex through a pointer.
+
+A lock on a mutex reached through a pointer, as `pthread_mutex_lock(&p->m)`,
+is one event per target the dereference of the pointer chooses, under the
+condition that the pointer names it. A thread argument may point to a local
+struct with mutex fields (`partial_order_mutex_pointer_*`,
+`partial_order_deadlock_mutex_pointer*`). None of the 28 tasks in
+sv-benchmarks `eb5dbd4` that lock through a pointer enters scope yet
+(Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`): 21 stop at a global
+pointer assigned other than a global's address, the 6 `pthread-divine`
+barrier tasks at a thread argument, and one at a mutex kind.
 
 A mutex, spinlock or rwlock may be an element of a global array. Each
 element is a lock object of its own; a lock at a symbolic index is one

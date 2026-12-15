@@ -9,6 +9,5 @@ regression/esbmc-unix/partial_order_local_mutex_fail
 regression/esbmc-unix/partial_order_local_mutex_loop_fail
 regression/esbmc-unix/partial_order_local_mutex_threads
 regression/esbmc-unix/partial_order_local_mutex_threads_fail
-regression/esbmc-unix/partial_order_reject_mutex_pointer
 regression/esbmc-unix/partial_order_thread_local_mutex
 regression/esbmc-unix/partial_order_thread_local_mutex_fail

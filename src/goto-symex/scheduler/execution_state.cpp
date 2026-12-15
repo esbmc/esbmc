@@ -2491,19 +2491,45 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::mutex_targets(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (!is_if2t(obj))
+    return mutex_parts(obj, cond, parts);
+  const if2t &choice = to_if2t(obj);
+  expr2tc taken = choice.cond;
+  cur_state->rename(taken);
+  expr2tc other = and2tc(cond, not2tc(taken));
+  taken = and2tc(cond, taken);
+  simplify(taken);
+  simplify(other);
+  return mutex_targets(choice.true_value, taken, parts) &&
+         mutex_targets(choice.false_value, other, parts);
+}
+
 std::vector<std::pair<expr2tc, expr2tc>>
 execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
-  cur_state->rename(mutex);
-  simplify(mutex);
+  // A pointer to a mutex is one lock object per target its dereference
+  // chooses, under the condition that the pointer names it.
+  expr2tc obj = is_address_of2t(mutex)
+                  ? to_address_of2t(mutex).ptr_obj
+                  : dereference2tc(to_pointer_type(mutex->type).subtype, mutex);
+  if (has_dereference(obj))
+    dereference(obj, dereferencet::READ);
+  expr2tc address = address_of2tc(obj->type, obj);
+  cur_state->rename(address);
+  simplify(address);
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    !is_address_of2t(mutex) ||
-    !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
+    !is_address_of2t(address) ||
+    !mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a variable known during "
-      "symbolic execution, at {}",
+      "--partial-order needs a mutex that is a variable or a pointer to "
+      "variables, at {}",
       location.as_string());
     abort();
   }

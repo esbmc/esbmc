@@ -100,14 +100,6 @@ bool is_supported_thread_call(const std::string &name)
          name.starts_with("pthread_barrierattr_");
 }
 
-bool is_rwlock_lock(const std::string &name)
-{
-  return name.starts_with("pthread_rwlock_rdlock") ||
-         name.starts_with("pthread_rwlock_wrlock") ||
-         name == "pthread_rwlock_tryrdlock" ||
-         name == "pthread_rwlock_trywrlock";
-}
-
 /// The pthread call a C11 <threads.h> call's operational model makes, which
 /// symex turns into events; empty if \p name is not one.
 std::string pthread_counterpart(const std::string &name)
@@ -267,7 +259,7 @@ expr2tc shared_local_of(const namespacet &ns, const expr2tc &arg)
   if (!is_address_of2t(a))
     return expr2tc();
   const expr2tc obj = root_of_part(to_address_of2t(a).ptr_obj);
-  if (!is_symbol2t(obj) || !is_partial_order_type(obj->type))
+  if (!is_symbol2t(obj) || !is_partial_order_type(obj->type, true))
     return expr2tc();
   const symbolt *symbol = ns.lookup(to_symbol2t(obj).thename);
   return symbol && !symbol->static_lifetime ? obj : expr2tc();
@@ -507,37 +499,11 @@ private:
     return it != functions->function_map.end() && it->second.body_available;
   }
 
-  /// A lock event names its mutex by the global it is, or by the level-1
-  /// instance of the local it is.
-  bool check_mutex_arg(
-    const std::string &name,
-    const code_function_call2t &call) const
-  {
-    const bool wait =
-      name.starts_with("pthread_cond_wait") || name == "pthread_cond_timedwait";
-    if (
-      !wait && !name.starts_with("pthread_mutex_lock") &&
-      !name.starts_with("pthread_mutex_unlock") &&
-      name != "pthread_mutex_trylock" &&
-      !name.starts_with("pthread_spin_lock") && name != "pthread_spin_unlock" &&
-      name != "pthread_spin_trylock" && !is_rwlock_lock(name) &&
-      name != "pthread_rwlock_unlock")
-      return true;
-    const expr2tc &m = call.operands.at(wait ? 1 : 0);
-    if (
-      is_address_of2t(m) &&
-      !is_symbol2t(root_of_part(to_address_of2t(m).ptr_obj)))
-      return reject("a mutex reached through a pointer");
-    return true;
-  }
-
   bool check_thread_args(
     const std::string &name,
     const code_function_call2t &call) const
   {
     const bool create = name == "pthread_create";
-    if (!check_mutex_arg(name, call))
-      return false;
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
