@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust atomic operation at .*core/src/sync/atomic\.rs:.* in core code called at .*main\.rs:7:13:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
