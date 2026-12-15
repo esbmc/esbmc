@@ -320,7 +320,7 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
   exprt count_expr;
 
   auto get_repeat_count = [this](const exprt &e) -> std::optional<long long> {
-    if (e.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(e.type())))
     {
       if (e.is_constant())
         return e.is_true() ? 1 : 0;
@@ -330,7 +330,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
           to_symbol_expr(e).get_identifier().as_string());
         if (sym && sym->get_value().is_constant())
         {
-          if (sym->get_value().type().is_bool())
+          if (
+            is_bool_type(
+              python_expr::scalar_probe_type(sym->get_value().type())))
             return sym->get_value().is_true() ? 1 : 0;
           BigInt val;
           if (!to_integer(sym->get_value(), val))
