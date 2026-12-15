@@ -15,7 +15,8 @@ limitations.
 | `char` methods whose core MIR panics with a formatted message (`to_digit`, `from_digit`), Unicode tables (`is_alphabetic`, `to_uppercase`), `&str`, `String` | none | rejected | `unsupported_char_to_digit` | `unsupported Rust local type` at the `fmt::Arguments` local in core |
 | `i128`, `u128`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
-| float methods with exact IEEE 754 results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign` and the core methods built on them | in progress (this PR) | in progress (this PR) | | |
+| float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
+| float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified), `to_bits`/`from_bits`/`is_sign_negative` (a NaN's bits do not survive the SMT float sort) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
 | float `%` | none | rejected | `unsupported_float_rem` | `unsupported Rust floating-point remainder`: MIR's `%` is fmod, and `ieee_rem2t` is IEEE remainder |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
 | `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
@@ -420,6 +421,29 @@ and `FunctionCall/FnPtr` are rejected by rustc after adaptation (`kani::cover`,
 recorded 55 under Bitwuzla on the same 791 harnesses; the two runs differ in
 solver and Kani checkout date, and this run compares like with like.
 
+The exact float methods increment (item 22 below), same `oracle/adapt_kani.py`
+(791 harnesses, 317 files dropped), Bitwuzla, 60 s and 6 GB each; master
+(`b153bfd79`, `char` merged) against this PR, with only the driver library
+swapped between the two runs (the PR's C++ side accepts both):
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 78 (9.9%) | 82 (10.4%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 193 (24.4%) | 189 (23.9%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Intrinsics/Math/Arith/sqrt/{verify_sqrt32,verify_sqrt64}` and
+`Intrinsics/Math/Arith/fma/{verify_fma_32,verify_fma_64}`. The other 20
+`Intrinsics/Math` harnesses (`sin`, `cos`, `exp`, `exp2`, `ln`, `log2`,
+`log10`, `powi`, `powf`) stay rejected at their intrinsics: Rust does not
+specify those results. Root causes of the 193 master rejections, from the
+rejected local's type or callee: `Vec` 20, raw pointers 16, `Box` 18,
+`fmt::Arguments` 12 and `&str` 12 (both in open PRs), atomics 11, float math
+intrinsics 25 (4 now lowered), `String` 5, range `for` loops and other
+`UbChecks` users 1 (most range loops also need other features first).
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -621,6 +645,17 @@ changed line were each reported as disagreements.
     oracle gains a `char` domain); Bitwuzla and Kani not run (see the PR).
     Kani suite not re-measured.
 
+22. Exact float methods: std's inherent `f32`/`f64` methods are lowered from
+    their MIR, as core's are, and core's `fabs`, `sqrt`, `fma`, `floor`,
+    `ceil`, `trunc`, `round`, `round_ties_even` and `copysign` intrinsics
+    become `abs2t`, `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with the
+    matching `ieee_floatt` mode and a `signbit2t` select. No IREP2 extension.
+    The 12 new verdict fixtures agree with native execution (12/12, Bitwuzla
+    and Z3 counterexamples) and 10/12 with Kani 0.68.0: Kani fails
+    `float_sqrt_pass` on "NaN on division" inside its own sqrt model and
+    proves `float_sqrt_fail`, whose counterexample (`x = 1.0000001`, sqrt
+    rounds to 1.0) native execution confirms.
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -639,9 +674,14 @@ changed line were each reported as disagreements.
   methods that reach a formatted panic in core (`to_digit`) or Unicode
   tables are rejected, and `&str`/`String` remain unsupported.
   `Ord::clamp` is rejected at its formatted `assert!` (`unsupported_ord_clamp`). Float
-  methods (`abs`, `sqrt`, `is_nan`, `to_bits`) are library calls and are
-  rejected. A NaN's bit pattern is unspecified in ESBMC, which matters only
-  once `to_bits` or a transmute is supported.
+  methods without an exactly specified result (`sin`, `exp`, `powi`, ...),
+  `min`/`max` and `to_bits` are rejected. A NaN's bit pattern is unspecified
+  in ESBMC, which matters once `to_bits` or a transmute is supported.
+- `for` loops over integer ranges stop at core's `UbChecks` operand
+  (`Range::next` reaches `assert_unsafe_precondition!`). Lowering it to
+  `RuntimeChecks::value` (true in a debug session) moves the rejection to the
+  `&str` message local of `precondition_check` and its `panic_nounwind_fmt`
+  call, which the `&str` and formatted-panic increments address.
 - Enum comparison through `PartialEq`, `Option`/`Result`
   library methods, unions and nondet enums are rejected. MIR `unreachable`
   asserts false; if a havoc ever produced an invalid discriminant (none does
