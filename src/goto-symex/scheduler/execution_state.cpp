@@ -1209,6 +1209,7 @@ void partial_order_reads(
   {
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
+    walk(call.function);
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1465,7 +1466,8 @@ static bool is_heap_object(const expr2tc &e)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global or a heap object.
+/// if \p object is not null, part of a shared global, a heap object or a
+/// function. The scope check admits only user functions.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
@@ -1476,7 +1478,8 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
     return symbol2tc(type, "NULL");
   if (
     !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object))
+    !is_heap_object(d.object) &&
+    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
   const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);

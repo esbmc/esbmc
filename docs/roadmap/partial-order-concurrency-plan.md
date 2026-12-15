@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-14):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-15):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -21,7 +21,7 @@ and through thread arguments that point to a function's locals, parameters or he
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, semaphores, barriers and the scheduler intrinsics phase 1
-lists, and calls through local function pointers, without assumptions, and checks data races on scalars and on the
+lists, and calls through local and global function pointers, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
 counterexamples list steps in the order the solver's clocks give them, and its
@@ -50,7 +50,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-14.
+**Last updated:** 2026-12-15.
 
 ## 1. Goal
 
@@ -199,14 +199,20 @@ a direct call. Taking the address of a function without a user body, such as
 `pthread_mutex_lock`, is rejected, since symex records a sync call's events by
 the callee's name (`partial_order_function_pointer*`,
 `partial_order_race_function_pointer*`,
-`partial_order_reject_function_pointer_lock`). A global function pointer is
-still rejected as a global pointer assigned other than a global's address.
-Of the 32 `unreach-call` and `no-data-race` tasks in sv-benchmarks
-`eb5dbd4` that the scope check rejected for such a call, 4 enter scope
-(Z3 4.13.3, `--unwind 3 --no-unwinding-assertions`, 120 s); both modes
+`partial_order_reject_function_pointer_lock`). Of the 32 `unreach-call` and
+`no-data-race` tasks in sv-benchmarks `eb5dbd4` that the scope check
+rejected for such a call, 4 enter scope (Z3 4.13.3, `--unwind 3
+--no-unwinding-assertions`, 120 s); both modes
 agree where both decide, and `--partial-order` decides in at most 1.9 s the
 3 runs the default times out on. The other 28 stop later: 22 at a global
 that is not a scalar or an array or struct of them, 6 at a global pointer.
+
+A global function pointer is an event object, as any global pointer is: a
+call through it reads it as an event, so it may see every user function a
+thread assigns it, and runs each as above. Its initialiser may not name a
+function without a user body (`partial_order_global_function_pointer*`,
+`partial_order_race_global_function_pointer*`,
+`partial_order_reject_global_function_pointer_lock`).
 
 ### Phase 2 — properties (3–4 weeks)
 
