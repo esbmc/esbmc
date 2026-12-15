@@ -141,20 +141,6 @@ void contextt::foreach_operand_impl(symbol_delegate &expr)
     expr(const_cast<symbolt &>(*it));
 }
 
-void contextt::foreach_operand_impl_in_order_const(
-  const_symbol_delegate &expr) const
-{
-  for (const symbolt &symbol : symbols.get<by_order>())
-    expr(symbol);
-}
-
-void contextt::foreach_operand_impl_in_order(symbol_delegate &expr)
-{
-  auto &order = symbols.get<by_order>();
-  for (auto it = order.begin(); it != order.end(); ++it)
-    expr(const_cast<symbolt &>(*it));
-}
-
 symbolt *contextt::move_symbol_to_context(symbolt &symbol)
 {
   symbolt *s = find_symbol(symbol.id);
