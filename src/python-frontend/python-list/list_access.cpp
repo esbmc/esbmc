@@ -7,12 +7,6 @@
 using namespace python_expr;
 using namespace python_list_detail;
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 // index < 0 ? len + index : index, in a signed type. Unsigned, a negative
 // index wraps to the right position only under bit-vector encoding: under
 // integer encoding len + (size_t)-1 is len + 2^64 - 1 (#10481).
