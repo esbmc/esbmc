@@ -10,7 +10,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
-`sem_getvalue`,
+`sem_getvalue`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -650,6 +650,14 @@ cancels (`partial_order_reject_cancel`,
 `partial_order_reject_key_destructor_cancel`). On `partial_order_cancel_join_fail` the
 default reports no violation, since its join model ends a cancelled thread
 inside its own atomic section; `--partial-order` finds it.
+
+`pthread_cleanup_push` and `pthread_cleanup_pop` run their operational
+model, whose handler stack has slots only their thread reads. Its flag that a
+pop asserts is set by any thread's push, so a pop must follow a push in its
+own function, as POSIX pairs them in one lexical scope, and a handler is
+rejected if the program calls `pthread_exit` or `pthread_cancel`, where
+symex ends the thread without running it (`partial_order_cleanup*`,
+`partial_order_reject_cleanup_*`).
 
 A lock may name a local or `__thread` mutex, or an element or field of a
 local. Its events name the variable's level-1 instance, so each call, each

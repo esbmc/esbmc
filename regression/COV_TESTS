@@ -3416,3 +3416,11 @@ regression/esbmc-unix/partial_order_thread_specific_late_fail
 regression/esbmc-unix/partial_order_c11_tss
 regression/esbmc-unix/partial_order_c11_tss_fail
 regression/esbmc-unix/partial_order_reject_c11_tss_create_thread
+regression/esbmc-unix/partial_order_cleanup
+regression/esbmc-unix/partial_order_cleanup_fail
+regression/esbmc-unix/partial_order_cleanup_nested
+regression/esbmc-unix/partial_order_cleanup_nested_fail
+regression/esbmc-unix/partial_order_cleanup_unlock
+regression/esbmc-unix/partial_order_cleanup_unlock_fail
+regression/esbmc-unix/partial_order_reject_cleanup_exit
+regression/esbmc-unix/partial_order_reject_cleanup_unpaired
