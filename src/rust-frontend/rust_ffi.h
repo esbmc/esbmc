@@ -94,7 +94,11 @@ enum class rust_opt : uint32_t
   mul_add = 48,
   // Rounds to an integer in the ieee_floatt::rounding_modet the variant holds.
   round_to_integral = 49,
-  copysign = 50
+  copysign = 50,
+  // Allocates the object the pointer dst points to and moves arg into it.
+  box_new = 51,
+  // Frees the object the pointer arg points to.
+  free_ = 52
 };
 
 template <typename T>

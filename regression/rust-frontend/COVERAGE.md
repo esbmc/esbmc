@@ -34,7 +34,8 @@ limitations.
 | dropping a value with drop glue, polymorphic recursion | none | rejected | `unsupported_generic_drop`, `unsupported_generic_recursion` | `unsupported Rust terminator` / `polymorphic recursion`: a new instance of a fn already on its own discovery chain is rejected, which also rejects finite cases such as `f::<i32>` calling `f::<u8>` |
 | diverging user calls (`-> !`) | none | rejected | `unsupported_diverging_call` | |
 | `&T`, `&mut T` to scalars, nested (`&&T`), as locals, parameters and results | `pointer_type2t`; `address_of2t` for a borrow, `dereference2t` per `*` | supported | `ref_*` | safe Rust guarantees the pointee is live and unaliased by writers, so no lifetime model is needed; symex still emits its dereference checks, which pass; `c:@__ESBMC_alloc`, `__ESBMC_is_dynamic`, `__ESBMC_alloc_size` are declared because k-induction havocs references (`ref_loop_kinduction_*`) |
-| raw pointers, `unsafe` | none | rejected | `unsupported_raw_pointer` | `--forbid=unsafe_code`; `*const T`/`*mut T` locals are `unsupported Rust local type` |
+| thin raw pointers (`*const T`, `*mut T` to sized `T`) as locals and fields; casts between them (`PtrToPtr`) and transmutes to `usize` | `pointer_type2t`, as a reference; casts are `typecast2t` (to `usize`: the object's address) | supported | `box_*` | safe code gets one only from rustc's lowering of a `Box` dereference (or core code): creating one (`&raw const`, `as *const`), comparing two, and raw pointer constants are rejected; `NonNull`'s pattern type `*const T is !null` is its base type |
+| raw pointer creation, comparison and constants, `unsafe` | none | rejected | `unsupported_raw_pointer`, `unsupported_raw_pointer_compare`, `unsupported_raw_pointer_constant` | `--forbid=unsafe_code`; `unsupported Rust expression` / `raw pointer operation` / `constant`: Rust compares addresses, which ESBMC's object and offset model does not give across objects |
 | tuples, structs (generic ones monomorphised), nesting, references to and in them | `struct_type2t` (tuple fields named `0`, `1`, ...), `constant_struct2t` for a literal, `member2t` per field projection | supported | `struct_*`, `tuple_overflow_fail` | fields are typed from the type table, so a literal is checked field by field; a struct whose field type is an unnormalised associated type is rejected; recursive types are rejected |
 | fixed-size arrays `[T; N]` of any supported type, nested, in structs, behind references, as parameters and results | `array_type2t` with a `size_type2()` length, `constant_array2t` for `[a, b]`, `constant_array_of2t` for `[x; N]`, `index2t` per `a[i]` and array-pattern element | supported | `array_*` | rustc's `i < N` bounds assert is lowered (`index out of bounds`), and ESBMC's own bounds check follows it; arrays are values, so a callee's writes stay in its copy (`array_param_copy_fail`) |
 | slices `&[T]`/`&mut [T]` borrowed from arrays (unsize coercion), as locals, parameters and results; `.len()` (also on arrays), `s[i]`, `&s[i]`, reborrows, slice patterns (`[x, .., y]`) | a reference to `[T]` is a `struct_type2t` `{data: pointer_type2t(T), len: size_type2()}`; unsize builds `constant_struct2t{&a[0], N}`; `s[i]` is `dereference2t(add2t(data, i))`; `PtrMetadata` and `<[T]>::len` read `member2t` `len`; a constant index from the end is `len - k` | supported | `slice_*` | rustc's `i < len` assert is lowered, and ESBMC's own pointer bounds check on `data + i` follows it, against the borrowed array; writes through `&mut [T]` reach the array (`slice_write_fail`); raw slice pointers are accepted only as rustc's fake borrow for `PtrMetadata`, `&raw const *s` is rejected (`unsupported_raw_slice_pointer`) |
@@ -54,7 +55,9 @@ limitations.
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
 | `Ord::clamp` | none | rejected | `unsupported_ord_clamp` | core's MIR for it inlines the `fmt::Argument` constructors of its formatted `assert!`: `unsupported Rust local type` at `fmt::rt::ArgumentType` in core |
 | std/alloc calls, core functions without exported MIR, other intrinsics (`ctpop`, `rotate_left`, `black_box`, ...), `assume(UbChecks)` | none | rejected | `unsupported_slice` | `unsupported Rust call` / `statement`; a rejection inside core names the crate's call (`in core code called at main.rs:5:...`) |
-| heap (`Box`, `Vec`), drops | none | rejected | | |
+| `Box<T>` for sized `T` without drop glue: `Box::new`, dereference reads and writes (also through `&Box`/`&mut Box`), moving the value out, boxes as parameters, results and in loops and recursion, drop | `Box<T>` is its struct (`Unique` → `NonNull` → `*const T`); `Box::new(x)` is a call of a bodiless `malloc` with `sizeof2t` of `T` (GOTO conversion's C allocation: one dynamic object of type `T`), `code_assume2t(p != NULL)` and an assignment to `dereference2t(p)`; rustc's dereference transmutes `NonNull<T>` to `*const T`, lowered as `member2t` of its field; dropping the box is `code_free2t` of its pointer; rustc's null and alignment checks before the dereference are lowered as assertions | supported | `box_*` | allocation failure is not modelled: `Box::new` aborts natively and its pointer is assumed non-null; drops free each box exactly once (rustc's drop elaboration), checked by `--memory-leak-check` (`box_leak_pass`, `box_leak_fail`); two boxes are distinct objects (`box_alias_fail`); dynamic objects are aligned, so the alignment assertions hold |
+| `Box<dyn Trait>`, `Box<[T]>`, boxes of types with drop glue (`Box<Box<T>>`, `Option<Box<T>>`, structs holding a box), `vec![]` (`Box<MaybeUninit<[T; N]>>`) | none | rejected | `unsupported_box_dyn`, `unsupported_box_slice`, `unsupported_box_box` | `unsupported Rust local type` (`*const dyn Trait`) / `unsize coercion` / `terminator` (drop with drop glue) |
+| `Vec`, other drops with drop glue | none | rejected | | |
 | atomics, threads | none | rejected | | |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to statics and `dyn` are rejected (`unsupported_ref_constant`, `unsupported_ref_in_constant`) |
@@ -502,6 +505,38 @@ rejected local's type or callee: `Vec` 20, raw pointers 16, `Box` 18,
 intrinsics 25 (4 now lowered), `String` 5, range `for` loops and other
 `UbChecks` users 1 (most range loops also need other features first).
 
+The `Box<T>` increment (item 25 below), same `oracle/adapt_kani.py` (Kani
+checkout `4343409`: 791 harnesses, 317 files dropped), Z3 (Bitwuzla could
+not be built in this run: its CaDiCaL download was refused), 60 s and 6 GB
+each, 3 at a time; master (`d44c0f078`, `&str` merged) against this PR, with
+only the driver library swapped; not re-measured with exact float
+methods merged:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 85 (10.7%) | 87 (11.0%) |
+| verdict differs (see the core-calls and constant references increments) | 8 (1.0%) | 8 (1.0%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 186 (23.5%) | 184 (23.3%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+New matches: `Uninit/box-new-valid-value/{box_new_u32,box_new_struct}`. No
+other harness changes outcome. Of the four harnesses master rejected at a
+`Box<T>` local, the other two (`DynTrait/boxed_trait{,_fail}`) now stop at
+`Box<dyn Shape>`; `vec![]` now stops at alloc's `Box<MaybeUninit<[T; N]>>`.
+What master's 186 frontend rejections stop at (the rejected local's type or
+the callee, printed by a scratch driver): float std methods 25 (claimed by
+#12107), raw pointers 23, `Vec` 21, atomics/`Arc`/`Mutex`/`Rc`/cells 19,
+other local types 18, `Box<dyn>` 16, `String`/`Chars` 13, other library
+calls 6, subslice places 6, constants 6, other `dyn` 5, `println!` 5, slice
+iterators 4, `Box<T>` 4, unsize coercions 4, float `%` 3, the rest 1-2 each.
+This PR's 184: library calls 29 (`vec![]`, `format!`, `ToOwned`, ...), float
+std methods 25, `Box<dyn>` 18, atomics/cells 17, other local types 17,
+`println!`/`format!` 7, `Box<MaybeUninit>` 7, other `dyn` 5, raw pointers 2
+(`NonNull<fmt::rt::Argument>`, an `extern "C"` fn pointer); the raw pointer
+locals of the other 21 are now accepted and those harnesses stop at a
+raw-pointer expression (`&raw const`, `ptr::null`) or a library call.
+
 ## Verdict oracle
 
 `oracle/run_oracle.py` checks every fixture whose `test.desc` expects
@@ -522,10 +557,12 @@ A `char` takes the ends of the scalar range, of the surrogate gap and of the
 1-, 2- and 3-byte UTF-8 ranges, and every integer or char literal of the
 source with its neighbours; random chars are redrawn until they are scalar
 values.
-No run may panic, and at least one must satisfy every `assume`. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
+No run may panic, and at least one must satisfy every `assume`. A fixture verified with `--memory-leak-check` is built with
+`-Zsanitizer=leak`: ESBMC's `forgotten memory` must be a LeakSanitizer report on
+the replayed inputs, and no run of a passing one may leak. `--kani` verifies a mechanical Kani copy (`kani::any::<T>()`,
 `kani::assume`, `#[kani::proof]` plus `#[kani::unwind(N)]` from
 `KANI_UNWIND`: 101 for `scalar_loop_*`, 11 for `ref_loop_kinduction_*`, 12
-for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`). Kani 0.68.0 (CBMC 6.11.0,
+for `recursion_pass`, 7 for `recursion_fail`, 10 for `generic_bound_*`, 5 for `box_recursion_pass`). Kani 0.68.0 (CBMC 6.11.0,
 its own nightly-2026-08-21).
 
 Master at `bdaf9cc677` (89 fixtures):
@@ -740,6 +777,19 @@ changed line were each reported as disagreements.
     proves `float_sqrt_fail`, whose counterexample (`x = 1.0000001`, sqrt
     rounds to 1.0) native execution confirms.
 
+25. `Box<T>`: thin raw pointers are pointer types, `NonNull`'s pattern type
+    its base, and `Box<T>` its own struct; `Box::new` is a call of a bodiless
+    `malloc` measured by `sizeof2t`, which GOTO conversion lowers to a typed
+    dynamic object, then an assumed non-null pointer and a store; dropping a
+    box of a type without drop glue frees it; rustc's null and alignment
+    checks before the dereference are lowered. Raw pointer comparisons and
+    constants are rejected. No IREP2 change. The 8 new verdict fixtures agree
+    with native execution (8/8, Z3 counterexamples; `box_leak_*` through
+    LeakSanitizer, which the oracle now runs for `--memory-leak-check`
+    fixtures) and with Kani 0.68.0 (7/7; Kani has no leak check, so
+    `box_leak_fail` is not given to it); Bitwuzla not run. Kani suite
+    matches rise from 85 to 87 of 791.
+
 ## Open limitations
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
@@ -810,6 +860,14 @@ changed line were each reported as disagreements.
   consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
   bodies whose exported MIR inlines the `fmt::Argument` constructors
   (`Ord::clamp`) are rejected.
+- `Box<T>` covers only `T` without drop glue and the global allocator;
+  `Box<dyn Trait>`, `Box<[T]>`, `vec![]` and drops with drop glue are
+  rejected. Allocation failure is assumed away (natively `Box::new` aborts;
+  Kani does the same). A box of a zero-sized type is allocated as a 1-byte
+  (`()`) or empty object, where Rust allocates nothing, so a forgotten
+  zero-sized box is a false `forgotten memory` failure under
+  `--memory-leak-check`; an over-aligned `T` (`#[repr(align(64))]`) gets
+  ESBMC's unpadded size, which safe code cannot observe.
 - `--symbol-table-only` is rejected for Rust, so lowered symbols are checked
   through `--goto-functions-only` only.
 - The shift-amount mask is unreachable while rustc emits the shift assert;
