@@ -101,7 +101,9 @@ enum class rust_opt : uint32_t
   free_ = 52,
   // Whether the slices arg and args[0] of scalars are equal; args[1] is a
   // usize local for the loop index.
-  slice_eq = 53
+  slice_eq = 53,
+  // As a statement: lhs if operands[0] holds, otherwise rhs.
+  select = 54
 };
 
 template <typename T>

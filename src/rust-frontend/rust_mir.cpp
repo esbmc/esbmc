@@ -877,9 +877,20 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cast:
   {
     const rust_typet to = this->kind(destination);
-    // The driver casts a thin raw pointer only to another or to its address.
+    // The driver casts a thin raw pointer only to another or to its address,
+    // and a raw slice pointer only to the thin pointer to its data.
     if (is_pointer_type(lhs))
       return {typecast2tc(types[destination], lhs), to};
+    if (kind == reference && is_struct_type(lhs))
+    {
+      const auto &slice = to_struct_type(lhs->type);
+      if (slice.member_names.front() != "data")
+        invalid("unsupported cast");
+      return {
+        typecast2tc(
+          types[destination], member2tc(slice.members.front(), lhs, "data")),
+        to};
+    }
     if (!is_scalar(kind) || !(is_integer(to) || is_float(to)))
       invalid("unsupported cast");
     return {cast(type(to), lhs), to};
@@ -894,6 +905,21 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return unary(value.op, lhs, kind);
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
+  case rust_opt::select:
+  {
+    validate_slice(value.operands);
+    if (value.operands.size != 1 || kind != rhs_kind || lhs->type != rhs->type)
+      break;
+    const auto [condition, condition_kind] = operand(value.operands.data[0]);
+    if (condition_kind != boolean)
+      break;
+    return {if2tc(lhs->type, condition, lhs, rhs), kind};
+  }
+  // A spurious failure of a weak compare-exchange.
+  case rust_opt::nondet:
+    if (this->kind(destination) != boolean)
+      break;
+    return {gen_nondet(get_bool_type()), boolean};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -974,6 +1000,18 @@ expr2tc saturation(rust_opt op, const expr2tc &rhs, bool is_signed)
 
 void convertert::statement(const rust_statementt &object)
 {
+  // `intrinsics::assume`: a false condition is undefined behaviour.
+  if (object.op == rust_opt::assume)
+  {
+    const auto [condition, condition_kind] = operand(object.lhs);
+    if (condition_kind != rust_typet::boolean)
+      invalid("condition must be bool");
+    auto check = location(object.line);
+    check.comment("assumption of intrinsics::assume violated");
+    body.push_back(code_assert2tc(condition, check));
+    body.push_back(code_assume2tc(condition, location(object.line)));
+    return;
+  }
   const auto [dst, dst_type] = place(object.dst);
   const rust_typet dst_kind = kind(dst_type);
   const auto loc = location(object.line);
