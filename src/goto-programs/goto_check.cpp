@@ -597,6 +597,22 @@ void goto_checkt::input_overflow_check_arr(
   }
 }
 
+/* The member or array row a scanf argument points into, whose type, not its
+ * variable's, bounds what the conversion may write. Nil when the argument
+ * points at a whole variable or an element of a one-dimensional one. */
+static expr2tc scanf_sub_object(const expr2tc &arg)
+{
+  expr2tc e = arg;
+  while (is_typecast2t(e))
+    e = to_typecast2t(e).from;
+  if (!is_address_of2t(e))
+    return expr2tc();
+  expr2tc obj = to_address_of2t(e).ptr_obj;
+  if (is_index2t(obj))
+    obj = to_index2t(obj).source_value;
+  return is_member2t(obj) || is_index2t(obj) ? obj : expr2tc();
+}
+
 void goto_checkt::input_overflow_check(
   const expr2tc &expr,
   const locationt &loc)
@@ -688,10 +704,12 @@ void goto_checkt::input_overflow_check(
 
   // obtain the arguments name list
   std::vector<irep_idt> arg_names;
+  std::vector<expr2tc> sub_objects;
 
   for (long unsigned int i = fmt_idx + 1; i <= number_of_format_args + fmt_idx;
        i++)
   {
+    sub_objects.push_back(scanf_sub_object(func_call.operands[i]));
     expr2tc base_expr = get_base_object(func_call.operands[i]);
     irep_idt arg_name;
 
@@ -753,6 +771,20 @@ void goto_checkt::input_overflow_check(
 
       buf_overflow = true;
       break;
+    }
+
+    if (const expr2tc &sub = sub_objects.at(i); !is_nil_expr(sub))
+    {
+      const type2tc &t = sub->type;
+      const BigInt limit = string2integer(limits.at(i));
+      if (is_array_type(t) && is_constant_int2t(to_array_type(t).array_size))
+        input_overflow_check_arr(
+          to_constant_int2t(to_array_type(t).array_size).value,
+          limit,
+          buf_overflow);
+      else if (is_bv_type(t))
+        input_overflow_check_int(t->get_width(), limit, buf_overflow);
+      continue;
     }
 
     if (type_id == "array")
