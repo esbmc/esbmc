@@ -698,6 +698,13 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
         _ => false,
     }
 }
+// The `&dyn Debug` that `Result::unwrap` and `expect` pass to core's
+// `unwrap_failed`, which only formats it into the panic message.
+fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
+    matches!(t.kind(), ty::Ref(_, inner, _) if matches!(inner.kind(),
+        ty::Dynamic(predicates, ..) if predicates.principal_def_id()
+            .is_some_and(|id| tcx.is_diagnostic_item(rustc_span::sym::Debug, id))))
+}
 // The message a format template encodes (see rustc_ast_lowering's format.rs),
 // each placeholder printed as `{}`.
 fn format_template(mut bytes: &[u8]) -> Option<String> {
@@ -1952,7 +1959,7 @@ fn lower<'tcx>(
     }
     for (i, decl) in body.local_decls.iter().enumerate() {
         // Checked before the type table: `AssertKind` is a representable enum.
-        if panic_metadata(tcx, decl.ty) {
+        if panic_metadata(tcx, decl.ty) || (entry.is_some() && debug_object(tcx, decl.ty)) {
             locals.push((METADATA, None));
             continue;
         }
@@ -2092,6 +2099,11 @@ fn lower<'tcx>(
                         {
                             read(q)
                         }
+                        Rvalue::Cast(
+                            CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                            _,
+                            to,
+                        ) if debug_object(tcx, *to) => Some(None),
                         // The length `from_str` stores in place of arguments.
                         Rvalue::Cast(CastKind::Transmute, o, _)
                             if o.ty(&body.local_decls, tcx) == tcx.types.usize =>
@@ -2581,6 +2593,22 @@ fn lower<'tcx>(
                     {
                         t.op = Op::Panic;
                         message = "called `Option::unwrap()` on a `None` value".into();
+                    }
+                    // Not exported as MIR; they panic with `msg`, followed
+                    // by the error for `unwrap_failed`.
+                    ("core", _, [msg, ..], None)
+                        if matches!(
+                            tcx.def_path(id).to_string_no_crate_verbose().as_str(),
+                            "::result::unwrap_failed" | "::option::expect_failed"
+                        ) =>
+                    {
+                        let text = ctx.constant_str(&msg.node).unwrap_or_else(|| "{}".into());
+                        t.op = Op::Panic;
+                        message = if args.len() == 2 {
+                            format!("{text}: {{}}")
+                        } else {
+                            text
+                        };
                     }
                     ("core", "core::panicking::panic", [arg], None) => {
                         let Some(text) = ctx.constant_str(&arg.node) else {
