@@ -519,11 +519,16 @@ expr2tc convertert::subslice(
 expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
-  if (info.kind == rust_typet::enum_)
-    return variant(value, type);
   validate_slice(value.operands);
-  if (info.kind == rust_typet::reference)
+  switch (info.kind)
+  {
+  case rust_typet::enum_:
+    return variant(value, type);
+  case rust_typet::reference:
     return slice_pointer(value, type);
+  default:
+    break;
+  }
   const bool array = info.kind == rust_typet::array;
   if (
     !(array || is_aggregate(info.kind)) ||
@@ -967,10 +972,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
   // Pointer arithmetic scales by the pointee's size; symex checks the bounds
-  // of the address when it is dereferenced.
+  // of the address when it is dereferenced. The assignment checks that lhs
+  // has the destination's pointer type.
   case rust_opt::offset:
-    if (kind != reference || rhs_kind != rust_typet::u64)
-      break;
     return {add2tc(lhs->type, lhs, rhs), reference};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
