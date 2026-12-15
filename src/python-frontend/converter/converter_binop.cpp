@@ -5916,7 +5916,9 @@ exprt python_converter::int_float_comparison(
   // The exact relation reads each operand twice, so a call is hoisted first;
   // left alone it would be promoted by a rounding cast (`2**53 + 1 == 2.0**53`
   // holds then).
-  if (can_emit_operand_statement() && int_float_pair(lhs, rhs, true))
+  const bool chained =
+    element.contains("comparators") && element["comparators"].size() > 1;
+  if (!chained && can_emit_operand_statement() && int_float_pair(lhs, rhs, true))
   {
     lhs = hoist_side_effecting_operand(lhs, element, "$cmp_lhs$");
     rhs = hoist_side_effecting_operand(rhs, element, "$cmp_rhs$");
