@@ -311,7 +311,7 @@ public:
         continue;
       const bool starts_thread = start_functions.count(name) != 0;
       in_main = name == "c:@F@main";
-      if (!check_cleanup_pairs(fn))
+      if (!check_cleanup_calls(fn))
         return false;
       for (const auto &instruction : fn.body.instructions)
       {
@@ -536,8 +536,6 @@ private:
       name == "pthread_key_create" && calls_exit &&
       !is_null(call.operands.at(1)))
       return reject("a key destructor in a program that calls pthread_exit");
-    if (name == "pthread_cleanup_push" && calls_exit)
-      return reject("a cleanup handler in a program that calls pthread_exit");
     if (name == "pthread_mutexattr_settype" && !is_supported_kind(call))
       return reject("a mutex kind that may be error-checking");
     return true;
@@ -546,7 +544,8 @@ private:
   /// The model's pop asserts a flag that any thread's push sets, and symex
   /// renames it in its own thread order, so each pop must follow a push of
   /// its own function, as POSIX's pairing in one lexical scope ensures.
-  bool check_cleanup_pairs(const goto_functiont &fn) const
+  /// Symex ends a thread at pthread_exit without the model's handler run.
+  bool check_cleanup_calls(const goto_functiont &fn) const
   {
     int pushed = 0;
     for (const auto &instruction : fn.body.instructions)
@@ -555,6 +554,10 @@ private:
         continue;
       const std::string name =
         pthread_name(to_code_function_call2t(instruction.code));
+      if (name == "pthread_cleanup_push" && calls_exit)
+        return reject(
+          "a cleanup handler in a program that calls pthread_exit",
+          &instruction.location);
       if (name == "pthread_cleanup_push")
         ++pushed;
       else if (name == "pthread_cleanup_pop" && --pushed < 0)
