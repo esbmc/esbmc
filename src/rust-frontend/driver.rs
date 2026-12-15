@@ -827,6 +827,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let bytes = value.try_get_slice_bytes_for_diagnostics(self.tcx)?;
         String::from_utf8(bytes.to_vec()).ok()
     }
+    // The first value assigned to a place.
+    fn assigned(&self, p: Place<'tcx>) -> Option<&Rvalue<'tcx>> {
+        self.body
+            .basic_blocks
+            .iter()
+            .flat_map(|bb| &bb.statements)
+            .find_map(|s| match &s.kind {
+                StatementKind::Assign(pair) if pair.0 == p => Some(&pair.1),
+                _ => None,
+            })
+    }
     // The `&str` constant a pointer was derived from, through the
     // temporaries of `str::as_ptr` and its casts.
     fn traced_str(&self, op: &Operand<'tcx>) -> Option<String> {
@@ -835,16 +846,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if !p.projection.is_empty() {
                 return None;
             }
-            let assigned = self
-                .body
-                .basic_blocks
-                .iter()
-                .flat_map(|bb| &bb.statements)
-                .find_map(|s| match &s.kind {
-                    StatementKind::Assign(pair) if pair.0 == p => Some(&pair.1),
-                    _ => None,
-                })?;
-            op = match assigned {
+            op = match self.assigned(p)? {
                 Rvalue::Use(next) | Rvalue::Cast(_, next, _) => next.clone(),
                 Rvalue::RawPtr(_, q) | Rvalue::Ref(_, _, q)
                     if q.projection.as_slice() == [ProjectionElem::Deref] =>
@@ -888,16 +890,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     return format_template(bytes);
                 }
                 Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
-                    let assigned = self
-                        .body
-                        .basic_blocks
-                        .iter()
-                        .flat_map(|bb| &bb.statements)
-                        .find_map(|s| match &s.kind {
-                            StatementKind::Assign(pair) if pair.0 == p => Some(&pair.1),
-                            _ => None,
-                        })?;
-                    op = match assigned {
+                    op = match self.assigned(p)? {
                         Rvalue::Use(next) => next.clone(),
                         Rvalue::Ref(_, _, q)
                             if q.projection.as_slice() == [ProjectionElem::Deref] =>
@@ -1123,6 +1116,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let moves = matches!(name, "atomic_load" | "atomic_store" | "atomic_xchg");
         if !(moves || element.is_integral())
             || ordered && name.starts_with("atomic_u") == element.is_signed()
+        {
+            return Err(error());
+        }
+        // The old value is written to the destination before the operands
+        // are read, so they must not name it.
+        if args
+            .iter()
+            .any(|a| a.node.place().is_some_and(|q| q.local == destination.local))
         {
             return Err(error());
         }

@@ -885,6 +885,15 @@ changed line were each reported as disagreements.
   and `Release` need a weaker model than ESBMC's interleavings. `AtomicPtr`
   compare-exchange and pointer arithmetic, `AtomicU128`/`AtomicI128` and
   atomic statics are rejected.
+- A weak compare-exchange may fail spuriously any number of times, so a
+  retry loop over it (`fetch_update`) has no bound: plain BMC does not
+  terminate and k-induction reports UNKNOWN. An atomic intrinsic whose
+  operand names its own destination local is rejected, because the old
+  value is written before the operands are read.
+- A transmute into a pattern type (`NonNull`'s `*const T is !null`) is a
+  plain store without a range check; only core reaches one, from values
+  its own preconditions already constrain (`str::as_ptr` in
+  `Arguments::from_str`).
 
 - A reference to a field of a tuple or struct mixing widths (`&p.1` for
   `p: (u8, u32)`, or `s[0].1` through a slice) fails ESBMC's alignment check
