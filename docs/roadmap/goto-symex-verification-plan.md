@@ -13222,6 +13222,33 @@ Bitwuzla (not built), SV-COMP, clang-format 23 (not installed, and the file has
 no extension for `git clang-format`), the Mode C proof. Next run: `vector`, else
 WI-4/WI-6.
 
+### M9 (WI-5, sixteenth step) — 2026-12-15, a dereference after `clear()` of a `std::list` or `std::forward_list` was not checked
+
+Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
+`66052c241`. `clear()` reset the pool (`_init()`, `_free = 0`) and left every
+slot's link as it was, so `it = l.begin(); l.clear(); *it` verified
+SUCCESSFUL for both containers. `clear()` now writes `ERASED` to each slot
+below the high-water mark before the reset, so `*` and `->` of an iterator
+taken before it fail. A slot a later insert refills is live again, so an
+iterator that named it reads the new element; that is the refilled-slot case
+the earlier steps also leave open.
+`regression/esbmc-cpp/{list,forward_list}/clear_erased_deref{,_fail}`: with
+the library unchanged both `_fail` tests report SUCCESSFUL; with it they
+report FAILED, and the passing pair (clear, refill, read the head) verifies.
+`ctest -R 'esbmc-cpp/(list|forward_list)/'`: 94 of 94 pass without
+`list_sort_bug`, a THOROUGH test that does not finish in 120 s either way (it
+does not call `clear()`). The 38 tests outside those suites that include
+`<list>` or `<forward_list>`: 36 pass; `github_3387_containers_c++03` and the
+THOROUGH `template_sort_string_bug` run past the cap, and the former also does
+not finish in 200 s with the library reverted. Probed on the same build and
+still SUCCESSFUL after `clear()`: `unordered_set` and `unordered_map` (they
+reset `size_`, `erased_` and `dead_` and keep no per-slot mark). `deque`, `set`
+and `map` already fail. Not done: `unordered_*` after `clear()`, `vector` (its
+iterator is `T *`; a `push_back` that reallocates is already reported as an
+invalidated dynamic object, but `erase`, `pop_back` and `clear` need an
+iterator class), Bitwuzla (not built), SV-COMP. Next run: `unordered_set` and
+`unordered_map` after `clear()`, else WI-4/WI-6.
+
 ### M9 (WI-5, seventeenth step) — 2026-12-15, `std::vector` probed; its iterator is a raw pointer, so no check was added
 
 Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master

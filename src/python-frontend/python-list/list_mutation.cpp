@@ -5,12 +5,6 @@
 using namespace python_expr;
 using namespace python_list_detail;
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 // A tagged (PyObject-shaped) element already carries its own runtime
 // value/type_id/size -- hashing its wrapper struct's static C type would bake
 // in a single compile-time type_id, losing whichever branch actually ran.

@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust local type at .*index\.rs:[0-9]+:[0-9]+: [0-9]+:[0-9]+ in core code called at .*main\.rs:7:
+unsupported Rust call at .*index\.rs:[0-9]+:[0-9]+: [0-9]+:[0-9]+ in core code called at .*main\.rs:7:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
