@@ -74,6 +74,11 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_destroy",
     "pthread_mutexattr_gettype",
     "pthread_mutexattr_settype",
+    // Each thread reads and writes only its own cancellation slots, and with
+    // pthread_cancel unsupported no request is ever pending.
+    "pthread_setcancelstate",
+    "pthread_setcanceltype",
+    "pthread_testcancel",
     "sem_init",
     "sem_destroy",
     "sem_post",

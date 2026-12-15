@@ -21,7 +21,7 @@ pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once`, `pthread_self`, semaphores, barriers and the scheduler intrinsics phase 1
+`pthread_once`, `pthread_self`, the cancellation state calls, semaphores, barriers and the scheduler intrinsics phase 1
 lists, and calls through local and global function pointers, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
@@ -618,6 +618,13 @@ fails, whichever thread detaches first. Its result is rejected: the model
 returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
 that symex renames in its own thread order (`partial_order_detach*`,
 `partial_order_reject_detach_result`).
+
+`pthread_setcancelstate`, `pthread_setcanceltype` and `pthread_testcancel`
+run their operational model. Each thread reads and writes only its own
+slots, so symex's thread order keeps them right, and the old state the call
+stores through its pointer is an event. `pthread_cancel` is still rejected,
+so no request is ever pending and `pthread_testcancel` does nothing
+(`partial_order_cancel_state*`, `partial_order_reject_cancel`).
 
 A lock may name a local or `__thread` mutex, or an element or field of a
 local. Its events name the variable's level-1 instance, so each call, each
