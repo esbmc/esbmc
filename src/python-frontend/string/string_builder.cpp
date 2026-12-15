@@ -330,8 +330,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
           to_symbol_expr(e).get_identifier().as_string());
         if (sym && sym->get_value().is_constant())
         {
-          if (is_bool_type(
-                python_expr::scalar_probe_type(sym->get_value().type())))
+          if (
+            is_bool_type(
+              python_expr::scalar_probe_type(sym->get_value().type())))
             return sym->get_value().is_true() ? 1 : 0;
           BigInt val;
           if (!to_integer(sym->get_value(), val))
