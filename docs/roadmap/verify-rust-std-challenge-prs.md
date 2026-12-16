@@ -311,6 +311,7 @@ the `val.get() >> 1` mutant FAILED at both widths.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#TBD | `vrs/copy-nonoverlapping` | in progress (this PR): `ptr::copy_nonoverlapping` in the crate's unsafe code, with the non-overlap and per-element validity checks. Z3 only (CaDiCaL download from github.com still returns HTTP 403 here) |
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
 | esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
