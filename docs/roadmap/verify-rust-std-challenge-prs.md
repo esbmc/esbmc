@@ -302,9 +302,10 @@ the `val.get() >> 1` mutant FAILED at both widths.
 
 ### Next increment by the ranking
 
-1. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
-   the crate, with validity, bounds, alignment and non-overlap checks (blocks
-   the unsafe-heavy challenges: Ch2, Ch3, Ch13).
+1. `ptr::copy`/`copy_nonoverlapping`, `get_unchecked` and `offset_from` in the
+   crate, with bounds, alignment and non-overlap checks (blocks the
+   unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202)
+   and in-bounds arithmetic with `ptr::read`/`write` (#12214) are done.
 2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 
 ### PRs
@@ -315,3 +316,4 @@ the `val.get() >> 1` mutant FAILED at both widths.
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
 | esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
 | esbmc#12202 | `vrs/unsafe-raw-deref` | in progress (this PR): raw pointer dereference in the crate (read, write, field); null and alignment asserts from rustc, validity and bounds from ESBMC, `StorageDead` lowered so a pointer to a dead local is dangling. Z3 only (Bitwuzla not buildable in this container) |
+| esbmc#12214 | `vrs/unsafe-ptr-offset-read-write` | in progress (this PR): in-bounds `ptr::add`/`sub`/`offset` and `ptr::read`/`write` in the crate; start and result must lie in one allocation or one past its end, asserted for every caller (core's bodies too). Z3 only (Bitwuzla not buildable in this container: CaDiCaL download returns HTTP 403) |
