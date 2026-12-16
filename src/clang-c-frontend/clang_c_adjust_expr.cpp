@@ -1267,6 +1267,11 @@ void clang_c_adjust::adjust_sizeof(exprt &expr)
   adjust_type(measured);
   expr.op0().type() = measured;
 
+  // Clang's value describes its own layout; an object using "@vbaseoff@"
+  // storage is allocated at ESBMC's size, which is larger.
+  if (expr.operands().size() == 2 && has_vbase_offset_layout(ns, measured))
+    expr.operands().pop_back();
+
   if (expr.operands().size() == 1)
   {
     exprt value = vla_sizeof(measured, ns);
