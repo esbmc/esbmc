@@ -1794,7 +1794,7 @@ locals 2.
 
 Environment of this run: Z3 only (Bitwuzla not built; the default solver
 therefore is Z3), LLVM 18, Kani not installed so not run, coverage
-unmeasured. All 377 Rust fixtures pass under `--z3` (374 before, plus
+unmeasured. All 377 Rust fixtures passed under `--z3` before the merge of master; after merging master 409/409 pass under `--z3` (374 before, plus
 `ptr_wrapping_pass`, `ptr_wrapping_fail`, `ptr_wrapping_scale_fail`). The
 three new fixtures agree with the native oracle (12048 runs for the passing
 one, 8-bit exhaustive plus boundary and 10000 random; both failing ones
