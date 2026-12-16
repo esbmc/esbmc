@@ -1453,7 +1453,7 @@ void convertert::terminator(const rust_terminatort &object)
       const auto &target = object.targets.data[i];
       branch(
         target.target,
-        equality2tc(arg.first, constant(arg.second, target.value)),
+        equality2tc(arg.first, constant(arg.second, target.value, target.high)),
         object.line);
     }
     branch(object.otherwise, gen_true_expr(), object.line);
