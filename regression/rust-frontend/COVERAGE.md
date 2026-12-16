@@ -47,7 +47,7 @@ limitations.
 | slice and `str` iteration: `iter`, `iter_mut`, `for x in &a`/`&mut a`, `rev`, `nth`, `len`, `count`, `enumerate`, `map`/`sum`/`any`/`all`/`position`/`zip`/`max` over them, `str::bytes`, `str::chars` (UTF-8 decoding) | core's `slice::Iter` MIR: `NonNull` transmutes to and from its pointer are `typecast2t`; `intrinsics::offset` by `usize` or `isize` is `add2t`; `ptr_offset_from_unsigned` is `typecast2t(size_type2(), sub2t(signed_size_type2(), a, b))` after `code_assert2t(same_object2t(a, b))`; blocks that a switch on a monomorphic constant never reaches (`T::IS_ZST`) are not lowered (rustc's `mono_reachable`, as codegen does) | supported | `slice_iter_*`, `str_iter_*`, `enumerate_*` | every element read is a dereference symex checks; the same-object assertion is unreachable from safe code (core's iterator derives both pointers from one slice) |
 | iteration over slices of zero-sized types, `str::chars().count()`, `Chars::nth`, `contains` on slices | none | rejected | `unsupported_slice_iter_zst`, `unsupported_str_chars_count` | `unsupported Rust expression` (an integer transmuted to a pointer) / `call` in core |
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
-| mutable statics: `static mut` read and written through its address in `unsafe`, and statics with interior mutability (atomics) | in progress (this PR) | in progress (this PR) | `static_mut_*` | in progress (this PR) |
+| mutable statics: `static mut` of any supported type, read and written in `unsafe` through the constant address rustc makes for each access (`X += 1`, `X[i] = v`, `&mut X`, `&X`); statics with interior mutability (atomics, `Cell`) and references to them | one global `symbol2tc` per static, declared by each function that uses it; the entry function's first block assigns it the initializer once (`code_assign2tc` built from rustc's initial allocation, as an aggregate constant); a use is `address_of2t` of that global with no assignment; the raw pointer constant is a `pointer_type2t` assigned that address | supported (this PR) | `static_mut_*`, `static_atomic_*`, `static_cell_*`, `unsupported_static_mut_*`, `unsupported_null_pointer_constant` | the initial value is assigned once, not before each borrow, so writes persist across functions (`static_mut_fail`); only a raw pointer that is a constant to a registered `static mut` may be dereferenced in the crate (the temporary rustc makes, assigned once); a pointer held in a user variable (`&raw mut X`) keeps `unsupported Rust raw pointer dereference in the crate`; a static whose type or initializer is not lowered (`dyn`) is not registered and its use is `unsupported Rust constant`; rustc's null and alignment checks before the dereference are kept; threads are rejected, so there are no data races |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
 | struct, tuple, array and enum constants (`const P: Point`, `const A: [u8; 2]`, `const S: E = E::A`, associated consts), unit-struct values | a fresh local per aggregate, assigned `constant_struct2t`/`constant_array2t` of its fields before the reading statement | supported | `const_*` | rustc evaluates the constant and destructures it (`try_destructure_mir_constant_for_user_output`, which decodes niche-encoded discriminants, `const_niche_fail`); a primitive the type table rejects is checked first, since destructuring one aborts rustc (`unsupported_u128_constant`) |
 | `?`, `Option::map` (a closure), enums with 128-bit discriminants | none | rejected | | `unsupported Rust constant` / `generic or associated call` / `call` / `local type` |
@@ -79,7 +79,7 @@ limitations.
 | `Vec`, `String`, `Rc`, drops whose glue reaches std or alloc code, drops of `dyn` values | none | rejected | | `unsupported Rust local type` before any drop; a drop of a `dyn` value is rejected as `unsupported Rust drop`, which no program reaches while `Box<dyn>` is rejected |
 | drops of values with drop glue: `Option<Box<T>>`, `Box<Box<T>>`, tuples, structs, enums and arrays holding boxes, user `Drop` impls (also through generic code and `mem::drop`), drops on reassignment and of partly moved values | a `Drop` terminator on a type with drop glue is a `code_function_call2t` of rustc's `drop_in_place::<T>` shim (`InstanceKind::DropGlue`, lowered from `instance_mir` like any instance) on a fresh `*mut T` built with `address_of2t`; inside it, `<Box<T> as Drop>::drop` is `code_free2t` of the box's pointer after the shim has dropped the contents, and an array's glue unsizes `*mut [T; N]` to `*mut [T]` (the existing `{data, len}` struct) and loops over it | supported | `drop_glue_leak_*`, `drop_impl_*`, `drop_order_fail` | the shims come from rustc's drop elaboration, so drop order (locals in reverse, fields in declaration order), drop flags and enum variants follow rustc (`drop_order_fail`); every box is freed exactly once (`drop_glue_leak_pass` under `--memory-leak-check`, `drop_glue_leak_fail`); a destructor's assertions are checked (`drop_impl_fail`); a shim is core code, lowered once per crate drop site and reporting that line, while a crate `Drop::drop` reports its own lines |
 | single-threaded atomics: `AtomicBool`, `AtomicU8`-`AtomicU64`, `AtomicI8`-`AtomicI64`, `AtomicUsize`, `AtomicIsize` locals and references to them: `new`, `into_inner`, `get_mut`, `load`, `store`, `swap`, `fetch_add`/`sub`/`and`/`or`/`xor`/`nand`/`max`/`min`, `compare_exchange`, `compare_exchange_weak`, `fence`; `AtomicPtr` `load`/`store`/`swap` | core's MIR down to its `atomic_*` intrinsics, each a `dereference2t` read into the result then a store: `add2t`/`sub2t` (wrapping), `bitand2t`/`bitor2t`/`bitxor2t`, `bitnot2t` of the and, an `if2t` of `>`/`<` for max/min and of `old == expected` for compare-exchange, whose weak form also ands a nondet `bool`; `Atomic::new` writes the innermost field of `UnsafeCell<AlignN<T>>` | supported | `atomic_*` | with threads rejected every ordering behaves as `SeqCst` and fences do nothing; invalid orderings panic as core does (`atomic_load_order_fail`); a weak compare-exchange may fail spuriously, as Rust allows (`atomic_cas_weak_fail`) |
-| `AtomicPtr` compare-exchange and arithmetic, statics with interior mutability (atomic statics), thread-locals, `extern` statics, threads, `Arc`, `Mutex` | none | rejected | `unsupported_atomic_ptr_cas`, `unsupported_static_atomic` | `unsupported Rust atomic operation`: comparing pointers needs their addresses; a static whose allocation is mutable is `unsupported Rust constant` at its first use, since a copy per borrow would lose its writes; `static mut` needs `unsafe` (`--forbid=unsafe_code`); std calls are rejected elsewhere |
+| `AtomicPtr` compare-exchange and arithmetic, thread-locals, `extern` statics, threads, `Arc`, `Mutex` | none | rejected | `unsupported_atomic_ptr_cas` | `unsupported Rust atomic operation`: comparing pointers needs their addresses; thread-local and `extern` statics are `unsupported Rust constant`; std calls are rejected elsewhere |
 | literal panics inside core bodies that inline `Arguments::from_str` (atomics' ordering panics, `to_digit`), `intrinsics::assume` (derived `PartialEq` on `Result`) | the template pointer is followed back to its `&str` constant for the message; the length word is panic metadata; `assume` is a `code_assert2t` ("assumption of intrinsics::assume violated") then a `code_assume2t` | supported | `atomic_load_order_fail`, `char_to_digit_*`, `atomic_bool_pass` | a false `assume` is undefined behaviour, so it is checked rather than assumed |
 | `assert_eq!`, `assert_ne!` without a message | `code_assert2t` + `code_assume2t` on `core::panicking::assert_failed`, message ``assertion `left == right` failed`` | supported | `assert_eq_*`, `assert_ne_fail`, `unsupported_panic_metadata_use` | the `AssertKind` and `Option<fmt::Arguments>` locals only feed the message: they are not declared, and any use other than `AssertKind::{Eq,Ne}`/`None` and moves between them is rejected |
 | constant references (`&5`, `&[1, 2, 3]`, `const T: &[u8]`, `const R: &u8 = &A[1]`, `&Some(3)`, nested `&&T`, references inside struct and tuple constants, zero-sized pointees) | the pointee, read from rustc's allocation for the constant, is built into a static local (`static_lifetime`, no DECL) and borrowed with `address_of2t`; a `&[T]` borrows it as `[T; len]` and unsizes to the `{data, len}` struct | supported | `const_ref_*`, `const_slice_fail`, `ref_constant_*`, `assert_eq_pass` | the holder is static so a returned `&'static` stays valid (`const_ref_return_fail`); a pointer's offset into the allocation is honoured (`const_ref_offset_fail`, where Kani 0.68.0 reads the wrong element); references to immutable statics are lowered the same way (`static_in_const_*`); `dyn` is rejected |
@@ -90,7 +90,7 @@ limitations.
 | `ctlz` and `ctlz_nonzero` intrinsics (`leading_zeros`, `ilog2`, `checked_ilog2`) on 8- to 128-bit integers, signed ones as their bit pattern | a nested select on `x >= 2^i` giving a `u32`; `ctlz_nonzero` first asserts `x != 0` (`ctlz_nonzero of zero`) | supported (PR vrs/core-int-log-panic) | `leading_zeros_*`, `ilog_pass`, `ilog2_bound_fail` | the select chain is exact (`w - 1 - i` for the highest set bit `i`, `w` for zero); `cttz` and `ctpop` are still rejected |
 | `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail`  | `u128` and `i128` take the same path (`ilog128_pass`) |
 | `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
-| `unsafe` blocks in the crate: calls to `NonZero::new_unchecked` and `hint::assert_unchecked`; transmutes of a pointer to `usize`, to `char` and of a type to itself | the crate is no longer compiled with `--forbid=unsafe_code`; core's `assert_unsafe_precondition!` for both calls is the panic that reports a violated condition | supported (#12184) | `unsafe_assert_unchecked_*`, `unsafe_new_unchecked_*` | only these calls lower; any other unsafe call, a raw pointer dereference, another transmute, a `static mut` and a union read are rejected (`unsupported_unsafe_*`) rather than lowered without their checks; the native oracle accepts the abort of a failed precondition check as a panic |
+| `unsafe` blocks in the crate: calls to `NonZero::new_unchecked` and `hint::assert_unchecked`; transmutes of a pointer to `usize`, to `char` and of a type to itself | the crate is no longer compiled with `--forbid=unsafe_code`; core's `assert_unsafe_precondition!` for both calls is the panic that reports a violated condition | supported (#12184) | `unsafe_assert_unchecked_*`, `unsafe_new_unchecked_*` | only these calls lower; any other unsafe call, a raw pointer dereference other than of a `static mut`'s address, another transmute and a union read are rejected (`unsupported_unsafe_*`) rather than lowered without their checks; the native oracle accepts the abort of a failed precondition check as a panic |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -1408,9 +1408,13 @@ changed line were each reported as disagreements.
 - Atomics are sequentially consistent and fences do nothing because
   threads are rejected; once threads are supported, `Relaxed`, `Acquire`
   and `Release` need a weaker model than ESBMC's interleavings. `AtomicPtr`
-  compare-exchange and pointer arithmetic, `AtomicU128`/`AtomicI128` and
-  atomic statics are rejected. An interior-mutable static needs its global
-  initialised once at entry instead of before each borrow.
+  compare-exchange and pointer arithmetic and `AtomicU128`/`AtomicI128`
+  are rejected.
+- A mutable static is initialised at the start of the entry function, so
+  `main` called again by user code would not reset it, and a mutable static of
+  a type that is not lowered is left out silently until it is used. Its raw
+  pointer may be dereferenced only through rustc's own temporary, not after
+  being stored in a variable.
 - Raw pointer comparisons between different objects fail a same-object
   assertion, even where Rust defines the result (`&x != &y` for two live
   locals): ESBMC's layout cannot give the cases where natively they are
@@ -1444,8 +1448,7 @@ changed line were each reported as disagreements.
 
 - References are supported to scalars, tuples, structs and arrays only.
   Reference comparison (`r1 == r2`) goes through `PartialEq` and is rejected
-  as a library call. References to statics with interior mutability are
-  rejected.
+  as a library call.
 
 - A closure that calls a `dyn Fn` and is itself coerced to the same
   `dyn Fn` type (or a crate-local trait object wrapping one) makes the
@@ -1663,3 +1666,61 @@ exhaustive runs for the passing one; each failing one panics at the reported
 line with the same message). Mutation checks: removing the argument-type check
 makes `unsupported_print_user_display` verify SUCCESSFUL (the assertion inside
 `Display::fmt` is skipped); rejecting `_print` fails all four `print_macros_*`.
+
+## Mutable statics increment
+
+`static mut` and statics with interior mutability (atomics, `Cell`) are
+globals assigned their initializer once, in the first block of the entry
+function. Each access is `address_of2t` of the global; a `static mut` read or
+write in `unsafe` reaches it through the temporary rustc makes for the access
+(`_2 = const {alloc: *mut T}`), whose dereference is allowed when that
+temporary is assigned only that constant. Lowered `main` of
+`static_mut_fail` begins `ASSIGN COUNTER=0;` and `bump` does
+`ASSIGN const#24=&COUNTER; ... ASSIGN _2_overflow=overflow("+", *_1, 1);
+ASSIGN _2=*_1 + 1;` after rustc's null check on `_1`; the alignment check
+holds for a `u32` array.
+
+Fixtures: 395/395 under Z3 (Bitwuzla's download is blocked here, so not run
+under it). New: `static_mut_{pass,fail,overflow_fail,ref_pass,ref_fail}`,
+`static_atomic_{pass,fail}`, `static_cell_{pass,fail}`,
+`unsupported_static_mut_{dyn,raw_pointer}`, `unsupported_null_pointer_constant`;
+removed: `unsupported_unsafe_static_mut`, `unsupported_static_atomic` and
+`unsupported_static_atomic_ref` (now verify SUCCESSFUL). Oracle: the nine
+verdict fixtures agree with the native oracle (256 exhaustive runs for the
+`u8` ones; each failing one panics at the reported line) and with Kani 0.68.0
+(9/9, same check and line). Mutations: skipping the initial assignment fails
+`static_mut_pass`, `static_mut_ref_pass`, `static_atomic_pass`,
+`static_cell_pass`; assigning the initializer before each borrow fails those
+and `static_mut_fail`, `static_mut_ref_fail`, `static_cell_fail`.
+An earlier draft of the change lowered the null constant of `ptr::null()` as
+the address of a temporary (`FunctionSymbols/fn_item_address` flipped to a
+differing verdict); raw pointer constants are now lowered only for a
+registered mutable static, and `unsupported_null_pointer_constant` pins it.
+
+Kani (`oracle/adapt_kani.py`, main shallow clone of 2026-12-16, 791
+harnesses, 317 dropped), Z3, 30 s and 3 GB, 3 at a time; master `f46478500`
+against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 167 (21.1%) | 173 (21.9%) |
+| verdict differs | 10 (1.3%) | 10 (1.3%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 172 (21.7%) | 166 (21.0%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gains: `Static/{main,method_static_var,static_const_same_bytes}` and
+`Drop/{drop_concrete,drop_dyn_pointer,forget_no_drop}`. The rustc column is
+lower than in earlier runs because this environment builds against LLVM 18
+and a Kani clone of the same date; compare master and PR columns only.
+First diagnostics of the 172 master frontend rejections: calls 64 (std float
+methods 18, `alloc` macros 14), local types 35, `unsafe` calls 17, constants 16
+(of which 6 were `static mut` and are gained here), raw pointer dereference in
+the crate 11, expressions 11, unsize coercions 7, transmute in the crate 6, fn
+pointer comparison 2, other 3. The `unsafe` pointer operations (`ptr::read`,
+`ptr::write`, `offset_from`, `copy_nonoverlapping`) with raw pointer dereference
+total 28 and depend on the driver's unsafe policy; among safe constructs the
+local types (not itemised) and std float methods are the largest.
+
+Environment of this run: Z3 only, LLVM 18, Kani 0.68.0 run, coverage
+unmeasured.

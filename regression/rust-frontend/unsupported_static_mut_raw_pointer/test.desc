@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust constant at .*main\.rs:6:
+unsupported Rust raw pointer dereference in the crate at .*main.rs:5:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
