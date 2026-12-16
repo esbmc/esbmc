@@ -139,7 +139,11 @@ enum class rust_opt : uint32_t
   copy_checked = 73,
   // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
   // overlap.
-  copy_overlapping = 74
+  copy_overlapping = 74,
+  // The trailing zero bits of lhs, an integer; cttz_nonzero asserts lhs is not
+  // zero.
+  cttz = 75,
+  cttz_nonzero = 76
 };
 
 template <typename T>
