@@ -370,15 +370,18 @@ void function_call_expr::refuse_abs_unless(const exprt &representable) const
   converter_.add_instruction(code_assumet(representable));
 }
 
-/// abs() of an int literal. abs(-9223372036854775808) arrives as the stripped
-/// literal 9223372036854775808, which no int of the encoding holds: that is
-/// refused, and the refusal ends the path, so the 0 returned is never read.
+/// abs() of an int literal. abs(-9223372036854775808) arrives as the literal
+/// 9223372036854775808, or as -9223372036854775808 once the parser folds the
+/// minus (#12218); no int of the encoding holds its abs(), so it is refused,
+/// and the refusal ends the path, so the 0 returned is never read.
 nlohmann::json
 function_call_expr::abs_of_int_literal(const nlohmann::json &value) const
 {
-  if (
-    value.is_number_unsigned() && value.get<unsigned long long>() >
-                                    static_cast<unsigned long long>(LLONG_MAX))
+  const bool smallest = value.is_number_unsigned()
+                          ? value.get<unsigned long long>() >
+                              static_cast<unsigned long long>(LLONG_MAX)
+                          : value.get<long long>() == LLONG_MIN;
+  if (smallest)
   {
     // Not the constant false, which CFG cleanup reads as the end of the
     // function and so drops the assume.

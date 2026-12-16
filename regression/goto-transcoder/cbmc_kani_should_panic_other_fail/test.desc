@@ -1,0 +1,6 @@
+CORE
+cbmc_kani_should_panic_other_fail.goto
+--binary --function _RNvCskxR98KXw8U7_11other_fails7harness --ignore-property-class reachability_check --ignore-property-class cover --should-panic
+^  FAILED +\[harness.assertion.1\] .*two is not a panic$
+^should_panic: an assertion other than a panic fails$
+^VERIFICATION FAILED$

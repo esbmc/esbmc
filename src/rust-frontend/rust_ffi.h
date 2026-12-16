@@ -124,7 +124,7 @@ enum class rust_opt : uint32_t
   alloc_zeroed = 64,
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
-  // memcpy of args[0] elements from the pointer lhs to the pointer rhs.
+  // core's copy: not modelled, reaching one fails.
   copy_nonoverlapping = 66,
   live = 67,
   dead = 68,
@@ -133,7 +133,13 @@ enum class rust_opt : uint32_t
   bitreverse = 70,
   // lhs, an integer, rotated by rhs (a u32) modulo its width.
   rotate_left = 71,
-  rotate_right = 72
+  rotate_right = 72,
+  // copy_nonoverlapping from the crate's unsafe code: args are the count and a
+  // loop index; lhs is the source pointer and rhs the destination.
+  copy_checked = 73,
+  // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
+  // overlap.
+  copy_overlapping = 74
 };
 
 template <typename T>

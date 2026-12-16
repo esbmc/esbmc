@@ -13,6 +13,7 @@ recursive and error-checking mutexes, thread-specific data, cancellation,
 `pthread_mutex_destroy` under `--lock-order-check`,
 condition variable and rwlock attributes, `thrd_current`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
+`thrd_detach`,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -578,7 +579,9 @@ The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
 `mtx_*` and `cnd_*` calls, and `call_once`, `mtx_recursive` included
-(`partial_order_c11_*`, `partial_order_reject_c11_*`). `--deadlock-check`
+(`partial_order_c11_*`, `partial_order_reject_c11_*`). `thrd_detach` runs
+`pthread_detach`'s model, and its result is rejected as that call's is
+(`partial_order_c11_detach*`, `partial_order_reject_c11_detach_result`). `--deadlock-check`
 accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
 rejects `mtx_timedlock`, whose model may wait forever where the call would
