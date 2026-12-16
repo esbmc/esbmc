@@ -6,3 +6,5 @@ regression/goto-transcoder/cbmc_kani_should_panic_loop_invariant
 regression/goto-transcoder/cbmc_kani_should_panic_claim
 regression/goto-transcoder/cbmc_kani_should_panic_report_cover
 regression/goto-transcoder/cbmc_kani_should_panic_report_panic
+regression/goto-transcoder/cbmc_kani_should_panic_undecided
+regression/goto-transcoder/cbmc_kani_should_panic_truncated

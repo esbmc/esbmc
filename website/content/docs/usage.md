@@ -982,6 +982,11 @@ checks count as failing assertions. Besides the restrictions of
 `--report-property-class`, it refuses `--claim`. Kani records the attribute in
 the harness metadata, not in the goto-binary, so the caller passes the flag for
 each such harness.
+It needs a Kani that tags panics with the `panic` property class
+([model-checking/kani#4230](https://github.com/model-checking/kani/pull/4230),
+after 0.68.0): an older Kani tags them `assertion`, which `--should-panic`
+counts as an assertion other than a panic, so such a harness reports
+`VERIFICATION FAILED`.
 
 ESBMC changes two defaults for a CBMC goto-binary that comes from Kani:
 
