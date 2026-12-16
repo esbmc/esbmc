@@ -136,7 +136,10 @@ enum class rust_opt : uint32_t
   rotate_right = 72,
   // copy_nonoverlapping from the crate's unsafe code: args are the count and a
   // loop index; lhs is the source pointer and rhs the destination.
-  copy_checked = 73
+  copy_checked = 73,
+  // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
+  // overlap.
+  copy_overlapping = 74
 };
 
 template <typename T>
