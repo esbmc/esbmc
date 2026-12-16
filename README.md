@@ -263,11 +263,26 @@ The header requires `__ESBMC_execution`, which ESBMC defines on every run, so in
 
 ## Tutorials
 
-We provide a short video that explains ESBMC: 
+### Learning to verify
+
+Generated code is cheap to produce and expensive to trust. A model checker gives a verdict that does not depend on who or what wrote the program, but only if the reader can state the property being checked and interpret the answer. The path below builds that skill in order.
+
+1. **Run it.** Verify the examples in [How to use ESBMC](#how-to-use-esbmc), once with a bug and once with the bug fixed.
+2. **Read the counterexample.** Follow the trace step by step until you can say which input and which line violate the property. Do not edit the program until you can.
+3. **Know what a verdict claims.** `VERIFICATION SUCCESSFUL` holds only up to the bounds and options used (`--unwind`, `--context-bound`, enabled checks). Rerun with `--unwind` raised and with `--k-induction` to see the difference between bounded and unbounded proofs.
+4. **Write the property.** Use `__ESBMC_assume` and `__ESBMC_assert` (see [Verification intrinsics](#verification-intrinsics)) to state preconditions and postconditions for a function you wrote yourself, with nondeterministic inputs instead of hand-picked test values.
+5. **Check generated code.** Take code produced by an AI assistant, write its specification before running the tool, then verify it. Record each failure and decide whether the code or the specification was wrong.
+6. **Look inside.** Use `--goto-functions-only` and `--program-only` to print the GOTO program ESBMC builds, so the pipeline (parse, GOTO, symbolic execution, SMT) is no longer a black box.
+
+### Video
+
+We provide a short video that explains ESBMC:
 
 https://www.youtube.com/watch?v=uJ5Jn0sxm08&t=2182s
 
 In a workshop between ARM Research and the University of Manchester, this video was delivered as part of a technical talk on exploiting the SAT revolution for automated software verification.
+
+### Course
 
 We offer a [post-graduate course](https://ssvlab.github.io/lucasccordeiro/courses/2022/01/software-security/index.html) in software security that explains the internals of ESBMC.
 
