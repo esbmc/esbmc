@@ -290,6 +290,8 @@ type2tc convertert::type(rust_typet kind) const
     return unsignedbv_type2tc(32);
   case rust_typet::u64:
     return unsignedbv_type2tc(64);
+  case rust_typet::u128:
+    return unsignedbv_type2tc(128);
   case rust_typet::i8:
     return signedbv_type2tc(8);
   case rust_typet::i16:
@@ -298,8 +300,6 @@ type2tc convertert::type(rust_typet kind) const
     return signedbv_type2tc(32);
   case rust_typet::i64:
     return signedbv_type2tc(64);
-  case rust_typet::u128:
-    return unsignedbv_type2tc(128);
   case rust_typet::i128:
     return signedbv_type2tc(128);
   case rust_typet::f32:
@@ -738,8 +738,7 @@ convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
     return value ? gen_true_expr() : gen_false_expr();
   }
   const unsigned width = t->get_width();
-  BigInt number(value);
-  number += BigInt(high) * BigInt::power2(64);
+  BigInt number = BigInt(high) * BigInt::power2(64) + BigInt(value);
   if (
     (kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
     invalid("integer constant out of range");

@@ -148,11 +148,6 @@ public:
   void output(const class namespacet &ns, std::ostream &out) const;
 };
 
-void show_goto_trace_gui(
-  std::ostream &out,
-  const namespacet &ns,
-  const goto_tracet &goto_trace);
-
 /// \param reachability_trace when true the closing ASSERT step is rendered as
 ///   a reached location rather than a violated property. Coverage runs use
 ///   this: their assertions are probes whose falsifiability means "reachable",

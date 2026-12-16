@@ -82,10 +82,8 @@ macro_rules! any {
             let ty = stringify!($t);
             let v = match next(ty, log_uniform) {
                 Ok(text) => text
-                    .parse::<i128>()
+                    .parse::<$t>()
                     .ok()
-                    .and_then(|raw| <$t>::try_from(raw).ok())
-                    .or_else(|| text.parse::<$t>().ok())
                     .unwrap_or_else(|| panic!("esbmc-oracle: bad input {text:?} for {ty}")),
                 Err(bits) => bits as $t,
             };
