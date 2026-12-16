@@ -888,28 +888,78 @@ static bool has_starred(const nlohmann::json &elts)
   });
 }
 
-/// The list and element index that a top-level `x, y = list` binds to
-/// @p name when no other statement binds it, or {"", -1}.
+/// The statements of @p body and, recursively, of the branches of its
+/// compound statements. Function and class bodies are left out, as their
+/// names are scoped apart from the module's.
+static void module_statements(
+  const nlohmann::json &body,
+  std::vector<const nlohmann::json *> &out)
+{
+  for (const auto &stmt : body)
+  {
+    out.push_back(&stmt);
+    const std::string kind = stmt.value("_type", "");
+    if (
+      kind == "FunctionDef" || kind == "AsyncFunctionDef" || kind == "ClassDef")
+      continue;
+    for (const char *branch : {"body", "orelse"})
+      if (stmt.contains(branch) && stmt[branch].is_array())
+        module_statements(stmt[branch], out);
+  }
+}
+
+/// The index of @p name among @p elts, counting only the elements before any
+/// starred one. -1 when it is not there.
+static long long
+index_before_star(const nlohmann::json &elts, const std::string &name)
+{
+  for (std::size_t i = 0; i < elts.size(); ++i)
+  {
+    if (elts[i].value("_type", "") == "Starred")
+      return -1;
+    if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
+      return static_cast<long long>(i);
+  }
+  return -1;
+}
+
+/// The list and element index that @p name holds, when every binding of it
+/// is a module-level `x, y = list`, or `x, *rest = list` with @p name before
+/// the star, and all of them unpack the same list at the same index. The
+/// unpacking may sit in a branch of an `if`, a loop or a `try`. {"", -1}
+/// otherwise.
 static std::pair<std::string, long long>
 unpacked_element(const nlohmann::json &module, const std::string &name)
 {
-  for (const auto &stmt : module["body"])
+  const std::pair<std::string, long long> none{"", -1};
+  std::vector<const nlohmann::json *> stmts;
+  module_statements(module["body"], stmts);
+  std::pair<std::string, long long> found = none;
+  std::size_t bindings = 0;
+  for (const nlohmann::json *stmt : stmts)
   {
     if (
-      stmt.value("_type", "") != "Assign" ||
-      stmt["value"].value("_type", "") != "Name")
+      stmt->value("_type", "") != "Assign" ||
+      (*stmt)["value"].value("_type", "") != "Name")
       continue;
-    const std::string list = stmt["value"]["id"].get<std::string>();
-    if (!unpacks_name(stmt, list) || has_starred(stmt["targets"][0]["elts"]))
+    const std::string list = (*stmt)["value"]["id"].get<std::string>();
+    if (!unpacks_name(*stmt, list))
       continue;
-    const nlohmann::json &elts = stmt["targets"][0]["elts"];
-    const bool bound_here_only = json_utils::count_name_bindings(stmt, name) ==
-                                 json_utils::count_name_bindings(module, name);
-    for (std::size_t i = 0; bound_here_only && i < elts.size(); ++i)
-      if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
-        return {list, static_cast<long long>(i)};
+    const std::size_t here_bindings =
+      json_utils::count_name_bindings(*stmt, name);
+    if (here_bindings == 0)
+      continue;
+    const long long index =
+      index_before_star((*stmt)["targets"][0]["elts"], name);
+    const std::pair<std::string, long long> here{list, index};
+    if (index < 0 || (bindings > 0 && here != found))
+      return none;
+    found = here;
+    bindings += here_bindings;
   }
-  return {"", -1};
+  const bool every_binding =
+    bindings > 0 && bindings == json_utils::count_name_bindings(module, name);
+  return every_binding ? found : none;
 }
 
 /// "list[i]" when @p node reads element i of a module-level list literal whose
