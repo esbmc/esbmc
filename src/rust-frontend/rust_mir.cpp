@@ -1132,8 +1132,10 @@ expr2tc saturation(rust_opt op, const expr2tc &rhs, bool is_signed)
 
 void convertert::statement(const rust_statementt &object)
 {
+  switch (object.op)
+  {
   // `intrinsics::assume`: a false condition is undefined behaviour.
-  if (object.op == rust_opt::assume)
+  case rust_opt::assume:
   {
     const auto [condition, condition_kind] = operand(object.lhs);
     if (condition_kind != rust_typet::boolean)
@@ -1143,6 +1145,24 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_assert2tc(condition, check));
     body.push_back(code_assume2tc(condition, location(object.line)));
     return;
+  }
+  // StorageLive declares the local anew and StorageDead ends its lifetime, so
+  // a pointer to it fails the dereference check afterwards. The driver sends
+  // them only for plain locals.
+  case rust_opt::live:
+  case rust_opt::dead:
+  {
+    const expr2tc local = place(object.dst).first;
+    const irep_idt name = to_symbol2t(local).get_symbol_name();
+    const auto loc = location(object.line);
+    body.push_back(
+      object.op == rust_opt::live
+        ? code_decl2tc(local->type, name, expr2tc(), loc)
+        : code_dead2tc(local->type, name, loc));
+    return;
+  }
+  default:
+    break;
   }
   const auto [dst, dst_type] = place(object.dst);
   const rust_typet dst_kind = kind(dst_type);

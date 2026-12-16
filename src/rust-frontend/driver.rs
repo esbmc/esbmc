@@ -134,6 +134,8 @@ enum Op {
     Ctlz = 58,
     CtlzNonzero = 59,
     DynUpcast = 60,
+    Live = 61,
+    Dead = 62,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -652,7 +654,9 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     let Some(local) = id.as_local() else {
         return false;
     };
-    if tcx.def_kind(id) != DefKind::Closure && tcx.fn_sig(id).skip_binder().safety().is_unsafe() {
+    if matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+        && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+    {
         return true;
     }
     let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
@@ -677,6 +681,9 @@ struct Lower<'a, 'tcx> {
     entry: Option<rustc_span::Span>,
     // The crate wrote `unsafe` in this body, so its operations are restricted.
     user_unsafe: bool,
+    // The crate has `unsafe` code, which may dereference a raw pointer to a
+    // local after its scope ends: storage statements are lowered.
+    track_storage: bool,
     // The function instances found so far, and the one being lowered.
     ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
     index: usize,
@@ -954,13 +961,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let projection = p
             .iter_projections()
             .map(|(base, e)| match e {
-                // Only core's own raw pointer dereferences are lowered; in the
-                // crate they need `unsafe`, whose pointer rules are not modelled.
-                ProjectionElem::Deref
-                    if self.user_unsafe && base.ty(self.body, self.tcx).ty.is_raw_ptr() =>
-                {
-                    self.fail(span, "raw pointer dereference in the crate")
-                }
                 ProjectionElem::Deref => Ok(Projection::Deref),
                 ProjectionElem::Field(field, _) => Ok(Projection::Field(field.as_u32())),
                 ProjectionElem::Index(i) => match self.locals[i.as_usize()] {
@@ -2500,6 +2500,10 @@ fn lower<'tcx>(
         pending: Default::default(),
         entry,
         user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
+        track_storage: entry.is_none()
+            && tcx
+                .hir_body_owners()
+                .any(|id| user_unsafe(tcx, id.to_def_id())),
         ids: std::cell::RefCell::new(ids),
         index,
     };
@@ -2531,6 +2535,25 @@ fn lower<'tcx>(
         for s in &bb.statements {
             let line = ctx.line(s.source_info.span);
             match &s.kind {
+                // A raw pointer to a local is dangling once its scope ends.
+                StatementKind::StorageLive(l) | StatementKind::StorageDead(l)
+                    if ctx.track_storage
+                        && matches!(ctx.locals[l.as_usize()], (id, None) if id != METADATA) =>
+                {
+                    let op = if matches!(s.kind, StatementKind::StorageLive(_)) {
+                        Op::Live
+                    } else {
+                        Op::Dead
+                    };
+                    let dst = ctx.local(Place::from(*l))?;
+                    ctx.flush(&mut stmts, line);
+                    stmts.push(Statement {
+                        op,
+                        line,
+                        dst,
+                        ..Default::default()
+                    });
+                }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Nop => {}

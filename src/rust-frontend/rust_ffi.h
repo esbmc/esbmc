@@ -114,7 +114,9 @@ enum class rust_opt : uint32_t
   ctlz = 58,
   ctlz_nonzero = 59,
   // lhs, a reference to a dyn type, as a reference to a super trait's dyn type.
-  dyn_upcast = 60
+  dyn_upcast = 60,
+  live = 61,
+  dead = 62
 };
 
 template <typename T>
