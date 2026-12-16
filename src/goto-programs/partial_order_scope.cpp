@@ -307,11 +307,8 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
 class scope_checkt
 {
 public:
-  scope_checkt(const namespacet &ns, bool verifying, bool races, bool deadlocks)
-    : ns(ns),
-      rejects_assumptions(verifying && deadlocks),
-      races(races),
-      deadlocks(deadlocks)
+  scope_checkt(const namespacet &ns, bool races, bool deadlocks)
+    : ns(ns), races(races), deadlocks(deadlocks)
   {
   }
 
@@ -346,7 +343,6 @@ public:
 
 private:
   const namespacet &ns;
-  const bool rejects_assumptions;
   const bool races;
   const bool deadlocks;
   const locationt *where = nullptr;
@@ -377,8 +373,6 @@ private:
       return (is_symbol2t(call.function) || check_expr(call.function)) &&
              check_c11_call(call) && check_call(call);
     }
-    if (rejects_assumptions && instruction.is_assume())
-      return reject("an assumption under --deadlock-check");
     if (races && !check_race_footprints(instruction))
       return false;
     return check_expr(instruction.code) && check_expr(instruction.guard);
@@ -468,8 +462,6 @@ private:
     const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
-    if (rejects_assumptions && name == "__VERIFIER_assume")
-      return reject("a call to " + name + " under --deadlock-check");
     if (!check_deadlock_call(name))
       return false;
 
@@ -906,13 +898,10 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 bool partial_order_in_scope(
   const goto_functionst &goto_functions,
   const namespacet &ns,
-  bool verifying,
   bool races,
   bool deadlocks)
 {
-  return scope_checkt(ns, false, races, deadlocks).check(goto_functions) &&
-         (!verifying ||
-          scope_checkt(ns, true, races, deadlocks).check(goto_functions));
+  return scope_checkt(ns, races, deadlocks).check(goto_functions);
 }
 
 bool is_partial_order_user_function(
