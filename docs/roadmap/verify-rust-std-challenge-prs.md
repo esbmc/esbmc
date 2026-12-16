@@ -159,9 +159,11 @@ dropping `const`. A copy is not the standard library. Kani's `#[requires]` and
 in this run's container: Bitwuzla's build downloads CaDiCaL from `github.com`,
 which the network policy refuses (HTTP 403). The Bitwuzla column is therefore
 empty, and the PR stays a draft (the validation gates require both solvers).
+Re-checked 2026-12-15: `github.com/arminbiere/cadical/archive/rel-2.1.2.tar.gz`
+and `codeload.github.com` still return HTTP 403 through the session proxy.
 
 **Choice.** Challenge 30 (integer logarithms, #749 and #750): pure integer
-code, no `unsafe` beyond intrinsics core already wraps, inputs of at most 64
+code, no `unsafe` beyond intrinsics core already wraps, inputs of at most 128
 bits for every public method, so a harness covers every input. The other challenges were not
 measured natively; the choice rests on the code's shape, not on a comparison.
 Re-select only on evidence.
@@ -173,32 +175,33 @@ run, so the "CBMC" column is the expected verdict from the challenge text
 (`ilog2`/`ilog10` panic on zero or negative input, checked variants return
 `None`, the result is the greatest `r` with `b^r <= n`).
 
+Re-measured 2026-12-15 with this PR (`vrs/rust-int128`) on ESBMC master
+`3812c9c31`, `esbmc --z3 main.rs` (default 64-bit, no other flag), 4 jobs on
+4 cores. Bitwuzla column: still not run (see "Environment limit").
+
 | Group | Harnesses | Expected | Z3 | Bitwuzla | Time (Z3) |
 |---|---|---|---|---|---|
-| `ilog2_<T>`, `ilog10_<T>` (`T` in `u8..u64`, `i8..i64`): result is the exact logarithm, `checked_*` returns `Some` | 16 | SUCCESSFUL | 16 SUCCESSFUL | not run | 0.3 to 3.6 s |
-| `*_nonpos`: `checked_*` is `None` for `x <= 0` | 16 | SUCCESSFUL | 16 SUCCESSFUL | not run | under 1 s |
-| `*_panic_fail`: `ilog*` panics for `x <= 0` | 16 | FAILED | 16 FAILED | not run | under 1 s |
-| `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl` (contract `is_ilog`, overflow checks on) | 5 | SUCCESSFUL | 5 SUCCESSFUL | not run | 0.1 to 3.9 s |
+| `ilog2_<T>`, `ilog10_<T>` (`T` in `u8..u128`, `i8..i128`): result is the exact logarithm, `checked_*` returns `Some` | 20 | SUCCESSFUL | 20 SUCCESSFUL | not run | 0.3 to 105 s (`ilog10_u128`) |
+| `*_nonpos`: `checked_*` is `None` for `x <= 0` | 20 | SUCCESSFUL | 20 SUCCESSFUL | not run | under 1 s |
+| `*_panic_fail`: `ilog*` panics for `x <= 0` | 20 | FAILED | 20 FAILED | not run | under 1 s |
+| `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl`, `check_u128_impl` (contract `is_ilog`, overflow checks on) | 6 | SUCCESSFUL | 6 SUCCESSFUL | not run | 0.1 to 25.5 s |
 
-53 of 53 harnesses give the expected verdict under Z3 (100%).
+66 of 66 harnesses give the expected verdict under Z3 (100%); 53 of 53 before
+this PR. All are all-input proofs for their type, not bounded ones.
 
-**Not covered.** `u128`/`i128` (the frontend has no 128-bit integers: `u128_impl`,
-`check_u128`, `check_i128`, the `u128` and `i128` wrappers); the `NonZero<T>`
-wrappers `int_log10::u8..u64` and `usize` (their `assert_unchecked` and
-`NonZero::new_unchecked` are `unsafe`, which the driver forbids); the
-`NonZero<T>::ilog2/ilog10` harnesses; `isize`/`usize` public methods (not
-run; 64-bit aliases of `i64`/`u64`).
-A bounded result here means none: these are all-input proofs for the types
-listed, not bounded ones.
+**Not covered.** The `NonZero<T>` wrappers `int_log10::u8..u128` and `usize`
+(their `assert_unchecked` and `NonZero::new_unchecked` are `unsafe`, which the
+driver forbids; 12 harnesses with the u128 ones) and the
+`NonZero<T>::ilog2/ilog10` harnesses; `isize`/`usize` public methods (not run;
+64-bit aliases of `i64`/`u64`). `u128_impl` is copied like the other helpers
+(verbatim from `library/core/src/num/imp/int_log10.rs`, only `const` dropped);
+a copy is not the standard library.
 
 **First rejection per stopping construct** (before this PR):
 
 | Construct | Harnesses blocked | Fixed by |
 |---|---|---|
-| `int_log10::panic_for_nonpositive_argument` (no exported MIR) | 32 (`ilog2`/`ilog10`, panicking) | this PR |
-| `NonZero::new`: transmute of `T` to `Option<NonZero<T>>` | 32 (every `checked_ilog*`) | this PR |
-| `ctlz_nonzero` on integers | 32 (`ilog2`, `checked_ilog2`) | this PR |
-| `u128`/`i128` locals | 12 | open |
+| `u128`/`i128` locals | 13 (`ilog2`/`ilog10`, `_nonpos`, `_panic_fail`, `check_u128_impl`) | this PR |
 | unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 12 | open |
 
 **What a submission would need.** A solution PR to verify-rust-std must use a
@@ -210,13 +213,13 @@ contract annotations in the `core` sources. Nothing was opened there.
 
 ### Next increment by the ranking
 
-1. 128-bit integer locals (12 harnesses; also needed by every Ch11 `u128`
-   method).
-2. `unsafe` admission for `assert_unchecked` and `NonZero::new_unchecked`
-   (12 harnesses), with the precondition checks the contract requires.
+1. `unsafe` admission for `assert_unchecked` and `NonZero::new_unchecked`
+   (12 harnesses), with the precondition checks the contract requires; the
+   raw-pointer lowering it builds on is also what Ch10, Ch23 and Ch24 stop at.
 
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#12177 | `vrs/core-int-log-panic` | in progress (this PR): `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
+| esbmc#12181 | `vrs/rust-int128` | draft (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
