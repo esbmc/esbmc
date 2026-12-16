@@ -115,14 +115,25 @@ enum class rust_opt : uint32_t
   ctlz_nonzero = 59,
   // lhs, a reference to a dyn type, as a reference to a super trait's dyn type.
   dyn_upcast = 60,
-  // The set bits of lhs, an integer, as a u32.
-  ctpop = 61,
+  // dst = malloc(arg), and dst = realloc(arg, args[0]); both assume success.
+  alloc = 61,
+  realloc = 62,
+  // The set bits of lhs, an integer.
+  ctpop = 63,
+  // dst = calloc(arg, 1).
+  alloc_zeroed = 64,
+  // memset of args[0] elements from the pointer lhs to the byte rhs.
+  write_bytes = 65,
+  // memcpy of args[0] elements from the pointer lhs to the pointer rhs.
+  copy_nonoverlapping = 66,
+  live = 67,
+  dead = 68,
   // lhs, an integer, with its bytes or bits in reverse order.
-  bswap = 62,
-  bitreverse = 63,
+  bswap = 69,
+  bitreverse = 70,
   // lhs, an integer, rotated by rhs (a u32) modulo its width.
-  rotate_left = 64,
-  rotate_right = 65
+  rotate_left = 71,
+  rotate_right = 72
 };
 
 template <typename T>

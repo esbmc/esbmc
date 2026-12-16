@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --lock-order-check
+^VERIFICATION FAILED$
+attempt to destroy a previously destroyed mutex

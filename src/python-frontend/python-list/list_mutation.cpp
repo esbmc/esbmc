@@ -906,7 +906,8 @@ std::optional<exprt> python_list::build_element_replacement(
     record_element_store(
       target,
       info.elem_symbol->id.as_string(),
-      rhs.type().is_bool() ? rhs.type() : value_type);
+      is_bool_type(python_expr::scalar_probe_type(rhs.type())) ? rhs.type()
+                                                               : value_type);
   return set_at;
 }
 
