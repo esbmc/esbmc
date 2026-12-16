@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-16, WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-16, WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13391,6 +13391,33 @@ after `clear()` unprobed. For `set`, `multiset`, `map` and `multimap`, taking
 No model changed. Not done: the mutation check (reverting the `clear()` check),
 the `ctest` run (the tests were run by hand with `--std c++17 --unwind 70`),
 Bitwuzla, SV-COMP. Next run: WI-4 or WI-6.
+
+### M9 (WI-5, twenty-second step) — 2026-12-16, `std::string` iterators are not checked at all
+
+Linux x86-64, Release, Z3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`217d883b3`. Every other WI-5 container was probed; `std::string` was not.
+Five programs, `--std c++17 --unwind 50 --no-unwinding-assertions`, each
+`VERIFICATION SUCCESSFUL` although each is undefined behaviour: `*begin()`
+after `clear()`; `*it` after `erase(begin()+1, end())` with `it` one of the
+erased positions; `*end()`; `*it` after `append` of 40 characters (which
+reallocates); `*it` after `clear()` and `+= "xyz"`. The probes were run by
+hand and are not in `regression/`, because pinning a wrong verdict would
+assert it.
+
+Cause: `basic_string::iterator` (`src/cpp/library/string:43`) holds a raw
+`char *ptr`, the base `it_str` and `pos`, and no link to the string's `_size`
+or buffer, so `operator*` (`:104`) has nothing to test. The `list` and `set`
+iterators read a `live` pointer to the container's size (see their
+`Dereference of an erased ... iterator` assertions); `string` needs the same
+field, set by `begin()`/`end()` (`:1011`, `:1017`) and copied by the iterator's
+constructors and assignments. The 2026-12-15 entry found that extra iterator
+fields slowed `std::vector` enough to drop the change, so the cost on
+`regression/esbmc-cpp/string` must be measured before keeping it. No model
+changed and nothing was built beyond the probes. Not done: the field, a
+reallocation check (`d` needs the buffer identity, not only the size),
+Bitwuzla, SV-COMP. Next run: add the `live` link to `string::iterator`
+with a `_fail` test per probe above and a timing of the string suite, else
+WI-4 or WI-6.
 
 ### M9 (WI-5, tenth step) — 2026-12-13, a dereference of an erased `std::set` reverse iterator was not checked
 

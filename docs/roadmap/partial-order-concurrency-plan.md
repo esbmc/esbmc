@@ -12,6 +12,7 @@ locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 condition variable and rwlock attributes, `thrd_current`,
 `sem_getvalue`, cleanup handlers,
+`sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -588,8 +589,10 @@ assumption fails halts its thread, as a lock that is never released does.
 `--deadlock-check` rejects every semaphore call, since a wait's assumption
 is kept (`partial_order_sem*`). `sem_getvalue` runs its model too: its read
 of the user's `sem_t` and its store through the result pointer are events
-(`partial_order_sem_getvalue*`). `--data-races-check` still rejects every
-semaphore call, since it takes a global struct's address.
+(`partial_order_sem_getvalue*`). `--data-races-check` accepts a call on a
+global `sem_t`: the model accesses it only in atomic sections, so no race is
+claimed on it, and a wait orders the accesses around it
+(`partial_order_race_sem*`).
 
 The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,

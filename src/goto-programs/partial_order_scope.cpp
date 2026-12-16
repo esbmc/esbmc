@@ -475,10 +475,12 @@ private:
 
     for (const expr2tc &arg : call.operands)
     {
-      // The thread id and the mutex of a pthread call are passed by address.
+      // The thread id and the mutex of a pthread call, and the semaphore of a
+      // sem call, are passed by address. The model accesses a sem_t only in
+      // atomic sections, so --data-races-check claims no race on it.
       if (
-        name.starts_with("pthread_") && is_address_of2t(arg) &&
-        is_symbol2t(to_address_of2t(arg).ptr_obj))
+        (name.starts_with("pthread_") || name.starts_with("sem_")) &&
+        is_address_of2t(arg) && is_symbol2t(to_address_of2t(arg).ptr_obj))
         continue;
       // A symex intrinsic writes through the pointer without recording events.
       if (is_shared_address(arg) && !has_body(call))
