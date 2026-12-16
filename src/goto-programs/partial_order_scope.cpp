@@ -478,7 +478,10 @@ private:
         is_address_of2t(arg) && is_symbol2t(to_address_of2t(arg).ptr_obj))
         continue;
       // A symex intrinsic writes through the pointer without recording events.
-      if (is_shared_address(arg) && !has_body(call))
+      // symex_input stores through symex_assign, which records them.
+      if (
+        is_shared_address(arg) && !has_body(call) && name != "scanf" &&
+        name != "sscanf" && name != "fscanf")
         return reject("passing the address of a global to " + name);
       if (!check_expr(arg))
         return false;

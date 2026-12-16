@@ -14,7 +14,7 @@ recursive and error-checking mutexes, thread-specific data, cancellation,
 condition variable and rwlock attributes, `thrd_current`,
 assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
-`thrd_detach`,
+`thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -219,6 +219,16 @@ thread assigns it, and runs each as above. Its initialiser may not name a
 function without a user body (`partial_order_global_function_pointer*`,
 `partial_order_race_global_function_pointer*`,
 `partial_order_reject_global_function_pointer_lock`).
+
+`scanf`, `sscanf` and `fscanf` may store into a global, or into an element
+or field of one. Symex stores each conversion through `symex_assign`, so the
+store is a write event, and a store to some of an object's bytes an update
+(`partial_order_scanf*`, `partial_order_race_scanf*`). Of the 9
+`unreach-call` and `no-data-race` runs in sv-benchmarks `eb5dbd4` that the
+scope check rejected for it, 7 enter scope (Z3 4.8.12, `--unwind 3
+--no-unwinding-assertions`, the wrapper's options, 60 s) and get the
+expected verdict in at most 2.5 s; the default times out on 6 of them. The
+other 2, `twostage_3`, stop at a mutex that is not a variable.
 
 ### Phase 2 — properties (3–4 weeks)
 
