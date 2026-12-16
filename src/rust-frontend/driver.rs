@@ -3287,6 +3287,8 @@ fn lower<'tcx>(
                             | "write"
                             | "copy_nonoverlapping"
                             | "copy"
+                            | "get_unchecked"
+                            | "get_unchecked_mut"
                             | "write_bytes"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
