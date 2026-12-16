@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: x\.rotate_left\(n\) == x << \(n % 8\)
+^VERIFICATION FAILED$
