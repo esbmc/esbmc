@@ -2206,6 +2206,46 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.dst = pointer(dst)?;
                 s.lhs = pointer(*p)?;
             }
+            // `Box<dyn Sub>` to `Box<dyn Super>` upcasts the pointer the box
+            // holds as a reference is upcast below.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                Operand::Copy(p) | Operand::Move(p),
+                to,
+            ) if boxed(self.tcx, p.ty(&self.body.local_decls, self.tcx).ty)
+                .zip(boxed(self.tcx, *to))
+                .is_some_and(|(from, to)| from.is_trait() && to.is_trait()) =>
+            {
+                let from = p.ty(&self.body.local_decls, self.tcx).ty;
+                let (Some(sub), Some(sup)) = (boxed(self.tcx, from), boxed(self.tcx, *to)) else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let pointer = |place| {
+                    let (id, mut projection) = self.place(place)?;
+                    projection.extend(BOX_POINTER);
+                    Ok::<_, String>(self.slot(id, projection))
+                };
+                s.dst = pointer(dst)?;
+                s.lhs = pointer(*p)?;
+                if from == *to {
+                    s.op = Op::Use;
+                    return Ok(s);
+                }
+                let ty::Dynamic(predicates, ..) = sup.kind() else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let mut types = self.types.borrow_mut();
+                if predicates.principal_def_id().is_none()
+                    || types.index(self.tcx, sub).is_none()
+                    || types.index(self.tcx, sup).is_none()
+                {
+                    drop(types);
+                    return self.fail(span, "unsize coercion");
+                }
+                types.dyn_upcasts.push((sub, sup));
+                drop(types);
+                s.op = Op::DynUpcast;
+            }
             // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
             // in both the source and the destination box. Its
             // drop frees the object without running T's drop glue, so a T
