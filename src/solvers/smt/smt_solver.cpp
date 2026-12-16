@@ -2506,8 +2506,8 @@ void smt_solver_baset::assert_nondet_array_range(
   const unsigned w = at.subtype->get_width();
   const bool is_signed = is_signedbv_type(at.subtype);
   smt_astt lo = mk_smt_int(is_signed ? -BigInt::power2(w - 1) : BigInt(0));
-  smt_astt hi = mk_smt_int(
-    is_signed ? BigInt::power2(w - 1) - 1 : BigInt::power2(w) - 1);
+  smt_astt hi =
+    mk_smt_int(is_signed ? BigInt::power2(w - 1) - 1 : BigInt::power2(w) - 1);
   for (BigInt i = 0; i < size; ++i)
   {
     smt_astt elem = arr_ast->select(this, constant_int2tc(get_int64_type(), i));
