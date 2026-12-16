@@ -80,6 +80,12 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_destroy",
     "pthread_mutexattr_gettype",
     "pthread_mutexattr_settype",
+    "pthread_mutexattr_getpshared",
+    "pthread_mutexattr_setpshared",
+    "pthread_mutexattr_getprotocol",
+    "pthread_mutexattr_setprotocol",
+    "pthread_mutexattr_getprioceiling",
+    "pthread_mutexattr_setprioceiling",
     "pthread_cancel",
     "pthread_setcancelstate",
     "pthread_setcanceltype",
@@ -105,10 +111,13 @@ bool is_supported_thread_call(const std::string &name)
     // Inserted ahead of every atomic section; each thread runs to completion,
     // so it does nothing.
     "__ESBMC_yield"};
-  // The operational model ignores thread and barrier attributes, so these
-  // calls only set or read the caller's attribute object.
+  // The operational model ignores thread, barrier, condition variable and
+  // rwlock attributes, and a mutex's sharing and priority, so these calls only
+  // set or read the caller's attribute object.
   return supported.count(name) != 0 || name.starts_with("pthread_attr_") ||
-         name.starts_with("pthread_barrierattr_");
+         name.starts_with("pthread_barrierattr_") ||
+         name.starts_with("pthread_condattr_") ||
+         name.starts_with("pthread_rwlockattr_");
 }
 
 /// The pthread call a C11 <threads.h> call's operational model makes, which
@@ -119,6 +128,8 @@ std::string pthread_counterpart(const std::string &name)
     {"thrd_create", "pthread_create"},
     {"thrd_join", "pthread_join"},
     {"thrd_exit", "pthread_exit"},
+    {"thrd_current", "pthread_self"},
+    {"thrd_equal", "pthread_equal"},
     {"thrd_yield", "__ESBMC_yield"},
     {"thrd_sleep", "__ESBMC_yield"},
     {"mtx_init", "pthread_mutex_init"},

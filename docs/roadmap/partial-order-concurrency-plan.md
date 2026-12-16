@@ -11,6 +11,7 @@ locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 `pthread_mutex_destroy` under `--lock-order-check`,
+condition variable and rwlock attributes, `thrd_current`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -612,9 +613,14 @@ main may time out before the post; `--partial-order` finds it.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
-(`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
-too, but a kind other than a constant is rejected
-(`partial_order_mutexattr*`, `partial_order_reject_mutexattr_kind`).
+(`partial_order_thread_self*`); so are C11's `thrd_current` and `thrd_equal`,
+whose model calls them (`partial_order_c11_current*`). The
+`pthread_mutexattr_*` calls are accepted too, but a kind other than a
+constant is rejected (`partial_order_mutexattr*`,
+`partial_order_reject_mutexattr_kind`). The operational model ignores a
+mutex's sharing and priority attributes and every condition variable and
+rwlock attribute, so their calls are accepted as the thread attribute calls
+are (`partial_order_sync_attr*`).
 A recursive mutex nests: symex counts, per thread and mutex, how often the
 thread holds it, and a lock or trylock while it is held, or an unlock that
 leaves it held, records no event. The kind is read as the operational model
