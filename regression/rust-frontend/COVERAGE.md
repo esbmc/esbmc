@@ -99,6 +99,7 @@ limitations.
 | `Vec<T>` of sized elements without drop glue: `new`, `with_capacity`, `push` (with growth), `pop`, `len`, `is_empty`, indexing, `&Vec` as `&[T]`, drop | alloc's own MIR for `Vec`, `RawVec`, `RawVecInner` and `Global` (struct, pointer, `Option`, `Layout` IREP2 as for other core code). Only the allocator edges are native: `__rust_alloc`/`__rust_realloc`/`__rust_dealloc` become `malloc`, `realloc` and `free` (allocation assumed to succeed, as for `Box::new`), `alloc::raw_vec::handle_error` is the `capacity overflow` panic, `NonNull::dangling` and `Layout::dangling_ptr` point at a static of the pointee type (ESBMC has no integer-to-pointer cast), `ctpop` is a sum of bit tests, an `Alignment` is its enum discriminant (`field 0` of the enum), `UsizeNoHighBit` constants are one-field structs | supported (this PR) | `vec_push_pass`, `vec_two_pass`, `vec_nondet_pass`, `vec_grow_pass`, `vec_pop_pass`, `vec_empty_slice_pass`, `vec_index_fail`, `vec_value_fail`, `vec_len_fail`, `vec_pop_empty_fail`, `unsupported_vec_macro` | `write_bytes`, `copy_nonoverlapping` and zeroed allocation fail when reached (no memset/memcpy model is linked); allocation failure is not modelled; the empty `Vec`'s pointer is a distinct static, not a numeric alignment; failing verdicts with two or more pushes took 30 s to over 250 s under Z3 (the fixtures keep their failing cases to one push) |
 | `vec![a, b, c]` and `vec![]` of sized elements without drop glue; `vec![x; n]` of integers, `bool` and `char` | `vec![a, b]` is `Box::new_uninit` (`box_new_uninit`'s `*mut u8` becomes the box pointer, `typecast2t`), a write of the array through the pointer to `MaybeUninit<[T; N]>`, `Box::assume_init` (the box pointer retyped), the `Box<[T; N]>` to `Box<[T]>` unsize (`constant_struct2t{&a[0], N}` as for a reference) and `into_vec`. `MaybeUninit<T>` is a `struct_type2t` holding only `value`, so its size is `T`'s; field 1 maps to member 0 and the `uninit` field is rejected. `vec![x; n]` is alloc's `from_elem`: `u8`/`i8` and zero elements use `write_bytes` and zeroed allocation, each a `malloc` and a loop assigning through `dereference2t(add2t(p, i))` (`fill`); other elements use `extend_with` | supported (this PR) | `vec_macro_*`, `box_slice_*`, `unsupported_vec_macro_*` | `Box<[T]>` exists only from an array coercion and its drop frees the slice's data pointer (`box_slice_leak_pass`: freeing the slice struct made Z3 abort). `write_bytes` of an element wider than 8 bits and `copy_nonoverlapping` are still `unmodelled`: reaching one is a failed assertion. A failing property after `extend_with` (`vec![5u32; 2]`, `Vec::resize`) takes Z3 over 20 s (the same with `assert!(false)`); the passing direction takes 1-11 s |
 | `unsafe` raw pointer dereference in the crate: reads, writes and field projections through thin `*const T` and `*mut T` obtained from `&raw`, casts and references | `dereference2t` as for a reference, behind rustc's `null pointer dereference` and `misaligned pointer dereference` asserts (the crate is compiled with debug assertions) and ESBMC's validity, bounds and alignment checks; when the crate has any `unsafe` code, `StorageLive` is `code_decl2t` and `StorageDead` is `code_dead2t` for every local, so a pointer to a local whose scope ended fails `accessed expired variable pointer` | supported (#12202) | `unsafe_raw_deref_*` | before this, `StorageDead` was dropped, which is sound only while no pointer can outlive its local; `unsafe_raw_deref_dangling_fail` read SUCCESSFUL without it. Native Rust panics only for the null and misaligned cases; Miri (not the panic oracle) confirms the dangling and out-of-bounds fixtures as UB. No null pointer can be formed (`ptr::null` and integer-to-pointer casts are rejected), so the null assert is unreachable here. Pointer arithmetic, `ptr::read`/`write`/`copy`, uninitialised reads, provenance and the other unsafe calls stay rejected |
+| `unsafe` `offset_from` on thin pointers (`offset`, `add` and `sub` are in the row above) | `add2t` on the pointer (as `arith_offset`) behind core's own `precondition_check` of the address calculation; `offset_from` is `sub2t` between the pointers behind a `same_object2t` assertion, as an `isize` | supported (this PR) | `ptr_offset_*`, `unsupported_ptr_byte_add` | in-bounds-of-allocation of the result is checked only when it is dereferenced, as for `wrapping_add` |
 | `unsafe` in-bounds pointer arithmetic and `ptr::read`/`ptr::write` in the crate: `add`, `sub`, `offset` on thin raw pointers, `ptr::read`, `ptr::write` (also `<*const T>::read`, `<*mut T>::write`) | `intrinsics::offset` is `add2t` on the pointer (scaled by the pointee size), preceded by `if count != 0` and, for the start and the result, a `code_expression2t` reading the byte before the pointer (the byte itself at offset 0), so symex's bounds, expired-object and null checks assert that both lie in one allocation or one past its end; a zero-sized pointee is the identity; `read`/`write` are core's bodies with their `is_aligned_and_not_null` precondition, ending in a dereference | supported (this PR) | `unsafe_ptr_*` | the Rust contract of `add`/`sub`/`offset` (a nonzero offset keeps start and result in bounds of one allocation, or one past) is checked for every caller, core's bodies included; `wrapping_*` stays unchecked. A pointer into a field is bounded by its whole object, not the field, as for every dereference. Initialisation is not checked and the value read is not validity-checked beyond what the type's lowering does. Native Rust panics only for the misaligned read; Miri confirms every `_fail` fixture as UB and `unsafe_ptr_arith_pass` as clean. `copy`, `copy_nonoverlapping`, `write_bytes`, `get_unchecked`, `read_unaligned`, `offset_from` and the other unsafe calls stay rejected (`unsupported_unsafe_*`) |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
@@ -1918,3 +1919,71 @@ over 20 s, as it already did for `Vec::resize`.
 
 Next candidates: `Vec::iter`/`into_iter`, `Clone` of tuples and derived
 `Clone` (`vec![(a, b); n]`), `String`.
+
+## Unsafe pointer offset increment
+
+An `unsafe` call in the crate to core's `offset`, `add`, `sub` or `offset_from`
+is admitted (`lower`'s allowlist), so core's own MIR runs with its
+`precondition_check` of the address calculation, and the call reaches
+`intrinsics::offset` (`add2t` on the pointer, as for `wrapping_add`) or
+`ptr_offset_from`. The signed `ptr_offset_from` shares `Op::OffsetFrom` with the
+unsigned one: `sub2t` of the pointers, cast to the destination's type, behind
+`ASSERT SAME-OBJECT(self, origin)`. A zero-sized pointee fails core's own
+`0 < pointee_size` assertion. Lowered `offset_from`: `ASSERT SAME-OBJECT(self,
+origin); ASSUME SAME-OBJECT(self, origin); ASSIGN _0=self - origin;`.
+
+Not supported, still `unsupported Rust unsafe call`: `ptr::read`, `ptr::write`,
+`byte_add` and the other byte offsets, `copy_nonoverlapping`, `from_raw_parts`,
+`alloc`. Soundness: a result outside its allocation is checked only when
+dereferenced (as for `wrapping_add`, and as Kani without
+`--extra-pointer-checks`), so an out-of-bounds `add` that is never read verifies
+where Rust calls it UB.
+
+Environment of this run: LLVM 18, Bitwuzla built from a git checkout of CaDiCaL
+(the release tarball download is blocked), coverage unmeasured,
+`ctest -LE regression` not run (only `src/rust-frontend` and fixtures changed).
+
+- Rust fixtures: 440/440 under the default solver (Bitwuzla) and 440/440
+  under `--z3` (8 new: `ptr_offset_{pass,fail,deref_fail,overflow_fail,
+  from_fail,from_object_fail,from_zst_fail}`, `unsupported_ptr_{read,byte_add}`).
+- Native oracle: 4/7 verdict fixtures agree. `ptr_offset_deref_fail` and
+  `ptr_offset_from_object_fail` are undefined behaviour natively with no
+  check (the first reads the next stack slot, which happened to be nonzero and
+  panics at the same line with the assertion's message; the second does not
+  panic): the oracle is blind there, ESBMC is right. `ptr_offset_from_zst_fail`
+  panics with the same message at core's line 617 (not `#[track_caller]`),
+  ESBMC at the call site. `ptr_offset_pass`: 14913 runs, none panics.
+- Kani 0.68.0: 7/7 same verdict; the same check for 3/7 (`ptr_offset_pass`,
+  `ptr_offset_fail`, `ptr_offset_from_fail`). For the other four Kani names a
+  check of its own: `Offset in bytes overflows isize`, `Offset result and
+  original pointer should point to the same allocation`, the dereference's
+  assertion, and core's `pointee_size` assertion at a core line.
+- Mutation (copy of `rust_mir.cpp`/`driver.rs`, rebuilt, restored): swapping
+  the operands of the signed difference fails `ptr_offset_pass` and
+  `ptr_offset_from_fail`; removing the four names from the allowlist fails
+  `ptr_offset_pass`, `ptr_offset_deref_fail`, `ptr_offset_overflow_fail` and
+  `ptr_offset_from_fail`.
+
+Kani suite (`oracle/adapt_kani.py`, main shallow clone of 2026-12-16, 791
+harnesses, 317 dropped), Z3, 30 s and 3 GB, 4 at a time; master `7aaae6abc`
+against this PR (which also contains `03c41d1a3`, constructors as function
+values: 2 of the 8 gains):
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 193 (24.4%) | 201 (25.4%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) |
+| rejected by the frontend | 141 (17.8%) | 133 (16.8%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gains from this PR: `BinOp_Offset/main`, `Overflow/pointer_overflow_fail`,
+`PointerOffset/{offset_from,offset_sub}`, `Uninit/{access-padding-init,
+vec-read-init}`. Frontend rejections on master by first diagnostic: calls 54,
+local types 28, `unsafe` calls 19 (after this PR 14: `ptr::read`/`write`, `alloc`,
+`mem::zeroed`, `copy_nonoverlapping`, `from_raw_parts`, `as_ref`), expressions
+12, constants 10, unsize coercions 7, transmute in the crate 6, fn pointer
+comparison 2, other 3.
+
+Next candidates: `ptr::read`/`ptr::write` and `mem::zeroed` (unsafe calls),
+unsize coercions to `dyn` (7), `Rc`.

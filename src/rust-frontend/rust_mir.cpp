@@ -1159,8 +1159,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   // The driver also emits it before a raw pointer comparison.
   case rust_opt::offset_from:
     return {
-      typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
-      rust_typet::u64};
+      cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
+      this->kind(destination)};
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
