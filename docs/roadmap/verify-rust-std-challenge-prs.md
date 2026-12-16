@@ -279,15 +279,6 @@ dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
 `copy`, ...), other transmutes, `static mut` and union reads, each with a
 diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 
-### Challenge 12 (NonZero): in progress (this PR)
-
-Challenge 12 is resolved upstream, but its harnesses are in `core` at the pinned
-commit (`library/core/src/num/nonzero.rs`, `mod verify`, about 600 harnesses
-over the twelve integer types) and call public `NonZero<T>` methods, so the
-native frontend can lower them without copies. Chosen over the other challenges
-because it needs no `Vec`, `String` or raw-pointer code beyond
-`from_mut`/`from_mut_unchecked`. Numbers follow when the measurement is done.
-
 **16- and 32-bit `usize` wrapper (2026-12-16, Z3 only, ESBMC master `d13771cd2`,
 Linux x86_64, `esbmc --z3 main.rs`, 4 s each).** The frontend has one target
 (64-bit), so the `target_pointer_width` branch cannot be selected by flag.
@@ -301,6 +292,15 @@ widths) and base 2 in the specification (FAILED, both widths). Native `rustc`
 agrees on every `u16` input and on a stride of `u32` inputs plus the powers of
 ten. Kani not run. This models the target's `usize` by an alias; it is not
 ESBMC checking a 16- or 32-bit build of `core`.
+
+### Challenge 12 (NonZero): in progress (this PR)
+
+Challenge 12 is resolved upstream, but its harnesses are in `core` at the pinned
+commit (`library/core/src/num/nonzero.rs`, `mod verify`, about 600 harnesses
+over the twelve integer types) and call public `NonZero<T>` methods, so the
+native frontend can lower them without copies. Chosen over the other challenges
+because it needs no `Vec`, `String` or raw-pointer code beyond
+`from_mut`/`from_mut_unchecked`. Numbers follow when the measurement is done.
 
 ### Next increment by the ranking
 
