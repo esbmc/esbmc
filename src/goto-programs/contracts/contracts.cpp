@@ -3445,6 +3445,32 @@ code_contractst::materialize_ptr_deref_snapshots(
       if (is_symbol2t(t) && to_symbol2t(t).thename == param_id)
         goto next_param;
 
+      // A view of the param, such as the byte view *(uint8_t(*)[n])p that
+      // CBMC's memory_slice(p, n) becomes, covers *p when it spans at least
+      // sizeof(*p).
+      if (is_typecast2t(t) && is_pointer_type(t->type))
+      {
+        expr2tc base = t;
+        while (is_typecast2t(base))
+          base = to_typecast2t(base).from;
+        if (is_symbol2t(base) && to_symbol2t(base).thename == param_id)
+        {
+          try
+          {
+            if (
+              ns.follow(to_pointer_type(t->type).subtype)->get_width() >=
+              pointee->get_width())
+              goto next_param;
+          }
+          catch (const array_type2t::array_size_excp &)
+          {
+          }
+          catch (const type2t::symbolic_type_excp &)
+          {
+          }
+        }
+      }
+
       // Pointer arithmetic (arr+idx, arr-off, ...): check both operands
       // arr[idx] compiles to *(arr+idx), so pointer_target = arr + idx.
       // We check whether the base operand is the param.
