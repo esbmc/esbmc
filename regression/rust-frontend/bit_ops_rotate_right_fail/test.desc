@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: x\.rotate_right\(4\) == x >> 4
+^VERIFICATION FAILED$

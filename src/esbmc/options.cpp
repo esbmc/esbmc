@@ -173,9 +173,14 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "class"),
      "Check the assertions a CBMC goto-binary tags with this property class "
-     "(reachability_check or cover, repeatable) and report them apart from "
-     "the verdict, as reachable or satisfiable or not. Implies "
+     "(reachability_check, cover or panic, repeatable) and report them apart "
+     "from the verdict, as reachable or satisfiable or not. Implies "
      "--multi-property"},
+    {"should-panic",
+     NULL,
+     "Verify a Kani #[kani::should_panic] harness: SUCCESSFUL only if an "
+     "assertion of property class panic fails and no other assertion does. "
+     "Implies --report-property-class panic"},
     {"dont-care-about-missing-extensions",
      NULL,
      "Don't crash on unsupported extensions"},
@@ -360,10 +365,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Model inter-contract function calls within a bounded system"},
     {"reentry-check",
      NULL,
-     "Detect reentrancy behavior during contract execution"},
-    {"negating-property",
-     boost::program_options::value<std::string>()->value_name("fname"),
-     "Convert the assert(cond) to assert(!cond)"}}},
+     "Detect reentrancy behavior during contract execution"}}},
 #endif
   {"Architecture",
    {
@@ -1209,6 +1211,9 @@ const struct group_opt_templ all_cmd_options[] = {
      {"cov-report-json",
       NULL,
       "Output coverage report as JSON file (cov-report.json)"},
+     {"negating-property",
+      boost::program_options::value<std::string>()->value_name("fname"),
+      "Convert the assert(cond) to assert(!cond)"},
    }},
   {"Miscellaneous options",
    {{"memlimit",

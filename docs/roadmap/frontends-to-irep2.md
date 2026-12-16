@@ -6627,3 +6627,54 @@ inverting the float test fails `unary_call_operand`; inverting the first bool te
 `github_8713_str_literal_truth_fail` and `dict_empty_store_expr`, so no test was added. `complex_pow_float_exponent`
 (THOROUGH, `--fp2bv`) was killed by the container's memory limit under Z3 and is not a result. Not run: SV-COMP,
 Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 193. The Python tuple-arithmetic and boolean-operand type tests read the IREP2 type (2026-12-16)
+
+`python_converter::tuple_binop_type` (the signed/float operand tests and the float result test) and
+`python_converter::extract_type_from_boolean_op` (the bool operand test) in `converter_types.cpp` now read the type ids
+of `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails every test, as the
+legacy nil did, so a tuple slot with a non-numeric operand still stays Any.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 363 `regression/python` tests matching
+`attr_tuple|github_8918|tuple|bool_op|and_or|logical` pass. Mutation checks: inverting the number test makes
+`attr_tuple_arith_elements` run past a 60 s limit (the slot falls back to the pointer path); inverting the bool test
+fails `github_10130_str_param_boolop_refused`, `github_9447_str_boolop`, `github_9447_str_boolop_fail` and
+`optional_int_truthy_eq`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+## 194. The lambda narrowing and list bool-slot tests read the IREP2 type (2026-12-16)
+
+`python_lambda::narrowed_parameter_types` (a signed-int argument passed to a float parameter) and
+`python_list::build_element_replacement` (the bool test that keeps a bool slot typed as a bool) now read
+`is_signedbv_type`, `is_floatbv_type` and `is_bool_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type
+migrates as the empty type and fails every test, as the legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla or cvc5): unit tests 1063/1063; the 241 `regression/python` tests matching
+`lambda|list_set|list_assign|setitem|bool` pass. Mutation checks: negating the signed-int test and the bool test fails 13
+of them (`github_10668_lambda_*`, `github_10671_lambda_*`, `github_10672_lambda_split*`, `github_10558_lambda_*`,
+`github_10542_bool_slot{,_fail}`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+`--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 195. The dynamic-type literal and operand scalar tests read the IREP2 type (2026-12-16)
+
+`dynamic_type_handler` build_add_literal, build_sub_literal, build_div_literal and unmodelled_str_operand tested
+bool, signed and unsigned on the legacy type. They now share one file-local `is_int_or_bool_type` over
+`python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails the test, so a literal
+of an unsupported type is still refused with the same error.
+
+Evidence, Z3 only: the 110 `regression/python` tests matching `github_8472|github_8887|github_8971|dynamic_type.*unsupported`
+pass. Mutation check: negating the helper fails `github_8472_rpn_eval_unsupported` and
+`dynamic_type_scalar_tag_augassign_num_fail`, so no test was added. Unit tests 1063/1063. Not run: SV-COMP, Bitwuzla, the full
+python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the touched hunks are clean under it).
+
+## 196. The tagged-scalar literal match and the replace() count check read the IREP2 type (2026-12-16)
+
+`type_handler::tagged_scalar_type_matches` and `symbolic_replace_count` tested bool, signed and unsigned on the legacy
+type. They now probe `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails the
+test, so an unsupported literal or count type still takes the same branch and the same error. `get_python_type_name` and
+`is_numeric_scalar_type` stay legacy: they receive arbitrary types, and `migrate_type` throws on an unexpected one.
+
+Evidence, Z3 only: unit tests 1063/1063; `github_10028_replace_count`, `github_8372_replace`,
+`dynamic_type_scalar_tag_augassign_num{,_fail}` and the first 80 `dynamic_type*` tests pass; new
+`replace_count_float_unsupported_fail` pins the refusal (`scripts/check_python_tests.sh` agrees with CPython). Mutation
+check: dropping the negation on the bool test makes that test fail. Not run: SV-COMP, Bitwuzla, the full python label
+(`dynamic_type_scalar_tag_list_*` tests need more than the 10-minute cap on this 4-core box), `--goto-functions-only` diff,
+clang-format 23 (local is 18; touched hunks are clean).

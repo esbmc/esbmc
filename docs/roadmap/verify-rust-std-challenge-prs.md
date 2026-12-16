@@ -194,8 +194,28 @@ wrappers' `unsafe` blocks are lowered with their checks: the
 `assert_unchecked` result bound and the `new_unchecked` non-zero argument are
 asserted, so these runs prove them for every input.
 
-**Not covered.** The `NonZero<T>::ilog2/ilog10` harnesses (`nonzero.rs`);
-`isize`/`usize` public methods (not run; 64-bit aliases of `i64`/`u64`);
+**Added 2026-12-16 (Z3 only, Linux x86_64, ESBMC master `f46478500`, `esbmc --z3 main.rs`,
+4 jobs at a time, 300 s each; Bitwuzla not built in this container).** 24
+harnesses from `scripts/vrs/ch30_harnesses.py`, all with the expected verdict:
+
+| Group | Harnesses | Expected | Z3 | Time (Z3) | Bitwuzla | Time (Bitwuzla) |
+|---|---|---|---|---|---|---|
+| `NonZero<T>::ilog2/ilog10` (`T` in `u8..u128`, `usize`): exact logarithm, equal to `T::ilog*` | 12 | SUCCESSFUL | 12 SUCCESSFUL | 0.1 to 129 s (`nonzero_ilog10_u128`) | 12 SUCCESSFUL | 0.1 to 3.3 s (`nonzero_ilog10_u128`) |
+| `ilog2_<T>`, `ilog10_<T>`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 23 s | 4 SUCCESSFUL | 0.1 to 0.5 s |
+| `*_nonpos`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 0.3 s | 4 SUCCESSFUL | 0.1 s |
+| `*_panic_fail`, `T` in `usize`, `isize` | 4 | FAILED | 4 FAILED | 0.1 to 0.3 s | 4 FAILED | 0.1 s |
+
+The Bitwuzla column: macOS arm64, ESBMC master `85a1428057`, `esbmc main.rs`,
+one job, 300 s each. On the same build all 101 harnesses of the generator at
+that commit give the expected verdict under both Bitwuzla and Z3.
+
+`NonZero<T>::ilog2/ilog10` have no signed variants. Replacing the
+specification's base in `nonzero_ilog10_u32`, `nonzero_ilog2_usize`,
+`ilog10_isize` and `ilog2_usize` makes each FAILED. Native `rustc` agrees on the
+power-of-two and power-of-ten boundaries of every unsigned type and on
+`isize`/`usize` `MAX`, zero and negative inputs. Kani not run.
+
+**Not covered.** The rest of Ch30's `nonzero.rs` harnesses (other `NonZero` methods);
 Kani's `#[requires]`/`#[ensures]` contracts as such (they became `assume` and
 `assert!`). The helpers and the wrappers are copied verbatim from
 `library/core/src/num/imp/int_log10.rs` (the wrappers' `pub(in crate::num)`
@@ -225,20 +245,21 @@ Nothing was opened there.
 
 ### Challenge 30: status against the success criteria
 
-Not solved (status after esbmc#12184). The 77 harnesses above cover the
-public methods on the ten fixed-width types and copies of the six helpers and
-the eleven wrappers, under Bitwuzla and Z3, for every input.
+Not solved (status 2026-12-16). The 103 harnesses above cover the public
+methods on all twelve integer types, `NonZero<T>::ilog*`, and copies of the six
+helpers and the eleven wrappers (the `usize` one also at 16 and 32 bits), under
+Bitwuzla and Z3, for every input.
 
 | Criterion | Status |
 |---|---|
-| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Bitwuzla and Z3, every input; `isize`/`usize` not run |
+| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128`, `isize`, `usize` under Bitwuzla and Z3, every input |
 | `checked_*` return `None` and `ilog*` panic for `n <= 0` | proved, same types |
 | no overflow or underflow | Rust's overflow checks are on in every harness; same scope |
 | helpers `u8_impl`..`u128_impl`, `less_than_5` on their documented domains | proved on verbatim copies; the in-tree functions are `pub(in crate::num)` and not reached |
 | safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only |
-| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | open: no harness |
-| `isize`, `usize` public methods | open: not run |
-| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | open: the argument is not made |
+| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | proved for `u8..u128`, `usize` under Bitwuzla and Z3, every input |
+| `isize`, `usize` public methods | proved under Bitwuzla and Z3, every input (64-bit) |
+| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | proved under Z3 on the verbatim wrapper body with `usize` aliased to `u16` / `u32` (`check_wrap_usize_16`, `check_wrap_usize_32`), every input, under Bitwuzla and Z3; see the note below |
 | intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
 
 Even with every row proved, this is not a solution: the helpers and wrappers
@@ -247,8 +268,8 @@ sources; and they are native-frontend harnesses, not the Kani contract
 harnesses that verify-rust-std's ESBMC workflow checks (see "What a submission
 would need"). Remaining work, in order:
 
-1. Harnesses for `NonZero<T>::ilog2/ilog10` and the `isize`/`usize` methods.
-2. The 16- and 32-bit argument for the `usize` wrapper.
+1. ~~The new `NonZero`/`isize`/`usize` harnesses under Bitwuzla.~~ Done 2026-12-16.
+2. ~~The 16- and 32-bit argument for the `usize` wrapper.~~ Done 2026-12-16, both solvers.
 3. The proof as Kani `#[kani::proof_for_contract]` harnesses and contracts in
    verify-rust-std's `core`, passing its ESBMC workflow. That PR is opened on
    verify-rust-std only with the user's approval.
@@ -263,17 +284,113 @@ dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
 `copy`, ...), other transmutes, `static mut` and union reads, each with a
 diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 
+**16- and 32-bit `usize` wrapper (2026-12-16, Z3 only, ESBMC master `d13771cd2`,
+Linux x86_64, `esbmc --z3 main.rs`, 4 s each).** The frontend has one target
+(64-bit), so the `target_pointer_width` branch cannot be selected by flag.
+`check_wrap_usize_16` and `check_wrap_usize_32` copy the `usize` wrapper body
+verbatim from the pinned commit into a module with `type usize = u16` (`u32`)
+and the branch of that width kept: `impl_fn(unsafe { NonZero::new_unchecked(val.get() as _) })`.
+The argument is for every nonzero `NonZero<usize>` of that width, with the
+`new_unchecked` precondition and the result bound asserted: both SUCCESSFUL.
+Mutants fail: `val.get() >> 1` as the argument (FAILED in `new_unchecked`, both
+widths) and base 2 in the specification (FAILED, both widths). Native `rustc`
+agrees on every `u16` input and on a stride of `u32` inputs plus the powers of
+ten. Kani not run. This models the target's `usize` by an alias; it is not
+ESBMC checking a 16- or 32-bit build of `core`. Bitwuzla (macOS arm64, ESBMC
+master `5c3182039d`, `esbmc main.rs`): both SUCCESSFUL (1.5 s and 0.1 s), and
+the `val.get() >> 1` mutant FAILED at both widths.
+
+### Challenge 12 (NonZero): harnesses measured
+
+Measured 2026-12-16 with this PR on ESBMC master `b1b9aa2e3` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab` (main at 2026-12-14),
+Linux x86_64, `esbmc --z3 main.rs` (default 64-bit), 3 jobs at a time, 4 GB
+address-space cap and 300 s per harness (60 s for the full-domain 32-bit and
+wider multiplications run last). Bitwuzla could not be built (CaDiCaL download
+refused, HTTP 403), so the Bitwuzla column is empty and the PR stays a draft.
+
+Challenge 12 is resolved upstream (#637), but its Kani harnesses are in `core`
+(`library/core/src/num/nonzero.rs`, `mod verify`) and call public `NonZero<T>`
+methods, so the native frontend runs them against the real library with no
+copy. Chosen over the other challenges because it needs no `Vec`, `String` or
+raw-pointer code beyond `from_mut`. `scripts/vrs/ch12_harnesses.py` writes 545 crates over the twelve integer
+types. Adaptation: `kani::any::<NonZero<T>>()` is a nondet value assumed
+nonzero and passed to `NonZero::new(..).unwrap()`; each `#[ensures]` is an
+assertion against the primitive integer method (or a wider-integer product for
+the multiplications); the interval harnesses for 32-bit and wider
+multiplications follow Kani's endpoints. These are not Kani's contracts and the
+set is not Kani's 600 harnesses; CBMC was not run, so "expected" is the
+verdict the challenge text gives (`_fail`: a violated precondition or panic).
+
+| Group (harnesses) | Expected | Z3 result | Time |
+|---|---|---|---|
+| `new`, `new_unchecked`, `cmp`, `max`, `min`, `clamp`, `bitor` (3 forms), `neg`, `abs`, `checked_add`, `saturating_add`, `midpoint`, `unsigned_abs`, `wrapping_*`, `saturating_abs`, `overflowing_abs` (204, 36 of them `_fail`) | as expected | 204 match | 0.1 to 1.2 s |
+| `count_ones`, `swap_bytes`, `reverse_bits`, `rotate_left/right`, `to_be`, `from_be`, `checked_next_power_of_two` (90) | SUCCESSFUL | 90 match | 0.1 to 21.5 s |
+| `unchecked_add`, `unchecked_mul` incl. `_fail` and intervals (68, 18 of them `_fail`) | as expected | 62 match, 6 timeouts (`unchecked_mul` `i128`, and the `i64`/`isize` negative and `isize` positive edge intervals) | 0.1 to 171 s |
+| `checked_mul`, `saturating_mul` incl. intervals (88) | SUCCESSFUL | 83 match; `checked_mul_{i32,i64,isize}` and `saturating_mul_{i128,u128}` time out | 0.1 to 87 s |
+| `isqrt` (5) | SUCCESSFUL | `u8`, `u16` match; `u32`, `u64`, `usize` time out | 8 to 96 s |
+| `checked_abs`, `checked_neg`, `overflowing_neg` (18) | SUCCESSFUL | 15 match; the three `i128` stop at a `switch` on a 128-bit value (`unsupported Rust switch on a value of more than 64 bits`, `intrinsics/mod.rs`) | |
+| `to_le`, `from_le` (24) | SUCCESSFUL | rejected at `NonZero::new` (`nonzero.rs:407`) before esbmc#12231; 24 match with it (Z3, 0.1 to 0.3 s each, 2026-12-16, ESBMC master `8f1fbe1dd` plus this PR) | |
+| `checked_pow`, `saturating_pow` (24, nondet `u32` exponent) | SUCCESSFUL | no verdict: plain BMC does not terminate on the exponent loop (out of memory at the 4 GB cap or 300 s); `--incremental-bmc` did not finish `checked_pow_u8` in 200 s | |
+| `from_mut`, `from_mut_unchecked` (24) | SUCCESSFUL | rejected by rustc: `nonzero_from_mut` is not an allowed feature | |
+
+Total: 456 of 545 harnesses give the expected verdict (83.7%), including all
+54 expected-FAILED ones; none gives the opposite verdict; 89 do not: 14
+timeouts, 24 pow loops, 24 `NonZero::new`, 24 `from_mut`, 3 `i128` switches.
+Without this PR (same crates, same flags) the 152 bit-manipulation, next-power-of-two and
+`unchecked_*` harnesses with a verdict above were rejected by rustc
+(`nonzero_bitwise`, `nonzero_ops`) or at the `bswap`, `bitreverse` and
+`rotate_*` intrinsics, so 304 of 545 (55.8%) had the expected verdict.
+
+Native check: all 545 crates compile with the pinned rustc against
+`oracle/esbmc.rs`; the 491 expected-SUCCESSFUL harnesses run 8 seeded inputs
+each without a panic, and 40 of the 54 expected-FAILED ones panic under the
+seeded inputs (the other 14 need `MIN`, which the seeds do not draw). Kani was
+not run.
+
+**Obstacle: `NonZero::from_mut`.** With `nonzero_from_mut` admitted for one
+build, `from_mut_u8` read FAILED (`dereference failure: Access to object out of
+bounds` and `Incorrect alignment`, inside core's `from_mut`), which is wrong:
+the harness holds natively. Core casts `&mut T` to `&mut NonZero<T>` and reads
+through it; the frontend represents `NonZero<T>` as a struct and the pointee as
+the scalar. The feature is therefore not admitted, and the 24 harnesses stay
+rejected rather than reporting a false alarm. Not filed: it is not reachable
+on master (user code cannot dereference a raw pointer there; esbmc#12202
+adds that).
+
+**What this PR changes in the frontend.** The `bswap`, `bitreverse`,
+`rotate_left` and `rotate_right` intrinsics are lowered (byte and bit reversal,
+rotation; `ctpop` came with esbmc#12209) for 8- to 128-bit integers; `-Zallow-features` now
+lists `nonzero_bitwise` and `nonzero_ops`; `unsafe` in the crate may call
+`unchecked_add`, `unchecked_sub` and `unchecked_mul` of `core`, whose bodies
+assert their `assert_unsafe_precondition!` (`<int>::unchecked_<op> cannot
+overflow`). A `_fail` fixture pins each.
+
+**What a submission would need.** The challenge is resolved upstream and its
+winning solution (#637) is in `core`; these harnesses are evidence about the
+native frontend, not a submission.
+
 ### Next increment by the ranking
 
-1. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
-   the crate, with validity, bounds, alignment and non-overlap checks (blocks
-   the unsafe-heavy challenges: Ch2, Ch3, Ch13).
+1. ~~`ptr::copy`/`copy_nonoverlapping`~~ (esbmc#12226, esbmc#12238), `get_unchecked`,
+   `write_bytes` and `read_unaligned` in the crate, with bounds, alignment
+   and initialisation checks (blocks the unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202),
+   in-bounds arithmetic with `ptr::read`/`write` (#12214) and `offset_from` are done.
 2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
+3. ~~`NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses)~~ (esbmc#12231), `switch`
+   on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
+   `from_mut` (24), and a strategy for the exponent loop of `pow` (24).
 
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12238 | `vrs/ptr-copy` | this PR: `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site: a backward element loop when the ranges share an object and the destination is above the source, else forward; each element is a `dereference2t`, so symex checks null, dangling, bounds and alignment. 9 `unsafe_copy_*` fixtures, all pass under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403; the `rust-frontend` suite is 471 of 471 under Z3 with them). Native oracle agrees on `unsafe_copy_pass` (10067 runs) and the two direction fixtures; the other `_fail` fixtures are UB natively (no panic except align). Kani 0.68.0 agrees on the concrete-count overlap block of `unsafe_copy_pass` and on the two direction fixtures, and fails each other `_fail` fixture at its own precondition check (verdict agrees, message differs). Kani reports FAILED on the symbolic-count block (counterexample n=1, value 2^31): that holds natively and under ESBMC, and Kani fails the same way for `copy_nonoverlapping`, so it is Kani's symbolic-size memmove model, not the fixture. No Ch2/3/13 harness was re-measured: this is a feature increment |
+| esbmc#12226 | `vrs/copy-nonoverlapping` | this PR: `ptr::copy_nonoverlapping` called from the crate's unsafe code, lowered at the call site with a non-overlap assert and a per-element copy through `dereference2t` (null, dangling, bounds and alignment come from symex). core's own copy statement stays unmodelled (lowering it made `vec_grow_pass` time out). 7 `unsafe_copy_nonoverlapping_*` fixtures (Z3 only: CaDiCaL download from github.com returns HTTP 403, so Bitwuzla could not be built). Miri confirms the 6 `_fail` fixtures as UB. Finding: struct padding is missing (esbmc#12227) |
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
 | esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
+| esbmc#12202 | `vrs/unsafe-raw-deref` | in progress (this PR): raw pointer dereference in the crate (read, write, field); null and alignment asserts from rustc, validity and bounds from ESBMC, `StorageDead` lowered so a pointer to a dead local is dangling. Z3 only (Bitwuzla not buildable in this container) |
+| esbmc#12208 | `vrs/ch12-nonzero-harnesses` | draft: Ch12 measurement, `bswap`/`bitreverse`/`rotate_*` intrinsics, `nonzero_bitwise`/`nonzero_ops`, `unchecked_*` in unsafe crate code |
+| esbmc#12214 | `vrs/unsafe-ptr-offset-read-write` | in progress (this PR): in-bounds `ptr::add`/`sub`/`offset` and `ptr::read`/`write` in the crate; start and result must lie in one allocation or one past its end, asserted for every caller (core's bodies too). Z3 only (Bitwuzla not buildable in this container: CaDiCaL download returns HTTP 403) |
+| esbmc#12231 | `vrs/nonzero-transmute-option` | draft: transmute of `NonZero<T>` to `Option<NonZero<T>>` (core's inlined `new_unchecked` in `NonZero::to_le`/`from_le`); the 24 Ch12 `to_le`/`from_le` harnesses stopped there and now give SUCCESSFUL under Z3 (Bitwuzla not built: CaDiCaL download refused). Ch12 total with it: 480 of 545 (88.1%) have the expected verdict; none the opposite |

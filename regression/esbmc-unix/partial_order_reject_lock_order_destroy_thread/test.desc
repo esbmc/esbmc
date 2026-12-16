@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --lock-order-check
+^ERROR: --partial-order does not support a call to pthread_mutex_destroy_check outside main yet, at file .*main\.c line 7 column 3 function t$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z
