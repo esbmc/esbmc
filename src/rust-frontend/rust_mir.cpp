@@ -364,6 +364,12 @@ private:
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
   void unmodelled(const rust_statementt &object, const char *what);
+  void check_offset_bounds(
+    bool in_bounds,
+    const expr2tc &start,
+    const expr2tc &result,
+    const expr2tc &count,
+    const locationt &loc);
   void allocation(const rust_terminatort &object);
   void write_bytes(const rust_statementt &object);
   void fill(
@@ -1355,6 +1361,12 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::offset:
     if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
       invalid("offset of a non-pointer or by a non-integer");
+    check_offset_bounds(
+      object.variant,
+      operand(object.lhs).first,
+      rhs,
+      operand(object.rhs).first,
+      loc);
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
@@ -1716,6 +1728,43 @@ void convertert::add_function_symbol(
 expr2tc convertert::malloc_function()
 {
   return allocation_function("malloc");
+}
+
+// `intrinsics::offset` (`in_bounds`; `arith_offset` wraps): a nonzero offset
+// needs the start and the result in bounds of one allocation or one past its
+// end. Reading the byte before a pointer, or the byte itself at the start of
+// its object, makes the dereference checks state that. A zero count or a
+// zero-sized pointee has no requirement.
+void convertert::check_offset_bounds(
+  bool in_bounds,
+  const expr2tc &start,
+  const expr2tc &result,
+  const expr2tc &count,
+  const locationt &loc)
+{
+  const type2tc pointee = to_pointer_type(start->type).subtype;
+  if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
+    return;
+  const type2tc byte = get_uint8_type();
+  const type2tc byte_pointer = pointer_type2tc(byte);
+  std::vector<expr2tc> reads;
+  for (const expr2tc &pointer : {start, result})
+  {
+    const expr2tc bytes = typecast2tc(byte_pointer, pointer);
+    const expr2tc last = if2tc(
+      byte_pointer,
+      equality2tc(
+        pointer_offset2tc(signed_size_type2(), pointer),
+        gen_zero(signed_size_type2())),
+      bytes,
+      sub2tc(byte_pointer, bytes, constant_int2tc(size_type2(), 1)));
+    reads.push_back(code_expression2tc(dereference2tc(byte, last), loc));
+  }
+  body.push_back(code_ifthenelse2tc(
+    notequal2tc(count, gen_zero(count->type)),
+    code_block2tc(reads),
+    expr2tc(),
+    loc));
 }
 
 // `copy_nonoverlapping` and `write_bytes` of a wider type have no model

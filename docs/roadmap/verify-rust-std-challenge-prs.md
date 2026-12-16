@@ -372,13 +372,14 @@ native frontend, not a submission.
 
 ### Next increment by the ranking
 
-1. `NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses), `switch`
+1. `ptr::copy`/`copy_nonoverlapping`, `get_unchecked` and `offset_from` in the
+   crate, with bounds, alignment and non-overlap checks (blocks the
+   unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202)
+   and in-bounds arithmetic with `ptr::read`/`write` (#12214) are done.
+2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
+3. `NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses), `switch`
    on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
    `from_mut` (24), and a strategy for the exponent loop of `pow` (24).
-2. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
-   the crate, with validity, bounds, alignment and non-overlap checks (blocks
-   the unsafe-heavy challenges: Ch2, Ch3, Ch13).
-3. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 
 ### PRs
 
@@ -389,3 +390,4 @@ native frontend, not a submission.
 | esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
 | esbmc#12202 | `vrs/unsafe-raw-deref` | in progress (this PR): raw pointer dereference in the crate (read, write, field); null and alignment asserts from rustc, validity and bounds from ESBMC, `StorageDead` lowered so a pointer to a dead local is dangling. Z3 only (Bitwuzla not buildable in this container) |
 | esbmc#12208 | `vrs/ch12-nonzero-harnesses` | draft: Ch12 measurement, `bswap`/`bitreverse`/`rotate_*` intrinsics, `nonzero_bitwise`/`nonzero_ops`, `unchecked_*` in unsafe crate code |
+| esbmc#12214 | `vrs/unsafe-ptr-offset-read-write` | in progress (this PR): in-bounds `ptr::add`/`sub`/`offset` and `ptr::read`/`write` in the crate; start and result must lie in one allocation or one past its end, asserted for every caller (core's bodies too). Z3 only (Bitwuzla not buildable in this container: CaDiCaL download returns HTTP 403) |
