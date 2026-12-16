@@ -1194,6 +1194,21 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;
+  // StorageLive declares the local anew and StorageDead ends its lifetime, so
+  // a pointer to it fails the dereference check afterwards. The driver sends
+  // them only for plain locals.
+  case rust_opt::live:
+  case rust_opt::dead:
+  {
+    const expr2tc local = place(object.dst).first;
+    const irep_idt name = to_symbol2t(local).get_symbol_name();
+    const auto loc = location(object.line);
+    body.push_back(
+      object.op == rust_opt::live
+        ? code_decl2tc(local->type, name, expr2tc(), loc)
+        : code_dead2tc(local->type, name, loc));
+    return;
+  }
   default:
     break;
   }

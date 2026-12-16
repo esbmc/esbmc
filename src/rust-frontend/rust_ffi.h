@@ -125,7 +125,9 @@ enum class rust_opt : uint32_t
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
   // memcpy of args[0] elements from the pointer lhs to the pointer rhs.
-  copy_nonoverlapping = 66
+  copy_nonoverlapping = 66,
+  live = 67,
+  dead = 68
 };
 
 template <typename T>
