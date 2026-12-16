@@ -50,7 +50,7 @@ def arith(ty, op, fail):
         pre = f"c >= -(({reach}) as isize) && c <= ({limit}) as isize"
     else:
         pre = f"c <= {limit}"
-    delta = {"isize": "c", "usize": f"{sign}(c as isize)"}[cty]
+    delta = {"isize": "c", "usize": f"{sign.replace('+', '')}(c as isize)"}[cty]
     check = "r == p" if ty == "unit" else (
         f"unsafe {{ r.byte_offset_from(base) }} == (k * sz) as isize + ({delta})"
         if scale == "sz" else
