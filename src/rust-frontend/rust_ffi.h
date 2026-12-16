@@ -143,7 +143,10 @@ enum class rust_opt : uint32_t
   // The trailing zero bits of lhs, an integer; cttz_nonzero asserts lhs is not
   // zero.
   cttz = 75,
-  cttz_nonzero = 76
+  cttz_nonzero = 76,
+  // lhs and rhs, pointers to one type, exchange pointees; args[0] is a local of
+  // that type. The pointees must not overlap.
+  swap_nonoverlapping = 77
 };
 
 template <typename T>

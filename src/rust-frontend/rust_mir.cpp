@@ -405,6 +405,7 @@ private:
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
+  void swap_nonoverlapping(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
     const expr2tc &pattern,
@@ -1326,6 +1327,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::copy_checked:
     copy_checked(object, false);
     return;
+  case rust_opt::swap_nonoverlapping:
+    swap_nonoverlapping(object);
+    return;
   case rust_opt::copy_overlapping:
     copy_checked(object, true);
     return;
@@ -2026,6 +2030,43 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     body.push_back(code_goto2tc(label + "_back_loop", loc));
   }
   body.push_back(code_label2tc(label + "_end", empty(), loc));
+}
+
+// `typed_swap_nonoverlapping(x, y)`: the pointees must not overlap, then each
+// is read and written through its own dereference, which symex checks for null,
+// dangling, out-of-bounds and misaligned pointers.
+void convertert::swap_nonoverlapping(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 1)
+    invalid("swap takes a scratch local");
+  const auto [x, x_kind] = operand(object.lhs);
+  const auto [y, y_kind] = operand(object.rhs);
+  const expr2tc scratch = place(object.operands.data[0]).first;
+  if (!is_pointer_type(x->type) || x->type != y->type)
+    invalid("swap operands");
+  const type2tc &element = to_pointer_type(x->type).subtype;
+  if (is_empty_type(element) || type_byte_size(element).is_zero())
+    return;
+  if (scratch->type != element)
+    invalid("swap scratch type");
+  const auto loc = location(object.line);
+  const expr2tc bytes = constant_int2tc(size_type2(), type_byte_size(element));
+  const expr2tc from = pointer_offset2tc(size_type2(), x);
+  const expr2tc to = pointer_offset2tc(size_type2(), y);
+  auto check = loc;
+  check.comment("typed_swap_nonoverlapping pointees overlap");
+  body.push_back(code_assert2tc(
+    or2tc(
+      not2tc(same_object2tc(x, y)),
+      or2tc(
+        lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
+        lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
+    check));
+  body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
+  body.push_back(code_assign2tc(
+    dereference2tc(element, x), dereference2tc(element, y), loc));
+  body.push_back(code_assign2tc(dereference2tc(element, y), scratch, loc));
 }
 
 expr2tc convertert::allocation_function(const std::string &name)
