@@ -175,7 +175,7 @@ run, so the "CBMC" column is the expected verdict from the challenge text
 (`ilog2`/`ilog10` panic on zero or negative input, checked variants return
 `None`, the result is the greatest `r` with `b^r <= n`).
 
-Re-measured 2026-12-15 with this PR (`vrs/rust-int128`) on ESBMC master
+Re-measured 2026-12-15 with esbmc#12181 (`vrs/rust-int128`) on ESBMC master
 `3812c9c31`, `esbmc --z3 main.rs` (default 64-bit, no other flag), 4 jobs on
 4 cores. Bitwuzla column: still not run (see "Environment limit").
 
@@ -187,7 +187,7 @@ Re-measured 2026-12-15 with this PR (`vrs/rust-int128`) on ESBMC master
 | `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl`, `check_u128_impl` (contract `is_ilog`, overflow checks on) | 6 | SUCCESSFUL | 6 SUCCESSFUL | not run | 0.1 to 25.5 s |
 
 66 of 66 harnesses give the expected verdict under Z3 (100%); 53 of 53 before
-this PR. All are all-input proofs for their type, not bounded ones.
+esbmc#12181. All are all-input proofs for their type, not bounded ones.
 
 **Not covered.** The `NonZero<T>` wrappers `int_log10::u8..u128` and `usize`
 (their `assert_unchecked` and `NonZero::new_unchecked` are `unsafe`, which the
@@ -197,19 +197,41 @@ driver forbids; 12 harnesses with the u128 ones) and the
 (verbatim from `library/core/src/num/imp/int_log10.rs`, only `const` dropped);
 a copy is not the standard library.
 
-**First rejection per stopping construct** (before this PR):
+**First rejection per stopping construct** (before esbmc#12181):
 
 | Construct | Harnesses blocked | Fixed by |
 |---|---|---|
-| `u128`/`i128` locals | 13 (`ilog2`/`ilog10`, `_nonpos`, `_panic_fail`, `check_u128_impl`) | this PR |
+| `u128`/`i128` locals | 13 (`ilog2`/`ilog10`, `_nonpos`, `_panic_fail`, `check_u128_impl`) | esbmc#12181 |
 | unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 12 | open |
 
-**What a submission would need.** A solution PR to verify-rust-std must use a
-tool that verify-rust-std has approved through its tool-application process;
-ESBMC is not known to be approved. The harnesses above use ESBMC's own
-`esbmc::any_<T>()`, not Kani's `kani::any`; the repository's CI runs Kani on
-`#[kani::proof_for_contract]` harnesses, so a submission would also need the
-contract annotations in the `core` sources. Nothing was opened there.
+**What a submission would need.** ESBMC is an approved verify-rust-std tool
+(`doc/src/tools.md`, "Approved tools"), integrated as the ESBMC workflow
+(`.github/workflows/esbmc.yml`). That workflow runs `esbmc --binary` on the
+GOTO binaries Kani builds for the `#[kani::proof_for_contract]` harnesses in
+the `core` sources (`scripts/run-esbmc.sh`); it does not use the native Rust
+frontend. A solution through ESBMC would therefore add the contracts and
+harnesses to `core` and pass that workflow. The harnesses above use
+`esbmc::any_<T>()` and copies of the helpers, so they would not run there.
+Nothing was opened there.
+
+### Challenge 30: status against the success criteria
+
+Not solved. The 66 harnesses above cover the public methods on the ten fixed-width
+types and copies of the six helpers; the rest of the success criteria is open.
+
+| Criterion | Status |
+|---|---|
+| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Z3, every input; `isize`/`usize` not run |
+| `checked_*` return `None` and `ilog*` panic for `n <= 0` | proved, same types |
+| no overflow or underflow | Rust's overflow checks are on in every harness; same scope |
+| helpers `u8_impl`..`u128_impl`, `less_than_5` on their documented domains | proved on verbatim copies; the in-tree functions are `pub(in crate::num)` and not reached |
+| safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | open: the 11 internal wrappers need `unsafe`, which the driver forbids (12 harnesses) |
+| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | open: no harness |
+| intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
+
+Outside the criteria: Bitwuzla has not run any of these harnesses, and they
+are native-frontend harnesses, not the Kani contract harnesses that
+verify-rust-std's ESBMC workflow checks (see "What a submission would need").
 
 ### Next increment by the ranking
 
@@ -222,4 +244,4 @@ contract annotations in the `core` sources. Nothing was opened there.
 | PR | Branch | Status |
 |---|---|---|
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
-| esbmc#12181 | `vrs/rust-int128` | draft (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
+| esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
