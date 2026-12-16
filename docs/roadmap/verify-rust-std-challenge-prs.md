@@ -254,7 +254,7 @@ the eleven wrappers, under Bitwuzla and Z3, for every input.
 | safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only |
 | `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | proved for `u8..u128`, `usize` under Z3, every input; Bitwuzla not run |
 | `isize`, `usize` public methods | proved under Z3, every input (64-bit); Bitwuzla not run |
-| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | open: the argument is not made |
+| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | proved under Z3 on the verbatim wrapper body with `usize` aliased to `u16` / `u32` (`check_wrap_usize_16`, `check_wrap_usize_32`), every input; Bitwuzla not run; see the note below |
 | intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
 
 Even with every row proved, this is not a solution: the helpers and wrappers
@@ -264,7 +264,7 @@ harnesses that verify-rust-std's ESBMC workflow checks (see "What a submission
 would need"). Remaining work, in order:
 
 1. The new `NonZero`/`isize`/`usize` harnesses under Bitwuzla (done for Z3).
-2. The 16- and 32-bit argument for the `usize` wrapper.
+2. ~~The 16- and 32-bit argument for the `usize` wrapper.~~ Done 2026-12-16 (Z3 only).
 3. The proof as Kani `#[kani::proof_for_contract]` harnesses and contracts in
    verify-rust-std's `core`, passing its ESBMC workflow. That PR is opened on
    verify-rust-std only with the user's approval.
@@ -278,6 +278,20 @@ pointer to its address, or of a type to itself. It rejects raw pointer
 dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
 `copy`, ...), other transmutes, `static mut` and union reads, each with a
 diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
+
+**16- and 32-bit `usize` wrapper (2026-12-16, Z3 only, ESBMC master `d13771cd2`,
+Linux x86_64, `esbmc --z3 main.rs`, 4 s each).** The frontend has one target
+(64-bit), so the `target_pointer_width` branch cannot be selected by flag.
+`check_wrap_usize_16` and `check_wrap_usize_32` copy the `usize` wrapper body
+verbatim from the pinned commit into a module with `type usize = u16` (`u32`)
+and the branch of that width kept: `impl_fn(unsafe { NonZero::new_unchecked(val.get() as _) })`.
+The argument is for every nonzero `NonZero<usize>` of that width, with the
+`new_unchecked` precondition and the result bound asserted: both SUCCESSFUL.
+Mutants fail: `val.get() >> 1` as the argument (FAILED in `new_unchecked`, both
+widths) and base 2 in the specification (FAILED, both widths). Native `rustc`
+agrees on every `u16` input and on a stride of `u32` inputs plus the powers of
+ten. Kani not run. This models the target's `usize` by an alias; it is not
+ESBMC checking a 16- or 32-bit build of `core`.
 
 ### Next increment by the ranking
 
