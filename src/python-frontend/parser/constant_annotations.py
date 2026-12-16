@@ -39,6 +39,18 @@ def _is_usub_unaryop(node: object) -> bool:
             and isinstance(node.get("op"), dict) and node["op"].get("_type") == "USub")
 
 
+def _fold_int64_min(node: dict) -> bool:
+    """Fold -2**63 into one literal; negating the wrapped operand gives +2**63 under --ir."""
+    operand = node["operand"]
+    if operand.get("_type") != "Constant" or not isinstance(operand.get("value"), int):
+        return False
+    if operand["value"] != 2**63:
+        return False
+    del node["op"], node["operand"]
+    node.update(_type="Constant", value=-2**63, kind=None)
+    return True
+
+
 def _tag_bignum_constants(node: object, in_usub_operand: bool = False) -> None:
     if isinstance(node, dict):
         if node.get("_type") == "Constant":
@@ -50,6 +62,8 @@ def _tag_bignum_constants(node: object, in_usub_operand: bool = False) -> None:
                     node["value"] = None
             return
         is_usub = _is_usub_unaryop(node)
+        if is_usub and _fold_int64_min(node):
+            return
         for k, v in node.items():
             _tag_bignum_constants(v, in_usub_operand=(is_usub and k == "operand"))
     elif isinstance(node, list):
