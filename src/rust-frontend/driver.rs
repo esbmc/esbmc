@@ -1919,15 +1919,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
-            // MIR's float `%` is fmod, which no IREP2 operator computes.
-            Rvalue::BinaryOp(BinOp::Rem, pair)
-                if pair
-                    .0
-                    .ty(&self.body.local_decls, self.tcx)
-                    .is_floating_point() =>
-            {
-                return self.fail(span, "floating-point remainder");
-            }
             Rvalue::BinaryOp(op, pair) => {
                 s.op = match op {
                     BinOp::Add => Op::Add,
