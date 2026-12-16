@@ -481,8 +481,7 @@ private:
       // symex_input stores through symex_assign, which records them.
       static const std::set<std::string> input_calls{
         "scanf", "sscanf", "fscanf"};
-      if (
-        is_shared_address(arg) && !has_body(call) && !input_calls.count(name))
+      if (is_shared_address(arg) && !has_body(call) && !input_calls.count(name))
         return reject("passing the address of a global to " + name);
       if (!check_expr(arg))
         return false;
