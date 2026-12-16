@@ -1824,7 +1824,7 @@ Results of this run (Z3 only: Bitwuzla cannot be built here because the CaDiCaL
 download is blocked; LLVM 18; coverage unmeasured; `ctest -LE regression` not
 run, only `src/rust-frontend` and fixtures changed):
 
-- Rust fixtures: 420/420 under `--z3` (master 406/406; new: `vec_macro_*` 9,
+- Rust fixtures: 428/428 under `--z3` (after merging master at `d13771cd2`+; new: `vec_macro_*` 9,
   `box_slice_*` 4, `unsupported_vec_macro_*` 3; removed
   `unsupported_vec_macro` and `unsupported_box_slice`, which now verify or
   are replaced).
