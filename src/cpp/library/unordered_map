@@ -568,6 +568,10 @@ public:
         // No-op for fixed-size array
     }
 
+    void rehash(size_type /*count*/) {
+        // No-op for fixed-size array; iterators are indices, so none moves
+    }
+
     // Observers
     hasher hash_function() const {
         return hash_function_;
@@ -805,6 +809,12 @@ public:
 
     bool contains(const key_type& key) const {
         return find_index(key) != MAX_SIZE;
+    }
+
+    void rehash(size_type /*count*/) {
+    }
+
+    void reserve(size_type /*count*/) {
     }
 
     void swap(unordered_multimap& other) {

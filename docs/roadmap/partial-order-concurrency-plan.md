@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-15):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-16):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -10,7 +10,9 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
-`sem_getvalue`, cleanup handlers,
+`pthread_mutex_destroy` under `--lock-order-check`,
+condition variable and rwlock attributes, `thrd_current`,
+`sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -52,7 +54,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-15.
+**Last updated:** 2026-12-16.
 
 ## 1. Goal
 
@@ -255,7 +257,13 @@ symex renames the operational model's state in thread order
 `--deadlock-check`'s; symex records that claim with the UNLOCK event, and
 the memory model states that some lock of the mutex has no release between
 it and the unlock (`partial_order_lock_order*`,
-`partial_order_deadlock_unlock_unheld_fail`).
+`partial_order_deadlock_unlock_unheld_fail`). Its `pthread_mutex_destroy`
+claims the opposite at the destroy, an UNLOCK event that happens only if the
+mutex is not held, so it releases nothing; only main may
+destroy a mutex, and then only main may initialise one, since the model's
+check for a second destroy reads a field that symex renames in its own
+thread order (`partial_order_lock_order_destroy*`,
+`partial_order_reject_lock_order_*_thread`).
 
 `--memory-leak-check` checks for leaks once every thread has run in symex,
 where the operational model's valid bits hold every thread's frees, and
@@ -587,8 +595,10 @@ assumption fails halts its thread, as a lock that is never released does.
 `--deadlock-check` rejects every semaphore call, since a wait's assumption
 is kept (`partial_order_sem*`). `sem_getvalue` runs its model too: its read
 of the user's `sem_t` and its store through the result pointer are events
-(`partial_order_sem_getvalue*`). `--data-races-check` still rejects every
-semaphore call, since it takes a global struct's address.
+(`partial_order_sem_getvalue*`). `--data-races-check` accepts a call on a
+global `sem_t`: the model accesses it only in atomic sections, so no race is
+claimed on it, and a wait orders the accesses around it
+(`partial_order_race_sem*`).
 
 The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
@@ -603,9 +613,14 @@ main may time out before the post; `--partial-order` finds it.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
-(`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
-too, but a kind other than a constant is rejected
-(`partial_order_mutexattr*`, `partial_order_reject_mutexattr_kind`).
+(`partial_order_thread_self*`); so are C11's `thrd_current` and `thrd_equal`,
+whose model calls them (`partial_order_c11_current*`). The
+`pthread_mutexattr_*` calls are accepted too, but a kind other than a
+constant is rejected (`partial_order_mutexattr*`,
+`partial_order_reject_mutexattr_kind`). The operational model ignores a
+mutex's sharing and priority attributes and every condition variable and
+rwlock attribute, so their calls are accepted as the thread attribute calls
+are (`partial_order_sync_attr*`).
 A recursive mutex nests: symex counts, per thread and mutex, how often the
 thread holds it, and a lock or trylock while it is held, or an unlock that
 leaves it held, records no event. The kind is read as the operational model
