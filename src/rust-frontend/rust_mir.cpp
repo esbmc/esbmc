@@ -394,6 +394,15 @@ private:
     const expr2tc &count,
     const locationt &loc);
   void allocation(const rust_terminatort &object);
+  void deallocation(const rust_terminatort &object);
+  expr2tc assertion(
+    const expr2tc &condition,
+    const std::string &message,
+    locationt loc);
+  expr2tc layout_assertion(
+    const expr2tc &pointer,
+    const expr2tc &size,
+    const locationt &loc);
   void write_bytes(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
@@ -1471,7 +1480,7 @@ void convertert::terminator(const rust_terminatort &object)
       const auto &target = object.targets.data[i];
       branch(
         target.target,
-        equality2tc(arg.first, constant(arg.second, target.value)),
+        equality2tc(arg.first, constant(arg.second, target.value, target.high)),
         object.line);
     }
     branch(object.otherwise, gen_true_expr(), object.line);
@@ -1544,17 +1553,9 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::realloc:
     allocation(object);
     break;
-  // The driver frees only the pointer a box holds; a box of a slice holds
-  // the slice struct, whose data pointer addresses the allocation.
   case rust_opt::free_:
-  {
-    expr2tc pointer = operand(object.arg).first;
-    if (is_struct_type(pointer->type))
-      pointer =
-        member2tc(to_struct_type(pointer->type).members[0], pointer, "data");
-    body.push_back(code_free2tc(pointer, location(object.line)));
+    deallocation(object);
     break;
-  }
   case rust_opt::length:
   {
     rust_statementt value{};
@@ -1571,6 +1572,27 @@ void convertert::terminator(const rust_terminatort &object)
   branch(object.target, gen_true_expr(), object.line);
 }
 
+expr2tc convertert::assertion(
+  const expr2tc &condition,
+  const std::string &message,
+  locationt loc)
+{
+  loc.user_provided(true);
+  loc.comment(message);
+  return code_assert2tc(condition, loc);
+}
+
+expr2tc convertert::layout_assertion(
+  const expr2tc &pointer,
+  const expr2tc &size,
+  const locationt &loc)
+{
+  return assertion(
+    equality2tc(typecast2tc(size_type2(), dynamic_size2tc(pointer)), size),
+    "the layout's size differs from the allocation's",
+    loc);
+}
+
 // Allocation by the global allocator never fails here, as for a box.
 void convertert::allocation(const rust_terminatort &object)
 {
@@ -1581,17 +1603,30 @@ void convertert::allocation(const rust_terminatort &object)
   const expr2tc size = operand(object.arg).first;
   std::vector<expr2tc> arguments;
   std::string name = "malloc";
+  // The global allocator's contract: a layout of size zero is undefined
+  // behaviour, and a reallocation names the layout of the allocation.
   if (object.op == rust_opt::realloc)
   {
     validate_slice(object.args);
-    if (object.args.size != 1)
-      invalid("realloc takes a pointer and a size");
+    if (object.args.size != 2)
+      invalid("realloc takes a pointer, a size and the old size");
     name = "realloc";
+    const expr2tc new_size = operand(object.args.data[0]).first;
+    body.push_back(assertion(
+      notequal2tc(new_size, gen_zero(new_size->type)),
+      "realloc to a zero size",
+      loc));
+    body.push_back(
+      layout_assertion(size, operand(object.args.data[1]).first, loc));
     arguments.push_back(size);
-    arguments.push_back(operand(object.args.data[0]).first);
+    arguments.push_back(new_size);
   }
   else
+  {
+    body.push_back(assertion(
+      notequal2tc(size, gen_zero(size->type)), "alloc of a zero size", loc));
     arguments.push_back(size);
+  }
   if (arguments.back()->type != size_type2())
     invalid("allocation size");
   body.push_back(
@@ -1613,6 +1648,23 @@ void convertert::allocation(const rust_terminatort &object)
     place(object.args.data[0]).first,
     object.args.data[0].value,
     object.line);
+}
+
+// The driver frees only the pointer a box holds; a box of a slice holds the
+// slice struct, whose data pointer addresses the allocation. A size argument
+// is the layout the global allocator's `dealloc` was given.
+void convertert::deallocation(const rust_terminatort &object)
+{
+  expr2tc pointer = operand(object.arg).first;
+  if (is_struct_type(pointer->type))
+    pointer =
+      member2tc(to_struct_type(pointer->type).members[0], pointer, "data");
+  const auto loc = location(object.line);
+  validate_slice(object.args);
+  if (object.args.size)
+    body.push_back(
+      layout_assertion(pointer, operand(object.args.data[0]).first, loc));
+  body.push_back(code_free2tc(pointer, loc));
 }
 
 // core's slice_index_fail(start, end, len) panics with the message of the
@@ -1801,7 +1853,7 @@ void convertert::check_offset_bounds(
     loc));
 }
 
-// `copy_nonoverlapping` in core and `write_bytes` of a wider type have no
+// `copy_nonoverlapping` in core and `write_bytes` of a non-integer type have no
 // model here: the C library's memset and memcpy are not linked. They sit only
 // in core and alloc paths a `Vec` rarely takes (a growth that changes the
 // alignment), so reaching one fails instead of being skipped.
@@ -1844,7 +1896,8 @@ void convertert::fill(
     code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
-// `ptr::write_bytes(pointer, byte, count)` of a byte-sized integer type.
+// `ptr::write_bytes(pointer, byte, count)` of an integer type: each element
+// is the byte repeated across its width.
 void convertert::write_bytes(const rust_statementt &object)
 {
   validate_slice(object.operands);
@@ -1858,12 +1911,20 @@ void convertert::write_bytes(const rust_statementt &object)
     count_kind != rust_typet::u64)
     invalid("write_bytes operands");
   const type2tc &element = to_pointer_type(pointer->type).subtype;
-  if (!is_bv_type(element) || element->get_width() != 8)
+  if (!is_bv_type(element))
   {
     unmodelled(object, "write_bytes");
     return;
   }
-  const expr2tc pattern = typecast2tc(element, value);
+  // Every byte of an element holds `value`: value * 0x0101..01 of its width.
+  const unsigned width = element->get_width();
+  const type2tc bits = unsignedbv_type2tc(width);
+  const expr2tc pattern = typecast2tc(
+    element,
+    mul2tc(
+      bits,
+      typecast2tc(bits, value),
+      constant_int2tc(bits, (BigInt::power2(width) - 1) / 255)));
   fill(
     pointer,
     pattern,

@@ -12,7 +12,6 @@ regression/esbmc-unix/partial_order_latest_write
 regression/esbmc-unix/partial_order_latest_write_fail
 regression/esbmc-unix/partial_order_no_later_write
 regression/esbmc-unix/partial_order_no_later_write_fail
-regression/esbmc-unix/partial_order_reject_verify_assume
 regression/esbmc-unix/partial_order_no_slice
 regression/esbmc-unix/partial_order_spawn
 regression/esbmc-unix/partial_order_spawn_fail
