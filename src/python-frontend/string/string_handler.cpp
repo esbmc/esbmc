@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <charconv>
 #include <optional>
+#include <string_view>
 #include <python-frontend/string/string_handler_utils.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/exception/python_exception_handler.h>
@@ -42,6 +43,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <set>
 #include <functional>
 #include <stdexcept>
@@ -1406,6 +1408,31 @@ exprt string_handler::apply_format_specification(
     return make_char_array_expr(chars, string_type);
   }
 
+  // A width on an integer base presentation: "{:02x}", "{:5o}".
+  if (
+    width > 0 && width < 1000000 && align == '\0' && rest.size() == 1 &&
+    std::string_view("xXob").find(rest[0]) != std::string_view::npos &&
+    expr.type().is_signedbv() && !type_utils::is_char_type(expr.type()) &&
+    bv_width(expr.type()) <= bv_width(long_long_int_type()))
+  {
+    if (
+      symbolt *to_base =
+        find_cached_c_function_symbol("c:@F@__python_int_to_base"))
+      return build_call_expr(
+        *to_base,
+        gen_pointer_type(char_type()),
+        {build_typecast(expr, long_long_int_type()),
+         from_integer(
+           rest[0] == 'o'   ? 3
+           : rest[0] == 'b' ? 1
+                            : 4,
+           int_type()),
+         from_integer(0, char_type()),
+         from_integer(rest[0] == 'X', bool_type()),
+         from_integer(width, size_type()),
+         from_integer(zero_pad ? '0' : ' ', char_type())});
+  }
+
   // Presentation types that render the same text as str(): integer 'd'/'i'
   // and string 's'.
   if (format == "d" || format == "i" || format == "s")
@@ -1497,7 +1524,9 @@ exprt string_handler::apply_format_specification(
                            : 4,
            int_type()),
          from_integer(0, char_type()),
-         from_integer(format == "X", bool_type())});
+         from_integer(format == "X", bool_type()),
+         from_integer(0, size_type()),
+         from_integer(' ', char_type())});
     // Any other integer falls through: `format` is a base type, never a float
     // spec, so the `else if` float branch below is skipped and the tail nondet
     // fallback handles it.
