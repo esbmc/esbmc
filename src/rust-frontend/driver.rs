@@ -148,6 +148,8 @@ enum Op {
     RotateRight = 72,
     CopyChecked = 73,
     CopyOverlapping = 74,
+    Cttz = 75,
+    CttzNonzero = 76,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3285,6 +3287,8 @@ fn lower<'tcx>(
                             | "write"
                             | "copy_nonoverlapping"
                             | "copy"
+                            | "get_unchecked"
+                            | "get_unchecked_mut"
                             | "write_bytes"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
@@ -3545,16 +3549,17 @@ fn lower<'tcx>(
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
                                 (Op::Use, unit, unit)
                             }
-                            // The leading zeros of the bit pattern; a signed
+                            // The leading or trailing zeros of the bit pattern; a signed
                             // operand counts as its unsigned counterpart.
-                            ("ctlz" | "ctlz_nonzero", [arg])
+                            ("ctlz" | "ctlz_nonzero" | "cttz" | "cttz_nonzero", [arg])
                                 if arg.node.ty(&body.local_decls, tcx).is_integral()
                                     && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
                             {
-                                let op = if name.as_str() == "ctlz" {
-                                    Op::Ctlz
-                                } else {
-                                    Op::CtlzNonzero
+                                let op = match name.as_str() {
+                                    "ctlz" => Op::Ctlz,
+                                    "ctlz_nonzero" => Op::CtlzNonzero,
+                                    "cttz" => Op::Cttz,
+                                    _ => Op::CttzNonzero,
                                 };
                                 (op, ctx.operand(&arg.node)?, unit)
                             }
