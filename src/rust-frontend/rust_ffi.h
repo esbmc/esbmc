@@ -33,7 +33,9 @@ enum class rust_typet : uint32_t
   dyn_ = 19,
   fn_pointer = 20,
   // A Unicode scalar value: at most 0x10FFFF and not a surrogate.
-  char_ = 21
+  char_ = 21,
+  u128 = 22,
+  i128 = 23
 };
 
 enum class rust_opt : uint32_t
@@ -110,7 +112,34 @@ enum class rust_opt : uint32_t
   // The leading zero bits of lhs, an unsigned integer; ctlz_nonzero
   // asserts lhs is not zero.
   ctlz = 58,
-  ctlz_nonzero = 59
+  ctlz_nonzero = 59,
+  // lhs, a reference to a dyn type, as a reference to a super trait's dyn type.
+  dyn_upcast = 60,
+  // dst = malloc(arg), and dst = realloc(arg, args[0]); both assume success.
+  alloc = 61,
+  realloc = 62,
+  // The set bits of lhs, an integer.
+  ctpop = 63,
+  // dst = calloc(arg, 1).
+  alloc_zeroed = 64,
+  // memset of args[0] elements from the pointer lhs to the byte rhs.
+  write_bytes = 65,
+  // core's copy: not modelled, reaching one fails.
+  copy_nonoverlapping = 66,
+  live = 67,
+  dead = 68,
+  // lhs, an integer, with its bytes or bits in reverse order.
+  bswap = 69,
+  bitreverse = 70,
+  // lhs, an integer, rotated by rhs (a u32) modulo its width.
+  rotate_left = 71,
+  rotate_right = 72,
+  // copy_nonoverlapping from the crate's unsafe code: args are the count and a
+  // loop index; lhs is the source pointer and rhs the destination.
+  copy_checked = 73,
+  // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
+  // overlap.
+  copy_overlapping = 74
 };
 
 template <typename T>
@@ -171,6 +200,8 @@ struct rust_operandt
   uint32_t is_local;
   uint64_t value;
   rust_slicet<rust_projectiont> projection;
+  // Bits 64 to 127 of a 128-bit constant.
+  uint64_t high;
 };
 
 // type indexes rust_mirt::types. A static local (is_static 1) holds a
@@ -255,36 +286,37 @@ static_assert(
   offsetof(rust_projectiont, to) == 8 &&
   offsetof(rust_projectiont, type) == 12);
 static_assert(
-  sizeof(rust_operandt) == 32 && offsetof(rust_operandt, is_local) == 4 &&
+  sizeof(rust_operandt) == 40 && offsetof(rust_operandt, is_local) == 4 &&
   offsetof(rust_operandt, value) == 8 &&
-  offsetof(rust_operandt, projection) == 16);
+  offsetof(rust_operandt, projection) == 16 &&
+  offsetof(rust_operandt, high) == 32);
 static_assert(
   sizeof(rust_localt) == 32 && offsetof(rust_localt, name) == 8 &&
   offsetof(rust_localt, is_static) == 24);
 static_assert(
-  sizeof(rust_statementt) == 144 && offsetof(rust_statementt, line) == 8 &&
+  sizeof(rust_statementt) == 168 && offsetof(rust_statementt, line) == 8 &&
   offsetof(rust_statementt, dst) == 16 &&
-  offsetof(rust_statementt, overflow) == 48 &&
-  offsetof(rust_statementt, lhs) == 56 &&
-  offsetof(rust_statementt, rhs) == 88 &&
-  offsetof(rust_statementt, operands) == 120 &&
-  offsetof(rust_statementt, variant) == 136);
+  offsetof(rust_statementt, overflow) == 56 &&
+  offsetof(rust_statementt, lhs) == 64 &&
+  offsetof(rust_statementt, rhs) == 104 &&
+  offsetof(rust_statementt, operands) == 144 &&
+  offsetof(rust_statementt, variant) == 160);
 static_assert(
   sizeof(rust_switch_targett) == 16 &&
   offsetof(rust_switch_targett, target) == 8);
 static_assert(
-  sizeof(rust_terminatort) == 160 && offsetof(rust_terminatort, line) == 8 &&
+  sizeof(rust_terminatort) == 176 && offsetof(rust_terminatort, line) == 8 &&
   offsetof(rust_terminatort, dst) == 16 &&
-  offsetof(rust_terminatort, target) == 48 &&
-  offsetof(rust_terminatort, otherwise) == 56 &&
-  offsetof(rust_terminatort, expected) == 64 &&
-  offsetof(rust_terminatort, arg) == 72 &&
-  offsetof(rust_terminatort, message) == 104 &&
-  offsetof(rust_terminatort, targets) == 120 &&
-  offsetof(rust_terminatort, args) == 136 &&
-  offsetof(rust_terminatort, callee) == 152);
+  offsetof(rust_terminatort, target) == 56 &&
+  offsetof(rust_terminatort, otherwise) == 64 &&
+  offsetof(rust_terminatort, expected) == 72 &&
+  offsetof(rust_terminatort, arg) == 80 &&
+  offsetof(rust_terminatort, message) == 120 &&
+  offsetof(rust_terminatort, targets) == 136 &&
+  offsetof(rust_terminatort, args) == 152 &&
+  offsetof(rust_terminatort, callee) == 168);
 static_assert(
-  sizeof(rust_blockt) == 176 && offsetof(rust_blockt, terminator) == 16);
+  sizeof(rust_blockt) == 192 && offsetof(rust_blockt, terminator) == 16);
 static_assert(
   sizeof(rust_functiont) == 56 && offsetof(rust_functiont, arg_count) == 16 &&
   offsetof(rust_functiont, locals) == 24 &&

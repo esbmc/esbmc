@@ -32,6 +32,7 @@ class BinaryOperator;
 class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
+class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
 class NamedDecl;
@@ -354,6 +355,12 @@ protected:
   /// Report an initializer list none of get_expr's arms models, with its type
   /// and source location. Always returns true (conversion failed).
   bool report_unsupported_init_list(const clang::InitListExpr &init_stmt);
+
+  /// Name in a NEON compare against zero's type code the lane type of the
+  /// vector its operand was cast from, as clang's own codegen does.
+  void set_neon_compare_zero_lane_type(
+    const clang::CallExpr &call,
+    side_effect_expr_function_callt &expr);
 
   void
   get_final_location_from_stmt(const clang::Stmt &stmt, locationt &location);

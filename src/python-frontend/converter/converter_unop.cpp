@@ -1,5 +1,6 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_utils.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/dynamic_type/dynamic_type_handler.h>
@@ -20,7 +21,9 @@ static typet unary_numeric_type(
   const typet &fallback)
 {
   const bool integral = type_utils::is_integer_type(operand_type);
-  if ((op == "USub" || op == "UAdd") && (integral || operand_type.is_floatbv()))
+  const bool floating =
+    is_floatbv_type(python_expr::scalar_probe_type(operand_type));
+  if ((op == "USub" || op == "UAdd") && (integral || floating))
     return operand_type;
   if (op == "Invert" && integral)
     return operand_type;
@@ -101,7 +104,9 @@ exprt python_converter::build_emptiness_check(
   // In Python, a non-empty string is truthy; only "" is falsy.
   const locationt str_location = get_location_from_decl(element);
   const exprt str_truth = apply_string_truthiness(value, str_location);
-  if (!value.type().is_bool() && str_truth.type().is_bool())
+  if (
+    !is_bool_type(python_expr::scalar_probe_type(value.type())) &&
+    is_bool_type(python_expr::scalar_probe_type(str_truth.type())))
   {
     exprt is_empty = not_exprt(str_truth);
     is_empty.location() = str_location;

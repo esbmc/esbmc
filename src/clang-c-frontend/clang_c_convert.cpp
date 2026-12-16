@@ -2349,6 +2349,47 @@ bool clang_c_convertert::report_unsupported_init_list(
   return true;
 }
 
+/// clang 20's arm_neon.h passes vceqz, vcgtz and vcltz the code of the
+/// unsigned mask they return, the same for vceqzq_f32, vceqzq_s32 and
+/// vceqzq_u32, and clang's codegen takes the lane type from the cast around
+/// the operand; clang 22's passes the lane type itself. Take it from the cast,
+/// so that neon.c compares a float or signed lane as one.
+void clang_c_convertert::set_neon_compare_zero_lane_type(
+  const clang::CallExpr &call,
+  side_effect_expr_function_callt &expr)
+{
+  static const llvm::Regex compare_zero("^__builtin_neon_vc(eq|gt|lt)zq?_v$");
+  const clang::FunctionDecl *fd = call.getDirectCallee();
+  if (!fd || !fd->getBuiltinID() || !compare_zero.match(fd->getName()))
+    return;
+
+  const auto *cast = llvm::dyn_cast<clang::ExplicitCastExpr>(
+    call.getArg(0)->IgnoreParenImpCasts());
+  const clang::VectorType *vt = cast ? cast->getSubExpr()
+                                         ->IgnoreParenImpCasts()
+                                         ->getType()
+                                         ->getAs<clang::VectorType>()
+                                     : nullptr;
+  if (!vt)
+    return;
+
+  // NeonTypeFlags: Int8-Int64 are 0-3, Float32 9, Float64 10; 0x20 is quad.
+  const clang::QualType lane = vt->getElementType();
+  const uint64_t bits = ASTContext->getTypeSize(lane);
+  unsigned code;
+  if (lane->isRealFloatingType() && bits >= 32)
+    code = bits == 32 ? 9 : 10;
+  else if (lane->isSignedIntegerType())
+    code = llvm::Log2_64(bits / 8);
+  else
+    return;
+  if (ASTContext->getTypeSize(clang::QualType(vt, 0)) == 128)
+    code |= 0x20;
+
+  exprt &type_code = expr.arguments().back();
+  type_code = from_integer(code, type_code.type());
+}
+
 bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -2792,6 +2833,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
       call.arguments().push_back(single_arg);
     }
+    set_neon_compare_zero_lane_type(function_call, call);
 
     new_expr = call;
     break;

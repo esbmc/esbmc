@@ -5,10 +5,10 @@ Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
 library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
 bodies for shared GOTO conversion. It is off by default and runs from the build
 tree only. An unrecoverable compiler abort also terminates ESBMC.
-It handles `bool`, `()`, 8- to 64-bit integer locals with Rust's
-arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic, comparisons and
+It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
+arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`; not `%`), tuples, structs, enums and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums and fixed-size arrays of them (`==` on arrays of
 scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
@@ -23,24 +23,28 @@ lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
-as `Fn` bounds), and calls into
+as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
 traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
 crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
-`Option`, structs, enums, tuples and arrays, user `Drop` impls), single-threaded atomics (`AtomicBool` and the integer atomics:
+`Option`, structs, enums, tuples and arrays, user `Drop` impls), `Vec<T>` of sized elements without drop glue
+(`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
+`malloc`, `realloc` and `free` and never fails), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-creating raw pointers (`&raw const`), and `for` loops over integer and
+`unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
-checks enabled;
+checks enabled,
+and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
-`esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
+`esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
 functions without exported MIR, polymorphic recursion, diverging user
-calls, statics with interior mutability,
+calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>`, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, unsafe code, and other uses of
-`fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
+pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>` other than from an array, iterating `Vec`s,
+elements with drop glue, other `Vec` methods, iterating
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `read`, `write`, `copy_nonoverlapping` and `copy` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
+`fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:

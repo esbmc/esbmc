@@ -1,0 +1,4 @@
+CORE
+main.c
+--should-panic --k-induction
+^ERROR: --should-panic needs a single BMC run, not a verification strategy$

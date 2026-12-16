@@ -777,11 +777,6 @@ public:
     set(a_cmt_constant, val);
   }
 
-  inline void cmt_active(const irep_idt val)
-  {
-    set(a_cmt_active, val);
-  }
-
   inline void base_name(const irep_idt val)
   {
     set(a_base_name, val);
@@ -1267,7 +1262,7 @@ public:
   static const irep_idt a_lvalue, a_reference, a_static_lifetime, a_theorem;
   static const irep_idt a_cmt_unsigned, a_user_provided, a_cmt_volatile;
   static const irep_idt a_zero_initializer, a_restricted, a_flavor;
-  static const irep_idt a_cmt_active, a_code, a_component;
+  static const irep_idt a_code, a_component;
   static const irep_idt a_end_location, a_guard, a_label, a_lhs, a_location;
   static const irep_idt a_object_type, a_cmt_size, a_cmt, a_type_id;
   static const irep_idt a_cmt_type;

@@ -58,7 +58,10 @@ execution_statet::execution_statet(
   no_propagation = options.get_bool_option("no-propagation");
   partial_order = options.get_bool_option("partial-order");
   if (partial_order)
+  {
     shared_locals = partial_order_shared_locals(goto_functions, ns);
+    cancels = partial_order_cancels(goto_functions);
+  }
 
   goto_functionst::function_mapt::const_iterator it =
     goto_functions.function_map.find("__ESBMC_main");
@@ -2096,10 +2099,13 @@ void execution_statet::symex_call(
 {
   if (
     partial_order_join(instruction) || partial_order_mutex(instruction) ||
-    partial_order_exit(instruction))
+    partial_order_exit(instruction) || partial_order_cancel(instruction))
     return;
   if (partial_order)
+  {
     share_thread_arg_targets(instruction);
+    claim_unlocked_at_destroy(instruction);
+  }
 
   const expr2tc &function = to_code_function_call2t(instruction.code).function;
   const irep_idt name =
@@ -2141,6 +2147,86 @@ bool execution_statet::partial_order_exit(
   cur_state->guard.make_false();
   cur_state->source.pc++;
   return true;
+}
+
+bool execution_statet::partial_order_cancel(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (!partial_order || !is_symbol2t(call.function))
+    return false;
+  const irep_idt &name = to_symbol2t(call.function).thename;
+  if (name == "c:@F@pthread_testcancel")
+    cancel_point();
+  else if (name != "c:@F@pthread_cancel")
+    return false;
+  else if (!cur_state->guard.is_false())
+  {
+    expr2tc tid = call.operands.at(0);
+    dereference(tid, dereferencet::READ);
+    cur_state->rename(tid);
+    simplify(tid);
+    if (!is_constant_int2t(tid))
+    {
+      log_error(
+        "--partial-order does not support a pthread_cancel on a thread id "
+        "that is not a constant yet, at {}",
+        instruction.location.as_string());
+      abort();
+    }
+    // An id no spawn has returned names no thread, and the request is lost.
+    const BigInt &k = to_constant_int2t(tid).value;
+    if (k < threads_state.size())
+      record_flag_write(cancel_object(k.to_uint64()), gen_true_expr());
+    return_zero(call);
+  }
+  cur_state->source.pc++;
+  return true;
+}
+
+expr2tc execution_statet::cancel_object(unsigned int tid) const
+{
+  return hidden_object(
+    "__ESBMC_po_cancel$" + std::to_string(tid), get_bool_type());
+}
+
+void execution_statet::clear_cancel_request(unsigned int tid)
+{
+  if (cancels && !cur_state->guard.is_false())
+    record_flag_write(cancel_object(tid), gen_false_expr());
+}
+
+void execution_statet::cancel_point()
+{
+  if (!cancels || cur_state->guard.is_false())
+    return;
+  expr2tc cancel = fresh_shared_value(cancel_object(active_thread));
+  target->event(
+    cur_state->guard.as_expr(),
+    symex_targett::SHARED_READ,
+    cancel,
+    cur_state->source);
+  // Only this thread writes its slot, so symex's thread order keeps it.
+  if (const symbolt *states = ns.lookup("c:@__ESBMC_pthread_cancelstate"))
+  {
+    const type2tc type = migrate_symbol_type(*states);
+    expr2tc state = index2tc(
+      to_array_type(type).subtype,
+      symbol2tc(type, states->id),
+      constant_int2tc(index_type2(), BigInt(active_thread)));
+    cur_state->rename(state);
+    // PTHREAD_CANCEL_ENABLE
+    cancel = and2tc(cancel, equality2tc(state, gen_zero(state->type)));
+  }
+  const guard2tc running = cur_state->guard;
+  cur_state->guard.add(cancel);
+  // PTHREAD_CANCELED
+  record_end_value(
+    constant_int2tc(get_int_type(config.ansi_c.pointer_width()), BigInt(-1)));
+  cur_state->guard = running;
+  cur_state->guard.add(not2tc(cancel));
+  if (!cur_state->call_stack.empty())
+    cur_state->top().halted = true;
 }
 
 expr2tc execution_statet::end_value_object(unsigned int tid)
@@ -2282,13 +2368,21 @@ bool execution_statet::partial_order_mutex(
     {
       expr2tc refused;
       track_owner(mutexes, owner, kind != lock_callt::unlock, refused);
-      if (kind == lock_callt::unlock || wait)
+      switch (kind)
+      {
+      case lock_callt::unlock:
         record_unlocks(
           mutexes,
           name == "c:@F@pthread_mutex_unlock_nocheck" ||
             name == "c:@F@pthread_mutex_unlock_check");
-      if (kind != lock_callt::unlock)
-      {
+        return_zero(call, refused, EPERM);
+        break;
+      case lock_callt::wait:
+        record_unlocks(mutexes, false);
+        // The model releases the mutex of a wait that is cancelled.
+        cancel_point();
+        [[fallthrough]];
+      default:
         wait_forever_at_lock();
         for (const auto &[cond, mutex] : mutexes)
           target->event(
@@ -2297,12 +2391,38 @@ bool execution_statet::partial_order_mutex(
                                           : symex_targett::LOCK,
             mutex,
             cur_state->source);
+        return_zero(call, refused, EDEADLK);
       }
-      return_zero(call, refused, kind == lock_callt::unlock ? EPERM : EDEADLK);
     }
   }
   cur_state->source.pc++;
   return true;
+}
+
+void execution_statet::claim_unlocked_at_destroy(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (
+    !is_symbol2t(call.function) ||
+    to_symbol2t(call.function).thename != "c:@F@pthread_mutex_destroy_check" ||
+    cur_state->guard.is_false())
+    return;
+  // The model's check that the mutex is unlocked reads a lock field that
+  // LOCK and UNLOCK events leave alone, so the memory model decides it
+  // through an UNLOCK event, which happens only if the mutex is not held
+  // and so releases nothing.
+  for (const auto &[cond, mutex] :
+       mutex_objects(call.operands.at(0), instruction.location))
+  {
+    const expr2tc held = claim_held(cond, false);
+    target->event(
+      and2tc(and_guard(cond), not2tc(held)),
+      symex_targett::UNLOCK,
+      mutex,
+      cur_state->source,
+      held);
+  }
 }
 
 execution_statet::mutex_kindt
@@ -2406,15 +2526,17 @@ void execution_statet::record_unlocks(
       checked ? claim_held(cond) : expr2tc());
 }
 
-expr2tc execution_statet::claim_held(const expr2tc &cond)
+expr2tc execution_statet::claim_held(const expr2tc &cond, bool held_expected)
 {
   expr2tc held = symbol2tc(
     get_bool_type(), "__ESBMC_po_held$" + std::to_string(held_claims++));
   // An L2 name, which claim() leaves as it is.
   cur_state->rename(held);
+  const expr2tc expected = held_expected ? held : not2tc(held);
   claim(
-    is_true(cond) ? held : implies2tc(cond, held),
-    "must hold lock upon unlock");
+    is_true(cond) ? expected : implies2tc(cond, expected),
+    held_expected ? "must hold lock upon unlock"
+                  : "attempt to destroy a locked mutex");
   return held;
 }
 
@@ -2624,6 +2746,7 @@ bool execution_statet::partial_order_join(
        .starts_with("c:@F@pthread_join"))
     return false;
 
+  cancel_point();
   if (!cur_state->guard.is_false())
   {
     expr2tc tid = call.operands.at(0);

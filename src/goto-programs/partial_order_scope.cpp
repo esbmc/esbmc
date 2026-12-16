@@ -59,6 +59,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_rwlock_rdlock_check",
     "pthread_rwlock_wrlock_check",
     "pthread_mutex_destroy",
+    "pthread_mutex_destroy_check",
     // Signals change nothing a wait observes, since a wait may wake at will.
     "pthread_cond_init",
     "pthread_cond_destroy",
@@ -79,8 +80,13 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_destroy",
     "pthread_mutexattr_gettype",
     "pthread_mutexattr_settype",
-    // Each thread reads and writes only its own cancellation slots, and with
-    // pthread_cancel unsupported no request is ever pending.
+    "pthread_mutexattr_getpshared",
+    "pthread_mutexattr_setpshared",
+    "pthread_mutexattr_getprotocol",
+    "pthread_mutexattr_setprotocol",
+    "pthread_mutexattr_getprioceiling",
+    "pthread_mutexattr_setprioceiling",
+    "pthread_cancel",
     "pthread_setcancelstate",
     "pthread_setcanceltype",
     "pthread_testcancel",
@@ -105,10 +111,13 @@ bool is_supported_thread_call(const std::string &name)
     // Inserted ahead of every atomic section; each thread runs to completion,
     // so it does nothing.
     "__ESBMC_yield"};
-  // The operational model ignores thread and barrier attributes, so these
-  // calls only set or read the caller's attribute object.
+  // The operational model ignores thread, barrier, condition variable and
+  // rwlock attributes, and a mutex's sharing and priority, so these calls only
+  // set or read the caller's attribute object.
   return supported.count(name) != 0 || name.starts_with("pthread_attr_") ||
-         name.starts_with("pthread_barrierattr_");
+         name.starts_with("pthread_barrierattr_") ||
+         name.starts_with("pthread_condattr_") ||
+         name.starts_with("pthread_rwlockattr_");
 }
 
 /// The pthread call a C11 <threads.h> call's operational model makes, which
@@ -118,7 +127,10 @@ std::string pthread_counterpart(const std::string &name)
   static const std::map<std::string, std::string> counterparts{
     {"thrd_create", "pthread_create"},
     {"thrd_join", "pthread_join"},
+    {"thrd_detach", "pthread_detach"},
     {"thrd_exit", "pthread_exit"},
+    {"thrd_current", "pthread_self"},
+    {"thrd_equal", "pthread_equal"},
     {"thrd_yield", "__ESBMC_yield"},
     {"thrd_sleep", "__ESBMC_yield"},
     {"mtx_init", "pthread_mutex_init"},
@@ -295,11 +307,8 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
 class scope_checkt
 {
 public:
-  scope_checkt(const namespacet &ns, bool verifying, bool races, bool deadlocks)
-    : ns(ns),
-      rejects_assumptions(verifying && deadlocks),
-      races(races),
-      deadlocks(deadlocks)
+  scope_checkt(const namespacet &ns, bool races, bool deadlocks)
+    : ns(ns), races(races), deadlocks(deadlocks)
   {
   }
 
@@ -334,7 +343,6 @@ public:
 
 private:
   const namespacet &ns;
-  const bool rejects_assumptions;
   const bool races;
   const bool deadlocks;
   const locationt *where = nullptr;
@@ -344,6 +352,7 @@ private:
   bool reads_join_results = false;
   bool in_main = false;
   bool calls_exit = false;
+  std::set<std::string> main_only{"pthread_key_create"};
 
   bool reject(const std::string &what, const locationt *at = nullptr) const
   {
@@ -364,8 +373,6 @@ private:
       return (is_symbol2t(call.function) || check_expr(call.function)) &&
              check_c11_call(call) && check_call(call);
     }
-    if (rejects_assumptions && instruction.is_assume())
-      return reject("an assumption under --deadlock-check");
     if (races && !check_race_footprints(instruction))
       return false;
     return check_expr(instruction.code) && check_expr(instruction.guard);
@@ -455,8 +462,6 @@ private:
     const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
-    if (rejects_assumptions && name == "__VERIFIER_assume")
-      return reject("a call to " + name + " under --deadlock-check");
     if (!check_deadlock_call(name))
       return false;
 
@@ -465,10 +470,12 @@ private:
 
     for (const expr2tc &arg : call.operands)
     {
-      // The thread id and the mutex of a pthread call are passed by address.
+      // The thread id and the mutex of a pthread call, and the semaphore of a
+      // sem call, are passed by address. The model accesses a sem_t only in
+      // atomic sections, so --data-races-check claims no race on it.
       if (
-        name.starts_with("pthread_") && is_address_of2t(arg) &&
-        is_symbol2t(to_address_of2t(arg).ptr_obj))
+        (name.starts_with("pthread_") || name.starts_with("sem_")) &&
+        is_address_of2t(arg) && is_symbol2t(to_address_of2t(arg).ptr_obj))
         continue;
       // A symex intrinsic writes through the pointer without recording events.
       if (is_shared_address(arg) && !has_body(call))
@@ -531,16 +538,20 @@ private:
     // The model returns ESRCH for a thread that has ended, which it reads
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
-      return reject("using the result of pthread_detach");
-    // The model's key count is renamed in symex's thread order, so a thread
-    // that symex runs first would not see another thread's key.
-    if (name == "pthread_key_create" && !in_main)
-      return reject("a call to pthread_key_create outside main");
-    // Symex ends a thread at pthread_exit without the model's destructor run.
+      return reject("using the result of " + callee_name(call));
+    // The model's key count, and the lock field its mutex destroy check
+    // reads, are renamed in symex's thread order, so a thread that symex runs
+    // first would not see another thread's change.
+    if (!in_main && main_only.count(name))
+      return reject("a call to " + name + " outside main");
+    // Symex ends a thread at pthread_exit, or at a cancellation, without the
+    // model's destructor run.
     if (
       name == "pthread_key_create" && calls_exit &&
       !is_null(call.operands.at(1)))
-      return reject("a key destructor in a program that calls pthread_exit");
+      return reject(
+        "a key destructor in a program that calls pthread_exit or "
+        "pthread_cancel");
     if (
       name == "pthread_mutexattr_settype" &&
       !is_constant_int2t(strip_typecasts(call.operands.at(1))))
@@ -563,7 +574,8 @@ private:
         pthread_name(to_code_function_call2t(instruction.code));
       if (name == "pthread_cleanup_push" && calls_exit)
         return reject(
-          "a cleanup handler in a program that calls pthread_exit",
+          "a cleanup handler in a program that calls pthread_exit or "
+          "pthread_cancel",
           &instruction.location);
       if (name == "pthread_cleanup_push")
         ++pushed;
@@ -600,8 +612,11 @@ private:
           reads_join_results = true;
         if (
           is_partial_order_user_function(name, fn) &&
-          pthread_name(call) == "pthread_exit")
+          (pthread_name(call) == "pthread_exit" ||
+           pthread_name(call) == "pthread_cancel"))
           calls_exit = true;
+        if (callee == "pthread_mutex_destroy_check")
+          main_only.insert({callee, "pthread_mutex_init"});
         const expr2tc start = callee == "pthread_create"
                                 ? strip_typecasts(call.operands.at(2))
                                 : expr2tc();
@@ -846,6 +861,19 @@ std::set<irep_idt> partial_order_shared_locals(
   return locals;
 }
 
+bool partial_order_cancels(const goto_functionst &goto_functions)
+{
+  for (const auto &[name, fn] : goto_functions.function_map)
+    if (is_partial_order_user_function(name, fn))
+      for (const auto &instruction : fn.body.instructions)
+        if (
+          instruction.is_function_call() &&
+          callee_name(to_code_function_call2t(instruction.code)) ==
+            "pthread_cancel")
+          return true;
+  return false;
+}
+
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 {
   const std::string id = name.as_string();
@@ -870,13 +898,10 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 bool partial_order_in_scope(
   const goto_functionst &goto_functions,
   const namespacet &ns,
-  bool verifying,
   bool races,
   bool deadlocks)
 {
-  return scope_checkt(ns, false, races, deadlocks).check(goto_functions) &&
-         (!verifying ||
-          scope_checkt(ns, true, races, deadlocks).check(goto_functions));
+  return scope_checkt(ns, races, deadlocks).check(goto_functions);
 }
 
 bool is_partial_order_user_function(

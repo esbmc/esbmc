@@ -160,6 +160,7 @@ protected:
   bool has_cbmc_binary_input();
   bool has_kani_binary_input();
   bool has_loop_invariant_binary_input();
+  void imply_should_panic_report();
   void default_kani_strategy();
 
   /// Synthesises ESBMC's "additions" (the __ESBMC_main entry wrapper and the
