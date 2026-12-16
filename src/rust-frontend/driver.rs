@@ -760,9 +760,22 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
                         || vec_method(tcx, def)
                         || vec_macro_helper(tcx, def)
+                        || global_allocator_function(tcx, def)
                 }
                 _ => false,
             })
+}
+// The free functions of `alloc::alloc` that wrap the global allocator's
+// symbols, which the driver lowers.
+fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::alloc::alloc"
+                | "std::alloc::alloc_zeroed"
+                | "std::alloc::realloc"
+                | "std::alloc::dealloc"
+        )
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
@@ -3244,6 +3257,7 @@ fn lower<'tcx>(
                         .in_external_macro(tcx.sess.source_map())
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+                    && !global_allocator_function(tcx, id)
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
@@ -3716,20 +3730,22 @@ fn lower<'tcx>(
                         call_args.push(ctx.slot(index, vec![]));
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, _, _, size], Some(target))
+                    ("alloc", _, [pointer, old_size, _, size], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_realloc" =>
                     {
                         t.op = Op::Realloc;
                         t.dst = ctx.local(*destination)?;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
                         call_args.push(ctx.operand(&size.node)?);
+                        call_args.push(ctx.operand(&old_size.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, _, _], Some(target))
+                    ("alloc", _, [pointer, size, _], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_dealloc" =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
+                        call_args.push(ctx.operand(&size.node)?);
                         t.target = target.as_usize();
                     }
                     ("alloc", _, [], Some(target))
