@@ -666,6 +666,11 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_mutex(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: claim that the mutex of a pthread_mutex_destroy that
+   *  --lock-order-check checks is not held, before its model runs. */
+  void
+  claim_unlocked_at_destroy(const goto_programt::instructiont &instruction);
+
   /** --partial-order: the globals a mutex argument may point to, each with
    *  the condition under which it does. An element of a global array of
    *  mutexes is an object of its own. */
@@ -689,9 +694,11 @@ public:
 
   /** --partial-order: claim that a mutex is held at the unlock about to be
    *  recorded under \p cond, as the operational model of
-   *  --lock-order-check and --deadlock-check asserts. The memory model
-   *  defines the returned symbol, which the UNLOCK event carries. */
-  expr2tc claim_held(const expr2tc &cond);
+   *  --lock-order-check and --deadlock-check asserts, or with
+   *  \p held_expected false that it is not, as --lock-order-check's
+   *  pthread_mutex_destroy asserts. The memory model defines the returned
+   *  symbol, which the UNLOCK event carries. */
+  expr2tc claim_held(const expr2tc &cond, bool held_expected = true);
 
   /** --partial-order: a hidden symbol, assigned \p value at this step. */
   expr2tc name_here(const expr2tc &value);
