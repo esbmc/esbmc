@@ -693,15 +693,37 @@ smt_astt ir_ieee_convt::round_to_format(
   const floatbv_type2t &fbv_type,
   const expr2tc &rounding_mode,
   smt_astt pos_inf,
-  smt_astt neg_inf)
+  smt_astt neg_inf,
+  bool dyadic_sum)
 {
   smt_astt flushed = ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
   // Returning the exact value would make every operation exact (#11807):
   // the result is any real in the rounding enclosure of the point interval.
   auto [lo, hi] =
     apply_enclosure(flushed, flushed, flushed, fbv_type, rounding_mode);
+  // A concrete mode rounds equal reals to equal results, so x / 2 and
+  // x * 0.5 agree; a symbolic mode keeps an independent result per use.
+  const char *mode_name = nullptr;
+  if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
+    mode_name = "rne";
+  else if (smt_fp_rounding_utils::is_round_to_away(rounding_mode))
+    mode_name = "rna";
+  else if (smt_fp_rounding_utils::is_round_to_plus_inf(rounding_mode))
+    mode_name = "rup";
+  else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
+    mode_name = "rdn";
+  else if (smt_fp_rounding_utils::is_round_to_zero(rounding_mode))
+    mode_name = "rtz";
   smt_astt rounded =
-    ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
+    mode_name ? ctx->mk_smt_uninterpreted_function(
+                  fmt::format(
+                    "ra_round::{}::{}::{}",
+                    mode_name,
+                    fbv_type.exponent,
+                    fbv_type.fraction),
+                  {flushed},
+                  ctx->mk_real_sort())
+              : ctx->mk_fresh(ctx->mk_real_sort(), "ra_rounded::", nullptr);
   ctx->assert_ast(ctx->mk_le(lo, rounded));
   ctx->assert_ast(ctx->mk_le(rounded, hi));
 
@@ -726,6 +748,19 @@ smt_astt ir_ieee_convt::round_to_format(
         ctx->mk_and(
           ctx->mk_le(ctx->mk_sub(zero, max_int), flushed),
           ctx->mk_le(flushed, max_int))));
+  }
+  constexpr unsigned grid_bits = 10;
+  if (dyadic_sum && fbv_type.fraction + 1 > grid_bits)
+  {
+    smt_astt scale = ctx->mk_smt_real(integer2string(power(2, grid_bits)));
+    smt_astt bound = ctx->mk_smt_real(
+      integer2string(power(2, fbv_type.fraction + 1 - grid_bits)));
+    smt_astt on_grid = ctx->mk_and(
+      ctx->mk_le(ctx->mk_sub(zero, bound), flushed),
+      ctx->mk_le(flushed, bound));
+    for (smt_astt op : operands)
+      on_grid = ctx->mk_and(on_grid, ctx->mk_isint(ctx->mk_mul(op, scale)));
+    representable = ctx->mk_or(representable, on_grid);
   }
   for (smt_astt op : operands)
     representable = ctx->mk_or(
@@ -898,7 +933,8 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
       fbv_type,
       rounding_mode,
       ctx->mk_and(valid, ctx->mk_or(pos1, pos2)),
-      ctx->mk_and(valid, ctx->mk_or(neg1, neg2)));
+      ctx->mk_and(valid, ctx->mk_or(neg1, neg2)),
+      true);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
@@ -956,7 +992,8 @@ smt_astt ir_ieee_convt::encode_ieee_sub(const expr2tc &expr)
       fbv_type,
       rounding_mode,
       ctx->mk_and(valid, ctx->mk_or(pos1, neg2)),
-      ctx->mk_and(valid, ctx->mk_or(neg1, pos2)));
+      ctx->mk_and(valid, ctx->mk_or(neg1, pos2)),
+      true);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)

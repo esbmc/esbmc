@@ -1,4 +1,5 @@
 CORE
 contract.solast
 --sol contract.sol --contract TestToken --unwind 3 --no-unwinding-assertions --no-standard-checks --cvc5
+REQUIRES cvc5
 ^VERIFICATION SUCCESSFUL$

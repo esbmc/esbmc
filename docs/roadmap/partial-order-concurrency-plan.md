@@ -1,12 +1,21 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-14):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-16):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 races on two parts of an array or struct read in one statement,
+locks that are fields of a global struct,
+locks on a local or `__thread` mutex and on a mutex reached through a pointer,
+recursive and error-checking mutexes, thread-specific data, cancellation,
+races through pointers to global arrays and structs,
+`pthread_mutex_destroy` under `--lock-order-check`,
+condition variable and rwlock attributes, `thrd_current`,
+assumptions under `--deadlock-check`,
+`sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
+`thrd_detach`,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -18,9 +27,9 @@ pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once`, `pthread_self`, semaphores and the scheduler intrinsics phase 1
-lists, without assumptions, and checks data races on scalars and on the
-elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
+`pthread_once`, `pthread_self`, cancellation, semaphores, barriers and the scheduler intrinsics phase 1
+lists, and calls through local and global function pointers, and checks data races on scalars and on the
+elements and fields of arrays and structs, also through pointers to them, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
 counterexamples list steps in the order the solver's clocks give them, and its
 violation witnesses carry thread ids.
@@ -48,7 +57,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-14.
+**Last updated:** 2026-12-16.
 
 ## 1. Goal
 
@@ -191,6 +200,27 @@ operational model takes one at will, so signals and broadcasts change nothing.
 `__ESBMC_atomic_*`; a read of the operational model's thread counters, such as
 `__ESBMC_blocked_threads_count`, is rejected.
 
+A call through a function pointer is accepted: symex runs each target in its
+value set as an ordinary call, so the events in its body are recorded as for
+a direct call. Taking the address of a function without a user body, such as
+`pthread_mutex_lock`, is rejected, since symex records a sync call's events by
+the callee's name (`partial_order_function_pointer*`,
+`partial_order_race_function_pointer*`,
+`partial_order_reject_function_pointer_lock`). Of the 32 `unreach-call` and
+`no-data-race` tasks in sv-benchmarks `eb5dbd4` that the scope check
+rejected for such a call, 4 enter scope (Z3 4.13.3, `--unwind 3
+--no-unwinding-assertions`, 120 s); both modes
+agree where both decide, and `--partial-order` decides in at most 1.9 s the
+3 runs the default times out on. The other 28 stop later: 22 at a global
+that is not a scalar or an array or struct of them, 6 at a global pointer.
+
+A global function pointer is an event object, as any global pointer is: a
+call through it reads it as an event, so it may see every user function a
+thread assigns it, and runs each as above. Its initialiser may not name a
+function without a user body (`partial_order_global_function_pointer*`,
+`partial_order_race_global_function_pointer*`,
+`partial_order_reject_global_function_pointer_lock`).
+
 ### Phase 2 — properties (3–4 weeks)
 
 - Data race: two conflicting events from different threads, at least one a
@@ -213,6 +243,11 @@ thread and its spawn have run that far, and the prefix reaches no HALT (a
 bound cut or a failed assumption). Condition waits, which wake at
 will here, are rejected under the check.
 
+Assumptions are accepted under `--deadlock-check`. A failed one halts its
+thread, and no claim counts an execution that reaches the HALT, so an
+assumption rules executions out and never waits, as in the default mode
+(`partial_order_deadlock_assume*`).
+
 `pthread_exit` and `thrd_exit` are accepted under `--deadlock-check`. Main's
 call writes its end value as an event, and once that event is in the prefix
 main need not wait: the threads outlive it, and some thread must wait
@@ -230,7 +265,13 @@ symex renames the operational model's state in thread order
 `--deadlock-check`'s; symex records that claim with the UNLOCK event, and
 the memory model states that some lock of the mutex has no release between
 it and the unlock (`partial_order_lock_order*`,
-`partial_order_deadlock_unlock_unheld_fail`).
+`partial_order_deadlock_unlock_unheld_fail`). Its `pthread_mutex_destroy`
+claims the opposite at the destroy, an UNLOCK event that happens only if the
+mutex is not held, so it releases nothing; only main may
+destroy a mutex, and then only main may initialise one, since the model's
+check for a second destroy reads a field that symex renames in its own
+thread order (`partial_order_lock_order_destroy*`,
+`partial_order_reject_lock_order_*_thread`).
 
 `--memory-leak-check` checks for leaks once every thread has run in symex,
 where the operational model's valid bits hold every thread's frees, and
@@ -514,11 +555,20 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 names the element or field it touches, with its indices renamed, and two
 accesses race only if those overlap (`partial_order_race_array*`,
 `partial_order_race_struct*`). The scope check still rejects, under the
-flag, taking the address of such a global and an index into one that
-dereferences a pointer (`partial_order_reject_race_*`). A statement that
+flag, an index into such a global that dereferences a pointer
+(`partial_order_reject_race_deref_index`). A statement that
 reads two parts of one is one read event per part; the events share the
 value read, and each compares only its own part of it
 (`partial_order_race_two_parts*`, `partial_order_race_struct_two_parts*`).
+Its address may be taken: an access through a pointer to such a global
+names the element or field the pointer's value set selects, as for a heap
+object or a shared local (`partial_order_race_global_address*`). A pointer
+that may name two fields of one struct is taken to touch the whole struct.
+On the 43 sv-benchmarks `eb5dbd4` `no-data-race` tasks rejected for this
+(Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`, 60 s), 26 stop at
+another check, `--partial-order` decides 12, each with the default's
+verdict, times out on one the default proves, and 4 time out or run out of
+memory in both modes.
 
 `pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex
@@ -544,9 +594,10 @@ no release, so two readers never deadlock (`partial_order_deadlock_rwlock*`).
 The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
-`mtx_*` and `cnd_*` calls, and `call_once`. `mtx_init` must name a constant
-type without `mtx_recursive`, since an owner's second LOCK would wait for itself
-(`partial_order_c11_*`, `partial_order_reject_c11_*`). `--deadlock-check`
+`mtx_*` and `cnd_*` calls, and `call_once`, `mtx_recursive` included
+(`partial_order_c11_*`, `partial_order_reject_c11_*`). `thrd_detach` runs
+`pthread_detach`'s model, and its result is rejected as that call's is
+(`partial_order_c11_detach*`, `partial_order_reject_c11_detach_result`). `--deadlock-check`
 accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
 rejects `mtx_timedlock`, whose model may wait forever where the call would
@@ -561,7 +612,12 @@ operational model, whose atomic sections now count as events, as
 `pthread_once`'s do, since they guard the user's `sem_t`. A wait whose
 assumption fails halts its thread, as a lock that is never released does.
 `--deadlock-check` rejects every semaphore call, since a wait's assumption
-is kept (`partial_order_sem*`).
+is kept (`partial_order_sem*`). `sem_getvalue` runs its model too: its read
+of the user's `sem_t` and its store through the result pointer are events
+(`partial_order_sem_getvalue*`). `--data-races-check` accepts a call on a
+global `sem_t`: the model accesses it only in atomic sections, so no race is
+claimed on it, and a wait orders the accesses around it
+(`partial_order_race_sem*`).
 
 The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,
@@ -576,11 +632,27 @@ main may time out before the post; `--partial-order` finds it.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
-(`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
-too, but a kind other than a constant that is neither recursive nor
-error-checking is rejected, since a LOCK event cannot model an owner's relock
-or the errors such a mutex returns (`partial_order_mutexattr*`,
-`partial_order_reject_mutexattr_recursive`).
+(`partial_order_thread_self*`); so are C11's `thrd_current` and `thrd_equal`,
+whose model calls them (`partial_order_c11_current*`). The
+`pthread_mutexattr_*` calls are accepted too, but a kind other than a
+constant is rejected (`partial_order_mutexattr*`,
+`partial_order_reject_mutexattr_kind`). The operational model ignores a
+mutex's sharing and priority attributes and every condition variable and
+rwlock attribute, so their calls are accepted as the thread attribute calls
+are (`partial_order_sync_attr*`).
+A recursive mutex nests: symex counts, per thread and mutex, how often the
+thread holds it, and a lock or trylock while it is held, or an unlock that
+leaves it held, records no event. The kind is read as the operational model
+lays the mutex out, so a program built against glibc's `<pthread.h>` nests
+too (`partial_order_recursive_*`, `partial_order_deadlock_recursive*`). The 10
+tasks in sv-benchmarks `eb5dbd4` that set a recursive kind, which the scope
+check rejected, now enter scope (Z3 4.13.3, `--unwind 3
+--no-unwinding-assertions`, 60 s): `--partial-order` gets every verdict right,
+each in under 1 s, and so does the default, which takes 21 to 56 s on three.
+An error-checking mutex keeps the same per-thread count: a lock by its owner
+returns `EDEADLK` and an unlock by a thread that does not hold it returns
+`EPERM`, and neither records an event; a trylock by its owner finds it busy
+(`partial_order_errorcheck_*`, `partial_order_deadlock_errorcheck*`).
 
 `pthread_detach` runs its operational model, so detaching a thread twice
 fails, whichever thread detaches first. Its result is rejected: the model
@@ -588,10 +660,86 @@ returns `ESRCH` for a thread that has ended, which it reads from bookkeeping
 that symex renames in its own thread order (`partial_order_detach*`,
 `partial_order_reject_detach_result`).
 
+`pthread_key_create`, `pthread_getspecific` and `pthread_setspecific`, and
+C11's `tss_create`, `tss_get` and `tss_set`, run their operational model.
+Each thread's values are slots only that thread reads, so symex's thread
+order keeps them right, and a thread's return runs the key destructors.
+Only main may create a key, since the model's key count is renamed in
+symex's thread order, and a key destructor is rejected if the program calls
+`pthread_exit`, where symex ends the thread without running it
+(`partial_order_thread_specific*`, `partial_order_c11_tss*`,
+`partial_order_reject_key_*`, `partial_order_reject_c11_tss_create_thread`).
+
+`pthread_setcancelstate` and `pthread_setcanceltype` run their operational
+model. Each thread reads and writes only its own
+slots, so symex's thread order keeps them right, and the old state the call
+stores through its pointer is an event. `pthread_cancel` writes a hidden
+flag of the thread it names as an event, which the spawn clears; at
+`pthread_testcancel`, a join or a condition wait, the thread reads it and,
+if its state enables it, ends with `PTHREAD_CANCELED`, releasing a wait's
+mutex as the model does (`partial_order_cancel_state*`,
+`partial_order_cancel*`). A cancel on an id that does not rename to a
+constant stops the run, and a key destructor is rejected if the program
+cancels (`partial_order_reject_cancel`,
+`partial_order_reject_key_destructor_cancel`). On `partial_order_cancel_join_fail` the
+default reports no violation, since its join model ends a cancelled thread
+inside its own atomic section; `--partial-order` finds it.
+
+`pthread_cleanup_push` and `pthread_cleanup_pop` run their operational
+model, whose handler stack has slots only their thread reads. Its flag that a
+pop asserts is set by any thread's push, so a pop must follow a push in its
+own function, as POSIX pairs them in one lexical scope, and a handler is
+rejected if the program calls `pthread_exit` or `pthread_cancel`, where
+symex ends the thread without running it (`partial_order_cleanup*`,
+`partial_order_reject_cleanup_*`).
+
+A lock may name a local or `__thread` mutex, or an element or field of a
+local. Its events name the variable's level-1 instance, so each call, each
+declaration in a loop and each thread has a mutex of its own
+(`partial_order_local_mutex*`, `partial_order_thread_local_mutex*`,
+`partial_order_cond_local_mutex*`, `partial_order_cond_timedwait_local_mutex*`,
+`partial_order_deadlock_local_mutex*`).
+Of the 14 `unreach-call` and `no-data-race` tasks in sv-benchmarks
+`eb5dbd4` that the scope check rejected for a mutex that is not a global
+(21 runs, Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`, 60 s), one
+enters scope:
+`pthread-race-patterns/mutex-local-mutex-race`, whose race `--partial-order`
+reports in 0.6 s and the default does not find in 60 s. The other 13 reach
+their mutex through a pointer.
+
+A lock on a mutex reached through a pointer, as `pthread_mutex_lock(&p->m)`,
+is one event per target the dereference of the pointer chooses, under the
+condition that the pointer names it. A thread argument may point to a local
+struct with mutex fields (`partial_order_mutex_pointer_*`,
+`partial_order_deadlock_mutex_pointer*`). None of the 28 tasks in
+sv-benchmarks `eb5dbd4` that lock through a pointer enters scope yet
+(Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`): 21 stop at a global
+pointer assigned other than a global's address, the 6 `pthread-divine`
+barrier tasks at a thread argument, and one at a mutex kind.
+
 A mutex, spinlock or rwlock may be an element of a global array. Each
 element is a lock object of its own; a lock at a symbolic index is one
 event per element, under the condition that the index names it
 (`partial_order_mutex_array*`, `partial_order_deadlock_mutex_array*`).
+A global struct, or an array of them, may also hold mutexes, spinlocks,
+rwlocks and condition variables among its fields. Each lock field is a lock
+object of its own, named by its field, and only the operational model writes
+it (`partial_order_struct_mutex*`, `partial_order_struct_cond_wait*`,
+`partial_order_race_struct_mutex*`).
+
+`pthread_barrier_init`, `pthread_barrier_wait`, `pthread_barrier_destroy` and
+the `pthread_barrierattr_*` calls run their operational model, whose atomic
+sections count as events, as the semaphore calls' do, since they guard the
+user's `pthread_barrier_t`; a global barrier is an event object, as a `sem_t`
+is. A waiter whose round never completes halts at the model's assumption.
+`--deadlock-check` rejects a barrier wait (`partial_order_barrier*`,
+`partial_order_race_barrier*`, `partial_order_reject_deadlock_barrier`). Of
+the 32 `unreach-call` and `no-data-race` tasks in sv-benchmarks `eb5dbd4`
+that the scope check rejected for a barrier call (33 runs, Z3 4.8.12,
+`--unwind 3 --no-unwinding-assertions`, 60 s), `--partial-order` decides 31,
+every verdict right (median 1.6 s, against 0.7 s for the default on the 29
+both decide); one stops at a global pointer and one times out. The default
+times out on 3, and `--partial-order` decides 2 of them, in 2.0 and 12.7 s.
 
 ### Phase 5 — what Iekkë measured (proposed, 11–16 weeks)
 

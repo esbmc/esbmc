@@ -5913,6 +5913,17 @@ exprt python_converter::int_float_comparison(
   exprt &rhs,
   const nlohmann::json &element)
 {
+  // The exact relation reads each operand twice, so a call is hoisted first;
+  // left alone it would be promoted by a rounding cast (`2**53 + 1 == 2.0**53`
+  // holds then).
+  const bool chained =
+    element.contains("comparators") && element["comparators"].size() > 1;
+  if (
+    !chained && can_emit_operand_statement() && int_float_pair(lhs, rhs, true))
+  {
+    lhs = hoist_side_effecting_operand(lhs, element, "$cmp_lhs$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$cmp_rhs$");
+  }
   if (const expr2tc exact = exact_int_float_relation(op, lhs, rhs); exact)
   {
     exprt result = migrate_expr_back(exact);

@@ -719,7 +719,7 @@ loop reads ([#10825](https://github.com/esbmc/esbmc/pull/10825)).
 ## Splitting struct variables into fields
 
 Writing one field of a struct normally makes a new value of the whole struct.
-Two opt-in options avoid that for structs whose address is never taken
+Two mechanisms avoid that for structs whose address is never taken
 ([#7521](https://github.com/esbmc/esbmc/issues/7521)):
 
 - `--scalarize-structs` is a GOTO pass that gives each field of such a struct
@@ -727,11 +727,14 @@ Two opt-in options avoid that for structs whose address is never taken
   extern, a call result, or a variable assigned an expression that reads it or
   has another type keeps its struct. The pass does nothing on a program that
   may create threads ([#10527](https://github.com/esbmc/esbmc/pull/10527)).
-- `--field-sensitive-ssa` (experimental) does the same inside symbolic
-  execution, giving each field of a local, parameter or return slot its own SSA
-  name. It is ignored, with a warning, for programs that may create threads and
-  under `--all-witnesses` and the test-generation options, and it has no effect
-  under `--stack-limit` or `--total-stack-limit`
+- Field-sensitive SSA does the same inside symbolic execution, giving each
+  field of a local, parameter or return slot its own SSA name. It is on by
+  default ([#11957](https://github.com/esbmc/esbmc/pull/11957));
+  `--no-field-sensitive-ssa` turns it off. It does not apply to programs that
+  may create threads, under `--all-witnesses` or the test-generation options,
+  or under `--stack-limit` or `--total-stack-limit`. Giving
+  `--field-sensitive-ssa` explicitly prints a warning when one of the first
+  three cases makes it ineffective
   ([#10778](https://github.com/esbmc/esbmc/pull/10778)).
 
 ## Selecting the floating-point rounding mode
@@ -949,22 +952,41 @@ esbmc harness.goto --binary --function <harness> \
   --ignore-property-class reachability_check --ignore-property-class cover
 ```
 
-`--report-property-class CLASS` (`reachability_check` or `cover`, repeatable)
-checks those assertions instead and lists them after the property table, apart
-from the verdict: a reachability check as `REACHABLE` or `UNREACHABLE`, a cover
-as `SATISFIED` or `UNSATISFIABLE`, and either as `UNDECIDED` when the run could
-not settle it. An `UNREACHABLE` or `UNSATISFIABLE` answer becomes `UNDECIDED`
-when not every path was explored, for example when a loop was cut at the
-unwinding bound. The flag implies `--multi-property` and needs a single BMC
-run: it is refused with k-induction and the other verification strategies,
-with the coverage modes, `--ltl` and `--dead-code-check`, and for a class that
-is also given to `--ignore-property-class`
+`--report-property-class CLASS` (`reachability_check`, `cover` or `panic`,
+repeatable) checks those assertions instead and lists them after the property
+table, apart from the verdict: a reachability check or a panic as `REACHABLE` or
+`UNREACHABLE`, a cover as `SATISFIED` or `UNSATISFIABLE`, and any of them as
+`UNDECIDED` when the run could not settle it. An `UNREACHABLE` or
+`UNSATISFIABLE` answer becomes `UNDECIDED` when not every path was explored, for
+example when a loop was cut at the unwinding bound. The flag implies
+`--multi-property` and needs a single BMC run: it is refused with k-induction
+and the other verification strategies, with the coverage modes, `--ltl`,
+`--dead-code-check` and the loop-invariant modes, and for a class that is also
+given to `--ignore-property-class`
 ([#10877](https://github.com/esbmc/esbmc/pull/10877)):
 
 ```sh
 esbmc harness.goto --binary --function <harness> --unwind 10 \
   --report-property-class reachability_check --report-property-class cover
 ```
+
+`--should-panic` checks a harness Kani marks `#[kani::should_panic]`, which
+holds when it panics. It implies `--report-property-class panic`, so the panics
+are kept apart and the verdict covers every other assertion. The run is
+`VERIFICATION SUCCESSFUL` only when a panic is reachable, no panic is left
+undecided and no other assertion fails, and a line before the verdict gives the
+reason, e.g. `should_panic: a panic is reachable` or `should_panic: no panic is
+reachable`. Pass `--ignore-property-class reachability_check
+--ignore-property-class cover` with it, or Kani's own reachability and cover
+checks count as failing assertions. Besides the restrictions of
+`--report-property-class`, it refuses `--claim`. Kani records the attribute in
+the harness metadata, not in the goto-binary, so the caller passes the flag for
+each such harness.
+It needs a Kani that tags panics with the `panic` property class
+([model-checking/kani#4230](https://github.com/model-checking/kani/pull/4230),
+after 0.68.0): an older Kani tags them `assertion`, which `--should-panic`
+counts as an assertion other than a panic, so such a harness reports
+`VERIFICATION FAILED`.
 
 ESBMC changes two defaults for a CBMC goto-binary that comes from Kani:
 
@@ -974,7 +996,8 @@ ESBMC changes two defaults for a CBMC goto-binary that comes from Kani:
   are therefore not explored ([#10975](https://github.com/esbmc/esbmc/pull/10975)).
 - If the binary contains the text `__KANI_` and the command line chooses no
   strategy, unwinding bound (`--unwind`, `--unwindset`), `--multi-property`,
-  `--report-property-class`, `--loop-invariant`, `--synthesise-loop-invariants`,
+  `--report-property-class`, `--should-panic`, `--loop-invariant`,
+  `--synthesise-loop-invariants`,
   `--llm-invariants`, `--incremental-context-bound`, `--dead-code-check`,
   coverage mode, print-only mode or witness validation, ESBMC verifies by
   `--k-induction --unlimited-k-steps

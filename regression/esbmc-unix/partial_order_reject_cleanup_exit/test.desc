@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a cleanup handler in a program that calls pthread_exit or pthread_cancel yet, at file .*main\.c line 12 column 3 function worker$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

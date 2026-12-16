@@ -167,11 +167,17 @@ jobs:
         # files) and emit a diff instead of editing. A non-empty diff means
         # the PR touched lines that are not clang-format-23-clean.
         clang-format --version
+        status=0
         diff=$(git-clang-format \
           --style file \
           --extensions h,c,cpp,hpp,hh \
           --diff \
-          "origin/${{ github.base_ref }}" -- "${files[@]}")
+          "origin/${{ github.base_ref }}" -- "${files[@]}") || status=$?
+        # --diff exits 1 when it prints a diff; anything else is a tool error.
+        if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ -z "$diff" ]; }; then
+          echo "::error::git-clang-format failed with exit code $status."
+          exit "$status"
+        fi
 
         # git-clang-format prints these sentinels when nothing needs changing.
         if [ -z "$diff" ] || \

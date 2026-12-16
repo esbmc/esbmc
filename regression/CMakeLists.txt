@@ -162,6 +162,11 @@ if(ESBMC_REGRESS_TIMEOUT GREATER_EQUAL 600)
     list(APPEND ESBMC_TEST_CAPABILITIES long_timeout)
 endif()
 
+# A test outside regression/cvc that selects the backend with --cvc5.
+if(ENABLE_CVC5)
+    list(APPEND ESBMC_TEST_CAPABILITIES cvc5)
+endif()
+
 string(REPLACE ";" "," ESBMC_TEST_CAPABILITIES_ARG "${ESBMC_TEST_CAPABILITIES}")
 message(STATUS "Regression capabilities: ${ESBMC_TEST_CAPABILITIES_ARG}")
 

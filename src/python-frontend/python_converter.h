@@ -3397,6 +3397,22 @@ private:
     const nlohmann::json &ast_node,
     const exprt &value,
     codet &target_block);
+  void note_tuple_member_list(
+    const struct_typet &tuple_type,
+    std::size_t i,
+    const exprt &list);
+  typet tuple_member_list_elem_type(const exprt &list) const;
+  exprt hold_noted_tuple_member_list(
+    const nlohmann::json &ast_node,
+    const nlohmann::json &target,
+    const exprt &value,
+    typet &elem_type,
+    codet &target_block);
+  exprt hold_unpack_elem(
+    const nlohmann::json &ast_node,
+    const exprt &value,
+    codet &target_block);
+  bool stores_through_nested_subscript();
 
   bool record_param_tuple_member(
     const exprt &tuple,
@@ -4188,6 +4204,12 @@ private:
   const global_scope &global_scope_;
   type_handler type_handler_;
   element_type_registry element_type_registry_;
+  /// The scalar element type of the lists tuples of one shape were built
+  /// holding at a member, nil once two of them disagree (#10234).
+  std::map<std::pair<std::string, std::size_t>, typet> tuple_member_list_elems_;
+  /// Lists whose recorded element type is such a guess, so a read checks it.
+  std::unordered_set<std::string> checked_lists_;
+  std::optional<bool> nested_subscript_store_;
   std::vector<std::function<void()>> deferred_checks_;
   string_builder *string_builder_;
   symbol_generator sym_generator_;

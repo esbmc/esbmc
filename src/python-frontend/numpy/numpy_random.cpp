@@ -3,6 +3,7 @@
 #include <python-frontend/math/bounded_math.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
@@ -641,11 +642,12 @@ exprt numpy_random::materialize_population(const nlohmann::json &elements)
   {
     exprt value = evaluate_once(element, "");
     const typet &type = value.type();
+    const type2tc type2 = python_expr::scalar_probe_type(type);
     if (
-      !type.is_signedbv() && !type.is_unsignedbv() && !type.is_floatbv() &&
-      !type.is_bool())
+      !is_signedbv_type(type2) && !is_unsignedbv_type(type2) &&
+      !is_floatbv_type(type2) && !is_bool_type(type2))
       reject_population();
-    real = real || type.is_floatbv();
+    real = real || is_floatbv_type(type2);
     values.push_back(value.is_constant() ? value : fresh(type, value));
   }
   const typet element = real ? double_type() : long_long_int_type();
@@ -837,7 +839,8 @@ exprt numpy_random::evaluate_once(
     return value;
 
   const typet &type = value.type();
-  const bool integral = type.is_signedbv() || type.is_unsignedbv();
+  const type2tc type2 = python_expr::scalar_probe_type(type);
+  const bool integral = is_signedbv_type(type2) || is_unsignedbv_type(type2);
   if (is_integer_param(name_, param))
   {
     if (!integral)
@@ -845,7 +848,7 @@ exprt numpy_random::evaluate_once(
         "TypeError: numpy.random." + function_ + "() argument '" + param +
         "' must be an integer");
   }
-  else if (!integral && !type.is_floatbv() && !type.is_bool())
+  else if (!integral && !is_floatbv_type(type2) && !is_bool_type(type2))
     throw std::runtime_error(
       "TypeError: numpy.random." + function_ + "() argument '" + param +
       "' must be a real number");

@@ -6,6 +6,7 @@
 #include <langapi/language_ui.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
+#include <cerrno>
 #include <functional>
 #include <set>
 #include <sstream>
@@ -57,7 +58,10 @@ execution_statet::execution_statet(
   no_propagation = options.get_bool_option("no-propagation");
   partial_order = options.get_bool_option("partial-order");
   if (partial_order)
+  {
     shared_locals = partial_order_shared_locals(goto_functions, ns);
+    cancels = partial_order_cancels(goto_functions);
+  }
 
   goto_functionst::function_mapt::const_iterator it =
     goto_functions.function_map.find("__ESBMC_main");
@@ -190,6 +194,7 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   try_locks = ex.try_locks;
   named_values = ex.named_values;
   held_claims = ex.held_claims;
+  lock_depths = ex.lock_depths;
 
   CS_number = ex.CS_number;
 
@@ -1209,6 +1214,7 @@ void partial_order_reads(
   {
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
+    walk(call.function);
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1465,7 +1471,8 @@ static bool is_heap_object(const expr2tc &e)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global or a heap object.
+/// if \p object is not null, part of a shared global, a heap object or a
+/// function. The scope check admits only user functions.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
@@ -1476,7 +1483,8 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
     return symbol2tc(type, "NULL");
   if (
     !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object))
+    !is_heap_object(d.object) &&
+    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
   const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
@@ -2064,15 +2072,18 @@ void execution_statet::record_atomic_event(
 {
   // The operational model's own atomic sections guard its bookkeeping, which
   // --partial-order renames sequentially rather than as events. Those of
-  // pthread_once and the semaphore calls guard the user's once_control or
-  // sem_t, whose accesses are events.
+  // pthread_once, the semaphore and the barrier calls guard the user's
+  // once_control, sem_t or pthread_barrier_t, whose accesses are events.
   static const std::set<irep_idt> user_object_models{
     "c:@F@pthread_once",
     "c:@F@sem_init",
     "c:@F@sem_destroy",
     "c:@F@sem_post",
     "c:@F@sem_trywait",
-    "c:@F@sem_wait_nocheck"};
+    "c:@F@sem_wait_nocheck",
+    "c:@F@pthread_barrier_init",
+    "c:@F@pthread_barrier_destroy",
+    "c:pthread_lib.c@F@__ESBMC_barrier_wait_impl"};
   if (
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
@@ -2088,10 +2099,13 @@ void execution_statet::symex_call(
 {
   if (
     partial_order_join(instruction) || partial_order_mutex(instruction) ||
-    partial_order_exit(instruction))
+    partial_order_exit(instruction) || partial_order_cancel(instruction))
     return;
   if (partial_order)
+  {
     share_thread_arg_targets(instruction);
+    claim_unlocked_at_destroy(instruction);
+  }
 
   const expr2tc &function = to_code_function_call2t(instruction.code).function;
   const irep_idt name =
@@ -2133,6 +2147,86 @@ bool execution_statet::partial_order_exit(
   cur_state->guard.make_false();
   cur_state->source.pc++;
   return true;
+}
+
+bool execution_statet::partial_order_cancel(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (!partial_order || !is_symbol2t(call.function))
+    return false;
+  const irep_idt &name = to_symbol2t(call.function).thename;
+  if (name == "c:@F@pthread_testcancel")
+    cancel_point();
+  else if (name != "c:@F@pthread_cancel")
+    return false;
+  else if (!cur_state->guard.is_false())
+  {
+    expr2tc tid = call.operands.at(0);
+    dereference(tid, dereferencet::READ);
+    cur_state->rename(tid);
+    simplify(tid);
+    if (!is_constant_int2t(tid))
+    {
+      log_error(
+        "--partial-order does not support a pthread_cancel on a thread id "
+        "that is not a constant yet, at {}",
+        instruction.location.as_string());
+      abort();
+    }
+    // An id no spawn has returned names no thread, and the request is lost.
+    const BigInt &k = to_constant_int2t(tid).value;
+    if (k < threads_state.size())
+      record_flag_write(cancel_object(k.to_uint64()), gen_true_expr());
+    return_zero(call);
+  }
+  cur_state->source.pc++;
+  return true;
+}
+
+expr2tc execution_statet::cancel_object(unsigned int tid) const
+{
+  return hidden_object(
+    "__ESBMC_po_cancel$" + std::to_string(tid), get_bool_type());
+}
+
+void execution_statet::clear_cancel_request(unsigned int tid)
+{
+  if (cancels && !cur_state->guard.is_false())
+    record_flag_write(cancel_object(tid), gen_false_expr());
+}
+
+void execution_statet::cancel_point()
+{
+  if (!cancels || cur_state->guard.is_false())
+    return;
+  expr2tc cancel = fresh_shared_value(cancel_object(active_thread));
+  target->event(
+    cur_state->guard.as_expr(),
+    symex_targett::SHARED_READ,
+    cancel,
+    cur_state->source);
+  // Only this thread writes its slot, so symex's thread order keeps it.
+  if (const symbolt *states = ns.lookup("c:@__ESBMC_pthread_cancelstate"))
+  {
+    const type2tc type = migrate_symbol_type(*states);
+    expr2tc state = index2tc(
+      to_array_type(type).subtype,
+      symbol2tc(type, states->id),
+      constant_int2tc(index_type2(), BigInt(active_thread)));
+    cur_state->rename(state);
+    // PTHREAD_CANCEL_ENABLE
+    cancel = and2tc(cancel, equality2tc(state, gen_zero(state->type)));
+  }
+  const guard2tc running = cur_state->guard;
+  cur_state->guard.add(cancel);
+  // PTHREAD_CANCELED
+  record_end_value(
+    constant_int2tc(get_int_type(config.ansi_c.pointer_width()), BigInt(-1)));
+  cur_state->guard = running;
+  cur_state->guard.add(not2tc(cancel));
+  if (!cur_state->call_stack.empty())
+    cur_state->top().halted = true;
 }
 
 expr2tc execution_statet::end_value_object(unsigned int tid)
@@ -2193,13 +2287,21 @@ void execution_statet::join_result(const expr2tc &tid, const expr2tc &retval)
     guard2tc());
 }
 
-void execution_statet::return_zero(const code_function_call2t &call)
+void execution_statet::return_zero(
+  const code_function_call2t &call,
+  const expr2tc &failed,
+  int error)
 {
   if (is_nil_expr(call.ret))
     return;
   expr2tc ret = call.ret;
   dereference(ret, dereferencet::WRITE);
-  symex_assign(code_assign2tc(ret, gen_zero(ret->type)), true, guard2tc());
+  expr2tc value = gen_zero(ret->type);
+  if (!is_nil_expr(failed))
+    value = if2tc(
+      ret->type, failed, constant_int2tc(ret->type, BigInt(error)), value);
+  simplify(value);
+  symex_assign(code_assign2tc(ret, value), true, guard2tc());
 }
 
 namespace
@@ -2257,19 +2359,30 @@ bool execution_statet::partial_order_mutex(
   if (!cur_state->guard.is_false())
   {
     const bool wait = kind == lock_callt::wait;
-    const auto mutexes =
-      mutex_objects(call.operands.at(wait ? 1 : 0), instruction.location);
+    const expr2tc &operand = call.operands.at(wait ? 1 : 0);
+    auto mutexes = mutex_objects(operand, instruction.location);
+    const mutex_kindt owner = mutex_kind(name, operand);
     if (kind == lock_callt::trylock || kind == lock_callt::read_trylock)
-      try_lock(call, mutexes, kind == lock_callt::read_trylock);
+      try_lock(call, mutexes, kind == lock_callt::read_trylock, owner);
     else
     {
-      if (kind == lock_callt::unlock || wait)
+      expr2tc refused;
+      track_owner(mutexes, owner, kind != lock_callt::unlock, refused);
+      switch (kind)
+      {
+      case lock_callt::unlock:
         record_unlocks(
           mutexes,
           name == "c:@F@pthread_mutex_unlock_nocheck" ||
             name == "c:@F@pthread_mutex_unlock_check");
-      if (kind != lock_callt::unlock)
-      {
+        return_zero(call, refused, EPERM);
+        break;
+      case lock_callt::wait:
+        record_unlocks(mutexes, false);
+        // The model releases the mutex of a wait that is cancelled.
+        cancel_point();
+        [[fallthrough]];
+      default:
         wait_forever_at_lock();
         for (const auto &[cond, mutex] : mutexes)
           target->event(
@@ -2278,12 +2391,126 @@ bool execution_statet::partial_order_mutex(
                                           : symex_targett::LOCK,
             mutex,
             cur_state->source);
+        return_zero(call, refused, EDEADLK);
       }
-      return_zero(call);
     }
   }
   cur_state->source.pc++;
   return true;
+}
+
+void execution_statet::claim_unlocked_at_destroy(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (
+    !is_symbol2t(call.function) ||
+    to_symbol2t(call.function).thename != "c:@F@pthread_mutex_destroy_check" ||
+    cur_state->guard.is_false())
+    return;
+  // The model's check that the mutex is unlocked reads a lock field that
+  // LOCK and UNLOCK events leave alone, so the memory model decides it
+  // through an UNLOCK event, which happens only if the mutex is not held
+  // and so releases nothing.
+  for (const auto &[cond, mutex] :
+       mutex_objects(call.operands.at(0), instruction.location))
+  {
+    const expr2tc held = claim_held(cond, false);
+    target->event(
+      and2tc(and_guard(cond), not2tc(held)),
+      symex_targett::UNLOCK,
+      mutex,
+      cur_state->source,
+      held);
+  }
+}
+
+execution_statet::mutex_kindt
+execution_statet::mutex_kind(const std::string &name, const expr2tc &mutex)
+{
+  const mutex_kindt plain{gen_false_expr(), gen_false_expr()};
+  // The operational model nests a lock only once the program has asked for
+  // an owner-tracking kind, and a mutex it never initialised has any kind.
+  const symbolt *tracking =
+    ns.lookup("c:pthread_lib.c@__ESBMC_mutex_owner_tracking");
+  // A program built against glibc's <pthread.h> has another mutex type, so
+  // the kind is read as the operational model's own type lays it out.
+  const symbolt *model = ns.lookup("c:@F@pthread_mutex_initializer");
+  if (!name.starts_with("c:@F@pthread_mutex_") || !tracking || !model)
+    return plain;
+  expr2tc tracked = typecast2tc(
+    get_bool_type(), symbol2tc(tracking->get_type2(), tracking->id));
+  cur_state->rename(tracked);
+  simplify(tracked);
+  if (is_false(tracked))
+    return plain;
+  const type2tc &pointer = to_code_type(model->get_type2()).arguments.at(0);
+  const type2tc type = ns.follow(to_pointer_type(pointer).subtype);
+  const std::optional<unsigned int> field =
+    struct_union_get_component_number(type, "__kind");
+  if (!field)
+    return plain;
+  expr2tc kind = member2tc(
+    to_struct_type(type).members[*field],
+    dereference2tc(type, typecast2tc(pointer, mutex)),
+    "__kind");
+  dereference(kind, dereferencet::READ, true);
+  cur_state->rename(kind);
+  const auto is_kind = [&](int value) {
+    expr2tc is = and2tc(
+      tracked, equality2tc(kind, constant_int2tc(kind->type, BigInt(value))));
+    simplify(is);
+    return is;
+  };
+  // PTHREAD_MUTEX_RECURSIVE and PTHREAD_MUTEX_ERRORCHECK in pthread.h.
+  return {is_kind(1), is_kind(2)};
+}
+
+expr2tc execution_statet::track_owner(
+  std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  const mutex_kindt &owner,
+  bool lock,
+  expr2tc &refused,
+  const expr2tc &taken)
+{
+  expr2tc nests = gen_false_expr();
+  refused = gen_false_expr();
+  if (is_false(owner.recursive) && is_false(owner.errorcheck))
+    return nests;
+  const type2tc type = get_uint32_type();
+  const expr2tc zero = gen_zero(type);
+  const expr2tc one = constant_int2tc(type, BigInt(1));
+  for (auto &[cond, mutex] : mutexes)
+  {
+    expr2tc &depth = lock_depths[{active_thread, mutex}];
+    if (is_nil_expr(depth))
+      depth = zero;
+    expr2tc nested =
+      and2tc(owner.recursive, greaterthan2tc(depth, lock ? zero : one));
+    simplify(nested);
+    // An error-checking mutex refuses a lock by its owner and an unlock by
+    // any other thread, with EDEADLK and EPERM.
+    expr2tc refuses = and2tc(
+      owner.errorcheck,
+      lock ? greaterthan2tc(depth, zero) : equality2tc(depth, zero));
+    simplify(refuses);
+    const expr2tc outer = !lock                ? zero
+                          : is_nil_expr(taken) ? one
+                                               : if2tc(type, taken, one, depth);
+    const expr2tc next = if2tc(
+      type,
+      nested,
+      lock ? add2tc(type, depth, one) : sub2tc(type, depth, one),
+      if2tc(type, refuses, depth, outer));
+    expr2tc value = if2tc(type, and_guard(cond), next, depth);
+    simplify(value);
+    depth = is_constant_int2t(value) ? value : name_here(value);
+    nests = or2tc(nests, and2tc(cond, nested));
+    refused = or2tc(refused, and2tc(cond, refuses));
+    cond = and2tc(cond, not2tc(or2tc(nested, refuses)));
+    simplify(cond);
+  }
+  return nests;
 }
 
 void execution_statet::record_unlocks(
@@ -2299,15 +2526,17 @@ void execution_statet::record_unlocks(
       checked ? claim_held(cond) : expr2tc());
 }
 
-expr2tc execution_statet::claim_held(const expr2tc &cond)
+expr2tc execution_statet::claim_held(const expr2tc &cond, bool held_expected)
 {
   expr2tc held = symbol2tc(
     get_bool_type(), "__ESBMC_po_held$" + std::to_string(held_claims++));
   // An L2 name, which claim() leaves as it is.
   cur_state->rename(held);
+  const expr2tc expected = held_expected ? held : not2tc(held);
   claim(
-    is_true(cond) ? held : implies2tc(cond, held),
-    "must hold lock upon unlock");
+    is_true(cond) ? expected : implies2tc(cond, expected),
+    held_expected ? "must hold lock upon unlock"
+                  : "attempt to destroy a locked mutex");
   return held;
 }
 
@@ -2345,11 +2574,35 @@ bool execution_statet::mutex_parts(
   const expr2tc &cond,
   std::vector<std::pair<expr2tc, expr2tc>> &parts) const
 {
+  // A local mutex is named by its level-1 instance, as a shared local is.
+  const auto part = [&obj](const expr2tc &whole, const std::string &suffix) {
+    const symbol2t &s = to_symbol2t(whole);
+    return symbol2tc(
+      obj->type,
+      s.thename.as_string() + suffix,
+      s.rlevel,
+      s.level1_num,
+      0,
+      s.thread_num,
+      0);
+  };
   if (is_symbol2t(obj))
   {
-    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
+    const irep_idt &name = to_symbol2t(obj).thename;
+    parts.emplace_back(
+      cond,
+      is_partial_order_global(ns, name) ? symbol2tc(obj->type, name)
+                                        : part(obj, ""));
+    return true;
+  }
+  if (is_member2t(obj))
+  {
+    const member2t &field = to_member2t(obj);
+    std::vector<std::pair<expr2tc, expr2tc>> structs;
+    if (!mutex_parts(field.source_value, cond, structs))
       return false;
-    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    for (const auto &[struct_cond, s] : structs)
+      parts.emplace_back(struct_cond, part(s, "." + field.member.as_string()));
     return true;
   }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
@@ -2364,9 +2617,7 @@ bool execution_statet::mutex_parts(
   for (const auto &[array_cond, array] : arrays)
   {
     const auto element = [&](const BigInt &i) {
-      return symbol2tc(
-        obj->type,
-        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+      return part(array, "[" + integer2string(i) + "]");
     };
     if (is_constant_int2t(index.index))
     {
@@ -2385,19 +2636,45 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::mutex_targets(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (!is_if2t(obj))
+    return mutex_parts(obj, cond, parts);
+  const if2t &choice = to_if2t(obj);
+  expr2tc taken = choice.cond;
+  cur_state->rename(taken);
+  expr2tc other = and2tc(cond, not2tc(taken));
+  taken = and2tc(cond, taken);
+  simplify(taken);
+  simplify(other);
+  return mutex_targets(choice.true_value, taken, parts) &&
+         mutex_targets(choice.false_value, other, parts);
+}
+
 std::vector<std::pair<expr2tc, expr2tc>>
 execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
-  cur_state->rename(mutex);
-  simplify(mutex);
+  // A pointer to a mutex is one lock object per target its dereference
+  // chooses, under the condition that the pointer names it.
+  expr2tc obj = is_address_of2t(mutex)
+                  ? to_address_of2t(mutex).ptr_obj
+                  : dereference2tc(to_pointer_type(mutex->type).subtype, mutex);
+  if (has_dereference(obj))
+    dereference(obj, dereferencet::READ);
+  expr2tc address = address_of2tc(obj->type, obj);
+  cur_state->rename(address);
+  simplify(address);
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    !is_address_of2t(mutex) ||
-    !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
+    !is_address_of2t(address) ||
+    !mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a global known during "
-      "symbolic execution, at {}",
+      "--partial-order needs a mutex that is a variable or a pointer to "
+      "variables, at {}",
       location.as_string());
     abort();
   }
@@ -2406,13 +2683,16 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 
 void execution_statet::try_lock(
   const code_function_call2t &call,
-  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
-  bool read)
+  std::vector<std::pair<expr2tc, expr2tc>> mutexes,
+  bool read,
+  const mutex_kindt &owner)
 {
   expr2tc taken = symbol2tc(
     get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
   // An L2 name, which renaming the assignment below leaves as it is.
   cur_state->rename(taken);
+  expr2tc refused;
+  const expr2tc nests = track_owner(mutexes, owner, true, refused, taken);
   for (const auto &[cond, mutex] : mutexes)
   {
     target->event(
@@ -2433,7 +2713,13 @@ void execution_statet::try_lock(
   // EBUSY in the <errno.h> of Linux, macOS and the BSDs.
   const expr2tc busy = constant_int2tc(ret->type, BigInt(16));
   symex_assign(
-    code_assign2tc(ret, if2tc(ret->type, taken, gen_zero(ret->type), busy)),
+    code_assign2tc(
+      ret,
+      if2tc(
+        ret->type,
+        or2tc(nests, and2tc(taken, not2tc(refused))),
+        gen_zero(ret->type),
+        busy)),
     true,
     guard2tc());
 }
@@ -2460,6 +2746,7 @@ bool execution_statet::partial_order_join(
        .starts_with("c:@F@pthread_join"))
     return false;
 
+  cancel_point();
   if (!cur_state->guard.is_false())
   {
     expr2tc tid = call.operands.at(0);

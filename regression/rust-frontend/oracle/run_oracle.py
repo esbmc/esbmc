@@ -16,6 +16,10 @@ esbmc.rs (this directory) instead of the frontend's runtime.
   subnormal and normal, MAX, +-0.5, +-1, and each literal of the source
   negated and with its neighbouring floats. If the 8-bit values make more than --max-runs sequences, they
   take the same boundary values as wider ones. No run may panic.
+- A fixture verified with --memory-leak-check is built with LeakSanitizer:
+  ESBMC's `forgotten memory` must be a leak report on the replayed inputs,
+  and no run of a SUCCESSFUL one may leak. Kani has no leak check, so a
+  FAILED one is not given to Kani.
 
 With --kani, each fixture is also checked by Kani on a mechanical copy:
 esbmc::any_<T>() becomes kani::any::<T>(), esbmc::assume becomes kani::assume,
@@ -48,6 +52,12 @@ PANIC = re.compile(r"panicked at (?P<file>[^:\n]+):(?P<line>\d+):\d+:\n(?P<msg>.
 LITERAL = re.compile(
     r"\b(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)(?:[iu](?:8|16|32|64|size))?\b")
 FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?)(?:f32|f64)?\b")
+# Rust char literals: one character or a `\u{...}` escape.
+CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
+LEAK = "LeakSanitizer: detected memory leaks"
+FORGOTTEN = "dereference failure: forgotten memory"
+CLEANUP_ABORT = "panic in a destructor during cleanup"
+NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -65,9 +75,29 @@ KANI_UNWIND = {
     "recursion_fail": 7,
     "generic_bound_pass": 10,
     "generic_bound_fail": 10,
+    "box_recursion_pass": 5,
+    "str_eq_fail": 7,
+    "str_eq_symbolic_pass": 7,
+    "box_dyn_pass": 4,
+    "option_expect_fail": 4,
+    "range_slice_pass": 5,
+    "range_slice_mut_pass": 4,
+    "slice_eq_tuple_pass": 3,
+    "slice_eq_tuple_fail": 3,
+    "slice_iter_pass": 6,
+    "slice_iter_fail": 6,
+    "slice_iter_empty_fail": 6,
+    "slice_iter_mut_fail": 6,
+    "slice_iter_rev_fail": 6,
+    "slice_iter_len_fail": 6,
+    "enumerate_pass": 6,
+    "enumerate_fail": 6,
+    "str_iter_pass": 8,
+    "str_iter_fail": 8,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
+KANI_FORMAT = re.compile(r'"((?:[^"\\]|\\.)*)"(?:, .*)?')
 KANI_FAILED = re.compile(r'^Failed Checks: (?P<msg>.*)\n File: "[^"]*", line (?P<line>\d+)', re.M)
 
 WIDTHS = {
@@ -75,11 +105,13 @@ WIDTHS = {
     "u16": (False, 16),
     "u32": (False, 32),
     "u64": (False, 64),
+    "u128": (False, 128),
     "usize": (False, 64),
     "i8": (True, 8),
     "i16": (True, 16),
     "i32": (True, 32),
     "i64": (True, 64),
+    "i128": (True, 128),
     "isize": (True, 64),
 }
 
@@ -127,12 +159,28 @@ def float_domain(ty, literals):
     return list(dict.fromkeys(values)), False
 
 
+def valid_char(v):
+    """Whether v is a Unicode scalar value, the values a Rust char holds."""
+    return 0 <= v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF
+
+
+def char_domain(literals):
+    """Scalar values at the ends of the char range, of its surrogate gap and
+    of the 1-, 2- and 3-byte UTF-8 ranges, plus each literal and its
+    neighbours."""
+    edges = {0, 1, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFE, 0x10FFFF}
+    edges |= {v + d for v in literals for d in (-1, 0, 1)}
+    return [str(v) for v in sorted(edges) if valid_char(v)]
+
+
 def domain(ty, literals, full8):
     """Values tried for one nondet of type ty, and whether they are all of them."""
     if ty == "bool":
         return ["0", "1"], True
     if ty in FLOATS:
         return float_domain(ty, literals[1])
+    if ty == "char":
+        return char_domain(literals[0]), False
     if ty not in WIDTHS:
         raise RuntimeError(f"no domain for {ty}")
     signed, bits = WIDTHS[ty]
@@ -147,17 +195,24 @@ def domain(ty, literals, full8):
 
 def same_property(message, esbmc_message):
     """rustc and Kani append runtime operands (`index out of bounds: the len
-    is 3 but the index is 3`) to the property ESBMC names."""
-    message = message.strip()
-    return message == esbmc_message or message.startswith(esbmc_message + ": ")
+    is 3 but the index is 3`) to the property ESBMC names, and ESBMC prints
+    each placeholder of a formatted panic as `{}`, which matches any text."""
+    pattern = ".*".join(re.escape(piece) for piece in esbmc_message.split("{}"))
+    return re.fullmatch(rf"{pattern}(: .*)?", message.strip(), re.DOTALL) is not None
 
 
 def same_kani_property(message, esbmc_message):
     """Kani expands assert_eq!(a, b) to assert!(a == b), so its message names
-    the operands where rustc says `left == right`."""
+    the operands where rustc says `left == right`. For a formatted message
+    Kani prints the macro's tokens (`"x = {}", x`) instead, and drops the
+    `assertion ... failed: ` that assert_eq! puts before it."""
     cmp = ASSERT_CMP.match(esbmc_message)
     if cmp and re.match(rf"assertion failed: .+ {cmp[1]} .+$", message.strip()):
         return True
+    tokens = KANI_FORMAT.fullmatch(message.strip())
+    if tokens:
+        custom = re.sub(r"^assertion `left (==|!=) right` failed: ", "", esbmc_message)
+        return same_property(tokens[1], custom)
     return same_property(message, esbmc_message)
 
 
@@ -200,16 +255,24 @@ class Fixture:
         self.name = name
         self.dir = SUITE_DIR / name
         self.source, self.flags, self.verdict = parse_desc(self.dir / "test.desc")
+        self.leaks = "--memory-leak-check" in self.flags
         self.args = args
         text = (self.dir / self.source).read_text()
-        self.literals = ({int(m.replace("_", ""), 0) for m in LITERAL.findall(text)},
+        chars = {
+            int(code.replace("_", ""), 16) if code else ord(c)
+            for code, c in CHAR_LITERAL.findall(text)
+        }
+        ints = {int(m.replace("_", ""), 0) for m in LITERAL.findall(text)}
+        self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.cex = None
 
     def compile(self, workdir):
         binary = Path(workdir) / self.name
+        sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
+        rlib = self.args.leak_rlib if self.leaks else self.args.rlib
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, "--extern", f"esbmc={self.args.rlib}", "-o",
+            self.args.rustc, *RUSTFLAGS, *sanitizer, "--extern", f"esbmc={rlib}", "-o",
             str(binary),
             str(self.dir / self.source)
         ],
@@ -245,6 +308,9 @@ class Fixture:
         if not values and ANY_CALL.search((self.dir / self.source).read_text()):
             raise RuntimeError("ESBMC wrote no test case")
         prop = PROPERTY.search(out)
+        if not prop and self.leaks and FORGOTTEN in out:
+            self.cex = values, None, FORGOTTEN
+            return self.cex
         if not prop:
             raise RuntimeError(f"no violated property in ESBMC's output:\n{out[-2000:]}")
         self.cex = values, int(prop["line"]), prop["msg"].strip()
@@ -254,7 +320,14 @@ class Fixture:
         values, line, msg = self.counterexample()
         status, stderr = run(binary, values)
         panic = PANIC.search(stderr)
-        if status != 101 or not panic:
+        if msg == FORGOTTEN:
+            if status == 0 or panic or LEAK not in stderr:
+                return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
+        # ESBMC compiles with -Cpanic=abort, so the first panic ends the run;
+        # natively, a destructor panicking while that panic unwinds aborts, and
+        # a failed unsafe-precondition check aborts without unwinding.
+        elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
+                           and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
@@ -262,6 +335,8 @@ class Fixture:
                 same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
                 for (ty, v), expected in zip(used, values)):
             return False, f"replay consumed {used}, counterexample has {values}"
+        if msg == FORGOTTEN:
+            return True, f"inputs {values} leak: {LEAK}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -398,11 +473,15 @@ def main():
     counts = {"agree": 0, "disagree": 0, "skipped": 0, "kani agree": 0, "kani disagree": 0}
     with tempfile.TemporaryDirectory() as workdir:
         args.rlib = str(Path(workdir) / "libesbmc.rlib")
-        subprocess.run([
-            args.rustc, *RUSTFLAGS, "--crate-type=rlib", "--crate-name=esbmc", "-o", args.rlib,
-            str(ORACLE_DIR / "esbmc.rs")
-        ],
-                       check=True)
+        args.leak_rlib = str(Path(workdir) / "leak" / "libesbmc.rlib")
+        Path(args.leak_rlib).parent.mkdir()
+        for rlib, sanitizer in ((args.rlib, []), (args.leak_rlib, ["-Zsanitizer=leak"])):
+            subprocess.run([
+                args.rustc, *RUSTFLAGS, *sanitizer, "--crate-type=rlib", "--crate-name=esbmc",
+                "-o", rlib,
+                str(ORACLE_DIR / "esbmc.rs")
+            ],
+                           check=True)
         for name in names:
             try:
                 fixture = Fixture(name, args)
@@ -421,7 +500,7 @@ def main():
             counts["agree" if ok else "disagree"] += 1
             tag = "AGREE   " if ok else "DISAGREE"
             print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
-            if args.kani:
+            if args.kani and not (fixture.leaks and fixture.verdict == "FAILED"):
                 try:
                     ok, detail = fixture.check_kani(workdir)
                 except (RuntimeError, subprocess.TimeoutExpired) as e:

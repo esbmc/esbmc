@@ -45,6 +45,14 @@ jobs:
         git config --system core.autocrlf false
         git config --system core.eol lf
     - uses: actions/checkout@v6
+    # Without it every run builds about 86 Boost ports from source; vcpkg keys
+    # each archive on its port's ABI, so a stale one is never used.
+    - name: Cache vcpkg binary packages
+      uses: actions/cache@v6
+      with:
+        path: C:\Users\runneradmin\AppData\Local\vcpkg\archives
+        key: vcpkg-archives-2026.07.29-${{ hashFiles('scripts/build.ps1') }}
+        restore-keys: vcpkg-archives-2026.07.29-
     - name: Configure ESBMC
       run: ./scripts/build.ps1
     # Default: upload the raw build folder under the fixed name release.yml downloads.

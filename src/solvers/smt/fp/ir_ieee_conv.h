@@ -238,6 +238,9 @@ public:
    *  `operands` (negated or not), or an integer in the significand range;
    *  past the overflow threshold, ±infinity or ±max_normal.
    *  `exact_is_int` (may be nullptr) implies that `exact` is an integer.
+   *  `dyadic_sum` marks a sum or difference: when both operands are
+   *  multiples of 2^-10 and `exact` is small enough that its multiple of 2^-10
+   *  fits the significand, `exact` is representable, as for 0.5 + 1.
    *  `pos_inf`/`neg_inf` (may be nullptr) force an infinite result, for an
    *  infinite operand, which the sentinel encoding does not carry into
    *  `exact`. */
@@ -248,7 +251,8 @@ public:
     const floatbv_type2t &fbv_type,
     const expr2tc &rounding_mode,
     smt_astt pos_inf = nullptr,
-    smt_astt neg_inf = nullptr);
+    smt_astt neg_inf = nullptr,
+    bool dyadic_sum = false);
 
   /** True iff x > max_normal (positive infinity in the real-arithmetic
    * encoding). */

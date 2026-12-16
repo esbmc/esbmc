@@ -1,3 +1,4 @@
+#include <cmath>
 #include <optional>
 #include <limits>
 #include <optional>
@@ -6246,16 +6247,16 @@ expr2tc same_object2t::do_simplify() const
     return obj_equals_addr_of(
       to_address_of2t(op1).ptr_obj, to_address_of2t(op2).ptr_obj);
 
-  // Handle direct pointer comparisons (symbols that represent pointers)
-  if (is_symbol2t(op1) && is_symbol2t(op2))
-  {
-    if (op1 == op2)
-      return gen_true_expr();
-    else
-      // In symbolic execution, different symbols could potentially
-      // have the same value, so let the SMT solver decide
-      return expr2tc();
-  }
+  // Addresses into one named object, whatever the constant offsets
+  if (
+    expr2tc root = named_root_object(op1);
+    !is_nil_expr(root) && root == named_root_object(op2))
+    return gen_true_expr();
+
+  // One pointer symbol; different symbols may hold the same value, so the
+  // solver decides those
+  if (is_symbol2t(op1) && op1 == op2)
+    return gen_true_expr();
 
   // If we can't simplify, return empty expression
   return expr2tc();
@@ -7133,7 +7134,21 @@ expr2tc ieee_sqrt2t::do_simplify() const
   if (n.is_NaN() || n.is_zero() || n.is_infinity())
     return typecast_check_return(type, value);
 
-  return expr2tc();
+  // Only --ir-ieee needs it: its sqrt of a non-square is an enclosure that
+  // admits values one rounding step off, so a constant must be folded exactly.
+  // The host's sqrt is correctly rounded to nearest-even, the only mode folded.
+  if (
+    !config.options.get_bool_option("int-encoding") ||
+    !is_constant_int2t(rounding_mode) ||
+    to_constant_int2t(rounding_mode).value != ieee_floatt::ROUND_TO_EVEN)
+    return expr2tc();
+  if (n.is_double())
+    n.from_double(std::sqrt(n.to_double()));
+  else if (n.is_float())
+    n.from_float(std::sqrt(n.to_float()));
+  else
+    return expr2tc();
+  return constant_floatbv2tc(n);
 }
 
 expr2tc constant_struct2t::do_simplify() const

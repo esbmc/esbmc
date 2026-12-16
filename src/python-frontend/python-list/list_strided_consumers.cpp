@@ -3,12 +3,6 @@
 #include <functional>
 #include <set>
 
-// A nil type migrates as the empty type, which fails every scalar test.
-static type2tc scalar_probe_type(const typet &t)
-{
-  return t.is_nil() ? get_empty_type() : migrate_type(t);
-}
-
 using namespace python_expr;
 
 // Consumers of numpy views whose extents or strides are only known at run

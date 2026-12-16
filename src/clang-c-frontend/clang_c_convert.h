@@ -32,6 +32,7 @@ class BinaryOperator;
 class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
+class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
 class NamedDecl;
@@ -321,14 +322,16 @@ protected:
 
   /// Convert `expr` to its base subobject along the cast path [path_begin,
   /// path_end). `checked` maps a null pointer to null (CK_DerivedToBase);
-  /// `operand_is_pure` allows `expr` to be read twice for that check.
+  /// `operand_is_pure` allows `expr` to be read twice for that check;
+  /// a side-effecting `operand_is_prvalue` is a temporary of its static class.
   void convert_derived_to_base(
     exprt &expr,
     const typet &type,
     const clang::CXXBaseSpecifier *const *path_begin,
     const clang::CXXBaseSpecifier *const *path_end,
     bool checked,
-    bool operand_is_pure);
+    bool operand_is_pure,
+    bool operand_is_prvalue);
 
   virtual bool get_base_to_derived_member_pointer(
     const clang::CastExpr &cast,
@@ -353,10 +356,20 @@ protected:
   /// and source location. Always returns true (conversion failed).
   bool report_unsupported_init_list(const clang::InitListExpr &init_stmt);
 
+  /// Name in a NEON compare against zero's type code the lane type of the
+  /// vector its operand was cast from, as clang's own codegen does.
+  void set_neon_compare_zero_lane_type(
+    const clang::CallExpr &call,
+    side_effect_expr_function_callt &expr);
+
   void
   get_final_location_from_stmt(const clang::Stmt &stmt, locationt &location);
 
   void get_location_from_decl(const clang::Decl &decl, locationt &location);
+
+  /// "file_function_line_column" of where decl begins, to name a declaration
+  /// that has no name in the source.
+  std::string get_decl_location_name(const clang::Decl &decl);
 
   void set_location(
     clang::PresumedLoc &PLoc,

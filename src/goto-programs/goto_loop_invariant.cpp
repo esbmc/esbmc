@@ -401,6 +401,14 @@ static std::vector<expr2tc> combined_invariants(
       loop_head->location.as_string());
     invariants.clear();
   }
+  if (
+    config.options.get_bool_option("loop-invariant") &&
+    std::any_of(invariants.begin(), invariants.end(), has_quantifier))
+    log_warning(
+      "loop invariant at {} has a quantifier: --loop-invariant still unwinds "
+      "the loop and may not terminate; check it with --loop-invariant-check, "
+      "which cuts the loop",
+      loop_head->location.as_string());
   return invariants;
 }
 

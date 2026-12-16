@@ -3,7 +3,7 @@
 //!
 //! `ESBMC_ORACLE_INPUTS` holds comma-separated values consumed by the
 //! `any_*` calls in order (`0`/`1` for `bool`; anything `str::parse` accepts,
-//! such as `NaN` or `-inf`, for floats). Once they run out, values
+//! such as `NaN` or `-inf`, for floats; the scalar value for `char`). Once they run out, values
 //! come from a generator seeded by `ESBMC_ORACLE_SEED` if it is set;
 //! otherwise the process prints `esbmc-oracle: need <type>` and exits with
 //! status 3 so the caller can extend the list. Every value handed out is
@@ -82,9 +82,8 @@ macro_rules! any {
             let ty = stringify!($t);
             let v = match next(ty, log_uniform) {
                 Ok(text) => text
-                    .parse::<i128>()
+                    .parse::<$t>()
                     .ok()
-                    .and_then(|raw| <$t>::try_from(raw).ok())
                     .unwrap_or_else(|| panic!("esbmc-oracle: bad input {text:?} for {ty}")),
                 Err(bits) => bits as $t,
             };
@@ -94,8 +93,8 @@ macro_rules! any {
     )*};
 }
 
-any!(any_u8: u8, any_u16: u16, any_u32: u32, any_u64: u64, any_usize: usize,
-     any_i8: i8, any_i16: i16, any_i32: i32, any_i64: i64, any_isize: isize);
+any!(any_u8: u8, any_u16: u16, any_u32: u32, any_u64: u64, any_u128: u128, any_usize: usize,
+     any_i8: i8, any_i16: i16, any_i32: i32, any_i64: i64, any_i128: i128, any_isize: isize);
 
 // Half the draws are any bit pattern, NaNs and infinities included; the
 // other half are integers, which `assume`s and casts tend to select.
@@ -122,6 +121,26 @@ macro_rules! any_float {
 }
 
 any_float!(any_f32: f32, u32, any_f64: f64, u64);
+
+/// A char's input is its scalar value as an integer, as ESBMC's test case
+/// writes it; a random draw that is not a scalar value is redrawn.
+pub fn any_char() -> char {
+    let v = match next("char", |seed| loop {
+        let bits = log_uniform(seed) % 0x11_0000;
+        if char::from_u32(bits as u32).is_some() {
+            return bits;
+        }
+    }) {
+        Ok(text) => text
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .unwrap_or_else(|| panic!("esbmc-oracle: bad input {text:?} for char")),
+        Err(bits) => char::from_u32(bits as u32).unwrap(),
+    };
+    eprintln!("esbmc-oracle: char {}", v as u32);
+    v
+}
 
 pub fn any_bool() -> bool {
     let v = match next("bool", log_uniform).as_deref() {

@@ -24,13 +24,11 @@
  * For loads and stores, memory is accessed one lane at a time with the lane's
  * own type, so memory safety is checked per element as for memcpy, and a float
  * lane is copied as a float rather than byte by byte. LD1-4 and ST1-4 need no
- * alignment, so a lane at a misaligned offset in a byte buffer or another
- * unpacked integer object is moved as a packed one-member struct, whose access
- * skips the alignment check but keeps the bounds checks. A packed object still
- * reports "Incorrect alignment", and a misaligned float lane in a
- * floating-point array reports "Object accessed with incompatible base type"
- * (see #11135). Registers are accessed as whole vectors of that type. The moves
- * are unrolled, not looped, so they need no --unwind. */
+ * alignment, so a lane at a misaligned offset, in a byte buffer, a packed
+ * struct or a float array alike, is moved as a packed one-member struct, whose
+ * access skips the alignment check but keeps the bounds checks. Registers are
+ * accessed as whole vectors of that type. The moves are unrolled, not looped,
+ * so they need no --unwind. */
 
 #include <fenv.h>
 #include <math.h>

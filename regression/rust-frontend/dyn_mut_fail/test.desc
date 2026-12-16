@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 23 function rust::main$
+^\s+assertion failed: c\.n == 0$
+^VERIFICATION FAILED$
