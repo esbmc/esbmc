@@ -1999,7 +1999,7 @@ unsize coercions to `dyn` (7), `Rc`.
 
 Z3 only locally: Bitwuzla could not be built (its CaDiCaL download is refused,
 as in earlier runs); CI runs both solvers. Rust fixtures under `--z3`, after
-merging master: 508 of 508 pass. Mutation check (the lowering's bit order
+merging master: 514 of 514 pass. Mutation check (the lowering's bit order
 reversed): `trailing_zeros_pass`, `trailing_zeros_nonzero_pass` and
 `trailing_zeros_wrong_fail` fail, as they must. Native oracle (`oracle/run_oracle.py --esbmc-flag=--z3`)
 on the five new fixtures and `leading_zeros_pass`: 6 agree, 0 disagree. Kani
