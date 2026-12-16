@@ -147,6 +147,7 @@ enum Op {
     RotateLeft = 71,
     RotateRight = 72,
     CopyChecked = 73,
+    CopyOverlapping = 74,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -239,6 +240,8 @@ struct Statement {
 struct SwitchTarget {
     value: u64,
     target: usize,
+    // Bits 64 to 127 of the value.
+    high: u64,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -300,7 +303,7 @@ const _: () = {
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
     assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
     assert!(offset_of!(Statement, operands) == 144 && offset_of!(Statement, variant) == 160);
-    assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
+    assert!(size_of::<SwitchTarget>() == 24 && offset_of!(SwitchTarget, target) == 8);
     assert!(size_of::<FfiTerminator>() == 176);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
     assert!(offset_of!(FfiTerminator, target) == 56);
@@ -759,9 +762,22 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
                         || vec_method(tcx, def)
                         || vec_macro_helper(tcx, def)
+                        || global_allocator_function(tcx, def)
                 }
                 _ => false,
             })
+}
+// The free functions of `alloc::alloc` that wrap the global allocator's
+// symbols, which the driver lowers.
+fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "std::alloc::alloc"
+                | "std::alloc::alloc_zeroed"
+                | "std::alloc::realloc"
+                | "std::alloc::dealloc"
+        )
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
@@ -2639,6 +2655,7 @@ fn dispatch<'tcx>(
             .map(|(i, &(tag, _))| SwitchTarget {
                 value: tag as u64,
                 target: i + 1,
+                high: 0,
             })
             .collect(),
         args: vec![],
@@ -3154,20 +3171,14 @@ fn lower<'tcx>(
                 t.op = Op::Switch;
                 t.arg = ctx.operand(discr)?;
                 t.otherwise = targets.otherwise().as_usize();
-                // A switch value is 64 bits wide.
                 switch_targets = targets
                     .iter()
-                    .map(|(value, target)| match u64::try_from(value) {
-                        Ok(value) => Ok(SwitchTarget {
-                            value,
-                            target: target.as_usize(),
-                        }),
-                        Err(_) => ctx.fail(
-                            term.source_info.span,
-                            "switch on a value of more than 64 bits",
-                        ),
+                    .map(|(value, target)| SwitchTarget {
+                        value: value as u64,
+                        target: target.as_usize(),
+                        high: (value >> 64) as u64,
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect();
             }
             TerminatorKind::Assert {
                 cond,
@@ -3243,6 +3254,7 @@ fn lower<'tcx>(
                         .in_external_macro(tcx.sess.source_map())
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+                    && !global_allocator_function(tcx, id)
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
@@ -3257,6 +3269,7 @@ fn lower<'tcx>(
                             | "read"
                             | "write"
                             | "copy_nonoverlapping"
+                            | "copy"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3437,8 +3450,9 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = text;
                     }
-                    // `ptr::copy_nonoverlapping` called from the crate's `unsafe`
-                    // code is lowered in place, with the non-overlap check and a
+                    // `ptr::copy_nonoverlapping` and `ptr::copy` called from the
+                    // crate's `unsafe` code are lowered in place, with the
+                    // non-overlap check (`copy` allows overlap) and a
                     // per-element copy that symex checks. core's own copies (a
                     // `Vec` growing with another alignment) keep the unmodelled
                     // statement: a modelled copy there leaves a path only the
@@ -3449,7 +3463,10 @@ fn lower<'tcx>(
                                 .source_info
                                 .span
                                 .in_external_macro(tcx.sess.source_map())
-                            && tcx.item_name(id).as_str() == "copy_nonoverlapping"
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "copy_nonoverlapping" | "copy"
+                            )
                             && thin_pointer(tcx, src.node.ty(&body.local_decls, tcx))
                             && thin_pointer(tcx, dst.node.ty(&body.local_decls, tcx)) =>
                     {
@@ -3462,7 +3479,11 @@ fn lower<'tcx>(
                         let (lhs, rhs) = (ctx.operand(&src.node)?, ctx.operand(&dst.node)?);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
-                            op: Op::CopyChecked,
+                            op: if tcx.item_name(id).as_str() == "copy" {
+                                Op::CopyOverlapping
+                            } else {
+                                Op::CopyChecked
+                            },
                             line,
                             lhs,
                             rhs,
@@ -3706,20 +3727,22 @@ fn lower<'tcx>(
                         call_args.push(ctx.slot(index, vec![]));
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, _, _, size], Some(target))
+                    ("alloc", _, [pointer, old_size, _, size], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_realloc" =>
                     {
                         t.op = Op::Realloc;
                         t.dst = ctx.local(*destination)?;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
                         call_args.push(ctx.operand(&size.node)?);
+                        call_args.push(ctx.operand(&old_size.node)?);
                         t.target = target.as_usize();
                     }
-                    ("alloc", _, [pointer, _, _], Some(target))
+                    ("alloc", _, [pointer, size, _], Some(target))
                         if tcx.item_name(id).as_str() == "__rust_dealloc" =>
                     {
                         t.op = Op::Free;
                         t.arg = ctx.raw_pointer(&pointer.node)?;
+                        call_args.push(ctx.operand(&size.node)?);
                         t.target = target.as_usize();
                     }
                     ("alloc", _, [], Some(target))

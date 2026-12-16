@@ -6690,3 +6690,16 @@ Evidence, Z3 only: unit tests 1063/1063; the 97 `github_8418*`, `github_8971*`, 
 the "float is not stored exactly" refusal, which no test reached; inverting that condition makes it fail. Not run:
 SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched hunks are
 clean).
+## 198. The string-method constant decoding reads the IREP2 type (2026-12-16)
+
+The eleven `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites in `string_method_handler.cpp`
+(affix-tuple match, `lstrip`, `strip`, `rstrip`, `replace` count) now share one file-local `constant_int_value`, which
+reads `is_signedbv_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and
+decodes unsigned, as the legacy nil did. Every operand is a constant, so `migrate_type` sees a type `migrate_expr` would
+also see. The same sites in `string_handler.cpp` and `python_math.cpp` are not moved here.
+
+Evidence, Z3 only: unit tests 1064/1064; the 82 `string-replace|replace_count|strip` tests and the 32
+`startswith|endswith|affix|strip` `regression/python` tests pass. No test was added: the sign flag does not change any
+observable result at these sites (a char is narrowed to `char` afterwards, and a `-1` or `2^32-1` count both mean replace
+all), so inverting it fails nothing. The change rests on equivalence, not on a pinning test. Not run: SV-COMP, Bitwuzla,
+the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched hunks are clean).

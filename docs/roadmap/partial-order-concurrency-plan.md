@@ -12,6 +12,7 @@ locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 `pthread_mutex_destroy` under `--lock-order-check`,
 condition variable and rwlock attributes, `thrd_current`,
+assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`,
 and the fixes for heap objects (#11730), for a thread argument and a
@@ -26,7 +27,7 @@ and through thread arguments that point to a function's locals, parameters or he
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, cancellation, semaphores, barriers and the scheduler intrinsics phase 1
-lists, and calls through local and global function pointers, without assumptions, and checks data races on scalars and on the
+lists, and calls through local and global function pointers, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
 counterexamples list steps in the order the solver's clocks give them, and its
@@ -240,6 +241,11 @@ The other claims are checked on every prefix that reaches them: the claim's
 thread and its spawn have run that far, and the prefix reaches no HALT (a
 bound cut or a failed assumption). Condition waits, which wake at
 will here, are rejected under the check.
+
+Assumptions are accepted under `--deadlock-check`. A failed one halts its
+thread, and no claim counts an execution that reaches the HALT, so an
+assumption rules executions out and never waits, as in the default mode
+(`partial_order_deadlock_assume*`).
 
 `pthread_exit` and `thrd_exit` are accepted under `--deadlock-check`. Main's
 call writes its end value as an event, and once that event is in the prefix

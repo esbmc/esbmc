@@ -372,10 +372,10 @@ native frontend, not a submission.
 
 ### Next increment by the ranking
 
-1. `ptr::copy`/`copy_nonoverlapping`, `get_unchecked` and `offset_from` in the
-   crate, with bounds, alignment and non-overlap checks (blocks the
-   unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202)
-   and in-bounds arithmetic with `ptr::read`/`write` (#12214) are done.
+1. ~~`ptr::copy`/`copy_nonoverlapping`~~ (esbmc#12226, esbmc#12238), `get_unchecked`,
+   `write_bytes` and `read_unaligned` in the crate, with bounds, alignment
+   and initialisation checks (blocks the unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202),
+   in-bounds arithmetic with `ptr::read`/`write` (#12214) and `offset_from` are done.
 2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 3. ~~`NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses)~~ (esbmc#12231), `switch`
    on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
@@ -385,6 +385,7 @@ native frontend, not a submission.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12238 | `vrs/ptr-copy` | this PR: `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site: a backward element loop when the ranges share an object and the destination is above the source, else forward; each element is a `dereference2t`, so symex checks null, dangling, bounds and alignment. 9 `unsafe_copy_*` fixtures, all pass under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403; the `rust-frontend` suite is 471 of 471 under Z3 with them). Native oracle agrees on `unsafe_copy_pass` (10067 runs) and the two direction fixtures; the other `_fail` fixtures are UB natively (no panic except align). Kani 0.68.0 agrees on the concrete-count overlap block of `unsafe_copy_pass` and on the two direction fixtures, and fails each other `_fail` fixture at its own precondition check (verdict agrees, message differs). Kani reports FAILED on the symbolic-count block (counterexample n=1, value 2^31): that holds natively and under ESBMC, and Kani fails the same way for `copy_nonoverlapping`, so it is Kani's symbolic-size memmove model, not the fixture. No Ch2/3/13 harness was re-measured: this is a feature increment |
 | esbmc#12226 | `vrs/copy-nonoverlapping` | this PR: `ptr::copy_nonoverlapping` called from the crate's unsafe code, lowered at the call site with a non-overlap assert and a per-element copy through `dereference2t` (null, dangling, bounds and alignment come from symex). core's own copy statement stays unmodelled (lowering it made `vec_grow_pass` time out). 7 `unsafe_copy_nonoverlapping_*` fixtures (Z3 only: CaDiCaL download from github.com returns HTTP 403, so Bitwuzla could not be built). Miri confirms the 6 `_fail` fixtures as UB. Finding: struct padding is missing (esbmc#12227) |
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
@@ -393,3 +394,4 @@ native frontend, not a submission.
 | esbmc#12208 | `vrs/ch12-nonzero-harnesses` | draft: Ch12 measurement, `bswap`/`bitreverse`/`rotate_*` intrinsics, `nonzero_bitwise`/`nonzero_ops`, `unchecked_*` in unsafe crate code |
 | esbmc#12214 | `vrs/unsafe-ptr-offset-read-write` | in progress (this PR): in-bounds `ptr::add`/`sub`/`offset` and `ptr::read`/`write` in the crate; start and result must lie in one allocation or one past its end, asserted for every caller (core's bodies too). Z3 only (Bitwuzla not buildable in this container: CaDiCaL download returns HTTP 403) |
 | esbmc#12231 | `vrs/nonzero-transmute-option` | draft: transmute of `NonZero<T>` to `Option<NonZero<T>>` (core's inlined `new_unchecked` in `NonZero::to_le`/`from_le`); the 24 Ch12 `to_le`/`from_le` harnesses stopped there and now give SUCCESSFUL under Z3 (Bitwuzla not built: CaDiCaL download refused). Ch12 total with it: 480 of 545 (88.1%) have the expected verdict; none the opposite |
+| esbmc#12250 | `vrs/switch-128bit` | this PR: `match` on `u128`/`i128` values above 64 bits (`SwitchInt` targets carry a high word). `checked_abs_i128`, `checked_neg_i128`, `overflowing_neg_i128` (Ch12) stopped at `unsupported Rust switch on a value of more than 64 bits` and now give SUCCESSFUL under Bitwuzla and Z3 (0.1 s; Linux x86_64, Bitwuzla 0.9.0 built from source with CaDiCaL fetched through git, `esbmc main.rs [--z3]`, ESBMC master `f69f410fb` plus this PR). Ch12 total with this PR and esbmc#12231: 483 of 545 (88.6%) by the arithmetic of the table above (not re-run in full); none opposite. 4 `switch_{u128,i128}_{pass,fail}` fixtures: 482 of 482 `rust-frontend` fixtures pass under both solvers; oracle and Kani 0.68.0 agree on all four |

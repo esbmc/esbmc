@@ -136,7 +136,10 @@ enum class rust_opt : uint32_t
   rotate_right = 72,
   // copy_nonoverlapping from the crate's unsafe code: args are the count and a
   // loop index; lhs is the source pointer and rhs the destination.
-  copy_checked = 73
+  copy_checked = 73,
+  // ptr::copy from the crate's unsafe code: as copy_checked, the ranges may
+  // overlap.
+  copy_overlapping = 74
 };
 
 template <typename T>
@@ -230,6 +233,8 @@ struct rust_switch_targett
 {
   uint64_t value;
   size_t target;
+  // Bits 64 to 127 of the value.
+  uint64_t high;
 };
 
 struct rust_terminatort
@@ -299,7 +304,7 @@ static_assert(
   offsetof(rust_statementt, operands) == 144 &&
   offsetof(rust_statementt, variant) == 160);
 static_assert(
-  sizeof(rust_switch_targett) == 16 &&
+  sizeof(rust_switch_targett) == 24 &&
   offsetof(rust_switch_targett, target) == 8);
 static_assert(
   sizeof(rust_terminatort) == 176 && offsetof(rust_terminatort, line) == 8 &&
