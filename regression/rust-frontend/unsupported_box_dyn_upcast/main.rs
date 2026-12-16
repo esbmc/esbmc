@@ -15,7 +15,7 @@ impl Base for S {
 impl Sub for S {}
 
 fn main() {
-    let s: &dyn Sub = &S;
-    let base: &dyn Base = s;
+    let s: Box<dyn Sub> = Box::new(S);
+    let base: Box<dyn Base> = s;
     assert!(base.b() == 1);
 }

@@ -130,6 +130,7 @@ enum Op {
     OffsetFrom = 57,
     Ctlz = 58,
     CtlzNonzero = 59,
+    DynUpcast = 60,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -331,16 +332,56 @@ struct Types<'tcx> {
     visiting: Vec<Ty<'tcx>>,
     // The address a `dyn` holds; no Rust type has this representation.
     opaque: Option<usize>,
-    // Every (dyn type, concrete type) coercion; the position is the tag a
-    // `dyn` value carries. Upcasts are rejected, so a dyn value keeps the
-    // exact type it was coerced to.
+    // Every (dyn type, concrete type) coercion, including those an upcast
+    // implies.
     dyn_sources: Vec<(Ty<'tcx>, Ty<'tcx>)>,
+    // The tag a `dyn` value carries is the position of its concrete type
+    // here, whatever dyn type holds it, so an upcast keeps the tag.
+    dyn_tags: Vec<Ty<'tcx>>,
+    // Every (sub dyn type, super dyn type) upcast.
+    dyn_upcasts: Vec<(Ty<'tcx>, Ty<'tcx>)>,
     // The object type of each static borrowed so far: a static is one
     // object, shared by every function.
     statics: std::collections::HashMap<DefId, Ty<'tcx>>,
     // Likewise for each allocation of a constant: codegen emits one global
     // per allocation, which every borrow of it shares.
     allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
+}
+
+impl<'tcx> Types<'tcx> {
+    // Registers the coercion of `concrete` to `object` and returns its tag.
+    fn coerce(&mut self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> usize {
+        if !self.dyn_sources.contains(&(object, concrete)) {
+            self.dyn_sources.push((object, concrete));
+        }
+        self.dyn_tags
+            .iter()
+            .position(|&t| t == concrete)
+            .unwrap_or_else(|| {
+                self.dyn_tags.push(concrete);
+                self.dyn_tags.len() - 1
+            })
+    }
+    // A value of a sub dyn type reaches its super dyn type through an upcast,
+    // so the super type's dispatchers must cover every type coerced to the
+    // sub type, transitively.
+    fn close_upcasts(&mut self) {
+        loop {
+            let before = self.dyn_sources.len();
+            for i in 0..self.dyn_upcasts.len() {
+                let (sub, sup) = self.dyn_upcasts[i];
+                for j in 0..self.dyn_sources.len() {
+                    if self.dyn_sources[j].0 == sub {
+                        let concrete = self.dyn_sources[j].1;
+                        self.coerce(sup, concrete);
+                    }
+                }
+            }
+            if self.dyn_sources.len() == before {
+                return;
+            }
+        }
+    }
 }
 
 // rustc targets the host, and CMake admits only 64-bit hosts.
@@ -1234,16 +1275,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     // The tag of (dyn type, concrete type), registering the coercion.
     fn dyn_tag(&self, object: Ty<'tcx>, concrete: Ty<'tcx>) -> FfiOperand {
-        let mut types = self.types.borrow_mut();
-        let source = (object, concrete);
-        let sources = &mut types.dyn_sources;
-        let tag = sources
-            .iter()
-            .position(|s| *s == source)
-            .unwrap_or_else(|| {
-                sources.push(source);
-                sources.len() - 1
-            });
+        let tag = self.types.borrow_mut().coerce(object, concrete);
         FfiOperand {
             ty: Type::U64,
             value: tag as u64,
@@ -1772,7 +1804,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.rhs = self.dyn_tag(object, concrete);
             }
             // The tag of (trait, concrete type) selects the methods a dyn
-            // call runs; upcasts between dyn types are rejected.
+            // call runs; an upcast keeps the tag.
             Rvalue::Cast(
                 CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
                 o,
@@ -1792,6 +1824,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 // Joining `if` arms coerces between equal erased dyn types.
                 if from == to {
                     s.op = Op::Use;
+                    s.lhs = self.operand(o)?;
+                    return Ok(s);
+                }
+                if from.is_trait() {
+                    let mut types = self.types.borrow_mut();
+                    if types.index(self.tcx, *from).is_none()
+                        || types.index(self.tcx, *to).is_none()
+                    {
+                        drop(types);
+                        return self.fail(span, "unsize coercion");
+                    }
+                    types.dyn_upcasts.push((*from, *to));
+                    drop(types);
+                    s.op = Op::DynUpcast;
                     s.lhs = self.operand(o)?;
                     return Ok(s);
                 }
@@ -2061,6 +2107,7 @@ fn lower_program(tcx: TyCtxt<'_>, entry: DefId) -> Result<(Vec<Function>, Vec<Ty
                 })?;
             functions.push(Some(function));
         }
+        types.close_upcasts();
         let state = (ids.len(), types.dyn_sources.len());
         if dispatched == Some(state) {
             break;
@@ -2145,7 +2192,10 @@ fn dispatch<'tcx>(
         .iter()
         .enumerate()
         .filter(|(_, (t, _))| *t == object)
-        .map(|(tag, &(_, concrete))| (tag, concrete))
+        .map(|(_, &(_, concrete))| {
+            let tag = types.dyn_tags.iter().position(|&t| t == concrete);
+            (tag.unwrap(), concrete)
+        })
         .collect();
     let jump = |op: Op, target: usize| Terminator {
         op,
