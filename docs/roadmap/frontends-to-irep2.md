@@ -6627,3 +6627,28 @@ inverting the float test fails `unary_call_operand`; inverting the first bool te
 `github_8713_str_literal_truth_fail` and `dict_empty_store_expr`, so no test was added. `complex_pow_float_exponent`
 (THOROUGH, `--fp2bv`) was killed by the container's memory limit under Z3 and is not a result. Not run: SV-COMP,
 Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 193. The Python tuple-arithmetic and boolean-operand type tests read the IREP2 type (2026-12-16)
+
+`python_converter::tuple_binop_type` (the signed/float operand tests and the float result test) and
+`python_converter::extract_type_from_boolean_op` (the bool operand test) in `converter_types.cpp` now read the type ids
+of `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails every test, as the
+legacy nil did, so a tuple slot with a non-numeric operand still stays Any.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 363 `regression/python` tests matching
+`attr_tuple|github_8918|tuple|bool_op|and_or|logical` pass. Mutation checks: inverting the number test makes
+`attr_tuple_arith_elements` run past a 60 s limit (the slot falls back to the pointer path); inverting the bool test
+fails `github_10130_str_param_boolop_refused`, `github_9447_str_boolop`, `github_9447_str_boolop_fail` and
+`optional_int_truthy_eq`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+## 194. The lambda narrowing and list bool-slot tests read the IREP2 type (2026-12-16)
+
+`python_lambda::narrowed_parameter_types` (a signed-int argument passed to a float parameter) and
+`python_list::build_element_replacement` (the bool test that keeps a bool slot typed as a bool) now read
+`is_signedbv_type`, `is_floatbv_type` and `is_bool_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type
+migrates as the empty type and fails every test, as the legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla or cvc5): unit tests 1063/1063; the 241 `regression/python` tests matching
+`lambda|list_set|list_assign|setitem|bool` pass. Mutation checks: negating the signed-int test and the bool test fails 13
+of them (`github_10668_lambda_*`, `github_10671_lambda_*`, `github_10672_lambda_split*`, `github_10558_lambda_*`,
+`github_10542_bool_slot{,_fail}`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+`--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
