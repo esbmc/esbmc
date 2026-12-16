@@ -50,6 +50,15 @@ def _tag_bignum_constants(node: object, in_usub_operand: bool = False) -> None:
                     node["value"] = None
             return
         is_usub = _is_usub_unaryop(node)
+        operand = node.get("operand")
+        if (is_usub and isinstance(operand, dict) and operand.get("_type") == "Constant"
+                and type(operand.get("value")) is int and operand["value"] == 2**63):
+            # Fold -2**63 into one literal: negating the wrapped operand
+            # gives +2**63 once ints are unbounded (--ir).
+            for k in ("op", "operand"):
+                del node[k]
+            node.update(_type="Constant", value=-2**63, kind=None)
+            return
         for k, v in node.items():
             _tag_bignum_constants(v, in_usub_operand=(is_usub and k == "operand"))
     elif isinstance(node, list):
