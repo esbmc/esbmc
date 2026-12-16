@@ -23,7 +23,7 @@ lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
-as `Fn` bounds), and calls into
+as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
 traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
