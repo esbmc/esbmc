@@ -57,6 +57,7 @@ CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 CLEANUP_ABORT = "panic in a destructor during cleanup"
+NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -323,8 +324,10 @@ class Fixture:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
         # ESBMC compiles with -Cpanic=abort, so the first panic ends the run;
-        # natively, a destructor panicking while that panic unwinds aborts.
-        elif not panic or (status != 101 and CLEANUP_ABORT not in stderr):
+        # natively, a destructor panicking while that panic unwinds aborts, and
+        # a failed unsafe-precondition check aborts without unwinding.
+        elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
+                           and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]

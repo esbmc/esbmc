@@ -175,34 +175,43 @@ run, so the "CBMC" column is the expected verdict from the challenge text
 (`ilog2`/`ilog10` panic on zero or negative input, checked variants return
 `None`, the result is the greatest `r` with `b^r <= n`).
 
-Re-measured 2026-12-15 with esbmc#12181 (`vrs/rust-int128`) on ESBMC master
-`3812c9c31`, `esbmc --z3 main.rs` (default 64-bit, no other flag), 4 jobs on
-4 cores. Bitwuzla column: still not run (see "Environment limit").
+Re-measured 2026-12-16 with esbmc#12184 (`vrs/int128`) merged with ESBMC master
+`42536a0d02`, macOS arm64, `esbmc main.rs` (Bitwuzla) and `esbmc --z3 main.rs`
+(default 64-bit, no other flag), 4 jobs at a time, 300 s each.
 
-| Group | Harnesses | Expected | Z3 | Bitwuzla | Time (Z3) |
-|---|---|---|---|---|---|
-| `ilog2_<T>`, `ilog10_<T>` (`T` in `u8..u128`, `i8..i128`): result is the exact logarithm, `checked_*` returns `Some` | 20 | SUCCESSFUL | 20 SUCCESSFUL | not run | 0.3 to 105 s (`ilog10_u128`) |
-| `*_nonpos`: `checked_*` is `None` for `x <= 0` | 20 | SUCCESSFUL | 20 SUCCESSFUL | not run | under 1 s |
-| `*_panic_fail`: `ilog*` panics for `x <= 0` | 20 | FAILED | 20 FAILED | not run | under 1 s |
-| `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl`, `check_u128_impl` (contract `is_ilog`, overflow checks on) | 6 | SUCCESSFUL | 6 SUCCESSFUL | not run | 0.1 to 25.5 s |
+| Group | Harnesses | Expected | Bitwuzla | Z3 | Time (Bitwuzla) | Time (Z3) |
+|---|---|---|---|---|---|---|
+| `ilog2_<T>`, `ilog10_<T>` (`T` in `u8..u128`, `i8..i128`): result is the exact logarithm, `checked_*` returns `Some` | 20 | SUCCESSFUL | 20 SUCCESSFUL | 20 SUCCESSFUL | 0.1 to 3.7 s | 0.1 to 55 s (`ilog10_u128`) |
+| `*_nonpos`: `checked_*` is `None` for `x <= 0` | 20 | SUCCESSFUL | 20 SUCCESSFUL | 20 SUCCESSFUL | 0.1 s | 0.1 s |
+| `*_panic_fail`: `ilog*` panics for `x <= 0` | 20 | FAILED | 20 FAILED | 20 FAILED | 0.1 s | 0.1 s |
+| `check_u8_impl`, `check_less_than_5`, `check_u16_impl`, `check_u32_impl`, `check_u64_impl`, `check_u128_impl` (contract `is_ilog`, overflow checks on) | 6 | SUCCESSFUL | 6 SUCCESSFUL | 6 SUCCESSFUL | 0.1 to 3.2 s | 0.3 to 12.5 s |
+| `check_wrap_<T>`: the `int_log10` wrappers (`NonZero` argument, `assert_unchecked` result bound, `NonZero::new_unchecked` in `usize`), `T` in `u8..u128`, `usize`, `i8..i128` | 11 | SUCCESSFUL | 11 SUCCESSFUL | 11 SUCCESSFUL | 0.1 to 3.9 s | 0.3 to 13.7 s |
 
-66 of 66 harnesses give the expected verdict under Z3 (100%); 53 of 53 before
-esbmc#12181. All are all-input proofs for their type, not bounded ones.
+77 of 77 harnesses give the expected verdict under both Bitwuzla and Z3
+(100%); 66 of 66 before esbmc#12184. Negating the specification in
+`check_wrap_u32` and `ilog10_u64` makes both FAILED under both solvers. The
+wrappers' `unsafe` blocks are lowered with their checks: the
+`assert_unchecked` result bound and the `new_unchecked` non-zero argument are
+asserted, so these runs prove them for every input.
 
-**Not covered.** The `NonZero<T>` wrappers `int_log10::u8..u128` and `usize`
-(their `assert_unchecked` and `NonZero::new_unchecked` are `unsafe`, which the
-driver forbids; 12 harnesses with the u128 ones) and the
-`NonZero<T>::ilog2/ilog10` harnesses; `isize`/`usize` public methods (not run;
-64-bit aliases of `i64`/`u64`). `u128_impl` is copied like the other helpers
-(verbatim from `library/core/src/num/imp/int_log10.rs`, only `const` dropped);
-a copy is not the standard library.
+**Not covered.** The `NonZero<T>::ilog2/ilog10` harnesses (`nonzero.rs`);
+`isize`/`usize` public methods (not run; 64-bit aliases of `i64`/`u64`);
+Kani's `#[requires]`/`#[ensures]` contracts as such (they became `assume` and
+`assert!`). The helpers and the wrappers are copied verbatim from
+`library/core/src/num/imp/int_log10.rs` (the wrappers' `pub(in crate::num)`
+widened to `pub` and `crate::hint` spelled `core::hint`); a copy is not the
+standard library. These are all-input proofs for the types listed, not bounded
+ones.
 
-**First rejection per stopping construct** (before esbmc#12181):
+**First rejection per stopping construct** (before the PRs):
 
 | Construct | Harnesses blocked | Fixed by |
 |---|---|---|
+| `int_log10::panic_for_nonpositive_argument` (no exported MIR) | 40 (`ilog2`/`ilog10`, panicking) | esbmc#12177 |
+| `NonZero::new`: transmute of `T` to `Option<NonZero<T>>` | 40 (every `checked_ilog*`) | esbmc#12177 |
+| `ctlz_nonzero` on integers | 40 (`ilog2`, `checked_ilog2`) | esbmc#12177 |
 | `u128`/`i128` locals | 13 (`ilog2`/`ilog10`, `_nonpos`, `_panic_fail`, `check_u128_impl`) | esbmc#12181 |
-| unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 12 | open |
+| unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 11 | esbmc#12184 |
 
 **What a submission would need.** ESBMC is an approved verify-rust-std tool
 (`doc/src/tools.md`, "Approved tools"), integrated as the ESBMC workflow
@@ -216,28 +225,50 @@ Nothing was opened there.
 
 ### Challenge 30: status against the success criteria
 
-Not solved. The 66 harnesses above cover the public methods on the ten fixed-width
-types and copies of the six helpers; the rest of the success criteria is open.
+Not solved (status after esbmc#12184). The 77 harnesses above cover the
+public methods on the ten fixed-width types and copies of the six helpers and
+the eleven wrappers, under Bitwuzla and Z3, for every input.
 
 | Criterion | Status |
 |---|---|
-| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Z3, every input; `isize`/`usize` not run |
+| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Bitwuzla and Z3, every input; `isize`/`usize` not run |
 | `checked_*` return `None` and `ilog*` panic for `n <= 0` | proved, same types |
 | no overflow or underflow | Rust's overflow checks are on in every harness; same scope |
 | helpers `u8_impl`..`u128_impl`, `less_than_5` on their documented domains | proved on verbatim copies; the in-tree functions are `pub(in crate::num)` and not reached |
-| safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | open: the 11 internal wrappers need `unsafe`, which the driver forbids (12 harnesses) |
+| safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only |
 | `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | open: no harness |
+| `isize`, `usize` public methods | open: not run |
+| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | open: the argument is not made |
 | intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
 
-Outside the criteria: Bitwuzla has not run any of these harnesses, and they
-are native-frontend harnesses, not the Kani contract harnesses that
-verify-rust-std's ESBMC workflow checks (see "What a submission would need").
+Even with every row proved, this is not a solution: the helpers and wrappers
+are `pub(in crate::num)`, so the harnesses check copies, not the `core`
+sources; and they are native-frontend harnesses, not the Kani contract
+harnesses that verify-rust-std's ESBMC workflow checks (see "What a submission
+would need"). Remaining work, in order:
+
+1. Harnesses for `NonZero<T>::ilog2/ilog10` and the `isize`/`usize` methods.
+2. The 16- and 32-bit argument for the `usize` wrapper.
+3. The proof as Kani `#[kani::proof_for_contract]` harnesses and contracts in
+   verify-rust-std's `core`, passing its ESBMC workflow. That PR is opened on
+   verify-rust-std only with the user's approval.
+
+**Unsafe code admitted in the crate.** The driver no longer passes
+`--forbid=unsafe_code`. In the crate's own bodies the lowering accepts only
+calls to `NonZero::new_unchecked` and `hint::assert_unchecked` (both assert
+their documented safety condition through core's `assert_unsafe_precondition!`)
+and to functions of the crate, a transmute to `char` (validity asserted), of a
+pointer to its address, or of a type to itself. It rejects raw pointer
+dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
+`copy`, ...), other transmutes, `static mut` and union reads, each with a
+diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 
 ### Next increment by the ranking
 
-1. `unsafe` admission for `assert_unchecked` and `NonZero::new_unchecked`
-   (12 harnesses), with the precondition checks the contract requires; the
-   raw-pointer lowering it builds on is also what Ch10, Ch23 and Ch24 stop at.
+1. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
+   the crate, with validity, bounds, alignment and non-overlap checks (blocks
+   the unsafe-heavy challenges: Ch2, Ch3, Ch13).
+2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 
 ### PRs
 
@@ -245,3 +276,4 @@ verify-rust-std's ESBMC workflow checks (see "What a submission would need").
 |---|---|---|
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
+| esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
