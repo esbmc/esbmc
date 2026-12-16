@@ -127,7 +127,13 @@ enum class rust_opt : uint32_t
   // memcpy of args[0] elements from the pointer lhs to the pointer rhs.
   copy_nonoverlapping = 66,
   live = 67,
-  dead = 68
+  dead = 68,
+  // lhs, an integer, with its bytes or bits in reverse order.
+  bswap = 69,
+  bitreverse = 70,
+  // lhs, an integer, rotated by rhs (a u32) modulo its width.
+  rotate_left = 71,
+  rotate_right = 72
 };
 
 template <typename T>
