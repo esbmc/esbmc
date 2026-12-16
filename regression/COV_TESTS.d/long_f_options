@@ -1,0 +1,4 @@
+regression/esbmc/funsigned_char_long_option
+regression/esbmc/funsigned_char_long_option_fail
+regression/esbmc/fms_extensions_long_option
+regression/esbmc/fms_extensions_long_option_fail

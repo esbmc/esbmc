@@ -2,6 +2,6 @@
 int main(void)
 {
   int a = -1;
-  __ESBMC_assert(((char *)&a)[0] == 255, "byte as signed char");
+  __ESBMC_assert(((signed char *)&a)[0] == 255, "byte as signed char");
   return 0;
 }
