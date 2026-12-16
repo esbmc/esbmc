@@ -1976,7 +1976,7 @@ values: 2 of the 8 gains):
 Gains from this PR: `BinOp_Offset/main`, `Overflow/pointer_overflow_fail`,
 `PointerOffset/{offset_from,offset_sub}`, `Uninit/{access-padding-init,
 vec-read-init}`. Frontend rejections on master by first diagnostic: calls 54,
-local types 28, `unsafe` calls 19 (after this PR 13: `ptr::read`/`write`, `alloc`,
+local types 28, `unsafe` calls 19 (after this PR 14: `ptr::read`/`write`, `alloc`,
 `mem::zeroed`, `copy_nonoverlapping`, `from_raw_parts`, `as_ref`), expressions
 12, constants 10, unsize coercions 7, transmute in the crate 6, fn pointer
 comparison 2, other 3.
