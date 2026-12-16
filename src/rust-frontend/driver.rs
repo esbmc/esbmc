@@ -3270,6 +3270,8 @@ fn lower<'tcx>(
                             | "write"
                             | "copy_nonoverlapping"
                             | "copy"
+                            | "get_unchecked"
+                            | "get_unchecked_mut"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
