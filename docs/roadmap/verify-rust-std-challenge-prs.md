@@ -175,7 +175,7 @@ run, so the "CBMC" column is the expected verdict from the challenge text
 (`ilog2`/`ilog10` panic on zero or negative input, checked variants return
 `None`, the result is the greatest `r` with `b^r <= n`).
 
-Re-measured 2026-12-16 with this PR (`vrs/int128`) merged with ESBMC master
+Re-measured 2026-12-16 with esbmc#12184 (`vrs/int128`) merged with ESBMC master
 `42536a0d02`, macOS arm64, `esbmc main.rs` (Bitwuzla) and `esbmc --z3 main.rs`
 (default 64-bit, no other flag), 4 jobs at a time, 300 s each.
 
@@ -188,7 +188,7 @@ Re-measured 2026-12-16 with this PR (`vrs/int128`) merged with ESBMC master
 | `check_wrap_<T>`: the `int_log10` wrappers (`NonZero` argument, `assert_unchecked` result bound, `NonZero::new_unchecked` in `usize`), `T` in `u8..u128`, `usize`, `i8..i128` | 11 | SUCCESSFUL | 11 SUCCESSFUL | 11 SUCCESSFUL | 0.1 to 3.9 s | 0.3 to 13.7 s |
 
 77 of 77 harnesses give the expected verdict under both Bitwuzla and Z3
-(100%); 66 of 66 before this PR. Negating the specification in
+(100%); 66 of 66 before esbmc#12184. Negating the specification in
 `check_wrap_u32` and `ilog10_u64` makes both FAILED under both solvers. The
 wrappers' `unsafe` blocks are lowered with their checks: the
 `assert_unchecked` result bound and the `new_unchecked` non-zero argument are
@@ -211,7 +211,7 @@ ones.
 | `NonZero::new`: transmute of `T` to `Option<NonZero<T>>` | 40 (every `checked_ilog*`) | esbmc#12177 |
 | `ctlz_nonzero` on integers | 40 (`ilog2`, `checked_ilog2`) | esbmc#12177 |
 | `u128`/`i128` locals | 13 (`ilog2`/`ilog10`, `_nonpos`, `_panic_fail`, `check_u128_impl`) | esbmc#12181 |
-| unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 11 | this PR |
+| unsafe code (`assert_unchecked`, `NonZero::new_unchecked`) in the `int_log10` wrappers | 11 | esbmc#12184 |
 
 **What a submission would need.** ESBMC is an approved verify-rust-std tool
 (`doc/src/tools.md`, "Approved tools"), integrated as the ESBMC workflow
@@ -225,9 +225,9 @@ Nothing was opened there.
 
 ### Challenge 30: status against the success criteria
 
-Not solved. The 77 harnesses above cover the public methods on the ten fixed-width
-types and copies of the six helpers and the eleven wrappers; the rest of the
-success criteria is open.
+Not solved (status after esbmc#12184). The 77 harnesses above cover the
+public methods on the ten fixed-width types and copies of the six helpers and
+the eleven wrappers, under Bitwuzla and Z3, for every input.
 
 | Criterion | Status |
 |---|---|
@@ -235,13 +235,23 @@ success criteria is open.
 | `checked_*` return `None` and `ilog*` panic for `n <= 0` | proved, same types |
 | no overflow or underflow | Rust's overflow checks are on in every harness; same scope |
 | helpers `u8_impl`..`u128_impl`, `less_than_5` on their documented domains | proved on verbatim copies; the in-tree functions are `pub(in crate::num)` and not reached |
-| safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only; the 16- and 32-bit `usize` argument is not made |
+| safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only |
 | `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | open: no harness |
+| `isize`, `usize` public methods | open: not run |
+| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | open: the argument is not made |
 | intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
 
-Outside the criteria: these are native-frontend harnesses, not the Kani
-contract harnesses that verify-rust-std's ESBMC workflow checks (see "What a
-submission would need").
+Even with every row proved, this is not a solution: the helpers and wrappers
+are `pub(in crate::num)`, so the harnesses check copies, not the `core`
+sources; and they are native-frontend harnesses, not the Kani contract
+harnesses that verify-rust-std's ESBMC workflow checks (see "What a submission
+would need"). Remaining work, in order:
+
+1. Harnesses for `NonZero<T>::ilog2/ilog10` and the `isize`/`usize` methods.
+2. The 16- and 32-bit argument for the `usize` wrapper.
+3. The proof as Kani `#[kani::proof_for_contract]` harnesses and contracts in
+   verify-rust-std's `core`, passing its ESBMC workflow. That PR is opened on
+   verify-rust-std only with the user's approval.
 
 **Unsafe code admitted in the crate.** The driver no longer passes
 `--forbid=unsafe_code`. In the crate's own bodies the lowering accepts only
@@ -266,4 +276,4 @@ diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 |---|---|---|
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
-| esbmc#12184 | `vrs/int128` | in progress (this PR): the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
+| esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
