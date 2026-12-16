@@ -69,6 +69,7 @@ limitations.
 | `dyn` of core/std traits other than `Fn`/`FnMut` (`&dyn Debug`, `dyn FnOnce`), `Box<dyn>` upcasts, `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_fn_once`, `unsupported_dyn_core_trait`, `unsupported_box_dyn_upcast`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`), calls through a pointer to a diverging fn | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant`, `unsupported_diverging_fn_pointer` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant` / `diverging call`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
+| tuple-struct and enum-variant constructors used as `Fn`/`FnMut`/`FnOnce` values (`opt.map(Some)`, `.map(Wrapper)`, `apply(E::B, x)`), local or from core | a Fn-trait call on the constructor's fn item (rustc's `FnPtrShim`) is an `Aggregate` statement into the destination: the variant index of the constructor (`variant_index_with_ctor_id`) and the untupled arguments, as for a direct `Some(x)`; core exports no MIR for a constructor | supported (#12215) | `ctor_fn_value_*` | the variant index is what `ctor_fn_value_variant_fail` pins (variant 0 for every constructor reads SUCCESSFUL); a constructor coerced to a `fn` pointer stays rejected (`unsupported_ctor_fn_pointer`) |
 | calls into `core` whose MIR rustc exports (generic, `#[inline]` and small functions): integer methods (`wrapping_*`, `checked_*`, `overflowing_*`, `saturating_*`, `pow`, `abs`, `max`, `min`), operator traits on primitives (`a + b` on `T: Add`), `PartialEq::ne` (derived `!=`), derived `Clone` and `Default`, `PartialEq` on arrays and `Option`, `Option`/`Result` methods (`is_some`, `is_ok`, `unwrap`, `unwrap_or`), slice `first`/`last`/`is_empty` | each core `InstanceKind::Item` with exported MIR becomes a function symbol like a crate-local fn, lowered once per crate call that enters core; `AddUnchecked`/`SubUnchecked`/`MulUnchecked` are `code_assert2t(!overflow2t(op))` + the wrapping op; the `saturating_add`/`sub` intrinsics are `if2t(overflow2t(op), bound, op)`; `cold_path`, `likely`, `unlikely` and `is_val_statically_known` (false) are assignments; cleanup blocks lower like MIR `unreachable` (`code_assert2t(false)` + `code_assume2t(false)`) | supported | `core_*`, `derive_ne_*`, `generic_core_trait_*` | core's MIR is built without overflow checks, so its plain `Add` wraps as it does natively, and `#[rustc_inherit_overflow_checks]` bodies (`Add::add`) keep their asserts, as the crate's `-Coverflow-checks=on` does natively; every location in a core body reports the line of the crate's call into core, which is where a `#[track_caller]` panic (`unwrap`, `Add::add`) reports natively (`core_unwrap_line_fail`); a panic in other core code reports a core line natively; only unwinding reaches a cleanup block, and `-Cpanic=abort` never unwinds; `core::option::unwrap_failed` has no MIR and becomes its constant panic; no fixture reaches the unchecked-overflow assertion, since core guards each unchecked op and safe code cannot call one |
 | `BinOp::Cmp` (`Ord::cmp`/`partial_cmp` on integers), derived `PartialOrd` and `Ord` on structs and enums, `Ordering` methods (`then`, `reverse`, `is_ge`, ...) | `Ordering` is an enum `struct_type2t`; `Cmp` builds `constant_struct2t{discriminant: if2t(lessthan2t, Less, if2t(equality2t, Equal, Greater)), {}, {}, {}}`, the discriminants read from the type table | supported | `cmp_*`, `derive_ord_pass`, `derive_partial_ord_fail` | the comparison follows the operand type, so `i8` compares signed (`cmp_signed_fail`); the discriminants come from the type table, as for any enum, and the target's variants are checked to be `Less`, `Equal`, `Greater` in that order (a defensive check no fixture reaches); integer operands only: core's `Ord for char` also emits `Cmp`, but `char` is rejected as a local type first |
 | `core::hint::black_box` (identity intrinsic) on scalars, aggregates, arrays and `()` | the intrinsic call is a plain assignment of its argument, like `likely`/`unlikely` | supported | `black_box_pass`, `black_box_unit_pass`, `black_box_fail` | no optimisation barrier is modelled: symex has no optimiser to hide values from; the result is exactly the argument |
@@ -1803,6 +1804,47 @@ panic at the reported line with the same message). Mutation: lowering
 `arith_offset` as the identity makes `ptr_wrapping_pass` and
 `ptr_wrapping_scale_fail` fail. No reject fixture: the public API reaches
 `arith_offset` only with a thin pointer.
+
+## Constructors as function values increment
+
+A call to a tuple-struct or enum-variant constructor through `Fn`, `FnMut` or
+`FnOnce` (`Some(x).map(Local)`, `.map(Some)`, `.map(Wrapping)`,
+`apply(E::C, x, y)`) lowers to the `Aggregate` statement a direct
+construction uses. Before, the callee was a constructor with no MIR and the
+call stopped at `unsupported Rust generic or associated call` inside core's
+`Option::map`.
+
+Kani, same `oracle/adapt_kani.py` (Kani main shallow clone of 2026-12-16, 791
+harnesses, 317 dropped), Z3, 40 s and 3 GB, 3 at a time; master `5c3182039`
+against this PR, with only the driver library swapped:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 189 (23.9%) | 191 (24.1%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 10 (1.3%) | 10 (1.3%) |
+| rejected by the frontend | 147 (18.6%) | 145 (18.3%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+The gain is `FunctionCall/ctor_as_fn_value` (two harnesses). The other
+harness naming a constructor value, `Uninit/delayed_ub_cross_crate_ctor`,
+does not change outcome. No other harness changes outcome.
+
+Environment of this run: LLVM 18, Bitwuzla and Z3 built, Kani 0.68.0
+(`cargo install kani-verifier`), coverage unmeasured (no C++ lines
+changed). All 431 Rust fixtures pass under Bitwuzla and under `--z3`, after merging master (428
+before, plus `ctor_fn_value_pass`, `ctor_fn_value_fail`,
+`ctor_fn_value_variant_fail`). The three new fixtures agree with the native
+oracle (10064 runs for the passing one; both failing ones panic at the
+reported line with the same message) and with Kani (SUCCESSFUL, and FAILED at
+the same check). Mutation: without the constructor case the three fixtures
+are rejected; with variant 0 for every constructor `ctor_fn_value_variant_fail`
+reads SUCCESSFUL and `ctor_fn_value_pass` is rejected (aggregate type
+mismatch). No new reject fixture: the constructor-to-`fn` case keeps
+`unsupported_ctor_fn_pointer`.
+
+Remaining frontend rejections on master by construct (first diagnostic): see
+the previous increment; this run did not re-rank them.
 
 ## vec! macro increment
 

@@ -3252,7 +3252,10 @@ fn lower<'tcx>(
                             ty::Instance::try_resolve(tcx, env, def, args)
                                 .ok()
                                 .flatten()
-                                .filter(|item| lowerable(tcx, item.def))
+                                .filter(|item| {
+                                    lowerable(tcx, item.def)
+                                        || matches!(tcx.def_kind(item.def_id()), DefKind::Ctor(..))
+                                })
                         }
                         _ => None,
                     },
@@ -3712,6 +3715,37 @@ fn lower<'tcx>(
                     ) => {
                         t.op = Op::Panic;
                         message = "argument of integer logarithm must be positive".into();
+                    }
+                    // A tuple-struct or variant constructor called as a Fn
+                    // value builds its aggregate from the untupled arguments;
+                    // core exports no MIR for a constructor.
+                    _ if fn_item
+                        && resolved.is_some_and(|c| {
+                            matches!(tcx.def_kind(c.def_id()), DefKind::Ctor(..))
+                        }) =>
+                    {
+                        let (Some(target), Some(callee), [_, arguments]) = (target, resolved, &args[..])
+                        else {
+                            return ctx.fail(term.source_info.span, "call");
+                        };
+                        let ty::Adt(adt, _) = destination.ty(&body.local_decls, tcx).ty.kind()
+                        else {
+                            return ctx.fail(term.source_info.span, "call");
+                        };
+                        let operands: Box<[FfiOperand]> = ctx.untuple(&arguments.node)?.into();
+                        let aggregate = Statement {
+                            op: Op::Aggregate,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            variant: adt.variant_index_with_ctor_id(callee.def_id()).as_usize(),
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        };
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(aggregate);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
                     }
                     _ if id.is_local() || resolved.is_some() => {
                         let callee = match resolved {
