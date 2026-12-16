@@ -6711,3 +6711,16 @@ The four `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites i
 now use a file-local `constant_int_value` that reads `is_signedbv_type` of `python_expr::scalar_probe_type`, the helper
 entry 198 added to `string_method_handler.cpp`. Same type ids; a nil type decodes unsigned as before. The `python_math.cpp`
 and `converter_*.cpp` sites are not moved here.
+
+## 200. The python_math constant decoding reads the IREP2 type (2026-12-16)
+
+The five `binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites in `python_math.cpp`
+(`handle_floor_division`, `handle_modulo`, `promote_int_to_float`) now use a file-local `constant_int_value` that reads
+`is_signedbv_type` of `python_expr::scalar_probe_type`, the helper entries 198 and 199 use. Same type ids; a nil type
+decodes unsigned as before. The `converter_stmt.cpp`, `converter_compare.cpp` and `string_handler.cpp:1717` sites are not
+moved here.
+
+Evidence, Z3 only: the 55 `python` tests matching `floor|modulo|promot` pass. Inverting the signed flag in the helper
+fails none of them and `-7 // 2`, `-7 % 3` still verify, so the change rests on equivalence, not on a pinning test (the
+sites are reached only for literals the frontend has not already folded). Not run: SV-COMP, Bitwuzla, full python label
+(a parallel run was OOM-killed), `--goto-functions-only` diff, coverage gate.
