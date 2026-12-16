@@ -142,6 +142,7 @@ enum Op {
     CopyNonOverlapping = 66,
     Live = 67,
     Dead = 68,
+    CopyChecked = 69,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3209,7 +3210,8 @@ fn lower<'tcx>(
                 };
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`
-                // and `hint::assert_unchecked` assert theirs, and a callee in
+                // and `hint::assert_unchecked` assert theirs, `ptr::copy_nonoverlapping`
+                // is lowered in place with its checks, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3220,7 +3222,7 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
-                        "new_unchecked" | "assert_unchecked"
+                        "new_unchecked" | "assert_unchecked" | "copy_nonoverlapping"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3400,6 +3402,42 @@ fn lower<'tcx>(
                         };
                         t.op = Op::Panic;
                         message = text;
+                    }
+                    // `ptr::copy_nonoverlapping` called from the crate's `unsafe`
+                    // code is lowered in place, with the non-overlap check and a
+                    // per-element copy that symex checks. core's own copies (a
+                    // `Vec` growing with another alignment) keep the unmodelled
+                    // statement: a modelled copy there leaves a path only the
+                    // solver can rule out.
+                    ("core", _, [src, dst, count], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && tcx.item_name(id).as_str() == "copy_nonoverlapping"
+                            && thin_pointer(tcx, src.node.ty(&body.local_decls, tcx))
+                            && thin_pointer(tcx, dst.node.ty(&body.local_decls, tcx)) =>
+                    {
+                        // The count, then the loop index that copies them.
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> =
+                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                        let (lhs, rhs) = (ctx.operand(&src.node)?, ctx.operand(&dst.node)?);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::CopyChecked,
+                            line,
+                            lhs,
+                            rhs,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        });
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
                     }
                     ("core", _, [_, ..], Some(target))
                         if tcx

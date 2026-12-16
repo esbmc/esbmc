@@ -124,10 +124,13 @@ enum class rust_opt : uint32_t
   alloc_zeroed = 64,
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
-  // memcpy of args[0] elements from the pointer lhs to the pointer rhs.
+  // core's copy: not modelled, reaching one fails.
   copy_nonoverlapping = 66,
   live = 67,
-  dead = 68
+  dead = 68,
+  // copy_nonoverlapping from the crate's unsafe code: args are the count and a
+  // loop index; lhs is the source pointer and rhs the destination.
+  copy_checked = 69
 };
 
 template <typename T>
