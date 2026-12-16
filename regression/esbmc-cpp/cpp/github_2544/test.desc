@@ -1,6 +1,6 @@
 CORE
 main.cpp
 --compact-trace
-^  this->x = \{ \.x=1 \}$
-^  this->x = 2 \(00000000 00000000 00000000 00000010\)$
+^  this->x = \{ .*\.@vbase@tag-A=1 \}$
+^  .*->x = \{ .*\.@vbase@tag-A=\{ \.x=2 \} \}$
 ^VERIFICATION FAILED$

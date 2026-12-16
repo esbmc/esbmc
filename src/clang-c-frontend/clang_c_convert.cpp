@@ -37,6 +37,7 @@ CC_DIAGNOSTIC_POP()
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/expr/symbolic_types.h>
+#include <clang-c-frontend/clang_c_base_layout.h>
 #include <util/symtab/base_subobject.h>
 
 #include <boost/algorithm/string/replace.hpp>
@@ -4425,7 +4426,8 @@ void clang_c_convertert::convert_derived_to_base(
   const clang::CXXBaseSpecifier *const *path_begin,
   const clang::CXXBaseSpecifier *const *path_end,
   bool checked,
-  bool operand_is_pure)
+  bool operand_is_pure,
+  bool operand_is_prvalue)
 {
   // Route the derived->base conversion structurally through the nested
   // base-subobject components ("@base@<id>") added by
@@ -4435,16 +4437,58 @@ void clang_c_convertert::convert_derived_to_base(
   // per CXXBaseSpecifier on the cast path. This is sound in ESBMC's
   // dereference model (no char* arithmetic). See #1866, #3894.
   bool routed = true;
-  exprt cur = expr;
-  const bool ptr_mode = cur.type().is_pointer();
+  const bool ptr_mode = expr.type().is_pointer();
+
+  // The address of a materialized temporary is never null.
+  const bool needs_guard = ptr_mode && checked && !expr.is_address_of();
+  const bool crosses_virtual_base =
+    std::any_of(path_begin, path_end, [](const clang::CXXBaseSpecifier *spec) {
+      return spec->isVirtual();
+    });
+
+  // A temporary is a complete object of its static class, so its virtual
+  // bases are in its own storage and its expression is named once.
+  const bool is_temporary =
+    !operand_is_pure && (ptr_mode ? expr.is_address_of() : operand_is_prvalue);
+  const exprt temporary = !is_temporary ? expr : ptr_mode ? expr.op0() : expr;
+
+  // Otherwise the null guard and the route through a virtual base name a
+  // side-effecting operand more than once, so it is evaluated once into a
+  // temporary (#9373). An lvalue is bound by address.
+  const bool bind_operand =
+    !operand_is_pure && !is_temporary && (needs_guard || crosses_virtual_base);
+  const bool by_address = bind_operand && !ptr_mode;
+  exprt bound_value = by_address ? exprt(address_of_exprt(expr)) : expr;
+  symbolt *bound = nullptr;
+  if (bind_operand)
+  {
+    // A reference-typed temporary would be read as its referent, not as the
+    // address it holds.
+    if (is_lvalue_or_rvalue_reference(bound_value.type()))
+      bound_value = typecast_exprt(
+        bound_value, pointer_typet(bound_value.type().subtype()));
+    const std::string path = expr.location().file().as_string();
+    bound = &anon_symbol.new_symbol(
+      context, bound_value.type(), path + "$derived_to_base$");
+    get_default_symbol(
+      *bound,
+      get_modulename_from_path(path),
+      bound_value.type(),
+      bound->name,
+      bound->id,
+      expr.location());
+    bound->lvalue = true;
+  }
+  const exprt operand = bound ? symbol_expr(*bound) : expr;
+  const bool cur_is_pointer = ptr_mode || by_address;
+
+  exprt cur = operand;
   for (auto it = path_begin; it != path_end; ++it)
   {
     const clang::CXXBaseSpecifier *spec = *it;
     const clang::CXXRecordDecl *base_decl =
       spec->getType()->getAsCXXRecordDecl();
-    // Virtual bases have a dynamic offset and no static @base@ subobject
-    // yet; fall back to the plain typecast (handled below).
-    if (spec->isVirtual() || !base_decl)
+    if (!base_decl)
     {
       routed = false;
       break;
@@ -4458,12 +4502,14 @@ void clang_c_convertert::convert_derived_to_base(
       break;
     }
     const typet base_t = symbol_typet(base_sym->id);
-    const irep_idt comp = base_subobject_name(base_id);
+    const irep_idt comp = spec->isVirtual()
+                            ? irep_idt(vbase_offset_name(base_id))
+                            : irep_idt(base_subobject_name(base_id));
     // Only route structurally when the current class actually carries the
-    // nested subobject: a hierarchy containing a virtual base keeps the
+    // nested subobject: a hierarchy with a polymorphic virtual base keeps the
     // legacy flattened layout, so fall back to the plain typecast there.
     const typet cur_struct =
-      ns.follow(ptr_mode ? cur.type().subtype() : cur.type());
+      ns.follow(cur_is_pointer ? cur.type().subtype() : cur.type());
     if (
       !cur_struct.is_struct() ||
       !to_struct_type(cur_struct).has_component(comp))
@@ -4471,7 +4517,23 @@ void clang_c_convertert::convert_derived_to_base(
       routed = false;
       break;
     }
-    if (ptr_mode)
+    if (spec->isVirtual())
+    {
+      exprt shared;
+      if (is_temporary)
+        shared = address_of_exprt(
+          member_exprt(temporary, vbase_storage_name(base_id), base_t));
+      else
+        shared = vbase_address(
+          cur_is_pointer ? exprt(dereference_exprt(cur, cur.type())) : cur,
+          base_id,
+          base_t,
+          true);
+      cur = cur_is_pointer ? shared
+                           : exprt(dereference_exprt(shared, shared.type()));
+      continue;
+    }
+    if (cur_is_pointer)
     {
       // dereference_exprt(op, tp) types the node tp.subtype(): tp is the
       // pointer, not the pointee.
@@ -4487,12 +4549,29 @@ void clang_c_convertert::convert_derived_to_base(
   {
     // [conv.ptr]/3: a null pointer converts to a null pointer, not to the
     // base subobject's offset from null. CK_UncheckedDerivedToBase only
-    // feeds member access, which is UB on null. A side-effecting operand is
-    // left unguarded rather than evaluated twice, as in
-    // clang_c_adjust::adjust_derived_to_base.
-    if (ptr_mode && checked && operand_is_pure)
+    // feeds member access, which is UB on null.
+    if (needs_guard)
       cur = if_exprt(
-        equality_exprt(expr, gen_zero(expr.type())), gen_zero(cur.type()), cur);
+        equality_exprt(operand, gen_zero(operand.type())),
+        gen_zero(cur.type()),
+        cur);
+    if (by_address)
+      cur = dereference_exprt(cur, cur.type());
+    if (bound)
+    {
+      code_blockt body;
+      code_declt decl(symbol_expr(*bound));
+      decl.operands().push_back(bound_value);
+      decl.location() = expr.location();
+      body.move_to_operands(decl);
+      code_expressiont result(cur);
+      result.location() = expr.location();
+      body.move_to_operands(result);
+      side_effect_exprt stmt_expr("statement_expression", cur.type());
+      stmt_expr.copy_to_operands(body);
+      stmt_expr.location() = expr.location();
+      cur = stmt_expr;
+    }
     expr = cur;
     return;
   }
@@ -4594,7 +4673,8 @@ bool clang_c_convertert::get_cast_expr(
       cast.path_begin(),
       cast.path_end(),
       cast.getCastKind() == clang::CK_DerivedToBase,
-      !cast.getSubExpr()->HasSideEffects(*ASTContext));
+      !cast.getSubExpr()->HasSideEffects(*ASTContext),
+      cast.getSubExpr()->isPRValue());
     break;
 
   case clang::CK_BaseToDerived:
