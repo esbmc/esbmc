@@ -1,0 +1,5 @@
+CORE
+main.c
+--fixedbv --no-div-by-zero-check
+^  FAILED +\[main.assertion.2\]
+^VERIFICATION FAILED$
