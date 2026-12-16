@@ -32,7 +32,7 @@ crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, d
 (`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
 `malloc`, `realloc` and `free` and never fails), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-`static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
+`unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
@@ -43,7 +43,7 @@ calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `read`, `write` and `copy_nonoverlapping` (in the crate), and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `read`, `write` and `copy_nonoverlapping` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

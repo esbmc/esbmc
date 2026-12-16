@@ -232,6 +232,68 @@ shift(rust_opt op, const expr2tc &value, const expr2tc &amount, bool arithmetic)
   return lshr2tc(t, value, masked);
 }
 
+// An integer as an unsigned value of the same width.
+expr2tc bit_pattern(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("bit operation on a non-integer");
+  return is_signed(kind)
+           ? typecast2tc(
+               unsignedbv_type2tc(operand->type->get_width()), operand)
+           : operand;
+}
+
+// The bits of value from position from, as many as mask holds, in place at
+// position to.
+expr2tc
+bit_field(const expr2tc &value, unsigned from, unsigned to, const BigInt &mask)
+{
+  const type2tc &t = value->type;
+  return shl2tc(
+    t,
+    bitand2tc(
+      t,
+      lshr2tc(t, value, constant_int2tc(t, BigInt(from))),
+      constant_int2tc(t, mask)),
+    constant_int2tc(t, BigInt(to)));
+}
+
+// An integer with its units of unit bits (a byte or a bit) in reverse order.
+expr2tc reverse_units(const expr2tc &operand, rust_typet kind, unsigned unit)
+{
+  const expr2tc value = bit_pattern(operand, kind);
+  const unsigned width = value->type->get_width();
+  expr2tc result = constant_int2tc(value->type, BigInt(0));
+  for (unsigned i = 0; i < width; i += unit)
+    result = bitor2tc(
+      value->type,
+      result,
+      bit_field(value, i, width - unit - i, BigInt::power2(unit) - 1));
+  return typecast2tc(operand->type, result);
+}
+
+// Rotation by amount modulo the width, which is a power of two; the second
+// shift is by width - amount, whose reduction makes amount 0 a no-op.
+expr2tc rotate(
+  rust_opt op,
+  const expr2tc &operand,
+  rust_typet kind,
+  const expr2tc &amount)
+{
+  const expr2tc value = bit_pattern(operand, kind);
+  const expr2tc complement = sub2tc(
+    amount->type,
+    constant_int2tc(amount->type, BigInt(value->type->get_width())),
+    amount);
+  const bool left = op == rust_opt::rotate_left;
+  return typecast2tc(
+    operand->type,
+    bitor2tc(
+      value->type,
+      shift(left ? rust_opt::shl : rust_opt::shr, value, amount, false),
+      shift(left ? rust_opt::shr : rust_opt::shl, value, complement, false)));
+}
+
 // type indexes rust_mirt::types.
 struct localt
 {
@@ -1098,13 +1160,20 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   // The driver also emits it before a raw pointer comparison.
   case rust_opt::offset_from:
     return {
-      typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
-      rust_typet::u64};
+      cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
+      this->kind(destination)};
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::ctpop:
     return {population_count(lhs, kind), rust_typet::u32};
+  case rust_opt::bswap:
+    return {reverse_units(lhs, kind, 8), kind};
+  case rust_opt::bitreverse:
+    return {reverse_units(lhs, kind, 1), kind};
+  case rust_opt::rotate_left:
+  case rust_opt::rotate_right:
+    return {rotate(value.op, lhs, kind, rhs), kind};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:

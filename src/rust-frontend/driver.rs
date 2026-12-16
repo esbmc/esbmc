@@ -142,7 +142,11 @@ enum Op {
     CopyNonOverlapping = 66,
     Live = 67,
     Dead = 68,
-    CopyChecked = 69,
+    Bswap = 69,
+    Bitreverse = 70,
+    RotateLeft = 71,
+    RotateRight = 72,
+    CopyChecked = 73,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3223,8 +3227,9 @@ fn lower<'tcx>(
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 // `unsafe` in the crate may call only what is lowered with its
-                // safety condition checked: `NonZero::new_unchecked`
-                // and `hint::assert_unchecked` assert theirs, `ptr::copy_nonoverlapping`
+                // safety condition checked: `NonZero::new_unchecked`,
+                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
+                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`
                 // is lowered in place with its checks, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
@@ -3238,9 +3243,13 @@ fn lower<'tcx>(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
                             | "assert_unchecked"
+                            | "unchecked_add"
+                            | "unchecked_sub"
+                            | "unchecked_mul"
                             | "add"
                             | "sub"
                             | "offset"
+                            | "offset_from"
                             | "read"
                             | "write"
                             | "copy_nonoverlapping"
@@ -3508,11 +3517,27 @@ fn lower<'tcx>(
                                 };
                                 (op, ctx.operand(&arg.node)?, unit)
                             }
-                            ("ctpop", [arg])
+                            ("ctpop" | "bswap" | "bitreverse", [arg])
                                 if arg.node.ty(&body.local_decls, tcx).is_integral()
                                     && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
                             {
-                                (Op::Ctpop, ctx.operand(&arg.node)?, unit)
+                                let op = match name.as_str() {
+                                    "ctpop" => Op::Ctpop,
+                                    "bswap" => Op::Bswap,
+                                    _ => Op::Bitreverse,
+                                };
+                                (op, ctx.operand(&arg.node)?, unit)
+                            }
+                            ("rotate_left" | "rotate_right", [x, n])
+                                if x.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(x.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = if name.as_str() == "rotate_left" {
+                                    Op::RotateLeft
+                                } else {
+                                    Op::RotateRight
+                                };
+                                (op, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
@@ -3520,9 +3545,10 @@ fn lower<'tcx>(
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), unit)
                             }
-                            // `offset_from_unsigned` after core checked
-                            // `self >= origin`.
-                            ("ptr_offset_from_unsigned", [a, b])
+                            // `offset_from` and `offset_from_unsigned` (after
+                            // core checked `self >= origin`); the result's
+                            // type picks the signedness.
+                            ("ptr_offset_from" | "ptr_offset_from_unsigned", [a, b])
                                 if thin_pointer(tcx, a.node.ty(&body.local_decls, tcx)) =>
                             {
                                 (Op::OffsetFrom, ctx.operand(&a.node)?, ctx.operand(&b.node)?)
@@ -3902,7 +3928,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];

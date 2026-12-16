@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line [0-9]+ function .*unchecked_add::precondition_check
+  unsafe precondition\(s\) violated: u8::unchecked_add cannot overflow
+^VERIFICATION FAILED$
