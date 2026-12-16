@@ -365,6 +365,10 @@ struct Types<'tcx> {
     // The object type of each static borrowed so far: a static is one
     // object, shared by every function.
     statics: std::collections::HashMap<DefId, Ty<'tcx>>,
+    // The crate's statics whose memory may change (`static mut`, interior
+    // mutability): each is a global assigned its initializer once, at the
+    // start of the entry function.
+    mutable_statics: std::collections::HashSet<DefId>,
     // Likewise for each allocation of a constant: codegen emits one global
     // per allocation, which every borrow of it shares.
     allocs: std::collections::HashMap<interpret::AllocId, Ty<'tcx>>,
@@ -977,10 +981,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let projection = p
             .iter_projections()
             .map(|(base, e)| match e {
-                // Only core's own raw pointer dereferences are lowered; in the
-                // crate they need `unsafe`, whose pointer rules are not modelled.
+                // Only core's own raw pointer dereferences are lowered, and the
+                // crate's of a mutable static's address; other raw pointers
+                // need `unsafe` rules that are not modelled.
                 ProjectionElem::Deref
-                    if self.user_unsafe && base.ty(self.body, self.tcx).ty.is_raw_ptr() =>
+                    if self.user_unsafe
+                        && base.ty(self.body, self.tcx).ty.is_raw_ptr()
+                        && !(base.projection.is_empty() && self.static_address(base.local)) =>
                 {
                     self.fail(span, "raw pointer dereference in the crate")
                 }
@@ -1181,6 +1188,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
+        // Only the address of a mutable static is a raw pointer constant.
+        if let (ty::RawPtr(pointee, _), Some(_)) = (t.kind(), self.mutable_static(value)) {
+            return self.borrow_constant(value, *pointee, t);
+        }
         // rustc cannot destructure a primitive such as a u128, a fn pointer
         // or a raw pointer.
         self.types.borrow_mut().index(self.tcx, t)?;
@@ -1227,6 +1238,103 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         statement.variant = parts.variant.map_or(0, |v| v.as_usize());
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
+    }
+    // The mutable static whose address a constant is.
+    fn mutable_static(&self, value: ConstValue) -> Option<DefId> {
+        let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) = value else {
+            return None;
+        };
+        let interpret::GlobalAlloc::Static(def_id) =
+            self.tcx.global_alloc(ptr.into_raw_parts().0.alloc_id())
+        else {
+            return None;
+        };
+        self.types
+            .borrow()
+            .mutable_statics
+            .contains(&def_id)
+            .then_some(def_id)
+    }
+    // Whether a local is only ever assigned the address of a mutable static
+    // that is initialised at entry (the temporary rustc makes for `X` of
+    // `static mut X`).
+    fn static_address(&self, local: rustc_middle::mir::Local) -> bool {
+        let mut assigns = self
+            .body
+            .basic_blocks
+            .iter()
+            .flat_map(|bb| &bb.statements)
+            .filter_map(|s| match &s.kind {
+                StatementKind::Assign(pair)
+                    if pair.0.local == local && pair.0.projection.is_empty() =>
+                {
+                    Some(pair)
+                }
+                _ => None,
+            });
+        let (Some(pair), None) = (assigns.next(), assigns.next()) else {
+            return false;
+        };
+        let Rvalue::Use(Operand::Constant(c)) = &pair.1 else {
+            return false;
+        };
+        let env = ty::TypingEnv::fully_monomorphized();
+        c.const_
+            .eval(self.tcx, env, c.span)
+            .is_ok_and(|value| self.mutable_static(value).is_some())
+    }
+    // The global of a mutable static, whose initializer the entry function
+    // assigned.
+    fn static_object(&self, def_id: DefId, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let temp = self.temp(t, 2)?;
+        self.temps.borrow_mut().last_mut()?.name = self.tcx.def_path_str(def_id);
+        Some(self.slot(temp, vec![]))
+    }
+    // Assigns each of the crate's mutable statics its initializer. A static
+    // whose type or initializer is not lowered is not registered, so a use of
+    // it is rejected as a constant.
+    fn initialise_statics(&self) {
+        let items = self.tcx.hir_crate_items(());
+        for id in items.definitions() {
+            let def_id = id.to_def_id();
+            if !matches!(self.tcx.def_kind(def_id), DefKind::Static { .. }) {
+                continue;
+            }
+            if self.tcx.is_thread_local_static(def_id) || self.tcx.is_foreign_item(def_id) {
+                continue;
+            }
+            let object = self
+                .tcx
+                .type_of(def_id)
+                .instantiate_identity()
+                .skip_normalization();
+            let Ok(memory) = self.tcx.eval_static_initializer(def_id) else {
+                continue;
+            };
+            if !memory.inner().mutability.is_mut() {
+                continue;
+            }
+            let before = (self.pending.borrow().len(), self.temps.borrow().len());
+            let initial = self.tcx.reserve_and_set_memory_alloc(memory);
+            let contents = self.materialize(
+                ConstValue::Indirect {
+                    alloc_id: initial,
+                    offset: rustc_abi::Size::ZERO,
+                },
+                object,
+            );
+            let global =
+                contents.and_then(|c| self.global_object(self.tcx.def_path_str(def_id), object, c));
+            let mut types = self.types.borrow_mut();
+            if global.is_some() && types.statics.get(&def_id).is_none_or(|&t| t == object) {
+                types.statics.insert(def_id, object);
+                types.mutable_statics.insert(def_id);
+            } else {
+                drop(types);
+                self.pending.borrow_mut().truncate(before.0);
+                self.temps.borrow_mut().truncate(before.1);
+            }
+        }
     }
     fn temp(&self, t: Ty<'tcx>, is_static: u64) -> Option<usize> {
         let ty = self.types.borrow_mut().index(self.tcx, t)?;
@@ -1337,6 +1445,31 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         };
         let env = ty::TypingEnv::fully_monomorphized();
         let layout = self.tcx.layout_of(env.as_query_input(object)).ok()?;
+        // A mutable static is one global, assigned at entry: a borrow or
+        // address of it names the global and assigns nothing.
+        if let Some((id, offset)) = place {
+            if let interpret::GlobalAlloc::Static(def_id) = self.tcx.global_alloc(id) {
+                let types = self.types.borrow();
+                if types.mutable_statics.contains(&def_id) {
+                    if offset != rustc_abi::Size::ZERO || types.statics[&def_id] != object {
+                        return None;
+                    }
+                    drop(types);
+                    let holder = self.static_object(def_id, object)?;
+                    let reference = if t.is_raw_ptr() {
+                        t
+                    } else {
+                        Ty::new_imm_ref(self.tcx, self.tcx.lifetimes.re_erased, object)
+                    };
+                    let borrow = self.build(reference, 0, Op::Ref, holder)?;
+                    return if object == pointee || t.is_raw_ptr() {
+                        Some(borrow)
+                    } else {
+                        self.build(t, 0, Op::Unsize, borrow)
+                    };
+                }
+            }
+        }
         let contents = match place {
             // A zero-sized pointee has no allocation behind its address.
             _ if layout.is_zst() => ConstValue::ZeroSized,
@@ -2616,6 +2749,11 @@ fn lower<'tcx>(
     // holds.
     let mut metadata: Vec<Option<String>> = vec![None; body.local_decls.len()];
     let mut blocks = Vec::new();
+    let mut init = Vec::new();
+    if index == 0 {
+        ctx.initialise_statics();
+        ctx.flush(&mut init, ctx.line(body.span));
+    }
     // Codegen skips the blocks a switch on a monomorphic constant (core's
     // `T::IS_ZST`, `ub_checks()`) never reaches; so does the lowering.
     let reachable = traversal::mono_reachable_as_bitset(body, tcx, instance);
@@ -3513,6 +3651,7 @@ fn lower<'tcx>(
             args: call_args,
         });
     }
+    blocks[0].statements.splice(0..0, init);
     declarations.extend(ctx.temps.into_inner());
     Ok(Function {
         name: tcx.def_path_str_with_args(instance.def_id(), instance.args),

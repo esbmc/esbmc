@@ -32,14 +32,14 @@ crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, d
 (`new`, `with_capacity`, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
 `malloc`, `realloc` and `free` and never fails), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-creating raw pointers (`&raw const`), and `for` loops over integer and
+`static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
 functions without exported MIR, polymorphic recursion, diverging user
-calls, statics with interior mutability,
+calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>`, `vec![]`, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
