@@ -4362,12 +4362,12 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
 /// Whether `value` survives the C type `type` unchanged: a float is exact
 /// only for an integral literal, and an int in a double only for a literal
 /// of at most 2**53.
-static bool stored_exactly(const nlohmann::json &value, const typet &type)
+static bool stored_exactly(const nlohmann::json &value, const type2tc &type)
 {
   if (value.value("_type", "") != "Constant")
     return false;
   const nlohmann::json &literal = value["value"];
-  if (type.is_floatbv())
+  if (is_floatbv_type(type))
     return literal.is_boolean() ||
            (literal.is_number_integer() &&
             std::abs(literal.get<long long>()) <= (1LL << 53));
@@ -4387,7 +4387,7 @@ static bool is_literal_range_counter(
   const auto int_literal = [](const nlohmann::json &node) {
     return node.value("_type", "") == "Constant" &&
            node["value"].is_number_integer() &&
-           stored_exactly(node, double_type());
+           stored_exactly(node, migrate_type(double_type()));
   };
   if (value.value("_type", "") != "Name")
     return false;
@@ -4448,9 +4448,9 @@ void python_converter::reject_inexact_number_join(
   {
     const bool is_int = binding.kind == "int";
     if (
-      (is_int && !stored_exactly(binding.value, double_type()) &&
+      (is_int && !stored_exactly(binding.value, migrate_type(double_type())) &&
        !is_literal_range_counter(binding.value, body)) ||
-      (!is_int && !is_double && !stored_exactly(binding.value, expr.type())))
+      (!is_int && !is_double && !stored_exactly(binding.value, type)))
       throw std::runtime_error(
         "reading '" + name +
         "' is not supported: it holds an int or a float depending on the "
