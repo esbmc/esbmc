@@ -32,7 +32,8 @@ crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, d
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
 creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
-checks enabled;
+checks enabled,
+and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it. Cargo projects, std and alloc calls, core
 functions without exported MIR, polymorphic recursion, diverging user
@@ -40,7 +41,7 @@ calls, statics with interior mutability,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>`, iterating
 slices of zero-sized types, comparing wide raw pointers, threads, unsafe code, and other uses of
-`fmt::Arguments` (`println!`, `format!`) are not supported. `COVERAGE.md`
+`fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 
 Install the toolchain yourself, then add these options to a normal ESBMC build:

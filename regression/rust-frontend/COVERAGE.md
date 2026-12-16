@@ -86,6 +86,7 @@ limitations.
 | `NonZero::new` on integers (`Option<NonZero<T>>` from a transmute of `T`) | a statement sequence: the `NonZero` wrapper structs built from the value, `Some` and `None` aggregates, `value != 0`, and a select between them | supported (PR vrs/core-int-log-panic) | `nonzero_new_*` | the transmute is the only way core builds the option from a value; any other transmute into `Option<NonZero<_>>` is rejected; 128-bit integers are not supported by the frontend |
 | `ctlz` and `ctlz_nonzero` intrinsics (`leading_zeros`, `ilog2`, `checked_ilog2`) on 8- to 64-bit integers, signed ones as their bit pattern | a nested select on `x >= 2^i` giving a `u32`; `ctlz_nonzero` first asserts `x != 0` (`ctlz_nonzero of zero`) | supported (PR vrs/core-int-log-panic) | `leading_zeros_*`, `ilog_pass`, `ilog2_bound_fail` | the select chain is exact (`w - 1 - i` for the highest set bit `i`, `w` for zero); `cttz`, `ctpop` and the 128-bit forms are still rejected |
 | `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail` | `u128` and `i128` are not supported by the frontend |
+| `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -1510,7 +1511,8 @@ changed line were each reported as disagreements.
   result type mismatch.
 - A formatted panic reports its template with `{}` for each placeholder, not
   the formatted values; the `Display`/`Debug` impls are never lowered. Other
-  consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
+  consumers of `fmt::Arguments` (`format!`, `write!`, and `print!` family calls whose
+  arguments are not scalars, `&str` or references to them) and core
   bodies whose exported MIR inlines other `fmt::Argument` constructors
   are rejected.
 - `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`
@@ -1584,3 +1586,43 @@ float methods (`exp`, `ln`, ...) 18, `alloc` macro code (`derive(Debug)`,
 3, raw pointer `wrapping_add` 3, 128-bit integers 4, the rest 1-2 each. These
 are the stopping messages of the first rejected construct, not a per-feature
 count.
+
+## Print macros increment
+
+`print!`, `println!`, `eprint!` and `eprintln!` lower `std::io::_print` and
+`_eprint` to a goto when the calling body builds `fmt::rt::Argument`s only for
+`bool`, `char`, integers, floats, `str` and references to them. The argument
+expressions still run, so their side effects and overflow checks remain
+(`print_macros_side_effect_fail`, `print_macros_overflow_fail`). Any other
+argument type (user `Display`/`Debug`, derived `Debug`, `{:?}` of arrays) keeps
+the `unsupported Rust call` diagnostic.
+
+Kani measured with `oracle/adapt_kani.py` (791 harnesses, Z3, 40 s, 3 GB, 2 at a
+time; Kani main shallow clone of 2026-12-15; 4 more harnesses than the 724 of
+the earlier measurement because the clone moved), master `a75dedafa` against
+this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 155 (19.6%) | 158 (20.0%) |
+| verdict differs | 10 (1.3%) | 10 (1.3%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 114 (14.4%) | 111 (14.0%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+The gain is `Print/{main,no_semicolon,side_effects}`. `Print/arg_not_moved`
+needs `#[derive(Debug)]`. Frontend rejections on master by callee or type
+(callees printed in a scratch driver build): `Vec::new` 11, `io::_print` 5,
+`vec::from_elem` 4, `ToString::to_string` 3, `From::from` 3, `fmt::format` 2,
+std float methods (`sin`, `cos`, `exp`, `log`) 18, unsize coercions 7 (`Rc`,
+tuple tails, `dyn` upcast), `Box<MaybeUninit<[T; N]>>` 5, `Box<dyn FnOnce>` 4,
+`Rc`/`Arc`/`Box<dyn Error>` 5. `Vec` (alloc) is the largest single construct;
+dyn upcast and `Box<dyn FnOnce>` are the smaller next candidates.
+
+Environment of this run: Z3 only (Bitwuzla's download is blocked), LLVM 18,
+Kani not run, coverage unmeasured. All 347 Rust fixtures pass under `--z3`;
+the four new `print_macros_*` fixtures agree with the native oracle (512
+exhaustive runs for the passing one; each failing one panics at the reported
+line with the same message). Mutation checks: removing the argument-type check
+makes `unsupported_print_user_display` verify SUCCESSFUL (the assertion inside
+`Display::fmt` is skipped); rejecting `_print` fails all four `print_macros_*`.
