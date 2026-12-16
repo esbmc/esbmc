@@ -251,6 +251,7 @@ private:
   expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_statementt &value, size_t type) const;
+  expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
@@ -697,6 +698,20 @@ expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
       constant_int2tc(size_type2(), BigInt(array.length))});
 }
 
+// `&dyn Sub` as `&dyn Super`: the address and tag are unchanged, since a tag
+// names the concrete type whatever dyn type holds it.
+expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &sub = mir.types.data[mir.types.data[source_type].pointee];
+  const auto &sup = mir.types.data[mir.types.data[type].pointee];
+  std::vector<expr2tc> fields;
+  for (size_t i = 0; i < 2; ++i)
+    fields.push_back(member2tc(
+      types[sup.fields.data[i]], source, text(sub.field_names.data[i])));
+  return constant_struct2tc(types[type], fields);
+}
+
 expr2tc convertert::length(const rust_operandt &value) const
 {
   const auto [slice, type] = place(value);
@@ -974,6 +989,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
+  case rust_opt::dyn_upcast:
+    return {dyn_upcast(value, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
   case rust_opt::function_address:
