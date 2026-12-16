@@ -263,21 +263,84 @@ dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
 `copy`, ...), other transmutes, `static mut` and union reads, each with a
 diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 
-### Challenge 12 (NonZero): in progress (this PR)
+### Challenge 12 (NonZero): harnesses measured
 
-Challenge 12 is resolved upstream, but its harnesses are in `core` at the pinned
-commit (`library/core/src/num/nonzero.rs`, `mod verify`, about 600 harnesses
-over the twelve integer types) and call public `NonZero<T>` methods, so the
-native frontend can lower them without copies. Chosen over the other challenges
-because it needs no `Vec`, `String` or raw-pointer code beyond
-`from_mut`/`from_mut_unchecked`. Numbers follow when the measurement is done.
+Measured 2026-12-16 with this PR on ESBMC master `f46478500`, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab` (main at 2026-12-14),
+Linux x86_64, `esbmc --z3 main.rs` (default 64-bit), 3 jobs at a time, 4 GB
+address-space cap and 300 s per harness (60 s for the full-domain 32-bit and
+wider multiplications run last). Bitwuzla could not be built (CaDiCaL download
+refused, HTTP 403), so the Bitwuzla column is empty and the PR stays a draft.
+
+Challenge 12 is resolved upstream (#637), but its Kani harnesses are in `core`
+(`library/core/src/num/nonzero.rs`, `mod verify`) and call public `NonZero<T>`
+methods, so the native frontend runs them against the real library with no
+copy. `scripts/vrs/ch12_harnesses.py` writes 545 crates over the twelve integer
+types. Adaptation: `kani::any::<NonZero<T>>()` is a nondet value assumed
+nonzero and passed to `NonZero::new(..).unwrap()`; each `#[ensures]` is an
+assertion against the primitive integer method (or a wider-integer product for
+the multiplications); the interval harnesses for 32-bit and wider
+multiplications follow Kani's endpoints. These are not Kani's contracts and the
+set is not Kani's 600 harnesses; CBMC was not run, so "expected" is the
+verdict the challenge text gives (`_fail`: a violated precondition or panic).
+
+| Group (harnesses) | Expected | Z3 result | Time |
+|---|---|---|---|
+| `new`, `new_unchecked`, `cmp`, `max`, `min`, `clamp`, `bitor` (3 forms), `neg`, `abs`, `checked_add`, `saturating_add`, `midpoint`, `unsigned_abs`, `wrapping_*`, `saturating_abs`, `overflowing_abs` (204, 36 of them `_fail`) | as expected | 204 match | 0.1 to 1.2 s |
+| `count_ones`, `swap_bytes`, `reverse_bits`, `rotate_left/right`, `to_be`, `from_be`, `checked_next_power_of_two` (90) | SUCCESSFUL | 90 match | 0.1 to 21.5 s |
+| `unchecked_add`, `unchecked_mul` incl. `_fail` and intervals (68, 18 of them `_fail`) | as expected | 62 match, 6 timeouts (`unchecked_mul` `i128`, and the `i64`/`isize` negative and `isize` positive edge intervals) | 0.1 to 171 s |
+| `checked_mul`, `saturating_mul` incl. intervals (88) | SUCCESSFUL | 83 match; `checked_mul_{i32,i64,isize}` and `saturating_mul_{i128,u128}` time out | 0.1 to 87 s |
+| `isqrt` (5) | SUCCESSFUL | `u8`, `u16` match; `u32`, `u64`, `usize` time out | 8 to 96 s |
+| `checked_abs`, `checked_neg`, `overflowing_neg` (18) | SUCCESSFUL | 15 match; the three `i128` stop at a `switch` on a 128-bit value (`unsupported Rust switch on a value of more than 64 bits`, `intrinsics/mod.rs`) | |
+| `to_le`, `from_le` (24) | SUCCESSFUL | rejected: `unsupported Rust NonZero::new` (`nonzero.rs:407`) | |
+| `checked_pow`, `saturating_pow` (24, nondet `u32` exponent) | SUCCESSFUL | no verdict: plain BMC does not terminate on the exponent loop (out of memory at the 4 GB cap or 300 s); `--incremental-bmc` did not finish `checked_pow_u8` in 200 s | |
+| `from_mut`, `from_mut_unchecked` (24) | SUCCESSFUL | rejected by rustc: `nonzero_from_mut` is not an allowed feature | |
+
+Total: 456 of 545 harnesses give the expected verdict (83.7%), including all
+54 expected-FAILED ones; none gives the opposite verdict; 89 do not: 14
+timeouts, 24 pow loops, 24 `NonZero::new`, 24 `from_mut`, 3 `i128` switches.
+Without this PR (same crates, same flags) the 152 bit-manipulation, next-power-of-two and
+`unchecked_*` harnesses with a verdict above were rejected by rustc
+(`nonzero_bitwise`, `nonzero_ops`) or at the `ctpop`, `bswap`, `bitreverse`
+and `rotate_*` intrinsics, so 304 of 545 (55.8%) had the expected verdict.
+
+Native check: all 545 crates compile with the pinned rustc against
+`oracle/esbmc.rs`; the 491 expected-SUCCESSFUL harnesses run 8 seeded inputs
+each without a panic, and 40 of the 54 expected-FAILED ones panic under the
+seeded inputs (the other 14 need `MIN`, which the seeds do not draw). Kani was
+not run.
+
+**Obstacle: `NonZero::from_mut`.** With `nonzero_from_mut` admitted for one
+build, `from_mut_u8` read FAILED (`dereference failure: Access to object out of
+bounds` and `Incorrect alignment`, inside core's `from_mut`), which is wrong:
+the harness holds natively. Core casts `&mut T` to `&mut NonZero<T>` and reads
+through it; the frontend represents `NonZero<T>` as a struct and the pointee as
+the scalar. The feature is therefore not admitted, and the 24 harnesses stay
+rejected rather than reporting a false alarm. Not filed: it is not reachable
+on master (user code cannot dereference a raw pointer there; esbmc#12202
+adds that).
+
+**What this PR changes in the frontend.** The `ctpop`, `bswap`, `bitreverse`,
+`rotate_left` and `rotate_right` intrinsics are lowered (population count, byte
+and bit reversal, rotation) for 8- to 128-bit integers; `-Zallow-features` now
+lists `nonzero_bitwise` and `nonzero_ops`; `unsafe` in the crate may call
+`unchecked_add`, `unchecked_sub` and `unchecked_mul` of `core`, whose bodies
+assert their `assert_unsafe_precondition!` (`<int>::unchecked_<op> cannot
+overflow`). A `_fail` fixture pins each.
+
+**What a submission would need.** The challenge is resolved upstream and its
+winning solution (#637) is in `core`; these harnesses are evidence about the
+native frontend, not a submission.
 
 ### Next increment by the ranking
 
-1. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
+1. `NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses), `switch`
+   on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
+   `from_mut` (24), and a strategy for the exponent loop of `pow` (24).
+2. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
    the crate, with validity, bounds, alignment and non-overlap checks (blocks
    the unsafe-heavy challenges: Ch2, Ch3, Ch13).
-2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
+3. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 
 ### PRs
 
@@ -286,3 +349,4 @@ because it needs no `Vec`, `String` or raw-pointer code beyond
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
 | esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
+| esbmc#12208 | `vrs/ch12-nonzero-harnesses` | draft: Ch12 measurement, `ctpop`/`bswap`/`bitreverse`/`rotate_*` intrinsics, `nonzero_bitwise`/`nonzero_ops`, `unchecked_*` in unsafe crate code |
