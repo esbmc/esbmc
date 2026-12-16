@@ -563,6 +563,11 @@ public:
 
   void write_nondet(const expr2tc &object);
 
+  /** --partial-order, if the program calls pthread_cancel: clear the
+   *  cancellation request of thread \p tid, at main's start or at its spawn,
+   *  so that its reads have a write to read from. */
+  void clear_cancel_request(unsigned int tid);
+
   /** --partial-order: make \p heap an event object, and run symex again if
    *  it was not one. */
   void share_heap_object(const irep_idt &heap);
@@ -751,6 +756,21 @@ public:
    *  thread on every path, not only the one that calls it.
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_exit(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: a cancellation request is a write to a hidden flag of
+   *  the cancelled thread, which pthread_testcancel reads.
+   *  @return Whether \p instruction calls pthread_cancel or
+   *  pthread_testcancel under --partial-order */
+  bool partial_order_cancel(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the hidden flag that holds thread \p tid's pending
+   *  cancellation request. */
+  expr2tc cancel_object(unsigned int tid) const;
+
+  /** --partial-order: at a cancellation point, end the active thread with
+   *  PTHREAD_CANCELED if a request is pending and its cancel state enables
+   *  it, as the operational model's pthread_testcancel does. */
+  void cancel_point();
 
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
@@ -1079,6 +1099,8 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
+  /** --partial-order: whether the program calls pthread_cancel. */
+  bool cancels = false;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
