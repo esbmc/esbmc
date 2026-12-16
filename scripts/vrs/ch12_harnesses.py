@@ -36,7 +36,7 @@ fn nz() -> NonZero<{t}> {{
 
 
 def main_fn(body):
-    return "fn main() {\n" + "".join("    " + l + "\n" for l in body.strip("\n").split("\n")) + "}\n"
+    return "fn main() {\n" + "".join("    " + line + "\n" for line in body.strip("\n").split("\n")) + "}\n"
 
 
 def mul_spec(t, op):
@@ -164,11 +164,11 @@ match a.get().checked_mul(b.get()) {{
         assert!(r.get() == if neg {{ {t}::MIN }} else {{ {t}::MAX }});
     }}
 }}""")
-        c[f"unchecked_mul_{t}"] = OPS + p + main_fn(f"""
+        c[f"unchecked_mul_{t}"] = OPS + p + main_fn("""
 let a = nz();
 let b = nz();
 esbmc::assume(a.get().checked_mul(b.get()).is_some());
-let r = unsafe {{ a.unchecked_mul(b) }};
+let r = unsafe { a.unchecked_mul(b) };
 assert!(r.get() == a.get().wrapping_mul(b.get()));""")
         c[f"unchecked_mul_{t}_fail"] = OPS + p + main_fn("""
 let a = nz();
