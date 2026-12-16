@@ -385,6 +385,7 @@ native frontend, not a submission.
 
 | PR | Branch | Status |
 |---|---|---|
+| this PR | `vrs/ptr-copy` | in progress (this PR): `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site with a direction-aware per-element copy through `dereference2t`; symex checks null, dangling, bounds and alignment. Z3 only (CaDiCaL download from github.com still returns HTTP 403, so Bitwuzla cannot be built) |
 | esbmc#12226 | `vrs/copy-nonoverlapping` | this PR: `ptr::copy_nonoverlapping` called from the crate's unsafe code, lowered at the call site with a non-overlap assert and a per-element copy through `dereference2t` (null, dangling, bounds and alignment come from symex). core's own copy statement stays unmodelled (lowering it made `vec_grow_pass` time out). 7 `unsafe_copy_nonoverlapping_*` fixtures (Z3 only: CaDiCaL download from github.com returns HTTP 403, so Bitwuzla could not be built). Miri confirms the 6 `_fail` fixtures as UB. Finding: struct padding is missing (esbmc#12227) |
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
