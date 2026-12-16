@@ -1,0 +1,4 @@
+regression/esbmc/neon_unaligned_float_array
+regression/esbmc/neon_unaligned_float_array_fail
+regression/esbmc/neon_unaligned_packed_struct
+regression/esbmc/neon_unaligned_packed_struct_fail

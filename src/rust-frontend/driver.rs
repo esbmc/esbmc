@@ -65,6 +65,8 @@ enum Type {
     Dyn = 19,
     FnPointer = 20,
     Char = 21,
+    U128 = 22,
+    I128 = 23,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -165,6 +167,18 @@ struct FfiOperand {
     is_local: u32,
     value: u64,
     projection: Slice<Projection>,
+    high: u64,
+}
+impl FfiOperand {
+    // A scalar constant given by its two's-complement bits.
+    fn bits(ty: Type, bits: u128) -> Self {
+        Self {
+            ty,
+            value: bits as u64,
+            high: (bits >> 64) as u64,
+            ..Default::default()
+        }
+    }
 }
 // Mirrors rust_projectiont in rust_ffi.h; the payloads are read by C++.
 #[repr(C, u32)]
@@ -263,25 +277,26 @@ const _: () = {
     assert!(offset_of!(FfiType, field_names) == 48 && offset_of!(FfiType, length) == 64);
     assert!(offset_of!(FfiType, discriminants) == 72);
     assert!(size_of::<Projection>() == 16 && align_of::<Projection>() == 4);
-    assert!(size_of::<FfiOperand>() == 32 && offset_of!(FfiOperand, projection) == 16);
+    assert!(size_of::<FfiOperand>() == 40 && offset_of!(FfiOperand, projection) == 16);
     assert!(offset_of!(FfiOperand, is_local) == 4 && offset_of!(FfiOperand, value) == 8);
+    assert!(offset_of!(FfiOperand, high) == 32);
     assert!(size_of::<FfiLocal>() == 32 && offset_of!(FfiLocal, name) == 8);
     assert!(offset_of!(FfiLocal, is_static) == 24);
-    assert!(size_of::<Statement>() == 144 && offset_of!(Statement, line) == 8);
-    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 48);
-    assert!(offset_of!(Statement, lhs) == 56 && offset_of!(Statement, rhs) == 88);
-    assert!(offset_of!(Statement, operands) == 120 && offset_of!(Statement, variant) == 136);
+    assert!(size_of::<Statement>() == 168 && offset_of!(Statement, line) == 8);
+    assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
+    assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
+    assert!(offset_of!(Statement, operands) == 144 && offset_of!(Statement, variant) == 160);
     assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
-    assert!(size_of::<FfiTerminator>() == 160);
+    assert!(size_of::<FfiTerminator>() == 176);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
-    assert!(offset_of!(FfiTerminator, target) == 48);
-    assert!(offset_of!(FfiTerminator, otherwise) == 56);
-    assert!(offset_of!(FfiTerminator, expected) == 64);
-    assert!(offset_of!(FfiTerminator, arg) == 72);
-    assert!(offset_of!(FfiTerminator, message) == 104);
-    assert!(offset_of!(FfiTerminator, targets) == 120);
-    assert!(offset_of!(FfiTerminator, args) == 136 && offset_of!(FfiTerminator, callee) == 152);
-    assert!(size_of::<FfiBlock>() == 176 && offset_of!(FfiBlock, terminator) == 16);
+    assert!(offset_of!(FfiTerminator, target) == 56);
+    assert!(offset_of!(FfiTerminator, otherwise) == 64);
+    assert!(offset_of!(FfiTerminator, expected) == 72);
+    assert!(offset_of!(FfiTerminator, arg) == 80);
+    assert!(offset_of!(FfiTerminator, message) == 120);
+    assert!(offset_of!(FfiTerminator, targets) == 136);
+    assert!(offset_of!(FfiTerminator, args) == 152 && offset_of!(FfiTerminator, callee) == 168);
+    assert!(size_of::<FfiBlock>() == 192 && offset_of!(FfiBlock, terminator) == 16);
     assert!(size_of::<FfiFunction>() == 56 && offset_of!(FfiFunction, arg_count) == 16);
     assert!(offset_of!(FfiFunction, locals) == 24 && offset_of!(FfiFunction, blocks) == 40);
     assert!(size_of::<FfiMir>() == 32 && offset_of!(FfiMir, types) == 16);
@@ -393,10 +408,12 @@ fn scalar(t: Ty<'_>) -> Option<Type> {
         ty::Uint(ty::UintTy::U16) => Some(Type::U16),
         ty::Uint(ty::UintTy::U32) => Some(Type::U32),
         ty::Uint(ty::UintTy::U64 | ty::UintTy::Usize) => Some(Type::U64),
+        ty::Uint(ty::UintTy::U128) => Some(Type::U128),
         ty::Int(ty::IntTy::I8) => Some(Type::I8),
         ty::Int(ty::IntTy::I16) => Some(Type::I16),
         ty::Int(ty::IntTy::I32) => Some(Type::I32),
         ty::Int(ty::IntTy::I64 | ty::IntTy::Isize) => Some(Type::I64),
+        ty::Int(ty::IntTy::I128) => Some(Type::I128),
         ty::Float(ty::FloatTy::F32) => Some(Type::F32),
         ty::Float(ty::FloatTy::F64) => Some(Type::F64),
         ty::Char => Some(Type::Char),
@@ -802,6 +819,30 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
         _ => false,
     }
 }
+// Whether every `fmt::rt::Argument` the body builds formats a type whose
+// `Display` and `Debug` impls neither panic nor diverge.
+fn plain_format_arguments<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> bool {
+    fn plain(t: Ty<'_>) -> bool {
+        match t.kind() {
+            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Str => true,
+            ty::Ref(_, inner, _) => plain(*inner),
+            _ => false,
+        }
+    }
+    body.basic_blocks.iter().all(|block| {
+        let TerminatorKind::Call { func, .. } = &block.terminator().kind else {
+            return true;
+        };
+        let &ty::FnDef(id, args) = func.ty(&body.local_decls, tcx).kind() else {
+            return true;
+        };
+        let builds_argument = tcx.impl_of_assoc(id).is_some_and(|i| {
+            matches!(tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::FormatArgument))
+        });
+        !builds_argument || args.types().next().is_some_and(plain)
+    })
+}
 // The `&dyn Debug` that `Result::unwrap` and `expect` pass to core's
 // `unwrap_failed`, which only formats it into the panic message.
 fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
@@ -1067,14 +1108,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         }
                         _ => value.try_to_scalar_int()?,
                     };
-                    v.to_bits(v.size()) as u64
+                    v.to_bits(v.size())
                 }
             };
-            return Some(FfiOperand {
-                ty,
-                value,
-                ..Default::default()
-            });
+            return Some(FfiOperand::bits(ty, value));
         }
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
@@ -1644,8 +1681,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 | CastKind::FloatToInt
                 | CastKind::FloatToFloat,
                 o,
-                _,
+                to,
             ) => {
+                let wide_float = |t: Ty<'tcx>, u: Ty<'tcx>| {
+                    t.is_floating_point()
+                        && matches!(
+                            u.kind(),
+                            ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
+                        )
+                };
+                let from = o.ty(&self.body.local_decls, self.tcx);
+                if wide_float(from, *to) || wide_float(*to, from) {
+                    return self.fail(span, "cast between a float and a 128-bit integer");
+                }
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
@@ -1903,15 +1951,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
-            // MIR's float `%` is fmod, which no IREP2 operator computes.
-            Rvalue::BinaryOp(BinOp::Rem, pair)
-                if pair
-                    .0
-                    .ty(&self.body.local_decls, self.tcx)
-                    .is_floating_point() =>
-            {
-                return self.fail(span, "floating-point remainder");
-            }
             Rvalue::BinaryOp(op, pair) => {
                 s.op = match op {
                     BinOp::Add => Op::Add,
@@ -2017,11 +2056,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 match single.and_then(|d| Some((scalar(d.ty)?, d.val))) {
                     Some((ty, value)) => {
                         s.op = Op::Use;
-                        s.lhs = FfiOperand {
-                            ty,
-                            value: value as u64,
-                            ..Default::default()
-                        };
+                        s.lhs = FfiOperand::bits(ty, value);
                     }
                     None => {
                         s.op = Op::Discriminant;
@@ -2692,13 +2727,20 @@ fn lower<'tcx>(
                 t.op = Op::Switch;
                 t.arg = ctx.operand(discr)?;
                 t.otherwise = targets.otherwise().as_usize();
+                // A switch value is 64 bits wide.
                 switch_targets = targets
                     .iter()
-                    .map(|(value, target)| SwitchTarget {
-                        value: value as u64,
-                        target: target.as_usize(),
+                    .map(|(value, target)| match u64::try_from(value) {
+                        Ok(value) => Ok(SwitchTarget {
+                            value,
+                            target: target.as_usize(),
+                        }),
+                        Err(_) => ctx.fail(
+                            term.source_info.span,
+                            "switch on a value of more than 64 bits",
+                        ),
                     })
-                    .collect();
+                    .collect::<Result<_, _>>()?;
             }
             TerminatorKind::Assert {
                 cond,
@@ -2837,6 +2879,22 @@ fn lower<'tcx>(
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         call_args.push(ctx.slot(index, vec![]));
+                        t.target = target.as_usize();
+                    }
+                    // Output is not modelled. Formatting a scalar or string
+                    // argument cannot panic or change state, unlike a user
+                    // `Display` or `Debug` impl.
+                    ("std", "std::io::_print" | "std::io::_eprint", [arguments], Some(target)) => {
+                        let Operand::Move(p) = &arguments.node else {
+                            return ctx.fail(term.source_info.span, "call");
+                        };
+                        let formatted = p.projection.is_empty()
+                            && ctx.locals[p.local.as_usize()].0 == METADATA
+                            && metadata[p.local.as_usize()].is_some();
+                        if !formatted || !plain_format_arguments(tcx, body) {
+                            return ctx.fail(term.source_info.span, "call");
+                        }
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {

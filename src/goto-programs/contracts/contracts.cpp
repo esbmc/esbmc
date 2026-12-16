@@ -3445,6 +3445,32 @@ code_contractst::materialize_ptr_deref_snapshots(
       if (is_symbol2t(t) && to_symbol2t(t).thename == param_id)
         goto next_param;
 
+      // A view of the param, such as the byte view *(uint8_t(*)[n])p that
+      // CBMC's memory_slice(p, n) becomes, covers *p when it spans at least
+      // sizeof(*p).
+      if (is_typecast2t(t) && is_pointer_type(t->type))
+      {
+        expr2tc base = t;
+        while (is_typecast2t(base))
+          base = to_typecast2t(base).from;
+        if (is_symbol2t(base) && to_symbol2t(base).thename == param_id)
+        {
+          try
+          {
+            if (
+              ns.follow(to_pointer_type(t->type).subtype)->get_width() >=
+              pointee->get_width())
+              goto next_param;
+          }
+          catch (const array_type2t::array_size_excp &)
+          {
+          }
+          catch (const type2t::symbolic_type_excp &)
+          {
+          }
+        }
+      }
+
       // Pointer arithmetic (arr+idx, arr-off, ...): check both operands
       // arr[idx] compiles to *(arr+idx), so pointer_target = arr + idx.
       // We check whether the base operand is the param.
@@ -5290,7 +5316,8 @@ static std::vector<expr2tc> is_fresh_separations(
   const std::vector<expr2tc> &actual_args,
   const std::set<size_t> &fresh_params,
   const std::vector<expr2tc> &fresh_others,
-  const std::vector<expr2tc> &clause_globals)
+  const std::vector<expr2tc> &clause_globals,
+  const std::vector<expr2tc> &relief)
 {
   std::vector<expr2tc> obligations;
 
@@ -5332,8 +5359,10 @@ static std::vector<expr2tc> is_fresh_separations(
       if (fresh_params.count(j) && j < i)
         continue;
 
-      obligations.push_back(
-        not2tc(same_object2tc(actual_args[i], actual_args[j])));
+      expr2tc separate = not2tc(same_object2tc(actual_args[i], actual_args[j]));
+      // A parameter that is fresh only under a condition owes the separation
+      // only where the clause needs that freshness (#12148).
+      obligations.push_back(or2tc(relief[j], separate));
     }
 
     separate_from_globals(actual_args[i]);
@@ -5367,6 +5396,10 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
   std::set<size_t> fresh_params;
   std::vector<expr2tc> fresh_others;
   std::vector<is_fresh_mapping_t> req_is_fresh;
+  // Temps of the is_fresh calls on a parameter that the clause asks for only
+  // under a condition, keyed by that parameter.
+  std::map<size_t, std::vector<expr2tc>> conditional_temps;
+  const expr2tc original_clause = requires_clause;
 
   forall_goto_program_instructions (it, function_body)
   {
@@ -5415,6 +5448,10 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
         // than a parameter position, which these have none of.
         fresh_others.push_back(ptr);
     }
+    else if (
+      fresh_param != params.arguments.size() &&
+      mentions_symbol(requires_clause, to_symbol2t(call->ret).thename))
+      conditional_temps[fresh_param].push_back(call->ret);
 
     // valid_object() takes a pointer operand (cf. the canonical
     // valid_object2tc(address_of(obj)) in dereference.cpp), so pass the
@@ -5437,8 +5474,19 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
   collect_clause_globals(
     extract_ensures_from_body(function_body), ns, clause_globals);
 
+  // Where the clause holds without a conditionally fresh parameter being fresh,
+  // that parameter may alias the others.
+  std::vector<expr2tc> relief(params.arguments.size(), gen_false_expr());
+  for (const auto &[param, temps] : conditional_temps)
+  {
+    expr2tc without = original_clause;
+    for (const expr2tc &temp : temps)
+      without = replace_symbol_in_expr(without, temp, gen_zero(temp->type));
+    relief[param] = replace_is_fresh_temps(without, req_is_fresh, false);
+  }
+
   separation = is_fresh_separations(
-    params, actual_args, fresh_params, fresh_others, clause_globals);
+    params, actual_args, fresh_params, fresh_others, clause_globals, relief);
   return requires_clause;
 }
 

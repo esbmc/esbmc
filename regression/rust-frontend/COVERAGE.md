@@ -14,11 +14,12 @@ limitations.
 | `char` locals, parameters, fields, constants, `esbmc::any_char()`, comparisons, `match` on literals and ranges, `as` casts (`u8 as char`, `char as` any integer), `Ord`/`max`, `char::from_u32`, `is_ascii_*` | `unsignedbv_type2t(32)`; constants are `constant_int2t` and are rejected unless a scalar value; `any_char()` is a nondet `u32` followed by `code_assume2t`(`c <= 0x10FFFF && (c < 0xD800 \|\| c > 0xDFFF)`); casts are `typecast2t`; core's `transmute::<u32, char>` (MIR `CastKind::Transmute`, only this pair) is a `typecast2t` preceded by `code_assert2t` of the same validity condition | supported | `char_*` | a char is unsigned, so `char as i8` truncates and `char as u64` zero-extends (`char_cast_pass`); nondet values exclude the surrogate gap and stop at `U+10FFFF` (`char_nondet_fail`, `char_nondet_max_fail`); safe code cannot transmute, and core transmutes only after its range check, so no fixture reaches the transmute assertion; k-induction havocs a char local without the validity assumption, which can only add spurious counterexamples |
 | `char::to_digit`, `char::from_digit` | core's MIR; its inlined `Arguments::from_str` panic becomes a literal message (see the literal panics row) | supported | `char_to_digit_*` | |
 | `char` Unicode tables (`is_alphabetic`, `to_uppercase`), `String` | none | rejected | | |
-| `i128`, `u128`, `f16`, `f128` | none | rejected | `unsupported_i128`, `unsupported_u128_constant` | `unsupported Rust local type` / `constant` |
+| `i128`, `u128` locals, constants (two 64-bit words across the FFI), `esbmc::any_i128()`/`any_u128()`, arithmetic with overflow checks, shifts, comparisons, `as` casts to and from other integers, `ctlz`, `ilog2`/`ilog10` and their `checked_` forms | `signedbv_type2t(128)` / `unsignedbv_type2t(128)`; a constant is `high * 2^64 + value`, sign-extended for `i128` | supported (PR vrs/rust-int128) | `int128_*`, `ilog128_pass` | every operation is width-generic IREP2, so the checks match the narrower types (`int128_add_overflow_fail`, `int128_mul_overflow_fail`, `int128_shift_fail`, `int128_div_zero_fail`); a constant above 64 bits that the high word dropped would read SUCCESSFUL (`int128_const_high_fail`, `int128_signed_const_fail`); casts between a float and a 128-bit integer and a `match` arm with a value above 64 bits are rejected (`unsupported_float_u128`, `unsupported_switch_u128`), as are enum discriminants that do not fit in 64 bits |
+| `f16`, `f128` | none | rejected | | `unsupported Rust local type` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
 | float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified), `to_bits`/`from_bits`/`is_sign_negative` (a NaN's bits do not survive the SMT float sort) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
-| float `%` | none | rejected | `unsupported_float_rem` | `unsupported Rust floating-point remainder`: MIR's `%` is fmod, and `ieee_rem2t` is IEEE remainder |
+| float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
 | `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
 | `<<`, `>>` | `shl2t`, `ashr2t` (signed), `lshr2t` (unsigned) | supported | `shift_*`, `shift_right_overflow_fail` | amount is masked to `rhs mod BITS` as MIR defines; rustc's `rhs < BITS` assert precedes it |
@@ -84,9 +85,10 @@ limitations.
 | formatted panics: `panic!` with a literal or format arguments, `assert!(c, "...")`, `assert_eq!`/`assert_ne!` with a message, `unreachable!("...")` | `fmt::Arguments`, `fmt::rt::Argument`, arrays and references of them and `Option<fmt::Arguments>` are panic metadata, never declared; calls to their constructors (`Argument::new_display`, ..., `Arguments::new`, `Arguments::from_str`) are a `code_goto2t` to the call's target; `panic_fmt` and `assert_failed` with `Some(arguments)` lower to `code_assert2t(false)` + `code_assume2t(false)` whose message is the template rustc encodes for `Arguments::new` (read from its constant), each placeholder printed as `{}` | supported | `panic_format_*`, `panic_literal_fail`, `assert_eq_message_*`, `unsupported_format_print`, `unsupported_panic_metadata_use` | the format arguments are ordinary MIR evaluated before the call, so a panic among them comes first (`panic_format_argument_fail`); the `Display`/`Debug` impls are never lowered: natively they run only once the panic has begun, so a side effect of theirs that would stop the panic (`process::exit`, a loop) is over-approximated as the failure; a metadata local used by anything else is rejected, so `println!`, `format!` and other `fmt::Arguments` consumers stay rejected (`unsupported_format_print`); core bodies whose exported MIR inlines the `Argument` constructors are supported when the formatted message is a panic (`Ord::clamp`); an undecodable template is rejected (`unsupported Rust panic message`) |
 | `for` loops and `next()` over integer and `char` ranges (`a..b`, `a..=b`, `.rev()`, `Iterator::sum`); core bodies that test `ub_checks()` preconditions (`assert_unsafe_precondition!`) | core's `Range`/`RangeInclusive` MIR; `Operand::RuntimeChecks` becomes the `bool` constant the session gives it (UB and overflow checks on, contract checks off, as `rustc` decides for a debug build); a failed precondition's `panic_nounwind_fmt` is a `code_assert2t` + `code_assume2t` with core's message; `Adt` aggregates with a user type annotation (`RangeInclusive::new`) | supported | `range_*` | a violated precondition is reported, as in a debug build; safe code cannot reach one, so `range_ub_checks` pins the claims in the GOTO program. Plain BMC does not terminate on a range loop with a nondet bound (`--incremental-bmc` or `--k-induction`) |
 | `step_by` over integer ranges (`(a..b).step_by(n)` in a `for` loop or through `next`) | core's `StepBy` MIR; the `NonZero` it builds from the step is the `nonzero_new` statement sequence | supported (PR vrs/core-int-log-panic) | `range_step_by_*` | verified with `--incremental-bmc`, as the loop bound is symbolic; other adaptors over `NonZero` are untested |
-| `NonZero::new` on integers (`Option<NonZero<T>>` from a transmute of `T`) | a statement sequence: the `NonZero` wrapper structs built from the value, `Some` and `None` aggregates, `value != 0`, and a select between them | supported (PR vrs/core-int-log-panic) | `nonzero_new_*` | the transmute is the only way core builds the option from a value; any other transmute into `Option<NonZero<_>>` is rejected; 128-bit integers are not supported by the frontend |
-| `ctlz` and `ctlz_nonzero` intrinsics (`leading_zeros`, `ilog2`, `checked_ilog2`) on 8- to 64-bit integers, signed ones as their bit pattern | a nested select on `x >= 2^i` giving a `u32`; `ctlz_nonzero` first asserts `x != 0` (`ctlz_nonzero of zero`) | supported (PR vrs/core-int-log-panic) | `leading_zeros_*`, `ilog_pass`, `ilog2_bound_fail` | the select chain is exact (`w - 1 - i` for the highest set bit `i`, `w` for zero); `cttz`, `ctpop` and the 128-bit forms are still rejected |
-| `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail` | `u128` and `i128` are not supported by the frontend |
+| `NonZero::new` on integers (`Option<NonZero<T>>` from a transmute of `T`) | a statement sequence: the `NonZero` wrapper structs built from the value, `Some` and `None` aggregates, `value != 0`, and a select between them | supported (PR vrs/core-int-log-panic) | `nonzero_new_*` | the transmute is the only way core builds the option from a value; any other transmute into `Option<NonZero<_>>` is rejected |
+| `ctlz` and `ctlz_nonzero` intrinsics (`leading_zeros`, `ilog2`, `checked_ilog2`) on 8- to 128-bit integers, signed ones as their bit pattern | a nested select on `x >= 2^i` giving a `u32`; `ctlz_nonzero` first asserts `x != 0` (`ctlz_nonzero of zero`) | supported (PR vrs/core-int-log-panic) | `leading_zeros_*`, `ilog_pass`, `ilog2_bound_fail` | the select chain is exact (`w - 1 - i` for the highest set bit `i`, `w` for zero); `cttz` and `ctpop` are still rejected |
+| `ilog2`, `ilog10` and `checked_ilog*` on integers; core's `panic_for_nonpositive_argument` | the panic is `Op::Panic` with core's message (rustc exports no MIR for the function) | supported (PR vrs/core-int-log-panic) | `ilog_pass`, `ilog10_zero_panic_fail`, `ilog2_negative_panic_fail`  | `u128` and `i128` take the same path (`ilog128_pass`) |
+| `print!`, `println!`, `eprint!`, `eprintln!` with arguments of scalar, `&str` or reference-to-those type | `std::io::_print`/`_eprint` is a goto after the argument expressions run; output is not modelled | supported | `print_macros_*`, `unsupported_print_user_display` | user `Display`/`Debug` impls can panic or diverge, so any other argument type stays rejected (`unsupported_print_user_display` pins an assertion inside a `Display` impl); the check covers every `fmt::rt::Argument` the calling body builds, and `_print`'s panic on a failed stdout write is not modelled |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -1448,7 +1450,7 @@ changed line were each reported as disagreements.
   dispatcher recursive; symex unwinds it without bound even when the
   recursion is infeasible, so plain BMC runs out of memory. No wrong
   verdict results, but no verdict either.
-- 128-bit integers, `f16`, `f128` and float `%` are rejected. `char`
+- `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
   unsupported. `&str` ordering, `str` range slicing (`str_index_overflow_fail`
   and the char-boundary panics) `str` iteration helpers beyond `bytes` and `chars`
@@ -1511,7 +1513,8 @@ changed line were each reported as disagreements.
   result type mismatch.
 - A formatted panic reports its template with `{}` for each placeholder, not
   the formatted values; the `Display`/`Debug` impls are never lowered. Other
-  consumers of `fmt::Arguments` (`println!`, `format!`, `write!`) and core
+  consumers of `fmt::Arguments` (`format!`, `write!`, and `print!` family calls whose
+  arguments are not scalars, `&str` or references to them) and core
   bodies whose exported MIR inlines other `fmt::Argument` constructors
   are rejected.
 - `Box<T>` covers only sized `T` and the global allocator; `Box<dyn Trait>`
@@ -1580,3 +1583,81 @@ two `_fail` fixtures panic at the reported line with the same message), as do
 `dyn_pass`, `dyn_key_pass` and `box_dyn_pass`. Mutation: skipping the upcast
 closure makes all four `dyn_upcast_*` fixtures fail (`unreachable MIR block
 reached` in the dispatcher). Coverage unmeasured.
+## Float remainder increment (fmod)
+
+`%` on `f32` and `f64` lowers to `ieee_rem2t` moved by `|rhs|` toward the
+dividend's sign (`if2t`, `ieee_add2t`, `ieee_sub2t`; see the matrix row).
+Environment of this run: Z3 only (Bitwuzla's CaDiCaL download is blocked),
+LLVM 22, Kani not run. All 346 Rust fixtures pass under `--z3` (343 before,
+minus `unsupported_float_rem`, plus four). The four new ones agree with the
+native oracle: `float_rem_pass` 65536 runs (exhaustive over two `i8`, 90
+feasible), `float_rem_special_pass` 10031 runs, and the two `_fail` fixtures
+panic at the reported line with the same message. With plain `ieee_rem2t`
+(mutation) `float_rem_pass` FAILED and both `_fail` fixtures read
+SUCCESSFUL. A symbolic `fp.rem` is expensive under Z3: `float_rem_pass` is
+restricted to `|a| <= 7`, `|b| <= 3` (8 s); over all `i8` it did not finish
+in 500 s.
+
+Kani, same `oracle/adapt_kani.py` (Kani main checkout, 791 harnesses, 317
+dropped), Z3, 60 s and 6 GB, 3 and 2 at a time; master `52c4cd1d1` against
+this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 155 (19.6%) | 155 (19.6%) |
+| verdict differs | 10 (1.3%) | 10 (1.3%) |
+| resource-limited | 7 (0.9%) | 9 (1.1%) |
+| rejected by the frontend | 114 (14.4%) | 112 (14.2%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+The two `FloatingPoint/float_remainder.rs` harnesses (`check_f32_rem`,
+`check_f64_rem`, fully symbolic `i8` operands) moved from the frontend to
+resource-limited: they are translated but Z3 does not finish in 60 s. No
+harness gained a match.
+
+Frontend rejections on master (114) by the first message: calls into std
+float methods (`exp`, `ln`, ...) 18, `alloc` macro code (`derive(Debug)`,
+`vec!`) 13, `println!` 5, `Vec` methods 7, unsize coercions 7, `powf`/`powi`
+3, raw pointer `wrapping_add` 3, 128-bit integers 4, the rest 1-2 each. These
+are the stopping messages of the first rejected construct, not a per-feature
+count.
+
+## Print macros increment
+
+`print!`, `println!`, `eprint!` and `eprintln!` lower `std::io::_print` and
+`_eprint` to a goto when the calling body builds `fmt::rt::Argument`s only for
+`bool`, `char`, integers, floats, `str` and references to them. The argument
+expressions still run, so their side effects and overflow checks remain
+(`print_macros_side_effect_fail`, `print_macros_overflow_fail`). Any other
+argument type (user `Display`/`Debug`, derived `Debug`, `{:?}` of arrays) keeps
+the `unsupported Rust call` diagnostic.
+
+Kani measured with `oracle/adapt_kani.py` (791 harnesses, Z3, 40 s, 3 GB, 2 at a
+time; Kani main shallow clone of 2026-12-15; 4 more harnesses than the 724 of
+the earlier measurement because the clone moved), master `a75dedafa` against
+this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 155 (19.6%) | 158 (20.0%) |
+| verdict differs | 10 (1.3%) | 10 (1.3%) |
+| resource-limited | 7 (0.9%) | 7 (0.9%) |
+| rejected by the frontend | 114 (14.4%) | 111 (14.0%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+The gain is `Print/{main,no_semicolon,side_effects}`. `Print/arg_not_moved`
+needs `#[derive(Debug)]`. Frontend rejections on master by callee or type
+(callees printed in a scratch driver build): `Vec::new` 11, `io::_print` 5,
+`vec::from_elem` 4, `ToString::to_string` 3, `From::from` 3, `fmt::format` 2,
+std float methods (`sin`, `cos`, `exp`, `log`) 18, unsize coercions 7 (`Rc`,
+tuple tails, `dyn` upcast), `Box<MaybeUninit<[T; N]>>` 5, `Box<dyn FnOnce>` 4,
+`Rc`/`Arc`/`Box<dyn Error>` 5. `Vec` (alloc) is the largest single construct;
+dyn upcast and `Box<dyn FnOnce>` are the smaller next candidates.
+
+Environment of this run: Z3 only (Bitwuzla's download is blocked), LLVM 18,
+Kani not run, coverage unmeasured. All 347 Rust fixtures pass under `--z3`;
+the four new `print_macros_*` fixtures agree with the native oracle (512
+exhaustive runs for the passing one; each failing one panics at the reported
+line with the same message). Mutation checks: removing the argument-type check
+makes `unsupported_print_user_display` verify SUCCESSFUL (the assertion inside
+`Display::fmt` is skipped); rejecting `_print` fails all four `print_macros_*`.
