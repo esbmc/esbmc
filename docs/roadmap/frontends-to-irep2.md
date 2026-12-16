@@ -6640,4 +6640,15 @@ Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 363 `r
 `attr_tuple_arith_elements` run past a 60 s limit (the slot falls back to the pointer path); inverting the bool test
 fails `github_10130_str_param_boolop_refused`, `github_9447_str_boolop`, `github_9447_str_boolop_fail` and
 `optional_int_truthy_eq`, so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
+## 194. The lambda narrowing and list bool-slot tests read the IREP2 type (2026-12-16)
+
+`python_lambda::narrowed_parameter_types` (a signed-int argument passed to a float parameter) and
+`python_list::build_element_replacement` (the bool test that keeps a bool slot typed as a bool) now read
+`is_signedbv_type`, `is_floatbv_type` and `is_bool_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type
+migrates as the empty type and fails every test, as the legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla or cvc5): unit tests 1063/1063; the 241 `regression/python` tests matching
+`lambda|list_set|list_assign|setitem|bool` pass. Mutation checks: negating the signed-int test and the bool test fails 13
+of them (`github_10668_lambda_*`, `github_10671_lambda_*`, `github_10672_lambda_split*`, `github_10558_lambda_*`,
+`github_10542_bool_slot{,_fail}`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
 `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).

@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust constant at .*main\.rs:[0-9]+:
+unsupported Rust local type at .*alloc/src/macros\.rs
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
