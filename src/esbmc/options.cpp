@@ -360,10 +360,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Model inter-contract function calls within a bounded system"},
     {"reentry-check",
      NULL,
-     "Detect reentrancy behavior during contract execution"},
-    {"negating-property",
-     boost::program_options::value<std::string>()->value_name("fname"),
-     "Convert the assert(cond) to assert(!cond)"}}},
+     "Detect reentrancy behavior during contract execution"}}},
 #endif
   {"Architecture",
    {
@@ -1209,6 +1206,9 @@ const struct group_opt_templ all_cmd_options[] = {
      {"cov-report-json",
       NULL,
       "Output coverage report as JSON file (cov-report.json)"},
+     {"negating-property",
+      boost::program_options::value<std::string>()->value_name("fname"),
+      "Convert the assert(cond) to assert(!cond)"},
    }},
   {"Miscellaneous options",
    {{"memlimit",
