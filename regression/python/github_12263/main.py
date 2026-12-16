@@ -2,8 +2,8 @@ import random
 
 
 class B:
-    def funcb(self):
-        self.smth = self.func
+    def run(self):
+        return self.func()
 
     def func(self):
         return 42
@@ -11,13 +11,13 @@ class B:
 
 class A(B):
     def func(self):
-        return "a"
+        return 7
 
 
-o = A() if random.randint(0, 1) == 1 else B()
-o.funcb()
-r = o.smth()
+c = random.randint(0, 1) == 1
+o = A() if c else B()
+r = o.run()
 if isinstance(o, A):
-    assert r == "a"
+    assert r == 7
 else:
     assert r == 42

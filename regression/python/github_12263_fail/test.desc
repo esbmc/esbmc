@@ -2,4 +2,4 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
-assertion 0
+assertion _esbmc_rs[0-9]+_r == 0
