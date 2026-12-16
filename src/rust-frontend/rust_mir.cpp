@@ -302,6 +302,7 @@ private:
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
   void unmodelled(const rust_statementt &object, const char *what);
+  void allocation(const rust_terminatort &object);
 };
 
 type2tc convertert::type(rust_typet kind) const
@@ -445,6 +446,16 @@ rust_typet convertert::kind(size_t type) const
   return mir.types.data[type].kind;
 }
 
+// The driver reads and writes a fieldless enum's discriminant (an
+// `Alignment`) as field 0 of the enum.
+bool has_field(const rust_type_infot &info, bool downcast, uint32_t field)
+{
+  if (downcast)
+    return info.kind == rust_typet::enum_;
+  return is_aggregate(info.kind) ||
+         (info.kind == rust_typet::enum_ && field == 0);
+}
+
 // Applies the projection of a local operand: a dereference, a field or an
 // array or slice element. rustc asserts that a dynamic index is in bounds
 // before the access, and checks a slice's length before a slice pattern reads
@@ -475,13 +486,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
     case rust_projection_kindt::downcast:
     {
       const bool downcast = element.kind == rust_projection_kindt::downcast;
-      // The driver reads and writes a fieldless enum's discriminant (an
-      // `Alignment`) as field 0 of the enum.
-      const bool discriminant =
-        info.kind == rust_typet::enum_ && !downcast && element.value == 0;
-      if (
-        downcast ? info.kind != rust_typet::enum_
-                 : !is_aggregate(info.kind) && !discriminant)
+      if (!has_field(info, downcast, element.value))
         invalid("field of a non-aggregate");
       const size_t field =
         index(size_t(element.value) + downcast, info.fields.size);
@@ -1169,18 +1174,10 @@ expr2tc saturation(rust_opt op, const expr2tc &rhs, bool is_signed)
 
 void convertert::statement(const rust_statementt &object)
 {
-  if (
-    object.op == rust_opt::write_bytes ||
-    object.op == rust_opt::copy_nonoverlapping)
+  switch (object.op)
   {
-    unmodelled(
-      object,
-      object.op == rust_opt::write_bytes ? "write_bytes"
-                                         : "copy_nonoverlapping");
-    return;
-  }
   // `intrinsics::assume`: a false condition is undefined behaviour.
-  if (object.op == rust_opt::assume)
+  case rust_opt::assume:
   {
     const auto [condition, condition_kind] = operand(object.lhs);
     if (condition_kind != rust_typet::boolean)
@@ -1190,6 +1187,15 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_assert2tc(condition, check));
     body.push_back(code_assume2tc(condition, location(object.line)));
     return;
+  }
+  case rust_opt::write_bytes:
+    unmodelled(object, "write_bytes");
+    return;
+  case rust_opt::copy_nonoverlapping:
+    unmodelled(object, "copy_nonoverlapping");
+    return;
+  default:
+    break;
   }
   const auto [dst, dst_type] = place(object.dst);
   const rust_typet dst_kind = kind(dst_type);
@@ -1395,44 +1401,11 @@ void convertert::terminator(const rust_terminatort &object)
       code_assign2tc(dereference2tc(value->type, pointer), value, loc));
     break;
   }
-  // Allocation by the global allocator never fails here, as for a box.
   case rust_opt::alloc:
   case rust_opt::alloc_zeroed:
   case rust_opt::realloc:
-  {
-    const expr2tc pointer = place(object.dst).first;
-    if (!is_pointer_type(pointer->type))
-      invalid("allocation into a non-pointer");
-    const auto loc = location(object.line);
-    const expr2tc size = operand(object.arg).first;
-    std::vector<expr2tc> arguments;
-    std::string name = "malloc";
-    if (op == rust_opt::alloc_zeroed)
-    {
-      rust_statementt zeroed{};
-      zeroed.line = object.line;
-      unmodelled(zeroed, "zeroed allocation");
-      break;
-    }
-    if (op == rust_opt::realloc)
-    {
-      validate_slice(object.args);
-      if (object.args.size != 1)
-        invalid("realloc takes a pointer and a size");
-      name = "realloc";
-      arguments.push_back(size);
-      arguments.push_back(operand(object.args.data[0]).first);
-    }
-    else
-      arguments.push_back(size);
-    if (arguments.back()->type != size_type2())
-      invalid("allocation size");
-    body.push_back(code_function_call2tc(
-      pointer, allocation_function(name), arguments, loc));
-    body.push_back(code_assume2tc(
-      notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+    allocation(object);
     break;
-  }
   // The driver frees only the pointer a box holds.
   case rust_opt::free_:
     body.push_back(
@@ -1452,6 +1425,42 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+// Allocation by the global allocator never fails here, as for a box.
+void convertert::allocation(const rust_terminatort &object)
+{
+  const expr2tc pointer = place(object.dst).first;
+  if (!is_pointer_type(pointer->type))
+    invalid("allocation into a non-pointer");
+  const auto loc = location(object.line);
+  const expr2tc size = operand(object.arg).first;
+  std::vector<expr2tc> arguments;
+  std::string name = "malloc";
+  if (object.op == rust_opt::alloc_zeroed)
+  {
+    rust_statementt zeroed{};
+    zeroed.line = object.line;
+    unmodelled(zeroed, "zeroed allocation");
+    return;
+  }
+  if (object.op == rust_opt::realloc)
+  {
+    validate_slice(object.args);
+    if (object.args.size != 1)
+      invalid("realloc takes a pointer and a size");
+    name = "realloc";
+    arguments.push_back(size);
+    arguments.push_back(operand(object.args.data[0]).first);
+  }
+  else
+    arguments.push_back(size);
+  if (arguments.back()->type != size_type2())
+    invalid("allocation size");
+  body.push_back(
+    code_function_call2tc(pointer, allocation_function(name), arguments, loc));
+  body.push_back(code_assume2tc(
+    notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
 }
 
 // core's slice_index_fail(start, end, len) panics with the message of the
