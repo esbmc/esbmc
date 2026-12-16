@@ -778,6 +778,30 @@ fn panic_metadata(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
         _ => false,
     }
 }
+// Whether every `fmt::rt::Argument` the body builds formats a type whose
+// `Display` and `Debug` impls neither panic nor diverge.
+fn plain_format_arguments<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> bool {
+    fn plain(t: Ty<'_>) -> bool {
+        match t.kind() {
+            ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Str => true,
+            ty::Ref(_, inner, _) => plain(*inner),
+            _ => false,
+        }
+    }
+    body.basic_blocks.iter().all(|block| {
+        let TerminatorKind::Call { func, .. } = &block.terminator().kind else {
+            return true;
+        };
+        let &ty::FnDef(id, args) = func.ty(&body.local_decls, tcx).kind() else {
+            return true;
+        };
+        let builds_argument = tcx.impl_of_assoc(id).is_some_and(|i| {
+            matches!(tcx.type_of(i).instantiate_identity().skip_normalization().kind(),
+                ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::FormatArgument))
+        });
+        !builds_argument || args.types().next().is_some_and(plain)
+    })
+}
 // The `&dyn Debug` that `Result::unwrap` and `expect` pass to core's
 // `unwrap_failed`, which only formats it into the panic message.
 fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
@@ -1881,15 +1905,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
             }
-            // MIR's float `%` is fmod, which no IREP2 operator computes.
-            Rvalue::BinaryOp(BinOp::Rem, pair)
-                if pair
-                    .0
-                    .ty(&self.body.local_decls, self.tcx)
-                    .is_floating_point() =>
-            {
-                return self.fail(span, "floating-point remainder");
-            }
             Rvalue::BinaryOp(op, pair) => {
                 s.op = match op {
                     BinOp::Add => Op::Add,
@@ -2814,6 +2829,22 @@ fn lower<'tcx>(
                             .temp(tcx.types.usize, 0)
                             .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
                         call_args.push(ctx.slot(index, vec![]));
+                        t.target = target.as_usize();
+                    }
+                    // Output is not modelled. Formatting a scalar or string
+                    // argument cannot panic or change state, unlike a user
+                    // `Display` or `Debug` impl.
+                    ("std", "std::io::_print" | "std::io::_eprint", [arguments], Some(target)) => {
+                        let Operand::Move(p) = &arguments.node else {
+                            return ctx.fail(term.source_info.span, "call");
+                        };
+                        let formatted = p.projection.is_empty()
+                            && ctx.locals[p.local.as_usize()].0 == METADATA
+                            && metadata[p.local.as_usize()].is_some();
+                        if !formatted || !plain_format_arguments(tcx, body) {
+                            return ctx.fail(term.source_info.span, "call");
+                        }
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {

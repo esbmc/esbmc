@@ -864,6 +864,26 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
   case rust_opt::div:
     return {ieee_div2tc(t, lhs, rhs, rm), kind};
   case rust_opt::rem:
+  {
+    // Rust's % is fmod (the sign of the dividend), IEEE remainder rounds the
+    // quotient to nearest. Where the two signs differ, the fmod result is
+    // the remainder moved by |rhs| toward the dividend's sign, which is
+    // exact because fmod is.
+    const expr2tc zero = float_constant(t, 0);
+    const expr2tc r = ieee_rem2tc(t, lhs, rhs, rm);
+    const expr2tc abs_rhs =
+      if2tc(t, lessthan2tc(rhs, zero), ieee_sub2tc(t, zero, rhs, rm), rhs);
+    const expr2tc up = and2tc(greaterthan2tc(lhs, zero), lessthan2tc(r, zero));
+    const expr2tc down =
+      and2tc(lessthan2tc(lhs, zero), greaterthan2tc(r, zero));
+    return {
+      if2tc(
+        t,
+        up,
+        ieee_add2tc(t, r, abs_rhs, rm),
+        if2tc(t, down, ieee_sub2tc(t, r, abs_rhs, rm), r)),
+      kind};
+  }
   case rust_opt::bitand_:
   case rust_opt::bitor_:
   case rust_opt::bitxor_:
