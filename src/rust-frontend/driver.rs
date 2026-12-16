@@ -133,6 +133,12 @@ enum Op {
     Ctlz = 58,
     CtlzNonzero = 59,
     DynUpcast = 60,
+    Alloc = 61,
+    Realloc = 62,
+    Ctpop = 63,
+    AllocZeroed = 64,
+    WriteBytes = 65,
+    CopyNonOverlapping = 66,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -687,12 +693,29 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                 "core" => true,
                 "std" => float_method(),
                 // `Box<F>`'s `Fn` and `FnMut` impls call F's through the box.
-                "alloc" => tcx
-                    .trait_item_of(def)
-                    .and_then(|m| tcx.trait_of_assoc(m))
-                    .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t)),
+                "alloc" => {
+                    tcx.trait_item_of(def)
+                        .and_then(|m| tcx.trait_of_assoc(m))
+                        .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
+                        || vec_method(tcx, def)
+                }
                 _ => false,
             })
+}
+// A method of `Vec` or of the `RawVec` it holds. Their bodies are field reads
+// and pointer casts, except the growth and the free that the driver replaces.
+fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.impl_of_assoc(def).is_some_and(|i| {
+        let self_ty = tcx.type_of(i).instantiate_identity().skip_normalization();
+        let ty::Adt(adt, _) = self_ty.kind() else {
+            return false;
+        };
+        tcx.crate_name(adt.did().krate).as_str() == "alloc"
+            && matches!(
+                tcx.item_name(adt.did()).as_str(),
+                "Vec" | "RawVec" | "RawVecInner" | "Global"
+            )
+    })
 }
 // From a `Box<T>` to the raw pointer it holds: `Box.0: Unique`,
 // `Unique.pointer: NonNull`, `NonNull.pointer`.
@@ -1122,6 +1145,26 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if t.is_fn_ptr() || t.is_raw_ptr() || matches!(t.kind(), ty::Pat(..)) {
             return None;
         }
+        // A niche type such as core's `UsizeNoHighBit` is a struct of one
+        // pattern-typed integer, which rustc keeps as a bare scalar.
+        let niche = match t.kind() {
+            ty::Adt(def, args) if def.is_struct() => match &def.non_enum_variant().fields.raw[..] {
+                [field] => match field.ty(self.tcx, args).kind() {
+                    ty::Pat(base, _) => Some(*base),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(base) = niche {
+            let operands: Box<[FfiOperand]> = Box::new([self.materialize(value, base)?]);
+            let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
+            let mut pending = self.pending.borrow_mut();
+            pending.last_mut().unwrap().operands = Slice::from_slice(&operands);
+            self.arena.borrow_mut().operands.push(operands);
+            return Some(temp);
+        }
         // A closure constant captures nothing.
         if t.is_closure() {
             return self.build(t, 0, Op::Aggregate, FfiOperand::default());
@@ -1321,6 +1364,32 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     // The place an operand reads; a tuple or closure constant is first built
     // into a fresh local.
+    // A pointer that is valid for no access but is non-null and aligned.
+    // ESBMC has no integer-to-pointer cast, so it points at a static of the
+    // pointee's type that nothing else touches.
+    fn dangling(&self, pointee: Ty<'tcx>, dst: FfiOperand) -> Result<Statement, String> {
+        let Some(object) = self.temp(pointee, 1) else {
+            return self.fail(self.body.span, "dangling pointer");
+        };
+        Ok(Statement {
+            op: Op::Ref,
+            dst,
+            lhs: self.slot(object, vec![]),
+            ..Default::default()
+        })
+    }
+    // The raw pointer of a `NonNull` operand, which MIR passes where an
+    // allocator symbol takes a `*mut u8`, or the operand itself.
+    fn raw_pointer(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
+        let non_null = matches!(op.ty(&self.body.local_decls, self.tcx).kind(),
+            ty::Adt(def, _) if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()));
+        if !non_null {
+            return self.operand(op);
+        }
+        let (local, mut projection) = self.operand_place(op)?;
+        projection.push(Projection::Field(0));
+        Ok(self.slot(local, projection))
+    }
     fn operand_place(&self, op: &Operand<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         match op {
             Operand::Copy(p) | Operand::Move(p) => self.place(*p),
@@ -1759,6 +1828,46 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     projection.extend(std::iter::repeat_n(Projection::Field(0), depth));
                     s.lhs = self.slot(id, projection);
                 }
+            }
+            // `Layout::align`: an `Alignment` is a fieldless enum whose
+            // discriminants are the alignments themselves.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if *to == self.tcx.types.usize
+                    && matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
+                        ty::Adt(def, _) if self.tcx.item_name(def.did()).as_str() == "Alignment") =>
+            {
+                let (id, mut projection) = self.operand_place(o)?;
+                projection.extend([Projection::Field(0), Projection::Field(0)]);
+                s.op = Op::Use;
+                s.lhs = self.slot(id, projection);
+            }
+            // `Alignment::new_unchecked`, after its precondition check that
+            // the value is a power of two: the discriminant is the value.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize
+                    && matches!(to.kind(),
+                        ty::Adt(def, _) if self.tcx.item_name(def.did()).as_str() == "Alignment") =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                projection.extend([Projection::Field(0), Projection::Field(0)]);
+                s.dst = self.slot(id, projection);
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
+            // `NonNull::dangling` and `Layout::dangling_ptr` inlined: an
+            // `Alignment` transmuted to a `NonNull` or a thin raw pointer.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if matches!(o.ty(&self.body.local_decls, self.tcx).kind(),
+                    ty::Adt(def, _) if self.tcx.item_name(def.did()).as_str() == "Alignment")
+                    && (thin_pointer(self.tcx, *to)
+                        || matches!(to.kind(), ty::Adt(def, _)
+                            if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))) =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                if !to.is_raw_ptr() {
+                    projection.push(Projection::Field(0));
+                }
+                return self.dangling(self.tcx.types.u8, self.slot(id, projection));
             }
             // `NonNull::from_ref` after erasing the pointee: a thin raw
             // pointer becomes the `NonNull`'s own pointer field, cast to
@@ -2482,6 +2591,20 @@ fn lower<'tcx>(
                 // A derived `PartialEq` on an enum assumes its discriminant
                 // is in range; the C++ side checks it first.
                 StatementKind::Intrinsic(intrinsic) => {
+                    if let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**intrinsic {
+                        let operands: Box<[FfiOperand]> = Box::new([ctx.operand(&copy.count)?]);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::CopyNonOverlapping,
+                            line,
+                            lhs: ctx.operand(&copy.src)?,
+                            rhs: ctx.operand(&copy.dst)?,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        });
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        continue;
+                    }
                     let NonDivergingIntrinsic::Assume(condition) = &**intrinsic else {
                         return ctx.fail(s.source_info.span, "statement");
                     };
@@ -3024,6 +3147,12 @@ fn lower<'tcx>(
                                 };
                                 (op, ctx.operand(&arg.node)?, unit)
                             }
+                            ("ctpop", [arg])
+                                if arg.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                (Op::Ctpop, ctx.operand(&arg.node)?, unit)
+                            }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
                             }
@@ -3036,6 +3165,16 @@ fn lower<'tcx>(
                                 if thin_pointer(tcx, a.node.ty(&body.local_decls, tcx)) =>
                             {
                                 (Op::OffsetFrom, ctx.operand(&a.node)?, ctx.operand(&b.node)?)
+                            }
+                            ("write_bytes", [pointer, value, count])
+                                if thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx)) =>
+                            {
+                                operands = Box::new([ctx.operand(&count.node)?]);
+                                (
+                                    Op::WriteBytes,
+                                    ctx.operand(&pointer.node)?,
+                                    ctx.operand(&value.node)?,
+                                )
                             }
                             ("saturating_add", [a, b]) => (
                                 Op::SaturatingAdd,
@@ -3123,6 +3262,86 @@ fn lower<'tcx>(
                         t.arg = ctx.slot(local, projection);
                         t.target = target.as_usize();
                     }
+                    // The allocation models below never fail, so the only
+                    // error left to report is a capacity overflow.
+                    ("alloc", "alloc::raw_vec::handle_error", [_], None) => {
+                        t.op = Op::Panic;
+                        message = "capacity overflow".into();
+                    }
+                    // The global allocator's symbols, which `alloc::alloc`
+                    // inlines. The C++ side models them as `malloc`, `realloc`
+                    // and `free` and assumes allocation succeeds, as it does
+                    // for `Box::new`.
+                    ("alloc", _, [size, _], Some(target))
+                        if tcx.item_name(id).as_str() == "__rust_alloc" =>
+                    {
+                        t.op = Op::Alloc;
+                        t.dst = ctx.local(*destination)?;
+                        t.arg = ctx.operand(&size.node)?;
+                        t.target = target.as_usize();
+                    }
+                    ("alloc", _, [size, _], Some(target))
+                        if tcx.item_name(id).as_str() == "__rust_alloc_zeroed" =>
+                    {
+                        t.op = Op::AllocZeroed;
+                        t.dst = ctx.local(*destination)?;
+                        t.arg = ctx.operand(&size.node)?;
+                        t.target = target.as_usize();
+                    }
+                    ("alloc", _, [pointer, _, _, size], Some(target))
+                        if tcx.item_name(id).as_str() == "__rust_realloc" =>
+                    {
+                        t.op = Op::Realloc;
+                        t.dst = ctx.local(*destination)?;
+                        t.arg = ctx.raw_pointer(&pointer.node)?;
+                        call_args.push(ctx.operand(&size.node)?);
+                        t.target = target.as_usize();
+                    }
+                    ("alloc", _, [pointer, _, _], Some(target))
+                        if tcx.item_name(id).as_str() == "__rust_dealloc" =>
+                    {
+                        t.op = Op::Free;
+                        t.arg = ctx.raw_pointer(&pointer.node)?;
+                        t.target = target.as_usize();
+                    }
+                    ("alloc", _, [], Some(target))
+                        if tcx.item_name(id).as_str() == "__rust_no_alloc_shim_is_unstable_v2" =>
+                    {
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // Dropping values without drop glue does nothing.
+                    (_, _, [_], Some(target))
+                        if tcx.is_lang_item(id, LangItem::DropInPlace)
+                            && matches!(
+                                ty::Instance::resolve_drop_in_place(
+                                    tcx,
+                                    fn_args.type_at(0)
+                                )
+                                .def,
+                                ty::InstanceKind::DropGlue(_, None)
+                            ) =>
+                    {
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `NonNull::dangling` not inlined.
+                    ("core", _, [], Some(target))
+                        if tcx.item_name(id).as_str() == "dangling"
+                            && tcx.impl_of_assoc(id).is_some_and(|i| {
+                                matches!(tcx.type_of(i).skip_binder().kind(),
+                                    ty::Adt(def, _) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+                            }) =>
+                    {
+                        let (dst, mut projection) = ctx.place(*destination)?;
+                        projection.push(Projection::Field(0));
+                        let pointee = fn_args.type_at(0);
+                        let dangling = ctx.dangling(pointee, ctx.slot(dst, projection))?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement { line, ..dangling });
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
                     // Not exported as MIR; its body panics with this message.
                     ("core", _, [], None)
                         if tcx.def_path(id).to_string_no_crate_verbose()
@@ -3154,7 +3373,7 @@ fn lower<'tcx>(
                         call_args.push(ctx.operand(&end.node)?);
                         call_args.push(ctx.operand(&len.node)?);
                     }
-                    ("core", "core::panicking::panic", [arg], None) => {
+                    ("core", "core::panicking::panic" | "core::panicking::panic_nounwind", [arg], None) => {
                         let Some(text) = ctx.constant_str(&arg.node) else {
                             return ctx.fail(term.source_info.span, "panic message");
                         };
