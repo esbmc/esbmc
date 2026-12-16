@@ -115,7 +115,9 @@ single-lane loads and stores (`vld1q_lane_s32`, `vst1q_lane_s32`), the scalar
 conversions (`vcvts_s32_f32`) and `vcvtx`, has no model: ESBMC warns
 `no body for function __builtin_neon_...`, the call returns a nondeterministic
 value, and it writes no memory, so an assertion on what an unmodelled store
-should have written can be reported as holding.
+should have written can be reported as holding. `--havoc-undefined-functions`
+makes such a call write a nondeterministic value to each object its non-const
+pointer arguments may point to.
 
 These C library functions gained operational models, so a call reads and
 writes memory and returns the value the standard specifies rather than a

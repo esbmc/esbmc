@@ -140,7 +140,67 @@ bool recursion_has_no_base_case(
 
   return true; // every exit path passes through the recursive self-call
 }
+
+// Whether parameter @p i of the function @p symbol points to const, which a
+// body may not write through (C11 6.7.3p6).
+bool points_to_const(const symbolt *symbol, size_t i)
+{
+  if (!symbol || !symbol->get_type().is_code())
+    return false;
+  const code_typet::argumentst &params =
+    to_code_type(symbol->get_type()).arguments();
+  return i < params.size() && params[i].type().subtype().cmt_constant();
+}
 } // namespace
+
+void goto_symext::havoc_bodyless_call_writes(
+  const code_function_call2t &call,
+  const irep_idt &identifier)
+{
+  const std::string name = get_pretty_name(identifier.as_string());
+  if (!options.get_bool_option("havoc-undefined-functions"))
+  {
+    log_warning(
+      "no body for function {}, so its writes to memory are not modelled",
+      name);
+    return;
+  }
+  log_warning("no body for function {}", name);
+  if (cur_state->guard.is_false())
+    return;
+
+  // The call is not a dereference: a NULL or invalid argument reaches no
+  // object and is not reported.
+  const symbolt *symbol = ns.lookup(identifier);
+  std::vector<write_targett> targets;
+  for (size_t i = 0; i < call.operands.size(); ++i)
+  {
+    const expr2tc &arg = call.operands[i];
+    if (is_nil_expr(arg) || !is_pointer_type(arg) || points_to_const(symbol, i))
+      continue;
+    internal_deref_items.clear();
+    expr2tc deref = dereference2tc(get_empty_type(), arg);
+    dereference(deref, dereferencet::INTERNAL, true);
+    collect_write_targets(cur_state->guard, targets);
+  }
+
+  for (const write_targett &target : targets)
+  {
+    // A string literal, a function or a const static is not written.
+    if (
+      !is_symbol2t(target.object) || is_code_type(target.object->type) ||
+      dereferencet::is_read_only(target.object, ns))
+      continue;
+    symex_assign(
+      code_assign2tc(target.object, gen_nondet(target.object->type)),
+      false,
+      target.guard);
+    // The online interval domain sees only the call's result.
+    if (interval_domain_state)
+      interval_domain_state->havoc_rec(
+        symbol2tc(get_empty_type(), to_symbol2t(target.object).thename));
+  }
+}
 
 void goto_symext::recursion_bound(
   const goto_functiont &goto_function,
@@ -630,8 +690,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
 
   if (!goto_function.body_available)
   {
-    log_warning(
-      "no body for function {}", get_pretty_name(identifier.as_string()));
+    havoc_bodyless_call_writes(call, identifier);
 
     /*
      * For unknown functions, iterate over its arguments and check the pointers
