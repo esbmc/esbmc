@@ -134,6 +134,11 @@ enum Op {
     Ctlz = 58,
     CtlzNonzero = 59,
     DynUpcast = 60,
+    Ctpop = 61,
+    Bswap = 62,
+    Bitreverse = 63,
+    RotateLeft = 64,
+    RotateRight = 65,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2859,8 +2864,9 @@ fn lower<'tcx>(
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 // `unsafe` in the crate may call only what is lowered with its
-                // safety condition checked: `NonZero::new_unchecked`
-                // and `hint::assert_unchecked` assert theirs, and a callee in
+                // safety condition checked: `NonZero::new_unchecked`,
+                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
+                // and `unchecked_mul` methods assert theirs, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -2871,7 +2877,11 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
-                        "new_unchecked" | "assert_unchecked"
+                        "new_unchecked"
+                            | "assert_unchecked"
+                            | "unchecked_add"
+                            | "unchecked_sub"
+                            | "unchecked_mul"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3096,6 +3106,30 @@ fn lower<'tcx>(
                                     Op::CtlzNonzero
                                 };
                                 (op, ctx.operand(&arg.node)?, unit)
+                            }
+                            // The bit pattern of a signed operand is its unsigned
+                            // counterpart's.
+                            ("ctpop" | "bswap" | "bitreverse", [arg])
+                                if arg.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = match name.as_str() {
+                                    "ctpop" => Op::Ctpop,
+                                    "bswap" => Op::Bswap,
+                                    _ => Op::Bitreverse,
+                                };
+                                (op, ctx.operand(&arg.node)?, unit)
+                            }
+                            ("rotate_left" | "rotate_right", [x, n])
+                                if x.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(x.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = if name.as_str() == "rotate_left" {
+                                    Op::RotateLeft
+                                } else {
+                                    Op::RotateRight
+                                };
+                                (op, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
@@ -3336,7 +3370,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];
