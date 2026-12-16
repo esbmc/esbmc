@@ -117,6 +117,7 @@ std::string pthread_counterpart(const std::string &name)
   static const std::map<std::string, std::string> counterparts{
     {"thrd_create", "pthread_create"},
     {"thrd_join", "pthread_join"},
+    {"thrd_detach", "pthread_detach"},
     {"thrd_exit", "pthread_exit"},
     {"thrd_yield", "__ESBMC_yield"},
     {"thrd_sleep", "__ESBMC_yield"},
@@ -530,7 +531,7 @@ private:
     // The model returns ESRCH for a thread that has ended, which it reads
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
-      return reject("using the result of pthread_detach");
+      return reject("using the result of " + callee_name(call));
     // The model's key count is renamed in symex's thread order, so a thread
     // that symex runs first would not see another thread's key.
     if (name == "pthread_key_create" && !in_main)

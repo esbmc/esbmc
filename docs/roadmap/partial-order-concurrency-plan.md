@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-15):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-16):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -10,7 +10,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
-`sem_getvalue`, cleanup handlers,
+`sem_getvalue`, cleanup handlers, `thrd_detach`,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -52,7 +52,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-15.
+**Last updated:** 2026-12-16.
 
 ## 1. Goal
 
@@ -570,7 +570,9 @@ The C11 `<threads.h>` calls are accepted where their operational model
 (`c2goto/library/threads_lib.c`) calls a pthread function that is:
 `thrd_create`, `thrd_join`, `thrd_exit`, `thrd_yield`, `thrd_sleep`, the
 `mtx_*` and `cnd_*` calls, and `call_once`, `mtx_recursive` included
-(`partial_order_c11_*`, `partial_order_reject_c11_*`). `--deadlock-check`
+(`partial_order_c11_*`, `partial_order_reject_c11_*`). `thrd_detach` runs
+`pthread_detach`'s model, and its result is rejected as that call's is
+(`partial_order_c11_detach*`, `partial_order_reject_c11_detach_result`). `--deadlock-check`
 accepts them too, since symex turns the model's `pthread_mutex_lock` and
 `pthread_join` into events whatever the frontend renames them to, but
 rejects `mtx_timedlock`, whose model may wait forever where the call would
