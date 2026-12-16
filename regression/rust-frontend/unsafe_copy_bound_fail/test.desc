@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 4 function .*copy_nonoverlapping::<u8>
+  copy_nonoverlapping of more than 64 elements is not modelled
+^VERIFICATION FAILED$

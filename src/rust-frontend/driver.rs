@@ -704,6 +704,8 @@ struct Lower<'a, 'tcx> {
     entry: Option<rustc_span::Span>,
     // The crate wrote `unsafe` in this body, so its operations are restricted.
     user_unsafe: bool,
+    // The crate calls this core function itself, not through other core code.
+    called_by_crate: bool,
     // The crate has `unsafe` code, which may dereference a raw pointer to a
     // local after its scope ends: storage statements are lowered.
     track_storage: bool,
@@ -2736,7 +2738,7 @@ fn lower<'tcx>(
     ids: &mut Instances<'tcx>,
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
-    let (instance, _, entry) = ids[index];
+    let (instance, caller, entry) = ids[index];
     let env = ty::TypingEnv::fully_monomorphized();
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
@@ -2825,6 +2827,7 @@ fn lower<'tcx>(
         pending: Default::default(),
         entry,
         user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
+        called_by_crate: index != 0 && ids[caller].0.def_id().is_local(),
         track_storage: entry.is_none()
             && tcx
                 .hir_body_owners()
@@ -2891,7 +2894,14 @@ fn lower<'tcx>(
                 // is in range; the C++ side checks it first.
                 StatementKind::Intrinsic(intrinsic) => {
                     if let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**intrinsic {
-                        let operands: Box<[FfiOperand]> = Box::new([ctx.operand(&copy.count)?]);
+                        let mut operands = vec![ctx.operand(&copy.count)?];
+                        if ctx.called_by_crate {
+                            let index = ctx
+                                .temp(tcx.types.usize, 0)
+                                .map_or_else(|| ctx.fail(s.source_info.span, "statement"), Ok)?;
+                            operands.push(ctx.slot(index, vec![]));
+                        }
+                        let operands = operands.into_boxed_slice();
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: Op::CopyNonOverlapping,
@@ -3227,8 +3237,9 @@ fn lower<'tcx>(
                 };
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
-                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
-                // and `unchecked_mul` methods assert theirs, and a callee in
+                // `hint::assert_unchecked`, `ptr::copy_nonoverlapping` and the
+                // `unchecked_add`, `unchecked_sub` and `unchecked_mul` methods
+                // assert theirs, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3250,6 +3261,7 @@ fn lower<'tcx>(
                             | "offset_from"
                             | "read"
                             | "write"
+                            | "copy_nonoverlapping"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");

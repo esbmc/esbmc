@@ -101,7 +101,7 @@ limitations.
 | `unsafe` raw pointer dereference in the crate: reads, writes and field projections through thin `*const T` and `*mut T` obtained from `&raw`, casts and references | `dereference2t` as for a reference, behind rustc's `null pointer dereference` and `misaligned pointer dereference` asserts (the crate is compiled with debug assertions) and ESBMC's validity, bounds and alignment checks; when the crate has any `unsafe` code, `StorageLive` is `code_decl2t` and `StorageDead` is `code_dead2t` for every local, so a pointer to a local whose scope ended fails `accessed expired variable pointer` | supported (#12202) | `unsafe_raw_deref_*` | before this, `StorageDead` was dropped, which is sound only while no pointer can outlive its local; `unsafe_raw_deref_dangling_fail` read SUCCESSFUL without it. Native Rust panics only for the null and misaligned cases; Miri (not the panic oracle) confirms the dangling and out-of-bounds fixtures as UB. No null pointer can be formed (`ptr::null` and integer-to-pointer casts are rejected), so the null assert is unreachable here. Pointer arithmetic, `ptr::read`/`write`/`copy`, uninitialised reads, provenance and the other unsafe calls stay rejected |
 | `unsafe` `offset_from` on thin pointers (`offset`, `add` and `sub` are in the row above) | `add2t` on the pointer (as `arith_offset`) behind core's own `precondition_check` of the address calculation; `offset_from` is `sub2t` between the pointers behind a `same_object2t` assertion, as an `isize` | supported (this PR) | `ptr_offset_*`, `unsupported_ptr_byte_add` | in-bounds-of-allocation of the result is checked only when it is dereferenced, as for `wrapping_add` |
 | `unsafe` in-bounds pointer arithmetic and `ptr::read`/`ptr::write` in the crate: `add`, `sub`, `offset` on thin raw pointers, `ptr::read`, `ptr::write` (also `<*const T>::read`, `<*mut T>::write`) | `intrinsics::offset` is `add2t` on the pointer (scaled by the pointee size), preceded by `if count != 0` and, for the start and the result, a `code_expression2t` reading the byte before the pointer (the byte itself at offset 0), so symex's bounds, expired-object and null checks assert that both lie in one allocation or one past its end; a zero-sized pointee is the identity; `read`/`write` are core's bodies with their `is_aligned_and_not_null` precondition, ending in a dereference | supported (this PR) | `unsafe_ptr_*` | the Rust contract of `add`/`sub`/`offset` (a nonzero offset keeps start and result in bounds of one allocation, or one past) is checked for every caller, core's bodies included; `wrapping_*` stays unchecked. A pointer into a field is bounded by its whole object, not the field, as for every dereference. Initialisation is not checked and the value read is not validity-checked beyond what the type's lowering does. Native Rust panics only for the misaligned read; Miri confirms every `_fail` fixture as UB and `unsafe_ptr_arith_pass` as clean. `copy`, `copy_nonoverlapping`, `write_bytes`, `get_unchecked`, `read_unaligned`, `offset_from` and the other unsafe calls stay rejected (`unsupported_unsafe_*`) |
-| `unsafe` `ptr::copy_nonoverlapping` of sized elements | element-wise copy through dereferences, behind core's `is_aligned_and_not_null` and `is_nonoverlapping` preconditions | in progress (this PR) | `unsafe_copy_*` | claimed by a scheduled run |
+| `unsafe` `ptr::copy_nonoverlapping` called by the crate, on sized elements | core's wrapper runs with its `is_aligned_and_not_null` and `is_nonoverlapping` precondition; the intrinsic statement becomes a loop `dst[i] = src[i]` for `i < count` through dereferences (symex checks bounds, validity, expiry), preceded by `if count > 64 { assert(false); assume(false) }` and bounded by 64 iterations; reached from other core code (Vec growth to another alignment) it stays `assert(false); assume(false)` (`copy_nonoverlapping in core is not modelled`) | supported (this PR) | `unsafe_copy_*`, `unsupported_unsafe_copy` | a count above 64 is reported as failed, not skipped (sound, incomplete); `ptr::copy`, `copy_to`, `copy_from`, `copy_from_nonoverlapping`, `write_bytes` of wider types stay rejected or unmodelled. Native Rust panics only for the overlap precondition; the two out-of-bounds fixtures are UB natively |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -1988,3 +1988,67 @@ comparison 2, other 3.
 
 Next candidates: `ptr::read`/`ptr::write` and `mem::zeroed` (unsafe calls),
 unsize coercions to `dyn` (7), `Rc`.
+
+## `ptr::copy_nonoverlapping` increment
+
+An `unsafe` call in the crate to `core::ptr::copy_nonoverlapping` is admitted
+(`lower`'s allowlist), so core's wrapper runs with its `precondition_check`
+(alignment, non-null, non-overlap) and ends in the `CopyNonOverlapping`
+statement. When the instance's immediate caller is crate code (`called_by_crate`)
+the statement is lowered as the element loop of `fill` (`dst[i] = src[i]`, each
+side an ordinary dereference), after `ASSERT/ASSUME` that rejects a count above
+64 elements; the same bound ends the unwinding of a symbolic count. An instance
+reached from other core code keeps the old `copy_nonoverlapping in core is not
+modelled` failure: `Vec` growth to another alignment is infeasible but not
+pruned, and a modelled copy there merged two allocations and made the `realloc`
+branch lose its contents (`vec_grow_pass` failed, then did not end without the
+bound). Lowered body (`unsafe_copy_pass`): `precondition_check(_5, _6, 2, 2,
+count); i=0; 2: IF i >= count THEN GOTO 3; dst[i]=src[i]; i=i+1; GOTO 2`.
+
+Open: a `&raw const` array of a struct with a `u8` and a `u16` field reads as a
+misaligned pointer dereference (rustc's own check) although it is aligned; this
+precedes the PR (`unsafe_ptr_arith_pass` uses two `u16` fields).
+
+Environment of this run: LLVM 18, Bitwuzla built from a git checkout of CaDiCaL
+(the release tarball download is blocked), coverage unmeasured,
+`ctest -LE regression` not run (only `src/rust-frontend` and fixtures changed),
+Kani not installed (not run).
+
+- Rust fixtures: 469/469 under the default solver (Bitwuzla) and 469/469 under
+  `--z3` (7 new: `unsafe_copy_{pass,overlap_fail,dst_past_fail,src_past_fail,
+  shift_fail,bound_fail}`, `unsupported_unsafe_copy`).
+- Native oracle: 2/5 agree (`unsafe_copy_pass`: 12197 runs, none panics;
+  `unsafe_copy_shift_fail`). `unsafe_copy_overlap_fail` panics natively with the
+  same message at core's line 531, ESBMC at the call site.
+  `unsafe_copy_dst_past_fail` is a native segfault (UB, no panic) and
+  `unsafe_copy_src_past_fail` natively fails the overlap precondition because the
+  two arrays are adjacent on the stack: the oracle is blind to the bounds
+  violation there, ESBMC is right. `unsafe_copy_bound_fail` is a correct
+  program that ESBMC reports as not modelled; not run through the oracle.
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): swapping the source and
+  destination of the copy fails `unsafe_copy_pass`.
+
+Kani suite (`oracle/adapt_kani.py`, main shallow clone of 2026-12-16, 791
+harnesses, 317 dropped), Z3, 30 s and 3 GB, 4 at a time: master `8f1fbe1dd`
+and this PR give the same result.
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 203 (25.7%) | 203 (25.7%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) |
+| rejected by the frontend | 131 (16.6%) | 131 (16.6%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+No harness gained: the two Kani `copy_nonoverlapping` harnesses need
+`mem::uninitialized` and a `Vec<char>` append. Frontend rejections on master by
+first diagnostic: std float math (`exp`, `log*`, `sin`, `cos`; transcendental, no
+exact result) 18, `unsafe` calls 11 (`alloc`, `mem::zeroed`, `uninitialized`,
+`from_raw_parts`, `as_ref`), unsize coercions 7, transmute in the crate 6,
+local types 28 (trait objects of `Rc`/`dyn FnOnce`, coroutines, unions, `u128`
+niches), constants 10 (thread locals, foreign statics), other calls and
+expressions the rest.
+
+Next candidates: unsize coercions of arrays and structs with a slice or `dyn`
+tail (7), `mem::zeroed`/`alloc` (unsafe calls), `size_of`/`align_of` of enums
+with niches (3).

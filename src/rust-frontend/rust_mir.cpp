@@ -372,13 +372,16 @@ private:
     const locationt &loc);
   void allocation(const rust_terminatort &object);
   void write_bytes(const rust_statementt &object);
+  void copy_nonoverlapping(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
     const expr2tc &pattern,
+    const expr2tc &source,
     const expr2tc &count,
     const expr2tc &index,
     size_t label,
-    size_t line);
+    size_t line,
+    size_t bound = 0);
 };
 
 type2tc convertert::type(rust_typet kind) const
@@ -1275,7 +1278,7 @@ void convertert::statement(const rust_statementt &object)
     write_bytes(object);
     return;
   case rust_opt::copy_nonoverlapping:
-    unmodelled(object, "copy_nonoverlapping");
+    copy_nonoverlapping(object);
     return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
@@ -1575,6 +1578,7 @@ void convertert::allocation(const rust_terminatort &object)
   fill(
     pointer,
     gen_zero(byte),
+    expr2tc(),
     size,
     place(object.args.data[0]).first,
     object.args.data[0].value,
@@ -1767,10 +1771,8 @@ void convertert::check_offset_bounds(
     loc));
 }
 
-// `copy_nonoverlapping` and `write_bytes` of a wider type have no model
-// here: the C library's memset and memcpy are not linked. They sit only in
-// core and alloc paths a `Vec` rarely takes (a growth that changes the
-// alignment), so reaching one fails instead of being skipped.
+// `write_bytes` of a wider type has no model here: the C library's memset is
+// not linked, so reaching one fails instead of being skipped.
 void convertert::unmodelled(const rust_statementt &object, const char *what)
 {
   auto check = location(object.line);
@@ -1779,29 +1781,34 @@ void convertert::unmodelled(const rust_statementt &object, const char *what)
   body.push_back(code_assume2tc(gen_false_expr(), location(object.line)));
 }
 
-// pointer[0..count] = pattern, each element written through its own
-// dereference, which symex checks.
+// pointer[0..count] = pattern, or source[0..count] when source is set, each
+// element accessed through its own dereference, which symex checks.
 void convertert::fill(
   const expr2tc &pointer,
   const expr2tc &pattern,
+  const expr2tc &source,
   const expr2tc &count,
   const expr2tc &index,
   size_t label_id,
-  size_t line)
+  size_t line,
+  size_t bound)
 {
   const auto loc = location(line);
   const std::string label = "fill" + std::to_string(label_id);
   body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
   body.push_back(
     code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  expr2tc done = greaterthanequal2tc(index, count);
+  if (bound)
+    done = or2tc(
+      done, greaterthanequal2tc(index, constant_int2tc(size_type2(), bound)));
   body.push_back(code_ifthenelse2tc(
-    greaterthanequal2tc(index, count),
-    code_goto2tc(label + "_end", loc),
-    expr2tc(),
-    loc));
+    done, code_goto2tc(label + "_end", loc), expr2tc(), loc));
+  const type2tc &element = to_pointer_type(pointer->type).subtype;
   body.push_back(code_assign2tc(
-    dereference2tc(pattern->type, add2tc(pointer->type, pointer, index)),
-    pattern,
+    dereference2tc(element, add2tc(pointer->type, pointer, index)),
+    source ? dereference2tc(element, add2tc(source->type, source, index))
+           : pattern,
     loc));
   body.push_back(code_assign2tc(
     index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
@@ -1833,10 +1840,55 @@ void convertert::write_bytes(const rust_statementt &object)
   fill(
     pointer,
     pattern,
+    expr2tc(),
     count,
     place(object.operands.data[1]).first,
     object.operands.data[1].value,
     object.line);
+}
+
+// `ptr::copy_nonoverlapping(src, dst, count)`: core's wrapper has already
+// asserted alignment, non-null and non-overlap.
+void convertert::copy_nonoverlapping(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size == 1)
+  {
+    unmodelled(object, "copy_nonoverlapping in core");
+    return;
+  }
+  if (object.operands.size != 2)
+    invalid("copy_nonoverlapping takes a count and an index");
+  const auto [source, source_kind] = operand(object.lhs);
+  const auto [pointer, pointer_kind] = operand(object.rhs);
+  const auto [count, count_kind] = operand(object.operands.data[0]);
+  if (
+    !is_pointer_type(source->type) || !is_pointer_type(pointer->type) ||
+    to_pointer_type(source->type).subtype !=
+      to_pointer_type(pointer->type).subtype ||
+    count_kind != rust_typet::u64)
+    invalid("copy_nonoverlapping operands");
+  // A count above the bound is reported, not skipped; the bound also ends
+  // the unwinding of a loop whose count is symbolic.
+  constexpr size_t copy_bound = 64;
+  auto check = location(object.line);
+  check.comment("copy_nonoverlapping of more than 64 elements is not modelled");
+  body.push_back(code_ifthenelse2tc(
+    greaterthan2tc(count, constant_int2tc(count->type, BigInt(copy_bound))),
+    code_block2tc(std::vector<expr2tc>{
+      code_assert2tc(gen_false_expr(), check),
+      code_assume2tc(gen_false_expr(), location(object.line))}),
+    expr2tc(),
+    location(object.line)));
+  fill(
+    pointer,
+    expr2tc(),
+    source,
+    count,
+    place(object.operands.data[1]).first,
+    object.operands.data[1].value,
+    object.line,
+    copy_bound);
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

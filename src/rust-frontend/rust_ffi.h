@@ -124,7 +124,10 @@ enum class rust_opt : uint32_t
   alloc_zeroed = 64,
   // memset of args[0] elements from the pointer lhs to the byte rhs.
   write_bytes = 65,
-  // memcpy of args[0] elements from the pointer lhs to the pointer rhs.
+  // memcpy of args[0] elements from the pointer lhs to the pointer rhs, with
+  // the loop index in args[1] when the crate calls it, which core's own
+  // callers do not give (the model's loop would not end where Vec's growth
+  // reaches the copy on a path that is infeasible but not pruned).
   copy_nonoverlapping = 66,
   live = 67,
   dead = 68,
