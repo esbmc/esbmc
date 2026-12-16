@@ -3234,8 +3234,9 @@ fn lower<'tcx>(
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
-                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`
-                // is lowered in place with its checks, and a callee in
+                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
+                // `ptr::copy` and `ptr::write_bytes`
+                // are lowered in place with its checks, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3259,6 +3260,7 @@ fn lower<'tcx>(
                             | "write"
                             | "copy_nonoverlapping"
                             | "copy"
+                            | "write_bytes"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
