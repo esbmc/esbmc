@@ -126,6 +126,7 @@ std::string pthread_counterpart(const std::string &name)
   static const std::map<std::string, std::string> counterparts{
     {"thrd_create", "pthread_create"},
     {"thrd_join", "pthread_join"},
+    {"thrd_detach", "pthread_detach"},
     {"thrd_exit", "pthread_exit"},
     {"thrd_current", "pthread_self"},
     {"thrd_equal", "pthread_equal"},
@@ -305,8 +306,8 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
 class scope_checkt
 {
 public:
-  scope_checkt(const namespacet &ns, bool verifying, bool deadlocks)
-    : ns(ns), rejects_assumptions(verifying && deadlocks), deadlocks(deadlocks)
+  scope_checkt(const namespacet &ns, bool deadlocks)
+    : ns(ns), deadlocks(deadlocks)
   {
   }
 
@@ -341,7 +342,6 @@ public:
 
 private:
   const namespacet &ns;
-  const bool rejects_assumptions;
   const bool deadlocks;
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
@@ -371,8 +371,6 @@ private:
       return (is_symbol2t(call.function) || check_expr(call.function)) &&
              check_c11_call(call) && check_call(call);
     }
-    if (rejects_assumptions && instruction.is_assume())
-      return reject("an assumption under --deadlock-check");
     return check_expr(instruction.code) && check_expr(instruction.guard);
   }
 
@@ -381,8 +379,6 @@ private:
     const std::string name = pthread_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
-    if (rejects_assumptions && name == "__VERIFIER_assume")
-      return reject("a call to " + name + " under --deadlock-check");
     if (!check_deadlock_call(name))
       return false;
 
@@ -459,7 +455,7 @@ private:
     // The model returns ESRCH for a thread that has ended, which it reads
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
-      return reject("using the result of pthread_detach");
+      return reject("using the result of " + callee_name(call));
     // The model's key count, and the lock field its mutex destroy check
     // reads, are renamed in symex's thread order, so a thread that symex runs
     // first would not see another thread's change.
@@ -814,12 +810,9 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 bool partial_order_in_scope(
   const goto_functionst &goto_functions,
   const namespacet &ns,
-  bool verifying,
   bool deadlocks)
 {
-  return scope_checkt(ns, false, deadlocks).check(goto_functions) &&
-         (!verifying ||
-          scope_checkt(ns, true, deadlocks).check(goto_functions));
+  return scope_checkt(ns, deadlocks).check(goto_functions);
 }
 
 bool is_partial_order_user_function(

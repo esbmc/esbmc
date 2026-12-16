@@ -284,7 +284,7 @@ smt_astt cvc5_convt::mk_real2int(smt_astt a)
   assert(a->sort->id == SMT_SORT_REAL);
   return new_ast(
     slv.mkTerm(cvc5::Kind::TO_INTEGER, {to_solver_smt_ast<cvc5_smt_ast>(a)->a}),
-    a->sort);
+    mk_int_sort());
 }
 
 smt_astt cvc5_convt::mk_int2real(smt_astt a)
@@ -292,7 +292,7 @@ smt_astt cvc5_convt::mk_int2real(smt_astt a)
   assert(a->sort->id == SMT_SORT_INT);
   return new_ast(
     slv.mkTerm(cvc5::Kind::TO_REAL, {to_solver_smt_ast<cvc5_smt_ast>(a)->a}),
-    a->sort);
+    mk_real_sort());
 }
 
 smt_astt cvc5_convt::mk_isint(smt_astt a)

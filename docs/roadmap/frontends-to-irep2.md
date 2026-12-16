@@ -6664,3 +6664,50 @@ Evidence, Z3 only: the 110 `regression/python` tests matching `github_8472|githu
 pass. Mutation check: negating the helper fails `github_8472_rpn_eval_unsupported` and
 `dynamic_type_scalar_tag_augassign_num_fail`, so no test was added. Unit tests 1063/1063. Not run: SV-COMP, Bitwuzla, the full
 python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the touched hunks are clean under it).
+
+## 196. The tagged-scalar literal match and the replace() count check read the IREP2 type (2026-12-16)
+
+`type_handler::tagged_scalar_type_matches` and `symbolic_replace_count` tested bool, signed and unsigned on the legacy
+type. They now probe `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails the
+test, so an unsupported literal or count type still takes the same branch and the same error. `get_python_type_name` and
+`is_numeric_scalar_type` stay legacy: they receive arbitrary types, and `migrate_type` throws on an unexpected one.
+
+Evidence, Z3 only: unit tests 1063/1063; `github_10028_replace_count`, `github_8372_replace`,
+`dynamic_type_scalar_tag_augassign_num{,_fail}` and the first 80 `dynamic_type*` tests pass; new
+`replace_count_float_unsupported_fail` pins the refusal (`scripts/check_python_tests.sh` agrees with CPython). Mutation
+check: dropping the negation on the bool test makes that test fail. Not run: SV-COMP, Bitwuzla, the full python label
+(`dynamic_type_scalar_tag_list_*` tests need more than the 10-minute cap on this 4-core box), `--goto-functions-only` diff,
+clang-format 23 (local is 18; touched hunks are clean).
+
+## 197. The inexact number-join check reads the IREP2 type (2026-12-16)
+
+`stored_exactly` in `converter_expr.cpp` tested `is_floatbv()` on a legacy type. It now takes a `type2tc`:
+`reject_inexact_number_join` passes the type it already migrated from `expr.type()`, and the two double checks pass
+`migrate_type(double_type())`. Same decisions, so the refusal is unchanged.
+
+Evidence, Z3 only: unit tests 1063/1063; the 97 `github_8418*`, `github_8971*`, `github_11093*`, `github_9936*` and
+`dynamic_type_scalar_tag_augassign*` regression tests pass. New `github_8418_loop_inexact_float_join_unsupported` pins
+the "float is not stored exactly" refusal, which no test reached; inverting that condition makes it fail. Not run:
+SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched hunks are
+clean).
+## 198. The string-method constant decoding reads the IREP2 type (2026-12-16)
+
+The eleven `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites in `string_method_handler.cpp`
+(affix-tuple match, `lstrip`, `strip`, `rstrip`, `replace` count) now share one file-local `constant_int_value`, which
+reads `is_signedbv_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and
+decodes unsigned, as the legacy nil did. Every operand is a constant, so `migrate_type` sees a type `migrate_expr` would
+also see. The same sites in `string_handler.cpp` and `python_math.cpp` are not moved here.
+
+Evidence, Z3 only: unit tests 1064/1064; the 82 `string-replace|replace_count|strip` tests and the 32
+`startswith|endswith|affix|strip` `regression/python` tests pass. No test was added: the sign flag does not change any
+observable result at these sites (a char is narrowed to `char` afterwards, and a `-1` or `2^32-1` count both mean replace
+all), so inverting it fails nothing. The change rests on equivalence, not on a pinning test. Not run: SV-COMP, Bitwuzla,
+the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched hunks are clean).
+
+## 199. The string-handler constant decoding reads the IREP2 type (2026-12-16)
+
+The four `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites in `string_handler.cpp`
+(`extract_constant_char_values`, `get_string_size`, `extract_string_from_array_operands`, `handle_string_membership`)
+now use a file-local `constant_int_value` that reads `is_signedbv_type` of `python_expr::scalar_probe_type`, the helper
+entry 198 added to `string_method_handler.cpp`. Same type ids; a nil type decodes unsigned as before. The `python_math.cpp`
+and `converter_*.cpp` sites are not moved here.

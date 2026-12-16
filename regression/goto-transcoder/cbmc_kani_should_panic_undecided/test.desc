@@ -1,0 +1,6 @@
+CORE
+cbmc_kani_should_panic_undecided.goto
+--binary --function _RNvCs5pzrwaTr3Gy_6panics7harness --ignore-property-class reachability_check --ignore-property-class cover --should-panic --smt-formula-only
+^  UNDECIDED      \[harness.panic.1\] .*too small$
+^should_panic: a panic is undecided$
+^VERIFICATION FAILED$

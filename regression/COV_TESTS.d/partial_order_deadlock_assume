@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_deadlock_assume
+regression/esbmc-unix/partial_order_deadlock_assume_fail
+regression/esbmc-unix/partial_order_deadlock_assume_shared
+regression/esbmc-unix/partial_order_deadlock_assume_shared_fail
+regression/esbmc-unix/partial_order_deadlock_assume_wait
+regression/esbmc-unix/partial_order_deadlock_assume_wait_fail
