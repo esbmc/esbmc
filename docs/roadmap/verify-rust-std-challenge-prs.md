@@ -370,6 +370,45 @@ overflow`). A `_fail` fixture pins each.
 winning solution (#637) is in `core`; these harnesses are evidence about the
 native frontend, not a submission.
 
+### Challenge 3 (raw pointer arithmetic): harnesses measured
+
+Measured 2026-12-16 with this PR on ESBMC master `90b1b58d1`, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64,
+`esbmc main.rs` (Bitwuzla) and `esbmc --z3 main.rs`, 3 jobs at a time, 120 s
+each. Challenge 3 is resolved upstream (#76); its success criteria list `add`,
+`sub`, `offset`, `offset_from`, `byte_add`, `byte_sub`, `byte_offset` and
+`byte_offset_from` on `*const T` and `*mut T`. Chosen because `add`, `sub`,
+`offset` and `offset_from` were already lowered, so the byte forms were the
+only missing construct. `scripts/vrs/ch3_harnesses.py` writes 214 crates: the
+eight operations over `u8..u128`, `i8..i128`, `isize`, `usize` and a
+padding-free struct, and the first six also over `()`. The pointer is in bounds
+of an 8-element array at a nondeterministic index, the count is
+nondeterministic and, in a pass crate, assumed to satisfy the contract's
+precondition; the result is checked with `offset_from`/`byte_offset_from`
+against the expected index. A `_fail` crate drops the precondition (or points
+the two pointers at different arrays). CBMC was not run: "expected" is the
+contract's verdict. These are not Kani's `proof_for_contract` harnesses, they
+use no `PointerGenerator`, and only `*const T` is covered.
+
+| Group | Crates | Expected | Bitwuzla | Z3 | Time |
+|---|---|---|---|---|---|
+| pass crates (`add`, `sub`, `offset`, `offset_from`, byte forms) | 110 | SUCCESSFUL | 110 SUCCESSFUL | 110 SUCCESSFUL | 0.1 to 0.5 s |
+| `_fail` crates | 104 | FAILED | 104 FAILED | 104 FAILED | 0.1 to 0.5 s |
+
+214 of 214 give the expected verdict under both solvers (100%). Before this PR
+the 107 `byte_*` crates stopped at `unsupported Rust unsafe call`
+(first stopping construct), so 107 of 214 (50%) had a verdict. Not covered:
+`*mut T` (the frontend lowers the same `core` bodies), pointee `dyn Trait`
+and slices (fat pointers are rejected by `with_metadata_of`), a struct with
+padding (esbmc#12227: `offset` on `S { u8, u32, u16 }` reports a false
+`ptr::offset requires the address calculation to not overflow`), the contracts
+as such, and `byte_*` on `()`: `byte_add` past the end of a zero-sized
+allocation is not flagged (esbmc#12258, KNOWNBUG fixture
+`unsafe_byte_zst_fail`; the challenge comments those harnesses out).
+
+**What a submission would need.** The challenge is resolved upstream; these
+harnesses are evidence about the native frontend, not a submission.
+
 ### Next increment by the ranking
 
 1. ~~`ptr::copy`/`copy_nonoverlapping`~~ (esbmc#12226, esbmc#12238), ~~`write_bytes`~~ (esbmc#12244), `get_unchecked`
@@ -396,4 +435,4 @@ native frontend, not a submission.
 | esbmc#12214 | `vrs/unsafe-ptr-offset-read-write` | in progress (this PR): in-bounds `ptr::add`/`sub`/`offset` and `ptr::read`/`write` in the crate; start and result must lie in one allocation or one past its end, asserted for every caller (core's bodies too). Z3 only (Bitwuzla not buildable in this container: CaDiCaL download returns HTTP 403) |
 | esbmc#12231 | `vrs/nonzero-transmute-option` | draft: transmute of `NonZero<T>` to `Option<NonZero<T>>` (core's inlined `new_unchecked` in `NonZero::to_le`/`from_le`); the 24 Ch12 `to_le`/`from_le` harnesses stopped there and now give SUCCESSFUL under Z3 (Bitwuzla not built: CaDiCaL download refused). Ch12 total with it: 480 of 545 (88.1%) have the expected verdict; none the opposite |
 | esbmc#12250 | `vrs/switch-128bit` | this PR: `match` on `u128`/`i128` values above 64 bits (`SwitchInt` targets carry a high word). `checked_abs_i128`, `checked_neg_i128`, `overflowing_neg_i128` (Ch12) stopped at `unsupported Rust switch on a value of more than 64 bits` and now give SUCCESSFUL under Bitwuzla and Z3 (0.1 s; Linux x86_64, Bitwuzla 0.9.0 built from source with CaDiCaL fetched through git, `esbmc main.rs [--z3]`, ESBMC master `f69f410fb` plus this PR). Ch12 total with this PR and esbmc#12231: 483 of 545 (88.6%) by the arithmetic of the table above (not re-run in full); none opposite. 4 `switch_{u128,i128}_{pass,fail}` fixtures: 482 of 482 `rust-frontend` fixtures pass under both solvers; oracle and Kani 0.68.0 agree on all four |
-| esbmc#TBD | `vrs/unsafe-byte-offset` | in progress (this PR): `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` in the crate (Ch3 success criteria); measurement of the Ch3 pointer-arithmetic harnesses |
+| esbmc#12255 | `vrs/unsafe-byte-offset` | this PR: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` in the crate (core's bodies; `ptr::metadata` and `aggregate_raw_ptr` of a thin pointer lowered), 6 `unsafe_byte_*` fixtures and the KNOWNBUG `unsafe_byte_zst_fail` (esbmc#12258). Both solvers (Linux x86_64, Bitwuzla 0.9.0 and Z3 4.13.3): `rust-frontend` suite passes in full. Miri confirms the `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on every verdict (messages differ). Ch3 measurement above: 214 of 214 crates as expected |

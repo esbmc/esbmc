@@ -703,11 +703,21 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 }
 
 // `intrinsics::aggregate_raw_ptr`: a slice pointer from its data pointer and
-// its length.
+// its length; a thin pointer is its data pointer retyped (the metadata is
+// `()`).
 expr2tc
 convertert::slice_pointer(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
+  if (is_pointer_type(types[type]))
+  {
+    if (value.operands.size != 2)
+      invalid("raw pointer aggregate of a thin pointer");
+    const auto [thin, thin_kind] = operand(value.operands.data[0]);
+    if (!is_pointer_type(thin->type))
+      invalid("raw pointer aggregate type mismatch");
+    return cast(types[type], thin);
+  }
   if (kind(info.pointee) != rust_typet::slice || value.operands.size != 2)
     invalid("raw pointer aggregate of a non-slice");
   const auto [data, data_kind] = operand(value.operands.data[0]);
