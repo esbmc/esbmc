@@ -240,6 +240,8 @@ struct Statement {
 struct SwitchTarget {
     value: u64,
     target: usize,
+    // Bits 64 to 127 of the value.
+    high: u64,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -301,7 +303,7 @@ const _: () = {
     assert!(offset_of!(Statement, dst) == 16 && offset_of!(Statement, overflow) == 56);
     assert!(offset_of!(Statement, lhs) == 64 && offset_of!(Statement, rhs) == 104);
     assert!(offset_of!(Statement, operands) == 144 && offset_of!(Statement, variant) == 160);
-    assert!(size_of::<SwitchTarget>() == 16 && offset_of!(SwitchTarget, target) == 8);
+    assert!(size_of::<SwitchTarget>() == 24 && offset_of!(SwitchTarget, target) == 8);
     assert!(size_of::<FfiTerminator>() == 176);
     assert!(offset_of!(FfiTerminator, line) == 8 && offset_of!(FfiTerminator, dst) == 16);
     assert!(offset_of!(FfiTerminator, target) == 56);
@@ -2640,6 +2642,7 @@ fn dispatch<'tcx>(
             .map(|(i, &(tag, _))| SwitchTarget {
                 value: tag as u64,
                 target: i + 1,
+                high: 0,
             })
             .collect(),
         args: vec![],
@@ -3155,20 +3158,14 @@ fn lower<'tcx>(
                 t.op = Op::Switch;
                 t.arg = ctx.operand(discr)?;
                 t.otherwise = targets.otherwise().as_usize();
-                // A switch value is 64 bits wide.
                 switch_targets = targets
                     .iter()
-                    .map(|(value, target)| match u64::try_from(value) {
-                        Ok(value) => Ok(SwitchTarget {
-                            value,
-                            target: target.as_usize(),
-                        }),
-                        Err(_) => ctx.fail(
-                            term.source_info.span,
-                            "switch on a value of more than 64 bits",
-                        ),
+                    .map(|(value, target)| SwitchTarget {
+                        value: value as u64,
+                        target: target.as_usize(),
+                        high: (value >> 64) as u64,
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect();
             }
             TerminatorKind::Assert {
                 cond,
