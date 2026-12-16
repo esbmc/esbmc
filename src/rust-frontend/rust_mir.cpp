@@ -152,6 +152,33 @@ expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
   return result;
 }
 
+// The set bits of an integer's bit pattern as a u32.
+expr2tc population_count(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("population count of a non-integer");
+  const unsigned width = operand->type->get_width();
+  const expr2tc value =
+    is_signed(kind) ? typecast2tc(unsignedbv_type2tc(width), operand) : operand;
+  const type2tc u32 = unsignedbv_type2tc(32);
+  expr2tc result = constant_int2tc(u32, BigInt(0));
+  for (unsigned i = 0; i < width; ++i)
+    result = add2tc(
+      u32,
+      result,
+      if2tc(
+        u32,
+        notequal2tc(
+          bitand2tc(
+            value->type,
+            value,
+            constant_int2tc(value->type, BigInt::power2(i))),
+          gen_zero(value->type)),
+        constant_int2tc(u32, BigInt(1)),
+        constant_int2tc(u32, BigInt(0))));
+  return result;
+}
+
 // An integer or float becomes a float rounded to nearest, ties to even. A
 // float becomes an integer truncated toward zero and saturated: NaN is 0 and
 // values beyond the range are MIN or MAX. A raw slice pointer becomes the
@@ -273,6 +300,9 @@ private:
     const expr2tc &value);
   std::vector<expr2tc> add_allocation_arrays();
   expr2tc malloc_function();
+  expr2tc allocation_function(const std::string &name);
+  void unmodelled(const rust_statementt &object, const char *what);
+  void allocation(const rust_terminatort &object);
 };
 
 type2tc convertert::type(rust_typet kind) const
@@ -416,6 +446,16 @@ rust_typet convertert::kind(size_t type) const
   return mir.types.data[type].kind;
 }
 
+// The driver reads and writes a fieldless enum's discriminant (an
+// `Alignment`) as field 0 of the enum.
+bool has_field(const rust_type_infot &info, bool downcast, uint32_t field)
+{
+  if (downcast)
+    return info.kind == rust_typet::enum_;
+  return is_aggregate(info.kind) ||
+         (info.kind == rust_typet::enum_ && field == 0);
+}
+
 // Applies the projection of a local operand: a dereference, a field or an
 // array or slice element. rustc asserts that a dynamic index is in bounds
 // before the access, and checks a slice's length before a slice pattern reads
@@ -446,7 +486,7 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
     case rust_projection_kindt::downcast:
     {
       const bool downcast = element.kind == rust_projection_kindt::downcast;
-      if (downcast ? info.kind != rust_typet::enum_ : !is_aggregate(info.kind))
+      if (!has_field(info, downcast, element.value))
         invalid("field of a non-aggregate");
       const size_t field =
         index(size_t(element.value) + downcast, info.fields.size);
@@ -1048,6 +1088,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
+  case rust_opt::ctpop:
+    return {population_count(lhs, kind), rust_typet::u32};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -1132,8 +1174,10 @@ expr2tc saturation(rust_opt op, const expr2tc &rhs, bool is_signed)
 
 void convertert::statement(const rust_statementt &object)
 {
+  switch (object.op)
+  {
   // `intrinsics::assume`: a false condition is undefined behaviour.
-  if (object.op == rust_opt::assume)
+  case rust_opt::assume:
   {
     const auto [condition, condition_kind] = operand(object.lhs);
     if (condition_kind != rust_typet::boolean)
@@ -1143,6 +1187,30 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_assert2tc(condition, check));
     body.push_back(code_assume2tc(condition, location(object.line)));
     return;
+  }
+  case rust_opt::write_bytes:
+    unmodelled(object, "write_bytes");
+    return;
+  case rust_opt::copy_nonoverlapping:
+    unmodelled(object, "copy_nonoverlapping");
+    return;
+  // StorageLive declares the local anew and StorageDead ends its lifetime, so
+  // a pointer to it fails the dereference check afterwards. The driver sends
+  // them only for plain locals.
+  case rust_opt::live:
+  case rust_opt::dead:
+  {
+    const expr2tc local = place(object.dst).first;
+    const irep_idt name = to_symbol2t(local).get_symbol_name();
+    const auto loc = location(object.line);
+    body.push_back(
+      object.op == rust_opt::live
+        ? code_decl2tc(local->type, name, expr2tc(), loc)
+        : code_dead2tc(local->type, name, loc));
+    return;
+  }
+  default:
+    break;
   }
   const auto [dst, dst_type] = place(object.dst);
   const rust_typet dst_kind = kind(dst_type);
@@ -1348,6 +1416,11 @@ void convertert::terminator(const rust_terminatort &object)
       code_assign2tc(dereference2tc(value->type, pointer), value, loc));
     break;
   }
+  case rust_opt::alloc:
+  case rust_opt::alloc_zeroed:
+  case rust_opt::realloc:
+    allocation(object);
+    break;
   // The driver frees only the pointer a box holds.
   case rust_opt::free_:
     body.push_back(
@@ -1367,6 +1440,42 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+// Allocation by the global allocator never fails here, as for a box.
+void convertert::allocation(const rust_terminatort &object)
+{
+  const expr2tc pointer = place(object.dst).first;
+  if (!is_pointer_type(pointer->type))
+    invalid("allocation into a non-pointer");
+  const auto loc = location(object.line);
+  const expr2tc size = operand(object.arg).first;
+  std::vector<expr2tc> arguments;
+  std::string name = "malloc";
+  if (object.op == rust_opt::alloc_zeroed)
+  {
+    rust_statementt zeroed{};
+    zeroed.line = object.line;
+    unmodelled(zeroed, "zeroed allocation");
+    return;
+  }
+  if (object.op == rust_opt::realloc)
+  {
+    validate_slice(object.args);
+    if (object.args.size != 1)
+      invalid("realloc takes a pointer and a size");
+    name = "realloc";
+    arguments.push_back(size);
+    arguments.push_back(operand(object.args.data[0]).first);
+  }
+  else
+    arguments.push_back(size);
+  if (arguments.back()->type != size_type2())
+    invalid("allocation size");
+  body.push_back(
+    code_function_call2tc(pointer, allocation_function(name), arguments, loc));
+  body.push_back(code_assume2tc(
+    notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
 }
 
 // core's slice_index_fail(start, end, len) panics with the message of the
@@ -1515,17 +1624,39 @@ void convertert::add_function_symbol(
 // Declared without a body on first use: GOTO conversion lowers its calls.
 expr2tc convertert::malloc_function()
 {
-  const type2tc type = code_type2tc(
-    std::vector<type2tc>{size_type2()},
-    pointer_type2tc(get_empty_type()),
-    std::vector<irep_idt>{"size"},
-    false);
-  const std::string id = "c:@F@malloc";
+  return allocation_function("malloc");
+}
+
+// `write_bytes`, `copy_nonoverlapping` and zeroed allocation have no model
+// here: the C library's memset and memcpy are not linked. They sit only in
+// core and alloc paths a `Vec` never takes (a growth that changes the
+// alignment, `Vec::from_elem` of zero), so reaching one fails instead of
+// being skipped.
+void convertert::unmodelled(const rust_statementt &object, const char *what)
+{
+  auto check = location(object.line);
+  check.comment(std::string(what) + " is not modelled");
+  body.push_back(code_assert2tc(gen_false_expr(), check));
+  body.push_back(code_assume2tc(gen_false_expr(), location(object.line)));
+}
+
+expr2tc convertert::allocation_function(const std::string &name)
+{
+  std::vector<type2tc> parameters{size_type2()};
+  std::vector<irep_idt> names{"size"};
+  if (name == "realloc")
+  {
+    parameters.insert(parameters.begin(), pointer_type2tc(get_empty_type()));
+    names.insert(names.begin(), "ptr");
+  }
+  const type2tc type =
+    code_type2tc(parameters, pointer_type2tc(get_empty_type()), names, false);
+  const std::string id = "c:@F@" + name;
   if (!context.find_symbol(id))
   {
     symbolt symbol;
     symbol.id = id;
-    symbol.name = "malloc";
+    symbol.name = name;
     symbol.mode = "C";
     symbol.module = "rust";
     symbol.set_type(type);

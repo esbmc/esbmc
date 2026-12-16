@@ -13,6 +13,7 @@ usage: ch30_harnesses.py <verify-rust-std checkout> <output directory>
 """
 import sys
 from pathlib import Path
+import re
 import subprocess
 
 POWERS_OF_TEN = "    " + ", ".join(str(10**i) for i in range(39)) + ','
@@ -43,7 +44,9 @@ def main():
                                      "pub ").replace("crate::hint", "core::hint"))
     wrappers = wrappers[:wrappers.index("/// Instantiate this panic logic")]
     cases = {}
-    for ty in ["u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128"]:
+    for ty in [
+            "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"
+    ]:
         for base, name in ((2, "ilog2"), (10, "ilog10")):
             cases[f"{name}_{ty}"] = SPEC + f"""
 fn main() {{
@@ -68,6 +71,17 @@ fn main() {{
     let _ = x.{name}();
 }}
 """
+    for ty in ["u8", "u16", "u32", "u64", "u128", "usize"]:
+        for base, name in ((2, "ilog2"), (10, "ilog10")):
+            cases[f"nonzero_{name}_{ty}"] = ("use std::num::NonZero;\n" + SPEC + f"""
+fn main() {{
+    let x = esbmc::any_{ty}();
+    esbmc::assume(x > 0);
+    let r = NonZero::new(x).unwrap().{name}();
+    assert!(is_ilog(x as u128, {base}, r));
+    assert!(r == x.{name}());
+}}
+""")
     impls = (("u8_impl", "u8", None), ("less_than_5", "u32", "100_000"), ("u16_impl", "u16", None),
              ("u32_impl", "u32", None), ("u64_impl", "u64", None), ("u128_impl", "u128", None))
     for name, ty, bound in impls:
@@ -85,6 +99,31 @@ fn main() {{
     let x = esbmc::any_{ty}();
     esbmc::assume(x > 0);
     let r = {ty}(NonZero::new(x).unwrap());
+    assert!(is_ilog(x as u128, 10, r));
+}}
+""")
+    # The `usize` wrapper selects its implementation by `target_pointer_width`.
+    # The module aliases `usize` to the fixed-width type and keeps the branch
+    # of the wrapper for that width, so the verbatim body is checked with a
+    # 16- or 32-bit `usize`.
+    body = wrappers[wrappers.index("pub const fn usize("):]
+    body = body[:body.index("\n}\n") + 3]
+    cfg = r'    #\[cfg\(target_pointer_width = "(\d+)"\)\]\n    let impl_fn = (\w+);\n\n?'
+    for width, impl_fn in re.findall(cfg, body):
+        if width == "64":
+            continue
+        kept = re.sub(cfg, "", body)
+        kept = kept.replace("    // SAFETY", f"    let impl_fn = {impl_fn};\n\n    // SAFETY", 1)
+        cases[f"check_wrap_usize_{width}"] = ("use std::num::NonZero;\n" + SPEC + helpers + wrappers + f"""
+mod w{width} {{
+    use super::*;
+    type usize = u{width};
+    {kept.replace("const fn", "fn")}
+}}
+fn main() {{
+    let x = esbmc::any_u{width}();
+    esbmc::assume(x > 0);
+    let r = w{width}::usize(NonZero::new(x).unwrap());
     assert!(is_ilog(x as u128, 10, r));
 }}
 """)
