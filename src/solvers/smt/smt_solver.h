@@ -823,6 +823,11 @@ public:
   void assert_nondet_float_representable(smt_astt sym_ast, const type2tc &type);
   /** Constrain a nondet unsigned symbol under --ir to [0, 2^width). */
   void assert_nondet_unsigned_range(smt_astt sym_ast, const type2tc &type);
+  /** Bound the elements of a small nondet char/short array under --ir. */
+  void assert_nondet_array_range(
+    smt_astt arr_ast,
+    const std::string &name,
+    const type2tc &type);
 
   /** Flatten pointer arithmetic. When faced with an addition or subtraction
    *  between a pointer and some integer or other pointer, perform whatever
