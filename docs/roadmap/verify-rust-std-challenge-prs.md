@@ -194,8 +194,24 @@ wrappers' `unsafe` blocks are lowered with their checks: the
 `assert_unchecked` result bound and the `new_unchecked` non-zero argument are
 asserted, so these runs prove them for every input.
 
-**Not covered.** The `NonZero<T>::ilog2/ilog10` harnesses (`nonzero.rs`);
-`isize`/`usize` public methods (not run; 64-bit aliases of `i64`/`u64`);
+**Added 2026-12-16 (Z3 only, Linux x86_64, ESBMC master `f46478500`, `esbmc --z3 main.rs`,
+4 jobs at a time, 300 s each; Bitwuzla not built in this container).** 24
+harnesses from `scripts/vrs/ch30_harnesses.py`, all with the expected verdict:
+
+| Group | Harnesses | Expected | Z3 | Time (Z3) |
+|---|---|---|---|---|
+| `NonZero<T>::ilog2/ilog10` (`T` in `u8..u128`, `usize`): exact logarithm, equal to `T::ilog*` | 12 | SUCCESSFUL | 12 SUCCESSFUL | 0.1 to 129 s (`nonzero_ilog10_u128`) |
+| `ilog2_<T>`, `ilog10_<T>`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 23 s |
+| `*_nonpos`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 0.3 s |
+| `*_panic_fail`, `T` in `usize`, `isize` | 4 | FAILED | 4 FAILED | 0.1 to 0.3 s |
+
+`NonZero<T>::ilog2/ilog10` have no signed variants. Replacing the
+specification's base in `nonzero_ilog10_u32`, `nonzero_ilog2_usize`,
+`ilog10_isize` and `ilog2_usize` makes each FAILED. Native `rustc` agrees on the
+power-of-two and power-of-ten boundaries of every unsigned type and on
+`isize`/`usize` `MAX`, zero and negative inputs. Kani not run.
+
+**Not covered.** The rest of Ch30's `nonzero.rs` harnesses (other `NonZero` methods);
 Kani's `#[requires]`/`#[ensures]` contracts as such (they became `assume` and
 `assert!`). The helpers and the wrappers are copied verbatim from
 `library/core/src/num/imp/int_log10.rs` (the wrappers' `pub(in crate::num)`
@@ -231,13 +247,13 @@ the eleven wrappers, under Bitwuzla and Z3, for every input.
 
 | Criterion | Status |
 |---|---|
-| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Bitwuzla and Z3, every input; `isize`/`usize` not run |
+| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Bitwuzla and Z3, every input; `isize`/`usize` added 2026-12-16, Z3 only |
 | `checked_*` return `None` and `ilog*` panic for `n <= 0` | proved, same types |
 | no overflow or underflow | Rust's overflow checks are on in every harness; same scope |
 | helpers `u8_impl`..`u128_impl`, `less_than_5` on their documented domains | proved on verbatim copies; the in-tree functions are `pub(in crate::num)` and not reached |
 | safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only |
-| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | open: no harness |
-| `isize`, `usize` public methods | open: not run |
+| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | proved for `u8..u128`, `usize` under Z3, every input; Bitwuzla not run |
+| `isize`, `usize` public methods | proved under Z3, every input (64-bit); Bitwuzla not run |
 | `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | open: the argument is not made |
 | intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
 
@@ -247,7 +263,7 @@ sources; and they are native-frontend harnesses, not the Kani contract
 harnesses that verify-rust-std's ESBMC workflow checks (see "What a submission
 would need"). Remaining work, in order:
 
-1. Harnesses for `NonZero<T>::ilog2/ilog10` and the `isize`/`usize` methods.
+1. The new `NonZero`/`isize`/`usize` harnesses under Bitwuzla (done for Z3).
 2. The 16- and 32-bit argument for the `usize` wrapper.
 3. The proof as Kani `#[kani::proof_for_contract]` harnesses and contracts in
    verify-rust-std's `core`, passing its ESBMC workflow. That PR is opened on

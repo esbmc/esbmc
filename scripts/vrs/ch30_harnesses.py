@@ -43,7 +43,9 @@ def main():
                                      "pub ").replace("crate::hint", "core::hint"))
     wrappers = wrappers[:wrappers.index("/// Instantiate this panic logic")]
     cases = {}
-    for ty in ["u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128"]:
+    for ty in [
+            "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"
+    ]:
         for base, name in ((2, "ilog2"), (10, "ilog10")):
             cases[f"{name}_{ty}"] = SPEC + f"""
 fn main() {{
@@ -68,6 +70,17 @@ fn main() {{
     let _ = x.{name}();
 }}
 """
+    for ty in ["u8", "u16", "u32", "u64", "u128", "usize"]:
+        for base, name in ((2, "ilog2"), (10, "ilog10")):
+            cases[f"nonzero_{name}_{ty}"] = ("use std::num::NonZero;\n" + SPEC + f"""
+fn main() {{
+    let x = esbmc::any_{ty}();
+    esbmc::assume(x > 0);
+    let r = NonZero::new(x).unwrap().{name}();
+    assert!(is_ilog(x as u128, {base}, r));
+    assert!(r == x.{name}());
+}}
+""")
     impls = (("u8_impl", "u8", None), ("less_than_5", "u32", "100_000"), ("u16_impl", "u16", None),
              ("u32_impl", "u32", None), ("u64_impl", "u64", None), ("u128_impl", "u128", None))
     for name, ty, bound in impls:
