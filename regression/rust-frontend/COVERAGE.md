@@ -1996,9 +1996,11 @@ unsize coercions to `dyn` (7), `Rc`.
 
 ## `cttz` increment (trailing zeros)
 
-Z3 only: Bitwuzla could not be built (its CaDiCaL download is refused, as in
-earlier runs). Rust fixtures under `--z3`: 484 of 484 pass (479 on master plus
-the five new ones). Native oracle (`oracle/run_oracle.py --esbmc-flag=--z3`)
+Z3 only locally: Bitwuzla could not be built (its CaDiCaL download is refused,
+as in earlier runs); CI runs both solvers. Rust fixtures under `--z3`, after
+merging master: 508 of 508 pass. Mutation check (the lowering's bit order
+reversed): `trailing_zeros_pass`, `trailing_zeros_nonzero_pass` and
+`trailing_zeros_wrong_fail` fail, as they must. Native oracle (`oracle/run_oracle.py --esbmc-flag=--z3`)
 on the five new fixtures and `leading_zeros_pass`: 6 agree, 0 disagree. Kani
 not run (not installed). Coverage unmeasured. Kani suite: not re-measured;
 the four Kani files that name `cttz` need `core_intrinsics` (E0725), which the
