@@ -13,6 +13,7 @@ usage: ch30_harnesses.py <verify-rust-std checkout> <output directory>
 """
 import sys
 from pathlib import Path
+import re
 import subprocess
 
 POWERS_OF_TEN = "    " + ", ".join(str(10**i) for i in range(39)) + ','
@@ -98,6 +99,31 @@ fn main() {{
     let x = esbmc::any_{ty}();
     esbmc::assume(x > 0);
     let r = {ty}(NonZero::new(x).unwrap());
+    assert!(is_ilog(x as u128, 10, r));
+}}
+""")
+    # The `usize` wrapper selects its implementation by `target_pointer_width`.
+    # The module aliases `usize` to the fixed-width type and keeps the branch
+    # of the wrapper for that width, so the verbatim body is checked with a
+    # 16- or 32-bit `usize`.
+    body = wrappers[wrappers.index("pub const fn usize("):]
+    body = body[:body.index("\n}\n") + 3]
+    cfg = r'    #\[cfg\(target_pointer_width = "(\d+)"\)\]\n    let impl_fn = (\w+);\n\n?'
+    for width, impl_fn in re.findall(cfg, body):
+        if width == "64":
+            continue
+        kept = re.sub(cfg, "", body)
+        kept = kept.replace("    // SAFETY", f"    let impl_fn = {impl_fn};\n\n    // SAFETY", 1)
+        cases[f"check_wrap_usize_{width}"] = ("use std::num::NonZero;\n" + SPEC + helpers + wrappers + f"""
+mod w{width} {{
+    use super::*;
+    type usize = u{width};
+    {kept.replace("const fn", "fn")}
+}}
+fn main() {{
+    let x = esbmc::any_u{width}();
+    esbmc::assume(x > 0);
+    let r = w{width}::usize(NonZero::new(x).unwrap());
     assert!(is_ilog(x as u128, 10, r));
 }}
 """)

@@ -140,6 +140,8 @@ enum Op {
     AllocZeroed = 64,
     WriteBytes = 65,
     CopyNonOverlapping = 66,
+    Live = 67,
+    Dead = 68,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -671,7 +673,9 @@ fn user_unsafe(tcx: TyCtxt<'_>, id: DefId) -> bool {
     let Some(local) = id.as_local() else {
         return false;
     };
-    if tcx.def_kind(id) != DefKind::Closure && tcx.fn_sig(id).skip_binder().safety().is_unsafe() {
+    if matches!(tcx.def_kind(id), DefKind::Fn | DefKind::AssocFn)
+        && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+    {
         return true;
     }
     let Some(body) = tcx.hir_maybe_body_owned_by(local) else {
@@ -696,6 +700,9 @@ struct Lower<'a, 'tcx> {
     entry: Option<rustc_span::Span>,
     // The crate wrote `unsafe` in this body, so its operations are restricted.
     user_unsafe: bool,
+    // The crate has `unsafe` code, which may dereference a raw pointer to a
+    // local after its scope ends: storage statements are lowered.
+    track_storage: bool,
     // The function instances found so far, and the one being lowered.
     ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
     index: usize,
@@ -1018,16 +1025,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let projection = p
             .iter_projections()
             .map(|(base, e)| match e {
-                // Only core's own raw pointer dereferences are lowered, and the
-                // crate's of a mutable static's address; other raw pointers
-                // need `unsafe` rules that are not modelled.
-                ProjectionElem::Deref
-                    if self.user_unsafe
-                        && base.ty(self.body, self.tcx).ty.is_raw_ptr()
-                        && !(base.projection.is_empty() && self.static_address(base.local)) =>
-                {
-                    self.fail(span, "raw pointer dereference in the crate")
-                }
                 ProjectionElem::Deref => Ok(Projection::Deref),
                 // `MaybeUninit<T>` holds only its `value` member (field 1).
                 ProjectionElem::Field(field, _)
@@ -1300,34 +1297,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .mutable_statics
             .contains(&def_id)
             .then_some(def_id)
-    }
-    // Whether a local is only ever assigned the address of a mutable static
-    // that is initialised at entry (the temporary rustc makes for `X` of
-    // `static mut X`).
-    fn static_address(&self, local: rustc_middle::mir::Local) -> bool {
-        let mut assigns = self
-            .body
-            .basic_blocks
-            .iter()
-            .flat_map(|bb| &bb.statements)
-            .filter_map(|s| match &s.kind {
-                StatementKind::Assign(pair)
-                    if pair.0.local == local && pair.0.projection.is_empty() =>
-                {
-                    Some(pair)
-                }
-                _ => None,
-            });
-        let (Some(pair), None) = (assigns.next(), assigns.next()) else {
-            return false;
-        };
-        let Rvalue::Use(Operand::Constant(c)) = &pair.1 else {
-            return false;
-        };
-        let env = ty::TypingEnv::fully_monomorphized();
-        c.const_
-            .eval(self.tcx, env, c.span)
-            .is_ok_and(|value| self.mutable_static(value).is_some())
     }
     // The global of a mutable static, whose initializer the entry function
     // assigned.
@@ -2838,6 +2807,10 @@ fn lower<'tcx>(
         pending: Default::default(),
         entry,
         user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
+        track_storage: entry.is_none()
+            && tcx
+                .hir_body_owners()
+                .any(|id| user_unsafe(tcx, id.to_def_id())),
         ids: std::cell::RefCell::new(ids),
         index,
     };
@@ -2874,6 +2847,25 @@ fn lower<'tcx>(
         for s in &bb.statements {
             let line = ctx.line(s.source_info.span);
             match &s.kind {
+                // A raw pointer to a local is dangling once its scope ends.
+                StatementKind::StorageLive(l) | StatementKind::StorageDead(l)
+                    if ctx.track_storage
+                        && matches!(ctx.locals[l.as_usize()], (id, None) if id != METADATA) =>
+                {
+                    let op = if matches!(s.kind, StatementKind::StorageLive(_)) {
+                        Op::Live
+                    } else {
+                        Op::Dead
+                    };
+                    let dst = ctx.local(Place::from(*l))?;
+                    ctx.flush(&mut stmts, line);
+                    stmts.push(Statement {
+                        op,
+                        line,
+                        dst,
+                        ..Default::default()
+                    });
+                }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Nop => {}
@@ -3472,6 +3464,15 @@ fn lower<'tcx>(
                                 if thin_pointer(tcx, a.node.ty(&body.local_decls, tcx)) =>
                             {
                                 (Op::OffsetFrom, ctx.operand(&a.node)?, ctx.operand(&b.node)?)
+                            }
+                            // `wrapping_add` and friends: pointer arithmetic with
+                            // no precondition. A dereference of the result is
+                            // checked against its object by symex.
+                            ("arith_offset", [p, count])
+                                if thin_pointer(tcx, p.node.ty(&body.local_decls, tcx))
+                                    && count.node.ty(&body.local_decls, tcx) == tcx.types.isize =>
+                            {
+                                (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
                             }
                             ("write_bytes", [pointer, value, count])
                                 if thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx)) =>
