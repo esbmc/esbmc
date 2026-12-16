@@ -2177,8 +2177,14 @@ exprt clang_cpp_convertert::base_dtor_this(
 
 // The complete object's constructor stores the virtual base offsets, guarded by
 // the hidden `__is_complete` flag, before any base constructor runs.
-codet clang_cpp_convertert::vbase_offset_wiring(const code_typet &ctor_type)
+void clang_cpp_convertert::add_vbase_offset_wiring(
+  const clang::CXXConstructorDecl &cxxcd,
+  const code_typet &ctor_type,
+  exprt::operandst &initializers)
 {
+  if (!ctor_needs_is_complete_param(cxxcd) || cxxcd.isDelegatingConstructor())
+    return;
+
   const symbolt *this_sym =
     context.find_symbol(ctor_type.arguments().at(0).get("#identifier"));
   const symbolt *complete_sym =
@@ -2191,7 +2197,7 @@ codet clang_cpp_convertert::vbase_offset_wiring(const code_typet &ctor_type)
   // Base constructors run after the offsets are stored, and the vptr
   // assignments after those.
   guard.set("#base_ctor_call_guard", true);
-  return guard;
+  initializers.push_back(guard);
 }
 
 // Store, in every "@vbaseoff@" component of the object `this_expr` addresses
@@ -2470,6 +2476,11 @@ bool clang_cpp_convertert::uses_vbase_offsets()
     vbase_offsets = !finder.found;
   }
   return *vbase_offsets;
+}
+
+bool clang_cpp_convertert::flattens_virtual_bases(bool has_virtual_bases)
+{
+  return has_virtual_bases && !uses_vbase_offsets();
 }
 
 bool clang_cpp_convertert::user_code_uses_exceptions()
@@ -2929,8 +2940,7 @@ bool clang_cpp_convertert::get_function_body(
     /* track whether the temp symbol is up to date. */
     bool init_sym_uptodate = true;
 
-    if (ctor_needs_is_complete_param(cxxcd) && !cxxcd.isDelegatingConstructor())
-      initializers.push_back(vbase_offset_wiring(ftype));
+    add_vbase_offset_wiring(cxxcd, ftype, initializers);
 
     // Parse the initializers, if any
 
@@ -4047,7 +4057,7 @@ void clang_cpp_convertert::get_base_components_methods(
   const clang::CXXRecordDecl &cxxrd)
 {
   irept::subt &base_ids = type.add("bases").get_sub();
-  const bool flatten_virtual_bases = has_virtual_bases && !uses_vbase_offsets();
+  const bool flatten_virtual_bases = flattens_virtual_bases(has_virtual_bases);
   for (const auto &base : map)
   {
     std::string class_id = base.first;

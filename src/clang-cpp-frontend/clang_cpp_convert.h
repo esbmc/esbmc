@@ -463,7 +463,10 @@ protected:
     const clang::CXXRecordDecl &cxxrd);
 
   code_blockt wire_vbase_offsets(const exprt &this_expr);
-  codet vbase_offset_wiring(const code_typet &ctor_type);
+  void add_vbase_offset_wiring(
+    const clang::CXXConstructorDecl &cxxcd,
+    const code_typet &ctor_type,
+    exprt::operandst &initializers);
   void add_vbase_components(
     const clang::CXXRecordDecl &cxxrd,
     struct_union_typet &type);
@@ -474,6 +477,7 @@ protected:
    * soon as any class has a polymorphic virtual base, as the stream models do.
    */
   bool uses_vbase_offsets();
+  bool flattens_virtual_bases(bool has_virtual_bases);
   std::optional<bool> vbase_offsets;
 
   /*
