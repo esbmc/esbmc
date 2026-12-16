@@ -410,6 +410,18 @@ CI loop over `rust-frontend` fixtures runs only `CORE` and would fail on a
 **What a submission would need.** The challenge is resolved upstream; these
 harnesses are evidence about the native frontend, not a submission.
 
+### Challenge 2 (memory intrinsics): in progress (this PR)
+
+Chosen because `copy`, `copy_nonoverlapping`, `write_bytes`, `arith_offset` and
+`offset_from` were already lowered, so the remaining intrinsics of the
+challenge's table are the stopping constructs. First rejections measured
+2026-12-16 (Linux x86_64, ESBMC master `290fb48cb`): `size_of_val` and
+`min_align_of_val` (`core/src/mem/mod.rs:403`, `:550`) block 16 crates,
+`typed_swap_nonoverlapping` (`mem/mod.rs:788`) 6, `&dyn Debug` locals 6,
+`core_intrinsics` (not an allowed feature) the 8 `vtable_*` crates. This PR
+lowers the first two intrinsics and the third. The full measurement is filled in
+below when the PR is ready.
+
 ### Next increment by the ranking
 
 1. ~~`ptr::copy`/`copy_nonoverlapping`~~ (esbmc#12226, esbmc#12238), ~~`write_bytes`~~ (esbmc#12244), `get_unchecked`
@@ -438,3 +450,4 @@ harnesses are evidence about the native frontend, not a submission.
 | esbmc#12250 | `vrs/switch-128bit` | this PR: `match` on `u128`/`i128` values above 64 bits (`SwitchInt` targets carry a high word). `checked_abs_i128`, `checked_neg_i128`, `overflowing_neg_i128` (Ch12) stopped at `unsupported Rust switch on a value of more than 64 bits` and now give SUCCESSFUL under Bitwuzla and Z3 (0.1 s; Linux x86_64, Bitwuzla 0.9.0 built from source with CaDiCaL fetched through git, `esbmc main.rs [--z3]`, ESBMC master `f69f410fb` plus this PR). Ch12 total with this PR and esbmc#12231: 483 of 545 (88.6%) by the arithmetic of the table above (not re-run in full); none opposite. 4 `switch_{u128,i128}_{pass,fail}` fixtures: 482 of 482 `rust-frontend` fixtures pass under both solvers; oracle and Kani 0.68.0 agree on all four |
 | esbmc#12255 | `vrs/unsafe-byte-offset` | this PR: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` in the crate (core's bodies; `ptr::metadata` and `aggregate_raw_ptr` of a thin pointer lowered), 6 `unsafe_byte_*` fixtures (esbmc#12258 filed for the zero-sized case). Both solvers (Linux x86_64, Bitwuzla 0.9.0 and Z3 4.13.3): `rust-frontend` suite passes in full. Miri confirms the `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on every verdict (messages differ). Ch3 measurement above: 214 of 214 crates as expected |
 | esbmc#12254 | `vrs/unsafe-get-unchecked` | this PR: `get_unchecked`/`get_unchecked_mut` (usize and `Range` index) in the crate's unsafe code, admitted by name; core's index/range precondition is asserted for every caller. 4 `unsafe_get_unchecked_*` fixtures: 501 of 501 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `f69f410fb`+); native oracle agrees on all 4; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check. Admission removed: all 4 fixtures fail. No Ch2/3/13 harness re-measured: a feature increment |
+| esbmc#TBD | `vrs/mem-intrinsics-size-of-val-swap` | in progress (this PR): `size_of_val`, `min_align_of_val` and `typed_swap_nonoverlapping` (Ch2) |
