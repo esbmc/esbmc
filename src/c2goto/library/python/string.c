@@ -646,37 +646,45 @@ __ESBMC_HIDE:;
   return c;
 }
 
-// Python string lower - converts all characters to lowercase
-char *__python_str_lower(const char *s)
+// Case mapping of a 2-byte UTF-8 code point (Latin-1 Supplement, Greek and
+// Cyrillic); every mapping keeps the encoding length. A row maps the lowercase
+// range [lo, hi] to uppercase by subtracting delta; both is 0 where the
+// reverse direction is not a mapping (the sigma, whose lowercase depends on its
+// position in the word, and the micro sign, which lowercases to a Greek mu).
+// The rows are summed without branches so a symbolic string needs no extra
+// unwinding.
+#define __PYTHON_CASE_ROWS(ROW)                                                \
+  ROW(0xE0, 0xF6, 0x20, 1)                                                     \
+  ROW(0xF8, 0xFE, 0x20, 1)                                                     \
+  ROW(0xFF, 0xFF, -0x79, 1)                                                    \
+  ROW(0xB5, 0xB5, -0x2E7, 0)                                                   \
+  ROW(0x3B1, 0x3C1, 0x20, 1)                                                   \
+  ROW(0x3C2, 0x3C2, 0x1F, 0)                                                   \
+  ROW(0x3C3, 0x3C3, 0x20, 0)                                                   \
+  ROW(0x3C4, 0x3CB, 0x20, 1)                                                   \
+  ROW(0x3AC, 0x3AC, 0x26, 1)                                                   \
+  ROW(0x3AD, 0x3AF, 0x25, 1)                                                   \
+  ROW(0x3CC, 0x3CC, 0x40, 1)                                                   \
+  ROW(0x3CD, 0x3CE, 0x3F, 1)                                                   \
+  ROW(0x430, 0x44F, 0x20, 1)                                                   \
+  ROW(0x450, 0x45F, 0x50, 1)
+
+static int __python_cp_case(int cp, _Bool to_upper)
 {
 __ESBMC_HIDE:;
-  if (!s)
-    return (char *)s;
-
-  char *buffer = __ESBMC_alloca(256);
-
-  size_t i = 0;
-  while (i < 255 && s[i])
-  {
-    if (s[i] >= 'A' && s[i] <= 'Z')
-      buffer[i] = s[i] + ('a' - 'A');
-    else
-      buffer[i] = s[i];
-    i++;
-  }
-
-  if (s[i] != '\0')
-  {
-    __ESBMC_assert(0, "String too long for lower() - exceeds 255 characters");
-  }
-
-  buffer[i] = '\0';
-
-  return buffer;
+  int delta = 0;
+#define __PYTHON_UPPER_ROW(lo, hi, d, both)                                    \
+  delta += (d) * (to_upper & (cp >= (lo)) & (cp <= (hi)));
+#define __PYTHON_LOWER_ROW(lo, hi, d, both)                                    \
+  delta += (d) * (!to_upper & (both) & (cp >= (lo) - (d)) & (cp <= (hi) - (d)));
+  __PYTHON_CASE_ROWS(__PYTHON_UPPER_ROW)
+  __PYTHON_CASE_ROWS(__PYTHON_LOWER_ROW)
+  return to_upper ? cp - delta : cp + delta;
 }
 
-// Python string upper - converts all characters to uppercase
-char *__python_str_upper(const char *s)
+// Python string lower and upper - map every character, bounded to 255 bytes
+// of result. A 2-byte sequence is decoded, mapped and re-encoded in place.
+static char *__python_str_case(const char *s, _Bool to_upper)
 {
 __ESBMC_HIDE:;
   if (!s)
@@ -688,28 +696,58 @@ __ESBMC_HIDE:;
   int j = 0;
   while (j < 254 && s[i])
   {
-    /* Handle ß (UTF-8: 0xC3 0x9F) -> "SS" */
-    if ((unsigned char)s[i] == 0xC3 && (unsigned char)s[i + 1] == 0x9F)
+    unsigned char c = (unsigned char)s[i];
+    if (to_upper && c == 0xC3 && (unsigned char)s[i + 1] == 0x9F)
     {
+      /* ß -> "SS" */
       buffer[j++] = 'S';
       buffer[j++] = 'S';
       i += 2;
     }
-    else if (s[i] >= 'a' && s[i] <= 'z')
+    else if ((c & 0xE0) == 0xC0 && ((unsigned char)s[i + 1] & 0xC0) == 0x80)
     {
-      buffer[j++] = s[i] - ('a' - 'A');
+      int cp = ((c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F);
+      cp = __python_cp_case(cp, to_upper);
+      buffer[j++] = (char)(0xC0 | (cp >> 6));
+      buffer[j++] = (char)(0x80 | (cp & 0x3F));
+      i += 2;
+    }
+    else if (to_upper && c >= 'a' && c <= 'z')
+    {
+      buffer[j++] = c - ('a' - 'A');
+      i++;
+    }
+    else if (!to_upper && c >= 'A' && c <= 'Z')
+    {
+      buffer[j++] = c + ('a' - 'A');
       i++;
     }
     else
     {
-      buffer[j++] = s[i];
+      buffer[j++] = c;
       i++;
     }
   }
 
+  if (j >= 254 && s[i] != '\0')
+    __ESBMC_assert(
+      0, "String too long for lower()/upper() - exceeds 255 bytes");
+
   buffer[j] = '\0';
 
   return buffer;
+}
+
+char *__python_str_lower(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_str_case(s, 0);
+}
+
+char *__python_str_upper(const char *s)
+{
+__ESBMC_HIDE:;
+  return __python_str_case(s, 1);
 }
 
 // Python string swapcase - returns a new string with ASCII lowercase
