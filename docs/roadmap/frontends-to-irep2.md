@@ -6679,6 +6679,17 @@ check: dropping the negation on the bool test makes that test fail. Not run: SV-
 (`dynamic_type_scalar_tag_list_*` tests need more than the 10-minute cap on this 4-core box), `--goto-functions-only` diff,
 clang-format 23 (local is 18; touched hunks are clean).
 
+## 197. The inexact number-join check reads the IREP2 type (2026-12-16)
+
+`stored_exactly` in `converter_expr.cpp` tested `is_floatbv()` on a legacy type. It now takes a `type2tc`:
+`reject_inexact_number_join` passes the type it already migrated from `expr.type()`, and the two double checks pass
+`migrate_type(double_type())`. Same decisions, so the refusal is unchanged.
+
+Evidence, Z3 only: unit tests 1063/1063; the 97 `github_8418*`, `github_8971*`, `github_11093*`, `github_9936*` and
+`dynamic_type_scalar_tag_augassign*` regression tests pass. New `github_8418_loop_inexact_float_join_unsupported` pins
+the "float is not stored exactly" refusal, which no test reached; inverting that condition makes it fail. Not run:
+SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched hunks are
+clean).
 ## 198. The string-method constant decoding reads the IREP2 type (2026-12-16)
 
 The eleven `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites in `string_method_handler.cpp`
