@@ -1320,6 +1320,12 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_bytes:
     write_bytes(object);
     return;
+  case rust_opt::deref_check:
+  {
+    const auto [referent, referent_kind] = operand(object.lhs);
+    body.push_back(code_expression2tc(referent, location(object.line)));
+    return;
+  }
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;

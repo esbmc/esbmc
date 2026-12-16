@@ -143,7 +143,10 @@ enum class rust_opt : uint32_t
   // The trailing zero bits of lhs, an integer; cttz_nonzero asserts lhs is not
   // zero.
   cttz = 75,
-  cttz_nonzero = 76
+  cttz_nonzero = 76,
+  // Reads the place lhs so that symex checks it: the borrow of a place
+  // reached through a raw pointer.
+  deref_check = 79
 };
 
 template <typename T>
