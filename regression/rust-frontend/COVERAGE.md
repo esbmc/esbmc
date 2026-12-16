@@ -46,6 +46,7 @@ limitations.
 | range slicing of slices and arrays (`&s[a..b]`, `&s[a..]`, `&s[..b]`, `&s[..]`, `&s[a..=b]`, `&s[..=b]`, `&mut` forms, `get` with a range), on any element type | core's `SliceIndex` MIR; `intrinsics::offset` (MIR `Offset`) is `add2t` on the element pointer, `aggregate_raw_ptr` builds `constant_struct2t{data, len}`; `slice_index_fail` (no exported MIR) becomes one `code_assert2t` + `code_assume2t` per message, in core's order | supported | `range_slice_*` | core checks the bounds before the offset; the offset itself is not checked against its object (only core reaches it, after its checks) |
 | slice and `str` iteration: `iter`, `iter_mut`, `for x in &a`/`&mut a`, `rev`, `nth`, `len`, `count`, `enumerate`, `map`/`sum`/`any`/`all`/`position`/`zip`/`max` over them, `str::bytes`, `str::chars` (UTF-8 decoding) | core's `slice::Iter` MIR: `NonNull` transmutes to and from its pointer are `typecast2t`; `intrinsics::offset` by `usize` or `isize` is `add2t`; `ptr_offset_from_unsigned` is `typecast2t(size_type2(), sub2t(signed_size_type2(), a, b))` after `code_assert2t(same_object2t(a, b))`; blocks that a switch on a monomorphic constant never reaches (`T::IS_ZST`) are not lowered (rustc's `mono_reachable`, as codegen does) | supported | `slice_iter_*`, `str_iter_*`, `enumerate_*` | every element read is a dereference symex checks; the same-object assertion is unreachable from safe code (core's iterator derives both pointers from one slice) |
 | iteration over slices of zero-sized types, `str::chars().count()`, `Chars::nth`, `contains` on slices | none | rejected | `unsupported_slice_iter_zst`, `unsupported_str_chars_count` | `unsupported Rust expression` (an integer transmuted to a pointer) / `call` in core |
+| `ptr.wrapping_add`, `wrapping_sub`, `wrapping_offset` on thin raw pointers (`intrinsics::arith_offset`) | the intrinsic is `Offset` (`add2t` on the pointer, scaled by the pointee size) by an `isize` | supported (this PR) | `ptr_wrapping_*` | no UB at creation, as in Rust; the scaling by the pointee size is what `ptr_wrapping_scale_fail` pins (an unscaled step reads SUCCESSFUL); a dereference of the result needs `unsafe` (forbidden) or core code, where symex checks it against its object; a wide pointer reaches the intrinsic only through core's cast to `*const u8`, so only thin pointers are lowered |
 | immutable statics: `static S: T` of any supported type without interior mutability (scalars, arrays, tuples, structs, `&str` and references to other statics, nested statics), read directly, indexed, borrowed (`&S`, `&S[i]`, returned as `&'static`), referenced from constants (`const R: &u8 = &S`), address identity (`(&S as *const T).addr()`) | each static is one global symbol `rust::static::<path>` (`static_lifetime`, no DECL) shared by every function; a borrow assigns it the initializer (`eval_static_initializer`, built like a constant's pointee) and takes `address_of2t` of it | supported | `static_table_*`, `static_nested_*`, `static_in_const_*`, `static_addr_*`, `unsupported_static_offset`, `unsupported_static_atomic`, `unsupported_static_atomic_ref` | re-assigning before each borrow is sound only because the memory never changes: rustc marks a static's allocation mutable for `static mut` and for interior mutability (`UnsafeCell`), and such a static is rejected at its first use, also behind another static (`static R: &AtomicU8 = &C`); every borrow shares the address, as the Reference requires (`static_addr_fail`, where per-borrow copies read SUCCESSFUL); a pointer into a static at an offset (`&A[1]`) or of another type is rejected, so the global has one type |
 | mutable statics: `static mut` of any supported type, read and written in `unsafe` through the constant address rustc makes for each access (`X += 1`, `X[i] = v`, `&mut X`, `&X`); statics with interior mutability (atomics, `Cell`) and references to them | one global `symbol2tc` per static, declared by each function that uses it; the entry function's first block assigns it the initializer once (`code_assign2tc` built from rustc's initial allocation, as an aggregate constant); a use is `address_of2t` of that global with no assignment; the raw pointer constant is a `pointer_type2t` assigned that address | supported (this PR) | `static_mut_*`, `static_atomic_*`, `static_cell_*`, `unsupported_static_mut_dyn`, `unsafe_raw_deref_static_mut_*`, `unsupported_null_pointer_constant` | the initial value is assigned once, not before each borrow, so writes persist across functions (`static_mut_fail`); a pointer held in a user variable (`&raw mut X`) is dereferenced like any raw pointer in the crate (`unsafe_raw_deref_static_mut_*`, see the raw pointer dereference row); a static whose type or initializer is not lowered (`dyn`) is not registered and its use is `unsupported Rust constant`; rustc's null and alignment checks before the dereference are kept; threads are rejected, so there are no data races |
 | enums (user enums, `Option`, `Result`; unit, tuple and struct variants, explicit and negative discriminants, `#[repr(int)]`), `match`/`if let`/`matches!` on them, `as` casts of fieldless enums, references into variants | `struct_type2t` holding a `discriminant` member of rustc's discriminant type and one payload `struct_type2t` per variant; `constant_struct2t` for a variant literal; `member2t` for `discriminant(e)` and for a downcast `(e as V).f`; MIR `unreachable` lowers to `code_assert2t(false)` + `code_assume2t(false)` | supported | `enum_*` | the layout does not overlap payloads: safe Rust reads a payload only after matching its discriminant, and `unsafe` is forbidden; inactive payloads of a literal are zero; the discriminant is never nondet (no `any_` for enums), so the `unreachable` assertion holds in BMC and held under k-induction (`enum_loop_kinduction_pass`) |
@@ -1761,3 +1762,43 @@ local types (not itemised) and std float methods are the largest.
 
 Environment of this run: Z3 only, LLVM 18, Kani 0.68.0 run, coverage
 unmeasured.
+
+## Wrapping pointer offsets increment
+
+`intrinsics::arith_offset` (behind `ptr::wrapping_add`, `wrapping_sub`,
+`wrapping_offset`, `wrapping_byte_add`) lowers to the `Offset` statement used
+for `intrinsics::offset`: `add2t` on the pointer by an `isize`, scaled by
+the pointee size. `wrapping_add(usize::MAX)` is a step of -1 element. Only a
+thin pointer with an `isize` count is accepted; anything else keeps the
+`unsupported Rust call` diagnostic.
+
+Kani, same `oracle/adapt_kani.py` (Kani main shallow clone of 2026-12-16, 791
+harnesses, 317 dropped), Z3, 40 s and 3 GB, 3 at a time; master `217d883b3`
+against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 162 (20.5%) | 165 (20.9%) |
+| verdict differs | 10 (1.3%) | 10 (1.3%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 105 (13.3%) | 102 (12.9%) |
+| rejected by rustc | 505 (63.8%) | 505 (63.8%) |
+
+The gain is the three harnesses of `Pointers/wrapping_add_not_ub`. Remaining
+frontend rejections on master, by construct (first diagnostic, one harness
+each unless counted): `Vec`/`vec!` methods about 12 (claimed by another PR),
+std float methods (`exp`, `ln`, `sin`, `cos`, `log2`, ...) 18, `powi`/`powf` 3,
+`String`/`&str` conversions 5, unsize coercions 3, fn pointer comparison 2,
+tuple-struct constructor as `Fn` value 3, `Rc`/`Box<dyn FnOnce>` 3, thread
+locals 2.
+
+Environment of this run: Z3 only (Bitwuzla not built; the default solver
+therefore is Z3), LLVM 18, Kani not installed so not run, coverage
+unmeasured. All 377 Rust fixtures passed under `--z3` before the merge of master; after merging master 409/409 pass under `--z3` (374 before, plus
+`ptr_wrapping_pass`, `ptr_wrapping_fail`, `ptr_wrapping_scale_fail`). The
+three new fixtures agree with the native oracle (12048 runs for the passing
+one, 8-bit exhaustive plus boundary and 10000 random; both failing ones
+panic at the reported line with the same message). Mutation: lowering
+`arith_offset` as the identity makes `ptr_wrapping_pass` and
+`ptr_wrapping_scale_fail` fail. No reject fixture: the public API reaches
+`arith_offset` only with a thin pointer.
