@@ -1826,7 +1826,7 @@ void convertert::check_offset_bounds(
     loc));
 }
 
-// `copy_nonoverlapping` in core and `write_bytes` of a wider type have no
+// `copy_nonoverlapping` in core and `write_bytes` of a non-integer type have no
 // model here: the C library's memset and memcpy are not linked. They sit only
 // in core and alloc paths a `Vec` rarely takes (a growth that changes the
 // alignment), so reaching one fails instead of being skipped.
@@ -1869,7 +1869,8 @@ void convertert::fill(
     code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
-// `ptr::write_bytes(pointer, byte, count)` of a byte-sized integer type.
+// `ptr::write_bytes(pointer, byte, count)` of an integer type: each element
+// is the byte repeated across its width.
 void convertert::write_bytes(const rust_statementt &object)
 {
   validate_slice(object.operands);
@@ -1883,12 +1884,20 @@ void convertert::write_bytes(const rust_statementt &object)
     count_kind != rust_typet::u64)
     invalid("write_bytes operands");
   const type2tc &element = to_pointer_type(pointer->type).subtype;
-  if (!is_bv_type(element) || element->get_width() != 8)
+  if (!is_bv_type(element))
   {
     unmodelled(object, "write_bytes");
     return;
   }
-  const expr2tc pattern = typecast2tc(element, value);
+  // Every byte of an element holds `value`: value * 0x0101..01 of its width.
+  const unsigned width = element->get_width();
+  const type2tc bits = unsignedbv_type2tc(width);
+  const expr2tc pattern = typecast2tc(
+    element,
+    mul2tc(
+      bits,
+      typecast2tc(bits, value),
+      constant_int2tc(bits, (BigInt::power2(width) - 1) / 255)));
   fill(
     pointer,
     pattern,
