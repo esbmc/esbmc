@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --lock-order-check
+^VERIFICATION FAILED$
+attempt to destroy a locked mutex
+\A(?![\s\S]*FAILED[^\n]*must hold lock upon unlock)[\s\S]*\Z

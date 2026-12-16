@@ -4029,14 +4029,7 @@ bool clang_cpp_convertert::is_duplicate_component(
   const struct_typet::componentt &component,
   const struct_union_typet &type)
 {
-  const struct_typet &stype = to_struct_type(type);
-  const struct_typet::componentst &components = stype.components();
-  for (const auto &existing_component : components)
-  {
-    if (component.name() == existing_component.name())
-      return true;
-  }
-  return false;
+  return to_struct_type(type).has_component(component.name());
 }
 
 bool clang_cpp_convertert::is_duplicate_method(
