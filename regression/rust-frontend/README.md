@@ -23,13 +23,13 @@ lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
-as `Fn` bounds), and calls into
+as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
 traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` of
 crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
 `Option`, structs, enums, tuples and arrays, user `Drop` impls), `Vec<T>` of sized elements without drop glue
-(`new`, `with_capacity`, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
+(`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
 `malloc`, `realloc` and `free` and never fails), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
 `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
@@ -41,9 +41,9 @@ and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` argumen
 functions without exported MIR, polymorphic recursion, diverging user
 calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>`, `vec![]`, iterating `Vec`s,
+pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than calls to `NonZero::new_unchecked` and `hint::assert_unchecked`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked` and `hint::assert_unchecked`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

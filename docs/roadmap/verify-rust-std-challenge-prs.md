@@ -198,12 +198,16 @@ asserted, so these runs prove them for every input.
 4 jobs at a time, 300 s each; Bitwuzla not built in this container).** 24
 harnesses from `scripts/vrs/ch30_harnesses.py`, all with the expected verdict:
 
-| Group | Harnesses | Expected | Z3 | Time (Z3) |
-|---|---|---|---|---|
-| `NonZero<T>::ilog2/ilog10` (`T` in `u8..u128`, `usize`): exact logarithm, equal to `T::ilog*` | 12 | SUCCESSFUL | 12 SUCCESSFUL | 0.1 to 129 s (`nonzero_ilog10_u128`) |
-| `ilog2_<T>`, `ilog10_<T>`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 23 s |
-| `*_nonpos`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 0.3 s |
-| `*_panic_fail`, `T` in `usize`, `isize` | 4 | FAILED | 4 FAILED | 0.1 to 0.3 s |
+| Group | Harnesses | Expected | Z3 | Time (Z3) | Bitwuzla | Time (Bitwuzla) |
+|---|---|---|---|---|---|---|
+| `NonZero<T>::ilog2/ilog10` (`T` in `u8..u128`, `usize`): exact logarithm, equal to `T::ilog*` | 12 | SUCCESSFUL | 12 SUCCESSFUL | 0.1 to 129 s (`nonzero_ilog10_u128`) | 12 SUCCESSFUL | 0.1 to 3.3 s (`nonzero_ilog10_u128`) |
+| `ilog2_<T>`, `ilog10_<T>`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 23 s | 4 SUCCESSFUL | 0.1 to 0.5 s |
+| `*_nonpos`, `T` in `usize`, `isize` | 4 | SUCCESSFUL | 4 SUCCESSFUL | 0.1 to 0.3 s | 4 SUCCESSFUL | 0.1 s |
+| `*_panic_fail`, `T` in `usize`, `isize` | 4 | FAILED | 4 FAILED | 0.1 to 0.3 s | 4 FAILED | 0.1 s |
+
+The Bitwuzla column: macOS arm64, ESBMC master `85a1428057`, `esbmc main.rs`,
+one job, 300 s each. On the same build all 101 harnesses of the generator at
+that commit give the expected verdict under both Bitwuzla and Z3.
 
 `NonZero<T>::ilog2/ilog10` have no signed variants. Replacing the
 specification's base in `nonzero_ilog10_u32`, `nonzero_ilog2_usize`,
@@ -241,20 +245,21 @@ Nothing was opened there.
 
 ### Challenge 30: status against the success criteria
 
-Not solved (status after esbmc#12184). The 77 harnesses above cover the
-public methods on the ten fixed-width types and copies of the six helpers and
-the eleven wrappers, under Bitwuzla and Z3, for every input.
+Not solved (status 2026-12-16). The 103 harnesses above cover the public
+methods on all twelve integer types, `NonZero<T>::ilog*`, and copies of the six
+helpers and the eleven wrappers (the `usize` one also at 16 and 32 bits), under
+Bitwuzla and Z3, for every input.
 
 | Criterion | Status |
 |---|---|
-| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128` under Bitwuzla and Z3, every input; `isize`/`usize` added 2026-12-16, Z3 only |
+| `ilog2`/`ilog10` give the greatest `r` with `b^r <= n`; `checked_*` return `Some` | proved for `u8..u128`, `i8..i128`, `isize`, `usize` under Bitwuzla and Z3, every input |
 | `checked_*` return `None` and `ilog*` panic for `n <= 0` | proved, same types |
 | no overflow or underflow | Rust's overflow checks are on in every harness; same scope |
 | helpers `u8_impl`..`u128_impl`, `less_than_5` on their documented domains | proved on verbatim copies; the in-tree functions are `pub(in crate::num)` and not reached |
 | safety of the unsafe operations (`assert_unchecked` result bounds, `NonZero::new_unchecked` in the `usize` wrapper) | proved on verbatim copies of the 11 wrappers (`check_wrap_*`), 64-bit `usize` only |
-| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | proved for `u8..u128`, `usize` under Z3, every input; Bitwuzla not run |
-| `isize`, `usize` public methods | proved under Z3, every input (64-bit); Bitwuzla not run |
-| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | open: the argument is not made |
+| `NonZero<T>::ilog2`, `NonZero<T>::ilog10` | proved for `u8..u128`, `usize` under Bitwuzla and Z3, every input |
+| `isize`, `usize` public methods | proved under Bitwuzla and Z3, every input (64-bit) |
+| `NonZero::new_unchecked` in the `usize` wrapper on 16- and 32-bit targets (the challenge's pointer-width assumption) | proved under Z3 on the verbatim wrapper body with `usize` aliased to `u16` / `u32` (`check_wrap_usize_16`, `check_wrap_usize_32`), every input, under Bitwuzla and Z3; see the note below |
 | intrinsic UB, invalid values | `ctlz_nonzero` asserts its nonzero input on every path the harnesses reach; invalid values are not checked separately |
 
 Even with every row proved, this is not a solution: the helpers and wrappers
@@ -263,8 +268,8 @@ sources; and they are native-frontend harnesses, not the Kani contract
 harnesses that verify-rust-std's ESBMC workflow checks (see "What a submission
 would need"). Remaining work, in order:
 
-1. The new `NonZero`/`isize`/`usize` harnesses under Bitwuzla (done for Z3).
-2. The 16- and 32-bit argument for the `usize` wrapper.
+1. ~~The new `NonZero`/`isize`/`usize` harnesses under Bitwuzla.~~ Done 2026-12-16.
+2. ~~The 16- and 32-bit argument for the `usize` wrapper.~~ Done 2026-12-16, both solvers.
 3. The proof as Kani `#[kani::proof_for_contract]` harnesses and contracts in
    verify-rust-std's `core`, passing its ESBMC workflow. That PR is opened on
    verify-rust-std only with the user's approval.
@@ -278,6 +283,22 @@ pointer to its address, or of a type to itself. It rejects raw pointer
 dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
 `copy`, ...), other transmutes, `static mut` and union reads, each with a
 diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
+
+**16- and 32-bit `usize` wrapper (2026-12-16, Z3 only, ESBMC master `d13771cd2`,
+Linux x86_64, `esbmc --z3 main.rs`, 4 s each).** The frontend has one target
+(64-bit), so the `target_pointer_width` branch cannot be selected by flag.
+`check_wrap_usize_16` and `check_wrap_usize_32` copy the `usize` wrapper body
+verbatim from the pinned commit into a module with `type usize = u16` (`u32`)
+and the branch of that width kept: `impl_fn(unsafe { NonZero::new_unchecked(val.get() as _) })`.
+The argument is for every nonzero `NonZero<usize>` of that width, with the
+`new_unchecked` precondition and the result bound asserted: both SUCCESSFUL.
+Mutants fail: `val.get() >> 1` as the argument (FAILED in `new_unchecked`, both
+widths) and base 2 in the specification (FAILED, both widths). Native `rustc`
+agrees on every `u16` input and on a stride of `u32` inputs plus the powers of
+ten. Kani not run. This models the target's `usize` by an alias; it is not
+ESBMC checking a 16- or 32-bit build of `core`. Bitwuzla (macOS arm64, ESBMC
+master `5c3182039d`, `esbmc main.rs`): both SUCCESSFUL (1.5 s and 0.1 s), and
+the `val.get() >> 1` mutant FAILED at both widths.
 
 ### Next increment by the ranking
 
@@ -293,3 +314,4 @@ diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
 | esbmc#12184 | `vrs/int128` | merged 2026-12-16: the `int_log10` wrappers, `unsafe` admission (`new_unchecked`, `assert_unchecked`) |
+| esbmc#12202 | `vrs/unsafe-raw-deref` | in progress (this PR): raw pointer dereference in the crate (read, write, field); null and alignment asserts from rustc, validity and bounds from ESBMC, `StorageDead` lowered so a pointer to a dead local is dangling. Z3 only (Bitwuzla not buildable in this container) |

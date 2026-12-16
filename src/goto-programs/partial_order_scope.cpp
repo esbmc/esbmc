@@ -59,6 +59,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_rwlock_rdlock_check",
     "pthread_rwlock_wrlock_check",
     "pthread_mutex_destroy",
+    "pthread_mutex_destroy_check",
     // Signals change nothing a wait observes, since a wait may wake at will.
     "pthread_cond_init",
     "pthread_cond_destroy",
@@ -350,6 +351,7 @@ private:
   bool reads_join_results = false;
   bool in_main = false;
   bool calls_exit = false;
+  std::set<std::string> main_only{"pthread_key_create"};
 
   bool reject(const std::string &what, const locationt *at = nullptr) const
   {
@@ -536,10 +538,11 @@ private:
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
       return reject("using the result of pthread_detach");
-    // The model's key count is renamed in symex's thread order, so a thread
-    // that symex runs first would not see another thread's key.
-    if (name == "pthread_key_create" && !in_main)
-      return reject("a call to pthread_key_create outside main");
+    // The model's key count, and the lock field its mutex destroy check
+    // reads, are renamed in symex's thread order, so a thread that symex runs
+    // first would not see another thread's change.
+    if (!in_main && main_only.count(name))
+      return reject("a call to " + name + " outside main");
     // Symex ends a thread at pthread_exit, or at a cancellation, without the
     // model's destructor run.
     if (
@@ -611,6 +614,8 @@ private:
           (pthread_name(call) == "pthread_exit" ||
            pthread_name(call) == "pthread_cancel"))
           calls_exit = true;
+        if (callee == "pthread_mutex_destroy_check")
+          main_only.insert({callee, "pthread_mutex_init"});
         const expr2tc start = callee == "pthread_create"
                                 ? strip_typecasts(call.operands.at(2))
                                 : expr2tc();
