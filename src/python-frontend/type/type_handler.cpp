@@ -1340,9 +1340,10 @@ exprt type_handler::tagged_scalar_type_matches(
   const exprt &tagged_type_id,
   const typet &literal_type) const
 {
+  const type2tc probe = python_expr::scalar_probe_type(literal_type);
   if (
-    !literal_type.is_bool() && !literal_type.is_signedbv() &&
-    !literal_type.is_unsignedbv())
+    !is_bool_type(probe) && !is_signedbv_type(probe) &&
+    !is_unsignedbv_type(probe))
     return python_expr::build_equal(
       tagged_type_id, tagged_scalar_type_id(literal_type));
 
