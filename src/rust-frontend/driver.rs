@@ -3220,7 +3220,12 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
-                        "new_unchecked" | "assert_unchecked"
+                        "new_unchecked"
+                            | "assert_unchecked"
+                            | "offset"
+                            | "add"
+                            | "sub"
+                            | "offset_from"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3458,9 +3463,10 @@ fn lower<'tcx>(
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), unit)
                             }
-                            // `offset_from_unsigned` after core checked
-                            // `self >= origin`.
-                            ("ptr_offset_from_unsigned", [a, b])
+                            // `offset_from` and `offset_from_unsigned` (after
+                            // core checked `self >= origin`); the result's
+                            // type picks the signedness.
+                            ("ptr_offset_from" | "ptr_offset_from_unsigned", [a, b])
                                 if thin_pointer(tcx, a.node.ty(&body.local_decls, tcx)) =>
                             {
                                 (Op::OffsetFrom, ctx.operand(&a.node)?, ctx.operand(&b.node)?)

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust unsafe call at .*main\.rs:3:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
