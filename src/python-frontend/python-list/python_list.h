@@ -1080,6 +1080,14 @@ public:
     codet &target_block);
 
 private:
+  /// @p list_at, an element of list @p list_id. When @p list_id holds a
+  /// guessed element type, held in a temporary asserted to be of it.
+  exprt checked_element(
+    const exprt &list_at,
+    const std::string &list_id,
+    const locationt &loc,
+    codet &target_block);
+
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare
   /// without them.
