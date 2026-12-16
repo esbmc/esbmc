@@ -1573,8 +1573,8 @@ New matches: `DynTrait/upcast` and `DynTrait/unsized_cast` (`check_ref`). No
 harness changes outcome otherwise.
 
 Environment of this run: Z3 only (Bitwuzla's download is blocked), LLVM 18,
-Kani not run. All 356 Rust fixtures pass under `--z3` (353 on master, plus
-four new fixtures, with `unsupported_dyn_upcast` renamed). The four new
+Kani not run. All 356 Rust fixtures pass under `--z3` (352 on master, plus
+four new fixtures; `unsupported_dyn_upcast` is renamed). The four new
 fixtures agree with the native oracle (512 exhaustive runs, 10034 runs, and the
 two `_fail` fixtures panic at the reported line with the same message), as do
 `dyn_pass`, `dyn_key_pass` and `box_dyn_pass`. Mutation: skipping the upcast
