@@ -31,6 +31,13 @@ using dynamic_type_detail::single_assigned_value;
 
 using param_kinds_t = std::unordered_map<std::string, std::string>;
 
+bool is_int_or_bool_type(const typet &t)
+{
+  const type2tc probe = scalar_probe_type(t);
+  return is_signedbv_type(probe) || is_unsignedbv_type(probe) ||
+         is_bool_type(probe);
+}
+
 // A three-way compare result is -1/0/1, or 2 when a NaN leaves the operands
 // unordered, so every ordered comparison is then false.
 exprt decode_three_way(const std::string &op, const exprt &cmp)
@@ -1449,9 +1456,7 @@ exprt dynamic_type_handler::build_add_literal(
        from_integer(BigInt(tagged_is_left ? 1 : 0), int_type())});
   }
 
-  if (
-    !literal.type().is_bool() && !literal.type().is_signedbv() &&
-    !literal.type().is_unsignedbv())
+  if (!is_int_or_bool_type(literal.type()))
     throw std::runtime_error(
       "adding a dynamically-typed variable to this literal type is not yet "
       "supported");
@@ -1473,9 +1478,7 @@ exprt dynamic_type_handler::build_sub_literal(
   const exprt &literal,
   bool tagged_is_left)
 {
-  if (
-    !literal.type().is_bool() && !literal.type().is_signedbv() &&
-    !literal.type().is_unsignedbv())
+  if (!is_int_or_bool_type(literal.type()))
     throw std::runtime_error(
       "subtracting a dynamically-typed variable and this literal type is "
       "not yet supported");
@@ -1537,9 +1540,7 @@ exprt dynamic_type_handler::unmodelled_str_operand(
     const typet &type = operand.type();
     if (!type_handler_.is_tagged_scalar_type(type))
     {
-      const bool integral =
-        type.is_signedbv() || type.is_unsignedbv() || type.is_bool();
-      return gen_boolean(!str && integral);
+      return gen_boolean(!str && is_int_or_bool_type(type));
     }
     const exprt type_id = build_member(operand, "type_id", size_type());
     if (str)
@@ -1585,9 +1586,7 @@ exprt dynamic_type_handler::build_div_literal(
   bool tagged_is_left,
   const locationt &location)
 {
-  if (
-    !literal.type().is_bool() && !literal.type().is_signedbv() &&
-    !literal.type().is_unsignedbv())
+  if (!is_int_or_bool_type(literal.type()))
     throw std::runtime_error(
       "operator '" + op +
       "' between a dynamically-typed variable and this literal type is not "
