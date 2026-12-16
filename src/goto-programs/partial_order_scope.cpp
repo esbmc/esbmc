@@ -669,11 +669,6 @@ private:
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");
-    // An access through the pointer would have no footprint.
-    if (races && is_address_of2t(e) && is_shared_aggregate(root_of(e)))
-      return reject(
-        "checking data races on a global array or struct whose "
-        "address is taken");
 
     if (is_symbol2t(e) && !check_symbol(e))
       return false;

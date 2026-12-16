@@ -10,6 +10,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
+races through pointers to global arrays and structs,
 `pthread_mutex_destroy` under `--lock-order-check`,
 condition variable and rwlock attributes, `thrd_current`,
 assumptions under `--deadlock-check`,
@@ -28,7 +29,7 @@ in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
 `pthread_once`, `pthread_self`, cancellation, semaphores, barriers and the scheduler intrinsics phase 1
 lists, and calls through local and global function pointers, and checks data races on scalars and on the
-elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
+elements and fields of arrays and structs, also through pointers to them, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
 counterexamples list steps in the order the solver's clocks give them, and its
 violation witnesses carry thread ids.
@@ -554,11 +555,20 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 names the element or field it touches, with its indices renamed, and two
 accesses race only if those overlap (`partial_order_race_array*`,
 `partial_order_race_struct*`). The scope check still rejects, under the
-flag, taking the address of such a global and an index into one that
-dereferences a pointer (`partial_order_reject_race_*`). A statement that
+flag, an index into such a global that dereferences a pointer
+(`partial_order_reject_race_deref_index`). A statement that
 reads two parts of one is one read event per part; the events share the
 value read, and each compares only its own part of it
 (`partial_order_race_two_parts*`, `partial_order_race_struct_two_parts*`).
+Its address may be taken: an access through a pointer to such a global
+names the element or field the pointer's value set selects, as for a heap
+object or a shared local (`partial_order_race_global_address*`). A pointer
+that may name two fields of one struct is taken to touch the whole struct.
+On the 43 sv-benchmarks `eb5dbd4` `no-data-race` tasks rejected for this
+(Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`, 60 s), 26 stop at
+another check, `--partial-order` decides 12, each with the default's
+verdict, times out on one the default proves, and 4 time out or run out of
+memory in both modes.
 
 `pthread_mutex_trylock` is a LOCK event, if it takes its mutex and returns 0,
 or a BUSY event, if it returns `EBUSY`; a BUSY event needs a lock of its mutex

@@ -1,4 +1,5 @@
-/* #10990: an access through a pointer into an array has no footprint. */
+/* #10990: a write through a pointer to one element of a global array does
+   not race with a write to another element. */
 #include <pthread.h>
 int a[2];
 void *t(void *arg)
