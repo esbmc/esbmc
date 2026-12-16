@@ -312,7 +312,8 @@ refused, HTTP 403), so the Bitwuzla column is empty and the PR stays a draft.
 Challenge 12 is resolved upstream (#637), but its Kani harnesses are in `core`
 (`library/core/src/num/nonzero.rs`, `mod verify`) and call public `NonZero<T>`
 methods, so the native frontend runs them against the real library with no
-copy. `scripts/vrs/ch12_harnesses.py` writes 545 crates over the twelve integer
+copy. Chosen over the other challenges because it needs no `Vec`, `String` or
+raw-pointer code beyond `from_mut`. `scripts/vrs/ch12_harnesses.py` writes 545 crates over the twelve integer
 types. Adaptation: `kani::any::<NonZero<T>>()` is a nondet value assumed
 nonzero and passed to `NonZero::new(..).unwrap()`; each `#[ensures]` is an
 assertion against the primitive integer method (or a wider-integer product for
