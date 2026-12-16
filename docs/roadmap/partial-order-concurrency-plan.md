@@ -10,7 +10,8 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
-races through pointers to global arrays and structs,
+races through pointers to global arrays and structs and on an element
+whose index is read through a pointer,
 `pthread_mutex_destroy` under `--lock-order-check`,
 condition variable and rwlock attributes, `thrd_current`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
@@ -547,9 +548,9 @@ that pass the flag, 9 now pass the scope check, and both modes agree on all 9.
 `--data-races-check` accepts a global array or struct. Each access event
 names the element or field it touches, with its indices renamed, and two
 accesses race only if those overlap (`partial_order_race_array*`,
-`partial_order_race_struct*`). The scope check still rejects, under the
-flag, an index into such a global that dereferences a pointer
-(`partial_order_reject_race_deref_index`). A statement that
+`partial_order_race_struct*`). An index read through a pointer is
+dereferenced before it is renamed, so it names the element it selects too
+(`partial_order_race_deref_index*`). A statement that
 reads two parts of one is one read event per part; the events share the
 value read, and each compares only its own part of it
 (`partial_order_race_two_parts*`, `partial_order_race_struct_two_parts*`).

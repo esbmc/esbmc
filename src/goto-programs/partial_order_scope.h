@@ -13,9 +13,8 @@
 /// created with a null argument, and
 /// pthread create, join, exit, once, mutex and condition-variable calls, and
 /// semaphores other than sem_timedwait. The
-/// operational models are not checked. With \p races, also rejects global
-/// arrays. With \p deadlocks, also rejects pthread_exit, pthread_once and
-/// semaphores, and,
+/// operational models are not checked. With \p deadlocks, also rejects
+/// pthread_exit, pthread_once and semaphores, and,
 /// with \p verifying, assumptions: --deadlock-check reads a failed one as a
 /// bound cut, so a wait done by an assumption would never be a deadlock.
 /// Logs the first construct outside that scope.
@@ -23,7 +22,6 @@ bool partial_order_in_scope(
   const goto_functionst &goto_functions,
   const namespacet &ns,
   bool verifying,
-  bool races,
   bool deadlocks);
 
 /// Whether \p fn, named \p name, is user code rather than an operational
