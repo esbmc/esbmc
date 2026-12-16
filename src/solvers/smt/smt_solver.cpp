@@ -2419,7 +2419,9 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
     if (is_array_type(expr))
     {
       smt_sortt subtype = convert_sort(get_flattened_array_subtype(sym.type));
-      return array_api->mk_array_symbol(name, sort, subtype);
+      smt_astt arr_ast = array_api->mk_array_symbol(name, sort, subtype);
+      assert_nondet_array_range(arr_ast, name, sym.type);
+      return arr_ast;
     }
 
     smt_astt sym_ast = mk_smt_symbol(name, sort);
@@ -2479,6 +2481,39 @@ void smt_solver_baset::assert_nondet_float_representable(
   // while a math.h isinf() that compares against INFINITY tests
   // |x| == sentinel. Left unconstrained, 0*f was reported non-zero.
   ir_ieee_api->assert_representable_magnitude(sym_ast, fbv_type);
+}
+
+void smt_solver_baset::assert_nondet_array_range(
+  smt_astt arr_ast,
+  const std::string &name,
+  const type2tc &type)
+{
+  const array_type2t &at = to_array_type(type);
+  if (
+    !int_encoding || name.rfind("nondet$symex::nondet", 0) != 0 ||
+    at.size_is_infinite || !is_constant_int2t(at.array_size) ||
+    (!is_signedbv_type(at.subtype) && !is_unsignedbv_type(at.subtype)) ||
+    at.subtype->get_width() >= 32)
+    return;
+
+  // An element of a nondet array is an unbounded integer under --ir, so a
+  // char could hold 256, which a cast to unsigned char then wraps to 0.
+  // Bound the elements that are small enough to enumerate.
+  const BigInt size = to_constant_int2t(at.array_size).value;
+  if (size > 1024)
+    return;
+
+  const unsigned w = at.subtype->get_width();
+  const bool is_signed = is_signedbv_type(at.subtype);
+  smt_astt lo = mk_smt_int(is_signed ? -BigInt::power2(w - 1) : BigInt(0));
+  smt_astt hi = mk_smt_int(
+    is_signed ? BigInt::power2(w - 1) - 1 : BigInt::power2(w) - 1);
+  for (BigInt i = 0; i < size; ++i)
+  {
+    smt_astt elem = arr_ast->select(this, constant_int2tc(get_int64_type(), i));
+    assert_ast(mk_le(lo, elem));
+    assert_ast(mk_le(elem, hi));
+  }
 }
 
 void smt_solver_baset::assert_nondet_unsigned_range(
