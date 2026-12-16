@@ -1,3 +1,4 @@
+#include <cmath>
 #include <optional>
 #include <limits>
 #include <optional>
@@ -7133,7 +7134,21 @@ expr2tc ieee_sqrt2t::do_simplify() const
   if (n.is_NaN() || n.is_zero() || n.is_infinity())
     return typecast_check_return(type, value);
 
-  return expr2tc();
+  // Only --ir-ieee needs it: its sqrt of a non-square is an enclosure that
+  // admits values one rounding step off, so a constant must be folded exactly.
+  // The host's sqrt is correctly rounded to nearest-even, the only mode folded.
+  if (
+    !config.options.get_bool_option("int-encoding") ||
+    !is_constant_int2t(rounding_mode) ||
+    to_constant_int2t(rounding_mode).value != ieee_floatt::ROUND_TO_EVEN)
+    return expr2tc();
+  if (n.is_double())
+    n.from_double(std::sqrt(n.to_double()));
+  else if (n.is_float())
+    n.from_float(std::sqrt(n.to_float()));
+  else
+    return expr2tc();
+  return constant_floatbv2tc(n);
 }
 
 expr2tc constant_struct2t::do_simplify() const

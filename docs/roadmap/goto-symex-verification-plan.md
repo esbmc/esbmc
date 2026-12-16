@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-15, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-16, WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13306,6 +13306,91 @@ changed by this entry. Next run: find where `algorithm39` spends the extra 52 s
 (`--show-vcc` count and `--symex-profile`-style timing) before retrying; a
 cheaper check (assert only in `operator*`, nothing carried in `operator+`) or
 leaving `vector` alone are the options. Else WI-4/WI-6.
+
+### M9 (WI-5, nineteenth step) — 2026-12-15, a dereference after `clear()` of an `unordered_*` container was not checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`3f49e8fb6`. `clear()` of `unordered_set`, `unordered_map` and their multi
+forms reset `size_`, `erased_` and `dead_`, so an iterator taken before it
+(which holds `dead_` by pointer and a snapshot of `size_`) read the cleared
+slot as live: `it = c.begin(); c.clear(); *it` verified SUCCESSFUL. `clear()`
+now marks every slot in use as erased (`dead_` covers `[0, size_)`, `erased_ =
+size_`), the state `erase` of each element leaves, so `size()` is 0 and a later
+insert reuses the slots. `regression/esbmc-cpp/unordered_{set,map}/
+{,multiset_,multimap_}clear_erased_deref{,_fail}`: with the library unchanged
+the four `_fail` tests report SUCCESSFUL and the four passing tests pass; with
+the change the `_fail` tests report FAILED with the existing invalidated-iterator
+message and the passing tests (clear, check `size()` and `empty()`, refill,
+read the head) still verify. `ctest -R 'esbmc-cpp/unordered_'`: 59 of 60 pass;
+`unordered_map/copy_move` passes `--bitwuzla`, which is not built here, and
+verifies with Z3. The 14 `esbmc-cpp/cpp/*unordered*` tests pass. An iterator
+that named a slot a later insert refills reads the new element, as in the earlier
+steps. Not done: Bitwuzla, SV-COMP, the other regression directories that
+include `<unordered_set>` or `<unordered_map>`. Next run: WI-5 `vector` only
+with a cheaper check than the 2026-12-15 class (find where `algorithm39` spends
+its time first), else WI-4/WI-6.
+
+### M9 (WI-5, vector iterator cost isolated) — 2026-12-15, the slowdown is the iterator's extra fields, not its checks
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`f510a6568`. Question left by the eighteenth step: where does
+`regression/esbmc-cpp/algorithm/algorithm39` (`--unwind 10
+--no-unwinding-assertions`, `stable_partition`) spend the extra 52 s when
+`vector::iterator` is a class. Variants of `src/cpp/library/vector`, one run
+each, Z3 alone, "Symex completed" / VCCs generated and remaining / "Runtime
+decision procedure":
+
+| `iterator` | symex (s) | VCCs (remaining) | solver (s) | wall (s) |
+|---|---|---|---|---|
+| `T *` (master) | 0.18 | 2,707 (1,306) | 2.8 | 4.3 |
+| class, `ptr` only, no check | 0.27 | 5,483 (1,356) | 9.4 | 10.9 |
+| class, `ptr` and an `int` offset, no check | 0.34 | 6,824 (1,356) | 26.3 | 27.9 |
+| class, `ptr`, `base`, `size_ptr`, no check | 0.29 | 7,019 (1,356) | 68.3 | 69.8 |
+| same, `*` and `->` assert `base <= ptr < base + *size_ptr` | 0.51 | 16,847 (2,322) | 116.5 | 118.3 |
+
+Symex is under 0.6 s throughout, so the cost is the solver. Wrapping the pointer
+in a one-member class already makes the task 2.5x slower with the same 1,356
+remaining claims; each further field adds to it, and the two extra pointers
+account for most of the 70 s. The claims add 48 s on top, for 1.7x more
+remaining VCCs. The 18x of the eighteenth step is therefore the iterator's
+size multiplied by how often `<algorithm>` copies it, not the dereference check.
+The `ptr` plus `int` row builds its offset with a pointer subtraction in the
+constructor, which adds VCCs of its own, so its 26 s is an upper bound for an
+integer field. No variant was kept and `src/cpp/library/vector` is unchanged.
+Not done: a form that carries nothing beyond `T *` (no such form can see an
+erase), Bitwuzla, SV-COMP, the other 388 `<vector>` includers. Next run: leave
+`vector` alone unless a check can read the vector without an iterator field,
+else WI-4/WI-6.
+
+### M9 (WI-5, twentieth step) — 2026-12-15, a dereference after `clear()` of a `set`, `multiset`, `map` or `multimap` is already checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`b36e7287f`. The sixteenth step probed `set` and `map` after `clear()` and left
+`multiset` and `multimap` unprobed. All four report `Dereference of an erased
+or end iterator` for `it = c.begin(); c.clear(); *it`: `clear()` sets `_size`
+to 0 and the iterator reads `_size` through its `live` pointer. No library
+change. `regression/esbmc-cpp/{set,multiset,map,multimap}/clear_erased_deref{,_fail}`
+pin it (the passing test clears, inserts and reads the head). Mutation check:
+with `clear()` of `set` and `multiset` made a no-op (library rebuilt, since it is
+embedded in the binary) the two `_fail` tests report SUCCESSFUL; reverted, they
+report FAILED. `ctest -R 'esbmc-cpp/(set|multiset|map|multimap)/clear_erased'`:
+8 of 8 pass. Not done: the `map` and `multimap` mutation, `const_iterator` and
+reverse iterators after `clear()`, Bitwuzla, SV-COMP. Next run: WI-4 or WI-6
+(every WI-5 container is checked except `vector`, which the 2026-12-15 entries
+leave alone).
+
+### M9 (WI-5, twenty-first step) — 2026-12-16, `const_iterator` and reverse iterators after `clear()` are already checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`3812c9c31`. The twentieth step left `const_iterator` and reverse iterators
+after `clear()` unprobed. For `set`, `multiset`, `map` and `multimap`, taking
+`cbegin()` or `rbegin()`, calling `clear()` and dereferencing reports
+`Dereference of an erased or end iterator`; a fresh iterator taken after
+`clear()` and `insert` verifies. Sixteen tests pin it:
+`regression/esbmc-cpp/{set,multiset,map,multimap}/{cit,rit}_clear_erased_deref{,_fail}`.
+No model changed. Not done: the mutation check (reverting the `clear()` check),
+the `ctest` run (the tests were run by hand with `--std c++17 --unwind 70`),
+Bitwuzla, SV-COMP. Next run: WI-4 or WI-6.
 
 ### M9 (WI-5, tenth step) — 2026-12-13, a dereference of an erased `std::set` reverse iterator was not checked
 

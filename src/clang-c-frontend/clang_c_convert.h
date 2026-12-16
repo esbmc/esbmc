@@ -32,6 +32,7 @@ class BinaryOperator;
 class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
+class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
 class NamedDecl;
@@ -353,10 +354,20 @@ protected:
   /// and source location. Always returns true (conversion failed).
   bool report_unsupported_init_list(const clang::InitListExpr &init_stmt);
 
+  /// Name in a NEON compare against zero's type code the lane type of the
+  /// vector its operand was cast from, as clang's own codegen does.
+  void set_neon_compare_zero_lane_type(
+    const clang::CallExpr &call,
+    side_effect_expr_function_callt &expr);
+
   void
   get_final_location_from_stmt(const clang::Stmt &stmt, locationt &location);
 
   void get_location_from_decl(const clang::Decl &decl, locationt &location);
+
+  /// "file_function_line_column" of where decl begins, to name a declaration
+  /// that has no name in the source.
+  std::string get_decl_location_name(const clang::Decl &decl);
 
   void set_location(
     clang::PresumedLoc &PLoc,

@@ -563,6 +563,11 @@ public:
 
   void write_nondet(const expr2tc &object);
 
+  /** --partial-order, if the program calls pthread_cancel: clear the
+   *  cancellation request of thread \p tid, at main's start or at its spawn,
+   *  so that its reads have a write to read from. */
+  void clear_cancel_request(unsigned int tid);
+
   /** --partial-order: make \p heap an event object, and run symex again if
    *  it was not one. */
   void share_heap_object(const irep_idt &heap);
@@ -697,28 +702,39 @@ public:
   /** --partial-order: a pthread_mutex_trylock either takes its mutex, a LOCK
    *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. With
    *  \p read, a pthread_rwlock_tryrdlock: an RDLOCK or an RDBUSY event. */
+  /** --partial-order: the conditions under which a pthread mutex is
+   *  recursive and error-checking. */
+  struct mutex_kindt
+  {
+    expr2tc recursive;
+    expr2tc errorcheck;
+  };
+
   void try_lock(
     const code_function_call2t &call,
     std::vector<std::pair<expr2tc, expr2tc>> mutexes,
     bool read,
-    const expr2tc &recursive);
+    const mutex_kindt &owner);
 
-  /** --partial-order: whether the pthread mutex that \p mutex points to is
-   *  recursive, or false if the call \p name is not a pthread mutex call.
+  /** --partial-order: the kind of the pthread mutex that \p mutex points to,
+   *  or neither kind if the call \p name is not a pthread mutex call.
    *  POSIX leaves a condition wait on a recursive mutex undefined, so a
    *  wait never nests. */
-  expr2tc recursive_mutex(const std::string &name, const expr2tc &mutex);
+  mutex_kindt mutex_kind(const std::string &name, const expr2tc &mutex);
 
   /** --partial-order: a lock of a recursive mutex its owner already holds,
-   *  and an unlock that leaves it held, nest instead of recording an event.
-   *  Narrows each condition in \p mutexes to the calls that do record one,
-   *  updates the active thread's depth on each mutex, and returns the
-   *  condition under which the call nests. A trylock that is not nested
-   *  takes its mutex if \p taken holds. */
-  expr2tc nest_recursive(
+   *  and an unlock that leaves it held, nest instead of recording an event;
+   *  an error-checking mutex refuses a lock by its owner and an unlock by
+   *  another thread, which record none either. Narrows each condition in
+   *  \p mutexes to the calls that do record one, updates the active
+   *  thread's depth on each mutex, sets \p refused to the condition under
+   *  which the call is refused, and returns the one under which it nests.
+   *  A trylock that is not nested takes its mutex if \p taken holds. */
+  expr2tc track_owner(
     std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
-    const expr2tc &recursive,
+    const mutex_kindt &owner,
     bool lock,
+    expr2tc &refused,
     const expr2tc &taken = expr2tc());
 
   /** --partial-order: a lock may wait forever, as on a mutex its holder
@@ -734,6 +750,21 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_exit(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: a cancellation request is a write to a hidden flag of
+   *  the cancelled thread, which pthread_testcancel reads.
+   *  @return Whether \p instruction calls pthread_cancel or
+   *  pthread_testcancel under --partial-order */
+  bool partial_order_cancel(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the hidden flag that holds thread \p tid's pending
+   *  cancellation request. */
+  expr2tc cancel_object(unsigned int tid) const;
+
+  /** --partial-order: at a cancellation point, end the active thread with
+   *  PTHREAD_CANCELED if a request is pending and its cancel state enables
+   *  it, as the operational model's pthread_testcancel does. */
+  void cancel_point();
+
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
   static expr2tc end_value_object(unsigned int tid);
@@ -746,8 +777,12 @@ public:
    *  join names ended with, read after its JOIN event. */
   void join_result(const expr2tc &tid, const expr2tc &retval);
 
-  /** Assign 0 to what \p call returns into, if anything. */
-  void return_zero(const code_function_call2t &call);
+  /** Assign 0 to what \p call returns into, if anything, or \p error
+   *  where \p failed holds. */
+  void return_zero(
+    const code_function_call2t &call,
+    const expr2tc &failed = expr2tc(),
+    int error = 0);
 
   /** Kind of memory access, used by get_expr_globals to decide whether a
    *  read-only global can be filtered out of cswitch-triggering sets. */
@@ -1057,6 +1092,8 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
+  /** --partial-order: whether the program calls pthread_cancel. */
+  bool cancels = false;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
@@ -1065,8 +1102,8 @@ protected:
   unsigned named_values = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
-  /** --partial-order: per thread and recursive mutex, how many times the
-   *  thread holds it. */
+  /** --partial-order: per thread and recursive or error-checking mutex, how
+   *  many times the thread holds it. */
   std::map<std::pair<unsigned int, expr2tc>, expr2tc> lock_depths;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base

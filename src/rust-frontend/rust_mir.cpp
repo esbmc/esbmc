@@ -55,6 +55,7 @@ bool is_signed(rust_typet kind)
   case rust_typet::i16:
   case rust_typet::i32:
   case rust_typet::i64:
+  case rust_typet::i128:
     return true;
   default:
     return false;
@@ -85,6 +86,7 @@ bool is_integer(rust_typet kind)
   case rust_typet::u16:
   case rust_typet::u32:
   case rust_typet::u64:
+  case rust_typet::u128:
     return true;
   default:
     return is_signed(kind);
@@ -127,6 +129,27 @@ expr2tc valid_char(const expr2tc &value)
     lessthanequal2tc(value, bound(0x10FFFF)),
     or2tc(
       lessthan2tc(value, bound(0xD800)), greaterthan2tc(value, bound(0xDFFF))));
+}
+
+// The leading zero bits of an integer's bit pattern as a u32: w - 1 - i for
+// the highest set bit i, w for zero.
+expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("leading zeros of a non-integer");
+  const unsigned width = operand->type->get_width();
+  const expr2tc value =
+    is_signed(kind) ? typecast2tc(unsignedbv_type2tc(width), operand) : operand;
+  const type2tc u32 = unsignedbv_type2tc(32);
+  expr2tc result = constant_int2tc(u32, BigInt(width));
+  for (unsigned i = 0; i < width; ++i)
+    result = if2tc(
+      u32,
+      greaterthanequal2tc(
+        value, constant_int2tc(value->type, BigInt::power2(i))),
+      constant_int2tc(u32, BigInt(width - 1 - i)),
+      result);
+  return result;
 }
 
 // An integer or float becomes a float rounded to nearest, ties to even. A
@@ -216,13 +239,19 @@ private:
   size_t type_index(size_t value) const;
   rust_typet kind(size_t type) const;
   std::pair<expr2tc, size_t> place(const rust_operandt &value) const;
+  expr2tc subslice(
+    const expr2tc &base,
+    size_t type,
+    const rust_projectiont &element) const;
   expr2tc aggregate(const rust_statementt &value, size_t type) const;
+  expr2tc slice_pointer(const rust_statementt &value, size_t type) const;
   expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
-  expr2tc constant(rust_typet kind, uint64_t value) const;
+  expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_statementt &value, size_t type) const;
+  expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
@@ -235,13 +264,14 @@ private:
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
   void slice_equality(const rust_terminatort &object);
+  void slice_index_failure(const rust_terminatort &object);
   void declare(const rust_functiont &input);
   void function(size_t which);
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
     const expr2tc &value);
-  void add_allocation_arrays();
+  std::vector<expr2tc> add_allocation_arrays();
   expr2tc malloc_function();
 };
 
@@ -261,6 +291,8 @@ type2tc convertert::type(rust_typet kind) const
     return unsignedbv_type2tc(32);
   case rust_typet::u64:
     return unsignedbv_type2tc(64);
+  case rust_typet::u128:
+    return unsignedbv_type2tc(128);
   case rust_typet::i8:
     return signedbv_type2tc(8);
   case rust_typet::i16:
@@ -269,6 +301,8 @@ type2tc convertert::type(rust_typet kind) const
     return signedbv_type2tc(32);
   case rust_typet::i64:
     return signedbv_type2tc(64);
+  case rust_typet::i128:
+    return signedbv_type2tc(128);
   case rust_typet::f32:
     return ieee_float_spect::single_precision().get_type();
   case rust_typet::f64:
@@ -356,7 +390,7 @@ void convertert::declare_types()
     if (info.fields.size != info.field_names.size)
       invalid("field name count mismatch");
     if (
-      enumeration && (info.fields.size < 2 ||
+      enumeration && (info.fields.size < 1 ||
                       info.discriminants.size + 1 != info.fields.size ||
                       !is_integer(kind(index(info.fields.data[0], i)))))
       invalid("malformed enum");
@@ -449,6 +483,10 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
               size_type2(),
               BigInt(info.length - index(element.value, info.length + 1)));
       break;
+    case rust_projection_kindt::subslice:
+      result = subslice(result, type, element);
+      type = element.type;
+      continue;
     default:
       invalid("unknown projection");
     }
@@ -467,12 +505,58 @@ std::pair<expr2tc, size_t> convertert::place(const rust_operandt &value) const
   return {result, type};
 }
 
+// A subarray is the array of its length at the address of its first element;
+// a subslice is a slice of the same data. rustc checks a slice's length
+// before a pattern takes a subslice of it.
+expr2tc convertert::subslice(
+  const expr2tc &base,
+  size_t type,
+  const rust_projectiont &element) const
+{
+  const auto &info = mir.types.data[type];
+  const size_t result = type_index(element.type);
+  const auto &result_info = mir.types.data[result];
+  const expr2tc from = constant_int2tc(size_type2(), BigInt(element.value));
+  if (info.kind == rust_typet::slice && result == type)
+  {
+    const type2tc &data_type = to_struct_type(types[type]).members[0];
+    return constant_struct2tc(
+      types[type],
+      std::vector<expr2tc>{
+        add2tc(data_type, member2tc(data_type, base, "data"), from),
+        sub2tc(
+          size_type2(),
+          member2tc(size_type2(), base, "len"),
+          constant_int2tc(
+            size_type2(), BigInt(element.value) + BigInt(element.to)))});
+  }
+  if (
+    info.kind != rust_typet::array || result_info.kind != rust_typet::array ||
+    result_info.pointee != info.pointee || element.value > element.to ||
+    element.to > info.length ||
+    result_info.length != element.to - element.value)
+    invalid("malformed subslice");
+  const type2tc &element_type = types[info.pointee];
+  return dereference2tc(
+    types[result],
+    typecast2tc(
+      pointer_type2tc(types[result]),
+      address_of2tc(element_type, index2tc(element_type, base, from))));
+}
+
 expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
-  if (info.kind == rust_typet::enum_)
-    return variant(value, type);
   validate_slice(value.operands);
+  switch (info.kind)
+  {
+  case rust_typet::enum_:
+    return variant(value, type);
+  case rust_typet::reference:
+    return slice_pointer(value, type);
+  default:
+    break;
+  }
   const bool array = info.kind == rust_typet::array;
   if (
     !(array || is_aggregate(info.kind)) ||
@@ -490,6 +574,22 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   if (array)
     return constant_array2tc(types[type], members);
   return constant_struct2tc(types[type], members);
+}
+
+// `intrinsics::aggregate_raw_ptr`: a slice pointer from its data pointer and
+// its length.
+expr2tc
+convertert::slice_pointer(const rust_statementt &value, size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  if (kind(info.pointee) != rust_typet::slice || value.operands.size != 2)
+    invalid("raw pointer aggregate of a non-slice");
+  const auto [data, data_kind] = operand(value.operands.data[0]);
+  const auto [len, len_kind] = operand(value.operands.data[1]);
+  const type2tc &data_type = to_struct_type(types[type]).members[0];
+  if (data->type != data_type || len_kind != rust_typet::u64)
+    invalid("raw pointer aggregate type mismatch");
+  return constant_struct2tc(types[type], std::vector<expr2tc>{data, len});
 }
 
 // The inactive payloads are zero; they are never read.
@@ -598,6 +698,20 @@ expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
       constant_int2tc(size_type2(), BigInt(array.length))});
 }
 
+// `&dyn Sub` as `&dyn Super`: the address and tag are unchanged, since a tag
+// names the concrete type whatever dyn type holds it.
+expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &sub = mir.types.data[mir.types.data[source_type].pointee];
+  const auto &sup = mir.types.data[mir.types.data[type].pointee];
+  std::vector<expr2tc> fields;
+  for (size_t i = 0; i < 2; ++i)
+    fields.push_back(member2tc(
+      types[sup.fields.data[i]], source, text(sub.field_names.data[i])));
+  return constant_struct2tc(types[type], fields);
+}
+
 expr2tc convertert::length(const rust_operandt &value) const
 {
   const auto [slice, type] = place(value);
@@ -628,7 +742,8 @@ expr2tc convertert::function_address(size_t function, size_t type) const
 
 // MIR passes integer constants as their two's-complement bits and floats as
 // their IEEE 754 encoding.
-expr2tc convertert::constant(rust_typet kind, uint64_t value) const
+expr2tc
+convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
 {
   const type2tc t = type(kind);
   if (kind == rust_typet::boolean)
@@ -638,18 +753,17 @@ expr2tc convertert::constant(rust_typet kind, uint64_t value) const
     return value ? gen_true_expr() : gen_false_expr();
   }
   const unsigned width = t->get_width();
+  BigInt number = BigInt(high) * BigInt::power2(64) + BigInt(value);
   if (
-    (kind == rust_typet::unit && value != 0) ||
-    (width < 64 && value >= (uint64_t(1) << width)))
+    (kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
     invalid("integer constant out of range");
   if (is_float(kind))
   {
-    ieee_floatt number{ieee_float_spect(to_floatbv_type(t))};
-    number.unpack(BigInt(value));
-    return constant_floatbv2tc(number);
+    ieee_floatt bits{ieee_float_spect(to_floatbv_type(t))};
+    bits.unpack(number);
+    return constant_floatbv2tc(bits);
   }
-  BigInt number(value);
-  if (is_signed(kind) && (value >> (width - 1)))
+  if (is_signed(kind) && number >= BigInt::power2(width - 1))
     number -= BigInt::power2(width);
   const expr2tc result = constant_int2tc(t, number);
   if (kind == rust_typet::char_)
@@ -674,7 +788,7 @@ convertert::operand(const rust_operandt &value) const
   }
   if (value.projection.size)
     invalid("projection of a constant");
-  return {constant(value.type, value.value), value.type};
+  return {constant(value.type, value.value, value.high), value.type};
 }
 
 std::pair<expr2tc, rust_typet>
@@ -765,6 +879,26 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
   case rust_opt::div:
     return {ieee_div2tc(t, lhs, rhs, rm), kind};
   case rust_opt::rem:
+  {
+    // Rust's % is fmod (the sign of the dividend), IEEE remainder rounds the
+    // quotient to nearest. Where the two signs differ, the fmod result is
+    // the remainder moved by |rhs| toward the dividend's sign, which is
+    // exact because fmod is.
+    const expr2tc zero = float_constant(t, 0);
+    const expr2tc r = ieee_rem2tc(t, lhs, rhs, rm);
+    const expr2tc abs_rhs =
+      if2tc(t, lessthan2tc(rhs, zero), ieee_sub2tc(t, zero, rhs, rm), rhs);
+    const expr2tc up = and2tc(greaterthan2tc(lhs, zero), lessthan2tc(r, zero));
+    const expr2tc down =
+      and2tc(lessthan2tc(lhs, zero), greaterthan2tc(r, zero));
+    return {
+      if2tc(
+        t,
+        up,
+        ieee_add2tc(t, r, abs_rhs, rm),
+        if2tc(t, down, ieee_sub2tc(t, r, abs_rhs, rm), r)),
+      kind};
+  }
   case rust_opt::bitand_:
   case rust_opt::bitor_:
   case rust_opt::bitxor_:
@@ -855,6 +989,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
+  case rust_opt::dyn_upcast:
+    return {dyn_upcast(value, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
   case rust_opt::function_address:
@@ -899,6 +1035,19 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return unary(value.op, lhs, kind);
   case rust_opt::cmp:
     return {compare(value, destination), rust_typet::enum_};
+  // Pointer arithmetic scales by the pointee's size; symex checks the bounds
+  // of the address when it is dereferenced.
+  case rust_opt::offset:
+    return {add2tc(lhs->type, lhs, rhs), reference};
+  // Elements from rhs to lhs; the statement asserts they share an object.
+  // The driver also emits it before a raw pointer comparison.
+  case rust_opt::offset_from:
+    return {
+      typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
+      rust_typet::u64};
+  case rust_opt::ctlz:
+  case rust_opt::ctlz_nonzero:
+    return {leading_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -1039,6 +1188,29 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
     break;
+  case rust_opt::ctlz_nonzero:
+  {
+    const expr2tc nonzero = notequal2tc(
+      operand(object.lhs).first, gen_zero(operand(object.lhs).first->type));
+    auto check = loc;
+    check.comment("ctlz_nonzero of zero");
+    body.push_back(code_assert2tc(nonzero, check));
+    body.push_back(code_assume2tc(nonzero, loc));
+    break;
+  }
+  case rust_opt::offset_from:
+  {
+    const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
+    auto check = loc;
+    check.comment("distance or comparison of pointers to different objects");
+    body.push_back(code_assert2tc(same_object2tc(a, b), check));
+    body.push_back(code_assume2tc(same_object2tc(a, b), loc));
+    break;
+  }
+  case rust_opt::offset:
+    if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
+      invalid("offset of a non-pointer or by a non-integer");
+    break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
     rhs = gen_nondet(rhs->type);
@@ -1094,6 +1266,9 @@ void convertert::terminator(const rust_terminatort &object)
     body.push_back(code_assume2tc(gen_false_expr(), loc));
     return;
   }
+  case rust_opt::slice_index_fail:
+    slice_index_failure(object);
+    return;
   case rust_opt::switch_:
   {
     const auto arg = operand(object.arg);
@@ -1192,6 +1367,39 @@ void convertert::terminator(const rust_terminatort &object)
     invalid("unknown terminator");
   }
   branch(object.target, gen_true_expr(), object.line);
+}
+
+// core's slice_index_fail(start, end, len) panics with the message of the
+// first of these conditions that holds, and otherwise with the last one
+// (an inclusive range ending at len).
+void convertert::slice_index_failure(const rust_terminatort &object)
+{
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("slice_index_fail takes a start, an end and a length");
+  const auto [start, start_kind] = operand(object.arg);
+  const auto [end, end_kind] = operand(object.args.data[0]);
+  const auto [len, len_kind] = operand(object.args.data[1]);
+  if (
+    start_kind != rust_typet::u64 || end_kind != rust_typet::u64 ||
+    len_kind != rust_typet::u64)
+    invalid("slice_index_fail bounds must be usize");
+  const std::string end_message =
+    "range end index {} out of range for slice of length {}";
+  const std::array<std::pair<expr2tc, std::string>, 4> failures{
+    {{greaterthan2tc(start, len),
+      "range start index {} out of range for slice of length {}"},
+     {greaterthan2tc(end, len), end_message},
+     {greaterthan2tc(start, end), "slice index starts at {} but ends at {}"},
+     {gen_true_expr(), end_message}}};
+  for (const auto &[condition, message] : failures)
+  {
+    auto loc = location(object.line);
+    loc.user_provided(true);
+    loc.comment(message);
+    body.push_back(code_assert2tc(not2tc(condition), loc));
+    body.push_back(code_assume2tc(not2tc(condition), loc));
+  }
 }
 
 // Two slices are equal when their lengths are and every pair of elements is;
@@ -1327,9 +1535,12 @@ expr2tc convertert::malloc_function()
 }
 
 // Symbolic execution reads these when a dereference may hit an invalid
-// pointer, as with references havocked by the k-induction step.
-void convertert::add_allocation_arrays()
+// pointer, as with references havocked by the k-induction step. The returned
+// assignments zero them at entry, as the C frontend's static initialisation
+// does; left free, they let a stack object look dynamic and freed.
+std::vector<expr2tc> convertert::add_allocation_arrays()
 {
+  std::vector<expr2tc> init;
   const type2tc flags = array_type2tc(get_bool_type(), expr2tc(), true);
   const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
   for (const auto &[name, array] :
@@ -1346,9 +1557,12 @@ void convertert::add_allocation_arrays()
     symbol.static_lifetime = true;
     symbol.set_type(array);
     symbol.set_value(gen_zero(array, true));
+    init.push_back(
+      code_assign2tc(symbol2tc(array, symbol.id), gen_zero(array, true)));
     if (context.move(symbol))
       invalid("duplicate allocation array");
   }
+  return init;
 }
 
 void convertert::declare(const rust_functiont &input)
@@ -1389,11 +1603,15 @@ void convertert::function(size_t which)
     const size_t type = type_index(local.type);
     if (kind(type) == rust_typet::slice)
       invalid("unsized local");
-    // Only a non-parameter local (is_static 0 or 1) can be static.
-    if (local.is_static > (i > input.arg_count))
+    // Only a non-parameter local (is_static 0 to 2) can be static.
+    if (local.is_static > 2 * (i > input.arg_count))
       invalid("invalid static local");
     const auto &local_type = types[type];
-    const auto id = local_id(function_id, i, name);
+    // A static item (2) is one global, declared by each function using it;
+    // the driver gives it one type.
+    const bool global = local.is_static == 2;
+    const auto id =
+      global ? "rust::static::" + name : local_id(function_id, i, name);
     symbolt symbol;
     symbol.id = id;
     symbol.name = name.empty() ? id : name;
@@ -1402,11 +1620,11 @@ void convertert::function(size_t which)
     symbol.lvalue = true;
     symbol.is_parameter = i >= 1 && i <= input.arg_count;
     // Assigned the borrowed constant before each borrow.
-    symbol.static_lifetime = local.is_static;
+    symbol.static_lifetime = local.is_static != 0;
     symbol.set_type(local_type);
     symbol.location.set_file(source);
     symbol.location.set_function(function_id);
-    if (context.move(symbol))
+    if (context.move(symbol) && !global)
       invalid("duplicate local symbol");
     locals.push_back({type, symbol2tc(local_type, id)});
     // Symbolic execution declares parameters when it binds the arguments.
@@ -1439,16 +1657,16 @@ void convertert::convert()
     declare(mir.functions.data[i]);
   for (size_t i = 0; i < mir.functions.size; ++i)
     function(i);
-  add_allocation_arrays();
+  std::vector<expr2tc> entry = add_allocation_arrays();
+  entry.push_back(code_function_call2tc(
+    expr2tc(),
+    symbol2tc(signatures.front(), ids.front()),
+    std::vector<expr2tc>()));
   add_function_symbol(
     "__ESBMC_main",
     code_type2tc(
       std::vector<type2tc>(), get_empty_type(), std::vector<irep_idt>(), false),
-    code_block2tc(
-      std::vector<expr2tc>{code_function_call2tc(
-        expr2tc(),
-        symbol2tc(signatures.front(), ids.front()),
-        std::vector<expr2tc>())}));
+    code_block2tc(entry));
 }
 } // namespace
 

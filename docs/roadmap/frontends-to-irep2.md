@@ -6558,3 +6558,72 @@ fail (the run was cut at 540 s after 215 of 560, so the rest were not run). Muta
 fails `string-repetition`, `string-repetition-edge`, `string-repeat-fresh-target` and `github_10535_repeat_fail`, so no
 test was added. The symbol-value test was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full python label,
 `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 188. The Python dunder scalar tests read the IREP2 type (2026-12-15)
+
+`python_converter::retype_placeholder_to_class` (the placeholder-type test on the existing symbol type) and
+`python_converter::lacks_binary_dunder` (the scalar-operand test) in `converter_dunder.cpp` now read the type ids of
+`python_expr::scalar_probe_type`: signed, unsigned, float and bool. Same type ids; a nil type migrates as the empty type
+and fails every test, as the legacy nil did. The `none_type()` and pointer-to-empty tests are unchanged.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 565 `regression/python` tests matching
+`dunder|class|operator|add|ops|inherit` ran, 559 pass and the 6 failures need Bitwuzla or cvc5, which are not built.
+Mutation check: inverting the operand test in `lacks_binary_dunder` fails `binop_missing_dunder`,
+`binop_missing_dunder_fail` and `binop_missing_rdunder_fail`, so no test was added; the restored build passes all 40
+`dunder` tests. The `retype_placeholder_to_class` test was not mutation-checked. Not run: SV-COMP, Bitwuzla, the full
+python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the touched lines are clean).
+
+## 189. The Python str_conv scalar tests read the IREP2 type (2026-12-15)
+
+`function_call_expr::handle_int_to_bytes` (the unsigned test and the signed/unsigned width test on the value) and
+`function_call_expr::extract_string_from_symbol` (the signed constant test) in `str_conv.cpp` now read the type ids of
+`python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails every test, as the
+legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; 98 `regression/python` tests matching
+`to_bytes|bytes|decode|bytearray|int_to` and 24 matching the int/float-from-string and `to_bytes` names pass. Mutation
+check not met, so no test was added: inverting the unsigned test, forcing the width fallback, and negating the signed
+constant test each leave all those tests green. The first two are equivalent mutants (a cast to the same unsigned type
+is a no-op, and Python ints are 64-bit either way); the signed constant arm was not reached by any test tried. Not run:
+SV-COMP, Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are
+clean).
+
+## 190. The bounded math constant decoding reads the IREP2 type (2026-12-15)
+
+`constant_value` in `bounded_math.cpp`, which decodes a literal argument of `math.hypot`, now reads the type ids of
+`python_expr::scalar_probe_type` for its float and int tests. Same type ids; a nil type migrates as the empty type and
+fails both tests, as the legacy nil did, so the argument is treated as non-constant and takes the runtime path.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the six `math_edge_hypot`, `math_import6`,
+`math34_geom` and `harness_cmath_abs_fail` tests give their expected verdicts when run directly with `--z3`. Mutation
+check not met, so no test was added: negating the float test leaves all of them green. Not run: SV-COMP, Bitwuzla,
+the full python label, ctest on the python label (it timed out in this container), `--goto-functions-only` diff,
+clang-format 23 (local is 18; touched lines are clean).
+
+## 191. The numpy.random scalar tests read the IREP2 type (2026-12-15)
+
+`numpy_random::materialize_population` (the literal-population element test) and `numpy_random::evaluate_once` (the
+integer and real-number argument tests) now read the type ids of `python_expr::scalar_probe_type`: signed, unsigned,
+float and bool. Same type ids; a nil type migrates as the empty type and fails every test, as the legacy nil did, so the
+argument is still refused with the same `TypeError`.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 164 `numpy` label tests matching
+`rand|choice|sample|perm|shuffle` and the 42 `regression/python` random tests pass. Two tests added:
+`random_uniform_str_bound_fail` and `random_choice_str_call_population_fail` pin the two refusals. Mutation check: with
+the real-number test no longer rejecting a `str`, the first reaches the solver and ends in `Unexpected type in typecast
+to fpbv`; with the population test no longer rejecting a `str`, the second fails. Not run: SV-COMP, Bitwuzla, the full
+numpy label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are clean).
+
+## 192. The Python unary and truthiness scalar tests read the IREP2 type (2026-12-15)
+
+`unary_numeric_type` (float operand of unary `+`/`-`) and `python_converter::build_emptiness_check` (the two bool tests
+that decide whether a string truth value is negated) in `converter_unop.cpp` now read `is_floatbv_type` and
+`is_bool_type` of `python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails every
+test, as the legacy nil did.
+
+Evidence, Z3 only (this build has no Bitwuzla or cvc5): unit tests 1063/1063; the 310 `regression/python` tests matching
+`unary|usub|neg|truth|invert|not` pass, and `object-empty-not-found` fails because it pins `--bitwuzla`. Mutation checks:
+inverting the float test fails `unary_call_operand`; inverting the first bool test fails `github_8713_str_literal_truth`,
+`github_8713_str_literal_truth_fail` and `dict_empty_store_expr`, so no test was added. `complex_pow_float_exponent`
+(THOROUGH, `--fp2bv`) was killed by the container's memory limit under Z3 and is not a result. Not run: SV-COMP,
+Bitwuzla, the full python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).

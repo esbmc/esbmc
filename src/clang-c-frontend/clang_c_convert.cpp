@@ -2348,6 +2348,47 @@ bool clang_c_convertert::report_unsupported_init_list(
   return true;
 }
 
+/// clang 20's arm_neon.h passes vceqz, vcgtz and vcltz the code of the
+/// unsigned mask they return, the same for vceqzq_f32, vceqzq_s32 and
+/// vceqzq_u32, and clang's codegen takes the lane type from the cast around
+/// the operand; clang 22's passes the lane type itself. Take it from the cast,
+/// so that neon.c compares a float or signed lane as one.
+void clang_c_convertert::set_neon_compare_zero_lane_type(
+  const clang::CallExpr &call,
+  side_effect_expr_function_callt &expr)
+{
+  static const llvm::Regex compare_zero("^__builtin_neon_vc(eq|gt|lt)zq?_v$");
+  const clang::FunctionDecl *fd = call.getDirectCallee();
+  if (!fd || !fd->getBuiltinID() || !compare_zero.match(fd->getName()))
+    return;
+
+  const auto *cast = llvm::dyn_cast<clang::ExplicitCastExpr>(
+    call.getArg(0)->IgnoreParenImpCasts());
+  const clang::VectorType *vt = cast ? cast->getSubExpr()
+                                         ->IgnoreParenImpCasts()
+                                         ->getType()
+                                         ->getAs<clang::VectorType>()
+                                     : nullptr;
+  if (!vt)
+    return;
+
+  // NeonTypeFlags: Int8-Int64 are 0-3, Float32 9, Float64 10; 0x20 is quad.
+  const clang::QualType lane = vt->getElementType();
+  const uint64_t bits = ASTContext->getTypeSize(lane);
+  unsigned code;
+  if (lane->isRealFloatingType() && bits >= 32)
+    code = bits == 32 ? 9 : 10;
+  else if (lane->isSignedIntegerType())
+    code = llvm::Log2_64(bits / 8);
+  else
+    return;
+  if (ASTContext->getTypeSize(clang::QualType(vt, 0)) == 128)
+    code |= 0x20;
+
+  exprt &type_code = expr.arguments().back();
+  type_code = from_integer(code, type_code.type());
+}
+
 bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -2791,6 +2832,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
       call.arguments().push_back(single_arg);
     }
+    set_neon_compare_zero_lane_type(function_call, call);
 
     new_expr = call;
     break;
@@ -5745,15 +5787,8 @@ void clang_c_convertert::get_decl_name(
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       !rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
-      name = kind_name + " __anon_" + kind_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_" + kind_name + "_at_" +
+             get_decl_location_name(rd);
 
       /* A lambda closure declared inside a function template is a distinct
        * type in every instantiation, but file/line/column are shared by all
@@ -5813,14 +5848,6 @@ void clang_c_convertert::get_decl_name(
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
 #if CLANG_VERSION_MAJOR >= 22
       std::string tag_name = getFullyQualifiedName(
         ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
@@ -5829,13 +5856,13 @@ void clang_c_convertert::get_decl_name(
       std::string tag_name =
         getFullyQualifiedName(ASTContext->getTagDeclType(&rd), *ASTContext);
 #endif
-      name =
-        kind_name + " __anon_typedef_" + tag_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_typedef_" + tag_name + "_at_" +
+             get_decl_location_name(rd);
       std::replace(name.begin(), name.end(), '.', '_');
     }
     else
 #if CLANG_VERSION_MAJOR >= 22
-      name = rd.getKindName().str() + " " +
+      name = kind_name + " " +
              getFullyQualifiedName(
                ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
                *ASTContext);
@@ -5891,14 +5918,7 @@ void clang_c_convertert::get_decl_name(
       // Anonymous variable, generate a name based on the location,
       // see regression union1
       const clang::VarDecl &vd = static_cast<const clang::VarDecl &>(nd);
-      locationt location_begin;
-      get_location_from_decl(vd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      name = "__anon_var_at_" + location_begin_str;
+      name = "__anon_var_at_" + get_decl_location_name(vd);
       id = getFullyQualifiedName(vd.getType(), *ASTContext);
       return;
     }
@@ -6001,6 +6021,15 @@ void clang_c_convertert::get_location_from_decl(
   get_presumed_location(decl.getSourceRange().getBegin(), PLoc);
 
   set_location(PLoc, function_name, location);
+}
+
+std::string clang_c_convertert::get_decl_location_name(const clang::Decl &decl)
+{
+  locationt location;
+  get_location_from_decl(decl, location);
+  return location.file().as_string() + "_" + location.function().as_string() +
+         "_" + location.line().as_string() + "_" +
+         location.column().as_string();
 }
 
 void clang_c_convertert::get_presumed_location(

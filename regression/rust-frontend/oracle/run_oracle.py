@@ -57,6 +57,7 @@ CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 CLEANUP_ABORT = "panic in a destructor during cleanup"
+NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
 ANY_CALL = re.compile(r"esbmc::any_(\w+)\s*\(")
 INPUT = re.compile(r"<input>([^<]*)</input>")
@@ -78,6 +79,21 @@ KANI_UNWIND = {
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
     "box_dyn_pass": 4,
+    "option_expect_fail": 4,
+    "range_slice_pass": 5,
+    "range_slice_mut_pass": 4,
+    "slice_eq_tuple_pass": 3,
+    "slice_eq_tuple_fail": 3,
+    "slice_iter_pass": 6,
+    "slice_iter_fail": 6,
+    "slice_iter_empty_fail": 6,
+    "slice_iter_mut_fail": 6,
+    "slice_iter_rev_fail": 6,
+    "slice_iter_len_fail": 6,
+    "enumerate_pass": 6,
+    "enumerate_fail": 6,
+    "str_iter_pass": 8,
+    "str_iter_fail": 8,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -89,11 +105,13 @@ WIDTHS = {
     "u16": (False, 16),
     "u32": (False, 32),
     "u64": (False, 64),
+    "u128": (False, 128),
     "usize": (False, 64),
     "i8": (True, 8),
     "i16": (True, 16),
     "i32": (True, 32),
     "i64": (True, 64),
+    "i128": (True, 128),
     "isize": (True, 64),
 }
 
@@ -306,8 +324,10 @@ class Fixture:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
         # ESBMC compiles with -Cpanic=abort, so the first panic ends the run;
-        # natively, a destructor panicking while that panic unwinds aborts.
-        elif not panic or (status != 101 and CLEANUP_ABORT not in stderr):
+        # natively, a destructor panicking while that panic unwinds aborts, and
+        # a failed unsafe-precondition check aborts without unwinding.
+        elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
+                           and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]

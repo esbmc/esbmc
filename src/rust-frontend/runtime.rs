@@ -16,6 +16,9 @@ pub fn any_u32() -> u32 {
 pub fn any_u64() -> u64 {
     0
 }
+pub fn any_u128() -> u128 {
+    0
+}
 pub fn any_usize() -> usize {
     0
 }
@@ -29,6 +32,9 @@ pub fn any_i32() -> i32 {
     0
 }
 pub fn any_i64() -> i64 {
+    0
+}
+pub fn any_i128() -> i128 {
     0
 }
 pub fn any_isize() -> isize {
