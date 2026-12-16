@@ -322,14 +322,16 @@ protected:
 
   /// Convert `expr` to its base subobject along the cast path [path_begin,
   /// path_end). `checked` maps a null pointer to null (CK_DerivedToBase);
-  /// `operand_is_pure` allows `expr` to be read twice for that check.
+  /// `operand_is_pure` allows `expr` to be read twice for that check;
+  /// a side-effecting `operand_is_prvalue` is a temporary of its static class.
   void convert_derived_to_base(
     exprt &expr,
     const typet &type,
     const clang::CXXBaseSpecifier *const *path_begin,
     const clang::CXXBaseSpecifier *const *path_end,
     bool checked,
-    bool operand_is_pure);
+    bool operand_is_pure,
+    bool operand_is_prvalue);
 
   virtual bool get_base_to_derived_member_pointer(
     const clang::CastExpr &cast,

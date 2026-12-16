@@ -5508,6 +5508,134 @@ exprt python_converter::tuple_member_list_source(const exprt &value) const
   return source;
 }
 
+// The member types of @p tuple by name. Tuple types built from a literal and
+// from a read of one differ in tag but agree here.
+static std::string
+tuple_shape(const struct_typet &tuple, const type_handler &th)
+{
+  std::string shape;
+  for (const auto &component : tuple.components())
+  {
+    const std::string name = th.type_to_string(component.type());
+    shape += (name.empty() ? component.type().id_string() : name) + ",";
+  }
+  return shape;
+}
+
+// Notes the element type of @p list, built into member @p i of a tuple of type
+// @p tuple_type, when the list holds one scalar type.
+void python_converter::note_tuple_member_list(
+  const struct_typet &tuple_type,
+  std::size_t i,
+  const exprt &list)
+{
+  if (
+    in_type_probe() || in_scratch_probe_ || !list.is_symbol() ||
+    list.type() != type_handler_.get_list_type())
+    return;
+  const typet elem =
+    element_type_registry_.uniform_element_type(list.identifier().as_string());
+  const std::string name = type_handler_.type_to_string(elem);
+  if (name != "int" && name != "float" && name != "bool")
+    return;
+  const auto [it, fresh] = tuple_member_list_elems_.emplace(
+    std::make_pair(tuple_shape(tuple_type, type_handler_), i), elem);
+  if (!fresh && it->second != elem)
+    it->second = typet();
+}
+
+// The element type noted for the lists a tuple member @p list reads, or nil.
+// Only a guess: other lists may reach that member, so a read must check it.
+typet python_converter::tuple_member_list_elem_type(const exprt &list) const
+{
+  if (list.id() != "member" || list.type() != type_handler_.get_list_type())
+    return typet();
+  const typet &tuple = ns.follow(list.op0().type());
+  if (!tuple_handler_->is_tuple_type(tuple))
+    return typet();
+  const struct_typet &tuple_type = to_struct_type(tuple);
+  const auto it = tuple_member_list_elems_.find(
+    std::make_pair(
+      tuple_shape(tuple_type, type_handler_),
+      tuple_type.component_number(list.get("component_name"))));
+  return it == tuple_member_list_elems_.end() ? typet() : it->second;
+}
+
+// @p value held in a `$unpack_elem$` temporary.
+exprt python_converter::hold_unpack_elem(
+  const nlohmann::json &ast_node,
+  const exprt &value,
+  codet &target_block)
+{
+  symbolt &held =
+    create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
+  code_declt decl(symbol_expr(held));
+  decl.copy_to_operands(value);
+  target_block.copy_to_operands(decl);
+  return symbol_expr(held);
+}
+
+static bool nested_subscript_store(const nlohmann::json &node)
+{
+  if (node.is_object())
+  {
+    const std::string kind = node.value("_type", "");
+    if (kind == "Subscript" && node["ctx"].value("_type", "") == "Store")
+      return node["value"].value("_type", "") != "Name";
+  }
+  if (node.is_structured())
+    for (const auto &child : node)
+      if (nested_subscript_store(child))
+        return true;
+  return false;
+}
+
+// Whether the program stores through a subscript of anything but a name, as
+// `p[0][0] = v`. Such a store can tag the element with the static type of the
+// list it reaches rather than its own (github_8368_tuple_var_mutated).
+bool python_converter::stores_through_nested_subscript()
+{
+  if (!nested_subscript_store_)
+  {
+    nested_subscript_store_ = nested_subscript_store(ast());
+    if (extra_asts_)
+      for (const nlohmann::json &module : *extra_asts_)
+        *nested_subscript_store_ |= nested_subscript_store(module);
+  }
+  return *nested_subscript_store_;
+}
+
+// Where @p elem_type is still unknown, the list tuple member @p value reads,
+// held in a temporary that takes the type noted for the member and sets
+// @p elem_type; each read checks that type. @p value when nothing is noted, a
+// starred target would copy unchecked elements, or a nested store may have
+// tagged an element wrongly.
+exprt python_converter::hold_noted_tuple_member_list(
+  const nlohmann::json &ast_node,
+  const nlohmann::json &target,
+  const exprt &value,
+  typet &elem_type,
+  codet &target_block)
+{
+  const typet noted =
+    elem_type == typet() ? tuple_member_list_elem_type(value) : typet();
+  const nlohmann::json &elts = target["elts"];
+  if (
+    noted == typet() ||
+    std::any_of(
+      elts.begin(),
+      elts.end(),
+      [](const nlohmann::json &elt) { return elt["_type"] == "Starred"; }) ||
+    stores_through_nested_subscript())
+    return value;
+
+  const exprt held = hold_unpack_elem(ast_node, value, target_block);
+  element_type_registry_.assign(held.identifier().as_string(), noted);
+  checked_lists_.insert(held.identifier().as_string());
+  elem_type = noted;
+  return held;
+}
+
 // `p = t[i]` takes the element types of the list the tuple was built with, as
 // `r, p = t` does. The registry is flow-insensitive, so only an unconditional
 // binding may replace them.
@@ -5538,14 +5666,10 @@ exprt python_converter::hold_tuple_member_list(
   if (source.is_nil())
     return value;
 
-  symbolt &held =
-    create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-  code_declt decl(symbol_expr(held));
-  decl.copy_to_operands(value);
-  target_block.copy_to_operands(decl);
+  const exprt held = hold_unpack_elem(ast_node, value, target_block);
   element_type_registry_.assign_from(
-    source.identifier().as_string(), held.id.as_string());
-  return symbol_expr(held);
+    source.identifier().as_string(), held.identifier().as_string());
+  return held;
 }
 
 void python_converter::unpack_nested_target(
@@ -5559,17 +5683,10 @@ void python_converter::unpack_nested_target(
     throw std::runtime_error(
       "List unpacking only supports simple names, not " + tgt_type);
 
-  exprt rhs = value;
   // A call is read once per element unless its result is held
-  if (value.id() == "sideeffect")
-  {
-    symbolt &tmp =
-      create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-    code_declt decl(symbol_expr(tmp));
-    decl.copy_to_operands(value);
-    target_block.copy_to_operands(decl);
-    rhs = symbol_expr(tmp);
-  }
+  exprt rhs = value.id() == "sideeffect"
+                ? hold_unpack_elem(ast_node, value, target_block)
+                : value;
   rhs.type() = ns.follow(value.type());
   if (tuple_handler_->is_tuple_type(rhs.type()))
   {
@@ -5598,6 +5715,16 @@ void python_converter::unpack_nested_target(
   {
     python_list(*this, ast_node["value"])
       .handle_list_var_unpacking(ast_node, target, param_list, target_block);
+    return;
+  }
+
+  typet noted_type;
+  const exprt noted = hold_noted_tuple_member_list(
+    ast_node, target, value, noted_type, target_block);
+  if (noted_type != typet())
+  {
+    python_list(*this, ast_node["value"])
+      .handle_list_var_unpacking(ast_node, target, noted, target_block);
     return;
   }
 
@@ -5754,13 +5881,9 @@ exprt python_converter::hold_annotated_tuple_member_list(
 {
   if (annotated_tuple_member_elem_type(value) == typet())
     return nil_exprt();
-  symbolt &held =
-    create_tmp_symbol(ast_node, "$unpack_elem$", value.type(), exprt());
-  code_declt decl(symbol_expr(held));
-  decl.copy_to_operands(value);
-  target_block.copy_to_operands(decl);
-  record_annotated_tuple_member(value, symbol_expr(held));
-  return symbol_expr(held);
+  const exprt held = hold_unpack_elem(ast_node, value, target_block);
+  record_annotated_tuple_member(value, held);
+  return held;
 }
 
 void python_converter::desugar_unpacking_with_lvalue_targets(

@@ -233,6 +233,8 @@ struct rust_switch_targett
 {
   uint64_t value;
   size_t target;
+  // Bits 64 to 127 of the value.
+  uint64_t high;
 };
 
 struct rust_terminatort
@@ -302,7 +304,7 @@ static_assert(
   offsetof(rust_statementt, operands) == 144 &&
   offsetof(rust_statementt, variant) == 160);
 static_assert(
-  sizeof(rust_switch_targett) == 16 &&
+  sizeof(rust_switch_targett) == 24 &&
   offsetof(rust_switch_targett, target) == 8);
 static_assert(
   sizeof(rust_terminatort) == 176 && offsetof(rust_terminatort, line) == 8 &&
