@@ -143,7 +143,10 @@ enum class rust_opt : uint32_t
   // The trailing zero bits of lhs, an integer; cttz_nonzero asserts lhs is not
   // zero.
   cttz = 75,
-  cttz_nonzero = 76
+  cttz_nonzero = 76,
+  // lhs, plain integer data, reinterpreted as the destination's type of the
+  // same size: its bytes in memory order (little-endian), regrouped.
+  transmute = 77
 };
 
 template <typename T>
