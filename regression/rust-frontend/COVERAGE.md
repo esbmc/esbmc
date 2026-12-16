@@ -104,6 +104,7 @@ limitations.
 | `unsafe` in-bounds pointer arithmetic and `ptr::read`/`ptr::write` in the crate: `add`, `sub`, `offset` on thin raw pointers, `ptr::read`, `ptr::write` (also `<*const T>::read`, `<*mut T>::write`) | `intrinsics::offset` is `add2t` on the pointer (scaled by the pointee size), preceded by `if count != 0` and, for the start and the result, a `code_expression2t` reading the byte before the pointer (the byte itself at offset 0), so symex's bounds, expired-object and null checks assert that both lie in one allocation or one past its end; a zero-sized pointee is the identity; `read`/`write` are core's bodies with their `is_aligned_and_not_null` precondition, ending in a dereference | supported (this PR) | `unsafe_ptr_*` | the Rust contract of `add`/`sub`/`offset` (a nonzero offset keeps start and result in bounds of one allocation, or one past) is checked for every caller, core's bodies included; `wrapping_*` stays unchecked. A pointer into a field is bounded by its whole object, not the field, as for every dereference. Initialisation is not checked and the value read is not validity-checked beyond what the type's lowering does. Native Rust panics only for the misaligned read; Miri confirms every `_fail` fixture as UB and `unsafe_ptr_arith_pass` as clean. `copy`, `copy_nonoverlapping`, `write_bytes`, `get_unchecked`, `read_unaligned`, `offset_from` and the other unsafe calls stay rejected (`unsupported_unsafe_*`) |
 | `ptr::copy_nonoverlapping` called from the crate's `unsafe` code | lowered at the call site (core's wrapper is not called): an assert that the ranges do not overlap (`same_object2t`, `pointer_offset2t`), then a loop copying each element through its own `dereference2t` | supported | `unsafe_copy_nonoverlapping_*` | symex checks every element read and write for null, dangling, out of bounds and misalignment; a symbolic count needs `--unwind`. core's own `CopyNonOverlapping` statements (a `Vec` growing with another alignment) are still `copy_nonoverlapping is not modelled`: lowering them left a path only the solver can rule out and `vec_grow_pass` timed out (110 s, Z3). The element stride is ESBMC's `type_byte_size`, which has no padding for a struct of mixed alignments (esbmc#12227); a null pointer cannot be built (`ptr::null` is an unsupported constant); `ptr::copy` is still rejected |
 | `ptr::copy` (memmove: the ranges may overlap) called from the crate's `unsafe` code | lowered at the call site like `copy_nonoverlapping` without the non-overlap assert: an `if same_object(src, dst) && offset(dst) > offset(src)` jump to a backward element loop, else a forward one; each element is a `dereference2t` | supported (this PR) | `unsafe_copy_*` | symex checks every element read and write for null, dangling, out of bounds and misalignment; a symbolic count needs `--unwind`. `unsafe_copy_forward_result_fail` and `unsafe_copy_backward_result_fail` pin the direction: a copy that is always forward reads SUCCESSFUL on the first, FAILED on `unsafe_copy_pass`. core's own `ptr::copy` calls (`Vec::insert`, `remove`) are not lowered; `<*const T>::copy_to` and `copy_from` stay rejected (`unsupported_unsafe_call`). Element stride is `type_byte_size`, so the struct padding gap of esbmc#12227 applies |
+| `alloc::alloc::{alloc, alloc_zeroed, realloc, dealloc}` called from the crate's `unsafe` code | alloc's own MIR for the four functions, which call `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc` and `__rust_dealloc` (`malloc`, `realloc`, `code_free2t`, as for `Vec`); the driver adds `code_assert2t` of `size != 0` before each allocation and of the new size before `realloc`, and `code_assert2t(typecast2t(dynamic_size2t(ptr)) == layout size)` before `realloc` and `dealloc` | supported (this PR) | `unsafe_alloc_*`, `unsafe_dealloc_layout_fail`, `unsafe_realloc_*`, `unsupported_unsafe_layout_unchecked` | allocation never fails and its pointer is assumed non-null, as for `Box::new`; alignment of the layout is not checked (dynamic objects are aligned) and contents of `alloc` are nondet (reading them is not flagged as uninitialised); `Layout::from_size_align_unchecked` stays rejected as an `unsafe` call; frees and leaks are checked by symex (`unsafe_alloc_double_free_fail`, `unsafe_alloc_leak_fail` with `--memory-leak-check`) |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -1990,3 +1991,70 @@ comparison 2, other 3.
 
 Next candidates: `ptr::read`/`ptr::write` and `mem::zeroed` (unsafe calls),
 unsize coercions to `dyn` (7), `Rc`.
+
+## `alloc::alloc` API increment
+
+`std::alloc::{alloc, alloc_zeroed, realloc, dealloc}` are allowed in the
+crate's `unsafe` code and lowered from alloc's MIR to the existing allocation
+statements. Added checks, each a `code_assert2t`: `size != 0` for `alloc`,
+`alloc_zeroed` and the new size of `realloc` (a zero-size layout is undefined
+behaviour); `dynamic_size2t(ptr) == layout.size` for `dealloc` and for the old
+size of `realloc`. The latter also covers `Vec`'s growth and drop, which call
+the same functions: all 494 fixtures still pass.
+
+- Fixtures: 15 new (`unsafe_alloc_pass`, `unsafe_alloc_leak_pass`, 11
+  `_fail`, one `unsafe_alloc_leak_fail`, `unsupported_unsafe_layout_unchecked`);
+  494/494 pass under Z3. Bitwuzla could not be built here (its CaDiCaL
+  download is refused), so the Bitwuzla run is left to CI.
+- GOTO: the call site is `rust::std::alloc::dealloc(_4, _5)`; the body reads
+  `_6=layout.size`, asserts `(unsigned long int)DYNAMIC_SIZE(ptr.pointer) == _6`
+  and then `FREE`s the pointer.
+- Native oracle: `unsafe_alloc_pass`, `unsafe_alloc_leak_{pass,fail}` and
+  `unsafe_alloc_zeroed_fail` agree (4/14). The other 10 are not panics
+  natively: zero-size allocation, layout mismatch and heap overflow are
+  undefined behaviour that the plain binary does not detect, `double_free`
+  aborts in glibc (exit -6) and `use_after_free` reads the freed value;
+  `unsafe_realloc_value_fail` panics at the same line, but the replay needs
+  one input and the test case lists two (the second is the contents of the
+  `realloc` object). These are the oracle's limits, not ESBMC's.
+- Kani 0.68.0 (13 fixtures; `unsafe_alloc_leak_fail` has no Kani check):
+  SUCCESSFUL on both passing fixtures and FAILED on all 11 `_fail`
+  fixtures, 13/13 on the verdict. Five (`unsafe_alloc_bounds_fail`,
+  `unsafe_alloc_realloc_bounds_fail`, `unsafe_alloc_use_after_free_fail`,
+  `unsafe_realloc_value_fail`, `unsafe_alloc_zeroed_fail`) fail at the same
+  user line; the other six fail inside Kani's allocator model: `__rust_alloc
+  must be called with a size greater than 0` (also for `alloc_zeroed`),
+  `rust_realloc must be called with a size greater than 0`, `rust_dealloc
+  must be called on an object whose allocated size matches its layout`,
+  `free argument must be NULL or valid pointer` (double free), and for
+  `unsafe_realloc_layout_fail` `memcpy source region readable`. The checks
+  ESBMC added (zero size, layout size) are therefore also Kani's.
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): replacing the three
+  `size != 0` and the layout conditions by `true` fails the five fixtures that
+  pin them (`unsafe_alloc_zero_size_fail`, `unsafe_alloc_zeroed_zero_size_fail`,
+  `unsafe_dealloc_layout_fail`, `unsafe_realloc_layout_fail`,
+  `unsafe_realloc_zero_size_fail`).
+
+Kani suite (`oracle/adapt_kani.py`, Kani `4343409`, 791 harnesses, 317
+dropped), Z3, 60 s and 6 GB, 4 at a time; master `f69f410fb` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 203 (25.7%) | 207 (26.2%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) |
+| rejected by the frontend | 131 (16.6%) | 127 (16.1%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gains: `Realloc/two_reallocs`, `Uninit/addr-of-raw-pointee/{addr_of_uninit_pointee,
+addr_of_uninit_field}`, `Uninit/alloc-to-slice`. `Uninit/alloc-zeroed-to-slice`
+stops at `slice::from_raw_parts`. Master's 131 frontend rejections by first
+diagnostic: `f32`/`f64` std methods (`exp`, `exp2`, `ln`, `sin`, `powf`, ...) 18
+(libm intrinsics: results are not exactly modelled), local types 29, `unsafe`
+calls 11 (`alloc` 5 before this PR, `mem::zeroed`/`uninitialized`,
+`ptr::copy_nonoverlapping` with `Vec::set_len`, `from_raw_parts`, `as_ref`),
+unsize coercions 7, transmute in the crate 6, `powi`/float `%` 4, core `mem`
+calls 3, the rest 1-2 each.
+
+Next candidates: `slice::from_raw_parts`, `mem::zeroed`, transmute of arrays
+and bytes (6), unsize coercions to `dyn` (7).
