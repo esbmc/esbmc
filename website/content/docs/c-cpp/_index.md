@@ -21,6 +21,11 @@ code — statement expressions, `__attribute__`, `typeof`, computed `goto`
 (`goto *label_ptr` over a `void *` label array), and `__label__` local label
 declarations.
 
+`-f` flags are passed on to Clang: `-f unsigned-char` (or `--funsigned-char`)
+makes plain `char` unsigned, as `-funsigned-char` does for a compiler, and
+`-f ms-extensions` (or `--fms-extensions`) accepts Microsoft extensions such as
+a struct member of a named struct type with no member name.
+
 `==` and `!=` on `_Complex` operands compare the real and imaginary parts as
 real numbers, so `-0.0` equals `+0.0` and a NaN part compares unequal. A real
 operand of complex `+`, `-`, `*` or `/` applies to each part, and `*` and `/`

@@ -609,6 +609,39 @@ the guard makes feasible.
 $ esbmc example.c --k-induction --assertion-coverage --no-cov-asserts
 ```
 
+## Negating Assertions
+
+An assertion that no path reaches holds without checking anything. Use
+**`--negating-property function[:line]`** to find one: it replaces each
+`assert(cond)` in `function` with `assert(!cond)`, and with a line number only
+those on that line (all of the function's assertions if none is there). If
+both an assertion and its negation verify, no path reaches it.
+
+```c
+#include <assert.h>
+int nondet_int(void);
+int main(void)
+{
+  int x = nondet_int();
+  if (x > 10 && x < 5)
+    assert(x == 7);
+  if (x > 10)
+    assert(x != 0);
+  return 0;
+}
+```
+
+Both assertions hold, but only the second one is reached:
+
+```bash
+$ esbmc example.c                              # VERIFICATION SUCCESSFUL
+$ esbmc example.c --negating-property main:7   # VERIFICATION SUCCESSFUL
+$ esbmc example.c --negating-property main:9   # VERIFICATION FAILED
+```
+
+For a Solidity program, the function may be qualified with its contract; see
+[Solidity usage](/docs/solidity/usage).
+
 ## JSON Output and HTML Report
 
 ESBMC supports exporting and formatting coverage summaries. First, use
