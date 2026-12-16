@@ -30,9 +30,10 @@ fn is_ilog(value: u64, base: u64, log: u32) -> bool {
 }
 '''
 
+POWERS_OF_TEN = "\n".join(f"    {10**i}," for i in range(39))
 SPEC128 = '''
 const P10: [u128; 39] = [
-%s
+''' + POWERS_OF_TEN + '''
 ];
 fn is_ilog(value: u128, base: u128, log: u32) -> bool {
     if base == 10 {
@@ -41,14 +42,13 @@ fn is_ilog(value: u128, base: u128, log: u32) -> bool {
         log < 128 && (1u128 << log) <= value && (log == 127 || value < (1u128 << (log + 1)))
     }
 }
-''' % "\n".join("    %d," % 10**i for i in range(39))
+'''
 
 
 def main():
     vrs, out = Path(sys.argv[1]), Path(sys.argv[2])
     source = subprocess.check_output(
-        ["git", "-C", str(vrs), "show", "HEAD:library/core/src/num/imp/int_log10.rs"],
-        text=True)
+        ["git", "-C", str(vrs), "show", "HEAD:library/core/src/num/imp/int_log10.rs"], text=True)
     start = source.index("// 0 < val <= u8::MAX")
     end = source.index("macro_rules! define_unsigned_ilog10")
     helpers = source[start:end].replace("const fn", "fn")
@@ -79,10 +79,9 @@ fn main() {{
     let _ = x.{name}();
 }}
 """
-    for name, ty, bound in (
-        ("u8_impl", "u8", None), ("less_than_5", "u32", "100_000"),
-        ("u16_impl", "u16", None), ("u32_impl", "u32", None),
-        ("u64_impl", "u64", None), ("u128_impl", "u128", None)):
+    impls = (("u8_impl", "u8", None), ("less_than_5", "u32", "100_000"), ("u16_impl", "u16", None),
+             ("u32_impl", "u32", None), ("u64_impl", "u64", None), ("u128_impl", "u128", None))
+    for name, ty, bound in impls:
         assume = "x > 0" if bound is None else f"x > 0 && x < {bound}"
         wide = ty == "u128"
         cases[f"check_{name}"] = (SPEC128 if wide else SPEC) + helpers + f"""
