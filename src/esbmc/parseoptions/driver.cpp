@@ -667,7 +667,6 @@ bool esbmc_parseoptionst::prepare_partial_order(
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),
-        !options.get_bool_option("program-only"),
         options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
     return true;
