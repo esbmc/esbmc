@@ -974,7 +974,8 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
     if (!arg && passed.value("_type", "") == "Name")
       arg = converter_.get_expr(passed).type();
     const bool narrows =
-      arg && arg->is_signedbv() && params[i].type().is_floatbv();
+      arg && is_signedbv_type(python_expr::scalar_probe_type(*arg)) &&
+      is_floatbv_type(python_expr::scalar_probe_type(params[i].type()));
     narrowed |= narrows;
     types.push_back(narrows ? *arg : params[i].type());
   }
