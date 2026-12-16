@@ -309,6 +309,14 @@ private:
     const expr2tc &count,
     const locationt &loc);
   void allocation(const rust_terminatort &object);
+  void write_bytes(const rust_statementt &object);
+  void fill(
+    const expr2tc &pointer,
+    const expr2tc &pattern,
+    const expr2tc &count,
+    const expr2tc &index,
+    size_t label,
+    size_t line);
 };
 
 type2tc convertert::type(rust_typet kind) const
@@ -1195,7 +1203,7 @@ void convertert::statement(const rust_statementt &object)
     return;
   }
   case rust_opt::write_bytes:
-    unmodelled(object, "write_bytes");
+    write_bytes(object);
     return;
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
@@ -1433,11 +1441,17 @@ void convertert::terminator(const rust_terminatort &object)
   case rust_opt::realloc:
     allocation(object);
     break;
-  // The driver frees only the pointer a box holds.
+  // The driver frees only the pointer a box holds; a box of a slice holds
+  // the slice struct, whose data pointer addresses the allocation.
   case rust_opt::free_:
-    body.push_back(
-      code_free2tc(operand(object.arg).first, location(object.line)));
+  {
+    expr2tc pointer = operand(object.arg).first;
+    if (is_struct_type(pointer->type))
+      pointer =
+        member2tc(to_struct_type(pointer->type).members[0], pointer, "data");
+    body.push_back(code_free2tc(pointer, location(object.line)));
     break;
+  }
   case rust_opt::length:
   {
     rust_statementt value{};
@@ -1464,13 +1478,6 @@ void convertert::allocation(const rust_terminatort &object)
   const expr2tc size = operand(object.arg).first;
   std::vector<expr2tc> arguments;
   std::string name = "malloc";
-  if (object.op == rust_opt::alloc_zeroed)
-  {
-    rust_statementt zeroed{};
-    zeroed.line = object.line;
-    unmodelled(zeroed, "zeroed allocation");
-    return;
-  }
   if (object.op == rust_opt::realloc)
   {
     validate_slice(object.args);
@@ -1488,6 +1495,21 @@ void convertert::allocation(const rust_terminatort &object)
     code_function_call2tc(pointer, allocation_function(name), arguments, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
+  if (object.op != rust_opt::alloc_zeroed)
+    return;
+  validate_slice(object.args);
+  const type2tc &byte = to_pointer_type(pointer->type).subtype;
+  if (
+    object.args.size != 1 || !is_unsignedbv_type(byte) ||
+    byte->get_width() != 8)
+    invalid("zeroed allocation takes a size and an index, and yields bytes");
+  fill(
+    pointer,
+    gen_zero(byte),
+    size,
+    place(object.args.data[0]).first,
+    object.args.data[0].value,
+    object.line);
 }
 
 // core's slice_index_fail(start, end, len) panics with the message of the
@@ -1676,17 +1698,76 @@ void convertert::check_offset_bounds(
     loc));
 }
 
-// `write_bytes`, `copy_nonoverlapping` and zeroed allocation have no model
+// `copy_nonoverlapping` and `write_bytes` of a wider type have no model
 // here: the C library's memset and memcpy are not linked. They sit only in
-// core and alloc paths a `Vec` never takes (a growth that changes the
-// alignment, `Vec::from_elem` of zero), so reaching one fails instead of
-// being skipped.
+// core and alloc paths a `Vec` rarely takes (a growth that changes the
+// alignment), so reaching one fails instead of being skipped.
 void convertert::unmodelled(const rust_statementt &object, const char *what)
 {
   auto check = location(object.line);
   check.comment(std::string(what) + " is not modelled");
   body.push_back(code_assert2tc(gen_false_expr(), check));
   body.push_back(code_assume2tc(gen_false_expr(), location(object.line)));
+}
+
+// pointer[0..count] = pattern, each element written through its own
+// dereference, which symex checks.
+void convertert::fill(
+  const expr2tc &pointer,
+  const expr2tc &pattern,
+  const expr2tc &count,
+  const expr2tc &index,
+  size_t label_id,
+  size_t line)
+{
+  const auto loc = location(line);
+  const std::string label = "fill" + std::to_string(label_id);
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    greaterthanequal2tc(index, count),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(
+    dereference2tc(pattern->type, add2tc(pointer->type, pointer, index)),
+    pattern,
+    loc));
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
+}
+
+// `ptr::write_bytes(pointer, byte, count)` of a byte-sized integer type.
+void convertert::write_bytes(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 2)
+    invalid("write_bytes takes a count and an index");
+  const auto [pointer, pointer_kind] = operand(object.lhs);
+  const auto [value, value_kind] = operand(object.rhs);
+  const auto [count, count_kind] = operand(object.operands.data[0]);
+  if (
+    !is_pointer_type(pointer->type) || value_kind != rust_typet::u8 ||
+    count_kind != rust_typet::u64)
+    invalid("write_bytes operands");
+  const type2tc &element = to_pointer_type(pointer->type).subtype;
+  if (!is_bv_type(element) || element->get_width() != 8)
+  {
+    unmodelled(object, "write_bytes");
+    return;
+  }
+  const expr2tc pattern = typecast2tc(element, value);
+  fill(
+    pointer,
+    pattern,
+    count,
+    place(object.operands.data[1]).first,
+    object.operands.data[1].value,
+    object.line);
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

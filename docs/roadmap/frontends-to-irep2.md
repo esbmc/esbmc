@@ -6652,3 +6652,15 @@ Evidence, Z3 only (this build has no Bitwuzla or cvc5): unit tests 1063/1063; th
 of them (`github_10668_lambda_*`, `github_10671_lambda_*`, `github_10672_lambda_split*`, `github_10558_lambda_*`,
 `github_10542_bool_slot{,_fail}`), so no test was added. Not run: SV-COMP, Bitwuzla, the full python label,
 `--goto-functions-only` diff, clang-format 23 (local is 18; the diff is clean under it).
+
+## 195. The dynamic-type literal and operand scalar tests read the IREP2 type (2026-12-16)
+
+`dynamic_type_handler` build_add_literal, build_sub_literal, build_div_literal and unmodelled_str_operand tested
+bool, signed and unsigned on the legacy type. They now share one file-local `is_int_or_bool_type` over
+`python_expr::scalar_probe_type`. Same type ids; a nil type migrates as the empty type and fails the test, so a literal
+of an unsupported type is still refused with the same error.
+
+Evidence, Z3 only: the 110 `regression/python` tests matching `github_8472|github_8887|github_8971|dynamic_type.*unsupported`
+pass. Mutation check: negating the helper fails `github_8472_rpn_eval_unsupported` and
+`dynamic_type_scalar_tag_augassign_num_fail`, so no test was added. Unit tests 1063/1063. Not run: SV-COMP, Bitwuzla, the full
+python label, `--goto-functions-only` diff, clang-format 23 (local is 18; the touched hunks are clean under it).
