@@ -152,6 +152,29 @@ expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
   return result;
 }
 
+// The trailing zero bits of an integer's bit pattern as a u32: the lowest set
+// bit i, w for zero.
+expr2tc trailing_zeros(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("trailing zeros of a non-integer");
+  const unsigned width = operand->type->get_width();
+  const type2tc u32 = unsignedbv_type2tc(32);
+  expr2tc result = constant_int2tc(u32, BigInt(width));
+  for (unsigned i = width; i-- > 0;)
+    result = if2tc(
+      u32,
+      notequal2tc(
+        bitand2tc(
+          operand->type,
+          operand,
+          constant_int2tc(operand->type, BigInt::power2(i))),
+        gen_zero(operand->type)),
+      constant_int2tc(u32, BigInt(i)),
+      result);
+  return result;
+}
+
 // The set bits of an integer's bit pattern as a u32.
 expr2tc population_count(const expr2tc &operand, rust_typet kind)
 {
@@ -1184,6 +1207,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
+  case rust_opt::cttz:
+  case rust_opt::cttz_nonzero:
+    return {trailing_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::ctpop:
     return {population_count(lhs, kind), rust_typet::u32};
   case rust_opt::bswap:
@@ -1366,11 +1392,12 @@ void convertert::statement(const rust_statementt &object)
     }
     break;
   case rust_opt::ctlz_nonzero:
+  case rust_opt::cttz_nonzero:
   {
     const expr2tc nonzero = notequal2tc(
       operand(object.lhs).first, gen_zero(operand(object.lhs).first->type));
     auto check = loc;
-    check.comment("ctlz_nonzero of zero");
+    check.comment("ctlz_nonzero or cttz_nonzero of zero");
     body.push_back(code_assert2tc(nonzero, check));
     body.push_back(code_assume2tc(nonzero, loc));
     break;
