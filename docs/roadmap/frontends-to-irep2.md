@@ -6600,7 +6600,21 @@ check not met, so no test was added: negating the float test leaves all of them 
 the full python label, ctest on the python label (it timed out in this container), `--goto-functions-only` diff,
 clang-format 23 (local is 18; touched lines are clean).
 
-## 191. The Python unary and truthiness scalar tests read the IREP2 type (2026-12-15)
+## 191. The numpy.random scalar tests read the IREP2 type (2026-12-15)
+
+`numpy_random::materialize_population` (the literal-population element test) and `numpy_random::evaluate_once` (the
+integer and real-number argument tests) now read the type ids of `python_expr::scalar_probe_type`: signed, unsigned,
+float and bool. Same type ids; a nil type migrates as the empty type and fails every test, as the legacy nil did, so the
+argument is still refused with the same `TypeError`.
+
+Evidence, Z3 only (this build has no Bitwuzla): unit tests 1063/1063; the 164 `numpy` label tests matching
+`rand|choice|sample|perm|shuffle` and the 42 `regression/python` random tests pass. Two tests added:
+`random_uniform_str_bound_fail` and `random_choice_str_call_population_fail` pin the two refusals. Mutation check: with
+the real-number test no longer rejecting a `str`, the first reaches the solver and ends in `Unexpected type in typecast
+to fpbv`; with the population test no longer rejecting a `str`, the second fails. Not run: SV-COMP, Bitwuzla, the full
+numpy label, `--goto-functions-only` diff, clang-format 23 (local is 18; touched lines are clean).
+
+## 192. The Python unary and truthiness scalar tests read the IREP2 type (2026-12-15)
 
 `unary_numeric_type` (float operand of unary `+`/`-`) and `python_converter::build_emptiness_check` (the two bool tests
 that decide whether a string truth value is negated) in `converter_unop.cpp` now read `is_floatbv_type` and
