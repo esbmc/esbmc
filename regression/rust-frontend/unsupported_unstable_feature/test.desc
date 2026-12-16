@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+the feature `nonzero_from_mut` is not in the list of allowed features
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

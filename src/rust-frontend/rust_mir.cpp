@@ -232,6 +232,68 @@ shift(rust_opt op, const expr2tc &value, const expr2tc &amount, bool arithmetic)
   return lshr2tc(t, value, masked);
 }
 
+// An integer as an unsigned value of the same width.
+expr2tc bit_pattern(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("bit operation on a non-integer");
+  return is_signed(kind)
+           ? typecast2tc(
+               unsignedbv_type2tc(operand->type->get_width()), operand)
+           : operand;
+}
+
+// The bits of value from position from, as many as mask holds, in place at
+// position to.
+expr2tc
+bit_field(const expr2tc &value, unsigned from, unsigned to, const BigInt &mask)
+{
+  const type2tc &t = value->type;
+  return shl2tc(
+    t,
+    bitand2tc(
+      t,
+      lshr2tc(t, value, constant_int2tc(t, BigInt(from))),
+      constant_int2tc(t, mask)),
+    constant_int2tc(t, BigInt(to)));
+}
+
+// An integer with its units of unit bits (a byte or a bit) in reverse order.
+expr2tc reverse_units(const expr2tc &operand, rust_typet kind, unsigned unit)
+{
+  const expr2tc value = bit_pattern(operand, kind);
+  const unsigned width = value->type->get_width();
+  expr2tc result = constant_int2tc(value->type, BigInt(0));
+  for (unsigned i = 0; i < width; i += unit)
+    result = bitor2tc(
+      value->type,
+      result,
+      bit_field(value, i, width - unit - i, BigInt::power2(unit) - 1));
+  return typecast2tc(operand->type, result);
+}
+
+// Rotation by amount modulo the width, which is a power of two; the second
+// shift is by width - amount, whose reduction makes amount 0 a no-op.
+expr2tc rotate(
+  rust_opt op,
+  const expr2tc &operand,
+  rust_typet kind,
+  const expr2tc &amount)
+{
+  const expr2tc value = bit_pattern(operand, kind);
+  const expr2tc complement = sub2tc(
+    amount->type,
+    constant_int2tc(amount->type, BigInt(value->type->get_width())),
+    amount);
+  const bool left = op == rust_opt::rotate_left;
+  return typecast2tc(
+    operand->type,
+    bitor2tc(
+      value->type,
+      shift(left ? rust_opt::shl : rust_opt::shr, value, amount, false),
+      shift(left ? rust_opt::shr : rust_opt::shl, value, complement, false)));
+}
+
 // type indexes rust_mirt::types.
 struct localt
 {
@@ -302,8 +364,15 @@ private:
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
   void unmodelled(const rust_statementt &object, const char *what);
+  void check_offset_bounds(
+    bool in_bounds,
+    const expr2tc &start,
+    const expr2tc &result,
+    const expr2tc &count,
+    const locationt &loc);
   void allocation(const rust_terminatort &object);
   void write_bytes(const rust_statementt &object);
+  void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
     const expr2tc &pointer,
     const expr2tc &pattern,
@@ -1091,13 +1160,20 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   // The driver also emits it before a raw pointer comparison.
   case rust_opt::offset_from:
     return {
-      typecast2tc(size_type2(), sub2tc(signed_size_type2(), lhs, rhs)),
-      rust_typet::u64};
+      cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
+      this->kind(destination)};
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::ctpop:
     return {population_count(lhs, kind), rust_typet::u32};
+  case rust_opt::bswap:
+    return {reverse_units(lhs, kind, 8), kind};
+  case rust_opt::bitreverse:
+    return {reverse_units(lhs, kind, 1), kind};
+  case rust_opt::rotate_left:
+  case rust_opt::rotate_right:
+    return {rotate(value.op, lhs, kind, rhs), kind};
   case rust_opt::float_abs:
   case rust_opt::sqrt:
   case rust_opt::mul_add:
@@ -1202,6 +1278,12 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;
+  case rust_opt::copy_checked:
+    copy_checked(object, false);
+    return;
+  case rust_opt::copy_overlapping:
+    copy_checked(object, true);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -1286,6 +1368,12 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::offset:
     if (!is_pointer_type(rhs->type) || !is_bv_type(operand(object.rhs).first))
       invalid("offset of a non-pointer or by a non-integer");
+    check_offset_bounds(
+      object.variant,
+      operand(object.lhs).first,
+      rhs,
+      operand(object.rhs).first,
+      loc);
     break;
   // A spurious failure of a weak compare-exchange; lhs is a bool.
   case rust_opt::nondet:
@@ -1649,9 +1737,46 @@ expr2tc convertert::malloc_function()
   return allocation_function("malloc");
 }
 
-// `copy_nonoverlapping` and `write_bytes` of a wider type have no model
-// here: the C library's memset and memcpy are not linked. They sit only in
-// core and alloc paths a `Vec` rarely takes (a growth that changes the
+// `intrinsics::offset` (`in_bounds`; `arith_offset` wraps): a nonzero offset
+// needs the start and the result in bounds of one allocation or one past its
+// end. Reading the byte before a pointer, or the byte itself at the start of
+// its object, makes the dereference checks state that. A zero count or a
+// zero-sized pointee has no requirement.
+void convertert::check_offset_bounds(
+  bool in_bounds,
+  const expr2tc &start,
+  const expr2tc &result,
+  const expr2tc &count,
+  const locationt &loc)
+{
+  const type2tc pointee = to_pointer_type(start->type).subtype;
+  if (!in_bounds || is_empty_type(pointee) || type_byte_size(pointee).is_zero())
+    return;
+  const type2tc byte = get_uint8_type();
+  const type2tc byte_pointer = pointer_type2tc(byte);
+  std::vector<expr2tc> reads;
+  for (const expr2tc &pointer : {start, result})
+  {
+    const expr2tc bytes = typecast2tc(byte_pointer, pointer);
+    const expr2tc last = if2tc(
+      byte_pointer,
+      equality2tc(
+        pointer_offset2tc(signed_size_type2(), pointer),
+        gen_zero(signed_size_type2())),
+      bytes,
+      sub2tc(byte_pointer, bytes, constant_int2tc(size_type2(), 1)));
+    reads.push_back(code_expression2tc(dereference2tc(byte, last), loc));
+  }
+  body.push_back(code_ifthenelse2tc(
+    notequal2tc(count, gen_zero(count->type)),
+    code_block2tc(reads),
+    expr2tc(),
+    loc));
+}
+
+// `copy_nonoverlapping` in core and `write_bytes` of a wider type have no
+// model here: the C library's memset and memcpy are not linked. They sit only
+// in core and alloc paths a `Vec` rarely takes (a growth that changes the
 // alignment), so reaching one fails instead of being skipped.
 void convertert::unmodelled(const rust_statementt &object, const char *what)
 {
@@ -1719,6 +1844,90 @@ void convertert::write_bytes(const rust_statementt &object)
     place(object.operands.data[1]).first,
     object.operands.data[1].value,
     object.line);
+}
+
+// `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
+// unsafe code: undefined behaviour unless both ranges are valid for `count`
+// elements of `T`; `copy_nonoverlapping` also requires that they do not
+// overlap. The ranges are compared as addresses, and each element is copied
+// through its own dereferences, which symex checks for null, dangling,
+// out-of-bounds and misaligned pointers. An overlapping `copy` is a memmove:
+// backward when the destination lies above the source in one object.
+void convertert::copy_checked(const rust_statementt &object, bool overlapping)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 2)
+    invalid("copy takes a count and an index");
+  const auto [source, source_kind] = operand(object.lhs);
+  const auto [target, target_kind] = operand(object.rhs);
+  const auto [count, count_kind] = operand(object.operands.data[0]);
+  if (
+    !is_pointer_type(source->type) || !is_pointer_type(target->type) ||
+    count_kind != rust_typet::u64)
+    invalid("copy operands");
+  const auto loc = location(object.line);
+  const type2tc &element = to_pointer_type(target->type).subtype;
+  const expr2tc bytes = mul2tc(
+    size_type2(),
+    count,
+    constant_int2tc(size_type2(), type_byte_size(element)));
+  const expr2tc from = pointer_offset2tc(size_type2(), source);
+  const expr2tc to = pointer_offset2tc(size_type2(), target);
+  const expr2tc index = place(object.operands.data[1]).first;
+  const std::string label =
+    "copy" + std::to_string(object.operands.data[1].value);
+  const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  const auto copy_element = [&](const expr2tc &i) {
+    body.push_back(code_assign2tc(
+      dereference2tc(element, add2tc(target->type, target, i)),
+      dereference2tc(element, add2tc(source->type, source, i)),
+      loc));
+  };
+  if (overlapping)
+    body.push_back(code_ifthenelse2tc(
+      and2tc(same_object2tc(source, target), greaterthan2tc(to, from)),
+      code_goto2tc(label + "_back", loc),
+      expr2tc(),
+      loc));
+  else
+  {
+    auto check = loc;
+    check.comment("copy_nonoverlapping ranges overlap");
+    body.push_back(code_assert2tc(
+      or2tc(
+        not2tc(same_object2tc(source, target)),
+        or2tc(
+          lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
+          lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
+      check));
+  }
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(code_label2tc(label, empty(), loc));
+  body.push_back(code_ifthenelse2tc(
+    greaterthanequal2tc(index, count),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  copy_element(index);
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
+  if (overlapping)
+  {
+    body.push_back(code_label2tc(label + "_back", empty(), loc));
+    body.push_back(code_assign2tc(index, count, loc));
+    body.push_back(code_label2tc(label + "_back_loop", empty(), loc));
+    body.push_back(code_ifthenelse2tc(
+      equality2tc(index, gen_zero(size_type2())),
+      code_goto2tc(label + "_end", loc),
+      expr2tc(),
+      loc));
+    body.push_back(code_assign2tc(
+      index, sub2tc(size_type2(), index, gen_one(size_type2())), loc));
+    copy_element(index);
+    body.push_back(code_goto2tc(label + "_back_loop", loc));
+  }
+  body.push_back(code_label2tc(label + "_end", empty(), loc));
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

@@ -553,7 +553,10 @@ static std::optional<exprt> fold_constant_replace(
 static exprt symbolic_replace_count(const exprt &count)
 {
   const typet &t = count.type();
-  if (!t.is_signedbv() && !t.is_unsignedbv() && !t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (
+    !is_signedbv_type(probe) && !is_unsignedbv_type(probe) &&
+    !is_bool_type(probe))
     throw std::runtime_error(
       "replace() count must be an int, got '" + t.id_string() + "'");
   const typet wide = long_long_int_type();

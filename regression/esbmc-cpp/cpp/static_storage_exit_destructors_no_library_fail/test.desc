@@ -1,5 +1,6 @@
 CORE
 main.cpp
 --no-library
+REQUIRES host_cxx_headers
 ^VERIFICATION FAILED$
 ^  assertion order != 21$

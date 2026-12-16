@@ -142,6 +142,12 @@ enum Op {
     CopyNonOverlapping = 66,
     Live = 67,
     Dead = 68,
+    Bswap = 69,
+    Bitreverse = 70,
+    RotateLeft = 71,
+    RotateRight = 72,
+    CopyChecked = 73,
+    CopyOverlapping = 74,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -878,6 +884,13 @@ fn nonzero_option<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
                     && tcx.crate_name(nonzero.did().krate).as_str() == "core"))
 }
 // A raw pointer to a sized type: an address without metadata.
+// A pointer to a zero-sized type: moving it by any count leaves the address.
+fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    t.builtin_deref(true)
+        .and_then(|pointee| tcx.layout_of(env.as_query_input(pointee)).ok())
+        .is_some_and(|layout| layout.is_zst())
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
@@ -1604,9 +1617,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let ty::Adt(_, args) = to.kind() else {
             return Err(error());
         };
-        let Some(int) = scalar(from).filter(|_| from.is_integral()) else {
-            return Err(error());
-        };
         let fresh = |t| {
             self.temp(t, 0)
                 .map(|t| self.slot(t, vec![]))
@@ -1624,6 +1634,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             statement
         };
         let value = self.operand(o)?;
+        // A `NonZero<T>` has a niche: its transmute to the option is `Some`.
+        if from == args.type_at(0) {
+            return Ok(vec![aggregate(self.local(dst)?, 1, Box::new([value]))]);
+        }
+        let Some(int) = scalar(from).filter(|_| from.is_integral()) else {
+            return Err(error());
+        };
         // `NonZero<T>` wraps `T` in single-field structs (`NonZeroU32Inner`).
         let env = ty::TypingEnv::fully_monomorphized();
         let mut layers = vec![];
@@ -2286,9 +2303,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && [self.tcx.types.usize, self.tcx.types.isize]
                         .contains(&pair.1.ty(&self.body.local_decls, self.tcx)) =>
             {
-                s.op = Op::Offset;
                 s.lhs = self.operand(&pair.0)?;
-                s.rhs = self.operand(&pair.1)?;
+                if zst_pointee(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx)) {
+                    s.op = Op::Use;
+                } else {
+                    s.op = Op::Offset;
+                    // In-bounds arithmetic: the C++ side asserts its safety
+                    // condition. `arith_offset` leaves the variant at 0.
+                    s.variant = 1;
+                    s.rhs = self.operand(&pair.1)?;
+                }
             }
             // Rust compares raw pointers by address: a thin one is cast to
             // the address ESBMC's memory model gives it. A wide one also
@@ -3208,8 +3232,10 @@ fn lower<'tcx>(
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 // `unsafe` in the crate may call only what is lowered with its
-                // safety condition checked: `NonZero::new_unchecked`
-                // and `hint::assert_unchecked` assert theirs, and a callee in
+                // safety condition checked: `NonZero::new_unchecked`,
+                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
+                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`
+                // is lowered in place with its checks, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3220,7 +3246,19 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
-                        "new_unchecked" | "assert_unchecked"
+                        "new_unchecked"
+                            | "assert_unchecked"
+                            | "unchecked_add"
+                            | "unchecked_sub"
+                            | "unchecked_mul"
+                            | "add"
+                            | "sub"
+                            | "offset"
+                            | "offset_from"
+                            | "read"
+                            | "write"
+                            | "copy_nonoverlapping"
+                            | "copy"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3401,6 +3439,50 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = text;
                     }
+                    // `ptr::copy_nonoverlapping` and `ptr::copy` called from the
+                    // crate's `unsafe` code are lowered in place, with the
+                    // non-overlap check (`copy` allows overlap) and a
+                    // per-element copy that symex checks. core's own copies (a
+                    // `Vec` growing with another alignment) keep the unmodelled
+                    // statement: a modelled copy there leaves a path only the
+                    // solver can rule out.
+                    ("core", _, [src, dst, count], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "copy_nonoverlapping" | "copy"
+                            )
+                            && thin_pointer(tcx, src.node.ty(&body.local_decls, tcx))
+                            && thin_pointer(tcx, dst.node.ty(&body.local_decls, tcx)) =>
+                    {
+                        // The count, then the loop index that copies them.
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> =
+                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                        let (lhs, rhs) = (ctx.operand(&src.node)?, ctx.operand(&dst.node)?);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: if tcx.item_name(id).as_str() == "copy" {
+                                Op::CopyOverlapping
+                            } else {
+                                Op::CopyChecked
+                            },
+                            line,
+                            lhs,
+                            rhs,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        });
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
                     ("core", _, [_, ..], Some(target))
                         if tcx
                             .intrinsic(id)
@@ -3449,11 +3531,27 @@ fn lower<'tcx>(
                                 };
                                 (op, ctx.operand(&arg.node)?, unit)
                             }
-                            ("ctpop", [arg])
+                            ("ctpop" | "bswap" | "bitreverse", [arg])
                                 if arg.node.ty(&body.local_decls, tcx).is_integral()
                                     && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
                             {
-                                (Op::Ctpop, ctx.operand(&arg.node)?, unit)
+                                let op = match name.as_str() {
+                                    "ctpop" => Op::Ctpop,
+                                    "bswap" => Op::Bswap,
+                                    _ => Op::Bitreverse,
+                                };
+                                (op, ctx.operand(&arg.node)?, unit)
+                            }
+                            ("rotate_left" | "rotate_right", [x, n])
+                                if x.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(x.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = if name.as_str() == "rotate_left" {
+                                    Op::RotateLeft
+                                } else {
+                                    Op::RotateRight
+                                };
+                                (op, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
@@ -3461,9 +3559,10 @@ fn lower<'tcx>(
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), unit)
                             }
-                            // `offset_from_unsigned` after core checked
-                            // `self >= origin`.
-                            ("ptr_offset_from_unsigned", [a, b])
+                            // `offset_from` and `offset_from_unsigned` (after
+                            // core checked `self >= origin`); the result's
+                            // type picks the signedness.
+                            ("ptr_offset_from" | "ptr_offset_from_unsigned", [a, b])
                                 if thin_pointer(tcx, a.node.ty(&body.local_decls, tcx)) =>
                             {
                                 (Op::OffsetFrom, ctx.operand(&a.node)?, ctx.operand(&b.node)?)
@@ -3475,7 +3574,11 @@ fn lower<'tcx>(
                                 if thin_pointer(tcx, p.node.ty(&body.local_decls, tcx))
                                     && count.node.ty(&body.local_decls, tcx) == tcx.types.isize =>
                             {
-                                (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
+                                if zst_pointee(tcx, p.node.ty(&body.local_decls, tcx)) {
+                                    (Op::Use, ctx.operand(&p.node)?, unit)
+                                } else {
+                                    (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
+                                }
                             }
                             ("write_bytes", [pointer, value, count])
                                 if thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx)) =>
@@ -3839,7 +3942,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];

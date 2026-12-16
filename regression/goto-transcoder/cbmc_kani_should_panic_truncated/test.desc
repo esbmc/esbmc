@@ -1,0 +1,5 @@
+CORE
+cbmc_kani_should_panic_truncated.goto
+--binary --function _RNvCs5yBg9JJgdhb_7bounded7harness --ignore-property-class reachability_check --ignore-property-class cover --should-panic --unwind 3 --no-unwinding-assertions
+^should_panic: no panic found on the explored paths$
+^VERIFICATION FAILED$
