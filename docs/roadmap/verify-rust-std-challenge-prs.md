@@ -372,10 +372,10 @@ native frontend, not a submission.
 
 ### Next increment by the ranking
 
-1. `ptr::copy`/`copy_nonoverlapping`, `get_unchecked` and `offset_from` in the
-   crate, with bounds, alignment and non-overlap checks (blocks the
-   unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202)
-   and in-bounds arithmetic with `ptr::read`/`write` (#12214) are done.
+1. ~~`ptr::copy`/`copy_nonoverlapping`~~ (esbmc#12226, esbmc#12238), `get_unchecked`,
+   `write_bytes` and `read_unaligned` in the crate, with bounds, alignment
+   and initialisation checks (blocks the unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202),
+   in-bounds arithmetic with `ptr::read`/`write` (#12214) and `offset_from` are done.
 2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
 3. ~~`NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses)~~ (esbmc#12231), `switch`
    on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
@@ -385,7 +385,7 @@ native frontend, not a submission.
 
 | PR | Branch | Status |
 |---|---|---|
-| this PR | `vrs/ptr-copy` | in progress (this PR): `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site with a direction-aware per-element copy through `dereference2t`; symex checks null, dangling, bounds and alignment. Z3 only (CaDiCaL download from github.com still returns HTTP 403, so Bitwuzla cannot be built) |
+| esbmc#12238 | `vrs/ptr-copy` | this PR: `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site: a backward element loop when the ranges share an object and the destination is above the source, else forward; each element is a `dereference2t`, so symex checks null, dangling, bounds and alignment. 9 `unsafe_copy_*` fixtures, all pass under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403; the `rust-frontend` suite is 471 of 471 under Z3 with them). Native oracle agrees on `unsafe_copy_pass` (10067 runs) and the two direction fixtures; the other `_fail` fixtures are UB natively (no panic except align). Kani 0.68.0 agrees on the concrete-count overlap block of `unsafe_copy_pass` and on the two direction fixtures, and fails each other `_fail` fixture at its own precondition check (verdict agrees, message differs). Kani reports FAILED on the symbolic-count block (counterexample n=1, value 2^31): that holds natively and under ESBMC, and Kani fails the same way for `copy_nonoverlapping`, so it is Kani's symbolic-size memmove model, not the fixture. No Ch2/3/13 harness was re-measured: this is a feature increment |
 | esbmc#12226 | `vrs/copy-nonoverlapping` | this PR: `ptr::copy_nonoverlapping` called from the crate's unsafe code, lowered at the call site with a non-overlap assert and a per-element copy through `dereference2t` (null, dangling, bounds and alignment come from symex). core's own copy statement stays unmodelled (lowering it made `vec_grow_pass` time out). 7 `unsafe_copy_nonoverlapping_*` fixtures (Z3 only: CaDiCaL download from github.com returns HTTP 403, so Bitwuzla could not be built). Miri confirms the 6 `_fail` fixtures as UB. Finding: struct padding is missing (esbmc#12227) |
 | esbmc#12177 | `vrs/core-int-log-panic` | merged 2026-12-15: `NonZero::new`, `ctlz`/`ctlz_nonzero`, the `ilog` panic function, `step_by` over ranges |
 | esbmc#12181 | `vrs/rust-int128` | merged 2026-12-16, Z3 only (Bitwuzla gate unmet): 128-bit integers, `u128_impl` harness (13 more Ch30 harnesses) |
