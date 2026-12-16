@@ -40,7 +40,7 @@ functions without exported MIR, polymorphic recursion, diverging user
 calls, statics with interior mutability,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>`, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than calls to `NonZero::new_unchecked` and `hint::assert_unchecked`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than calls to `NonZero::new_unchecked`, `hint::assert_unchecked` and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 
