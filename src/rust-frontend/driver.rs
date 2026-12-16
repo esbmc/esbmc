@@ -879,6 +879,13 @@ fn nonzero_option<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
                     && tcx.crate_name(nonzero.did().krate).as_str() == "core"))
 }
 // A raw pointer to a sized type: an address without metadata.
+// A pointer to a zero-sized type: moving it by any count leaves the address.
+fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    t.builtin_deref(true)
+        .and_then(|pointee| tcx.layout_of(env.as_query_input(pointee)).ok())
+        .is_some_and(|layout| layout.is_zst())
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
@@ -2287,9 +2294,16 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && [self.tcx.types.usize, self.tcx.types.isize]
                         .contains(&pair.1.ty(&self.body.local_decls, self.tcx)) =>
             {
-                s.op = Op::Offset;
                 s.lhs = self.operand(&pair.0)?;
-                s.rhs = self.operand(&pair.1)?;
+                if zst_pointee(self.tcx, pair.0.ty(&self.body.local_decls, self.tcx)) {
+                    s.op = Op::Use;
+                } else {
+                    s.op = Op::Offset;
+                    // In-bounds arithmetic: the C++ side asserts its safety
+                    // condition. `arith_offset` leaves the variant at 0.
+                    s.variant = 1;
+                    s.rhs = self.operand(&pair.1)?;
+                }
             }
             // Rust compares raw pointers by address: a thin one is cast to
             // the address ESBMC's memory model gives it. A wide one also
@@ -3222,7 +3236,14 @@ fn lower<'tcx>(
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
-                        "new_unchecked" | "assert_unchecked" | "copy_nonoverlapping"
+                        "new_unchecked"
+                            | "assert_unchecked"
+                            | "add"
+                            | "sub"
+                            | "offset"
+                            | "read"
+                            | "write"
+                            | "copy_nonoverlapping"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3513,7 +3534,11 @@ fn lower<'tcx>(
                                 if thin_pointer(tcx, p.node.ty(&body.local_decls, tcx))
                                     && count.node.ty(&body.local_decls, tcx) == tcx.types.isize =>
                             {
-                                (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
+                                if zst_pointee(tcx, p.node.ty(&body.local_decls, tcx)) {
+                                    (Op::Use, ctx.operand(&p.node)?, unit)
+                                } else {
+                                    (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
+                                }
                             }
                             ("write_bytes", [pointer, value, count])
                                 if thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx)) =>
