@@ -1832,7 +1832,7 @@ does not change outcome. No other harness changes outcome.
 
 Environment of this run: LLVM 18, Bitwuzla and Z3 built, Kani 0.68.0
 (`cargo install kani-verifier`), coverage unmeasured (no C++ lines
-changed). All 417 Rust fixtures pass under Bitwuzla and under `--z3` (414
+changed). All 431 Rust fixtures pass under Bitwuzla and under `--z3`, after merging master (428
 before, plus `ctor_fn_value_pass`, `ctor_fn_value_fail`,
 `ctor_fn_value_variant_fail`). The three new fixtures agree with the native
 oracle (10064 runs for the passing one; both failing ones panic at the
