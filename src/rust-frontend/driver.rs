@@ -2344,6 +2344,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 return self.fail(span, "raw pointer operation");
             }
+            // The metadata of a thin raw pointer is `()`.
+            Rvalue::UnaryOp(UnOp::PtrMetadata, o)
+                if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)) =>
+            {
+                s.op = Op::Use;
+            }
             Rvalue::UnaryOp(UnOp::PtrMetadata, o) => {
                 s.op = Op::Length;
                 s.lhs = self.operand(o)?;
@@ -2419,6 +2425,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     // `intrinsics::aggregate_raw_ptr`: a raw slice pointer
                     // from its data pointer and length.
                     AggregateKind::RawPtr(pointee, _) if pointee.is_slice() => {}
+                    // A thin raw pointer from a data pointer and `()`
+                    // (`with_metadata_of`, `byte_add`).
+                    AggregateKind::RawPtr(pointee, _)
+                        if pointee.is_sized(self.tcx, ty::TypingEnv::fully_monomorphized()) => {}
                     // A user type annotation only constrains borrowck.
                     AggregateKind::Adt(def, variant, _, _, None)
                         if !self.tcx.adt_def(def).is_union() =>
@@ -3269,6 +3279,10 @@ fn lower<'tcx>(
                             | "sub"
                             | "offset"
                             | "offset_from"
+                            | "byte_add"
+                            | "byte_sub"
+                            | "byte_offset"
+                            | "byte_offset_from"
                             | "read"
                             | "write"
                             | "copy_nonoverlapping"
