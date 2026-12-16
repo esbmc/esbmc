@@ -372,7 +372,7 @@ private:
     const locationt &loc);
   void allocation(const rust_terminatort &object);
   void write_bytes(const rust_statementt &object);
-  void copy_checked(const rust_statementt &object);
+  void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
     const expr2tc &pointer,
     const expr2tc &pattern,
@@ -1279,7 +1279,10 @@ void convertert::statement(const rust_statementt &object)
     unmodelled(object, "copy_nonoverlapping");
     return;
   case rust_opt::copy_checked:
-    copy_checked(object);
+    copy_checked(object, false);
+    return;
+  case rust_opt::copy_overlapping:
+    copy_checked(object, true);
     return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
@@ -1843,23 +1846,25 @@ void convertert::write_bytes(const rust_statementt &object)
     object.line);
 }
 
-// `ptr::copy_nonoverlapping(src, dst, count)` in the crate's unsafe code:
-// undefined behaviour unless both ranges are valid for `count` elements of `T`
-// and do not overlap. The ranges are compared as addresses, and each element is
-// copied through its own dereferences, which symex checks for null, dangling,
-// out-of-bounds and misaligned pointers.
-void convertert::copy_checked(const rust_statementt &object)
+// `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
+// unsafe code: undefined behaviour unless both ranges are valid for `count`
+// elements of `T`; `copy_nonoverlapping` also requires that they do not
+// overlap. The ranges are compared as addresses, and each element is copied
+// through its own dereferences, which symex checks for null, dangling,
+// out-of-bounds and misaligned pointers. An overlapping `copy` is a memmove:
+// backward when the destination lies above the source in one object.
+void convertert::copy_checked(const rust_statementt &object, bool overlapping)
 {
   validate_slice(object.operands);
   if (object.operands.size != 2)
-    invalid("copy_nonoverlapping takes a count and an index");
+    invalid("copy takes a count and an index");
   const auto [source, source_kind] = operand(object.lhs);
   const auto [target, target_kind] = operand(object.rhs);
   const auto [count, count_kind] = operand(object.operands.data[0]);
   if (
     !is_pointer_type(source->type) || !is_pointer_type(target->type) ||
     count_kind != rust_typet::u64)
-    invalid("copy_nonoverlapping operands");
+    invalid("copy operands");
   const auto loc = location(object.line);
   const type2tc &element = to_pointer_type(target->type).subtype;
   const expr2tc bytes = mul2tc(
@@ -1868,35 +1873,61 @@ void convertert::copy_checked(const rust_statementt &object)
     constant_int2tc(size_type2(), type_byte_size(element)));
   const expr2tc from = pointer_offset2tc(size_type2(), source);
   const expr2tc to = pointer_offset2tc(size_type2(), target);
-  auto check = loc;
-  check.comment("copy_nonoverlapping ranges overlap");
-  body.push_back(code_assert2tc(
-    or2tc(
-      not2tc(same_object2tc(source, target)),
-      or2tc(
-        lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
-        lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
-    check));
   const expr2tc index = place(object.operands.data[1]).first;
   const std::string label =
     "copy" + std::to_string(object.operands.data[1].value);
+  const auto empty = [] { return code_block2tc(std::vector<expr2tc>{}); };
+  const auto copy_element = [&](const expr2tc &i) {
+    body.push_back(code_assign2tc(
+      dereference2tc(element, add2tc(target->type, target, i)),
+      dereference2tc(element, add2tc(source->type, source, i)),
+      loc));
+  };
+  if (overlapping)
+    body.push_back(code_ifthenelse2tc(
+      and2tc(same_object2tc(source, target), greaterthan2tc(to, from)),
+      code_goto2tc(label + "_back", loc),
+      expr2tc(),
+      loc));
+  else
+  {
+    auto check = loc;
+    check.comment("copy_nonoverlapping ranges overlap");
+    body.push_back(code_assert2tc(
+      or2tc(
+        not2tc(same_object2tc(source, target)),
+        or2tc(
+          lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
+          lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
+      check));
+  }
   body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
-  body.push_back(
-    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_label2tc(label, empty(), loc));
   body.push_back(code_ifthenelse2tc(
     greaterthanequal2tc(index, count),
     code_goto2tc(label + "_end", loc),
     expr2tc(),
     loc));
-  body.push_back(code_assign2tc(
-    dereference2tc(element, add2tc(target->type, target, index)),
-    dereference2tc(element, add2tc(source->type, source, index)),
-    loc));
+  copy_element(index);
   body.push_back(code_assign2tc(
     index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
   body.push_back(code_goto2tc(label, loc));
-  body.push_back(
-    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
+  if (overlapping)
+  {
+    body.push_back(code_label2tc(label + "_back", empty(), loc));
+    body.push_back(code_assign2tc(index, count, loc));
+    body.push_back(code_label2tc(label + "_back_loop", empty(), loc));
+    body.push_back(code_ifthenelse2tc(
+      equality2tc(index, gen_zero(size_type2())),
+      code_goto2tc(label + "_end", loc),
+      expr2tc(),
+      loc));
+    body.push_back(code_assign2tc(
+      index, sub2tc(size_type2(), index, gen_one(size_type2())), loc));
+    copy_element(index);
+    body.push_back(code_goto2tc(label + "_back_loop", loc));
+  }
+  body.push_back(code_label2tc(label + "_end", empty(), loc));
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

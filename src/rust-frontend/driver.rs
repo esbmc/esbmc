@@ -147,6 +147,7 @@ enum Op {
     RotateLeft = 71,
     RotateRight = 72,
     CopyChecked = 73,
+    CopyOverlapping = 74,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3257,6 +3258,7 @@ fn lower<'tcx>(
                             | "read"
                             | "write"
                             | "copy_nonoverlapping"
+                            | "copy"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3437,8 +3439,9 @@ fn lower<'tcx>(
                         t.op = Op::Panic;
                         message = text;
                     }
-                    // `ptr::copy_nonoverlapping` called from the crate's `unsafe`
-                    // code is lowered in place, with the non-overlap check and a
+                    // `ptr::copy_nonoverlapping` and `ptr::copy` called from the
+                    // crate's `unsafe` code are lowered in place, with the
+                    // non-overlap check (`copy` allows overlap) and a
                     // per-element copy that symex checks. core's own copies (a
                     // `Vec` growing with another alignment) keep the unmodelled
                     // statement: a modelled copy there leaves a path only the
@@ -3449,7 +3452,10 @@ fn lower<'tcx>(
                                 .source_info
                                 .span
                                 .in_external_macro(tcx.sess.source_map())
-                            && tcx.item_name(id).as_str() == "copy_nonoverlapping"
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "copy_nonoverlapping" | "copy"
+                            )
                             && thin_pointer(tcx, src.node.ty(&body.local_decls, tcx))
                             && thin_pointer(tcx, dst.node.ty(&body.local_decls, tcx)) =>
                     {
@@ -3462,7 +3468,11 @@ fn lower<'tcx>(
                         let (lhs, rhs) = (ctx.operand(&src.node)?, ctx.operand(&dst.node)?);
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
-                            op: Op::CopyChecked,
+                            op: if tcx.item_name(id).as_str() == "copy" {
+                                Op::CopyOverlapping
+                            } else {
+                                Op::CopyChecked
+                            },
                             line,
                             lhs,
                             rhs,
