@@ -263,6 +263,15 @@ dereferences, every other unsafe call (`unwrap_unchecked`, `ptr::read`,
 `copy`, ...), other transmutes, `static mut` and union reads, each with a
 diagnostic (`unsupported_unsafe_*`). Core's own bodies are lowered as before.
 
+### Challenge 12 (NonZero): in progress (this PR)
+
+Challenge 12 is resolved upstream, but its harnesses are in `core` at the pinned
+commit (`library/core/src/num/nonzero.rs`, `mod verify`, about 600 harnesses
+over the twelve integer types) and call public `NonZero<T>` methods, so the
+native frontend can lower them without copies. Chosen over the other challenges
+because it needs no `Vec`, `String` or raw-pointer code beyond
+`from_mut`/`from_mut_unchecked`. Numbers follow when the measurement is done.
+
 ### Next increment by the ranking
 
 1. Raw pointer dereference, `ptr::read`/`write`/`copy` and `get_unchecked` in
