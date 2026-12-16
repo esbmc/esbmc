@@ -43,6 +43,9 @@ std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
 
+/// Whether user code in \p goto_functions calls pthread_cancel.
+bool partial_order_cancels(const goto_functionst &goto_functions);
+
 /// The types of the globals --partial-order handles: scalars, and arrays and
 /// structs of them. An array or a struct is one object; an assignment to an
 /// element or a field updates it. With \p locks, a struct's fields may also

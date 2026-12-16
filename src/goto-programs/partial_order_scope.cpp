@@ -79,8 +79,7 @@ bool is_supported_thread_call(const std::string &name)
     "pthread_mutexattr_destroy",
     "pthread_mutexattr_gettype",
     "pthread_mutexattr_settype",
-    // Each thread reads and writes only its own cancellation slots, and with
-    // pthread_cancel unsupported no request is ever pending.
+    "pthread_cancel",
     "pthread_setcancelstate",
     "pthread_setcanceltype",
     "pthread_testcancel",
@@ -538,11 +537,14 @@ private:
     // that symex runs first would not see another thread's key.
     if (name == "pthread_key_create" && !in_main)
       return reject("a call to pthread_key_create outside main");
-    // Symex ends a thread at pthread_exit without the model's destructor run.
+    // Symex ends a thread at pthread_exit, or at a cancellation, without the
+    // model's destructor run.
     if (
       name == "pthread_key_create" && calls_exit &&
       !is_null(call.operands.at(1)))
-      return reject("a key destructor in a program that calls pthread_exit");
+      return reject(
+        "a key destructor in a program that calls pthread_exit or "
+        "pthread_cancel");
     if (
       name == "pthread_mutexattr_settype" &&
       !is_constant_int2t(strip_typecasts(call.operands.at(1))))
@@ -565,7 +567,8 @@ private:
         pthread_name(to_code_function_call2t(instruction.code));
       if (name == "pthread_cleanup_push" && calls_exit)
         return reject(
-          "a cleanup handler in a program that calls pthread_exit",
+          "a cleanup handler in a program that calls pthread_exit or "
+          "pthread_cancel",
           &instruction.location);
       if (name == "pthread_cleanup_push")
         ++pushed;
@@ -602,7 +605,8 @@ private:
           reads_join_results = true;
         if (
           is_partial_order_user_function(name, fn) &&
-          pthread_name(call) == "pthread_exit")
+          (pthread_name(call) == "pthread_exit" ||
+           pthread_name(call) == "pthread_cancel"))
           calls_exit = true;
         const expr2tc start = callee == "pthread_create"
                                 ? strip_typecasts(call.operands.at(2))
@@ -846,6 +850,19 @@ std::set<irep_idt> partial_order_shared_locals(
       locals.insert(to_symbol2t(local).thename);
   });
   return locals;
+}
+
+bool partial_order_cancels(const goto_functionst &goto_functions)
+{
+  for (const auto &[name, fn] : goto_functions.function_map)
+    if (is_partial_order_user_function(name, fn))
+      for (const auto &instruction : fn.body.instructions)
+        if (
+          instruction.is_function_call() &&
+          callee_name(to_code_function_call2t(instruction.code)) ==
+            "pthread_cancel")
+          return true;
+  return false;
 }
 
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name)

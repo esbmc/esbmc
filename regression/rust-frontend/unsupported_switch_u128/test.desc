@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust switch on a value of more than 64 bits at .*main\.rs:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

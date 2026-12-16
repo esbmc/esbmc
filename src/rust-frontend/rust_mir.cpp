@@ -55,6 +55,7 @@ bool is_signed(rust_typet kind)
   case rust_typet::i16:
   case rust_typet::i32:
   case rust_typet::i64:
+  case rust_typet::i128:
     return true;
   default:
     return false;
@@ -85,6 +86,7 @@ bool is_integer(rust_typet kind)
   case rust_typet::u16:
   case rust_typet::u32:
   case rust_typet::u64:
+  case rust_typet::u128:
     return true;
   default:
     return is_signed(kind);
@@ -246,9 +248,10 @@ private:
   expr2tc variant(const rust_statementt &value, size_t type) const;
   expr2tc repeat(const rust_statementt &value, size_t type) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
-  expr2tc constant(rust_typet kind, uint64_t value) const;
+  expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
   expr2tc unsize(const rust_statementt &value, size_t type) const;
+  expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
   expr2tc length(const rust_operandt &value) const;
   expr2tc function_address(size_t function, size_t type) const;
   std::pair<expr2tc, rust_typet>
@@ -288,6 +291,8 @@ type2tc convertert::type(rust_typet kind) const
     return unsignedbv_type2tc(32);
   case rust_typet::u64:
     return unsignedbv_type2tc(64);
+  case rust_typet::u128:
+    return unsignedbv_type2tc(128);
   case rust_typet::i8:
     return signedbv_type2tc(8);
   case rust_typet::i16:
@@ -296,6 +301,8 @@ type2tc convertert::type(rust_typet kind) const
     return signedbv_type2tc(32);
   case rust_typet::i64:
     return signedbv_type2tc(64);
+  case rust_typet::i128:
+    return signedbv_type2tc(128);
   case rust_typet::f32:
     return ieee_float_spect::single_precision().get_type();
   case rust_typet::f64:
@@ -691,6 +698,20 @@ expr2tc convertert::unsize(const rust_statementt &value, size_t type) const
       constant_int2tc(size_type2(), BigInt(array.length))});
 }
 
+// `&dyn Sub` as `&dyn Super`: the address and tag are unchanged, since a tag
+// names the concrete type whatever dyn type holds it.
+expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &sub = mir.types.data[mir.types.data[source_type].pointee];
+  const auto &sup = mir.types.data[mir.types.data[type].pointee];
+  std::vector<expr2tc> fields;
+  for (size_t i = 0; i < 2; ++i)
+    fields.push_back(member2tc(
+      types[sup.fields.data[i]], source, text(sub.field_names.data[i])));
+  return constant_struct2tc(types[type], fields);
+}
+
 expr2tc convertert::length(const rust_operandt &value) const
 {
   const auto [slice, type] = place(value);
@@ -721,7 +742,8 @@ expr2tc convertert::function_address(size_t function, size_t type) const
 
 // MIR passes integer constants as their two's-complement bits and floats as
 // their IEEE 754 encoding.
-expr2tc convertert::constant(rust_typet kind, uint64_t value) const
+expr2tc
+convertert::constant(rust_typet kind, uint64_t value, uint64_t high) const
 {
   const type2tc t = type(kind);
   if (kind == rust_typet::boolean)
@@ -731,18 +753,17 @@ expr2tc convertert::constant(rust_typet kind, uint64_t value) const
     return value ? gen_true_expr() : gen_false_expr();
   }
   const unsigned width = t->get_width();
+  BigInt number = BigInt(high) * BigInt::power2(64) + BigInt(value);
   if (
-    (kind == rust_typet::unit && value != 0) ||
-    (width < 64 && value >= (uint64_t(1) << width)))
+    (kind == rust_typet::unit && value != 0) || number >= BigInt::power2(width))
     invalid("integer constant out of range");
   if (is_float(kind))
   {
-    ieee_floatt number{ieee_float_spect(to_floatbv_type(t))};
-    number.unpack(BigInt(value));
-    return constant_floatbv2tc(number);
+    ieee_floatt bits{ieee_float_spect(to_floatbv_type(t))};
+    bits.unpack(number);
+    return constant_floatbv2tc(bits);
   }
-  BigInt number(value);
-  if (is_signed(kind) && (value >> (width - 1)))
+  if (is_signed(kind) && number >= BigInt::power2(width - 1))
     number -= BigInt::power2(width);
   const expr2tc result = constant_int2tc(t, number);
   if (kind == rust_typet::char_)
@@ -767,7 +788,7 @@ convertert::operand(const rust_operandt &value) const
   }
   if (value.projection.size)
     invalid("projection of a constant");
-  return {constant(value.type, value.value), value.type};
+  return {constant(value.type, value.value, value.high), value.type};
 }
 
 std::pair<expr2tc, rust_typet>
@@ -858,6 +879,26 @@ floating(rust_opt op, const expr2tc &lhs, const expr2tc &rhs, rust_typet kind)
   case rust_opt::div:
     return {ieee_div2tc(t, lhs, rhs, rm), kind};
   case rust_opt::rem:
+  {
+    // Rust's % is fmod (the sign of the dividend), IEEE remainder rounds the
+    // quotient to nearest. Where the two signs differ, the fmod result is
+    // the remainder moved by |rhs| toward the dividend's sign, which is
+    // exact because fmod is.
+    const expr2tc zero = float_constant(t, 0);
+    const expr2tc r = ieee_rem2tc(t, lhs, rhs, rm);
+    const expr2tc abs_rhs =
+      if2tc(t, lessthan2tc(rhs, zero), ieee_sub2tc(t, zero, rhs, rm), rhs);
+    const expr2tc up = and2tc(greaterthan2tc(lhs, zero), lessthan2tc(r, zero));
+    const expr2tc down =
+      and2tc(lessthan2tc(lhs, zero), greaterthan2tc(r, zero));
+    return {
+      if2tc(
+        t,
+        up,
+        ieee_add2tc(t, r, abs_rhs, rm),
+        if2tc(t, down, ieee_sub2tc(t, r, abs_rhs, rm), r)),
+      kind};
+  }
   case rust_opt::bitand_:
   case rust_opt::bitor_:
   case rust_opt::bitxor_:
@@ -948,6 +989,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
+  case rust_opt::dyn_upcast:
+    return {dyn_upcast(value, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
   case rust_opt::function_address:

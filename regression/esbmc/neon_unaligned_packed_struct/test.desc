@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.c
 
 REQUIRES arm_neon

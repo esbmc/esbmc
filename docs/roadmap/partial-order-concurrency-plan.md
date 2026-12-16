@@ -9,7 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
-recursive and error-checking mutexes, thread-specific data,
+recursive and error-checking mutexes, thread-specific data, cancellation,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -22,7 +22,7 @@ pointers that point only to globals and to heap objects,
 and through thread arguments that point to a function's locals, parameters or heap objects, also when declared again, with threads created
 in loops, thread attributes, mutexes, spinlocks, rwlocks and their trylocks,
 condition variables and `pthread_cond_timedwait`, `pthread_exit`, the C11 `<threads.h>` calls built on them,
-`pthread_once`, `pthread_self`, the cancellation state calls, semaphores, barriers and the scheduler intrinsics phase 1
+`pthread_once`, `pthread_self`, cancellation, semaphores, barriers and the scheduler intrinsics phase 1
 lists, and calls through local and global function pointers, without assumptions, and checks data races on scalars and on the
 elements and fields of arrays and structs, and deadlocks on mutexes, spinlocks,
 rwlocks, their trylocks and joins, also under `--data-races-check-only`. Its
@@ -638,19 +638,27 @@ symex's thread order, and a key destructor is rejected if the program calls
 (`partial_order_thread_specific*`, `partial_order_c11_tss*`,
 `partial_order_reject_key_*`, `partial_order_reject_c11_tss_create_thread`).
 
-`pthread_setcancelstate`, `pthread_setcanceltype` and `pthread_testcancel`
-run their operational model. Each thread reads and writes only its own
+`pthread_setcancelstate` and `pthread_setcanceltype` run their operational
+model. Each thread reads and writes only its own
 slots, so symex's thread order keeps them right, and the old state the call
-stores through its pointer is an event. `pthread_cancel` is still rejected,
-so no request is ever pending and `pthread_testcancel` does nothing
-(`partial_order_cancel_state*`, `partial_order_reject_cancel`).
+stores through its pointer is an event. `pthread_cancel` writes a hidden
+flag of the thread it names as an event, which the spawn clears; at
+`pthread_testcancel`, a join or a condition wait, the thread reads it and,
+if its state enables it, ends with `PTHREAD_CANCELED`, releasing a wait's
+mutex as the model does (`partial_order_cancel_state*`,
+`partial_order_cancel*`). A cancel on an id that does not rename to a
+constant stops the run, and a key destructor is rejected if the program
+cancels (`partial_order_reject_cancel`,
+`partial_order_reject_key_destructor_cancel`). On `partial_order_cancel_join_fail` the
+default reports no violation, since its join model ends a cancelled thread
+inside its own atomic section; `--partial-order` finds it.
 
 `pthread_cleanup_push` and `pthread_cleanup_pop` run their operational
 model, whose handler stack has slots only their thread reads. Its flag that a
 pop asserts is set by any thread's push, so a pop must follow a push in its
 own function, as POSIX pairs them in one lexical scope, and a handler is
-rejected if the program calls `pthread_exit`, where symex ends the thread
-without running it (`partial_order_cleanup*`,
+rejected if the program calls `pthread_exit` or `pthread_cancel`, where
+symex ends the thread without running it (`partial_order_cleanup*`,
 `partial_order_reject_cleanup_*`).
 
 A lock may name a local or `__thread` mutex, or an element or field of a

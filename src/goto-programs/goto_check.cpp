@@ -597,6 +597,21 @@ void goto_checkt::input_overflow_check_arr(
   }
 }
 
+/* The object whose type bounds what a scanf conversion may write through arg:
+ * the member or array row arg points into, else its base variable. */
+static expr2tc scanf_target(const expr2tc &arg, const expr2tc &base)
+{
+  expr2tc e = arg;
+  while (is_typecast2t(e))
+    e = to_typecast2t(e).from;
+  if (!is_address_of2t(e))
+    return base;
+  expr2tc obj = to_address_of2t(e).ptr_obj;
+  if (is_index2t(obj))
+    obj = to_index2t(obj).source_value;
+  return is_member2t(obj) || is_index2t(obj) ? obj : base;
+}
+
 void goto_checkt::input_overflow_check(
   const expr2tc &expr,
   const locationt &loc)
@@ -688,6 +703,7 @@ void goto_checkt::input_overflow_check(
 
   // obtain the arguments name list
   std::vector<irep_idt> arg_names;
+  std::vector<expr2tc> targets;
 
   for (long unsigned int i = fmt_idx + 1; i <= number_of_format_args + fmt_idx;
        i++)
@@ -715,6 +731,7 @@ void goto_checkt::input_overflow_check(
       arg_name = to_symbol2t(base_expr).thename;
 
     arg_names.push_back(arg_name);
+    targets.push_back(scanf_target(func_call.operands[i], base_expr));
   }
 
   if (limits.size() > arg_names.size())
@@ -741,10 +758,6 @@ void goto_checkt::input_overflow_check(
     if (limits.at(i) == "BOUNDED")
       continue;
 
-    const symbolt &arg = *ns.lookup(arg_names.at(i));
-    const irep_idt type_id = arg.get_type().id();
-    std::string width;
-
     // if no length limits, then we treat it as a buffer overflow
     if (limits.at(i) == "INF")
     {
@@ -755,25 +768,28 @@ void goto_checkt::input_overflow_check(
       break;
     }
 
-    if (type_id == "array")
+    const expr2tc &target = targets.at(i);
+    const type2tc &t = target->type;
+    const BigInt limit = string2integer(limits.at(i));
+    if (is_array_type(t))
     {
-      width = to_array_type(arg.get_type()).size().cformat().as_string();
-      input_overflow_check_arr(
-        string2integer(width), string2integer(limits.at(i)), buf_overflow);
+      // A VLA or incomplete array has no size to check the width against.
+      const expr2tc &size = to_array_type(t).array_size;
+      if (is_constant_int2t(size))
+        input_overflow_check_arr(
+          to_constant_int2t(size).value, limit, buf_overflow);
     }
-    else if (type_id == "unsignedbv" || type_id == "signedbv")
+    else if (is_bv_type(t))
+      input_overflow_check_int(t->get_width(), limit, buf_overflow);
+    else if (is_fractional_type(t))
     {
-      width = arg.get_type().width().as_string();
-      input_overflow_check_int(
-        string2integer(width), string2integer(limits.at(i)), buf_overflow);
+      // TODO: check a float's width; skip it, not the arguments after it.
+      continue;
     }
-    else if (type_id == "floatbv" || type_id == "fixedbv")
+    else if (is_pointer_type(t) && is_symbol2t(target))
     {
-      // TODO
-      break;
-    }
-    else if (type_id == "pointer")
-    {
+      const symbolt &arg = *ns.lookup(arg_names.at(i));
+      std::string width;
       // remove typecast
       assert(arg.get_value().is_typecast());
       const exprt out_operands = to_typecast_expr(arg.get_value()).op();
@@ -787,8 +803,7 @@ void goto_checkt::input_overflow_check(
         const exprt &it = operands[0];
         width = integer2string(
           binary2integer(it.value().as_string(), it.id() == "signedbv"));
-        input_overflow_check_arr(
-          string2integer(width), string2integer(limits.at(i)), buf_overflow);
+        input_overflow_check_arr(string2integer(width), limit, buf_overflow);
       }
 
       else if (operands[0].operands().size() == 2)
@@ -809,8 +824,7 @@ void goto_checkt::input_overflow_check(
         if (elem.id() == typet::t_signedbv || elem.id() == typet::t_unsignedbv)
         {
           width = elem.width().as_string();
-          input_overflow_check_int(
-            string2integer(width), string2integer(limits.at(i)), buf_overflow);
+          input_overflow_check_int(string2integer(width), limit, buf_overflow);
         }
 
         else if (elem.id() == typet::t_floatbv || elem.id() == typet::t_fixedbv)
@@ -826,8 +840,7 @@ void goto_checkt::input_overflow_check(
         return;
     }
     else
-      log_status(
-        "Unsupported type {}, skip overflow checking", type_id.as_string());
+      log_status("Unsupported type {}, skip overflow checking", get_type_id(t));
   }
 
   if (buf_overflow)
