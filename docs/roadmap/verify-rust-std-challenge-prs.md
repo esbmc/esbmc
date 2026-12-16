@@ -330,7 +330,7 @@ verdict the challenge text gives (`_fail`: a violated precondition or panic).
 | `checked_mul`, `saturating_mul` incl. intervals (88) | SUCCESSFUL | 83 match; `checked_mul_{i32,i64,isize}` and `saturating_mul_{i128,u128}` time out | 0.1 to 87 s |
 | `isqrt` (5) | SUCCESSFUL | `u8`, `u16` match; `u32`, `u64`, `usize` time out | 8 to 96 s |
 | `checked_abs`, `checked_neg`, `overflowing_neg` (18) | SUCCESSFUL | 15 match; the three `i128` stop at a `switch` on a 128-bit value (`unsupported Rust switch on a value of more than 64 bits`, `intrinsics/mod.rs`) | |
-| `to_le`, `from_le` (24) | SUCCESSFUL | rejected: `unsupported Rust NonZero::new` (`nonzero.rs:407`) | |
+| `to_le`, `from_le` (24) | SUCCESSFUL | rejected at `NonZero::new` (`nonzero.rs:407`) before esbmc#12231; 24 match with it (Z3, 0.1 to 0.3 s each, 2026-12-16, ESBMC master `8f1fbe1dd` plus this PR) | |
 | `checked_pow`, `saturating_pow` (24, nondet `u32` exponent) | SUCCESSFUL | no verdict: plain BMC does not terminate on the exponent loop (out of memory at the 4 GB cap or 300 s); `--incremental-bmc` did not finish `checked_pow_u8` in 200 s | |
 | `from_mut`, `from_mut_unchecked` (24) | SUCCESSFUL | rejected by rustc: `nonzero_from_mut` is not an allowed feature | |
 
@@ -377,7 +377,7 @@ native frontend, not a submission.
    unsafe-heavy challenges: Ch2, Ch3, Ch13). Raw pointer dereference (#12202)
    and in-bounds arithmetic with `ptr::read`/`write` (#12214) are done.
 2. `NonZero<T>::ilog2/ilog10` and the rest of Ch30's `nonzero.rs` harnesses.
-3. `NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses), `switch`
+3. ~~`NonZero::new` in core's `to_le`/`from_le` (24 Ch12 harnesses)~~ (esbmc#12231), `switch`
    on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
    `from_mut` (24), and a strategy for the exponent loop of `pow` (24).
 
@@ -391,4 +391,4 @@ native frontend, not a submission.
 | esbmc#12202 | `vrs/unsafe-raw-deref` | in progress (this PR): raw pointer dereference in the crate (read, write, field); null and alignment asserts from rustc, validity and bounds from ESBMC, `StorageDead` lowered so a pointer to a dead local is dangling. Z3 only (Bitwuzla not buildable in this container) |
 | esbmc#12208 | `vrs/ch12-nonzero-harnesses` | draft: Ch12 measurement, `bswap`/`bitreverse`/`rotate_*` intrinsics, `nonzero_bitwise`/`nonzero_ops`, `unchecked_*` in unsafe crate code |
 | esbmc#12214 | `vrs/unsafe-ptr-offset-read-write` | in progress (this PR): in-bounds `ptr::add`/`sub`/`offset` and `ptr::read`/`write` in the crate; start and result must lie in one allocation or one past its end, asserted for every caller (core's bodies too). Z3 only (Bitwuzla not buildable in this container: CaDiCaL download returns HTTP 403) |
-| esbmc#TBD | `vrs/nonzero-transmute-option` | in progress (this PR): transmute of `NonZero<T>` to `Option<NonZero<T>>` (24 Ch12 `to_le`/`from_le` harnesses stop at `NonZero::new`, `nonzero.rs:407`) |
+| esbmc#12231 | `vrs/nonzero-transmute-option` | draft: transmute of `NonZero<T>` to `Option<NonZero<T>>` (core's inlined `new_unchecked` in `NonZero::to_le`/`from_le`); the 24 Ch12 `to_le`/`from_le` harnesses stopped there and now give SUCCESSFUL under Z3 (Bitwuzla not built: CaDiCaL download refused). Ch12 total with it: 480 of 545 (88.1%) have the expected verdict; none the opposite |

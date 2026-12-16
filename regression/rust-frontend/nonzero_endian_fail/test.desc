@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: a\.to_le\(\)\.get\(\) == x\.swap_bytes\(\)
+^VERIFICATION FAILED$

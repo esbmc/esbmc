@@ -1615,9 +1615,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let ty::Adt(_, args) = to.kind() else {
             return Err(error());
         };
-        let Some(int) = scalar(from).filter(|_| from.is_integral()) else {
-            return Err(error());
-        };
         let fresh = |t| {
             self.temp(t, 0)
                 .map(|t| self.slot(t, vec![]))
@@ -1635,6 +1632,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             statement
         };
         let value = self.operand(o)?;
+        // A `NonZero<T>` has a niche: its transmute to the option is `Some`.
+        if from == args.type_at(0) {
+            return Ok(vec![aggregate(self.local(dst)?, 1, Box::new([value]))]);
+        }
+        let Some(int) = scalar(from).filter(|_| from.is_integral()) else {
+            return Err(error());
+        };
         // `NonZero<T>` wraps `T` in single-field structs (`NonZeroU32Inner`).
         let env = ty::TypingEnv::fully_monomorphized();
         let mut layers = vec![];
