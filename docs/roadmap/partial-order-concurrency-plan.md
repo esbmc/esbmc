@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-15):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-16):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -10,6 +10,7 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 recursive and error-checking mutexes, thread-specific data, cancellation,
+condition variable and rwlock attributes, `thrd_current`,
 `sem_getvalue`, cleanup handlers,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -52,7 +53,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-15.
+**Last updated:** 2026-12-16.
 
 ## 1. Goal
 
@@ -603,9 +604,14 @@ main may time out before the post; `--partial-order` finds it.
 
 `pthread_self` and `pthread_equal` are accepted: each thread runs in its own
 symex state, so `pthread_self` gives the id its `pthread_create` returned
-(`partial_order_thread_self*`). The `pthread_mutexattr_*` calls are accepted
-too, but a kind other than a constant is rejected
-(`partial_order_mutexattr*`, `partial_order_reject_mutexattr_kind`).
+(`partial_order_thread_self*`); so are C11's `thrd_current` and `thrd_equal`,
+whose model calls them (`partial_order_c11_current*`). The
+`pthread_mutexattr_*` calls are accepted too, but a kind other than a
+constant is rejected (`partial_order_mutexattr*`,
+`partial_order_reject_mutexattr_kind`). The operational model ignores a
+mutex's sharing and priority attributes and every condition variable and
+rwlock attribute, so their calls are accepted as the thread attribute calls
+are (`partial_order_sync_attr*`).
 A recursive mutex nests: symex counts, per thread and mutex, how often the
 thread holds it, and a lock or trylock while it is held, or an unlock that
 leaves it held, records no event. The kind is read as the operational model
