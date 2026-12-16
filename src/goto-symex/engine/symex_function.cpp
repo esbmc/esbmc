@@ -68,6 +68,25 @@ bool is_terminating_call(const irep_idt &identifier)
   return terminators.count(trailing_symbol_name(identifier)) != 0;
 }
 
+// A function declared noreturn does not return to its caller (C11 6.7.4p8),
+// so with no body to run, a call to it ends the path. Not so for longjmp and
+// the thread exits: control goes on at setjmp or in the other threads, which
+// an assume(false) would cut as well.
+bool never_returns(const namespacet &ns, const irep_idt &identifier)
+{
+  static const std::unordered_set<std::string> resume_elsewhere = {
+    "longjmp",
+    "_longjmp",
+    "siglongjmp",
+    "__longjmp_chk",
+    "__builtin_longjmp",
+    "pthread_exit",
+    "thrd_exit"};
+  const symbolt *s = ns.lookup(identifier);
+  return s && s->get_type().get_bool("#noreturn") &&
+         resume_elsewhere.count(trailing_symbol_name(identifier)) == 0;
+}
+
 // The interval domain never sees a callee's parameter bindings (#8055).
 void havoc_parameters(
   std::optional<interval_domaint> &domain,
@@ -632,6 +651,13 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   {
     log_warning(
       "no body for function {}", get_pretty_name(identifier.as_string()));
+
+    if (never_returns(ns, identifier))
+    {
+      assume(gen_false_expr());
+      cur_state->source.pc++;
+      return;
+    }
 
     /*
      * For unknown functions, iterate over its arguments and check the pointers
