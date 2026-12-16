@@ -237,6 +237,12 @@ is no longer active, because its frame has returned or it was never set, fails
 with `longjmp to a jmp_buf whose setjmp is not active`. A `jmp_buf` set by
 another thread is not covered by this check.
 
+A call to a function with no body returns a nondeterministic value and the path
+goes on. If the function is declared `_Noreturn`, `__attribute__((noreturn))`
+or `[[noreturn]]`, the path ends at the call instead, since the function does
+not return to its caller. `longjmp`, `pthread_exit` and `thrd_exit` are the
+exceptions: control goes on at `setjmp` or in the other threads.
+
 When `main` returns or the program calls `exit`, the handlers registered with
 `atexit` run, and in C++ the destructors of objects with static storage
 duration run after them — constructed function-local statics first, then
