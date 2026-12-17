@@ -836,6 +836,35 @@ void string_handler::assume_no_nul_before(
   }
 }
 
+/// Assume the bytes of @p array before @p length are printable ASCII
+/// (0x09-0x0D, 0x20-0x7E), the characters _sv_verifier.nondet_str() draws
+/// from string.printable. Byte and code-point lengths then agree (#12321).
+void string_handler::assume_printable_before(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  auto in_range = [](const exprt &c, int lo, int hi) {
+    exprt above(">=", bool_type());
+    above.copy_to_operands(c, from_integer(lo, char_type()));
+    exprt below("<=", bool_type());
+    below.copy_to_operands(c, from_integer(hi, char_type()));
+    return and_exprt(above, below);
+  };
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    const exprt c = build_index(array, index);
+    exprt past_end("<=", bool_type());
+    past_end.copy_to_operands(length, index);
+    code_assumet assume(or_exprt(
+      past_end, or_exprt(in_range(c, 0x09, 0x0D), in_range(c, 0x20, 0x7E))));
+    assume.location() = location;
+    converter_.add_instruction(assume);
+  }
+}
+
 exprt string_handler::build_nondet_string(const locationt &location)
 {
   const int max_str_length = nondet_str_buffer_size();
@@ -877,7 +906,7 @@ exprt string_handler::build_nondet_string(const locationt &location)
     symbol_expr(len_sym),
     max_str_length,
     location);
-  assume_no_nul_before(
+  assume_printable_before(
     symbol_expr(nondet_str_symbol),
     symbol_expr(len_sym),
     max_str_length,

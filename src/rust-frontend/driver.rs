@@ -2300,6 +2300,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // `*const dyn T` as `*mut dyn T` (and the identity cast after an
+            // unsize coercion) keeps the pointer and its tag.
+            Rvalue::Cast(CastKind::PtrToPtr, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::RawPtr(from, _), ty::RawPtr(to, _)) if from.is_trait() && from == to
+                ) =>
+            {
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
             // Thin raw pointers to and from each other, and to their address
             // (a `Box` dereference's null and alignment checks).
             Rvalue::Cast(
@@ -2435,8 +2446,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 o,
                 to,
             ) => {
-                let (ty::Ref(_, from, _), ty::Ref(_, to, _)) =
-                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind())
+                let (
+                    ty::Ref(_, from, _) | ty::RawPtr(from, _),
+                    ty::Ref(_, to, _) | ty::RawPtr(to, _),
+                ) = (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind())
                 else {
                     return self.fail(span, "unsize coercion");
                 };
