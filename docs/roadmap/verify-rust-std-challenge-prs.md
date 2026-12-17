@@ -563,6 +563,12 @@ raw pointer or `NonNull`, lowered at the call site as `ptr::copy` and
 `ptr::copy_nonoverlapping` are. 9 fixtures: 581 of 581 `rust-frontend`
 fixtures pass under Bitwuzla and `--z3`; unit tests 973 of 973.
 
+**Re-measured 2026-12-17 with esbmc#12328** (ESBMC master `97a531939b` plus the PR, same 198 crates, `esbmc main.rs` and `--z3`, 120 s each, 3 jobs): 120 of 198
+(60.6%) have the expected verdict under both solvers (before: 108, 54.5%); wrong verdicts 18 to 6, rejected 66, timeout 6. The 12 false proofs
+(`read`, `write`, `as_ref`, `as_mut` of `NonNull::dangling()`) now read FAILED. The 6 wrong verdicts left are the `dangling` pass crates (3: the pointer is a
+distinct object, not the alignment's address; no integer-to-pointer cast exists) and the `write_unaligned` pass crates (3: `copy_nonoverlapping is not modelled`
+in core's body, a fail-closed false alarm).
+
 **What a submission would need.** Challenge 6 is resolved upstream; these
 harnesses are evidence about the native frontend, not a submission.
 
@@ -571,7 +577,7 @@ harnesses are evidence about the native frontend, not a submission.
 -1. Ch6 stopping constructs left after esbmc#12310, by crates: `ptr::swap`, `replace`,
    `read_volatile`, `write_volatile`, `drop_in_place`, `offset_from_unsigned` admitted in
    the crate's unsafe code (36); the `ptr::null_mut()` constant (9); `NonZero::new` for
-   `addr`/`with_addr`/`map_addr` (9); esbmc#12313 (12 wrong verdicts).
+   `addr`/`with_addr`/`map_addr` (9); esbmc#12313 (fixed by esbmc#12328; the `dangling` pass crates and `write_unaligned` pass crates remain wrong).
 
 0. Ch2 stopping constructs left after this PR: `dyn` pointees for `size_of_val`
    and `align_of_val` (6 crates), the `vtable_size` and `vtable_align` intrinsics
@@ -591,6 +597,7 @@ harnesses are evidence about the native frontend, not a submission.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12328 | `vrs/fix-12313-nonnull-dangling` | this PR (fixes esbmc#12313): `NonNull::dangling()` and `Layout::dangling_ptr` point at an empty array for a non-zero-sized pointee, so a read, write or `as_ref` through it fails with `array bounds violated` (before: SUCCESSFUL, a false proof). 4 `unsafe_nonnull_dangling_*` fixtures: 595 of 595 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `97a531939b`+); unit tests 973 of 973. Miri confirms the 3 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check (messages differ). Mutation (always the pointee's type) flips the 3 `_fail` fixtures to SUCCESSFUL |
 | esbmc#12310 | `vrs/ch6-nonnull-harnesses` | this PR: Ch6 measurement (198 crates; 69 to 108 with the expected verdict), `ptr as usize`, `copy_to`/`copy_from` and the `_nonoverlapping` forms, 9 fixtures; esbmc#12313 filed (`NonNull::dangling()` is a valid object) |
 | esbmc#12279 | `vrs/unsafe-read-unaligned` | this PR: `ptr::read_unaligned`/`write_unaligned` on integer pointees in the crate's unsafe code (byte-wise, bounds and dangling checked by symex; Ch2, Ch3, Ch13 use them), 5 `unsafe_*unaligned*` fixtures. 528 of 528 `rust-frontend` fixtures and 964 of 964 unit tests pass under Z3 (Linux x86_64; the default solver resolved to Z3 because Bitwuzla is not built here: CaDiCaL download from github.com returns HTTP 403). Miri agrees on all 5; the native oracle agrees on the two value fixtures and cannot replay the UB ones (as for `unsafe_write_bytes_*`). Mutations: reversed byte order fails 2, reading one byte fails 2. |
 | esbmc#12244 | `vrs/unsafe-write-bytes` | this PR: `ptr::write_bytes` called from the crate's unsafe code, and the intrinsic for integer pointees of 8 to 128 bits (before, only 8-bit ones; Ch2, Ch3, Ch13 use it). 6 `unsafe_write_bytes_*` fixtures; `rust-frontend` suite 479 of 479 and unit tests 964 of 964 under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403). Mutation (byte not repeated) fails 3 fixtures. Kani 0.68.0 agrees except on a symbolic count (its symbolic-size memset model: concrete counts agree). No challenge harness re-measured: feature increment |

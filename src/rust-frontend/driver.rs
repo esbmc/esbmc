@@ -1675,16 +1675,31 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // The place an operand reads; a tuple or closure constant is first built
     // into a fresh local.
     // A pointer that is valid for no access but is non-null and aligned.
-    // ESBMC has no integer-to-pointer cast, so it points at a static of the
-    // pointee's type that nothing else touches.
+    // ESBMC has no integer-to-pointer cast, so it points at a static that
+    // nothing else touches: of the pointee's type when that is zero-sized,
+    // else an empty array, so an access of the pointee is out of bounds.
     fn dangling(&self, pointee: Ty<'tcx>, dst: FfiOperand) -> Result<Statement, String> {
-        let Some(object) = self.temp(pointee, 1) else {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let zst = self
+            .tcx
+            .layout_of(env.as_query_input(pointee))
+            .is_ok_and(|layout| layout.is_zst());
+        let object_ty = if zst {
+            pointee
+        } else {
+            Ty::new_array(self.tcx, pointee, 0)
+        };
+        let Some(object) = self.temp(object_ty, 1) else {
+            return self.fail(self.body.span, "dangling pointer");
+        };
+        let object_ptr = Ty::new_mut_ptr(self.tcx, object_ty);
+        let Some(address) = self.build(object_ptr, 0, Op::Ref, self.slot(object, vec![])) else {
             return self.fail(self.body.span, "dangling pointer");
         };
         Ok(Statement {
-            op: Op::Ref,
+            op: Op::Cast,
             dst,
-            lhs: self.slot(object, vec![]),
+            lhs: address,
             ..Default::default()
         })
     }
