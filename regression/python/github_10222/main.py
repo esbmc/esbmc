@@ -1,3 +1,4 @@
+# Pinned to Bitwuzla in test.desc: Z3 does not finish on the pow overflow guard (#12324).
 # Issue #10222: the ZeroDivisionError of zero to a negative power is catchable,
 # and no other base or exponent raises it.
 import math
