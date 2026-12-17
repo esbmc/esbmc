@@ -433,7 +433,88 @@ Struct field references through a raw pointer to a struct with fields of
 different alignment still fail alignment on use: the missing padding of
 esbmc#12227 (`&(*q).b` for `struct { a: u8, b: u32 }`, then `*r`).
 
+### Challenge 2 (memory intrinsics): harnesses measured
+
+Measured 2026-12-16 on ESBMC master `290fb48cb` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc main.rs
+--incremental-bmc` (Bitwuzla 0.9.0) and `--z3`, 3 jobs at a time, 120 s each.
+Chosen because `copy`, `copy_nonoverlapping`, `write_bytes`, `arith_offset` and
+`offset_from` were already lowered, so the other intrinsics of the challenge's
+table were the stopping constructs. Challenge 2 is open (tracking issue #16).
+`scripts/vrs/ch2_harnesses.py` writes 51 crates modelled on the `verify` module
+of `library/core/src/intrinsics/mod.rs`: `copy_nonoverlapping`, `copy` and
+`write_bytes` over `u8`, `char`, `u32` (100-element buffers, byte-granular
+nondeterministic offsets and a nondeterministic count, as Kani's harnesses),
+`typed_swap_nonoverlapping` over `u8`, `char`, `NonZeroI32`, `size_of_val` and
+`align_of_val` of sized, slice and `dyn Debug` values, and `vtable_size` and
+`vtable_align`. A `_fail` crate drops one precondition clause (non-overlap, the
+in-bounds count, distinct pointers). CBMC was not run: "expected" is the
+contract's verdict. These are not Kani's `proof_for_contract` harnesses: the
+intrinsics are reached through their stable wrappers (`ptr::copy`, `mem::swap`,
+`mem::size_of_val`, ...), `#[requires]` is `esbmc::assume` over the same clauses
+for a stack buffer, `#[ensures]` is an assertion on one nondeterministic element
+and one nondeterministic byte outside the written range, and the buffers are
+initialised (the per-byte init clause of `check_copy_untyped` is not modelled).
+
+| Group | Crates | Expected | Before this PR | With this PR, Bitwuzla | With this PR, Z3 | First stopping construct |
+|---|---|---|---|---|---|---|
+| `size_of_val`, `align_of_val`: sized (10) and slice (6) | 16 | SUCCESSFUL | 0 | 16 SUCCESSFUL | 16 SUCCESSFUL | `size_of_val` / `align_of_val` intrinsic (`mem/mod.rs:403`, `:550`) |
+| `typed_swap` over `u8`, `char`, `NonZeroI32`, pass and `_fail` | 6 | 3 SUCCESSFUL, 3 FAILED | 0 | 6 as expected | 6 as expected | `typed_swap_nonoverlapping` intrinsic (`mem/mod.rs:788`) |
+| `size_of_val`, `align_of_val` of `&dyn Debug` | 6 | SUCCESSFUL | 0 | 0, rejected | 0, rejected | `unsupported Rust local type` (`&dyn Debug`) |
+| `vtable_size`, `vtable_align` | 8 | SUCCESSFUL | 0 | 0, rejected | 0, rejected | `core_intrinsics` is not an allowed feature |
+| `copy_nonoverlapping`, `copy`, `write_bytes` pass crates | 9 | SUCCESSFUL | 0 | 1 SUCCESSFUL (`write_bytes_u8`, 85 s), 8 time out | not run | none: all 9 lower, the buffers are too large for the solver |
+| `copy_nonoverlapping`, `write_bytes` `_fail` crates | 6 | FAILED | 6 | 5 FAILED (5 to 26 s), 1 times out (`copy_nonoverlapping_u32_fail`) | not run | none |
+
+Bitwuzla: 28 of 51 crates (55%) have the expected verdict (22 of the 36 that
+need the new lowering, and 6 of the 15 buffer harnesses, which did not depend on
+it); none has the opposite verdict. Z3, on the 36 crates that need the new
+lowering: the same 22. Before this PR the 36 had no verdict, so the PR moves 22
+crates from rejected to the expected verdict. The 15 buffer crates run with
+`--incremental-bmc --max-k-step 110 --k-step 5`, 150 s each, concurrently with a
+build, so their timings are loose; `copy_u8` alone reached `k = 101` after 280 s
+without a verdict. Proving the `copy` family needs a faster strategy for the
+100-iteration copy loop under a symbolic count; it is not a frontend construct
+and is not attempted here.
+
+Mutants fail: dropping the multiplication in the slice size (`size_of_val_fail`,
+`unsafe_size_of_val_overflow_fail` read SUCCESSFUL), returning the size for the
+alignment (`size_of_val_pass` FAILED), skipping the swap (`mem_swap_fail` and the
+two unsafe fixtures read SUCCESSFUL, the three pass fixtures FAILED) and
+dropping the overlap assert (`unsafe_mem_swap_alias_fail` reads SUCCESSFUL).
+The 10 new fixtures pass under Bitwuzla and Z3 (528 of 528 `rust-frontend`
+fixtures); the native oracle agrees on the 7 that run natively (the pass fixtures
+replay 10,000 or more inputs, or all of them for 8-bit ones) and Kani 0.68.0
+agrees on those 7. For the three unsafe `_fail` fixtures the program does not panic natively;
+Kani reports FAILED at its own check for two of them (message differs) and
+SUCCESSFUL for `unsafe_mem_swap_alias_fail` (it does not model `&mut`
+aliasing). Miri confirms the three unsafe `_fail` fixtures as undefined behaviour
+(`mem::swap` through two `&mut` to one place: borrow stack violation; a dangling
+pointer; a slice longer than the largest object).
+
+**What this PR changes in the frontend.** `size_of_val` and `align_of_val`
+(`min_align_of_val`) of a sized, slice or `str` pointee: the size and alignment
+come from rustc's layout; a slice or `str` size is the fat pointer's length
+times the element size, as an unchecked multiply, so a length whose product
+overflows `usize` is reported (`unsafe_size_of_val_overflow_fail`), but one in
+`(isize::MAX, usize::MAX]` is not. `typed_swap_nonoverlapping` (so `mem::swap`):
+asserts the pointees are in different objects or do not overlap, then moves
+`*x` through a scratch local with three dereferences, so symex checks null,
+dangling, bounds and alignment. `dyn` pointees and the `vtable_*` intrinsics
+stay unsupported.
+
+**What a submission would need.** Challenge 2 is open. Its contracts would live
+in `core::intrinsics` (Kani's `verify` module above) and run through the ESBMC
+workflow on goto-binaries (`--binary`), not through the native frontend, so
+these harnesses are evidence, not a submission. The wrapper pattern the module
+uses (a `#[requires]`/`#[ensures]` wrapper per body-less intrinsic) is not
+replicated here.
+
 ### Next increment by the ranking
+
+0. Ch2 stopping constructs left after this PR: `dyn` pointees for `size_of_val`
+   and `align_of_val` (6 crates), the `vtable_size` and `vtable_align` intrinsics
+   (8; `core_intrinsics` and `ptr_metadata` are not allowed features), and the
+   solver cost of the 100-element buffer harnesses (9 timeouts).
 
 1. ~~`ptr::copy`/`copy_nonoverlapping`~~ (esbmc#12226, esbmc#12238), ~~`write_bytes`~~ (esbmc#12244), `get_unchecked`
    and `read_unaligned` in the crate, with bounds, alignment
@@ -463,3 +544,4 @@ esbmc#12227 (`&(*q).b` for `struct { a: u8, b: u32 }`, then `*r`).
 | esbmc#12255 | `vrs/unsafe-byte-offset` | this PR: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` in the crate (core's bodies; `ptr::metadata` and `aggregate_raw_ptr` of a thin pointer lowered), 6 `unsafe_byte_*` fixtures (esbmc#12258 filed for the zero-sized case). Both solvers (Linux x86_64, Bitwuzla 0.9.0 and Z3 4.13.3): `rust-frontend` suite passes in full. Miri confirms the `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on every verdict (messages differ). Ch3 measurement above: 214 of 214 crates as expected |
 | esbmc#12254 | `vrs/unsafe-get-unchecked` | this PR: `get_unchecked`/`get_unchecked_mut` (usize and `Range` index) in the crate's unsafe code, admitted by name; core's index/range precondition is asserted for every caller. 4 `unsafe_get_unchecked_*` fixtures: 501 of 501 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `f69f410fb`+); native oracle agrees on all 4; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check. Admission removed: all 4 fixtures fail. No Ch2/3/13 harness re-measured: a feature increment |
 | esbmc#12288 | `vrs/fix-12288-ref-raw-pointer-validity` | this PR: a reference taken through a raw pointer (`&*p`, `&mut *p`, `&(*p).f`) in a crate with `unsafe` code, in the crate or in core, reads the place first so symex checks null, dangling, bounds and alignment at the borrow (before: `&*p` of a dangling `p` read SUCCESSFUL, esbmc#12288); `NonNull::as_ref` and `as_mut` of a sized pointee admitted (Ch6). 8 `unsafe_ref_*` and `unsafe_nonnull_*` fixtures: 531 of 531 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `92d1ce2cc`+, Bitwuzla 0.9.0 with CaDiCaL fetched through git); unit tests 972 of 972. Miri confirms the 7 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails 6 of the 7 `_fail` fixtures at their own check (messages differ); on `unsafe_ref_field_bounds_fail` Kani reports SUCCESSFUL, Miri reports UB. Mutation: the check disabled flips 5 fixtures, the admission removed flips 3. A feature increment: no challenge harness re-measured |
+| esbmc#12273 | `vrs/mem-intrinsics-size-of-val-swap` | this PR: `size_of_val`, `align_of_val` and `typed_swap_nonoverlapping` (`mem::swap`), 10 fixtures; `rust-frontend` suite 528 of 528 under Bitwuzla and Z3 (Linux x86_64, Bitwuzla 0.9.0 and Z3 built here). Ch2 measurement above: 22 of 36 crates that need it go from rejected to the expected verdict |

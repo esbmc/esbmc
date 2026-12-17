@@ -151,9 +151,15 @@ enum class rust_opt : uint32_t
   // Reads the place lhs so that symex checks it: the borrow of a place
   // reached through a raw pointer.
   deref_check = 79,
+  // lhs, plain integer data, reinterpreted as the destination's type of the
+  // same size: its bytes in memory order (little-endian), regrouped.
+  transmute = 80,
   // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
   // as the float. A NaN's bits are any NaN pattern.
-  float_bits = 82
+  float_bits = 82,
+  // lhs and rhs, pointers to one type, exchange pointees; args[0] is a local of
+  // that type. The pointees must not overlap.
+  swap_nonoverlapping = 83
 };
 
 template <typename T>

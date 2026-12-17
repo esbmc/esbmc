@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust call at .*mem/mod\.rs:[0-9]+:
+unsupported Rust transmute in the crate at .*main\.rs:[0-9]+:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

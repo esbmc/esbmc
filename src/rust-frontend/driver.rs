@@ -153,7 +153,9 @@ enum Op {
     ReadUnaligned = 77,
     WriteUnaligned = 78,
     DerefCheck = 79,
+    Transmute = 80,
     FloatBits = 82,
+    SwapNonoverlapping = 83,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -918,6 +920,35 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
+}
+// The bytes of the integers a type holds, if it is only integers, arrays,
+// tuples and structs of them with no padding; every bit pattern of such a
+// type is valid.
+fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let sum = |tys: Vec<Ty<'tcx>>| {
+        tys.into_iter()
+            .try_fold(0u64, |n, t| Some(n + plain_bytes(tcx, t)?))
+    };
+    let bytes = match t.kind() {
+        ty::Int(_) | ty::Uint(_) => tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes(),
+        ty::Array(element, length) => {
+            plain_bytes(tcx, *element)?.checked_mul(length.try_to_target_usize(tcx)?)?
+        }
+        ty::Tuple(ts) => sum(ts.iter().collect())?,
+        ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
+            .all_fields()
+            .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
+            .collect::<Result<_, _>>()
+            .ok()?)?,
+        _ => return None,
+    };
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
+}
+// A transmute between two plain-data types of the same size.
+fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -1987,10 +2018,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ..Default::default()
         };
         // A transmute is lowered by representation, which core's callers keep
-        // valid; in the crate only a char (checked), a pointer's address and the
-        // identity are.
+        // valid; in the crate only a char (checked), a pointer's address, plain
+        // integer data and the identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
+                && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && *to.kind() != ty::Char
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
@@ -2023,6 +2055,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     return self.fail(span, "cast between a float and a 128-bit integer");
                 }
                 s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // Plain integer data of equal size (`to_le_bytes`, `from_be_bytes`,
+            // `[u8; 4]` as a `u32`): the bytes are regrouped.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                s.op = Op::Transmute;
                 s.lhs = self.operand(o)?;
             }
             // core's char::from_u32 after its range check; the C++ side
@@ -3756,6 +3796,63 @@ fn lower<'tcx>(
                                     (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
                                 }
                             }
+                            // The size and the alignment of the pointee: constant for a
+                            // sized type, the element's for a slice, and 1 for `str`.
+                            ("size_of_val" | "min_align_of_val" | "align_of_val", [ptr]) => {
+                                let usize_type = scalar(tcx.types.usize).unwrap_or_default();
+                                let pointee = ptr
+                                    .node
+                                    .ty(&body.local_decls, tcx)
+                                    .builtin_deref(true)
+                                    .ok_or_else(|| "size_of_val of a non-pointer".to_string())?;
+                                let sized = pointee.is_sized(tcx, env);
+                                let element = match *pointee.kind() {
+                                    ty::Slice(element) => element,
+                                    ty::Str => tcx.types.u8,
+                                    _ if sized => pointee,
+                                    _ => return ctx.fail(term.source_info.span, "call"),
+                                };
+                                let layout = tcx
+                                    .layout_of(env.as_query_input(element))
+                                    .map_err(|_| "layout".to_string())?;
+                                if name.as_str() != "size_of_val" {
+                                    let align = layout.align.abi.bytes() as u128;
+                                    (Op::Use, FfiOperand::bits(usize_type, align), unit)
+                                } else if sized {
+                                    let size = layout.size.bytes() as u128;
+                                    (Op::Use, FfiOperand::bits(usize_type, size), unit)
+                                } else {
+                                    let len = ctx
+                                        .build(tcx.types.usize, 0, Op::Length, ctx.operand(&ptr.node)?)
+                                        .map_or_else(
+                                            || ctx.fail(term.source_info.span, "call"),
+                                            Ok,
+                                        )?;
+                                    let size = layout.size.bytes() as u128;
+                                    (Op::UncheckedMul, len, FfiOperand::bits(usize_type, size))
+                                }
+                            }
+                            // `mem::swap`: two disjoint places of one type exchange values.
+                            ("typed_swap_nonoverlapping", [x, y])
+                                if thin_pointer(tcx, x.node.ty(&body.local_decls, tcx))
+                                    && x.node.ty(&body.local_decls, tcx)
+                                        == y.node.ty(&body.local_decls, tcx) =>
+                            {
+                                let pointee = x
+                                    .node
+                                    .ty(&body.local_decls, tcx)
+                                    .builtin_deref(true)
+                                    .ok_or_else(|| "swap of a non-pointer".to_string())?;
+                                let scratch = ctx
+                                    .temp(pointee, 0)
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                operands = Box::new([ctx.slot(scratch, vec![])]);
+                                (
+                                    Op::SwapNonoverlapping,
+                                    ctx.operand(&x.node)?,
+                                    ctx.operand(&y.node)?,
+                                )
+                            }
                             ("write_bytes", [pointer, value, count])
                                 if thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx)) =>
                             {
@@ -3781,21 +3878,6 @@ fn lower<'tcx>(
                                 ctx.operand(&a.node)?,
                                 ctx.operand(&b.node)?,
                             ),
-                            // A sized pointee has a fixed layout; the pointer is not read.
-                            ("size_of_val" | "align_of_val" | "min_align_of_val", [_]) => {
-                                let env = ty::TypingEnv::fully_monomorphized();
-                                let layout = tcx
-                                    .layout_of(env.as_query_input(fn_args.type_at(0)))
-                                    .ok()
-                                    .filter(|layout| layout.is_sized())
-                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
-                                let bytes = if name.as_str() == "size_of_val" {
-                                    layout.size.bytes()
-                                } else {
-                                    layout.align.abi.bytes()
-                                };
-                                (Op::Use, FfiOperand::bits(Type::U64, bytes.into()), unit)
-                            }
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
                             ("copysignf32" | "copysignf64", [x, y]) => {
