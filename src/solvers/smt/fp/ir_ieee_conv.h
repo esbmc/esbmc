@@ -243,7 +243,7 @@ public:
    *  fits the significand, `exact` is representable, as for 0.5 + 1.
    *  `pow2_scale` marks a product or quotient with a constant power of two:
    *  scaling a double by 2^k only moves its exponent, so a result in the
-   *  normal range is representable.
+   *  normal range is representable. `x + x` is such a scaling.
    *  `pos_inf`/`neg_inf` (may be nullptr) force an infinite result, for an
    *  infinite operand, which the sentinel encoding does not carry into
    *  `exact`. */

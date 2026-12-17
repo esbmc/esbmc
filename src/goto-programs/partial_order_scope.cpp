@@ -549,7 +549,8 @@ private:
       const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
       if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
         return true;
-      return is_shared_address(arg);
+      // A part of a pointer's target: symex checks the targets at the spawn.
+      return is_dereference2t(obj) || is_shared_address(arg);
     }
     return is_pointer_type(arg->type) || !has_pointer(arg);
   }

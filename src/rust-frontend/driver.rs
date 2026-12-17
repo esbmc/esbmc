@@ -793,6 +793,10 @@ fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::alloc::dealloc"
         )
 }
+fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
 }
@@ -1018,6 +1022,8 @@ fn calls_pointer<'tcx>(tcx: TyCtxt<'tcx>, func: Ty<'tcx>) -> bool {
 }
 // Marks a local that only carries panic-message data (see panic_metadata).
 const METADATA: usize = usize::MAX;
+// The target of a call that never returns.
+const NO_TARGET: usize = usize::MAX;
 // `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
 // `assert_failed`, and `format_args!` builds `fmt::Argument`s into an
 // `fmt::Arguments` for `panic_fmt`; they only shape the panic message.
@@ -3507,13 +3513,10 @@ fn lower<'tcx>(
                 target,
                 ..
             } if calls_pointer(tcx, func.ty(&body.local_decls, tcx)) => {
-                let Some(target) = target else {
-                    return ctx.fail(term.source_info.span, "diverging call");
-                };
                 (t.arg, call_args) = ctx.pointer_call(func, args, term.source_info.span)?;
                 t.op = Op::CallIndirect;
                 t.dst = ctx.local(*destination)?;
-                t.target = target.as_usize();
+                t.target = target.map_or(NO_TARGET, |block| block.as_usize());
             }
             TerminatorKind::Call {
                 func,
@@ -3530,7 +3533,8 @@ fn lower<'tcx>(
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
                 // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
-                // are lowered in place with its checks, the atomic types'
+                // are lowered in place with its checks, `Vec::set_len` runs alloc's
+                // body with its capacity check, the atomic types'
                 // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
@@ -3541,6 +3545,7 @@ fn lower<'tcx>(
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
+                    && !vec_set_len(tcx, id)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
@@ -3904,7 +3909,8 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     // `ptr::read_unaligned` and `ptr::write_unaligned` of an integer
-                    // called from the crate's `unsafe` code: byte-wise accesses
+                    // (on a raw pointer or a `NonNull`) called from the crate's
+                    // `unsafe` code: byte-wise accesses
                     // that symex checks for null, dangling and out-of-bounds
                     // pointers; no alignment is required.
                     ("core", _, [pointer, ..], Some(target))
@@ -3917,11 +3923,7 @@ fn lower<'tcx>(
                                 tcx.item_name(id).as_str(),
                                 "read_unaligned" | "write_unaligned"
                             )
-                            && thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx))
-                            && pointer
-                                .node
-                                .ty(&body.local_decls, tcx)
-                                .builtin_deref(true)
+                            && thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
                                 .is_some_and(|p| p.is_integral() && scalar(p).is_some()) =>
                     {
                         let read = tcx.item_name(id).as_str() == "read_unaligned";
@@ -3934,7 +3936,7 @@ fn lower<'tcx>(
                             },
                             line,
                             dst: ctx.local(*destination)?,
-                            lhs: ctx.operand(&pointer.node)?,
+                            lhs: ctx.raw_pointer(&pointer.node)?,
                             rhs: match &args[..] {
                                 [_, value] => ctx.operand(&value.node)?,
                                 _ => FfiOperand::default(),
@@ -4514,12 +4516,9 @@ fn lower<'tcx>(
                                     .fail(term.source_info.span, "generic or associated call")
                             }
                         };
-                        let Some(target) = target else {
-                            return ctx.fail(term.source_info.span, "diverging call");
-                        };
                         t.op = Op::Call;
                         t.dst = ctx.local(*destination)?;
-                        t.target = target.as_usize();
+                        t.target = target.map_or(NO_TARGET, |block| block.as_usize());
                         t.callee = ctx.function_index(callee, term.source_info.span)?;
                         // A closure body or fn item takes the tuple of a
                         // Fn-trait call's arguments untupled; a fn item has
