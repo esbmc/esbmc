@@ -35,7 +35,7 @@ traced out of this subsystem into `src/pointer-analysis`.
   design.
 - Residuals recorded in the rows of R60, R64, R68/R74 (R68's `--ir --no-slice`
   residual no longer reproduces, 2026-12-12), the
-  second R69, R70 and R75. R65's residuals are closed (R81, R154), and so
+  second R69 (its C++14 nested-copy residual no longer reproduces, 2026-12-17), R70 and R75. R65's residuals are closed (R81, R154), and so
   is R154's (R156). R61's residual was closed by R82 and is pinned
   (§15 M9 (R61 residual)). The first R69's "nondet count with struct
   elements" residual does not reproduce on master 2026-12-03 (§15 M9 (R80)). Each row says what is left. Re-probed on master
@@ -11365,6 +11365,7 @@ is then 0 natively too.
 Not fixed: in C++14, `const W &r = W{M(8)};` still destroys the copied-from
 `M(8)` at block exit rather than at the end of the declaration, so
 `assert(live == 1)` there is FAILED. That is R69's nested elidable copy.
+(Closed: does not reproduce on master 2026-12-17, §15 M9 (R69 nested copy).)
 
 R64's note that mem-initializer temporaries die at the end of the constructor
 no longer reproduces on master: since #8110, `P() : a(get(C(1))) {}` destroys
@@ -13794,6 +13795,22 @@ done: the `array_loop_summary*` tests under the check (they need a run of
 their own to see whether the check or the program is slow), Bitwuzla, SV-COMP,
 the rest of the corpus under the check. Next run: those twelve tests, else
 WI-4 or WI-6's slicer half.
+
+### M9 (R69 nested copy) — 2026-12-17, the C++14 `const W &r = W{M(8)};` residual is closed
+
+R99 left one shape open: under `--std c++14`, `const W &r = W{M(8)};` destroyed
+the copied-from `M(8)` at block exit, so `assert(live == 1)` was FAILED. It does
+not reproduce on master `8a049e042` (Linux x86-64, Release, Z3, Ubuntu 24.04,
+LLVM 18, built for this check). The element copy is elided as `g++ -std=c++14`
+does: `live == 1` after the declaration and `live == 0` after the block, for a
+reference bound to `W{M(8)}`, to a returned `W{M(4)}`, and to `A{{M(1), M(2)}}`
+(`live == 2`). The likely closer is R158's init-list element fix.
+
+`cxx14_braced_temporary_ref` pins those three shapes and agrees with the native
+program; `cxx14_braced_temporary_ref_fail` asserts `live == 2` after the first
+declaration and is FAILED. With no engine change there is no mutation to show.
+`ctest -R 'cxx14_braced_temporary_ref|cxx14_elided|braced_list'`: 20 of 20 pass
+under Z3. Not done: Bitwuzla, SV-COMP.
 
 ## 16. Scale: the quadratic costs
 
