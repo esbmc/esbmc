@@ -3898,7 +3898,8 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     // `ptr::read_unaligned` and `ptr::write_unaligned` of an integer
-                    // called from the crate's `unsafe` code: byte-wise accesses
+                    // (on a raw pointer or a `NonNull`) called from the crate's
+                    // `unsafe` code: byte-wise accesses
                     // that symex checks for null, dangling and out-of-bounds
                     // pointers; no alignment is required.
                     ("core", _, [pointer, ..], Some(target))
@@ -3911,11 +3912,7 @@ fn lower<'tcx>(
                                 tcx.item_name(id).as_str(),
                                 "read_unaligned" | "write_unaligned"
                             )
-                            && thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx))
-                            && pointer
-                                .node
-                                .ty(&body.local_decls, tcx)
-                                .builtin_deref(true)
+                            && thin_pointee(tcx, pointer.node.ty(&body.local_decls, tcx))
                                 .is_some_and(|p| p.is_integral() && scalar(p).is_some()) =>
                     {
                         let read = tcx.item_name(id).as_str() == "read_unaligned";
@@ -3928,7 +3925,7 @@ fn lower<'tcx>(
                             },
                             line,
                             dst: ctx.local(*destination)?,
-                            lhs: ctx.operand(&pointer.node)?,
+                            lhs: ctx.raw_pointer(&pointer.node)?,
                             rhs: match &args[..] {
                                 [_, value] => ctx.operand(&value.node)?,
                                 _ => FfiOperand::default(),
