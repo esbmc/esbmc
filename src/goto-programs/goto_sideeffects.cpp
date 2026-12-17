@@ -1255,8 +1255,11 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
   }
 
   // Likewise through ?: and !, or a hoisted leaf would read the bound
-  // variable at its pre-quantifier value (#11997).
-  if (expr->id() == "if" || expr->id() == "not")
+  // variable at its pre-quantifier value (#11997). The same holds under any
+  // other operator that is not itself sequenced, such as the == in
+  // `r[k] == (c ? x[k] : __ESBMC_old(r)[k])`.
+  if (
+    expr->id() != "sideeffect" && expr->id() != "comma" && expr->has_operands())
   {
     for (auto &op : expr->operands())
       remove_sideeffects_for_quantifier_body(op, bound_vars, dest);
