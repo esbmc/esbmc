@@ -2120,9 +2120,9 @@ __ESBMC_HIDE:;
 
 // The digits of v in base 2^shift (1, 3 or 4), after a '-' for a negative v
 // and "0<prefix>" when prefix is not NUL: bin, oct and hex when prefix is
-// 'b', 'o' or 'x', format(v, "b"/"o"/"x"/"X") when it is NUL. The text is padded
-// on the left to width with fill, after the '-' for a '0' fill. Buffer width:
-// '-' + "0b" + 64 binary digits + NUL = 68 bytes, plus width.
+// 'b', 'o' or 'x', format(v, "b"/"o"/"x"/"X") when it is NUL. The text is
+// padded on the left to width with fill, after the '-' for a '0' fill. The
+// buffer holds '-' + "0b" + 64 binary digits + NUL = 68 bytes, plus width.
 char *__python_int_to_base(
   long long v,
   int shift,

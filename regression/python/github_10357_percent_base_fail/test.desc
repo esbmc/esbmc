@@ -2,4 +2,4 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
-line +30 +assertion
+line +30 +assertion return_value.*strcmp.* == 0
