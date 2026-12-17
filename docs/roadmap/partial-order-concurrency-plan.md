@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-16):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-17):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -17,6 +17,7 @@ condition variable and rwlock attributes, `thrd_current`,
 assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
+extern pointers with no definition, such as glibc's `stdin`,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -58,7 +59,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-16.
+**Last updated:** 2026-12-17.
 
 ## 1. Goal
 
@@ -993,6 +994,22 @@ other write; a call without a body still stops the run, since its result
 points nowhere symex knows (`partial_order_pointer_call*`,
 `partial_order_pointer_initialiser*`,
 `partial_order_reject_pointer_call_external`).
+
+An extern pointer with no definition is initialised nondet, and its value
+set holds an unknown target, which dereference turns into an invalid object.
+That stopped the run, and a task preprocessed against glibc's `<stdio.h>`
+has three, since its `stdin`, `stdout` and `stderr` conflict with the
+operational model's. An assignment's unknown target is now recorded like any other; a
+call without a body still stops the run (`partial_order_pointer_unknown*`).
+Of the 90 runs of sv-benchmarks `eb5dbd4` rejected for this (Z3 4.8.12, the
+wrapper's options, `--unwind 3 --no-unwinding-assertions`, 30 s),
+`--partial-order` decides 51, 19 that the default does not, with no
+disagreement on the 32 both decide. Its 8 wrong verdicts are violations
+behind a loop the bound cuts; the default misses 4 of them and times out on
+the other 4.
+14 stop at a thread argument that may point to a local and 8 still at a
+global pointer, and the 4 `race-4_*-thread_local_vars` runs
+crash symex in `merge_gotos`, with ESBMC's own headers too.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
