@@ -212,8 +212,7 @@ exprt python_converter::handle_indexed_comparison_internal(
     return nil_exprt();
 
   const exprt &index = lhs.operands()[1];
-  BigInt idx =
-    binary2integer(index.value().as_string(), index.type().is_signedbv());
+  BigInt idx = python_expr::constant_int_value(index);
 
   std::string rhs_str = string_handler_.extract_string_from_array_operands(rhs);
 

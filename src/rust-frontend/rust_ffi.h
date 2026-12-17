@@ -144,9 +144,13 @@ enum class rust_opt : uint32_t
   // zero.
   cttz = 75,
   cttz_nonzero = 76,
+  // ptr::read_unaligned and ptr::write_unaligned of an integer from the crate's
+  // unsafe code: lhs is the pointer, rhs the value written.
+  read_unaligned = 77,
+  write_unaligned = 78,
   // lhs, plain integer data, reinterpreted as the destination's type of the
   // same size: its bytes in memory order (little-endian), regrouped.
-  transmute = 77
+  transmute = 79
 };
 
 template <typename T>

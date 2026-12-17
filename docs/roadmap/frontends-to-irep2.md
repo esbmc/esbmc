@@ -6724,3 +6724,12 @@ Evidence, Z3 only: the 55 `python` tests matching `floor|modulo|promot` pass. In
 fails none of them and `-7 // 2`, `-7 % 3` still verify, so the change rests on equivalence, not on a pinning test (the
 sites are reached only for literals the frontend has not already folded). Not run: SV-COMP, Bitwuzla, full python label
 (a parallel run was OOM-killed), `--goto-functions-only` diff, coverage gate.
+
+## 201. One shared constant_int_value reads the IREP2 type (2026-12-16)
+
+`python_expr::constant_int_value` (`python_expr_builder.{h,cpp}`) replaces the three file-local copies entries 198-200
+added to `string_method_handler.cpp`, `string_handler.cpp` and `python_math.cpp`. It moves the remaining three
+`binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites to it: `converter_stmt.cpp`
+(int-to-float promotion of a constant RHS), `converter_compare.cpp` (folded constant index) and
+`string_handler.cpp::constant_to_string`. Same type ids; a nil type decodes unsigned as before. No
+`binary2integer(..., ...is_signedbv())` site remains under `src/python-frontend`.
