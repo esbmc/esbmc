@@ -614,7 +614,44 @@ their `volatile_load` and `volatile_store` intrinsics lowered as a plain read
 and write of `*p` after core's alignment precondition; no threads or devices
 are modelled, so a volatile access has no other effect.
 
+### Challenge 6 (NonNull): `addr`, `with_addr`, `map_addr`
+
+Re-measured 2026-12-17 on ESBMC master `189d366f7` plus esbmc#12360, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, the same 198 crates of
+`scripts/vrs/ch6_harnesses.py`, `esbmc main.rs` (Bitwuzla 0.9.0) and
+`esbmc --z3 main.rs`, 120 s each, 4 jobs, Linux x86_64. CBMC was not run;
+"expected" is the contract's verdict (as above).
+
+| Result | Master `189d366f7` (Bitwuzla) | With esbmc#12360 (Bitwuzla and Z3, identical per crate) |
+|---|---|---|
+| expected verdict | 159 of 198 (80.3%) | 168 of 198 (84.8%) |
+| rejected | 27 | 18 |
+| wrong verdict | 6 | 6 |
+| timeout | 6 | 6 |
+
+The 9 crates that move are `addr`, `with_addr` and `map_addr` over `u8`, `u32`,
+`u64` (all expected SUCCESSFUL). Stopping construct before: core's `NonNull::addr`
+transmutes the raw `*mut ()` to `Option<NonZero<usize>>`, and the frontend
+accepted only integer and `NonZero` sources (`nonzero.rs:407`). Left, by crates:
+`drop_in_place` 12 (`unsupported Rust unsafe call`), `align_offset` 6
+(`ptr/mod.rs:2309`), `read_unaligned` 6 (`unsupported Rust aggregate`,
+`maybe_uninit.rs:430`); wrong verdicts: the 3 `dangling` pass crates and the 3
+`write_unaligned` pass crates (unchanged); timeouts: the 6 `write_bytes` crates.
+One run of the `-P4` measurement was hit by an out-of-memory kill while the
+build ran; the counts above equal the first run's per solver.
+
+**What this PR changes in the frontend.** A thin raw pointer transmuted to
+`Option<NonZero<usize>>` is cast to its address, then lowered as the integer
+case: `None` for a zero address, `Some` otherwise. Every bit pattern of the
+source is valid for the destination, so no assertion is added. The address is
+ESBMC's object address plus offset (as for `ptr as usize`); provenance is not
+carried in the result. For `NonNull::addr` the `None` arm is unreachable by the
+type's invariant, so the mutation that swaps it is not observable there; the
+payload is.
+
 ### Next increment by the ranking
+
+-3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee), `align_offset` (6), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
 
 -2. Ch6 stopping constructs left after esbmc#12333 (null pointer constant, done): the 36 `unsafe` calls (esbmc#12331 claims `swap`, `replace`, volatile and `offset_from_unsigned`), the 9 `NonZero::new` transmute of a pointer for `addr`/`with_addr`/`map_addr` (`nonzero.rs:407`), `align_offset` (6), `read_unaligned` of a non-integer pointee (6).
 
@@ -640,6 +677,8 @@ are modelled, so a volatile access has no other effect.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12369 | `vrs/fix-12368-core-unaligned` | this PR (fixes esbmc#12368): `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's unsafe code use the byte-wise lowering of the raw-pointer forms (before: `write_unaligned` reported `copy_nonoverlapping is not modelled`, `read_unaligned` was rejected). 6 `unsafe_nonnull_*unaligned*` fixtures: 644 of 644 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+); unit tests 973 of 973. Miri confirms the 4 UB `_fail` fixtures and the pass fixture; Kani 0.68.0 agrees on all 6 (messages differ; run with `use std::`). Mutation (lowering limited to raw pointers) flips 5 of 6; the sixth's pattern was then tightened. Ch6 crates affected: `read_unaligned` 6 rejected and `write_unaligned` pass 3 wrong, not re-run in full |
+| esbmc#12360 | `vrs/nonzero-new-ptr-transmute` | this PR: transmute of a thin raw pointer to `Option<NonZero<usize>>` (`NonNull::addr`, `with_addr`, `map_addr`; the 9 Ch6 crates that stopped at `NonZero::new`, `nonzero.rs:407`). 5 fixtures (`nonzero_ptr_addr_{pass,fail,distinct_fail}`, `nonzero_ptr_with_addr_{pass,fail}`): 643 of 643 `rust-frontend` fixtures and 973 of 973 unit tests pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+). Native oracle agrees on all five; Kani 0.68.0 agrees on four and fails `nonzero_ptr_with_addr_pass` (CBMC's object-and-offset pointer model; see COVERAGE.md). Mutation (cast dropped, so the address is nondeterministic) flips `nonzero_ptr_addr_pass` to FAILED under both solvers. Coverage unmeasured |
 | esbmc#12331 | `vrs/unsafe-ptr-swap-replace-volatile` | this PR: `ptr::swap`, `<*mut T>::swap`, `NonNull::swap`, `ptr::replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned` in the crate's unsafe code (a Ch6 follow-up). 17 `unsafe_ptr_swap_*`, `unsafe_nonnull_swap_*`, `unsafe_ptr_replace_*`, `unsafe_volatile_*`, `unsafe_offset_from_unsigned_*` fixtures; the `unsupported_ptr_swap` rejection fixture is replaced by `unsupported_ptr_swap_nonoverlapping`. 612 of 612 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `bb6a992b1`+). Miri confirms the 7 UB `_fail` fixtures and the 5 pass fixtures as clean; the native oracle agrees on every value fixture; Kani 0.68.0 gives the same verdict on all 17 (messages differ). Mutations: swap's second write dropped fails 2, volatile store dropped fails 1, admission removed fails 15 of 15 |
 | esbmc#12333 | `vrs/null-pointer-constant` | this PR: the null pointer constant of thin raw pointers (`ptr::null`, `null_mut`, `0 as *const T`) lowered to `NULL`, and the same-object guard of a raw pointer comparison accepts a null operand (a valid pointer compared with null is defined). 12 `null_ptr_*` fixtures: 613 of 613 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `80a48d42b`+); unit tests 973 of 973. Miri confirms the 4 UB `_fail` fixtures that do not panic natively and the pass fixture as clean; Kani 0.68.0 fails each `_fail` fixture at its own check except `null_ptr_new_unchecked_fail` (Kani SUCCESSFUL: it does not check core's precondition). Mutations: a non-null "null" flips 5 fixtures, no null tolerance in the comparison flips 1. Ch6 re-measured below |
 | esbmc#12328 | `vrs/fix-12313-nonnull-dangling` | this PR (fixes esbmc#12313): `NonNull::dangling()` and `Layout::dangling_ptr` point at an empty array for a non-zero-sized pointee, so a read, write or `as_ref` through it fails with `array bounds violated` (before: SUCCESSFUL, a false proof). 4 `unsafe_nonnull_dangling_*` fixtures: 595 of 595 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `97a531939b`+); unit tests 973 of 973. Miri confirms the 3 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check (messages differ). Mutation (always the pointee's type) flips the 3 `_fail` fixtures to SUCCESSFUL |

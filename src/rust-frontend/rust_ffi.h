@@ -270,6 +270,7 @@ struct rust_terminatort
   rust_opt op;
   size_t line;
   rust_operandt dst;
+  // Block index; SIZE_MAX for a call that never returns.
   size_t target;
   size_t otherwise;
   uint32_t expected;
