@@ -228,9 +228,9 @@ protected:
   // coverage mode
   bool is_coverage;
 
-  /// get_goto_program stopped because an output-only option such as
-  /// --goto2c or --output-goto did its job, not because of an error.
-  bool goto_program_output_done = false;
+  /// Exit status when get_goto_program stops early: 6 after an error, 0 once
+  /// an output-only option such as --goto2c or --output-goto did its job.
+  int get_goto_program_status = 6;
 
 private:
   bool resolve_color_option() const;

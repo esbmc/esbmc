@@ -1246,7 +1246,7 @@ bool esbmc_parseoptionst::output_goto_program(
     if (cmdline.isset("show-loops"))
     {
       show_loop_numbers(goto_functions);
-      goto_program_output_done = true;
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1258,7 +1258,7 @@ bool esbmc_parseoptionst::output_goto_program(
       std::ostringstream oss;
       show_value_sets(goto_functions, value_set_analysis, oss);
       log_result("{}", oss.str());
-      goto_program_output_done = true;
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1273,14 +1273,14 @@ bool esbmc_parseoptionst::output_goto_program(
         log_error("Failed to generate goto binary file"); // TODO: explain why
         abort();
       };
-      goto_program_output_done = true;
+      get_goto_program_status = 0;
       return true;
     }
 
     if (cmdline.isset("show-ileave-points"))
     {
       print_ileave_points(ns, goto_functions);
-      goto_program_output_done = true;
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1301,7 +1301,7 @@ bool esbmc_parseoptionst::output_goto_program(
     {
       goto_cfg cfg(goto_functions);
       cfg.dump_graph();
-      goto_program_output_done = true;
+      get_goto_program_status = 0;
       return true;
     }
 
@@ -1378,7 +1378,7 @@ bool esbmc_parseoptionst::output_goto_program(
       }
       else
         std::cout << res;
-      goto_program_output_done = true;
+      get_goto_program_status = 0;
       return true;
     }
 

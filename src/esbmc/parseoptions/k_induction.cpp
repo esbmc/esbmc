@@ -168,7 +168,7 @@ int esbmc_parseoptionst::build_k_induction_child_program(optionst &options)
   get_command_line_options(options);
 
   if (get_goto_program(options, goto_functions))
-    return goto_program_output_done ? 0 : 6;
+    return get_goto_program_status;
 
   if (cmdline.isset("show-claims"))
   {
