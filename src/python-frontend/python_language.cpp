@@ -37,13 +37,13 @@
 // only.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
+#if BOOST_VERSION >= 108800
 #  include <boost/process/v1/child.hpp>
 #  include <boost/process/v1/io.hpp>
 #  include <boost/process/v1/search_path.hpp>
+namespace bp = boost::process::v1;
+#elif defined(__APPLE__) || (BOOST_VERSION == 108700)
+#  include <boost/process/v1.hpp>
 namespace bp = boost::process::v1;
 #else
 #  include <boost/process.hpp>
@@ -259,7 +259,7 @@ bool python_languaget::parse(const std::string &path)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-1);
+    return true;
   }
 
   if (ast.is_null())
@@ -311,7 +311,7 @@ bool python_languaget::typecheck(contextt &context, const std::string &)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-2);
+    return true;
   }
 
   /* The models were linked wholesale before the converter ran, because the

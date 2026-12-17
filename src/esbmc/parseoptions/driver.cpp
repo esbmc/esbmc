@@ -580,6 +580,23 @@ static bool proof_cache_flags_usable(const optionst &options)
   return true;
 }
 
+// --should-panic needs each panic's own verdict, so it reports the class apart
+// and every check on --report-property-class applies to it.
+void esbmc_parseoptionst::imply_should_panic_report()
+{
+  if (!cmdline.isset("should-panic"))
+    return;
+  std::list<std::string> classes;
+  if (cmdline.isset("report-property-class"))
+    classes = cmdline.get_values("report-property-class");
+  if (std::find(classes.begin(), classes.end(), "panic") == classes.end())
+    classes.push_back("panic");
+  cmdline.set(
+    "report-property-class",
+    std::vector<std::string>(classes.begin(), classes.end()),
+    classes);
+}
+
 // A Kani harness verifies by k-induction unless the run asks for something
 // else: a strategy or a bound, a report, coverage, dead-code or print-only
 // mode, or witness validation. The flags go on the command line, so the options
@@ -674,8 +691,6 @@ bool esbmc_parseoptionst::prepare_partial_order(
   if (!partial_order_in_scope(
         goto_functions,
         namespacet(context),
-        !options.get_bool_option("program-only"),
-        options.get_bool_option("data-races-check"),
         options.get_bool_option("deadlock-check")))
     return true;
   if (options.get_bool_option("spin-loop-reduction"))
@@ -721,8 +736,9 @@ int esbmc_parseoptionst::run_chosen_strategy(
      cmdline.isset("incremental-context-bound")))
   {
     log_error(
-      "--report-property-class needs a single BMC run, not a "
-      "verification strategy");
+      "{} needs a single BMC run, not a verification strategy",
+      cmdline.isset("should-panic") ? "--should-panic"
+                                    : "--report-property-class");
     return 1;
   }
 
@@ -816,6 +832,7 @@ int esbmc_parseoptionst::doit()
     return 1;
   }
 
+  imply_should_panic_report();
   default_kani_strategy();
   if (rejected_flags(cmdline, ts_strategy_requested()))
     return 1;

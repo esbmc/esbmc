@@ -1,6 +1,6 @@
 // A float lane at a misaligned offset inside a float array is read through
-// the packed one-member struct, which ESBMC rejects with "Object accessed
-// with incompatible base type" (see #11135).
+// the packed one-member struct; this used to fail with "Object accessed with
+// incompatible base type" (see #11135).
 #include <arm_neon.h>
 #include <stdint.h>
 

@@ -1,5 +1,8 @@
 #include <clang-c-frontend/clang_c_base_layout.h>
 #include <util/base/prefix.h>
+#include <util/expr/expr_util.h>
+#include <util/lang/c_types.h>
+#include <util/irep/std_expr.h>
 #include <util/expr/type_byte_size.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/base_subobject.h>
@@ -152,4 +155,44 @@ bool base_displacement(
   return uses_flattened_layout(ns, derived)
            ? flattened_base_offset(ns, derived, base_id, offset)
            : base_subobject_offset(ns, derived, base_id, offset);
+}
+
+exprt vbase_address(
+  const exprt &object,
+  std::string_view base_id,
+  const typet &base_t,
+  bool storage_fallback)
+{
+  const typet offset_type = signed_size_type();
+  const member_exprt offset(object, vbase_offset_name(base_id), offset_type);
+  const pointer_typet char_ptr(char_type());
+
+  exprt shifted =
+    plus_exprt(typecast_exprt(address_of_exprt(object), char_ptr), offset);
+  shifted.type() = char_ptr;
+  const exprt shared = typecast_exprt(shifted, pointer_typet(base_t));
+  if (!storage_fallback)
+    return shared;
+
+  const member_exprt storage(object, vbase_storage_name(base_id), base_t);
+  return if_exprt(
+    equality_exprt(offset, gen_zero(offset_type)),
+    address_of_exprt(storage),
+    shared);
+}
+
+bool has_vbase_offset_layout(const namespacet &ns, const typet &type)
+{
+  const typet &t = ns.follow(type);
+  if (t.is_array())
+    return has_vbase_offset_layout(ns, to_array_type(t).subtype());
+  if (!t.is_struct())
+    return false;
+
+  for (const auto &c : to_struct_type(t).components())
+    if (
+      c.get_bool("is_vbase_offset") || (!c.get_bool("is_vbase_storage") &&
+                                        has_vbase_offset_layout(ns, c.type())))
+      return true;
+  return false;
 }

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+attempt to shift right with overflow
+^VERIFICATION FAILED$

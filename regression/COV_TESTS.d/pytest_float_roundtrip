@@ -1,0 +1,5 @@
+regression/python/pytest_float_roundtrip_fail
+regression/python/pytest_float_negzero_fail
+regression/python/pytest_float_list_fail
+regression/python/pytest_float_multi_property_fail
+regression/witnesses/test_case_generation/pytest_float_dict_fail

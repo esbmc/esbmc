@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function rust::<std::ops::RangeFrom<usize> as std::slice::SliceIndex<\[u8\]>>::index\n\s+range start index \{\} out of range for slice of length \{\}$
+^VERIFICATION FAILED$

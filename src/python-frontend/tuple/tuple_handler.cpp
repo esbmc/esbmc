@@ -174,6 +174,8 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
 
   // Create struct type for the tuple
   struct_typet tuple_type = create_tuple_struct_type(element_types);
+  for (size_t i = 0; i < element_exprs.size(); i++)
+    converter_.note_tuple_member_list(tuple_type, i, element_exprs[i]);
 
   // Create the tuple struct expression. V.3: build the value in IREP2,
   // back-migrating once. The operands are the already-materialised element temp

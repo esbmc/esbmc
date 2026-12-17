@@ -23,22 +23,25 @@ public:
     T *pointer;
     int pos;
     T *vec_pos;
+    const int *size_ptr;
 
     iterator(const iterator &i)
     {
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      size_ptr = i.size_ptr;
     }
-    iterator()
+    iterator() : size_ptr(0)
     {
     }
-    iterator(T *p)
+    iterator(T *p) : size_ptr(0)
     {
       pointer = p;
     }
-    iterator(T *ppointer, int ppos, T *pvec_pos)
+    iterator(T *ppointer, int ppos, T *pvec_pos, const int *psize = 0)
     {
+      size_ptr = psize;
       pointer = ppointer;
       pos = ppos;
       vec_pos = pvec_pos;
@@ -48,16 +51,23 @@ public:
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      size_ptr = i.size_ptr;
       return *this;
     }
 
     T *operator->() const
     {
+      __ESBMC_assert(
+        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        "dereference of an erased or out-of-range deque iterator");
       return pointer;
     }
 
     T &operator*() const
     {
+      __ESBMC_assert(
+        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        "dereference of an erased or out-of-range deque iterator");
       if (vec_pos != 0)
         return vec_pos[pos];
       else
@@ -122,15 +132,15 @@ public:
 
     iterator operator+(int n) const
     {
-      return iterator(pointer + n, pos + n, vec_pos);
+      return iterator(pointer + n, pos + n, vec_pos, size_ptr);
     }
     iterator operator-(int n) const
     {
-      return iterator(pointer - n, pos - n, vec_pos);
+      return iterator(pointer - n, pos - n, vec_pos, size_ptr);
     }
     iterator operator-(const iterator &i)
     {
-      return iterator(pointer - i.pos, pos - i.pos, vec_pos);
+      return iterator(pointer - i.pos, pos - i.pos, vec_pos, size_ptr);
     }
 
     iterator &operator+=(int n)
@@ -277,17 +287,20 @@ public:
     T *pointer;
     int pos;
     T *vec_pos;
+    const int *size_ptr;
     reverse_iterator(const reverse_iterator &i)
     {
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      size_ptr = i.size_ptr;
     }
-    reverse_iterator()
+    reverse_iterator() : size_ptr(0)
     {
     }
-    reverse_iterator(T *ppointer, int ppos, T *pvec_pos)
+    reverse_iterator(T *ppointer, int ppos, T *pvec_pos, const int *psize = 0)
     {
+      size_ptr = psize;
       pointer = ppointer;
       pos = ppos;
       vec_pos = pvec_pos;
@@ -297,16 +310,23 @@ public:
       pointer = i.pointer;
       pos = i.pos;
       vec_pos = i.vec_pos;
+      size_ptr = i.size_ptr;
       return *this;
     }
 
     T *operator->() const
     {
+      __ESBMC_assert(
+        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        "dereference of an erased or out-of-range deque iterator");
       return pointer;
     }
 
     T &operator*() const
     {
+      __ESBMC_assert(
+        size_ptr == 0 || (pos >= 1 && pos <= *size_ptr),
+        "dereference of an erased or out-of-range deque iterator");
       return *pointer;
     }
 
@@ -379,12 +399,12 @@ public:
 
     reverse_iterator operator+(int n) const
     {
-      return reverse_iterator(pointer - n, pos - n, vec_pos);
+      return reverse_iterator(pointer - n, pos - n, vec_pos, size_ptr);
     }
 
     reverse_iterator operator-(int n) const
     {
-      return reverse_iterator(pointer + n, pos + n, vec_pos);
+      return reverse_iterator(pointer + n, pos + n, vec_pos, size_ptr);
     }
 
     reverse_iterator &operator+=(int n)
@@ -586,7 +606,7 @@ public:
   // iterators:
   iterator begin()
   {
-    iterator buffer(buf + 1, 1, buf);
+    iterator buffer(buf + 1, 1, buf, &_size);
     return buffer;
   }
 
@@ -604,6 +624,7 @@ public:
     buffer.pointer = buf + n;
     buffer.pos = n;
     buffer.vec_pos = buf;
+    buffer.size_ptr = &_size;
     return buffer;
   }
 
@@ -629,6 +650,7 @@ public:
     buffer.pointer = buf + _size; // Points to last element
     buffer.pos = _size;
     buffer.vec_pos = buf;
+    buffer.size_ptr = &_size;
     return buffer;
   }
   const_reverse_iterator rbegin() const;
@@ -640,6 +662,7 @@ public:
     buffer.pointer = buf; // Points to position before first element
     buffer.pos = 0;
     buffer.vec_pos = buf;
+    buffer.size_ptr = &_size;
     return buffer;
   }
   const_reverse_iterator rend() const;

@@ -13,6 +13,7 @@
 #include <python-frontend/math/python_round.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/model_path.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <python-frontend/string/string_builder.h>
@@ -321,6 +322,21 @@ void function_call_expr::refuse_isinstance_on_path_dependent_number(
     refuse_on_path_dependent_number(obj_arg, "isinstance");
 }
 
+/// scikit-learn predicts NumPy integers, which are not int, but the model
+/// returns them as int.
+void function_call_expr::refuse_int_check_with_sklearn(
+  const std::string &builtin,
+  bool checks_int) const
+{
+  if (
+    checks_int && converter_.imports_sklearn() &&
+    !model_path::in_models(converter_.python_file()))
+    throw std::runtime_error(
+      builtin +
+      "() of an int in a program that uses scikit-learn is not supported: "
+      "its predictions are NumPy integers, which are not int");
+}
+
 /// Plants an assertion that the SV-COMP wrapper reads as Unknown, or stops the
 /// conversion where no statement can be planted.
 void function_call_expr::plant_unsupported(const std::string &message) const
@@ -354,15 +370,18 @@ void function_call_expr::refuse_abs_unless(const exprt &representable) const
   converter_.add_instruction(code_assumet(representable));
 }
 
-/// abs() of an int literal. abs(-9223372036854775808) arrives as the stripped
-/// literal 9223372036854775808, which no int of the encoding holds: that is
-/// refused, and the refusal ends the path, so the 0 returned is never read.
+/// abs() of an int literal. abs(-9223372036854775808) arrives as the literal
+/// 9223372036854775808, or as -9223372036854775808 once the parser folds the
+/// minus (#12218); no int of the encoding holds its abs(), so it is refused,
+/// and the refusal ends the path, so the 0 returned is never read.
 nlohmann::json
 function_call_expr::abs_of_int_literal(const nlohmann::json &value) const
 {
-  if (
-    value.is_number_unsigned() && value.get<unsigned long long>() >
-                                    static_cast<unsigned long long>(LLONG_MAX))
+  const bool smallest = value.is_number_unsigned()
+                          ? value.get<unsigned long long>() >
+                              static_cast<unsigned long long>(LLONG_MAX)
+                          : value.get<long long>() == LLONG_MIN;
+  if (smallest)
   {
     // Not the constant false, which CFG cleanup reads as the end of the
     // function and so drops the assume.
@@ -784,6 +803,11 @@ exprt function_call_expr::handle_isinstance() const
   std::vector<nlohmann::json> types;
   collect_classinfo(args[1], types);
   refuse_isinstance_on_path_dependent_number(obj_arg, types);
+  refuse_int_check_with_sklearn(
+    "isinstance",
+    std::any_of(types.begin(), types.end(), [](const nlohmann::json &t) {
+      return t.value("id", "") == "int";
+    }));
   refuse_isinstance_on_guessed_return(obj_arg, types);
   refuse_type_of_symbolic_int_power(obj_arg, obj_expr);
 
@@ -1575,6 +1599,7 @@ exprt function_call_expr::handle_type_call() const
   exprt arg_expr = converter_.get_expr(args[0]);
   refuse_type_of_symbolic_int_power(args[0], arg_expr);
   refuse_on_path_dependent_number(args[0], "type");
+  refuse_int_check_with_sklearn("type", arg_expr.type().is_signedbv());
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);
@@ -1995,7 +2020,8 @@ exprt function_call_expr::handle_pow() const
     [&](const exprt &e) -> std::optional<BigInt> {
     if (e.is_constant() && type_utils::is_integer_type(e.type()))
       return binary2integer(
-        to_constant_expr(e).get_value().as_string(), e.type().is_signedbv());
+        to_constant_expr(e).get_value().as_string(),
+        is_signedbv_type(python_expr::scalar_probe_type(e.type())));
     if ((e.id() == "unary-" || e.id() == "-") && e.operands().size() == 1)
       if (auto v = as_int(e.operands()[0]))
         return -*v;
@@ -3337,7 +3363,9 @@ exprt function_call_expr::handle_math_comb() const
   exprt k_expr = converter_.get_expr(args[1]);
 
   // Type checking: both arguments must be integers
-  if (!n_expr.type().is_signedbv() && !n_expr.type().is_unsignedbv())
+  const type2tc n_type = migrate_type(n_expr.type());
+  const type2tc k_type = migrate_type(k_expr.type());
+  if (!is_signedbv_type(n_type) && !is_unsignedbv_type(n_type))
   {
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",
@@ -3345,7 +3373,7 @@ exprt function_call_expr::handle_math_comb() const
         "' object cannot be interpreted as an integer");
   }
 
-  if (!k_expr.type().is_signedbv() && !k_expr.type().is_unsignedbv())
+  if (!is_signedbv_type(k_type) && !is_unsignedbv_type(k_type))
   {
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",

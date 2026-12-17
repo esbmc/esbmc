@@ -752,7 +752,8 @@ void bmct::report_success()
   // Wording deliberately avoids "unwinding assertion loop", which
   // esbmc-wrapper.py's parse_result() matches on (docs/roadmap
   // /goto-symex-verification-plan.md, R28).
-  if (saw_bounded_loop_truncation)
+  // An inductive-step proof covers the paths past the bound (#12006).
+  if (saw_bounded_loop_truncation && !options.get_bool_option("inductive-step"))
     log_warning(
       "the unwinding bound cut a loop short while unwinding checks were "
       "disabled, so paths past the bound were assumed away rather than "
@@ -2646,6 +2647,8 @@ smt_resultt bmct::start_bmc()
     report_property_verdicts(res);
     report_reported_properties();
   }
+  if (options.get_bool_option("should-panic"))
+    res = should_panic_result(res);
   report_result(res);
 
   // Dead-store advisories are verdict-independent, but the trace paths that
@@ -4734,6 +4737,37 @@ static const char *reported_label(const property_rowt &row)
     break;
   }
   return "UNDECIDED";
+}
+
+smt_resultt bmct::should_panic_result(smt_resultt res) const
+{
+  if (res == P_SATISFIABLE)
+    log_result("should_panic: an assertion other than a panic fails");
+  if (res != P_UNSATISFIABLE)
+    return res;
+  bool reachable = false;
+  bool undecided = false;
+  for (const auto &[key, result] :
+       goto_functionst::reported_verdicts.snapshot())
+    if (result.loc.property_class == "panic")
+    {
+      reachable |= result.verdict == property_verdictt::Failed;
+      undecided |= result.verdict == property_verdictt::Unknown ||
+                   result.verdict == property_verdictt::NotChecked;
+    }
+  // Kani fails a harness with any undecided check, a panic included.
+  if (undecided)
+    log_result("should_panic: a panic is undecided");
+  else if (reachable)
+  {
+    log_result("should_panic: a panic is reachable");
+    return res;
+  }
+  else if (search_stopped_short())
+    log_result("should_panic: no panic found on the explored paths");
+  else
+    log_result("should_panic: no panic is reachable");
+  return P_SATISFIABLE;
 }
 
 void bmct::report_reported_properties() const

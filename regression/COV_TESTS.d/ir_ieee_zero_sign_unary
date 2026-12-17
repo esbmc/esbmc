@@ -1,0 +1,4 @@
+regression/ir-ra/ra-zero-sign-unary
+regression/ir-ra/ra-zero-sign-unary-fail
+regression/python/ir_ieee_negate_zero
+regression/python/ir_ieee_negate_zero_fail

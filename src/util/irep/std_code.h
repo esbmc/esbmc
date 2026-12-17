@@ -300,11 +300,6 @@ public:
     return static_cast<const codet &>(op1());
   }
 
-  bool has_else_case() const
-  {
-    return op2().is_not_nil();
-  }
-
   const codet &else_case() const
   {
     return static_cast<const codet &>(op2());
@@ -543,11 +538,6 @@ public:
   void set_destination(const irep_idt &label)
   {
     set("destination", label);
-  }
-
-  const irep_idt &get_destination() const
-  {
-    return get("destination");
   }
 };
 

@@ -401,6 +401,14 @@ static std::vector<expr2tc> combined_invariants(
       loop_head->location.as_string());
     invariants.clear();
   }
+  if (
+    config.options.get_bool_option("loop-invariant") &&
+    std::any_of(invariants.begin(), invariants.end(), has_quantifier))
+    log_warning(
+      "loop invariant at {} has a quantifier: --loop-invariant still unwinds "
+      "the loop and may not terminate; check it with --loop-invariant-check, "
+      "which cuts the loop",
+      loop_head->location.as_string());
   return invariants;
 }
 
@@ -620,6 +628,23 @@ collect_symbols_local(const expr2tc &expr, std::set<irep_idt> &symbols)
     if (sub && *sub)
       collect_symbols_local(*sub, symbols);
   }
+}
+
+/// True when evaluating \p expr reads through an array index or a pointer
+/// dereference, so the property checks it carries depend on other conjuncts.
+static bool reads_indexed_memory(const expr2tc &expr)
+{
+  if (!expr)
+    return false;
+  if (is_index2t(expr) || is_dereference2t(expr))
+    return true;
+  for (size_t i = 0; i < expr->get_num_sub_exprs(); ++i)
+  {
+    const expr2tc *sub = expr->get_sub_expr(i);
+    if (sub && reads_indexed_memory(*sub))
+      return true;
+  }
+  return false;
 }
 
 /// True when \p jump can land strictly after \p first and no later than
@@ -1025,18 +1050,30 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // b`. The conjunct guards are themselves pure: any embedded call has already
   // been hoisted into the side_effects block (see file header).
   std::function<void(const expr2tc &)> partition;
-  std::vector<expr2tc> pure, impure;
+  std::vector<expr2tc> pure, impure, indexed;
   partition = [&](const expr2tc &e) {
     if (is_and2t(e))
     {
       partition(to_and2t(e).side_1);
       partition(to_and2t(e).side_2);
     }
+    else if (uses_side_effect(e))
+      impure.push_back(e);
     else
-      (uses_side_effect(e) ? impure : pure).push_back(e);
+      (reads_indexed_memory(e) ? indexed : pure).push_back(e);
   };
   for (const auto &invariant : invariants)
     partition(invariant);
+
+  // The bounds and validity checks of an indexed conjunct hold only under the
+  // other conjuncts, including side-effecting ones such as `in_range(0, i, N)`
+  // (#12280), so it is assumed after them. With no side effects the order is
+  // the source order.
+  if (impure.empty())
+  {
+    pure.insert(pure.end(), indexed.begin(), indexed.end());
+    indexed.clear();
+  }
 
   auto emit_assume = [&](const expr2tc &conjunct) {
     expr2tc inst = conjunct;
@@ -1053,9 +1090,41 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // assume the side-effect-dependent conjuncts.
   for (const auto &conjunct : pure)
     emit_assume(conjunct);
+
+  // The havoc leaves a pointer with no value set, so a dereference of it
+  // reports an invalid pointer even when the invariant pins it (#11995).
+  // Re-assign it the value the invariant gives it, so symex tracks its target.
+  for (const auto &conjunct : pure)
+  {
+    if (!is_equality2t(conjunct))
+      continue;
+    const equality2t &eq = to_equality2t(conjunct);
+    for (const auto &[lhs, rhs] :
+         {std::pair{eq.side_1, eq.side_2}, std::pair{eq.side_2, eq.side_1}})
+    {
+      std::set<irep_idt> rhs_symbols;
+      collect_symbols_local(rhs, rhs_symbols);
+      if (
+        !is_symbol2t(lhs) || !is_pointer_type(lhs) || !loop_vars.count(lhs) ||
+        rhs_symbols.count(to_symbol2t(lhs).get_symbol_name()))
+        continue;
+      goto_programt::targett t = dest.add_instruction(ASSIGN);
+      t->code = code_assign2tc(
+        lhs,
+        use_frame_rule && active_frame_enforcer
+          ? active_frame_enforcer->replace_old_with_snapshots(rhs)
+          : rhs);
+      t->location = loop_head->location;
+      t->location.comment("loop invariant step case");
+      break;
+    }
+  }
+
   for (const auto &instr : side_effects.instructions)
     dest.instructions.push_back(instr);
   for (const auto &conjunct : impure)
+    emit_assume(conjunct);
+  for (const auto &conjunct : indexed)
     emit_assume(conjunct);
 
   // Note: active_frame_enforcer is NOT deleted here.

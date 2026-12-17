@@ -553,7 +553,10 @@ static std::optional<exprt> fold_constant_replace(
 static exprt symbolic_replace_count(const exprt &count)
 {
   const typet &t = count.type();
-  if (!t.is_signedbv() && !t.is_unsignedbv() && !t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (
+    !is_signedbv_type(probe) && !is_unsignedbv_type(probe) &&
+    !is_bool_type(probe))
     throw std::runtime_error(
       "replace() count must be an int, got '" + t.id_string() + "'");
   const typet wide = long_long_int_type();
@@ -1619,8 +1622,7 @@ exprt string_handler::build_affix_tuple_match(
     {
       if (!it->is_constant())
         return false;
-      BigInt val =
-        binary2integer(it->value().as_string(), it->type().is_signedbv());
+      BigInt val = constant_int_value(*it);
       if (val == 0)
         return true;
       out += static_cast<char>(val.to_int64());
@@ -2004,8 +2006,7 @@ exprt string_handler::handle_string_lstrip(
       if (chars_arg.is_nil())
       {
         auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = constant_int_value(ch);
           char c = static_cast<char>(char_val.to_int64());
           return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                  c == '\r';
@@ -2034,13 +2035,11 @@ exprt string_handler::handle_string_lstrip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt cv = constant_int_value(ch);
           char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
+            BigInt sv = constant_int_value(sc);
             if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
@@ -2179,8 +2178,7 @@ exprt string_handler::handle_string_strip(
       if (chars_arg.is_nil())
       {
         auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = constant_int_value(ch);
           char c = static_cast<char>(char_val.to_int64());
           return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                  c == '\r';
@@ -2212,13 +2210,11 @@ exprt string_handler::handle_string_strip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt cv = constant_int_value(ch);
           char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
+            BigInt sv = constant_int_value(sc);
             if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
@@ -2336,8 +2332,7 @@ exprt string_handler::handle_string_rstrip(
       if (chars_arg.is_nil())
       {
         auto is_whitespace = [](const exprt &ch) -> bool {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = constant_int_value(ch);
           char c = static_cast<char>(char_val.to_int64());
           return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                  c == '\r';
@@ -2366,13 +2361,11 @@ exprt string_handler::handle_string_rstrip(
           string_builder_->extract_string_chars(chars_arg);
 
         auto is_in_strip_set = [&strip_set](const exprt &ch) -> bool {
-          BigInt cv =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt cv = constant_int_value(ch);
           char c = static_cast<char>(cv.to_int64());
           for (const auto &sc : strip_set)
           {
-            BigInt sv =
-              binary2integer(sc.value().as_string(), sc.type().is_signedbv());
+            BigInt sv = constant_int_value(sc);
             if (c == static_cast<char>(sv.to_int64()))
               return true;
           }
@@ -2802,8 +2795,7 @@ exprt string_handler::handle_string_replace(
   int64_t max_replacements = -1; // -1 means replace all
   if (count_arg.is_constant())
   {
-    BigInt count_val = binary2integer(
-      count_arg.value().as_string(), count_arg.type().is_signedbv());
+    BigInt count_val = constant_int_value(count_arg);
     max_replacements = count_val.to_int64();
 
     // count=0 means no replacements

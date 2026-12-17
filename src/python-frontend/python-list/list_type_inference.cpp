@@ -389,10 +389,10 @@ typet python_list::infer_literal_element_type(
     bool has_int = false, has_float = false;
     for (const auto &e : list_literal["elts"])
     {
-      const typet t = element_type(e);
-      if (t.is_floatbv())
+      const type2tc t = scalar_probe_type(element_type(e));
+      if (is_floatbv_type(t))
         has_float = true;
-      else if (t.is_signedbv() || t.is_unsignedbv() || t.is_bool())
+      else if (is_signedbv_type(t) || is_unsignedbv_type(t) || is_bool_type(t))
         has_int = true;
     }
     if (has_int && has_float)

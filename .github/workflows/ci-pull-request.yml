@@ -59,6 +59,44 @@ jobs:
     name: Linux / CPython regression check
     uses: ./.github/workflows/aux-cpython-check.yml
 
+  # See regression/rust-frontend/README.md.
+  rust-frontend:
+    name: Linux / Rust frontend regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install the pinned Rust toolchain
+      run: rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
+    - name: Install LLVM 22
+      run: |
+        wget -qO - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
+        echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update
+        sudo apt-get install -y llvm-22 clang-22 libclang-22-dev libclang-cpp22-dev
+    - name: Install dependencies and configure a shared build
+      run: ./scripts/build.sh -b Release -S OFF -c 22 -e OFF deps
+    - name: Build ESBMC with the Rust frontend
+      run: |
+        cmake -S . -B build -DENABLE_RUST_FRONTEND=ON \
+          -DRUSTC="$(rustup which --toolchain nightly-2026-05-01 rustc)"
+        cmake --build build --target esbmc
+    - name: Run the Rust regressions under Bitwuzla and Z3
+      run: |
+        esbmc="$PWD/build/src/esbmc/esbmc"
+        status=0
+        # Bitwuzla is the default solver; an explicit --bitwuzla would reject
+        # --ir before the Rust option guard runs.
+        for tool in "$esbmc" "$esbmc --z3"; do
+          for descriptor in regression/rust-frontend/*/test.desc; do
+            name=$(basename "$(dirname "$descriptor")")
+            python3 regression/testing_tool.py --tool="$tool" \
+              --regression=rust-frontend --file="$name" --modes CORE \
+              --timeout 120 || { echo "::error::$name failed with $tool"; status=1; }
+          done
+        done
+        exit $status
+
   linux-test-summary:
     name: Linux / Regression summary
     needs: [linux-build, linux-regression, cpython-check, ci-helpers]
@@ -129,11 +167,17 @@ jobs:
         # files) and emit a diff instead of editing. A non-empty diff means
         # the PR touched lines that are not clang-format-23-clean.
         clang-format --version
+        status=0
         diff=$(git-clang-format \
           --style file \
           --extensions h,c,cpp,hpp,hh \
           --diff \
-          "origin/${{ github.base_ref }}" -- "${files[@]}")
+          "origin/${{ github.base_ref }}" -- "${files[@]}") || status=$?
+        # --diff exits 1 when it prints a diff; anything else is a tool error.
+        if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ -z "$diff" ]; }; then
+          echo "::error::git-clang-format failed with exit code $status."
+          exit "$status"
+        fi
 
         # git-clang-format prints these sentinels when nothing needs changing.
         if [ -z "$diff" ] || \

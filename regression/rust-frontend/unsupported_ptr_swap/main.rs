@@ -1,0 +1,6 @@
+fn main() {
+    let mut a = [1u32, 2];
+    let p = &raw mut a as *mut u32;
+    unsafe { core::ptr::swap(p, p.add(1)) };
+    assert!(a[0] == 2);
+}

@@ -227,6 +227,18 @@ changes) before the next.
     P5 has to migrate them together; a layout flip on its own does not
     converge.
 
+  * **Status (offset layout, #3894):** when the program has no polymorphic
+    virtual base, every class stores each virtual base once (`@vbase@<id>`) and
+    reaches it through a relative byte offset (`@vbaseoff@<id>`) that the
+    complete object's constructor stores in itself and in each nested subobject.
+    A relative offset, unlike a pointer, survives a by-value copy of the whole
+    object. Zero marks an object no constructor ran on, and access then uses the
+    storage held in the subobject. `sizeof` of such a class is ESBMC's own size.
+    One layout applies to the whole program: a polymorphic virtual base anywhere
+    (the stream models have one) keeps the flattened layout, because dispatch
+    through the shared base needs per-complete-object thunks and `dynamic_cast`
+    offsets that are not done.
+
 ## 6. Validation strategy
 
 * Reproducer matrix under `regression/esbmc-cpp/inheritance/` (both passing and

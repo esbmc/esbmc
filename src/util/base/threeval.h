@@ -28,10 +28,6 @@ public:
   {
     return value == TV_UNKNOWN;
   }
-  bool is_known() const
-  {
-    return value == TV_TRUE || value == TV_FALSE;
-  }
 
   const char *to_string() const;
 

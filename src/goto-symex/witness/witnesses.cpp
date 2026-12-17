@@ -718,6 +718,21 @@ void create_graphml(xmlnodet &graphml)
   graphml.add_child("graphml.key", witness_type_node);
 }
 
+static std::string iso8601_local_time()
+{
+  std::time_t t = std::time(nullptr);
+  std::tm local_tm = *std::localtime(&t);
+
+  char creation_time[64];
+  std::strftime(
+    creation_time, sizeof(creation_time), "%Y-%m-%dT%H:%M:%S%z", &local_tm);
+  std::string timestr(creation_time);
+
+  if (timestr.size() >= 5)
+    timestr.insert(timestr.size() - 2, ":");
+  return timestr;
+}
+
 void _create_graph_node(
   std::string &verifiedfile,
   optionst &options,
@@ -800,17 +815,7 @@ void _create_graph_node(
   xmlnodet p_creationTime;
   p_creationTime.add("<xmlattr>.key", "creationtime");
 
-  std::time_t t = std::time(nullptr);
-  std::tm local_tm = *std::localtime(&t);
-
-  char creation_time[64];
-  std::strftime(
-    creation_time, sizeof(creation_time), "%Y-%m-%dT%H:%M:%S%z", &local_tm);
-  std::string timestr(creation_time);
-
-  if (timestr.size() >= 5)
-    timestr.insert(timestr.size() - 2, ":");
-  p_creationTime.put_value(timestr);
+  p_creationTime.put_value(iso8601_local_time());
   graphnode.add_child("data", p_creationTime);
 }
 
@@ -851,18 +856,8 @@ void _create_yaml_metadata_emitter(
   metadata << YAML::Key << "uuid" << YAML::Value << YAML::DoubleQuoted << uuid;
 
   // Creation_time ISO 8601
-  std::time_t t = std::time(nullptr);
-  std::tm local_tm = *std::localtime(&t);
-
-  char creation_time[64];
-  std::strftime(
-    creation_time, sizeof(creation_time), "%Y-%m-%dT%H:%M:%S%z", &local_tm);
-  std::string timestr(creation_time);
-
-  if (timestr.size() >= 5)
-    timestr.insert(timestr.size() - 2, ":");
   metadata << YAML::Key << "creation_time" << YAML::Value << YAML::DoubleQuoted
-           << timestr;
+           << iso8601_local_time();
 
   metadata << YAML::Key << "producer" << YAML::BeginMap;
   std::string producer_str = options.get_option("witness-producer");

@@ -488,11 +488,11 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
       : std::list<std::string>();
   for (const std::string &cls : cmdline.get_values("report-property-class"))
   {
-    if (cls != "reachability_check" && cls != "cover")
+    if (cls != "reachability_check" && cls != "cover" && cls != "panic")
     {
       log_error(
-        "--report-property-class takes reachability_check or cover, not "
-        "'{}'",
+        "--report-property-class takes reachability_check, cover or panic, "
+        "not '{}'",
         cls);
       exit(1);
     }
@@ -520,13 +520,26 @@ set_report_property_class_options(const cmdlinet &cmdline, optionst &options)
     "branch-function-coverage-claims",
     "k-path-coverage",
     "k-path-coverage-claims",
-    "dead-code-check"};
+    "dead-code-check",
+    // A reported check would be called reachable on a havoc's say alone.
+    "loop-invariant-check",
+    "synthesise-loop-invariants",
+    "llm-invariants"};
+  const char *const flag = cmdline.isset("should-panic")
+                             ? "--should-panic"
+                             : "--report-property-class";
   for (const char *option : incompatible)
     if (cmdline.isset(option))
     {
-      log_error("--report-property-class does not support --{}", option);
+      log_error("{} does not support --{}", flag, option);
       exit(1);
     }
+  // Selecting claims would drop the other assertions should_panic must check.
+  if (cmdline.isset("should-panic") && cmdline.isset("claim"))
+  {
+    log_error("--should-panic does not support --claim");
+    exit(1);
+  }
 
   options.set_option("base-case", true);
   options.set_option("multi-property", true);
@@ -546,6 +559,11 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
 
   // Copy all flags that are set to non-default values in CMD into options
   options.cmdline(cmdline);
+
+  options.set_option(
+    "field-sensitive-ssa-default", !cmdline.isset("field-sensitive-ssa"));
+  options.set_option(
+    "field-sensitive-ssa", !cmdline.isset("no-field-sensitive-ssa"));
   set_verbosity_msg();
 
   // Resolve --color option: validate and convert to boolean

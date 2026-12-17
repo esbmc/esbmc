@@ -1,6 +1,7 @@
 #include <python-frontend/python_expr_builder.h>
 
 #include <irep2/irep2_utils.h>
+#include <util/arith/arith_tools.h>
 #include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <util/irep/std_types.h>
@@ -10,6 +11,17 @@
 
 namespace python_expr
 {
+type2tc scalar_probe_type(const typet &t)
+{
+  return t.is_nil() ? get_empty_type() : migrate_type(t);
+}
+
+BigInt constant_int_value(const exprt &c)
+{
+  return binary2integer(
+    c.value().as_string(), is_signedbv_type(scalar_probe_type(c.type())));
+}
+
 bool contains_dyn_array(const typet &t)
 {
   if (t.is_array())

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+attempt to multiply with overflow
+^VERIFICATION FAILED$

@@ -612,11 +612,12 @@ void python_converter::retype_placeholder_to_class(
   const typet &new_type)
 {
   const typet &existing = sym.get_type();
+  const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
     existing == none_type() ||
     (existing.is_pointer() && existing.subtype().id() == "empty") ||
-    existing.is_signedbv() || existing.is_unsignedbv() ||
-    existing.is_floatbv() || existing.is_bool();
+    is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
+    is_floatbv_type(existing2) || is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
@@ -947,7 +948,10 @@ bool python_converter::lacks_binary_dunder(
   for (const exprt *operand : {&lhs, &rhs})
   {
     const typet t = resolve_operand_type(*operand, symbol_table_, ns);
-    if (t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() || t.is_bool())
+    const type2tc t2 = python_expr::scalar_probe_type(t);
+    if (
+      is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_floatbv_type(t2) ||
+      is_bool_type(t2))
       continue;
     if (
       !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||

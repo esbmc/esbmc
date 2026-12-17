@@ -107,9 +107,10 @@ protected:
   /// step).
   std::vector<expr2tc> active_loop_assigns;
   /// Largest pointee, in bits, the havoc will cover. Measured on
-  /// quantified_array_invariant: 128 bits is free, 4096 costs eight seconds and
-  /// 16384 nine minutes.
-  static constexpr unsigned kMaxHavocPointeeBits = 1024;
+  /// quantified_array_invariant: 128 bits is free, 4096 bits costs eight
+  /// seconds there and under a second in github_11986, and 16384 bits nine
+  /// minutes.
+  static constexpr unsigned kMaxHavocPointeeBits = 4096;
 
   void goto_loop_invariant();
 

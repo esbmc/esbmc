@@ -19,8 +19,11 @@ supported, see [Limitations](/docs/c-cpp/limitations).
 | C++20 | Broad | `std::span`, `<compare>`, `std::source_location`, `<concepts>`, `<numbers>`, `<latch>`, `<semaphore>`, `<stop_token>` | `regression/esbmc-cpp20` |
 | C++23 | Selected | `std::expected`, `<flat_map>`, `<flat_set>`, `<mdspan>` | `regression/esbmc-cpp23`, `regression/esbmc-cpp` |
 
-The default is C++17. Select a different standard with `--std`, for example
-`--std c++20` or `--std c++03`.
+Without `--std`, ESBMC passes no `-std` flag to Clang, so the standard is the
+default of the Clang that ESBMC was built with (C++17 for recent Clang
+releases). That default can differ between builds and targets, so pin the
+standard with `--std` when a result depends on it, for example `--std c++20`
+or `--std c++03`.
 
 Support is not gap-free at any standard — see [Limitations](/docs/c-cpp/limitations) for
 the known exceptions, notably constructor and destructor ordering.
@@ -251,6 +254,10 @@ into explicit control flow, which also covers:
 
 Other exception behaviour:
 
+- `catch (C c)` copy-constructs `c` from the exception object, which is
+  destroyed when its last handler exits other than by `throw;`
+  ([except.throw]/4); an exception thrown by that copy calls `std::terminate`
+  ([#11948](https://github.com/esbmc/esbmc/pull/11948))
 - `dynamic_cast<T&>` throws `std::bad_cast` on a failed reference cast
 - `std::out_of_range` is thrown rather than asserted by `at` on `std::vector`,
   `std::string`, `std::deque`, `std::array` and `std::string_view`, by
@@ -469,7 +476,7 @@ fails to resolve, or falls through to your host header under
 implementation, which is frequently intractable.
 
 `<ranges>`, `<format>`, `<print>`, `<coroutine>`, `<generator>`, `<barrier>`,
-`<stdfloat>`.
+`<stdfloat>`, `<stacktrace>`, `<spanstream>`.
 
 A header being *modelled* is not the same as its behaviour being modelled. Three
 in the tables above are present so that including them compiles, while

@@ -772,11 +772,12 @@ store_kind kind_of(const typet &type, python_converter &converter)
   // A None slot holds no storage for a value (`xs = [None] * n; xs[0] = 3`).
   if (type == none_type())
     return store_kind::none;
-  if (type.is_bool())
+  const type2tc type2 = scalar_probe_type(type);
+  if (is_bool_type(type2))
     return store_kind::boolean;
-  if (type.is_signedbv() || type.is_unsignedbv())
+  if (is_signedbv_type(type2) || is_unsignedbv_type(type2))
     return store_kind::integer;
-  if (type.is_floatbv())
+  if (is_floatbv_type(type2))
     return store_kind::floating;
   if (
     (type.is_array() || type.is_pointer()) &&
@@ -880,7 +881,7 @@ std::optional<exprt> python_list::build_element_replacement(
       ? build_symbol(*info.elem_symbol)
       : build_address_of(build_symbol(*info.elem_symbol));
   const exprt float_type_id =
-    value_type.is_floatbv()
+    is_floatbv_type(scalar_probe_type(value_type))
       ? static_cast<exprt>(build_symbol(*info.elem_type_sym))
       : from_integer(BigInt(0), size_type());
 
@@ -905,7 +906,8 @@ std::optional<exprt> python_list::build_element_replacement(
     record_element_store(
       target,
       info.elem_symbol->id.as_string(),
-      rhs.type().is_bool() ? rhs.type() : value_type);
+      is_bool_type(python_expr::scalar_probe_type(rhs.type())) ? rhs.type()
+                                                               : value_type);
   return set_at;
 }
 
@@ -1487,16 +1489,17 @@ BigInt python_list::uniform_elem_size(const std::string &list_id) const
     // A tuple is stored inline, so its byte width is as static as a scalar's;
     // a nested list or a dict is stored by pointer, where a byte width says
     // nothing about the value and the models must keep their identity paths.
-    if (!(elem_type.is_signedbv() || elem_type.is_unsignedbv() ||
-          elem_type.is_floatbv() || elem_type.is_bool() ||
-          elem_type.is_struct()))
+    const type2tc elem_type2 =
+      elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
+    if (!(is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
+          is_floatbv_type(elem_type2) || is_bool_type(elem_type2) ||
+          is_struct_type(elem_type2)))
       return 0;
 
     BigInt entry_width;
     try
     {
-      entry_width =
-        type_byte_size(migrate_type(elem_type), &converter_.name_space());
+      entry_width = type_byte_size(elem_type2, &converter_.name_space());
     }
     catch (const array_type2t::array_size_excp &)
     {
@@ -1887,42 +1890,6 @@ exprt python_list::build_pop_list_call(
   return extract_pyobject_value(pop_call, elem_type);
 }
 
-exprt python_list::build_copy_list_call(
-  const symbolt &list,
-  const nlohmann::json &element)
-{
-  const locationt location = converter_.get_location_from_decl(element);
-  const typet list_type = converter_.get_type_handler().get_list_type();
-
-  // Find the list_copy C function
-  const symbolt *copy_func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_copy");
-  if (!copy_func)
-    throw std::runtime_error("list_copy function not found in symbol table");
-
-  // Create the copied list symbol
-  symbolt &copied_list =
-    converter_.create_tmp_symbol(element, "$list_copy$", list_type, exprt());
-
-  code_declt copied_decl(build_symbol(copied_list));
-  copied_decl.location() = location;
-  converter_.add_instruction(copied_decl);
-
-  // Build function call
-  code_function_callt copy_call;
-  copy_call.function() = build_symbol(*copy_func);
-  copy_call.arguments().push_back(build_symbol(list));
-  copy_call.lhs() = build_symbol(copied_list);
-  copy_call.type() = list_type;
-  copy_call.location() = location;
-  converter_.add_instruction(copy_call);
-
-  // Copy type information from original list to copied list
-  elem_types().append_from(list.id.as_string(), copied_list.id.as_string());
-
-  return build_symbol(copied_list);
-}
-
 static const symbolt &
 list_model_function(python_converter &converter, const std::string &name)
 {
@@ -2032,12 +1999,13 @@ exprt python_list::build_shallow_copy_call(
       // which would otherwise dangle past this statement.
       const typet elem_type =
         converter_.ns.follow(elem_types().last_element_type(src_id));
+      const type2tc elem_type2 =
+        elem_type.is_nil() ? get_empty_type() : migrate_type(elem_type);
       if (
-        elem_type.is_signedbv() || elem_type.is_unsignedbv() ||
-        elem_type.is_floatbv() || elem_type.is_bool())
+        is_signedbv_type(elem_type2) || is_unsignedbv_type(elem_type2) ||
+        is_floatbv_type(elem_type2) || is_bool_type(elem_type2))
       {
-        elem_size_bytes =
-          type_byte_size(migrate_type(elem_type), &converter_.name_space());
+        elem_size_bytes = type_byte_size(elem_type2, &converter_.name_space());
       }
     }
     int type_flag = 0;

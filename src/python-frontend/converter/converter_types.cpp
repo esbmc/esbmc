@@ -1,6 +1,7 @@
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/tuple/tuple_handler.h>
 #include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
@@ -973,12 +974,14 @@ typet python_converter::tuple_binop_type(
   const typet l = tuple_element_type(binop["left"], param_annotations);
   const typet r = tuple_element_type(binop["right"], param_annotations);
   const std::string op = binop["op"].value("_type", "");
-  const auto is_number = [](const typet &t) {
-    return t.is_signedbv() || t.is_floatbv();
+  const type2tc l2 = python_expr::scalar_probe_type(l);
+  const type2tc r2 = python_expr::scalar_probe_type(r);
+  const auto is_number = [](const type2tc &t) {
+    return is_signedbv_type(t) || is_floatbv_type(t);
   };
-  if (!is_number(l) || !is_number(r) || op == "Pow" || op == "MatMult")
+  if (!is_number(l2) || !is_number(r2) || op == "Pow" || op == "MatMult")
     return typet();
-  if (op == "Div" || l.is_floatbv() || r.is_floatbv())
+  if (op == "Div" || is_floatbv_type(l2) || is_floatbv_type(r2))
     return double_type();
   return l;
 }
@@ -1015,11 +1018,14 @@ exprt python_converter::extract_type_from_boolean_op(const exprt &bool_op)
       e = extract_type_from_boolean_op(e);
 
     typet operand_type = e.type();
-    has_bool |= operand_type.is_bool();
-    if (operand_type.is_empty() || operand_type.is_bool())
+    const bool operand_is_bool =
+      is_bool_type(python_expr::scalar_probe_type(operand_type));
+    has_bool |= operand_is_bool;
+    if (operand_type.is_empty() || operand_is_bool)
       continue;
 
-    has_str |= decay_str_operand(operand_type);
+    has_str |= decay_str_operand(operand_type) ||
+               type_utils::is_string_type(operand_type);
     if (operand_type.is_array())
       return gen_zero(any_type());
 

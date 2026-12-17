@@ -36,7 +36,7 @@ the implementation diverges from [1].
 | Incompatible strategies | `--k-induction`, `--incremental-bmc`, `--termination` |
 | Monitor prefix bound | `-DLTL_PREFIX_BOUND=N`, **required in practice** (default is 2³¹) |
 | Other properties in the same run | **None** — safety and unwinding assertions are masked |
-| Regression coverage | 18 `CORE` tests in `regression/ltl/`, run on Linux, macOS and Windows |
+| Regression coverage | 17 `CORE` tests in `regression/ltl/`, run on Linux, macOS and Windows |
 | Minimum translator version | libltl2ba `master` at [`b810033`](https://github.com/esbmc/libltl2ba/commit/b81003333b5cf2505aeeee1df9355bd97b586ad7) or later ([libltl2ba#4](https://github.com/esbmc/libltl2ba/pull/4)) — **later than the v2.1 tag** |
 
 ## The four-valued verdict

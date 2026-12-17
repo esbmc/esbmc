@@ -116,6 +116,7 @@ TEST_CASE("gen_zero recurses over aggregates (H-A10)", "[core][irep2]")
     std::vector<type2tc> memb{i32, u8};
     std::vector<irep_idt> names{"a", "b"};
     type2tc un = union_type2tc(memb, names, names, "u");
+    CHECK_FALSE(is_empty_union(un));
     REQUIRE(
       gen_zero(un) == constant_union2tc(un, "a", std::vector<expr2tc>{z32}));
   }
@@ -130,6 +131,12 @@ TEST_CASE("gen_zero recurses over aggregates (H-A10)", "[core][irep2]")
       std::vector<irep_idt>{},
       std::vector<irep_idt>{},
       "empty_u");
+    CHECK(is_empty_union(un));
+    CHECK_FALSE(is_empty_union(struct_type2tc(
+      std::vector<type2tc>{},
+      std::vector<irep_idt>{},
+      std::vector<irep_idt>{},
+      "empty_s")));
     REQUIRE(
       gen_zero(un) ==
       constant_union2tc(un, irep_idt{}, std::vector<expr2tc>{}));

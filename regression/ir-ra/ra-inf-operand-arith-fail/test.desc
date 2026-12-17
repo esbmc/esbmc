@@ -1,0 +1,5 @@
+CORE
+main.c
+--ir-ieee --z3
+^  FAILED .* line +12  x - 1e308 != INFINITY$
+^VERIFICATION FAILED$

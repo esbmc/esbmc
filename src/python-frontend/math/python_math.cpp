@@ -18,6 +18,7 @@
 #include <util/irep/std_code.h>
 #include <util/irep/std_types.h>
 #include <util/lang/python_types.h>
+#include <python-frontend/math/bounded_math.h>
 #include <util/message/message.h>
 
 #include <cmath>
@@ -229,7 +230,8 @@ bool python_math::is_unary_dispatch_function(std::string_view func_name) const
 bool python_math::is_binary_dispatch_function(std::string_view func_name) const
 {
   return func_name == "atan2" || func_name == "pow" || func_name == "fmod" ||
-         func_name == "copysign" || func_name == "hypot";
+         func_name == "copysign" || func_name == "hypot" ||
+         func_name == "__ESBMC_remainder";
 }
 
 exprt python_math::handle(
@@ -295,6 +297,8 @@ exprt python_math::handle(
     return handle_copysign(std::move(lhs), std::move(rhs), element);
   if (func_name == "hypot")
     return handle_hypot(std::move(lhs), std::move(rhs), element);
+  if (func_name == "__ESBMC_remainder")
+    return handle_remainder(std::move(lhs), std::move(rhs), element);
   if (func_name == "ldexp")
     return handle_ldexp(std::move(lhs), rhs, element);
 
@@ -793,10 +797,8 @@ exprt python_math::handle_floor_division(
       lhs.is_constant() && rhs.is_constant() &&
       (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
     {
-      const BigInt lhs_val =
-        binary2integer(lhs.value().as_string(), lhs.type().is_signedbv());
-      const BigInt rhs_val =
-        binary2integer(rhs.value().as_string(), rhs.type().is_signedbv());
+      const BigInt lhs_val = python_expr::constant_int_value(lhs);
+      const BigInt rhs_val = python_expr::constant_int_value(rhs);
 
       if (rhs_val != 0)
       {
@@ -852,10 +854,8 @@ exprt python_math::handle_int_modulo(
     (lhs.type().is_signedbv() || lhs.type().is_unsignedbv()) &&
     (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
   {
-    const BigInt lhs_val =
-      binary2integer(lhs.value().as_string(), lhs.type().is_signedbv());
-    const BigInt rhs_val =
-      binary2integer(rhs.value().as_string(), rhs.type().is_signedbv());
+    const BigInt lhs_val = python_expr::constant_int_value(lhs);
+    const BigInt rhs_val = python_expr::constant_int_value(rhs);
     if (rhs_val != 0)
     {
       BigInt rem = lhs_val % rhs_val; // C remainder, sign of dividend
@@ -962,8 +962,7 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
   {
     try
     {
-      const BigInt int_val =
-        binary2integer(op.value().as_string(), op_type.is_signedbv());
+      const BigInt int_val = python_expr::constant_int_value(op);
       double as_double;
       if (op_type.is_signedbv())
       {
@@ -1074,9 +1073,9 @@ exprt python_math::handle_divmod(
   if (is_any_ptr(divisor))
     divisor = typecast_exprt(divisor, int_like(dividend));
   // A bool operand is an int in arithmetic: divmod(7, True) == (7, 0).
-  if (dividend.type().is_bool())
+  if (is_bool_type(migrate_type(dividend.type())))
     dividend = typecast_exprt(dividend, int_like(divisor));
-  if (divisor.type().is_bool())
+  if (is_bool_type(migrate_type(divisor.type())))
     divisor = typecast_exprt(divisor, int_like(dividend));
 
   // A zero divisor raises a catchable ZeroDivisionError, as `//` and `%` do.
@@ -1620,6 +1619,28 @@ exprt python_math::handle_hypot(
   hypot_call.location() = converter.get_location_from_decl(element);
 
   return hypot_call;
+}
+
+exprt python_math::handle_remainder(
+  exprt lhs,
+  exprt rhs,
+  const nlohmann::json &element)
+{
+  if (
+    std::optional<double> lhs_const = try_resolve_constant_double(lhs),
+    rhs_const = try_resolve_constant_double(rhs);
+    lhs_const.has_value() && rhs_const.has_value())
+  {
+    return from_double(std::remainder(*lhs_const, *rhs_const), double_type());
+  }
+
+  lhs = promote_to_double_if_needed(std::move(lhs));
+  rhs = promote_to_double_if_needed(std::move(rhs));
+
+  exprt remainder = python_frontend::ieee_op("ieee_rem", lhs, rhs);
+  remainder.location() = converter.get_location_from_decl(element);
+
+  return remainder;
 }
 
 exprt python_math::handle_dist(exprt p, exprt q, const nlohmann::json &element)

@@ -525,6 +525,11 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
   return std::nullopt;
 }
 
+bool is_percent_base(char conversion)
+{
+  return conversion == 'x' || conversion == 'X' || conversion == 'o';
+}
+
 // The f-string part for one %s/%d/%i/%f/%c/%r conversion of `value`;
 // `precision` is that of a `%.<digits>f`, or -1 when the spec has none.
 // `list_type` is the type of a list, whose %r is its repr.
@@ -546,7 +551,8 @@ std::optional<nlohmann::json> formatted_part(
       return std::nullopt;
     value = *operand;
   }
-  else if (conversion == 'd' || conversion == 'i')
+  else if (
+    conversion == 'd' || conversion == 'i' || is_percent_base(conversion))
   {
     if (!percent_d_accepts(type))
       return std::nullopt;
@@ -655,16 +661,19 @@ std::optional<nlohmann::json> formatted_percent_part(
 {
   if (
     field.has_width &&
-    ((field.conversion != 'd' && field.conversion != 'i') ||
+    ((field.conversion != 'd' && field.conversion != 'i' &&
+      !is_percent_base(field.conversion)) ||
      field.precision >= 0 || field.width >= max_percent_field))
     return std::nullopt;
   auto part =
     formatted_part(field.conversion, value, type, field.precision, list_type);
-  if (part && field.width > 0)
+  if (part && (field.width > 0 || is_percent_base(field.conversion)))
   {
     (*part)["format_spec"] = ast_node("Constant", value);
     (*part)["format_spec"]["value"] =
-      (field.zero_pad ? "0" : "") + std::to_string(field.width) + "d";
+      (field.zero_pad ? "0" : "") +
+      (field.width > 0 ? std::to_string(field.width) : "") +
+      (field.conversion == 'i' ? 'd' : field.conversion);
   }
   return part;
 }
@@ -1230,15 +1239,22 @@ static bool boolop_operand_may_be_empty(const exprt &e, const typet &list_type)
 // one is true when that pointer is non-null. A float loses its value in the
 // cast, and an empty str or list is a non-null pointer, so it would read as
 // true (#10143). A nested Any operand may hold either. Tested in place, the
-// result keeps its `if` shape and its truth is read per operand instead.
+// result keeps its `if` shape and its truth is read per operand instead. A
+// returned value is refused when a bool is cast in next to a str (#10130).
 void python_converter::refuse_lossy_any_boolop_operand(
   const exprt &logical_expr,
   const typet &result_type,
   const nlohmann::json &element) const
 {
-  if (result_type != any_type() || &element != assigned_value_)
-    return;
   const exprt::operandst &operands = logical_expr.operands();
+  const bool has_bool =
+    std::any_of(operands.begin(), operands.end(), [](const exprt &e) {
+      return e.type().is_bool();
+    });
+  const bool stored =
+    &element == assigned_value_ || (has_bool && &element == returned_value_);
+  if (result_type != any_type() || !stored)
+    return;
   const typet list_type = type_handler_.get_list_type();
   for (std::size_t i = 0; i < operands.size(); ++i)
   {
@@ -5501,13 +5517,12 @@ exprt python_converter::handle_tuple_operations(
     exprt &tuple = lhs_is_tuple ? lhs : rhs;
     exprt &count = lhs_is_tuple ? rhs : lhs;
 
-    if (
-      !count.is_constant() ||
-      !(count.type().is_signedbv() || count.type().is_unsignedbv()))
+    const type2tc count_type = migrate_type(count.type());
+    if (!count.is_constant() || !is_bv_type(count_type))
       return nil_exprt();
 
     BigInt n_big = binary2integer(
-      to_constant_expr(count).value().c_str(), count.type().is_signedbv());
+      to_constant_expr(count).value().c_str(), is_signedbv_type(count_type));
     if (n_big < 0)
       n_big = 0;
     const size_t n = n_big.to_int64();
@@ -5907,6 +5922,17 @@ exprt python_converter::int_float_comparison(
   exprt &rhs,
   const nlohmann::json &element)
 {
+  // The exact relation reads each operand twice, so a call is hoisted first;
+  // left alone it would be promoted by a rounding cast (`2**53 + 1 == 2.0**53`
+  // holds then).
+  const bool chained =
+    element.contains("comparators") && element["comparators"].size() > 1;
+  if (
+    !chained && can_emit_operand_statement() && int_float_pair(lhs, rhs, true))
+  {
+    lhs = hoist_side_effecting_operand(lhs, element, "$cmp_lhs$");
+    rhs = hoist_side_effecting_operand(rhs, element, "$cmp_rhs$");
+  }
   if (const expr2tc exact = exact_int_float_relation(op, lhs, rhs); exact)
   {
     exprt result = migrate_expr_back(exact);

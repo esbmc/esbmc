@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust cast between a float and a 128-bit integer at .*main\.rs:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

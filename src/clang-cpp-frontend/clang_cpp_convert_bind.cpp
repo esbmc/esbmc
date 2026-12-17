@@ -324,7 +324,13 @@ bool clang_cpp_convertert::get_base_to_derived_member_pointer(
     exprt this_expr = symbol_expr(*ns.lookup(
       to_code_type(thunk_symb.get_type()).arguments()[0].cmt_identifier()));
     convert_derived_to_base(
-      this_expr, base_this, cast.path_begin(), cast.path_end(), true, true);
+      this_expr,
+      base_this,
+      cast.path_begin(),
+      cast.path_end(),
+      true,
+      true,
+      false);
 
     set_forwarding_body(
       thunk_symb, symbol_expr(*method), this_expr, method->location);

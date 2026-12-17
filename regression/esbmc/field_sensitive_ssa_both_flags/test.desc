@@ -1,0 +1,5 @@
+CORE
+main.c
+--field-sensitive-ssa --no-field-sensitive-ssa
+\A(?![\s\S]*Field-sensitive SSA splits)[\s\S]*\Z
+^VERIFICATION SUCCESSFUL$

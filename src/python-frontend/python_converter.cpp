@@ -601,16 +601,20 @@ void python_converter::convert_module_imports(code_blockt &all_imports_block)
       locator.module_path(module_name));
   };
 
-  for (const auto &elem : (*ast_json)["body"])
-    if (elem["_type"] == "ImportFrom" || elem["_type"] == "Import")
-      convert_import(elem);
+  // numpy goes first: a class imported ahead of it may hold an array its
+  // importer assigns, typed by probing the numpy call (numpy_call_type).
+  for (const bool numpy : {true, false})
+    for (const auto &elem : (*ast_json)["body"])
+      if (
+        (elem["_type"] == "ImportFrom" || elem["_type"] == "Import") &&
+        (import_module_name(elem) == "numpy") == numpy)
+        convert_import(elem);
 
   // Do the same for imports that appear directly inside functions.
   for (const auto &elem : (*ast_json)["body"])
   {
-    if (
-      elem["_type"] != "FunctionDef" || !elem.contains("body") ||
-      !elem["body"].is_array())
+    // The grammar gives every FunctionDef a statement list as its body.
+    if (elem["_type"] != "FunctionDef")
       continue;
 
     for (const auto &stmt : elem["body"])
@@ -1009,11 +1013,14 @@ void python_converter::convert()
     for (const code_typet::argumentt &arg : arguments)
     {
       const typet &arg_type = arg.type();
-      const bool is_scalar_pointee =
-        arg_type.is_pointer() &&
-        (arg_type.subtype().is_signedbv() ||
-         arg_type.subtype().is_unsignedbv() || arg_type.subtype().is_bool() ||
-         arg_type.subtype().is_floatbv());
+      const type2tc arg_type2 = migrate_type(arg_type);
+      bool is_scalar_pointee = false;
+      if (is_pointer_type(arg_type2))
+      {
+        const type2tc &pointee = to_pointer_type(arg_type2).subtype;
+        is_scalar_pointee = is_bv_type(pointee) || is_bool_type(pointee) ||
+                            is_floatbv_type(pointee);
+      }
 
       if (is_scalar_pointee)
       {
@@ -1027,6 +1034,12 @@ void python_converter::convert()
         len_sym.lvalue = true;
         symbolt *len_ptr = symbol_table_.move_symbol_to_context(len_sym);
         exprt len = symbol_expr(*len_ptr);
+
+        // A symbol without a value is unranged under --ir; a nondet
+        // assignment gets the unsigned range constraint.
+        exprt len_value = exprt("sideeffect", size_type());
+        len_value.statement("nondet");
+        block.copy_to_operands(code_assignt(len, len_value));
 
         exprt le_max("<=", bool_type());
         le_max.copy_to_operands(len, from_integer(4, size_type()));

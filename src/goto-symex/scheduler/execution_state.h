@@ -258,6 +258,8 @@ public:
     const bool hidden,
     const guard2tc &guard) override;
 
+  void symex_decl(const expr2tc &code) override;
+
   /**
    *  Symbolically assert something.
    *  Implemented by calling goto_symext::claim. However, we also pass the
@@ -513,8 +515,13 @@ public:
   /** --partial-order: record the declaration or, if not \p live, the end
    *  of a local whose address main passes to a thread as a write to its
    *  liveness. The front end assigns the local a nondet value after its
-   *  declaration, which is its first write. */
-  void record_local_lifetime(const expr2tc &code, bool live);
+   *  declaration, and a call assigns a parameter its argument, which is its
+   *  first write. */
+  void record_local_lifetime(const irep_idt &name, bool live);
+
+  /** --partial-order: end the parameters of \p function that are shared
+   *  locals, which have no DEAD instruction. */
+  void record_parameter_ends(const irep_idt &function);
 
   /** --partial-order: claim that \p local, if another thread's, is live
    *  where \p ptr points to it. */
@@ -556,6 +563,11 @@ public:
 
   void write_nondet(const expr2tc &object);
 
+  /** --partial-order, if the program calls pthread_cancel: clear the
+   *  cancellation request of thread \p tid, at main's start or at its spawn,
+   *  so that its reads have a write to read from. */
+  void clear_cancel_request(unsigned int tid);
+
   /** --partial-order: make \p heap an event object, and run symex again if
    *  it was not one. */
   void share_heap_object(const irep_idt &heap);
@@ -575,6 +587,10 @@ public:
   /** --partial-order: the hidden event object that holds whether the local
    *  or heap object \p object is live. */
   expr2tc live_object(const irep_idt &object) const;
+
+  /** --partial-order: the liveness object of the level-1 instance \p local
+   *  of a shared local, which each declaration starts anew. */
+  expr2tc local_live_object(const symbol2t &local) const;
 
   /** --partial-order: the hidden event object that holds the size of the
    *  heap object \p object. */
@@ -604,6 +620,11 @@ public:
    *  reached through a pointer is named on \p pointee, the object the
    *  pointer reaches. */
   expr2tc footprint(const expr2tc &part, const expr2tc &pointee = expr2tc());
+
+  /** --partial-order: one footprint per read event of \p object, which
+   *  \p parts of it are read in one statement. */
+  std::vector<expr2tc>
+  read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
 
   /** --partial-order: the element of the array \p pointee, or the field of
    *  the struct \p pointee, that \p root, a dereference of its type, names
@@ -645,12 +666,22 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_mutex(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: claim that the mutex of a pthread_mutex_destroy that
+   *  --lock-order-check checks is not held, before its model runs. */
+  void
+  claim_unlocked_at_destroy(const goto_programt::instructiont &instruction);
+
   /** --partial-order: the globals a mutex argument may point to, each with
    *  the condition under which it does. An element of a global array of
    *  mutexes is an object of its own. */
   std::vector<std::pair<expr2tc, expr2tc>>
   mutex_objects(expr2tc mutex, const locationt &location);
   bool mutex_parts(
+    const expr2tc &obj,
+    const expr2tc &cond,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+  /// The objects of each target a dereference \p obj chooses among.
+  bool mutex_targets(
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
@@ -663,9 +694,11 @@ public:
 
   /** --partial-order: claim that a mutex is held at the unlock about to be
    *  recorded under \p cond, as the operational model of
-   *  --lock-order-check and --deadlock-check asserts. The memory model
-   *  defines the returned symbol, which the UNLOCK event carries. */
-  expr2tc claim_held(const expr2tc &cond);
+   *  --lock-order-check and --deadlock-check asserts, or with
+   *  \p held_expected false that it is not, as --lock-order-check's
+   *  pthread_mutex_destroy asserts. The memory model defines the returned
+   *  symbol, which the UNLOCK event carries. */
+  expr2tc claim_held(const expr2tc &cond, bool held_expected = true);
 
   /** --partial-order: a hidden symbol, assigned \p value at this step. */
   expr2tc name_here(const expr2tc &value);
@@ -676,10 +709,40 @@ public:
   /** --partial-order: a pthread_mutex_trylock either takes its mutex, a LOCK
    *  event, or finds it held, a BUSY event, and returns 0 or EBUSY. With
    *  \p read, a pthread_rwlock_tryrdlock: an RDLOCK or an RDBUSY event. */
+  /** --partial-order: the conditions under which a pthread mutex is
+   *  recursive and error-checking. */
+  struct mutex_kindt
+  {
+    expr2tc recursive;
+    expr2tc errorcheck;
+  };
+
   void try_lock(
     const code_function_call2t &call,
-    const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
-    bool read);
+    std::vector<std::pair<expr2tc, expr2tc>> mutexes,
+    bool read,
+    const mutex_kindt &owner);
+
+  /** --partial-order: the kind of the pthread mutex that \p mutex points to,
+   *  or neither kind if the call \p name is not a pthread mutex call.
+   *  POSIX leaves a condition wait on a recursive mutex undefined, so a
+   *  wait never nests. */
+  mutex_kindt mutex_kind(const std::string &name, const expr2tc &mutex);
+
+  /** --partial-order: a lock of a recursive mutex its owner already holds,
+   *  and an unlock that leaves it held, nest instead of recording an event;
+   *  an error-checking mutex refuses a lock by its owner and an unlock by
+   *  another thread, which record none either. Narrows each condition in
+   *  \p mutexes to the calls that do record one, updates the active
+   *  thread's depth on each mutex, sets \p refused to the condition under
+   *  which the call is refused, and returns the one under which it nests.
+   *  A trylock that is not nested takes its mutex if \p taken holds. */
+  expr2tc track_owner(
+    std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+    const mutex_kindt &owner,
+    bool lock,
+    expr2tc &refused,
+    const expr2tc &taken = expr2tc());
 
   /** --partial-order: a lock may wait forever, as on a mutex its holder
    *  never releases. The thread then halts before the lock, and the other
@@ -694,6 +757,21 @@ public:
    *  @return Whether \p instruction was such a call under --partial-order */
   bool partial_order_exit(const goto_programt::instructiont &instruction);
 
+  /** --partial-order: a cancellation request is a write to a hidden flag of
+   *  the cancelled thread, which pthread_testcancel reads.
+   *  @return Whether \p instruction calls pthread_cancel or
+   *  pthread_testcancel under --partial-order */
+  bool partial_order_cancel(const goto_programt::instructiont &instruction);
+
+  /** --partial-order: the hidden flag that holds thread \p tid's pending
+   *  cancellation request. */
+  expr2tc cancel_object(unsigned int tid) const;
+
+  /** --partial-order: at a cancellation point, end the active thread with
+   *  PTHREAD_CANCELED if a request is pending and its cancel state enables
+   *  it, as the operational model's pthread_testcancel does. */
+  void cancel_point();
+
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
   static expr2tc end_value_object(unsigned int tid);
@@ -706,8 +784,12 @@ public:
    *  join names ended with, read after its JOIN event. */
   void join_result(const expr2tc &tid, const expr2tc &retval);
 
-  /** Assign 0 to what \p call returns into, if anything. */
-  void return_zero(const code_function_call2t &call);
+  /** Assign 0 to what \p call returns into, if anything, or \p error
+   *  where \p failed holds. */
+  void return_zero(
+    const code_function_call2t &call,
+    const expr2tc &failed = expr2tc(),
+    int error = 0);
 
   /** Kind of memory access, used by get_expr_globals to decide whether a
    *  read-only global can be filtered out of cswitch-triggering sets. */
@@ -1017,8 +1099,8 @@ protected:
   std::map<irep_idt, std::vector<expr2tc>> pointer_values;
   /** --partial-order: the locals whose address a thread receives. */
   std::set<irep_idt> shared_locals;
-  /** --partial-order: the shared locals declared so far. */
-  std::set<irep_idt> declared_locals;
+  /** --partial-order: whether the program calls pthread_cancel. */
+  bool cancels = false;
   /** --partial-order: how many locks have a choice to wait forever. */
   unsigned lock_waits = 0;
   /** --partial-order: how many trylocks have a choice to take their mutex. */
@@ -1027,6 +1109,9 @@ protected:
   unsigned named_values = 0;
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
+  /** --partial-order: per thread and recursive or error-checking mutex, how
+   *  many times the thread holds it. */
+  std::map<std::pair<unsigned int, expr2tc>, expr2tc> lock_depths;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base
    *  goto_symext slice is left untouched (the copy constructor's

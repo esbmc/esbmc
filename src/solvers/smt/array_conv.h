@@ -72,8 +72,6 @@ public:
     const expr2tc &idx_expr = expr2tc()) const override;
   smt_astt select(smt_solver_baset *ctx, const expr2tc &idx) const override;
 
-  smt_astt eq_fixedsize(smt_solver_baset *ctx, const array_ast *other) const;
-
   void dump() const override
   {
     log_status("name: {}", symname);

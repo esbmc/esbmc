@@ -3,6 +3,7 @@
 #include <python-frontend/json_utils.h>
 #include <python-frontend/math/python_int_overflow.h>
 #include <python-frontend/python-list/python_list.h>
+#include <util/arith/mp_arith.h>
 #include <util/base/host_rounding_mode.h>
 #include <python-frontend/string/string_method_dispatch.h>
 #include <python-frontend/string/string_handler.h>
@@ -41,6 +42,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <set>
 #include <functional>
 #include <stdexcept>
@@ -92,8 +94,7 @@ extract_constant_char_values(const exprt *array_expr)
     if (!ops[i].is_constant())
       return std::nullopt;
 
-    values.push_back(
-      binary2integer(ops[i].value().as_string(), ops[i].type().is_signedbv()));
+    values.push_back(constant_int_value(ops[i]));
   }
 
   return values;
@@ -1003,9 +1004,8 @@ BigInt string_handler::get_string_size(const exprt &expr)
     if (expr.is_constant() && type_utils::is_integer_type(expr.type()))
     {
       // Convert the actual integer to string to get real size
-      BigInt value =
-        binary2integer(expr.value().as_string(), expr.type().is_signedbv());
-      std::string str_repr = std::to_string(value.to_int64());
+      BigInt value = constant_int_value(expr);
+      std::string str_repr = integer2string(value);
       return BigInt(str_repr.size() + 1); // +1 for null terminator
     }
 
@@ -1471,9 +1471,9 @@ exprt string_handler::apply_format_specification(
       return make_char_array_expr(
         chars, type_handler_.build_array(char_type(), out.size() + 1));
     }
-    // A non-constant integer falls through: `format` is a base type, never a
-    // float spec, so the `else if` float branch below is correctly skipped and
-    // the tail nondet fallback handles it.
+    // Any other integer falls through: `format` is a base type, never a float
+    // spec, so the `else if` float branch below is skipped and the tail nondet
+    // fallback handles it.
   }
 
   // Handle float formatting with precision
@@ -1636,7 +1636,32 @@ exprt string_handler::format_runtime_value(
       {build_typecast(expr, double_type()),
        from_integer(*precision, long_long_int_type())});
 
-  // Any other spec (e.g. "x", ",", combined width+precision) changes the
+  char fill, align;
+  int width;
+  bool zero_pad;
+  std::string presentation;
+  parse_format_padding(format, fill, align, width, zero_pad, presentation);
+  symbolt *to_base = find_cached_c_function_symbol("c:@F@__python_int_to_base");
+  if (
+    to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
+    std::string_view("xXob").find(presentation[0]) != std::string_view::npos &&
+    expr.type().is_signedbv() && !type_utils::is_char_type(expr.type()) &&
+    bv_width(expr.type()) <= bv_width(long_long_int_type()))
+    return build_call_expr(
+      *to_base,
+      gen_pointer_type(char_type()),
+      {build_typecast(expr, long_long_int_type()),
+       from_integer(
+         presentation[0] == 'o'   ? 3
+         : presentation[0] == 'b' ? 1
+                                  : 4,
+         int_type()),
+       from_integer(0, char_type()),
+       from_integer(presentation[0] == 'X', bool_type()),
+       from_integer(width, size_type()),
+       from_integer(zero_pad ? '0' : ' ', char_type())});
+
+  // Any other spec (e.g. ",", combined width+precision) changes the
   // rendered text; folding to the unformatted value would be a wrong value
   // that can satisfy a false assertion. Fall back to a sound nondet string.
   log_warning(
@@ -1687,8 +1712,8 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
   if (type_utils::is_integer_type(t))
   {
-    BigInt value = binary2integer(expr.value().as_string(), t.is_signedbv());
-    std::string str_value = std::to_string(value.to_int64());
+    BigInt value = constant_int_value(expr);
+    std::string str_value = integer2string(value);
 
     typet string_type =
       type_handler_.build_array(char_type(), str_value.size() + 1);
@@ -2032,8 +2057,7 @@ std::string string_handler::extract_string_from_array_operands(
   {
     if (op.is_constant())
     {
-      BigInt val =
-        binary2integer(op.value().as_string(), op.type().is_signedbv());
+      BigInt val = constant_int_value(op);
       if (val == 0)
         break;
       result += static_cast<char>(val.to_int64());
@@ -2295,8 +2319,7 @@ exprt string_handler::handle_string_membership(
       if (!ops[i].is_constant())
         return std::nullopt;
 
-      BigInt val =
-        binary2integer(ops[i].value().as_string(), ops[i].type().is_signedbv());
+      BigInt val = constant_int_value(ops[i]);
       if (val == 0)
         return true;
     }

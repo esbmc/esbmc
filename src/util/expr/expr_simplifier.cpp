@@ -1,3 +1,4 @@
+#include <cmath>
 #include <optional>
 #include <limits>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <irep2/irep2_utils.h>
 #include <irep2/simplification_check.h>
 #include <util/expr/type_byte_size.h>
+#include <util/expr/simplify_assumptions.h>
 
 expr2tc expr2t::do_simplify() const
 {
@@ -3619,6 +3621,35 @@ expr2tc ashr2t::do_simplify() const
   return do_bit_munge_operation<ashr2t>(op, type, side_1, side_2);
 }
 
+/* Under --ir the solver does not fold a bitcast, so a frexp or ldexp that goes
+ * through the bits of a constant would stay symbolic. */
+static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
+{
+  const unsigned width = from->type->get_width();
+  if (
+    !config.options.get_bool_option("int-encoding") ||
+    type->get_width() != width || (width != 32 && width != 64))
+    return expr2tc();
+
+  if (is_constant_floatbv2t(from) && is_bv_type(type))
+  {
+    BigInt bits = to_constant_floatbv2t(from).value.pack();
+    if (is_signedbv_type(type) && bits >= BigInt::power2(width - 1))
+      bits -= BigInt::power2(width);
+    return constant_int2tc(type, bits);
+  }
+  if (is_constant_int2t(from) && is_floatbv_type(type))
+  {
+    BigInt bits = to_constant_int2t(from).value;
+    if (bits.is_negative())
+      bits += BigInt::power2(width);
+    ieee_floatt value(to_floatbv_type(type));
+    value.unpack(bits);
+    return constant_floatbv2tc(value);
+  }
+  return expr2tc();
+}
+
 expr2tc bitcast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -3649,6 +3680,9 @@ expr2tc bitcast2t::do_simplify() const
    * identify a pointer (#7855). */
   if (is_pointer_type(type) || is_pointer_type(from->type))
     return expr2tc();
+
+  if (expr2tc folded = fold_constant_bitcast(type, from); !is_nil_expr(folded))
+    return folded;
 
   // This should be fine, just use typecast
   if (
@@ -3797,7 +3831,7 @@ static std::optional<expr2tc> fold_constant_fixedbv_source(
 
   if (is_fixedbv_type(type))
   {
-    fbv.round(fixedbv_spect(to_fixedbv_type(type)));
+    fbv.truncate_to(fixedbv_spect(to_fixedbv_type(type)));
     return constant_fixedbv2tc(fbv);
   }
 
@@ -3972,8 +4006,88 @@ static expr2tc fold_typecast_into_if(const type2tc &type, const if2t &ite)
   return is_nil_expr(f) ? f : if2tc(type, ite.cond, t, f);
 }
 
+thread_local const simplify_assumptions::sourcet
+  *simplify_assumptions::current = nullptr;
+
+/// The bound `e <= v` (\p upper) or `e >= v` that the ordering \p cmp gives
+/// \p e, which is compared with \p kv on its left or right; false for any
+/// other expression.
+static bool ordering_bound(
+  const expr2tc &cmp,
+  bool e_left,
+  const BigInt &kv,
+  bool &upper,
+  BigInt &v)
+{
+  bool less, strict;
+  switch (cmp->expr_id)
+  {
+  case expr2t::lessthan_id:
+  case expr2t::lessthanequal_id:
+    less = true;
+    strict = is_lessthan2t(cmp);
+    break;
+  case expr2t::greaterthan_id:
+  case expr2t::greaterthanequal_id:
+    less = false;
+    strict = is_greaterthan2t(cmp);
+    break;
+  default:
+    return false;
+  }
+  upper = less == e_left;
+  v = kv + (strict ? (upper ? -1 : 1) : 0);
+  return true;
+}
+
+/// Tighten [\p lo, \p hi] by \p cmp when it orders \p e against a constant.
+static void narrow_by_comparison(
+  const expr2tc &cmp,
+  const expr2tc &e,
+  BigInt &lo,
+  BigInt &hi,
+  bool &have_lo,
+  bool &have_hi)
+{
+  if (!is_comparison_expr(cmp))
+    return;
+  const expr2tc &side_1 = *cmp->get_sub_expr(0);
+  const expr2tc &side_2 = *cmp->get_sub_expr(1);
+  const bool e_left = side_1 == e;
+  const expr2tc &k = e_left ? side_2 : side_1;
+  bool upper;
+  BigInt v;
+  if (
+    (!e_left && side_2 != e) || !is_constant_int2t(k) ||
+    !ordering_bound(cmp, e_left, to_constant_int2t(k).value, upper, v))
+    return;
+  if (upper)
+  {
+    hi = have_hi && hi < v ? hi : v;
+    have_hi = true;
+  }
+  else if (v >= 0)
+  {
+    lo = have_lo && lo > v ? lo : v;
+    have_lo = true;
+  }
+}
+
+/// Bounds on the symbol \p e from the conditions the simplifier may assume.
+static bool
+assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
+{
+  bool have_lo = is_unsignedbv_type(e), have_hi = false;
+  lo = 0;
+  simplify_assumptions::for_each([&](const expr2tc &cond) {
+    narrow_by_comparison(cond, e, lo, hi, have_lo, have_hi);
+  });
+  return have_lo && have_hi && lo <= hi && hi <= max;
+}
+
 /// Bounds [\p lo, \p hi] on the bit-vector \p e, which is then known to lie
-/// in them without wrapping: built from non-negative constants, `%` and `&`
+/// in them without wrapping: built from non-negative constants, symbols the
+/// simplify_assumptions bound, `%` and `&`
 /// by a constant, and `+`, `*` and casts of operands so bounded. False when
 /// no such bounds are known.
 static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
@@ -3985,6 +4099,8 @@ static bool non_negative_bound(const expr2tc &e, BigInt &lo, BigInt &hi)
   BigInt alo, ahi, blo, bhi;
   switch (e->expr_id)
   {
+  case expr2t::symbol_id:
+    return assumed_bound(e, max, lo, hi);
   case expr2t::constant_int_id:
     lo = hi = to_constant_int2t(e).value;
     return hi >= 0 && hi <= max;
@@ -4212,15 +4328,19 @@ expr2tc nearbyint2t::do_simplify() const
   if (!is_constant_floatbv2t(from))
     return expr2tc();
 
-  // Constants whose values are unaffected by rounding: NaN propagates,
-  // signed zero stays itself, and +/- inf stays itself for every IEEE
-  // rounding mode. Other finite constants need actual round-to-integral
-  // arithmetic — leave that to the SMT layer for now.
+  // NaN, zeros and infinities are unaffected by rounding in every mode.
   ieee_floatt n = to_constant_floatbv2t(from).value;
   if (n.is_NaN() || n.is_zero() || n.is_infinity())
     return typecast_check_return(type, from);
 
-  return expr2tc();
+  if (!is_constant_int2t(rounding_mode))
+    return expr2tc();
+  const BigInt &mode = to_constant_int2t(rounding_mode).value;
+  if (mode < ieee_floatt::ROUND_TO_EVEN || mode > ieee_floatt::ROUND_TO_ZERO)
+    return expr2tc();
+  n.rounding_mode = static_cast<ieee_floatt::rounding_modet>(mode.to_int64());
+  return typecast_check_return(
+    type, constant_floatbv2tc(n.round_to_integral()));
 }
 
 /// Linearise the constant-indexed rows enclosing @p idx: for `&a[c1]..[cn][e]`
@@ -6127,16 +6247,16 @@ expr2tc same_object2t::do_simplify() const
     return obj_equals_addr_of(
       to_address_of2t(op1).ptr_obj, to_address_of2t(op2).ptr_obj);
 
-  // Handle direct pointer comparisons (symbols that represent pointers)
-  if (is_symbol2t(op1) && is_symbol2t(op2))
-  {
-    if (op1 == op2)
-      return gen_true_expr();
-    else
-      // In symbolic execution, different symbols could potentially
-      // have the same value, so let the SMT solver decide
-      return expr2tc();
-  }
+  // Addresses into one named object, whatever the constant offsets
+  if (
+    expr2tc root = named_root_object(op1);
+    !is_nil_expr(root) && root == named_root_object(op2))
+    return gen_true_expr();
+
+  // One pointer symbol; different symbols may hold the same value, so the
+  // solver decides those
+  if (is_symbol2t(op1) && op1 == op2)
+    return gen_true_expr();
 
   // If we can't simplify, return empty expression
   return expr2tc();
@@ -7014,7 +7134,21 @@ expr2tc ieee_sqrt2t::do_simplify() const
   if (n.is_NaN() || n.is_zero() || n.is_infinity())
     return typecast_check_return(type, value);
 
-  return expr2tc();
+  // Only --ir-ieee needs it: its sqrt of a non-square is an enclosure that
+  // admits values one rounding step off, so a constant must be folded exactly.
+  // The host's sqrt is correctly rounded to nearest-even, the only mode folded.
+  if (
+    !config.options.get_bool_option("int-encoding") ||
+    !is_constant_int2t(rounding_mode) ||
+    to_constant_int2t(rounding_mode).value != ieee_floatt::ROUND_TO_EVEN)
+    return expr2tc();
+  if (n.is_double())
+    n.from_double(std::sqrt(n.to_double()));
+  else if (n.is_float())
+    n.from_float(std::sqrt(n.to_float()));
+  else
+    return expr2tc();
+  return constant_floatbv2tc(n);
 }
 
 expr2tc constant_struct2t::do_simplify() const

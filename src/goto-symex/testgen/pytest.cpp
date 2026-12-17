@@ -5,8 +5,10 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_expr.h>
 #include <solvers/smt/smt_conv.h>
+#include <util/arith/ieee_float.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
+#include <fmt/format.h>
 #include <util/config/config.h>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <filesystem>
@@ -270,34 +272,25 @@ std::string pytest_generator::extract_function_name(
   return best_candidate;
 }
 
-std::string
-pytest_generator::convert_float_to_python(const std::string &c_float) const
+std::string pytest_generator::python_float_literal(const ieee_floatt &value)
 {
-  // Convert C-style float representations to Python format
-  // C style: +NAN, -NAN, +INF, -INF, +INFINITY, -INFINITY
-  // Python: float('nan'), float('inf'), float('-inf')
-
-  std::string upper = c_float;
-  // Convert to uppercase for case-insensitive comparison
-  for (char &c : upper)
-    c = std::toupper(c);
-
-  // Check for NaN
-  if (upper.find("NAN") != std::string::npos)
+  if (value.is_NaN())
     return "float('nan')";
-
-  // Check for positive infinity
-  if (
-    upper.find("+INF") != std::string::npos ||
-    (upper.find("INF") != std::string::npos && upper[0] != '-'))
-    return "float('inf')";
-
-  // Check for negative infinity
-  if (upper.find("-INF") != std::string::npos)
-    return "float('-inf')";
-
-  // Regular float - return as-is
-  return c_float;
+  if (value.is_infinity())
+    return value.get_sign() ? "float('-inf')" : "float('inf')";
+  double d;
+  if (value.is_double())
+    d = value.to_double();
+  else if (value.is_float())
+    d = value.to_float(); // binary64 holds a binary32 exactly
+  else
+    return value.to_ansi_c_string();
+  // CPython reads every float as binary64; fmt writes the shortest form that
+  // reads back as the same double.
+  std::string text = fmt::format("{}", d);
+  if (text.find_first_of(".e") == std::string::npos)
+    text += ".0";
+  return text;
 }
 
 std::string pytest_generator::escape_python_string(const std::string &str) const
@@ -438,9 +431,7 @@ pytest_generator::convert_array_to_python_list(const expr2tc &array_expr) const
     }
     else if (is_constant_floatbv2t(elem))
     {
-      std::string c_float =
-        to_constant_floatbv2t(elem).value.to_ansi_c_string();
-      result += convert_float_to_python(c_float);
+      result += python_float_literal(to_constant_floatbv2t(elem).value);
     }
     else if (is_constant_bool2t(elem))
     {
@@ -543,9 +534,7 @@ std::string pytest_generator::convert_struct_to_python_dict(
     }
     else if (is_constant_floatbv2t(value))
     {
-      std::string c_float =
-        to_constant_floatbv2t(value).value.to_ansi_c_string();
-      value_str = convert_float_to_python(c_float);
+      value_str = python_float_literal(to_constant_floatbv2t(value).value);
     }
     else if (is_constant_bool2t(value))
     {
@@ -979,9 +968,8 @@ void pytest_generator::collect(
       }
       else if (is_constant_floatbv2t(concrete_value))
       {
-        std::string c_float =
-          to_constant_floatbv2t(concrete_value).value.to_ansi_c_string();
-        value_str = convert_float_to_python(c_float);
+        value_str =
+          python_float_literal(to_constant_floatbv2t(concrete_value).value);
       }
       else if (is_constant_bool2t(concrete_value))
         value_str = to_constant_bool2t(concrete_value).value ? "True" : "False";
@@ -1503,9 +1491,8 @@ void pytest_generator::generate_single(
       }
       else if (is_constant_floatbv2t(concrete_value))
       {
-        std::string c_float =
-          to_constant_floatbv2t(concrete_value).value.to_ansi_c_string();
-        value_str = convert_float_to_python(c_float);
+        value_str =
+          python_float_literal(to_constant_floatbv2t(concrete_value).value);
       }
       else if (is_constant_bool2t(concrete_value))
         value_str = to_constant_bool2t(concrete_value).value ? "True" : "False";

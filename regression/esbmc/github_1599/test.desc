@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 1 --overflow-check --no-unwinding-assertions --multi-property
+^VERIFICATION SUCCESSFUL$
+^\*\* 0 of 8 properties failed, 8 passed$

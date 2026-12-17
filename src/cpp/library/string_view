@@ -84,7 +84,14 @@ public:
   OM_CONSTEXPR bool empty() const noexcept { return len == 0; }
 
   // Element access
-  OM_CONSTEXPR const CharT &operator[](size_t pos) const { return str[pos]; }
+  // [string.view.access]/1, /8, /10: pos < size() and !empty() are
+  // preconditions, so a read of the terminator or an empty view is undefined.
+  OM_CONSTEXPR const CharT &operator[](size_t pos) const
+  {
+    return pos < len ? str[pos]
+                     : (__ESBMC_assert(0, "string_view index out of range"),
+                        str[pos]);
+  }
   // [string.view.access]: at() throws out_of_range for pos >= size() (#8698).
   const CharT &at(size_t pos) const
   {
@@ -92,8 +99,19 @@ public:
       throw typename __sv_detail::dependent<out_of_range, CharT>::type();
     return str[pos];
   }
-  const CharT &front() const { return *str; }
-  const CharT &back() const { return str[len - 1]; }
+  OM_CONSTEXPR const CharT &front() const
+  {
+    return len != 0 ? *str
+                    : (__ESBMC_assert(0, "string_view::front on an empty view"),
+                       *str);
+  }
+  OM_CONSTEXPR const CharT &back() const
+  {
+    return len != 0
+             ? str[len - 1]
+             : (__ESBMC_assert(0, "string_view::back on an empty view"),
+                str[len - 1]);
+  }
   OM_CONSTEXPR const CharT *data() const noexcept { return str; }
 
   // Modifiers

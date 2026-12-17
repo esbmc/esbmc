@@ -207,6 +207,18 @@ ignored_dirs=(
   # so CPython exits non-zero although ESBMC verifies SUCCESSFUL.
   "reraise_handler_var_reassigned"
   "reraise_handler_var_shadowed"
+  # The scikit-learn model refuses fit, multiclass models, float classes_, an
+  # intercept_ array or a 2-D coef_ for LinearRegression, and comparing a
+  # prediction or taking its truth value, all of which scikit-learn supports.
+  "sklearn_fit_fail"
+  "sklearn_logistic_float_classes_fail"
+  "sklearn_linear_intercept_array_fail"
+  "sklearn_predict_array_eq_fail"
+  "sklearn_decision_function_truth_fail"
+  "sklearn_linear_coef_2d_fail"
+  # Under CPython the score's sign depends on the BLAS kernel's summation
+  # order, so the _fail half fails only on some libraries and CPUs.
+  "sklearn_logistic_order_fail"
 )
 
 # Prefixes for ESBMC-specific regression directories that are not suitable for
@@ -217,6 +229,25 @@ ignored_prefixes=(
   "harness_numpy_"
   "harness_torch_"
 )
+# Use virtual environment's python if activated
+# Otherwise, on macOS use Python 3.12 (matching build.sh which installs python@3.12)
+if [ -n "$VIRTUAL_ENV" ]; then
+  PYTHON_CMD="python"
+elif [[ "$OSTYPE" == "darwin"* ]] && command -v python3.12 &> /dev/null; then
+  PYTHON_CMD="python3.12"
+else
+  PYTHON_CMD="python3"
+fi
+
+# The scikit-learn model's tests run against scikit-learn where it is installed.
+if ! $PYTHON_CMD -c "import sklearn" > /dev/null 2>&1; then
+  ignored_prefixes+=("sklearn_")
+fi
+
+# The irep2_numpy_ tests import numpy, which the CI runtime does not install.
+if ! $PYTHON_CMD -c "import numpy" > /dev/null 2>&1; then
+  ignored_prefixes+=("irep2_numpy_")
+fi
 
 for dir in */; do
   # Remove trailing slash
@@ -275,16 +306,6 @@ for dir in */; do
 
   echo ">>> Testing $dir"
 
-  # Run the script and capture the exit code
-  # Use virtual environment's python if activated
-  # Otherwise, on macOS use Python 3.12 (matching build.sh which installs python@3.12)
-  if [ -n "$VIRTUAL_ENV" ]; then
-    PYTHON_CMD="python"
-  elif [[ "$OSTYPE" == "darwin"* ]] && command -v python3.12 &> /dev/null; then
-    PYTHON_CMD="python3.12"
-  else
-    PYTHON_CMD="python3"
-  fi
   runs=1
   # A random draw makes one CPython run a coin flip, so a _fail test must raise
   # in some run and any other test must exit 0 in all of them.

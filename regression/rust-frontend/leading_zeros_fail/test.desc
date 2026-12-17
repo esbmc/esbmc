@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: x\.leading_zeros\(\) < 32
+^VERIFICATION FAILED$

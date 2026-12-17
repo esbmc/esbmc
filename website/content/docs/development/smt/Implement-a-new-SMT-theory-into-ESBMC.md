@@ -44,8 +44,9 @@ The relevant pieces live under `src/solvers/smt/`:
   `smt_byteops.cpp`, `smt_bitcast.cpp`, `smt_fp_conv.cpp`, …) to pick Int/Real
   builders over bit-vector ones.
 - **Backends** — each solver implements the new virtuals natively, or rejects the
-  theory. Z3 implements `mk_smt_int`/`mk_smt_real`; bit-vector-only backends
-  (Bitwuzla, Boolector) `abort()` with "does not support integer encoding mode".
+  theory. Z3, CVC4, CVC5, Yices and MathSAT implement `mk_smt_int`/`mk_smt_real`;
+  bit-vector-only backends (Bitwuzla, Boolector) log "does not support integer
+  encoding mode" and abort.
 - **Capability guard** — `create_solver`/`pick_solver` in `solve.cpp` reject
   `--ir`/`--ir-ieee` for bit-vector-only solvers with a clean `exit(1)` instead of
   letting the backend abort at construction.
@@ -59,7 +60,8 @@ Use these touch points as a checklist when adding a comparable theory. Each is
 named by file/identifier; grep to locate the current line.
 
 1. **Define the user-facing option.** `src/esbmc/options.cpp` declares `--ir` and
-   `--ir-ieee`; both set the internal `int-encoding` option.
+   `--ir-ieee`; `src/esbmc/parseoptions/command_line_options.cpp` maps both to
+   the internal `int-encoding` option (and `--ir-ieee` also to `ir-ieee`).
 
 2. **Plumb the option into the converter.** `smt_solver_baset` reads it once in
    its constructor: `int_encoding = options.get_bool_option("int-encoding")`
@@ -74,18 +76,25 @@ named by file/identifier; grep to locate the current line.
    backend that has not implemented them fails loudly rather than silently
    miscompiling.
 
-5. **Dispatch the encoding.** In the SMT conversion (`smt_conv.cpp` and the
-   per-operation files under `src/solvers/smt/`), branch on `int_encoding` to emit
-   Int/Real builders instead of the bit-vector ones.
+5. **Dispatch the encoding.** In the SMT conversion (`convert_ast` in
+   `smt_solver.cpp` and the per-operation files under `src/solvers/smt/`), branch
+   on `int_encoding` to emit Int/Real builders instead of the bit-vector ones.
+   `smt_conv.cpp` only holds the `smt_convt` facade. Encoding state that belongs
+   to one mode can live in its own class: `--ir-ieee`'s rounding enclosures and
+   its NaN, signed-zero and infinity tracking are in `ir_ieee_convt`
+   (`src/solvers/smt/fp/ir_ieee_conv.{h,cpp}`), which `smt_solver_baset` calls
+   through its `ir_ieee_api` member.
 
 6. **Implement per backend.** Native support: `z3_convt::mk_smt_int` /
    `mk_smt_real` in `z3_conv.cpp`. No support: the BV-only pattern in
    `bitwuzla_conv.cpp` / `boolector_conv.cpp`, which logs and `abort()`s — and is
    pre-empted by the `solve.cpp` capability guard (step 7).
 
-7. **Guard incompatible solvers.** Add the new mode to the rejection check in
-   `solve.cpp` (the same place that already refuses `--ir` for Bitwuzla/Boolector),
-   so an unsupported `--mytheory --bitwuzla` exits cleanly with a clear message.
+7. **Guard incompatible solvers.** Add the new mode to the rejection checks:
+   `pick_solver` in `solve.cpp` refuses `--ir` for a bit-vector-only solver it
+   selects, and `command_line_options.cpp` refuses an explicit `--bitwuzla` or
+   `--boolector`, so an unsupported `--mytheory --bitwuzla` exits cleanly with a
+   clear message.
 
 8. **Emit the right SMT-LIB logic.** Extend the logic selection in
    `smtlib_conv.cpp` so the textual backend declares the correct `(set-logic …)`.
@@ -119,10 +128,13 @@ named by file/identifier; grep to locate the current line.
 - **Mode flags are viral.** `int_encoding` is read in many `src/solvers/smt/*.cpp`
   files; a new flag-gated theory will likely touch the same set. Keep the branch
   logic in the shared `smt/` layer, not copied into each backend.
-- **Over-approximation is a soundness commitment.** Integer/real mode trades
-  bit-precise wraparound for unbounded Int/Real (faster, over-approximating).
-  Document precisely what your theory approximates, and which checks become
-  unsound under it.
+- **An approximation is a soundness commitment.** Integer/real mode trades
+  bit-precise wraparound for unbounded Int/Real. That is not an
+  over-approximation of C: a property that fails only through wrap-around or
+  floating-point rounding is reported as holding (see
+  [Integer and real encodings](/docs/theory/smt-formula-generation#ir)). Document
+  precisely what your theory approximates, and which checks become unsound
+  under it.
 - **Addressing-sensitive theories need the pointer model.** Skipping
   `dereference.cpp` for a theory that changes integer/pointer representation
   produces subtle, hard-to-diagnose failures.

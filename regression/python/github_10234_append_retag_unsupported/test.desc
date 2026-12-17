@@ -1,0 +1,5 @@
+CORE
+main.py
+--multi-property
+^VERIFICATION FAILED$
+FAILED .* line +11 +Unsupported: a list element whose type is not the one inferred for it
