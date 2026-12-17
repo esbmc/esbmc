@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 4 function .*
+  unsafe precondition\(s\) violated: ptr::offset_from_unsigned requires \`self >= origin\`
+^VERIFICATION FAILED$
