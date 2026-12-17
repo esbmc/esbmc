@@ -115,6 +115,7 @@ limitations.
 | `ptr::read_unaligned` and `ptr::write_unaligned` (also `<*const T>::read_unaligned`, `<*mut T>::write_unaligned`) called from the crate's `unsafe` code, on integer pointees of 8 to 128 bits | lowered at the call site: `size_of::<T>()` little-endian `u8` dereferences of the pointer cast to `*u8`, combined with `|` and `<<` for a read and stored from `>>` shifts for a write | supported (this PR) | `unsafe_unaligned_*`, `unsafe_read_unaligned_*`, `unsafe_write_unaligned_*` | symex checks each byte access for dangling and out of bounds; no alignment is required (Rust reference, `ptr::read_unaligned` safety: `src` valid for reads of `size_of::<T>()` bytes). Other pointee types stay rejected (core's body builds a `MaybeUninit` union). Initialisation of the bytes is not checked. |
 | `Atomic*::from_ptr` (`AtomicBool`, `AtomicPtr<T>` and the integer atomics) called from the crate's `unsafe` code | core's own body, `&*ptr.cast()`; the reference it makes from a raw pointer is preceded by a read of the pointee (`deref_check`, see the reference through a raw pointer row), so symex checks it as an access | supported (this PR) | `unsafe_atomic_from_ptr_*` | rustc's null and alignment checks are built into the user's crate only, so without that read a misaligned or out-of-bounds pointer passed to `from_ptr` and never used verified; the same read now applies to every raw-pointer reborrow in core's MIR (no other fixture changed). Valid for the pointee's whole size, not for the lifetime `'a`, so a pointer that dangles later is not caught; data races and mixed atomic and non-atomic access are not modelled (single thread) |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
+| `mem::size_of_val` and `align_of_val` of a sized pointee | the layout size or alignment as a `usize` constant | supported (this PR) | `size_of_val_pass`, `size_of_val_padding_fail`, `unsupported_size_of_val_slice` | `size_of_val` and `align_of_val` are the `size_of_val`/`min_align_of_val` intrinsics; the driver reads the layout from rustc, so padding is counted (`{u8, u32}` is 8, not 5); an unsized pointee (slice, `str`, `dyn`) stays rejected as `unsupported Rust call` |
 
 ## Kani suite
 
@@ -2183,3 +2184,44 @@ exact result) 18, `core::num::f32` `powi`/`powf` 3, `mem` calls 3
 coroutines, `Rc`, `RefCell`) about 30, `*const dyn` 4, `fmt` derive 2,
 foreign items 3. Next candidates: `Box<dyn FnOnce>`/`Box<dyn Debug>` locals,
 `mem::discriminant`.
+
+## `size_of_val` increment
+
+The `size_of_val` and `align_of_val` intrinsics, reached through
+`mem::size_of_val` and `mem::align_of_val`, lower to a `usize` constant taken
+from rustc's layout of the sized pointee (`Op::Use` of a constant; no C++ or
+irep2 change). The pointer argument is not read. Previously core's
+`mem::size_of_val` stopped at `unsupported Rust call`.
+
+- Fixtures: 3 new. 526/526 Rust fixtures pass under Z3 (master: 523/523).
+  Bitwuzla not run: it is not built in this environment (CaDiCaL download
+  refused by the proxy), so the two-solver gate is open.
+- GOTO (`size_of_val_padding_fail`): `rust::std::mem::size_of_val::<Padded>`
+  assigns `_0=8` and the caller compares `_4 == 5`; the assertion is present.
+- Native oracle: 2/2 agree (the passing fixture exhaustively; the failing one
+  panics at line 11 with ESBMC's message). Kani 0.68.0: 2/2 agree (SUCCESSFUL,
+  and FAILED at line 11).
+- Mutation (copy of `driver.rs`, rebuilt, restored): adding 1 to the size
+  fails `size_of_val_pass`.
+- Complexity gate: no increase. Coverage unmeasured (no
+  `-DENABLE_COVERAGE=On` build); the change is Rust code in `driver.rs`.
+
+Kani suite (`oracle/adapt_kani.py`, Kani `4343409`, 791 harnesses, 317
+dropped), Z3, 30 s, master `92d1ce2cc` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 208 (26.3%) | 211 (26.7%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) |
+| rejected by the frontend | 126 (15.9%) | 123 (15.5%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gain: `Enum/discriminant_128bits`, `Enum/niche_many_variants`,
+`Enum/niche_variants_with_data`. `Projection/slice_slice_projection`
+(`size_of_val` of a slice) stays rejected. Master's 126 frontend rejections
+by diagnostic: `unsupported Rust call` 51 (float `sin`/`cos`/`exp`/`log` 18,
+`String`/`Vec`/`Path` constructors, `format_args` macros 5), `local type` 28,
+`expression` 12, `constant` 10 (extern and thread-local statics), `unsafe
+call` 7, `unsize coercion` 6, `transmute in the crate` 6, polymorphic
+recursion 2.
