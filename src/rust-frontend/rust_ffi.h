@@ -150,7 +150,10 @@ enum class rust_opt : uint32_t
   write_unaligned = 78,
   // ref of a raw-pointer place in core: the place is read once first, so symex
   // checks the pointee as rustc does in the user's crate.
-  ref_checked = 79
+  ref_checked = 79,
+  // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
+  // as the float. A NaN's bits are any NaN pattern.
+  float_bits = 82
 };
 
 template <typename T>

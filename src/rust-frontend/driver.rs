@@ -153,6 +153,7 @@ enum Op {
     ReadUnaligned = 77,
     WriteUnaligned = 78,
     RefChecked = 79,
+    FloatBits = 82,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2013,6 +2014,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         == ty::Uint(ty::UintTy::U32) =>
             {
                 s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // `to_bits` and `from_bits`: a float and the unsigned integer of
+            // its width.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
+                        | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
+                        | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
+                        | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
+                ) =>
+            {
+                s.op = Op::FloatBits;
                 s.lhs = self.operand(o)?;
             }
             // `[T; N] == [U; N]` transmutes `&[U; N]` to `&[T; N]`, a copy
