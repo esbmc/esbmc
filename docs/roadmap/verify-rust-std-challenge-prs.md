@@ -509,7 +509,69 @@ these harnesses are evidence, not a submission. The wrapper pattern the module
 uses (a `#[requires]`/`#[ensures]` wrapper per body-less intrinsic) is not
 replicated here.
 
+### Challenge 6 (NonNull): harnesses measured
+
+Measured 2026-12-17 on ESBMC master `066b5d7538` and this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc main.rs`
+(Bitwuzla 0.9.0) and `esbmc --z3 main.rs`, 120 s each. Challenge 6 is resolved
+upstream (#53); its 48 functions include unstable ones. `scripts/vrs/ch6_harnesses.py`
+writes 198 crates for the stable ones: 33 operations over `NonNull<T>` with `T`
+in `u8`, `u32`, `u64` (the pointee is an 8-element array, the index is
+nondeterministic and, in a pass crate, assumed to satisfy the precondition),
+and `slice_from_raw_parts`, `len`, `is_empty` on `NonNull<[T]>`. A `_fail`
+crate violates the documented precondition (null, out of bounds, overlap, a
+dangling pointee). The copy functions use a concrete count and offsets: a
+symbolic count over one buffer does not finish in 100 s (`ptr::copy` shows the
+same). CBMC was not run; "expected" is the contract's verdict. These are not
+Kani's `proof_for_contract` harnesses. Native check: the 114 pass crates run 149
+seeded inputs each without a panic; Miri confirms the three new `_fail`
+fixtures as UB.
+
+| Result | Master | This PR (both solvers, identical) |
+|---|---|---|
+| expected verdict | 69 of 198 (34.8%) | 108 of 198 (54.5%) |
+| rejected | 109 | 66 |
+| wrong verdict | 15 | 18 |
+| timeout | 5 | 6 |
+
+Stopping construct per family (crates, `T` over three types, pass and `_fail`):
+
+| Family | Crates | Result with this PR | First stop |
+|---|---|---|---|
+| `as_ptr`, `cast`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `is_aligned`, `add`, `sub`, `offset`, `offset_from`, `slice_from_raw_parts`, `len`, `is_empty`, `new_unchecked`; `read`, `write`, `as_ref`, `as_mut` (pass); `write_unaligned` (`_fail`) | 84 | as expected | `ptr as usize` (21 crates, fixed here) |
+| `copy_to`, `copy_from`, `copy_to_nonoverlapping`, `copy_from_nonoverlapping` | 24 | as expected, 0.1 s | `unsupported Rust unsafe call` (fixed here) |
+| `swap`, `replace`, `read_volatile`, `write_volatile`, `drop_in_place`, `offset_from_unsigned` | 36 | rejected | `unsupported Rust unsafe call` (not admitted by name) |
+| `new`, `new_unchecked` (`_fail`) | 9 | rejected | `ptr::null_mut()` constant (`unsupported Rust constant at no-location`) |
+| `addr`, `map_addr`, `with_addr` | 9 | rejected | `NonZero::new` at `nonzero.rs:407` (transmute of a pointer) |
+| `read_unaligned` | 6 | rejected | `unsupported Rust aggregate` at `maybe_uninit.rs:430` |
+| `align_offset` | 6 | rejected | `unsupported Rust call` at `ptr/mod.rs:2309` |
+| `write_bytes` | 6 | timeout | symbolic count over a buffer |
+| `read`, `write`, `as_ref`, `as_mut` `_fail` (dereference of `NonNull::dangling()`) | 12 | SUCCESSFUL, expected FAILED | esbmc#12313 |
+| `dangling` pass (address equals the alignment) | 3 | FAILED | esbmc#12313 (the pointer is a temporary, not the alignment) |
+| `write_unaligned` pass | 3 | FAILED | `copy_nonoverlapping is not modelled` (core's body; a fail-closed false alarm) |
+
+No wrong verdict hides a false proof except the 12 dangling ones, filed as
+esbmc#12313 (Miri confirms UB). The `as_ref`/`as_mut` pass crates still hold. Not
+covered: the unstable functions (`as_uninit_*`, `as_non_null_ptr`, `from_raw_parts`,
+`to_raw_parts`, `get_unchecked_mut`, `is_aligned_to`, `as_mut_ptr`), fat pointers,
+`*mut`-only contracts, Kani's contracts as such.
+
+**What this PR changes in the frontend.** `ptr as usize` of a thin raw pointer
+(`PointerExposeProvenance`; before, only a transmute was lowered), and
+`copy_to`, `copy_from`, `copy_to_nonoverlapping`, `copy_from_nonoverlapping` on a
+raw pointer or `NonNull`, lowered at the call site as `ptr::copy` and
+`ptr::copy_nonoverlapping` are. 9 fixtures: 581 of 581 `rust-frontend`
+fixtures pass under Bitwuzla and `--z3`; unit tests 973 of 973.
+
+**What a submission would need.** Challenge 6 is resolved upstream; these
+harnesses are evidence about the native frontend, not a submission.
+
 ### Next increment by the ranking
+
+-1. Ch6 stopping constructs left after esbmc#12310, by crates: `ptr::swap`, `replace`,
+   `read_volatile`, `write_volatile`, `drop_in_place`, `offset_from_unsigned` admitted in
+   the crate's unsafe code (36); the `ptr::null_mut()` constant (9); `NonZero::new` for
+   `addr`/`with_addr`/`map_addr` (9); esbmc#12313 (12 wrong verdicts).
 
 0. Ch2 stopping constructs left after this PR: `dyn` pointees for `size_of_val`
    and `align_of_val` (6 crates), the `vtable_size` and `vtable_align` intrinsics
@@ -529,6 +591,7 @@ replicated here.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12310 | `vrs/ch6-nonnull-harnesses` | this PR: Ch6 measurement (198 crates; 69 to 108 with the expected verdict), `ptr as usize`, `copy_to`/`copy_from` and the `_nonoverlapping` forms, 9 fixtures; esbmc#12313 filed (`NonNull::dangling()` is a valid object) |
 | esbmc#12279 | `vrs/unsafe-read-unaligned` | this PR: `ptr::read_unaligned`/`write_unaligned` on integer pointees in the crate's unsafe code (byte-wise, bounds and dangling checked by symex; Ch2, Ch3, Ch13 use them), 5 `unsafe_*unaligned*` fixtures. 528 of 528 `rust-frontend` fixtures and 964 of 964 unit tests pass under Z3 (Linux x86_64; the default solver resolved to Z3 because Bitwuzla is not built here: CaDiCaL download from github.com returns HTTP 403). Miri agrees on all 5; the native oracle agrees on the two value fixtures and cannot replay the UB ones (as for `unsafe_write_bytes_*`). Mutations: reversed byte order fails 2, reading one byte fails 2. |
 | esbmc#12244 | `vrs/unsafe-write-bytes` | this PR: `ptr::write_bytes` called from the crate's unsafe code, and the intrinsic for integer pointees of 8 to 128 bits (before, only 8-bit ones; Ch2, Ch3, Ch13 use it). 6 `unsafe_write_bytes_*` fixtures; `rust-frontend` suite 479 of 479 and unit tests 964 of 964 under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403). Mutation (byte not repeated) fails 3 fixtures. Kani 0.68.0 agrees except on a symbolic count (its symbolic-size memset model: concrete counts agree). No challenge harness re-measured: feature increment |
 | esbmc#12238 | `vrs/ptr-copy` | this PR: `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site: a backward element loop when the ranges share an object and the destination is above the source, else forward; each element is a `dereference2t`, so symex checks null, dangling, bounds and alignment. 9 `unsafe_copy_*` fixtures, all pass under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403; the `rust-frontend` suite is 471 of 471 under Z3 with them). Native oracle agrees on `unsafe_copy_pass` (10067 runs) and the two direction fixtures; the other `_fail` fixtures are UB natively (no panic except align). Kani 0.68.0 agrees on the concrete-count overlap block of `unsafe_copy_pass` and on the two direction fixtures, and fails each other `_fail` fixture at its own precondition check (verdict agrees, message differs). Kani reports FAILED on the symbolic-count block (counterexample n=1, value 2^31): that holds natively and under ESBMC, and Kani fails the same way for `copy_nonoverlapping`, so it is Kani's symbolic-size memmove model, not the fixture. No Ch2/3/13 harness was re-measured: this is a feature increment |
