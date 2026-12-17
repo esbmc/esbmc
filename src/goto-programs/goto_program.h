@@ -55,6 +55,11 @@ typedef enum
 
 std::ostream &operator<<(std::ostream &, goto_program_instruction_typet);
 
+/// Comment on the GOTO and SKIP that bracket a loop invariant operand's side
+/// effects, which run only when the operand is evaluated (#12290).
+inline constexpr const char *guarded_effects_marker =
+  "loop invariant guarded side effects";
+
 /*! \brief A generic container class for a control flow graph
            for one function, in the form of a goto-program
     \ingroup gr_goto_programs
