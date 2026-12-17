@@ -244,6 +244,11 @@ if ! $PYTHON_CMD -c "import sklearn" > /dev/null 2>&1; then
   ignored_prefixes+=("sklearn_")
 fi
 
+# The irep2_numpy_ tests import numpy, which the CI runtime does not install.
+if ! $PYTHON_CMD -c "import numpy" > /dev/null 2>&1; then
+  ignored_prefixes+=("irep2_numpy_")
+fi
+
 for dir in */; do
   # Remove trailing slash
   dir="${dir%/}"
