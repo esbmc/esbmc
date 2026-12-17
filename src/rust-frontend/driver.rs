@@ -3573,6 +3573,11 @@ fn lower<'tcx>(
                             | "offset_from_unsigned"
                             | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
+                    && !(tcx.item_name(id).as_str() == "drop_in_place"
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && args.first().is_some_and(|p| {
+                            thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
+                        }))
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
@@ -3974,6 +3979,61 @@ fn lower<'tcx>(
                             },
                         });
                         t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's
+                    // `unsafe` code: the pointee must be valid for reads and writes and
+                    // aligned, so it is read and written back through checked
+                    // dereferences; drop glue, if any, then runs on it.
+                    ("core", _, [pointer], Some(target))
+                        if ctx.user_unsafe
+                            && tcx.item_name(id).as_str() == "drop_in_place"
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map()) =>
+                    {
+                        let span = term.source_info.span;
+                        let pointer_ty = pointer.node.ty(&body.local_decls, tcx);
+                        let pointee = thin_pointee(tcx, pointer_ty)
+                            .ok_or_else(|| "drop_in_place of a non-pointer".to_string())?;
+                        let scratch = ctx
+                            .temp(pointee, 0)
+                            .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                        let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                        if !pointer_ty.is_raw_ptr() {
+                            projection.push(Projection::Field(0));
+                        }
+                        projection.push(Projection::Deref);
+                        let place = ctx.slot(local, projection);
+                        let raw = ctx.raw_pointer(&pointer.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: ctx.slot(scratch, vec![]),
+                            lhs: place.clone(),
+                            ..Default::default()
+                        });
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: place,
+                            lhs: ctx.slot(scratch, vec![]),
+                            ..Default::default()
+                        });
+                        let glue = ty::Instance::resolve_drop_in_place(tcx, pointee);
+                        if matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_))) {
+                            let unit = ctx
+                                .temp(tcx.types.unit, 0)
+                                .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                            call_args.push(raw);
+                            t.op = Op::Call;
+                            t.dst = ctx.slot(unit, vec![]);
+                            t.callee = ctx.function_index(glue, span)?;
+                        } else {
+                            t.op = Op::Goto;
+                        }
                         t.target = target.as_usize();
                     }
                     // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
