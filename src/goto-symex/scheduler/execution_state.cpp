@@ -2652,6 +2652,7 @@ bool execution_statet::heap_mutex_parts(
   value_setst::valuest objects;
   cur_state->value_set.get_value_set(ptr, objects);
   const type2tc &type = to_pointer_type(mutex->type).subtype;
+  const type2tc offset_type = get_int_type(config.ansi_c.address_width);
   for (const expr2tc &object : objects)
   {
     if (!is_object_descriptor2t(object))
@@ -2665,7 +2666,9 @@ bool execution_statet::heap_mutex_parts(
     const expr2tc base = symbol2tc(d.object->type, heap);
     expr2tc cond = and2tc(
       same_object2tc(mutex, address_of2tc(base->type, base)),
-      equality2tc(pointer_offset2tc(d.offset->type, mutex), d.offset));
+      equality2tc(
+        pointer_offset2tc(offset_type, mutex),
+        typecast2tc(offset_type, d.offset)));
     cur_state->rename(cond);
     simplify(cond);
     parts.emplace_back(
