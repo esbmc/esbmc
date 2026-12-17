@@ -1417,7 +1417,11 @@ bool goto_convertt::has_sideeffect(const expr2tc &expr)
 /// nested && at once and silently dropped its leading conjuncts (#6298).
 /// Recursing so remove_sideeffects() only ever sees a leaf keeps every conjunct
 /// and still snapshots __ESBMC_old() unconditionally at function entry.
-void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
+void goto_convertt::flatten_contract_clause(
+  exprt &clause,
+  goto_programt &dest,
+  const exprt &skip_if,
+  bool guard_effects)
 {
   // Look through an implicit typecast Clang inserts around a boolean && / ||.
   exprt *inner = &clause;
@@ -1426,26 +1430,68 @@ void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
     (inner->op0().is_and() || inner->op0().id() == "or"))
     inner = &inner->op0();
 
-  if (inner->is_and())
+  const bool is_and = inner->is_and();
+  if (is_and || inner->id() == "or")
   {
     exprt::operandst parts;
-    collect_and_conjuncts(*inner, parts);
+    if (is_and)
+      collect_and_conjuncts(*inner, parts);
+    else
+      collect_or_disjuncts(*inner, parts);
+
+    // A later operand is evaluated only if no earlier one short-circuited.
+    exprt skip = skip_if;
     for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_and_chain(parts, 0);
-    return;
-  }
-  if (inner->id() == "or")
-  {
-    exprt::operandst parts;
-    collect_or_disjuncts(*inner, parts);
-    for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_or_chain(parts, 0);
+    {
+      flatten_contract_clause(p, dest, skip, guard_effects);
+      exprt cond = p.type().is_bool() ? p : typecast_exprt(p, bool_type());
+      if (is_and)
+      {
+        exprt negated("not", bool_type());
+        negated.copy_to_operands(cond);
+        cond = negated;
+      }
+      if (skip.is_nil())
+        skip = cond;
+      else
+      {
+        exprt either("or", bool_type());
+        either.copy_to_operands(skip, cond);
+        skip = either;
+      }
+    }
+    clause = is_and ? rebuild_and_chain(parts, 0) : rebuild_or_chain(parts, 0);
     return;
   }
 
-  remove_sideeffects(clause, dest);
+  if (!guard_effects || skip_if.is_nil())
+  {
+    remove_sideeffects(clause, dest);
+    return;
+  }
+
+  // Run the operand's side effects only when it is evaluated, so a callee's
+  // own checks do not fire on a state its guard excludes (#12290). The
+  // declarations stay outside the branch.
+  goto_programt effects;
+  remove_sideeffects(clause, effects);
+  if (effects.instructions.empty())
+    return;
+
+  goto_programt body;
+  for (auto &i : effects.instructions)
+    if (i.is_decl())
+      dest.add_instruction(i);
+    else
+      body.add_instruction(i);
+
+  goto_programt::targett jump = dest.add_instruction(GOTO);
+  migrate_expr(skip_if, jump->guard);
+  jump->location.comment(guarded_effects_marker);
+  dest.destructive_append(body);
+  goto_programt::targett end = dest.add_instruction(SKIP);
+  end->location.comment(guarded_effects_marker);
+  jump->targets.push_back(end);
 }
 
 /// Lower a value-discarding `A && B` as `if (A) B;`, `A || B` as `if (!A) B;`.
@@ -1807,7 +1853,7 @@ void goto_convertt::remove_sideeffects(
           // pre-loop temporary.
           if (inner.is_and() || inner.id() == "or")
           {
-            flatten_contract_clause(args.front(), dest);
+            flatten_contract_clause(args.front(), dest, nil_exprt(), true);
             remove_function_call(expr, dest, result_is_used);
             return;
           }
