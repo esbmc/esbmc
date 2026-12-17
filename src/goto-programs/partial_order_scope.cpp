@@ -193,17 +193,6 @@ std::string scheduler_state_name(const symbol2t &sym)
   return counters.count(bare) != 0 ? bare : "";
 }
 
-bool is_mutex_type(const type2tc &t)
-{
-  const std::string name =
-    is_struct_type(t)  ? to_struct_type(t).name.as_string()
-    : is_union_type(t) ? to_union_type(t).name.as_string()
-                       : "";
-  return name.find("pthread_mutex_t") != std::string::npos ||
-         name.find("pthread_spinlock_t") != std::string::npos ||
-         name.find("pthread_rwlock_t") != std::string::npos;
-}
-
 bool is_null(const expr2tc &e)
 {
   const expr2tc v = strip_typecasts(e);
@@ -587,7 +576,8 @@ private:
       const expr2tc obj = root_of_part(to_address_of2t(arg).ptr_obj);
       if (is_symbol2t(obj) && shared_locals.count(to_symbol2t(obj).thename))
         return true;
-      return is_shared_address(arg);
+      // A part of a pointer's target: symex checks the targets at the spawn.
+      return is_dereference2t(obj) || is_shared_address(arg);
     }
     return is_pointer_type(arg->type) || !has_pointer(arg);
   }
@@ -742,6 +732,17 @@ private:
   }
 };
 } // namespace
+
+bool is_mutex_type(const type2tc &t)
+{
+  const std::string name =
+    is_struct_type(t)  ? to_struct_type(t).name.as_string()
+    : is_union_type(t) ? to_union_type(t).name.as_string()
+                       : "";
+  return name.find("pthread_mutex_t") != std::string::npos ||
+         name.find("pthread_spinlock_t") != std::string::npos ||
+         name.find("pthread_rwlock_t") != std::string::npos;
+}
 
 bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
 {

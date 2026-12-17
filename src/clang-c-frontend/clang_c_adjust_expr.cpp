@@ -1584,10 +1584,14 @@ void clang_c_adjust::adjust_function_call_arguments(
   // conversion that loses which lvalue it was: adjust_address_of rewrites `&a`
   // to `&a[0]`, after which the clause is indistinguishable from one that
   // named the first element, and the frame silently shrinks to it (#7010).
-  // Keep the pointer-to-array `&a` C already gave us for these callees alone.
+  // `__ESBMC_old(a)` hits the same rewrite through its `&(x)` and would
+  // snapshot `a[0]` alone. Keep the pointer-to-array `&a` C already gave us
+  // for these callees alone.
   const bool keeps_array_lvalues =
-    f_op.is_symbol() && (f_op.identifier() == "c:@F@__ESBMC_assigns_impl" ||
-                         f_op.identifier() == "c:@F@__ESBMC_loop_assigns_impl");
+    f_op.is_symbol() &&
+    (f_op.identifier() == "c:@F@__ESBMC_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_loop_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_old_raw");
 
   for (unsigned i = 0; i < arguments.size(); i++)
   {

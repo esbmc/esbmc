@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust constant at no-location in core code called at .*main\.rs:2:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

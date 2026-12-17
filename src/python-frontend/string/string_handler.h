@@ -137,6 +137,11 @@ public:
     const exprt &length,
     int buffer_size,
     const locationt &location);
+  void assume_printable_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
 
   /**
    * @brief Extract string content from array operands
