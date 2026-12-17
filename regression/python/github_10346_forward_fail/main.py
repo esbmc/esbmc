@@ -1,4 +1,4 @@
-# Issue #10346: **kwargs forwarded from a subclass constructor
+# Issue #10346: **kwargs forwarded from two subclasses to one base
 class Base:
 
     def __init__(self, **kwargs):
@@ -12,6 +12,15 @@ class Child(Base):
         self.b = kwargs.get("b", 2)
 
 
+class Other(Base):
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.b = kwargs.get("b", 2)
+
+
 c = Child(b=5)
-assert c.a == 1
-assert c.b == 2
+assert c.a == 1 and c.b == 5
+d = Other(a=7)
+assert d.a == 7
+assert d.b == 5
