@@ -4,6 +4,7 @@
 #include <util/arith/ieee_float.h>
 #include <util/arith/mp_arith.h>
 #include <util/expr/type_byte_size.h>
+#include <util/irep/pad_names.h>
 #include <util/symtab/context.h>
 
 #include <rust-frontend/rust_ffi.h>
@@ -45,6 +46,81 @@ std::string
 local_id(const std::string &function, size_t local, const std::string &name)
 {
   return function + "::" + std::to_string(local) + "@" + name;
+}
+
+// Natural alignment in bytes of a lowered type, as alignment() in
+// type_byte_size.cpp gives it for the same types.
+BigInt alignment_of(const type2tc &type)
+{
+  if (is_array_type(type))
+    return alignment_of(to_array_type(type).subtype);
+  if (is_struct_type(type))
+  {
+    const struct_type2t &object = to_struct_type(type);
+    BigInt result = 1;
+    for (size_t i = 0; i < object.members.size(); ++i)
+      if (!is_padding_name(object.member_names[i].as_string()))
+        result = std::max(result, alignment_of(object.members[i]));
+    return result;
+  }
+  return is_scalar_type(type) ? access_alignment(type_byte_size(type))
+                              : BigInt(1);
+}
+
+// type_byte_size() sums member sizes, so a struct whose fields differ in
+// alignment gets explicit padding members, as the C frontend does: each field
+// at a multiple of its alignment and the size a multiple of the struct's.
+// Without them an array element or a field sits at an offset that the
+// alignment check of a pointer to it rejects (esbmc#12227).
+type2tc padded_struct(
+  const std::vector<type2tc> &fields,
+  const std::vector<irep_idt> &field_names,
+  const std::string &tag)
+{
+  std::vector<type2tc> members;
+  std::vector<irep_idt> names;
+  uint64_t offset = 0;
+  uint64_t struct_alignment = 1;
+  const auto pad_to = [&](uint64_t alignment) {
+    const uint64_t gap = (alignment - offset % alignment) % alignment;
+    if (!gap)
+      return;
+    members.push_back(array_type2tc(
+      unsignedbv_type2tc(8),
+      constant_int2tc(size_type2(), BigInt(gap)),
+      false));
+    names.emplace_back(std::string(pad_prefix) + std::to_string(names.size()));
+    offset += gap;
+  };
+  for (size_t i = 0; i < fields.size(); ++i)
+  {
+    const uint64_t alignment = alignment_of(fields[i]).to_uint64();
+    struct_alignment = std::max(struct_alignment, alignment);
+    pad_to(alignment);
+    members.push_back(fields[i]);
+    names.push_back(field_names[i]);
+    offset += type_byte_size(fields[i]).to_uint64();
+  }
+  pad_to(struct_alignment);
+  return struct_type2tc(members, names, names, tag);
+}
+
+// A value of a struct type from padded_struct(), given the fields' values.
+expr2tc padded_value(const type2tc &type, const std::vector<expr2tc> &fields)
+{
+  const struct_type2t &object = to_struct_type(type);
+  std::vector<expr2tc> members;
+  size_t next = 0;
+  for (size_t i = 0; i < object.members.size(); ++i)
+  {
+    if (is_padding_name(object.member_names[i].as_string()))
+      members.push_back(gen_zero(object.members[i]));
+    else if (next < fields.size())
+      members.push_back(fields[next++]);
+  }
+  if (next != fields.size())
+    invalid("struct value does not match the type");
+  return constant_struct2tc(type, members);
 }
 
 bool is_signed(rust_typet kind)
@@ -563,8 +639,7 @@ void convertert::declare_types()
       members.push_back(types[index(info.fields.data[j], i)]);
       names.push_back(text(info.field_names.data[j]));
     }
-    types.push_back(
-      struct_type2tc(members, names, names, "tag-" + text(info.name)));
+    types.push_back(padded_struct(members, names, "tag-" + text(info.name)));
   }
 }
 
@@ -745,7 +820,7 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
   }
   if (array)
     return constant_array2tc(types[type], members);
-  return constant_struct2tc(types[type], members);
+  return padded_value(types[type], members);
 }
 
 // `intrinsics::aggregate_raw_ptr`: a slice pointer from its data pointer and
@@ -787,7 +862,7 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
     members.push_back(
       i == active ? aggregate(value, field) : gen_zero(types[field]));
   }
-  return constant_struct2tc(types[type], members);
+  return padded_value(types[type], members);
 }
 
 // MIR's three-way comparison yields core::cmp::Ordering, whose variants are
@@ -820,7 +895,7 @@ expr2tc convertert::compare(const rust_statementt &value, size_t type) const
     lessthan2tc(lhs, rhs),
     tag(0),
     if2tc(t, equality2tc(lhs, rhs), tag(1), tag(2)));
-  return constant_struct2tc(types[type], members);
+  return padded_value(types[type], members);
 }
 
 // The bytes of plain integer data in memory order. The host is little-endian,
@@ -846,8 +921,9 @@ void convertert::bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes)
   {
     const struct_type2t &object = to_struct_type(t);
     for (size_t i = 0; i < object.members.size(); ++i)
-      bytes_of(
-        member2tc(object.members[i], value, object.member_names[i]), bytes);
+      if (!is_padding_name(object.member_names[i].as_string()))
+        bytes_of(
+          member2tc(object.members[i], value, object.member_names[i]), bytes);
     return;
   }
   if (!is_bv_type(t) || t->get_width() % 8 != 0)
@@ -877,7 +953,7 @@ expr2tc convertert::from_bytes(
       members.push_back(
         from_bytes(array ? info.pointee : info.fields.data[i], bytes, next));
     return array ? constant_array2tc(types[type], members)
-                 : constant_struct2tc(types[type], members);
+                 : padded_value(types[type], members);
   }
   if (!is_integer(info.kind) || info.kind == rust_typet::char_)
     invalid("transmute of data that is not plain integers");
