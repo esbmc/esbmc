@@ -1278,6 +1278,8 @@ rust_opt wrapping(rust_opt op)
   case rust_opt::checked_mul:
   case rust_opt::unchecked_mul:
     return rust_opt::mul;
+  case rust_opt::ref_checked:
+    return rust_opt::ref;
   default:
     return op;
   }
@@ -1390,6 +1392,9 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assert2tc(valid_char(rhs), check));
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
+    break;
+  case rust_opt::ref_checked:
+    body.push_back(code_expression2tc(operand(object.lhs).first, loc));
     break;
   case rust_opt::ctlz_nonzero:
   case rust_opt::cttz_nonzero:

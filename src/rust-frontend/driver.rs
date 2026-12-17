@@ -150,6 +150,7 @@ enum Op {
     CopyOverlapping = 74,
     Cttz = 75,
     CttzNonzero = 76,
+    RefChecked = 77,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2451,6 +2452,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
+                // rustc's pointer checks are built into the user's crate, not
+                // into core's MIR, so a reference core makes from a raw pointer
+                // is read once to check the pointee (`AtomicU8::from_ptr`).
+                let sized = p
+                    .ty(&self.body.local_decls, self.tcx)
+                    .ty
+                    .is_sized(self.tcx, ty::TypingEnv::fully_monomorphized());
+                let raw_deref = p.iter_projections().any(|(base, elem)| {
+                    matches!(elem, ProjectionElem::Deref)
+                        && base.ty(self.body, self.tcx).ty.is_raw_ptr()
+                });
+                if sized && raw_deref && !self.body.source.def_id().is_local() {
+                    s.op = Op::RefChecked;
+                }
             }
             // `()` is a unit scalar, not a tuple.
             Rvalue::Aggregate(kind, fields)
@@ -3298,7 +3313,8 @@ fn lower<'tcx>(
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
                 // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
-                // are lowered in place with its checks, and a callee in
+                // are lowered in place with its checks, the atomic types'
+                // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3330,6 +3346,7 @@ fn lower<'tcx>(
                             | "get_unchecked"
                             | "get_unchecked_mut"
                             | "write_bytes"
+                            | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
