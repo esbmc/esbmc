@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: word == 5
+^VERIFICATION FAILED$

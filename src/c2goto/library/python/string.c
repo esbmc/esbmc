@@ -2120,12 +2120,19 @@ __ESBMC_HIDE:;
 
 // The digits of v in base 2^shift (1, 3 or 4), after a '-' for a negative v
 // and "0<prefix>" when prefix is not NUL: bin, oct and hex when prefix is
-// 'b', 'o' or 'x', format(v, "b"/"o"/"x"/"X") when it is NUL. Buffer width:
-// '-' + "0b" + 64 binary digits + NUL = 68 bytes.
-char *__python_int_to_base(long long v, int shift, char prefix, _Bool upper)
+// 'b', 'o' or 'x', format(v, "b"/"o"/"x"/"X") when it is NUL. The text is
+// padded on the left to width with fill, after the '-' for a '0' fill. The
+// buffer holds '-' + "0b" + 64 binary digits + NUL = 68 bytes, plus width.
+char *__python_int_to_base(
+  long long v,
+  int shift,
+  char prefix,
+  _Bool upper,
+  size_t width,
+  char fill)
 {
 __ESBMC_HIDE:;
-  char *buffer = __ESBMC_alloca(68);
+  char *buffer = __ESBMC_alloca(width + 68);
 
   int negative = v < 0;
   unsigned long long mag =
@@ -2147,8 +2154,15 @@ __ESBMC_HIDE:;
       mag >>= shift;
     }
 
+  size_t len = negative + (prefix ? 2 : 0) + n;
+  size_t pad = width > len ? width - len : 0;
   size_t pos = 0;
-  if (negative)
+  if (negative && fill == '0')
+    buffer[pos++] = '-';
+  for (size_t i = 0; i < width && i < pad; ++i)
+    buffer[pos + i] = fill;
+  pos += pad;
+  if (negative && fill != '0')
     buffer[pos++] = '-';
   if (prefix)
   {
@@ -2165,19 +2179,19 @@ __ESBMC_HIDE:;
 char *__python_int_to_bin(long long v)
 {
 __ESBMC_HIDE:;
-  return __python_int_to_base(v, 1, 'b', 0);
+  return __python_int_to_base(v, 1, 'b', 0, 0, ' ');
 }
 
 char *__python_int_to_hex(long long v)
 {
 __ESBMC_HIDE:;
-  return __python_int_to_base(v, 4, 'x', 0);
+  return __python_int_to_base(v, 4, 'x', 0, 0, ' ');
 }
 
 char *__python_int_to_oct(long long v)
 {
 __ESBMC_HIDE:;
-  return __python_int_to_base(v, 3, 'o', 0);
+  return __python_int_to_base(v, 3, 'o', 0, 0, ' ');
 }
 
 // Python bool -> str. Returns "True" / "False" with the usual capitalisation.

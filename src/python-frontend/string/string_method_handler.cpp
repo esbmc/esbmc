@@ -45,13 +45,6 @@ using namespace python_expr;
 
 namespace
 {
-static BigInt constant_int_value(const exprt &c)
-{
-  return binary2integer(
-    c.value().as_string(),
-    is_signedbv_type(python_expr::scalar_probe_type(c.type())));
-}
-
 static bool get_constant_int(const exprt &expr, long long &out)
 {
   if (expr.is_nil())

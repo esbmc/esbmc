@@ -630,6 +630,23 @@ collect_symbols_local(const expr2tc &expr, std::set<irep_idt> &symbols)
   }
 }
 
+/// True when evaluating \p expr reads through an array index or a pointer
+/// dereference, so the property checks it carries depend on other conjuncts.
+static bool reads_indexed_memory(const expr2tc &expr)
+{
+  if (!expr)
+    return false;
+  if (is_index2t(expr) || is_dereference2t(expr))
+    return true;
+  for (size_t i = 0; i < expr->get_num_sub_exprs(); ++i)
+  {
+    const expr2tc *sub = expr->get_sub_expr(i);
+    if (sub && reads_indexed_memory(*sub))
+      return true;
+  }
+  return false;
+}
+
 /// True when \p jump can land strictly after \p first and no later than
 /// \p last.
 static bool jumps_past(
@@ -1033,18 +1050,30 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // b`. The conjunct guards are themselves pure: any embedded call has already
   // been hoisted into the side_effects block (see file header).
   std::function<void(const expr2tc &)> partition;
-  std::vector<expr2tc> pure, impure;
+  std::vector<expr2tc> pure, impure, indexed;
   partition = [&](const expr2tc &e) {
     if (is_and2t(e))
     {
       partition(to_and2t(e).side_1);
       partition(to_and2t(e).side_2);
     }
+    else if (uses_side_effect(e))
+      impure.push_back(e);
     else
-      (uses_side_effect(e) ? impure : pure).push_back(e);
+      (reads_indexed_memory(e) ? indexed : pure).push_back(e);
   };
   for (const auto &invariant : invariants)
     partition(invariant);
+
+  // The bounds and validity checks of an indexed conjunct hold only under the
+  // other conjuncts, including side-effecting ones such as `in_range(0, i, N)`
+  // (#12280), so it is assumed after them. With no side effects the order is
+  // the source order.
+  if (impure.empty())
+  {
+    pure.insert(pure.end(), indexed.begin(), indexed.end());
+    indexed.clear();
+  }
 
   auto emit_assume = [&](const expr2tc &conjunct) {
     expr2tc inst = conjunct;
@@ -1094,6 +1123,8 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   for (const auto &instr : side_effects.instructions)
     dest.instructions.push_back(instr);
   for (const auto &conjunct : impure)
+    emit_assume(conjunct);
+  for (const auto &conjunct : indexed)
     emit_assume(conjunct);
 
   // Note: active_frame_enforcer is NOT deleted here.

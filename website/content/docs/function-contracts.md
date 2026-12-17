@@ -77,6 +77,10 @@ int add_one(int n) {
 }
 ```
 
+In C++ `__ESBMC_return_value` has the function's return type, so an `ensures`
+can compare a returned pointer (`__ESBMC_return_value == &g`) or read a member
+of a returned struct (`__ESBMC_return_value.x`).
+
 ### Capturing the value at entry: `__ESBMC_old`
 
 The counter example above used `__ESBMC_old(counter)`. This captures the value

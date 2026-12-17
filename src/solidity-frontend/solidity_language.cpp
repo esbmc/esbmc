@@ -323,11 +323,12 @@ bool solidity_languaget::convert_intrinsics(contextt &context)
   if (converter.convert())
     return true;
 
-  // The C++ contract-intrinsic header defines __ESBMC_return_value as a
-  // C++ definition. The Solidity operational-model goto binary (sol64)
-  // also carries it as a C-mode symbol. Drop the C++ version here so the
-  // phase-2 add_cprover_library merge does not see a duplicate.
-  context.erase_symbol("c:@__ESBMC_return_value");
+  // The Solidity operational-model goto binary (sol64) carries
+  // __ESBMC_return_value as a C-mode symbol. Drop a C++ one, if the
+  // intrinsics made it, so the phase-2 add_cprover_library merge does not see
+  // a duplicate.
+  if (context.find_symbol("c:@__ESBMC_return_value"))
+    context.erase_symbol("c:@__ESBMC_return_value");
 
   return false;
 }

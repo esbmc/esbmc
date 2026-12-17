@@ -852,6 +852,9 @@ bool clang_c_convertert::get_function_signature(
   if (get_function_params(fd, type.arguments()))
     return true;
 
+  if (fd.isNoReturn())
+    type.set("#noreturn", true);
+
   // Check for __ESBMC_contract annotation
   if (fd.hasAttrs())
   {

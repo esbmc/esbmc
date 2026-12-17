@@ -20,47 +20,6 @@ python_dict_handler::generate_nested_dict_type_hash(const typet &dict_type)
   return std::hash<std::string>{}(type_identifier);
 }
 
-exprt python_dict_handler::safe_cast_to_dict_pointer(
-  const nlohmann::json &node,
-  const exprt &obj_value,
-  const typet &target_ptr_type,
-  const locationt &location)
-{
-  // Step 1: Cast void* to pointer_type* and dereference to get pointer_type
-  // value
-  exprt as_ptr_type_ptr =
-    build_typecast(obj_value, pointer_typet(pointer_type()));
-  exprt ptr_as_ptr_type = build_dereference(as_ptr_type_ptr, pointer_type());
-
-  // Step 2: Store pointer_type value in temporary to ensure proper evaluation
-  // order
-  symbolt &ptr_type_var = converter_.create_tmp_symbol(
-    node, "$dict_ptr_as_int$", pointer_type(), exprt());
-  code_declt ptr_type_decl(build_symbol(ptr_type_var));
-  ptr_type_decl.location() = location;
-  converter_.add_instruction(ptr_type_decl);
-
-  code_assignt ptr_type_assign(build_symbol(ptr_type_var), ptr_as_ptr_type);
-  ptr_type_assign.location() = location;
-  converter_.add_instruction(ptr_type_assign);
-
-  // Step 3: Cast pointer_type value to target pointer type
-  exprt dict_ptr = build_typecast(build_symbol(ptr_type_var), target_ptr_type);
-
-  // Step 4: Store the typed pointer
-  symbolt &dict_ptr_var = converter_.create_tmp_symbol(
-    node, "$dict_ptr_typed$", target_ptr_type, exprt());
-  code_declt ptr_decl(build_symbol(dict_ptr_var));
-  ptr_decl.location() = location;
-  converter_.add_instruction(ptr_decl);
-
-  code_assignt ptr_assign(build_symbol(dict_ptr_var), dict_ptr);
-  ptr_assign.location() = location;
-  converter_.add_instruction(ptr_assign);
-
-  return build_symbol(dict_ptr_var);
-}
-
 void python_dict_handler::store_nested_dict_value(
   const nlohmann::json &element,
   const symbolt &values_list,

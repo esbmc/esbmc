@@ -200,7 +200,7 @@ exprt python_converter::resolve_function_call(
     arg.id() == "string-constant" || (arg.is_constant() && arg.is_array()) ||
     (arg.is_constant() && arg.type().is_array()) ||
     (arg.is_constant() &&
-     (arg.type().is_unsignedbv() || arg.type().is_signedbv())))
+     is_bv_type(python_expr::scalar_probe_type(arg.type()))))
   {
     return arg;
   }
@@ -227,8 +227,8 @@ exprt python_converter::get_function_constant_return(const exprt &func_value)
         return_val.id() == "string-constant" ||
         (return_val.is_constant() && return_val.is_array()) ||
         (return_val.is_constant() && return_val.type().is_array()) ||
-        (return_val.is_constant() && (return_val.type().is_unsignedbv() ||
-                                      return_val.type().is_signedbv())))
+        (return_val.is_constant() &&
+         is_bv_type(python_expr::scalar_probe_type(return_val.type()))))
       {
         return return_val;
       }
@@ -251,8 +251,8 @@ exprt python_converter::get_function_constant_return(const exprt &func_value)
             return_val.id() == "string-constant" ||
             (return_val.is_constant() && return_val.is_array()) ||
             (return_val.is_constant() && return_val.type().is_array()) ||
-            (return_val.is_constant() && (return_val.type().is_unsignedbv() ||
-                                          return_val.type().is_signedbv())))
+            (return_val.is_constant() &&
+             is_bv_type(python_expr::scalar_probe_type(return_val.type()))))
           {
             return return_val;
           }
