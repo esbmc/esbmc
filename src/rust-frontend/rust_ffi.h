@@ -150,7 +150,10 @@ enum class rust_opt : uint32_t
   write_unaligned = 78,
   // Reads the place lhs so that symex checks it: the borrow of a place
   // reached through a raw pointer.
-  deref_check = 79
+  deref_check = 79,
+  // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
+  // as the float. A NaN's bits are any NaN pattern.
+  float_bits = 82
 };
 
 template <typename T>
