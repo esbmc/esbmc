@@ -2159,8 +2159,10 @@ void convertert::swap_nonoverlapping(const rust_statementt &object)
     invalid("swap scratch type");
   const auto loc = location(object.line);
   const expr2tc bytes = constant_int2tc(size_type2(), type_byte_size(element));
-  const expr2tc from = pointer_offset2tc(size_type2(), x);
-  const expr2tc to = pointer_offset2tc(size_type2(), y);
+  const expr2tc from =
+    typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), x));
+  const expr2tc to =
+    typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), y));
   auto check = loc;
   check.comment("typed_swap_nonoverlapping pointees overlap");
   body.push_back(code_assert2tc(
