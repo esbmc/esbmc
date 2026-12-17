@@ -8,8 +8,6 @@ smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
   expr2tc source = data.source_value;
   expr2tc offs = data.source_offset;
 
-  assert(!is_array_type(source));
-
   unsigned int src_width = source->type->get_width();
 
   // A byte extract from a zero-sized aggregate is always out of bounds.
