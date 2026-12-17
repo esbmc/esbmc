@@ -917,6 +917,25 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .and_then(|pointee| tcx.layout_of(env.as_query_input(pointee)).ok())
         .is_some_and(|layout| layout.is_zst())
 }
+// `copy_to`, `copy_from` and their `_nonoverlapping` forms on a raw pointer
+// or a `NonNull` of a sized pointee: whether the copy may overlap, and whether
+// the receiver is the source.
+fn pointer_copy_method(tcx: TyCtxt<'_>, id: DefId) -> Option<(bool, bool)> {
+    let method = match tcx.item_name(id).as_str() {
+        "copy_to" => (true, true),
+        "copy_to_nonoverlapping" => (false, true),
+        "copy_from" => (true, false),
+        "copy_from_nonoverlapping" => (false, false),
+        _ => return None,
+    };
+    (tcx.crate_name(id.krate).as_str() == "core"
+        && tcx.impl_of_assoc(id).is_some_and(|i| {
+            matches!(tcx.type_of(i).skip_binder().kind(), ty::RawPtr(..))
+                || matches!(tcx.type_of(i).skip_binder().kind(),
+                    ty::Adt(def, _) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+        }))
+    .then_some(method)
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
@@ -2242,10 +2261,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             }
             // Thin raw pointers to and from each other, and to their address
             // (a `Box` dereference's null and alignment checks).
-            Rvalue::Cast(kind @ (CastKind::PtrToPtr | CastKind::Transmute), o, to)
-                if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
-                    && (thin_pointer(self.tcx, *to)
-                        || (*kind == CastKind::Transmute && *to == self.tcx.types.usize)) =>
+            Rvalue::Cast(
+                kind @ (CastKind::PtrToPtr
+                | CastKind::Transmute
+                | CastKind::PointerExposeProvenance),
+                o,
+                to,
+            ) if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                && (thin_pointer(self.tcx, *to)
+                    || (*kind != CastKind::PtrToPtr && *to == self.tcx.types.usize)) =>
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
@@ -3401,6 +3425,7 @@ fn lower<'tcx>(
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
+                    && pointer_copy_method(tcx, id).is_none()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
@@ -3643,6 +3668,48 @@ fn lower<'tcx>(
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: if tcx.item_name(id).as_str() == "copy" {
+                                Op::CopyOverlapping
+                            } else {
+                                Op::CopyChecked
+                            },
+                            line,
+                            lhs,
+                            rhs,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        });
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `copy_to`, `copy_from` and their `_nonoverlapping` forms called
+                    // from the crate's `unsafe` code: the same checked copy as
+                    // `ptr::copy` and `ptr::copy_nonoverlapping`, from the receiver's
+                    // raw pointer.
+                    ("core", _, [this, other, count], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && pointer_copy_method(tcx, id).is_some() =>
+                    {
+                        let (overlapping, from_this) = pointer_copy_method(tcx, id).unwrap();
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> =
+                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                        let (this, other) =
+                            (ctx.raw_pointer(&this.node)?, ctx.raw_pointer(&other.node)?);
+                        let (lhs, rhs) = if from_this {
+                            (this, other)
+                        } else {
+                            (other, this)
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: if overlapping {
                                 Op::CopyOverlapping
                             } else {
                                 Op::CopyChecked
