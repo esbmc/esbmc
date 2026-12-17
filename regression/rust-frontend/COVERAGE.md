@@ -18,7 +18,8 @@ limitations.
 | `f16`, `f128` | none | rejected | | `unsupported Rust local type` |
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
-| float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified), `to_bits`/`from_bits`/`is_sign_negative` (a NaN's bits do not survive the SMT float sort) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| `f32::to_bits`, `f64::to_bits`, `from_bits` (`transmute` between a float and the unsigned integer of its width) and the core methods built on them (`is_sign_negative`, `is_sign_positive`, `is_normal`, `is_subnormal`, `classify`, `%` on floats through `is_normal`) | `rust_opt::float_bits`: `from_bits` is `bitcast2t`; `to_bits` is `if2t(isnan(x), nondet, bitcast2t(x))` followed by `code_assume2t(!isnan(x) \|\| (bits & 0x7FFF..) > 0x7F80..)` | supported (this PR) | `float_bits_*`, `vec_macro_float_pass` | a NaN's bits are not fixed by the SMT float sort, so `to_bits` of a NaN is any NaN pattern (sign and payload free), which contains the bits of every hardware NaN; every read of a NaN is independent, so `x.is_sign_negative() == (x.to_bits() >> 31 == 1)` can fail spuriously for a NaN, and `from_bits(b).to_bits() == b` for a NaN `b`; no spurious pass |
 | float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
 | `/`, `%` | `div2t`, `modulus2t` (truncating, as in Rust) | supported | `signed_div_rem_*`, `div_*_fail`, `rem_*_fail` | rustc emits the zero and `MIN / -1` asserts; both are lowered |
@@ -110,6 +111,8 @@ limitations.
 | `unsafe` byte-offset pointer arithmetic in the crate: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` on thin raw pointers | core's own bodies (cast to `*const u8`, then `add`, `offset` or `offset_from`, whose in-bounds and same-object checks apply in bytes); the two MIR forms they need are lowered: `ptr::metadata` of a thin pointer is `()` and `aggregate_raw_ptr` of a thin pointer is its data pointer retyped (`with_metadata_of`) | supported (this PR) | `unsafe_byte_*` | a byte offset need not be a multiple of the element size; the result is checked against the whole allocation (as for `add`), a misaligned result is not an error until it is dereferenced; `_fail` fixtures pin past-the-end, before-the-start and different-object. Miri confirms the three bounds `_fail` fixtures and `unsafe_byte_offset_from_object_fail` as UB and `unsafe_byte_arith_pass` as clean; natively they do not panic, so the oracle cannot replay them. `byte_add` past the end of a zero-sized allocation is not flagged (esbmc#12258). Pointers to `dyn` and slices stay rejected (`with_metadata_of` of a fat pointer) |
 | `alloc::alloc::{alloc, alloc_zeroed, realloc, dealloc}` called from the crate's `unsafe` code | alloc's own MIR for the four functions, which call `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc` and `__rust_dealloc` (`malloc`, `realloc`, `code_free2t`, as for `Vec`); the driver adds `code_assert2t` of `size != 0` before each allocation and of the new size before `realloc`, and `code_assert2t(typecast2t(dynamic_size2t(ptr)) == layout size)` before `realloc` and `dealloc` | supported (this PR) | `unsafe_alloc_*`, `unsafe_dealloc_layout_fail`, `unsafe_realloc_*`, `unsupported_unsafe_layout_unchecked` | allocation never fails and its pointer is assumed non-null, as for `Box::new`; alignment of the layout is not checked (dynamic objects are aligned) and contents of `alloc` are nondet (reading them is not flagged as uninitialised); `Layout::from_size_align_unchecked` stays rejected as an `unsafe` call; frees and leaks are checked by symex (`unsafe_alloc_double_free_fail`, `unsafe_alloc_leak_fail` with `--memory-leak-check`) |
 | `ptr::write_bytes` (and `<*mut T>::write_bytes`) called from the crate's `unsafe` code, and the `write_bytes` intrinsic in core, on integer pointees of 8 to 128 bits | core's `write_bytes` with its aligned-and-non-null precondition, ending in the intrinsic: a loop assigning each element through `dereference2t`, the byte repeated across the element's width (`(uN)byte * 0x0101..01`, cast to the signed type for `iN`) | supported (this PR) | `unsafe_write_bytes_*` | symex checks every element write for dangling, out of bounds and misalignment; a symbolic count needs `--unwind`. Null cannot be built in the crate (no integer-to-pointer cast, `null_mut` is an unsupported constant), so the precondition's null arm is untested. `bool`, `char`, floats, pointers and structs stay `unmodelled` (a byte pattern is not a valid value, or its layout is not modelled). Kani agrees on every concrete-count case and on the three `_fail` verdicts (at its own checks); it reports FAILED on a symbolic count (`unsafe_write_bytes_pass`, last block), as for its symbolic-size memmove, while the native oracle holds on 15376 runs. Miri could not run (no sysroot MIR); the three `_fail` fixtures that read no panic natively are UB |
+| `ptr::read_unaligned` and `ptr::write_unaligned` (also `<*const T>::read_unaligned`, `<*mut T>::write_unaligned`) called from the crate's `unsafe` code, on integer pointees of 8 to 128 bits | lowered at the call site: `size_of::<T>()` little-endian `u8` dereferences of the pointer cast to `*u8`, combined with `|` and `<<` for a read and stored from `>>` shifts for a write | supported (this PR) | `unsafe_unaligned_*`, `unsafe_read_unaligned_*`, `unsafe_write_unaligned_*` | symex checks each byte access for dangling and out of bounds; no alignment is required (Rust reference, `ptr::read_unaligned` safety: `src` valid for reads of `size_of::<T>()` bytes). Other pointee types stay rejected (core's body builds a `MaybeUninit` union). Initialisation of the bytes is not checked. |
+| `Atomic*::from_ptr` (`AtomicBool`, `AtomicPtr<T>` and the integer atomics) called from the crate's `unsafe` code | core's own body, `&*ptr.cast()`; a reference core makes from a raw pointer (a `Ref` of a raw-pointer deref in a non-local body) is preceded by a discarded read of the pointee, so symex checks it as an access | supported (this PR) | `unsafe_atomic_from_ptr_*` | rustc's null and alignment checks are built into the user's crate only, so without that read a misaligned or out-of-bounds pointer passed to `from_ptr` and never used verified; the same read now applies to every raw-pointer reborrow in core's MIR (no other fixture changed). Valid for the pointee's whole size, not for the lifetime `'a`, so a pointer that dangles later is not caught; data races and mixed atomic and non-atomic access are not modelled (single thread) |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 | `mem::size_of_val` and `align_of_val` of a sized pointee | the layout size or alignment as a `usize` constant | supported (this PR) | `size_of_val_pass`, `size_of_val_padding_fail`, `unsupported_size_of_val_slice` | `size_of_val` and `align_of_val` are the `size_of_val`/`min_align_of_val` intrinsics; the driver reads the layout from rustc, so padding is counted (`{u8, u32}` is 8, not 5); an unsized pointee (slice, `str`, `dyn`) stays rejected as `unsupported Rust call` |
 
@@ -2123,6 +2126,63 @@ diagnostic kind (master, 127): `f32`/`f64` std methods 18, unsize coercions
 `mem` calls 3, `u128` niche enums 3, the rest local types (`Box<dyn Any>`,
 `Box<dyn Debug>`, `dyn FnOnce`, coroutines, `Rc`, `RefCell`). Next candidates:
 `*const dyn Trait` (`FatPointers/trait2`, `trait3`), `Box<dyn FnOnce>`.
+
+## Float bits increment
+
+`transmute` between `f32` and `u32`, and between `f64` and `u64`
+(`to_bits`/`from_bits` in core) lowers to `rust_opt::float_bits`
+(`convertert::float_bits`). `from_bits` is a `bitcast2t`. `to_bits` is
+`if2t(isnan(x), nondet, bitcast2t(x))`, and a `code_assume2t` after it
+restricts the nondet value to a NaN pattern (the bits without the sign bit
+exceed the infinity's). Both solvers leave a NaN's bits free, so the guard is
+what keeps `to_bits` of a NaN from depending on the SMT encoding. Only
+`src/rust-frontend` changes; no irep2 change. The user crate's own transmutes
+stay rejected (`transmute in the crate`). Previously `to_bits`,
+`from_bits`, `is_sign_negative`, `is_normal`, `classify` and the `vec![x; n]`
+fast path for floats stopped at `unsupported Rust expression`.
+
+- Fixtures: 8 new (`float_bits_{const,roundtrip,nan,normal}_pass`,
+  `float_bits_{sign,from,f64}_fail`, `vec_macro_float_pass`); the rejection
+  fixture `unsupported_vec_macro_float` is removed (it now verifies).
+  530/530 Rust fixtures pass under Bitwuzla and under Z3 (master: 523/523).
+- GOTO (`to_bits`, `f64`): `ASSIGN tmp$1=(unsigned long int)self;` and
+  `ASSUME !(isnan(self)) || (_0 & 9223372036854775807) > 9218868437227405312`
+  (0x7FF0000000000000); `from_bits`: `ASSIGN _0=(float)v;` (a `bitcast2t`:
+  `float_bits_const_pass` fails with a `typecast2t`).
+- Native oracle: 8/8 agree under Bitwuzla (passing fixtures 2015-10032 runs
+  each; the `_fail` ones replay ESBMC's inputs: `-0`, `2147483647`,
+  `2.2250738585072014e-308`) and 3/3 `_fail` under Z3. Kani 0.68.0: 8/8 agree
+  (SUCCESSFUL on the five passing fixtures, FAILED at the same line on the
+  three `_fail` ones).
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): dropping the NaN
+  `assume` fails `float_bits_nan_pass`; `bitcast2t` replaced by `typecast2t`
+  fails `float_bits_const_pass` and `float_bits_roundtrip_pass`, and turns
+  `float_bits_from_fail` SUCCESSFUL.
+- Unit tests not run: nothing outside `src/rust-frontend` changed. Coverage
+  unmeasured (`driver.rs` is not covered by gcov; no coverage build).
+- Complexity gate: no function over threshold added or worsened
+  (`convertert::expression` and `statement` untouched).
+
+Kani suite (`oracle/adapt_kani.py`, Kani `main` cloned 2026-12-17, 791
+harnesses, 317 dropped), Bitwuzla, 30 s, 4 at a time (one worker may have been
+killed by the memory limit; the diff against master is exactly one harness);
+master `92d1ce2cc` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 210 (26.5%) | 211 (26.7%) |
+| verdict differs | 13 (1.6%) | 13 (1.6%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 126 (15.9%) | 125 (15.8%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gain: `ArithOperators/rem_float`. Still rejected, by first diagnostic kind
+(master, 126): `f32`/`f64` std methods (`exp`, `sin`, ... intrinsics with no
+exact result) 18, `core::num::f32` `powi`/`powf` 3, `mem` calls 3
+(`discriminant`, niche enums), local types (`Box<dyn Any>`, `dyn FnOnce`,
+coroutines, `Rc`, `RefCell`) about 30, `*const dyn` 4, `fmt` derive 2,
+foreign items 3. Next candidates: `Box<dyn FnOnce>`/`Box<dyn Debug>` locals,
+`mem::discriminant`.
 
 ## `size_of_val` increment
 
