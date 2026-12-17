@@ -1,0 +1,4 @@
+regression/function_contract/cpp_ensures_ptr_return
+regression/function_contract/cpp_ensures_ptr_return_fail
+regression/function_contract/cpp_ensures_struct_return
+regression/function_contract/cpp_ensures_struct_return_fail

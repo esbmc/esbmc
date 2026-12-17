@@ -1,0 +1,4 @@
+CORE
+main.cpp
+--enforce-contract mk --function mk
+^VERIFICATION FAILED$

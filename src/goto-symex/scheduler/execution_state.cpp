@@ -1418,7 +1418,10 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
   for (; is_part_of(*e);)
     if (is_index2t(*e))
     {
-      cur_state->rename(to_index2t(*e).index);
+      expr2tc &index = to_index2t(*e).index;
+      if (has_dereference(index))
+        dereference(index, dereferencet::READ, true);
+      cur_state->rename(index);
       e = &to_index2t(*e).source_value;
     }
     else
