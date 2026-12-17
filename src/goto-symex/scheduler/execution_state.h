@@ -680,6 +680,11 @@ public:
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+  /// A mutex in a heap object whose type is not the mutex's, as a
+  /// malloc through a void * wrapper allocates, named by its offset.
+  bool heap_mutex_parts(
+    const expr2tc &mutex,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
   /// The objects of each target a dereference \p obj chooses among.
   bool mutex_targets(
     const expr2tc &obj,

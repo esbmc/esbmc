@@ -1464,13 +1464,17 @@ void execution_statet::widen_pointer_value_set(const expr2tc &sym)
   cur_state->value_set.assign(lhs, rhs);
 }
 
-static bool is_heap_object(const expr2tc &e)
+static bool is_heap_symbol(const expr2tc &e)
 {
   // alloca's objects are symex_dynamic::alloca::dynamic_*.
-  return is_symbol2t(e) &&
-         to_symbol2t(e).thename.as_string().starts_with(
-           "symex_dynamic::dynamic_") &&
-         is_partial_order_type(e->type);
+  return is_symbol2t(e) && to_symbol2t(e).thename.as_string().starts_with(
+                             "symex_dynamic::dynamic_");
+}
+
+static bool is_heap_object(const expr2tc &e)
+{
+  return is_heap_symbol(e) &&
+         (is_partial_order_type(e->type) || is_mutex_type(e->type));
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
@@ -2639,6 +2643,41 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::heap_mutex_parts(
+  const expr2tc &mutex,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  expr2tc ptr = mutex;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(ptr, objects);
+  const type2tc &type = to_pointer_type(mutex->type).subtype;
+  for (const expr2tc &object : objects)
+  {
+    if (!is_object_descriptor2t(object))
+      return false;
+    const object_descriptor2t &d = to_object_descriptor2t(object);
+    if (is_null_object2t(d.object))
+      continue;
+    if (!is_heap_symbol(d.object) || !is_constant_int2t(d.offset))
+      return false;
+    const irep_idt &heap = to_symbol2t(d.object).thename;
+    const expr2tc base = symbol2tc(d.object->type, heap);
+    expr2tc cond = and2tc(
+      same_object2tc(mutex, address_of2tc(base->type, base)),
+      equality2tc(pointer_offset2tc(d.offset->type, mutex), d.offset));
+    cur_state->rename(cond);
+    simplify(cond);
+    parts.emplace_back(
+      cond,
+      symbol2tc(
+        type,
+        id2string(heap) + "@" +
+          integer2string(to_constant_int2t(d.offset).value)));
+  }
+  return !parts.empty();
+}
+
 bool execution_statet::mutex_targets(
   const expr2tc &obj,
   const expr2tc &cond,
@@ -2672,8 +2711,11 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
   simplify(address);
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    !is_address_of2t(address) ||
-    !mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
+    is_address_of2t(address) &&
+    mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
+    return objects;
+  objects.clear();
+  if (!heap_mutex_parts(mutex, objects))
   {
     log_error(
       "--partial-order needs a mutex that is a variable or a pointer to "
