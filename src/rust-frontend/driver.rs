@@ -1779,7 +1779,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.arena.borrow_mut().operands.push(operands);
             statement
         };
-        let value = self.operand(o)?;
+        let mut value = self.operand(o)?;
+        let mut statements = vec![];
+        let mut from = from;
+        // A thin pointer is `None` when null and `Some` of its address
+        // otherwise, as the `usize` of that address is.
+        if thin_pointer(self.tcx, from) {
+            let address = fresh(self.tcx.types.usize)?;
+            statements.push(Statement {
+                op: Op::Cast,
+                dst: address,
+                lhs: value,
+                ..Default::default()
+            });
+            value = address;
+            from = self.tcx.types.usize;
+        }
         // A `NonZero<T>` has a niche: its transmute to the option is `Some`.
         if from == args.type_at(0) {
             return Ok(vec![aggregate(self.local(dst)?, 1, Box::new([value]))]);
@@ -1811,7 +1826,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 )
                 .map_err(|_| error())?;
         }
-        let mut statements = vec![];
         let mut inner = value;
         for layer in layers.into_iter().rev() {
             let wrapper = fresh(layer)?;
