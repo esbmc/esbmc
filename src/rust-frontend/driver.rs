@@ -152,7 +152,7 @@ enum Op {
     CttzNonzero = 76,
     ReadUnaligned = 77,
     WriteUnaligned = 78,
-    RefChecked = 79,
+    DerefCheck = 79,
     Transmute = 80,
     FloatBits = 82,
 }
@@ -718,6 +718,9 @@ struct Lower<'a, 'tcx> {
     // The crate has `unsafe` code, which may dereference a raw pointer to a
     // local after its scope ends: storage statements are lowered.
     track_storage: bool,
+    // The crate has `unsafe` code: a reference taken through a raw pointer,
+    // in the crate or in core, is checked.
+    crate_unsafe: bool,
     // The function instances found so far, and the one being lowered.
     ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
     index: usize,
@@ -1602,6 +1605,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 .into_iter()
                 .map(|s| Statement { line, ..s }),
         );
+    }
+    // `&*p`, `&mut *p` or `&(*p).f` of a raw pointer `p`, in a crate with
+    // `unsafe` code, of a sized pointee that occupies memory.
+    fn reborrows_raw_pointer(&self, q: &Place<'tcx>) -> bool {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let mut place = rustc_middle::mir::PlaceTy::from_ty(self.body.local_decls[q.local].ty);
+        let mut raw = false;
+        for elem in q.projection {
+            raw |= matches!(elem, ProjectionElem::Deref) && place.ty.is_raw_ptr();
+            place = place.projection_ty(self.tcx, elem);
+        }
+        let layout = self.tcx.layout_of(env.as_query_input(place.ty));
+        self.crate_unsafe
+            && raw
+            && place.ty.is_sized(self.tcx, env)
+            && layout.is_ok_and(|layout| !layout.is_zst())
     }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
         let (id, projection) = self.place(p)?;
@@ -2508,20 +2527,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
-                // rustc's pointer checks are built into the user's crate, not
-                // into core's MIR, so a reference core makes from a raw pointer
-                // is read once to check the pointee (`AtomicU8::from_ptr`).
-                let sized = p
-                    .ty(&self.body.local_decls, self.tcx)
-                    .ty
-                    .is_sized(self.tcx, ty::TypingEnv::fully_monomorphized());
-                let raw_deref = p.iter_projections().any(|(base, elem)| {
-                    matches!(elem, ProjectionElem::Deref)
-                        && base.ty(self.body, self.tcx).ty.is_raw_ptr()
-                });
-                if sized && raw_deref && !self.body.source.def_id().is_local() {
-                    s.op = Op::RefChecked;
-                }
             }
             // `()` is a unit scalar, not a tuple.
             Rvalue::Aggregate(kind, fields)
@@ -2959,6 +2964,9 @@ fn lower<'tcx>(
         };
         locals.push((id, overflow));
     }
+    let crate_unsafe = tcx
+        .hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()));
     let ctx = Lower {
         tcx,
         body,
@@ -2970,10 +2978,8 @@ fn lower<'tcx>(
         pending: Default::default(),
         entry,
         user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
-        track_storage: entry.is_none()
-            && tcx
-                .hir_body_owners()
-                .any(|id| user_unsafe(tcx, id.to_def_id())),
+        track_storage: entry.is_none() && crate_unsafe,
+        crate_unsafe,
         ids: std::cell::RefCell::new(ids),
         index,
     };
@@ -3217,6 +3223,20 @@ fn lower<'tcx>(
                         let mut statement = ctx.expr(*p, rv, s.source_info.span)?;
                         statement.line = line;
                         ctx.flush(&mut stmts, line);
+                        // Creating a reference through a raw pointer is
+                        // undefined behaviour unless the pointee is valid
+                        // and aligned: read the place first so that symex
+                        // checks it.
+                        if let Rvalue::Ref(_, _, q) = rv {
+                            if ctx.reborrows_raw_pointer(q) {
+                                stmts.push(Statement {
+                                    op: Op::DerefCheck,
+                                    line,
+                                    lhs: ctx.local(*q)?,
+                                    ..Default::default()
+                                });
+                            }
+                        }
                         stmts.push(statement);
                     }
                 }
@@ -3406,6 +3426,13 @@ fn lower<'tcx>(
                             | "write_bytes"
                             | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
+                    // `NonNull::as_ref` and `as_mut` of a sized pointee: the
+                    // borrow in core's body is checked (`DerefCheck`).
+                    && !(matches!(tcx.item_name(id).as_str(), "as_ref" | "as_mut")
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && fn_args.types().next().is_some_and(|pointee| {
+                            pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+                        }))
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
                 }
@@ -3793,6 +3820,21 @@ fn lower<'tcx>(
                                 ctx.operand(&a.node)?,
                                 ctx.operand(&b.node)?,
                             ),
+                            // A sized pointee has a fixed layout; the pointer is not read.
+                            ("size_of_val" | "align_of_val" | "min_align_of_val", [_]) => {
+                                let env = ty::TypingEnv::fully_monomorphized();
+                                let layout = tcx
+                                    .layout_of(env.as_query_input(fn_args.type_at(0)))
+                                    .ok()
+                                    .filter(|layout| layout.is_sized())
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                let bytes = if name.as_str() == "size_of_val" {
+                                    layout.size.bytes()
+                                } else {
+                                    layout.align.abi.bytes()
+                                };
+                                (Op::Use, FfiOperand::bits(Type::U64, bytes.into()), unit)
+                            }
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
                             ("copysignf32" | "copysignf64", [x, y]) => {
