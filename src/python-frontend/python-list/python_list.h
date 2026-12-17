@@ -870,15 +870,6 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Build a list copy operation
-   * @param list The list symbol to copy from
-   * @param element The AST node for location information
-   * @return Expression representing the copied list
-   */
-  exprt
-  build_copy_list_call(const symbolt &list, const nlohmann::json &element);
-
-  /**
    * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
