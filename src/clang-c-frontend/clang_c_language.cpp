@@ -1008,7 +1008,11 @@ void __ESBMC_unroll(int);
  * Active contract enforcement only kicks in with --enforce-contract etc. */
 void __ESBMC_requires(_Bool);
 void __ESBMC_ensures(_Bool);
+/* C++ declares it on lookup with the enclosing function's return type
+ * (build_ast.cpp). */
+#ifndef __cplusplus
 int __ESBMC_return_value;
+#endif
 /* Cumulative stack bits charged to contract-replaced (summarised) callees.
  * When a contract clause constrains it, each --replace-call-with-contract site
  * adds the callee's real frame size, the same per-local bit count ESBMC charges

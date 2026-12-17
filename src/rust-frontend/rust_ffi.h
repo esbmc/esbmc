@@ -148,9 +148,12 @@ enum class rust_opt : uint32_t
   // unsafe code: lhs is the pointer, rhs the value written.
   read_unaligned = 77,
   write_unaligned = 78,
+  // ref of a raw-pointer place in core: the place is read once first, so symex
+  // checks the pointee as rustc does in the user's crate.
+  ref_checked = 79,
   // lhs, plain integer data, reinterpreted as the destination's type of the
   // same size: its bytes in memory order (little-endian), regrouped.
-  transmute = 79
+  transmute = 80
 };
 
 template <typename T>
