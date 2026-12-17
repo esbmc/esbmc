@@ -404,6 +404,7 @@ private:
     const expr2tc &size,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
+  void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
     const expr2tc &pointer,
@@ -1322,6 +1323,10 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_bytes:
     write_bytes(object);
     return;
+  case rust_opt::read_unaligned:
+  case rust_opt::write_unaligned:
+    unaligned_access(object);
+    return;
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;
@@ -1909,6 +1914,57 @@ void convertert::fill(
   body.push_back(code_goto2tc(label, loc));
   body.push_back(
     code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
+}
+
+// `ptr::read_unaligned` and `ptr::write_unaligned` of an integer: the pointer
+// must be valid for size_of::<T>() bytes but need not be aligned. Each byte is
+// accessed through its own u8 dereference, which symex checks for null,
+// dangling and out-of-bounds pointers; the bytes are in little-endian order.
+void convertert::unaligned_access(const rust_statementt &object)
+{
+  const bool read = object.op == rust_opt::read_unaligned;
+  const auto [pointer, pointer_kind] = operand(object.lhs);
+  if (!is_pointer_type(pointer->type))
+    invalid("unaligned access operand");
+  const type2tc &element = to_pointer_type(pointer->type).subtype;
+  if (!is_bv_type(element))
+  {
+    unmodelled(object, read ? "read_unaligned" : "write_unaligned");
+    return;
+  }
+  const auto loc = location(object.line);
+  const unsigned width = element->get_width();
+  const type2tc bits = unsignedbv_type2tc(width);
+  const type2tc byte = get_uint8_type();
+  const expr2tc bytes = typecast2tc(pointer_type2tc(byte), pointer);
+  const auto at = [&](unsigned i) {
+    return dereference2tc(
+      byte, add2tc(bytes->type, bytes, constant_int2tc(size_type2(), i)));
+  };
+  if (read)
+  {
+    expr2tc value = gen_zero(bits);
+    for (unsigned i = 0; i < width / 8; i++)
+      value = bitor2tc(
+        bits,
+        value,
+        shl2tc(
+          bits,
+          typecast2tc(bits, at(i)),
+          constant_int2tc(bits, BigInt(8 * i))));
+    body.push_back(code_assign2tc(
+      place(object.dst).first, typecast2tc(element, value), loc));
+    return;
+  }
+  const auto [value, value_kind] = operand(object.rhs);
+  const expr2tc unsigned_value = typecast2tc(bits, value);
+  for (unsigned i = 0; i < width / 8; i++)
+    body.push_back(code_assign2tc(
+      at(i),
+      typecast2tc(
+        byte,
+        lshr2tc(bits, unsigned_value, constant_int2tc(bits, BigInt(8 * i)))),
+      loc));
 }
 
 // `ptr::write_bytes(pointer, byte, count)` of an integer type: each element
