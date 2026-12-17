@@ -6835,3 +6835,20 @@ pin the bool, unsigned and float branches of `dtype_kind` through `casting="safe
 uint8 to int8, int64 to uint64 and float64 to float32 refused). Inverting the three `dtype_kind` tests makes the success
 test fail, as well as `nditer_dtype_alias_edge` and `nditer_invalid_op_dtype_fail`. The `dtype_width` bool test rests on
 equivalence. Not run: Bitwuzla, the full numpy label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 207. The type handler's scalar kind tests read the IREP2 type (2026-12-17)
+
+`type_handler::get_python_type_name` and `type_handler::is_numeric_scalar_type(const typet &)` now probe
+`python_expr::scalar_probe_type` and test the IREP2 kind, as entries 193 to 206 do. The `typet` overload of
+`is_numeric_scalar_type` delegates to the existing `type2tc` overload instead of repeating its logic. A nil type probes as
+`empty` and fails every test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the
+Python frontend builds none. The `is_char_storage` array and pointer tests in the same functions are not moved here.
+
+Evidence, Z3 only: `--goto-functions-only` output of 500 `regression/python` directories (a fixed sample of those
+mentioning `TypeError`, `type(`, `isinstance` or string concatenation) is identical before and after, apart from
+`__file__` and `unpack_temp_N` names. Making the `typet` overload of `is_numeric_scalar_type` always false fails the
+retype and rebind tests (`retype_str_in_function`, `int_from_split_rebind`, `github_4774_chained_retype` and nine more).
+No existing test pinned the operand names in `get_python_type_name`: swapping the bool, float and int names left all ten
+tests that mention `unsupported operand` passing. `irep2_type_name_typeerror{,_fail}` pin them through
+`--goto-functions-only` and both fail under that swap. Not run: Bitwuzla (the `bitwuzla` package is unavailable here),
+the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks formatted).
