@@ -10,9 +10,12 @@ impl Shape for Sq {
     }
 }
 
-fn main() {
+fn dangling() -> *const dyn Shape {
     let sq = Sq(3);
-    let p = &sq as *const Sq as *const dyn Shape;
-    // `as_ref` on a wide raw pointer is not lowered.
+    &sq as *const Sq
+}
+
+fn main() {
+    let p = dangling();
     assert!(unsafe { p.as_ref().unwrap().area() } == 3);
 }

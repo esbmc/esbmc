@@ -2383,8 +2383,15 @@ void convertert::swap_nonoverlapping(
 // has symex check null, dangling and out-of-bounds pointers.
 void convertert::valid_range(const rust_statementt &object)
 {
-  const auto [data, data_kind] = operand(object.lhs);
-  const auto [len, len_kind] = operand(object.rhs);
+  auto [data, data_kind] = operand(object.lhs);
+  auto [len, len_kind] = operand(object.rhs);
+  // A raw slice pointer passes itself as both operands.
+  if (is_struct_type(data->type))
+  {
+    data = member2tc(to_struct_type(data->type).members[0], data, "data");
+    len = member2tc(size_type2(), len, "len");
+    len_kind = rust_typet::u64;
+  }
   if (!is_pointer_type(data->type) || len_kind != rust_typet::u64)
     invalid("valid_range operands");
   const type2tc &element = to_pointer_type(data->type).subtype;

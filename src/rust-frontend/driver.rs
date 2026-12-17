@@ -2322,11 +2322,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
-            // `str::as_ptr`: a raw slice pointer's address.
+            // `str::as_ptr` and `is_null`: a raw slice or `dyn` pointer's address.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     o.ty(&self.body.local_decls, self.tcx).kind(),
-                    ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str()
+                    ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str() || inner.is_trait()
                 ) && thin_pointer(self.tcx, *to) =>
             {
                 s.op = Op::Cast;
@@ -3560,12 +3560,22 @@ fn lower<'tcx>(
                             | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     && !slice_from_raw_parts(tcx, id)
-                    // `NonNull::as_ref` and `as_mut` of a sized pointee: the
-                    // borrow in core's body is checked (`DerefCheck`).
+                    // `as_ref` and `as_mut` of a sized pointee: the borrow in
+                    // core's body is checked (`DerefCheck`). A `dyn` pointee is
+                    // checked when its methods read it, and a raw slice
+                    // pointer's range by `ValidRange` below.
                     && !(matches!(tcx.item_name(id).as_str(), "as_ref" | "as_mut")
                         && tcx.crate_name(id.krate).as_str() == "core"
                         && fn_args.types().next().is_some_and(|pointee| {
                             pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+                                || pointee.is_trait()
+                                || (matches!(pointee.kind(), ty::Slice(_) | ty::Str)
+                                    && args.first().is_some_and(|receiver| {
+                                        receiver
+                                            .node
+                                            .ty(&body.local_decls, tcx)
+                                            .is_raw_ptr()
+                                    }))
                         }))
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3627,6 +3637,26 @@ fn lower<'tcx>(
                             line,
                             lhs: ctx.operand(&data.node)?,
                             rhs: ctx.operand(&len.node)?,
+                            ..Default::default()
+                        });
+                    }
+                }
+                // `as_ref` and `as_mut` of a raw slice pointer: the reference
+                // is valid only if the whole range is, as for `from_raw_parts`.
+                if let [receiver] = &args[..] {
+                    if ctx.user_unsafe
+                        && matches!(name.as_str().rsplit("::").next(), Some("as_ref" | "as_mut"))
+                        && krate == "core"
+                        && matches!(receiver.node.ty(&body.local_decls, tcx).kind(),
+                            ty::RawPtr(pointee, _) if pointee.is_slice() || pointee.is_str())
+                    {
+                        let slice = ctx.operand(&receiver.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::ValidRange,
+                            line,
+                            lhs: slice.clone(),
+                            rhs: slice,
                             ..Default::default()
                         });
                     }
