@@ -1352,6 +1352,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::function_address:
     return {
       function_address(value.variant, destination), rust_typet::fn_pointer};
+  case rust_opt::null_pointer:
+    return {gen_zero(types[destination]), reference};
   case rust_opt::ref:
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
@@ -1396,7 +1398,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
   // Elements from rhs to lhs; the statement asserts they share an object.
-  // The driver also emits it before a raw pointer comparison.
+  // The driver also emits it before a raw pointer comparison (variant 1: a null
+  // operand is accepted).
   case rust_opt::offset_from:
     return {
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
@@ -1626,8 +1629,14 @@ void convertert::statement(const rust_statementt &object)
     const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
     auto check = loc;
     check.comment("distance or comparison of pointers to different objects");
-    body.push_back(code_assert2tc(same_object2tc(a, b), check));
-    body.push_back(code_assume2tc(same_object2tc(a, b), loc));
+    // A comparison (variant 1) with null is defined for any pointer.
+    const expr2tc null_operand = and2tc(
+      constant_bool2tc(object.variant == 1),
+      or2tc(
+        equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
+    const expr2tc same = or2tc(same_object2tc(a, b), null_operand);
+    body.push_back(code_assert2tc(same, check));
+    body.push_back(code_assume2tc(same, loc));
     break;
   }
   case rust_opt::offset:

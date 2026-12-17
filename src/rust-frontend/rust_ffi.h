@@ -163,9 +163,11 @@ enum class rust_opt : uint32_t
   // lhs, a pointer, and rhs, a length: when the length is not zero, the first
   // and the last of that many elements must be valid to read.
   valid_range = 84,
+  // The null pointer of the destination's thin raw pointer type.
+  null_pointer = 85,
   // As swap_nonoverlapping, for `ptr::swap`: the pointees may overlap or be
   // the same place.
-  swap_overlapping = 85
+  swap_overlapping = 86
 };
 
 template <typename T>

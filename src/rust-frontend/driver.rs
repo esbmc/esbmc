@@ -157,7 +157,8 @@ enum Op {
     FloatBits = 82,
     SwapNonoverlapping = 83,
     ValidRange = 84,
-    SwapOverlapping = 85,
+    NullPointer = 85,
+    SwapOverlapping = 86,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1350,7 +1351,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // Only the address of a mutable static is a raw pointer constant.
+        // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`).
+        if thin_pointer(self.tcx, t)
+            && value
+                .try_to_scalar_int()
+                .is_some_and(|v| v.to_bits(v.size()) == 0)
+        {
+            return self.build(t, 0, Op::NullPointer, FfiOperand::default());
+        }
+        // Otherwise only the address of a mutable static is a raw pointer constant.
         if let (ty::RawPtr(pointee, _), Some(_)) = (t.kind(), self.mutable_static(value)) {
             return self.borrow_constant(value, *pointee, t);
         }
@@ -2599,13 +2608,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     ) else {
                         return self.fail(span, "raw pointer operation");
                     };
-                    self.pending
-                        .borrow_mut()
-                        .iter_mut()
-                        .rev()
-                        .nth(2)
-                        .unwrap()
-                        .rhs = s.rhs;
+                    let mut pending = self.pending.borrow_mut();
+                    let distance = pending.iter_mut().rev().nth(2).unwrap();
+                    distance.rhs = s.rhs;
+                    distance.variant = 1;
                     (s.lhs, s.rhs) = (lhs, rhs);
                 }
             }

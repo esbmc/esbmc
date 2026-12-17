@@ -1,4 +1,4 @@
-const P: *const u8 = 0 as *const u8;
+const P: *const u8 = 16 as *const u8;
 
 fn main() {
     let p = P;
