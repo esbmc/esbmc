@@ -26,13 +26,6 @@
 
 namespace
 {
-BigInt constant_int_value(const exprt &c)
-{
-  return binary2integer(
-    c.value().as_string(),
-    is_signedbv_type(python_expr::scalar_probe_type(c.type())));
-}
-
 // Reconcile `value` to exactly `target_type`'s width. `c_implicit_typecast_
 // arithmetic` (the same arithmetic promotion clang_cpp_adjust's adjust_expr_rel
 // applies) buckets operands into coarse C ranks with a minimum promotion of
@@ -804,10 +797,8 @@ exprt python_math::handle_floor_division(
       lhs.is_constant() && rhs.is_constant() &&
       (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
     {
-      const BigInt lhs_val =
-        constant_int_value(lhs);
-      const BigInt rhs_val =
-        constant_int_value(rhs);
+      const BigInt lhs_val = python_expr::constant_int_value(lhs);
+      const BigInt rhs_val = python_expr::constant_int_value(rhs);
 
       if (rhs_val != 0)
       {
@@ -863,10 +854,8 @@ exprt python_math::handle_int_modulo(
     (lhs.type().is_signedbv() || lhs.type().is_unsignedbv()) &&
     (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
   {
-    const BigInt lhs_val =
-      constant_int_value(lhs);
-    const BigInt rhs_val =
-      constant_int_value(rhs);
+    const BigInt lhs_val = python_expr::constant_int_value(lhs);
+    const BigInt rhs_val = python_expr::constant_int_value(rhs);
     if (rhs_val != 0)
     {
       BigInt rem = lhs_val % rhs_val; // C remainder, sign of dividend
@@ -973,8 +962,7 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
   {
     try
     {
-      const BigInt int_val =
-        constant_int_value(op);
+      const BigInt int_val = python_expr::constant_int_value(op);
       double as_double;
       if (op_type.is_signedbv())
       {

@@ -2020,7 +2020,8 @@ exprt function_call_expr::handle_pow() const
     [&](const exprt &e) -> std::optional<BigInt> {
     if (e.is_constant() && type_utils::is_integer_type(e.type()))
       return binary2integer(
-        to_constant_expr(e).get_value().as_string(), e.type().is_signedbv());
+        to_constant_expr(e).get_value().as_string(),
+        is_signedbv_type(python_expr::scalar_probe_type(e.type())));
     if ((e.id() == "unary-" || e.id() == "-") && e.operands().size() == 1)
       if (auto v = as_int(e.operands()[0]))
         return -*v;

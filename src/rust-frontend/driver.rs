@@ -150,6 +150,8 @@ enum Op {
     CopyOverlapping = 74,
     Cttz = 75,
     CttzNonzero = 76,
+    ReadUnaligned = 77,
+    WriteUnaligned = 78,
     DerefCheck = 79,
 }
 #[repr(C)]
@@ -3333,7 +3335,8 @@ fn lower<'tcx>(
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
                 // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
-                // are lowered in place with its checks, and a callee in
+                // are lowered in place with its checks, the atomic types'
+                // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3360,11 +3363,14 @@ fn lower<'tcx>(
                             | "byte_offset_from"
                             | "read"
                             | "write"
+                            | "read_unaligned"
+                            | "write_unaligned"
                             | "copy_nonoverlapping"
                             | "copy"
                             | "get_unchecked"
                             | "get_unchecked_mut"
                             | "write_bytes"
+                            | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     // `NonNull::as_ref` and `as_mut` of a sized pointee: the
                     // borrow in core's body is checked (`DerefCheck`).
@@ -3593,6 +3599,47 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                         ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `ptr::read_unaligned` and `ptr::write_unaligned` of an integer
+                    // called from the crate's `unsafe` code: byte-wise accesses
+                    // that symex checks for null, dangling and out-of-bounds
+                    // pointers; no alignment is required.
+                    ("core", _, [pointer, ..], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "read_unaligned" | "write_unaligned"
+                            )
+                            && thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            && pointer
+                                .node
+                                .ty(&body.local_decls, tcx)
+                                .builtin_deref(true)
+                                .is_some_and(|p| p.is_integral() && scalar(p).is_some()) =>
+                    {
+                        let read = tcx.item_name(id).as_str() == "read_unaligned";
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: if read {
+                                Op::ReadUnaligned
+                            } else {
+                                Op::WriteUnaligned
+                            },
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: ctx.operand(&pointer.node)?,
+                            rhs: match &args[..] {
+                                [_, value] => ctx.operand(&value.node)?,
+                                _ => FfiOperand::default(),
+                            },
+                            ..Default::default()
+                        });
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }

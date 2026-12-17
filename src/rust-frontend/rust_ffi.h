@@ -144,6 +144,10 @@ enum class rust_opt : uint32_t
   // zero.
   cttz = 75,
   cttz_nonzero = 76,
+  // ptr::read_unaligned and ptr::write_unaligned of an integer from the crate's
+  // unsafe code: lhs is the pointer, rhs the value written.
+  read_unaligned = 77,
+  write_unaligned = 78,
   // Reads the place lhs so that symex checks it: the borrow of a place
   // reached through a raw pointer.
   deref_check = 79

@@ -642,6 +642,13 @@ protected:
    *  skips; a nil @p ret is left alone. */
   void assign_nondet_call_result(const expr2tc &ret);
 
+  /** Report a call to @p identifier, which has no body, and model what it
+   *  writes: nothing by default, or under --havoc-undefined-functions a nondet
+   *  value in each object its pointer arguments may reach (#12005). */
+  void havoc_bodyless_call_writes(
+    const code_function_call2t &call,
+    const irep_idt &identifier);
+
   /**
    *  Model a call to a "__ESBMC_uninterpreted_*" or "__CPROVER_uninterpreted_*"
    *  function as a genuine uninterpreted function: assign the return an

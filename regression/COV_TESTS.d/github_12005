@@ -1,0 +1,5 @@
+regression/esbmc/github_12005
+regression/esbmc/github_12005_fail
+regression/esbmc/github_12005_dangling
+regression/esbmc/github_12005_default
+regression/esbmc/github_12005_loop_fail
