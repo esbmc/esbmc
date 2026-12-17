@@ -16,7 +16,10 @@ n: int = nondet_int()
 b: float = nondet_float()
 __ESBMC_assume(b != 0.0 or n >= 0)
 __ESBMC_assume(n > -3 and n < 3)
-y = b ** n
+try:
+    y = b ** n
+except OverflowError:
+    y = 0.0
 ok = n != 0 and n ** -1 != 0.0
 t: bool = True
 assert t ** -1 == 1.0
