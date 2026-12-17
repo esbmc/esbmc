@@ -153,6 +153,7 @@ enum Op {
     ReadUnaligned = 77,
     WriteUnaligned = 78,
     DerefCheck = 79,
+    Transmute = 80,
     FloatBits = 82,
 }
 #[repr(C)]
@@ -918,6 +919,35 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
+}
+// The bytes of the integers a type holds, if it is only integers, arrays,
+// tuples and structs of them with no padding; every bit pattern of such a
+// type is valid.
+fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let sum = |tys: Vec<Ty<'tcx>>| {
+        tys.into_iter()
+            .try_fold(0u64, |n, t| Some(n + plain_bytes(tcx, t)?))
+    };
+    let bytes = match t.kind() {
+        ty::Int(_) | ty::Uint(_) => tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes(),
+        ty::Array(element, length) => {
+            plain_bytes(tcx, *element)?.checked_mul(length.try_to_target_usize(tcx)?)?
+        }
+        ty::Tuple(ts) => sum(ts.iter().collect())?,
+        ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
+            .all_fields()
+            .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
+            .collect::<Result<_, _>>()
+            .ok()?)?,
+        _ => return None,
+    };
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
+}
+// A transmute between two plain-data types of the same size.
+fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -1987,10 +2017,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ..Default::default()
         };
         // A transmute is lowered by representation, which core's callers keep
-        // valid; in the crate only a char (checked), a pointer's address and the
-        // identity are.
+        // valid; in the crate only a char (checked), a pointer's address, plain
+        // integer data and the identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
+                && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && *to.kind() != ty::Char
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
@@ -2023,6 +2054,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     return self.fail(span, "cast between a float and a 128-bit integer");
                 }
                 s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // Plain integer data of equal size (`to_le_bytes`, `from_be_bytes`,
+            // `[u8; 4]` as a `u32`): the bytes are regrouped.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                s.op = Op::Transmute;
                 s.lhs = self.operand(o)?;
             }
             // core's char::from_u32 after its range check; the C++ side
