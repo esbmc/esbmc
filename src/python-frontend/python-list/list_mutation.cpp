@@ -1890,42 +1890,6 @@ exprt python_list::build_pop_list_call(
   return extract_pyobject_value(pop_call, elem_type);
 }
 
-exprt python_list::build_copy_list_call(
-  const symbolt &list,
-  const nlohmann::json &element)
-{
-  const locationt location = converter_.get_location_from_decl(element);
-  const typet list_type = converter_.get_type_handler().get_list_type();
-
-  // Find the list_copy C function
-  const symbolt *copy_func =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_copy");
-  if (!copy_func)
-    throw std::runtime_error("list_copy function not found in symbol table");
-
-  // Create the copied list symbol
-  symbolt &copied_list =
-    converter_.create_tmp_symbol(element, "$list_copy$", list_type, exprt());
-
-  code_declt copied_decl(build_symbol(copied_list));
-  copied_decl.location() = location;
-  converter_.add_instruction(copied_decl);
-
-  // Build function call
-  code_function_callt copy_call;
-  copy_call.function() = build_symbol(*copy_func);
-  copy_call.arguments().push_back(build_symbol(list));
-  copy_call.lhs() = build_symbol(copied_list);
-  copy_call.type() = list_type;
-  copy_call.location() = location;
-  converter_.add_instruction(copy_call);
-
-  // Copy type information from original list to copied list
-  elem_types().append_from(list.id.as_string(), copied_list.id.as_string());
-
-  return build_symbol(copied_list);
-}
-
 static const symbolt &
 list_model_function(python_converter &converter, const std::string &name)
 {
