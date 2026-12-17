@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust diverging call at .*main\.rs:10:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

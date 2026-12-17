@@ -1807,6 +1807,11 @@ void convertert::terminator(const rust_terminatort &object)
   default:
     invalid("unknown terminator");
   }
+  if (object.target == SIZE_MAX)
+  {
+    body.push_back(code_assume2tc(gen_false_expr(), location(object.line)));
+    return;
+  }
   branch(object.target, gen_true_expr(), object.line);
 }
 
