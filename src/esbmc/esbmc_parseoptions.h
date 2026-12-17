@@ -131,6 +131,11 @@ protected:
     goto_functionst &goto_functions,
     const uint64_t &k_step);
 
+  void record_base_case_cut_loops(
+    optionst &options,
+    goto_functionst &goto_functions,
+    uint64_t k_step);
+
   tvt does_forward_condition_hold(
     optionst &options,
     goto_functionst &goto_functions,
@@ -155,6 +160,7 @@ protected:
   bool has_cbmc_binary_input();
   bool has_kani_binary_input();
   bool has_loop_invariant_binary_input();
+  void imply_should_panic_report();
   void default_kani_strategy();
 
   /// Synthesises ESBMC's "additions" (the __ESBMC_main entry wrapper and the

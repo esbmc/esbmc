@@ -137,18 +137,6 @@ void clang_cpp_maint::adjust_init(code_assignt &assignment, codet &adjusted)
   }
 }
 
-void clang_cpp_maint::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
-
 // Finds the destructor of @p type, unless calling it would do nothing: its
 // body is empty, or it has no symbol, as for the OM's exception slot table.
 static bool

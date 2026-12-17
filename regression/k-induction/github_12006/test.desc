@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --z3
+^VERIFICATION SUCCESSFUL$
+^Solution found by the inductive step
+\A(?!(.|\n)*the unwinding bound cut a loop short)

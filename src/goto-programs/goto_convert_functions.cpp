@@ -709,7 +709,7 @@ bool goto_convert_functionst::convert_native_rec(
     //
     // A top-level ternary is the one non-side-effect shape remove_sideeffects
     // still enters (goto_sideeffects.cpp early-returns only on
-    // `!has_sideeffect(e) && e.id() != "if"`): under
+    // `!has_side_effect(e) && e.id() != "if"`): under
     // --validate-violation-witness it lowers `c ? a : b` to a DECL/IF/GOTO
     // branch, which a single ASSIGN would not reproduce. Mirror that exact
     // entry condition so we fall back on it.
@@ -769,7 +769,7 @@ bool goto_convert_functionst::convert_native_rec(
       return true;
     }
 
-    if (has_sideeffect(op))
+    if (has_side_effect(op))
     {
       // remove_sideeffects reads the location for each instruction it emits off
       // the operand being lowered, and IREP2 values carry none, so the operand
@@ -872,14 +872,14 @@ bool goto_convert_functionst::convert_native_rec(
     // initializer registers in `targets` are covered by convert_function's
     // snapshot/restore on a later fallback. Restore the initializer's
     // value-operand locations first, as the legacy body round-trip does.
-    // A top-level temporary_object is itself a side effect, so has_sideeffect
+    // A top-level temporary_object is itself a side effect, so has_side_effect
     // already subsumes it (as the assign handler above relies on); only the
     // side-effect-free top-level ternary needs the extra id() == "if" test.
     code_function_callt destructor;
     const bool needs_convert_decl =
       get_destructor(ns, s->get_type(), destructor) ||
       (initializer.is_not_nil() &&
-       (has_sideeffect(initializer) || initializer.id() == "if"));
+       (has_side_effect(initializer) || initializer.id() == "if"));
     if (needs_convert_decl)
       return delegate_to_legacy();
 
@@ -954,7 +954,7 @@ bool goto_convert_functionst::convert_native_rec(
                                          : migrate_expr_back(ret.operand);
     if (
       val.is_not_nil() &&
-      (has_sideeffect(val) || val.is_code() || val.id() == "if"))
+      (has_side_effect(val) || val.is_code() || val.id() == "if"))
       return delegate_to_legacy();
 
     if (targets.has_return_value)

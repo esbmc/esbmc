@@ -19,11 +19,6 @@ exprt gen_binary(
   const typet &type,
   const exprt &op1,
   const exprt &op2);
-exprt gen_binary(
-  irep_idt &id,
-  const typet &type,
-  const exprt &op1,
-  const exprt &op2);
 exprt gen_and(const exprt &op1, const exprt &op2);
 exprt gen_and(const exprt &op1, const exprt &op2, const exprt &op3);
 exprt gen_or(const exprt &op1, const exprt &op2);
@@ -41,6 +36,9 @@ void gen_or(exprt &expr);
 exprt symbol_expr(const symbolt &symbol);
 
 bool expr_has_floatbv(const exprt &src);
+
+/// Whether a "sideeffect" expression occurs in @p expr.
+bool has_side_effect(const exprt &expr);
 
 /// Whether a symbol named in @p ids occurs in @p e.
 bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids);

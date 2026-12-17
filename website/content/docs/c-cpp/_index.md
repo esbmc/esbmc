@@ -4,9 +4,11 @@ weight: 100
 ---
 
 C and C++ are ESBMC's primary frontends, built on Clang/LLVM. ESBMC verifies C
-(up to C23) and C++ (up to C++20, with selected C++23 features), checking memory
-safety, arithmetic overflow, pointer safety, concurrency properties, and user
-assertions — or proving their absence.
+(up to C23) and C++ (up to C++20, with selected C++23 features). It checks
+memory safety, arithmetic overflow, pointer safety, concurrency properties and
+user assertions, and reports a counterexample for a violation it finds. A
+successful run proves their absence only up to the loop unwinding bound,
+unless the unwinding assertions hold or k-induction closes the proof.
 
 To get started, see the [Usage](/docs/usage) guide and the
 [Constructs](/docs/constructs) reference for the verification annotations. The
@@ -18,6 +20,11 @@ Beyond standard C, the frontend handles the GNU extensions that appear in real
 code — statement expressions, `__attribute__`, `typeof`, computed `goto`
 (`goto *label_ptr` over a `void *` label array), and `__label__` local label
 declarations.
+
+`-f` flags are passed on to Clang: `-f unsigned-char` (or `--funsigned-char`)
+makes plain `char` unsigned, as `-funsigned-char` does for a compiler, and
+`-f ms-extensions` (or `--fms-extensions`) accepts Microsoft extensions such as
+a struct member of a named struct type with no member name.
 
 `==` and `!=` on `_Complex` operands compare the real and imaginary parts as
 real numbers, so `-0.0` equals `+0.0` and a NaN part compares unequal. A real
@@ -75,18 +82,42 @@ are computed exactly. The `__atomic_<op>_fetch`, `__sync_<op>_and_fetch`,
 builtins update the object atomically and return the value C11 and GCC specify,
 where they previously left it unchanged.
 
-Of the `<arm_neon.h>` intrinsics, the contiguous and interleaved loads and
-stores (`vld1`–`vld4` and `vst1`–`vst4`, with their `q` and `_x2`–`_x4` forms),
-the lane gets and sets of 8- to 64-bit integer and `float`/`double` lanes,
-`vbsl`, `vext`, `vmovl`, `vshll_n` and the 8- to 32-bit integer forms of
-`vmull`, and `vmax`/`vmin` on 8- to 32-bit integer and `float`/`double`
-elements are modelled, so a load reads memory, a store writes it, and each lane
-a load or store moves is bounds-checked
+These `<arm_neon.h>` intrinsics are modelled, with their `q` forms:
+
+- loads and stores: `vld1`–`vld4` and `vst1`–`vst4` with their `_x2`–`_x4`
+  forms, and `vld1_dup`
+- lanes and permutes: the lane gets and sets of 8- to 64-bit integer and
+  `float`/`double` lanes, `vbsl`, `vext`, `vzip`, `vuzp`, `vtrn`, and the table
+  lookups `vtbl`, `vqtbl` and `vqtbx`
+- arithmetic: `vmax`/`vmin` on 8- to 32-bit integer and `float`/`double`
+  lanes, the reductions `vaddv`, `vmaxv` and `vminv`, the pairwise sums `vpadd`,
+  `vpaddl`, `vpadal` and `vpaddd`, `vabs`, `vqabs`, `vabd`, `vqadd`, `vqsub`,
+  `vfma`, `vqdmulh` and `vqrdmulh`
+- compares: `vceqz`, `vcgtz`, `vcltz`, `vtst`, and the absolute compares
+  `vcagt`, `vcage`, `vcalt` and `vcale`
+- widening, narrowing and shifts: `vmovl`, `vshll_n`, the 8- to 32-bit integer
+  forms of `vmull`, `vshl_n`, `vshr_n`, `vmovn`, `vqmovn`, `vqmovun`, and the
+  plain, rounding and saturating narrowing shifts (`vshrn_n` to `vqrshrun_n`)
+- conversions: `vcvt` between float and integer lanes in each rounding mode
+  (`vcvta`, `vcvtm`, `vcvtn`, `vcvtp`), the fixed-point `vcvt_n`, the float
+  width conversions `f32`↔`f64` and `f16`↔`f32`, and `vrnd` in each mode
+
+A load reads memory, a store writes it, and each lane a load or store moves is
+bounds-checked. Loads and stores need no alignment, so a lane in a packed
+struct member is moved without an alignment report
 ([#11140](https://github.com/esbmc/esbmc/pull/11140),
-[#11178](https://github.com/esbmc/esbmc/pull/11178)). Other NEON builtins, such
-as the single-lane and duplicating loads and stores, are not modelled, and
-`vmax`/`vmin` on another element type fail with `unsupported NEON element
-type`.
+[#11178](https://github.com/esbmc/esbmc/pull/11178),
+[#11468](https://github.com/esbmc/esbmc/pull/11468); the other models come
+from #11617–#11621, #11623, #11624, #11626, #11632 and #11633). A modelled
+builtin called on an element type its model does not cover fails with
+`unsupported NEON element type`. Any other NEON builtin, such as the
+single-lane loads and stores (`vld1q_lane_s32`, `vst1q_lane_s32`), the scalar
+conversions (`vcvts_s32_f32`) and `vcvtx`, has no model: ESBMC warns
+`no body for function __builtin_neon_...`, the call returns a nondeterministic
+value, and it writes no memory, so an assertion on what an unmodelled store
+should have written can be reported as holding. `--havoc-undefined-functions`
+makes such a call write a nondeterministic value to each object its non-const
+pointer arguments may point to.
 
 These C library functions gained operational models, so a call reads and
 writes memory and returns the value the standard specifies rather than a
@@ -134,6 +165,9 @@ memory they touch:
 
 - `calloc` returns `NULL` when `nmemb * size` wraps `size_t`, instead of
   pruning the path
+- `aligned_alloc` sets the program's `errno` to `EINVAL` or `ENOMEM` when it
+  fails, and leaves it unchanged when it succeeds
+  ([#11452](https://github.com/esbmc/esbmc/pull/11452))
 - `posix_memalign` returns `EINVAL` only for an alignment that is not a power
   of two multiple of `sizeof(void *)` and places no condition on the size, so
   `posix_memalign(&p, 16, 24)` can succeed
@@ -160,7 +194,11 @@ for a nondeterministic argument (up to 64 output characters). `vsprintf` and
 `va_list` and no `va_arg` has read from it yet. A `va_list` received as a
 parameter, filled by `va_copy` or assignment, or whose address is taken leaves
 the output nondeterministic
-([#10983](https://github.com/esbmc/esbmc/pull/10983)).
+([#10983](https://github.com/esbmc/esbmc/pull/10983)). When ESBMC cannot bound
+what a `sprintf`, `snprintf`, `vsprintf` or `vsnprintf` call stores, for
+example because the format is not a string literal, every byte of the
+destination object becomes nondeterministic; other objects keep their values
+([#11701](https://github.com/esbmc/esbmc/pull/11701)).
 
 By default ESBMC checks that a non-literal format string and each `%s`
 argument without a precision or length modifier can be read, so `printf(p)`
@@ -205,6 +243,12 @@ between; code after the `longjmp` is unreachable
 is no longer active, because its frame has returned or it was never set, fails
 with `longjmp to a jmp_buf whose setjmp is not active`. A `jmp_buf` set by
 another thread is not covered by this check.
+
+A call to a function with no body returns a nondeterministic value and the path
+goes on. If the function is declared `_Noreturn`, `__attribute__((noreturn))`
+or `[[noreturn]]`, the path ends at the call instead, since the function does
+not return to its caller. `longjmp`, `pthread_exit` and `thrd_exit` are the
+exceptions: control goes on at `setjmp` or in the other threads.
 
 When `main` returns or the program calls `exit`, the handlers registered with
 `atexit` run, and in C++ the destructors of objects with static storage

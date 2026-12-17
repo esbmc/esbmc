@@ -162,10 +162,6 @@ public:
     {
       return member_begin != member_end;
     }
-    bool offset_is_zero() const
-    {
-      return offset_is_set && offset.is_zero();
-    }
     bool operator==(const objectt &o) const
     {
       return offset_is_set == o.offset_is_set &&
@@ -654,6 +650,10 @@ public:
    *         pointer set for lhs. Otherwise, overwrite it. Used for the static
    *         analysis. */
   void assign(const expr2tc &lhs, const expr2tc &rhs, bool add_to_sets = false);
+  /** Whether assign() leaves every value set unchanged for a target of this
+   *  type, whatever the rhs: a pointer-free struct or union, or an array of
+   *  them. A caller can then skip preparing the rhs. */
+  static bool ignores_assignment_to(const type2tc &lhs_type);
   /** assign()'s struct/union arm, split out to keep assign() one dispatch. */
   void assign_struct_union(
     const expr2tc &lhs,

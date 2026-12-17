@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <complex>
+#include <stdexcept>
 
 using dense_spectrum::complex_vector;
 using dense_spectrum::matrix;
@@ -379,5 +380,207 @@ TEST_CASE("close spectra keep their computed values", "[dense_spectrum]")
     require_orthonormal(system.u);
     require_orthonormal(system.v);
     require_reconstructs(a, system);
+  }
+}
+
+namespace
+{
+std::size_t squares_holding(
+  const dense_spectrum::eigenvalue_squares &s,
+  std::complex<double> value)
+{
+  std::size_t count = 0;
+  for (std::size_t k = 0; k < s.centers.size(); ++k)
+    if (
+      std::abs(value.real() - s.centers[k].real()) <= s.radius[k] &&
+      std::abs(value.imag() - s.centers[k].imag()) <= s.radius[k])
+      ++count;
+  return count;
+}
+} // namespace
+
+TEST_CASE(
+  "eigenvalue_squares_of keeps the multiplicities of close eigenvalues",
+  "[dense_spectrum]")
+{
+  SECTION("a 1x1 matrix")
+  {
+    const auto s = dense_spectrum::eigenvalue_squares_of("eigvals", {{3}});
+    REQUIRE(squares_holding(s, 3.0) == 1);
+    REQUIRE(s.radius[0] < 1e-9);
+  }
+
+  SECTION("a defective eigenvalue of multiplicity four")
+  {
+    const auto s = dense_spectrum::eigenvalue_squares_of(
+      "eigvals", {{0, 1, 0, 0}, {0, 1, 1, 0}, {0, 0, 1, 1}, {-1, 1, -1, 2}});
+    REQUIRE(squares_holding(s, 1.0) == 4);
+    REQUIRE(s.radius[0] < 0.05);
+  }
+
+  SECTION("a 7x7 matrix with a repeated complex pair")
+  {
+    const auto s = dense_spectrum::eigenvalue_squares_of(
+      "eigvals",
+      {{2, 1, -1, 1, -1, 1, -1},
+       {0, 2, -1, -1, 1, -1, 1},
+       {0, 0, 3, -4, 4, -4, 4},
+       {0, 0, 2, -1, 2, -4, 4},
+       {0, 0, 0, 0, 3, -4, 4},
+       {0, 0, 0, 0, 2, -1, 4},
+       {0, 0, 0, 0, 0, 0, 3}});
+    REQUIRE(squares_holding(s, 2.0) == 2);
+    REQUIRE(squares_holding(s, {1.0, 2.0}) == 2);
+    REQUIRE(squares_holding(s, {1.0, -2.0}) == 2);
+    REQUIRE(squares_holding(s, 3.0) == 1);
+    for (std::size_t k = 0; k < s.centers.size(); ++k)
+      for (std::size_t l = 0; l < s.centers.size(); ++l)
+        if (s.centers[k] != s.centers[l])
+        {
+          const double reach = s.radius[k] + s.radius[l];
+          const std::complex<double> gap = s.centers[k] - s.centers[l];
+          REQUIRE(
+            (std::abs(gap.real()) > reach || std::abs(gap.imag()) > reach));
+        }
+  }
+
+  SECTION("a norm with no finite scale is refused as NumPy's TypeError")
+  {
+    // A zero norm (or, where long double is double, one that overflows or
+    // underflows) leaves non-finite roots.
+    REQUIRE_THROWS_WITH(
+      dense_spectrum::eigenvalue_squares_of(
+        "eigvals", {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}),
+      Catch::Contains("TypeError"));
+  }
+
+  SECTION("a spectrum no square can certify is refused")
+  {
+    matrix a(16, std::vector<double>(16));
+    for (std::size_t r = 0; r < 16; ++r)
+      for (std::size_t c = 0; c < 16; ++c)
+        a[r][c] = static_cast<double>((r * 7 + c * 3 + r * c) % 5) - 2;
+    REQUIRE_THROWS_AS(
+      dense_spectrum::eigenvalue_squares_of("eigvals", a), std::runtime_error);
+  }
+}
+
+namespace
+{
+// Requires LAPACK's column x for `value`, as (Re v, Im v), within the radius
+// (below max_radius) of the space of value's square, which spans one complex
+// dimension.
+void require_in_space(
+  const dense_spectrum::matrix &a,
+  std::complex<double> value,
+  const std::vector<double> &x,
+  double max_radius)
+{
+  const dense_spectrum::eigenvalue_squares squares =
+    dense_spectrum::eigenvalue_squares_of("eig", a);
+  std::size_t k = 0;
+  while (std::abs(squares.centers[k] - value) > 1e-3)
+    ++k;
+  const dense_spectrum::eigenvector_space space =
+    dense_spectrum::eigenvector_space_of(a, squares, k);
+  REQUIRE(space.basis.size() == 2);
+  REQUIRE(space.radius < max_radius);
+  std::vector<double> rest = x;
+  double beta_squares = 0;
+  for (const std::vector<double> &y : space.basis)
+  {
+    double beta = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+      beta += y[i] * x[i];
+    for (std::size_t i = 0; i < x.size(); ++i)
+      rest[i] -= beta * y[i];
+    beta_squares += beta * beta;
+  }
+  for (double part : rest)
+    REQUIRE(std::abs(part) <= space.radius);
+  REQUIRE(std::sqrt(beta_squares) >= space.coefficient_norm);
+  REQUIRE(space.coefficient_norm > 0.99);
+}
+} // namespace
+
+// NumPy 2.5.5's columns, as (Re v, Im v).
+TEST_CASE(
+  "eigenvector_space_of holds LAPACK's vectors of a defective eigenvalue",
+  "[dense_spectrum]")
+{
+  SECTION("a real double eigenvalue split into a complex pair")
+  {
+    const dense_spectrum::matrix a{
+      {2.5, 0.5, -0.5}, {-1.5, 3.5, 1.5}, {-1.0, 2.0, 3.0}};
+    require_in_space(
+      a,
+      5.0,
+      {4.4617490109686210e-16,
+       -7.0710678118654724e-01,
+       -7.0710678118654779e-01,
+       0,
+       0,
+       0},
+      1e-4);
+    require_in_space(
+      a,
+      2.0,
+      {-7.0710678118654768e-01,
+       -1.4077063874919014e-16,
+       -7.0710678118654702e-01,
+       0,
+       -1.8795499546536380e-08,
+       1.8795499546536377e-08},
+      1e-4);
+  }
+
+  SECTION("a defective complex pair")
+  {
+    const dense_spectrum::matrix a{
+      {-1, 4, -3, 4}, {-2, 3, -2, 5}, {0, 0, -1, 4}, {0, 0, -2, 3}};
+    require_in_space(
+      a,
+      {1.0, 2.0},
+      {8.1649658092772615e-01,
+       4.0824829046386291e-01,
+       0,
+       0,
+       0,
+       4.0824829046386307e-01,
+       0,
+       0},
+      1e-3);
+    require_in_space(
+      a,
+      {1.0, -2.0},
+      {8.1649658092772648e-01,
+       4.0824829046386274e-01,
+       1.7692623612947213e-31,
+       3.5598454193878072e-16,
+       0,
+       -4.0824829046386291e-01,
+       7.1196908387756145e-16,
+       3.5598454193878068e-16},
+      1e-3);
+  }
+
+  SECTION("a derogatory eigenvalue and a square wider than its matrix")
+  {
+    // 2 has the eigenvectors e1 and e3: the space is theirs, two complex
+    // dimensions, with nothing along e2.
+    const dense_spectrum::matrix a{{2, 1, 0}, {0, 2, 0}, {0, 0, 2}};
+    const dense_spectrum::eigenvector_space space =
+      dense_spectrum::eigenvector_space_of(
+        a, dense_spectrum::eigenvalue_squares_of("eig", a), 0);
+    REQUIRE(space.basis.size() == 4);
+    REQUIRE(space.radius < 2e-3);
+    for (const std::vector<double> &y : space.basis)
+      REQUIRE((std::abs(y[1]) < 1e-9 && std::abs(y[4]) < 1e-9));
+    // A square that reaches past A's spectrum bounds nothing better than the
+    // unit box.
+    const dense_spectrum::eigenvector_space wide =
+      dense_spectrum::eigenvector_space_of(a, {{2, 2, 2}, {4, 4, 4}}, 0);
+    REQUIRE(wide.basis.empty());
+    REQUIRE((wide.radius >= 1 && wide.radius < 1 + 1e-9));
   }
 }

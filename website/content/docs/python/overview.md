@@ -11,7 +11,7 @@ The Python frontend converts Python source files into ESBMC's internal represent
 
 ## AST Generation
 
-Python code translation starts by parsing `.py` files into an Abstract Syntax Tree (AST). This is done using Python's built-in [`ast`](https://docs.python.org/3/library/ast.html) module and the [`ast2json`](https://pypi.org/project/ast2json/) package, which serializes the AST to JSON. The process runs alongside the Python interpreter and produces a JSON file for each `.py` file processed, including any imported modules.
+Python code translation starts by parsing `.py` files into an Abstract Syntax Tree (AST). This is done using Python's built-in [`ast`](https://docs.python.org/3/library/ast.html) module and the [`ast2json`](https://pypi.org/project/ast2json/) package (bundled with ESBMC under `src/python-frontend/libs/ast2json`), which serializes the AST to JSON. The process runs alongside the Python interpreter and produces a JSON file for each `.py` file processed, including any imported modules.
 
 This approach's main advantage is that it relies on a native Python module, ensuring the parsed representation faithfully reflects the language.
 

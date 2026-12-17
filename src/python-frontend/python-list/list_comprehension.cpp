@@ -304,7 +304,7 @@ exprt python_list::handle_comprehension(const nlohmann::json &element)
 void python_list::handle_list_var_unpacking(
   const nlohmann::json &ast_node,
   const nlohmann::json &target,
-  const exprt &list_expr,
+  const exprt &source,
   codet &target_block)
 {
   const auto &targets = target["elts"];
@@ -328,8 +328,8 @@ void python_list::handle_list_var_unpacking(
 
   // Element type from the registry, else from the variable's annotation
   typet elem_type;
-  if (list_expr.is_symbol())
-    elem_type = elem_types().element_type(list_expr.identifier().as_string());
+  if (source.is_symbol())
+    elem_type = elem_types().element_type(source.identifier().as_string());
   if (elem_type == typet() && ast_node["value"].contains("id"))
   {
     const std::string &var_name = ast_node["value"]["id"].get<std::string>();
@@ -341,59 +341,21 @@ void python_list::handle_list_var_unpacking(
 
   // Subscript-chain fallback: e.g. `w, v = items[i-1]` where the RHS is a
   // Subscript whose base Name carries a list[list[T]]-style annotation.
-  // Walk down the chain and peel one extra annotation layer (the unpacked
-  // tuple/list is the element of the innermost subscript).
   if (
-    elem_type == typet() && ast_node["value"].is_object() &&
-    ast_node["value"].contains("_type") &&
-    ast_node["value"]["_type"] == "Subscript")
+    elem_type == typet() && ast_node["value"].value("_type", "") == "Subscript")
   {
-    size_t subscript_depth = 0;
-    const nlohmann::json *cur = &ast_node["value"];
-    while (cur->is_object() && cur->contains("value") &&
-           (*cur)["value"].is_object() && (*cur)["value"].contains("_type") &&
-           (*cur)["value"]["_type"] == "Subscript")
-    {
-      ++subscript_depth;
-      cur = &(*cur)["value"];
-    }
-    if (
-      cur->is_object() && cur->contains("value") &&
-      (*cur)["value"].is_object() && (*cur)["value"].contains("id") &&
-      (*cur)["value"]["id"].is_string())
-    {
-      const std::string base_name = (*cur)["value"]["id"].get<std::string>();
-      nlohmann::json base_decl = json_utils::find_var_decl(
-        base_name, converter_.current_function_name(), converter_.ast());
-      if (!base_decl.is_null() && base_decl.contains("annotation"))
-      {
-        nlohmann::json drilled = base_decl["annotation"];
-        // Peel one layer per Subscript node plus one more for the unpacked
-        // element itself.
-        for (size_t k = 0; k <= subscript_depth; ++k)
-        {
-          if (
-            !drilled.is_object() || !drilled.contains("_type") ||
-            drilled["_type"] != "Subscript" || !drilled.contains("slice"))
-          {
-            drilled = nlohmann::json();
-            break;
-          }
-          drilled = drilled["slice"];
-        }
-        if (!drilled.is_null())
-        {
-          nlohmann::json synth;
-          synth["annotation"] = drilled;
-          elem_type =
-            get_elem_type_from_annotation(synth, converter_.get_type_handler());
-        }
-      }
-    }
+    nlohmann::json synth;
+    synth["annotation"] = value_annotation(ast_node["value"], converter_);
+    if (!synth["annotation"].is_null())
+      elem_type =
+        get_elem_type_from_annotation(synth, converter_.get_type_handler());
   }
 
   if (elem_type == typet())
     elem_type = infer_elem_type_from_call_return(ast_node["value"], converter_);
+
+  const exprt list_expr = converter_.hold_noted_tuple_member_list(
+    ast_node, target, source, elem_type, target_block);
 
   // Final fallback: treat elements as Any rather than aborting the conversion.
   // Mirrors the subscript-read path which falls back to any_type() when the
@@ -412,6 +374,7 @@ void python_list::handle_list_var_unpacking(
   {
     exprt idx = from_integer(i, size_type());
     exprt list_at = build_list_at_call(list_expr, idx, list_value_);
+    list_at = checked_element(list_at, list_id, loc, target_block);
     exprt val =
       extract_pyobject_value(list_at, unpack_elem_type(list_id, i, elem_type));
     assign_unpack_target(ast_node, targets[i], list_id, i, val, target_block);
@@ -618,6 +581,37 @@ void python_list::record_starred_elem_types(
   }
   for (size_t k = before_star; k + after_star < recorded->size(); k++)
     elem_types().record(star_id, recorded->at(k).first, recorded->at(k).second);
+}
+
+exprt python_list::checked_element(
+  const exprt &list_at,
+  const std::string &list_id,
+  const locationt &loc,
+  codet &target_block)
+{
+  if (!converter_.checked_lists_.count(list_id))
+    return list_at;
+  const typet elem_type = elem_types().element_type(list_id);
+  symbolt &at = converter_.create_tmp_symbol(
+    list_value_, "tmp_unpack_at", list_at.type(), exprt());
+  code_declt decl(build_symbol(at));
+  decl.copy_to_operands(list_at);
+  decl.location() = loc;
+  target_block.copy_to_operands(decl);
+
+  const exprt stored = build_equal(
+    build_deref_member(build_symbol(at), "type_id", size_type()),
+    converter_.get_type_handler().tagged_scalar_type_id(elem_type));
+  code_assertt check(stored);
+  check.location() = loc;
+  check.location().user_provided(true);
+  check.location().comment(
+    "Unsupported: a list element whose type is not the one inferred for it");
+  target_block.copy_to_operands(check);
+  code_assumet assume(stored);
+  assume.location() = loc;
+  target_block.copy_to_operands(assume);
+  return build_symbol(at);
 }
 
 void python_list::assign_unpack_target(

@@ -9,7 +9,6 @@
 #include <clang-cpp-frontend/clang_cpp_adjust.h>
 #include <util/message/message.h>
 #include <util/base/filesystem.h>
-#include <util/lang/c_expr2string.h>
 #include <c2goto/cprover_library.h>
 
 #include <cstdlib>
@@ -38,13 +37,13 @@
 // only.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
+#if BOOST_VERSION >= 108800
 #  include <boost/process/v1/child.hpp>
 #  include <boost/process/v1/io.hpp>
 #  include <boost/process/v1/search_path.hpp>
+namespace bp = boost::process::v1;
+#elif defined(__APPLE__) || (BOOST_VERSION == 108700)
+#  include <boost/process/v1.hpp>
 namespace bp = boost::process::v1;
 #else
 #  include <boost/process.hpp>
@@ -260,7 +259,7 @@ bool python_languaget::parse(const std::string &path)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-1);
+    return true;
   }
 
   if (ast.is_null())
@@ -312,7 +311,7 @@ bool python_languaget::typecheck(contextt &context, const std::string &)
   catch (const std::runtime_error &e)
   {
     log_error("{}", e.what());
-    exit(-2);
+    return true;
   }
 
   /* The models were linked wholesale before the converter ran, because the
@@ -400,39 +399,4 @@ void python_languaget::show_parse(std::ostream &out)
   }
   log_error("Function {} not found.\n", function.c_str());
   exit(-3);
-}
-
-bool python_languaget::from_expr(
-  const exprt &expr,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_expr2string(expr, ns, flags);
-  return false;
-}
-
-bool python_languaget::from_type(
-  const typet &type,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_type2string(type, ns, flags);
-  return false;
-}
-
-unsigned python_languaget::default_flags(presentationt target) const
-{
-  unsigned f = 0;
-  switch (target)
-  {
-  case presentationt::HUMAN:
-    f |= c_expr2stringt::SHORT_ZERO_COMPOUNDS;
-    break;
-  case presentationt::WITNESS:
-    f |= c_expr2stringt::UNIQUE_FLOAT_REPR;
-    break;
-  }
-  return f;
 }

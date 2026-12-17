@@ -197,6 +197,7 @@ TEST_CASE(
         "file-output",
         "log-message",
         "quiet",
+        "statistics",
         "verbosity"})
     REQUIRE(proof_cachet(dir, with_option(opt, "1"), build).proved(cone));
 

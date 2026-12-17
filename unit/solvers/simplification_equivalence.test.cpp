@@ -196,7 +196,8 @@ SCENARIO(
     }
     THEN("a byte extract over an array is declined")
     {
-      // convert_byte_extract() asserts its source is not an array.
+      // The checker leaves aggregate sources to the lowering that runs after
+      // it.
       const type2tc arr =
         array_type2tc(get_int32_type(), from_integer(4, size_type2()), false);
       REQUIRE(

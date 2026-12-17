@@ -58,6 +58,7 @@ Solidity-specific flags (a full list is available via `esbmc --help`):
 | `--unbound` | Model external function calls as arbitrary behaviour (default) |
 | `--bound` | Model inter-contract function calls within a bounded system |
 | `--reentry-check` | Detect reentrancy behaviour during contract execution |
+| `--negating-property <spec>` | Negate the `assert`s of one function, named `[contract:]function[:line]`; with a line, only the asserts on that line (all of the function's asserts if none is there). If both an assertion and its negation verify, the assertion is unreachable |
 
 Common ESBMC flags that work with Solidity:
 

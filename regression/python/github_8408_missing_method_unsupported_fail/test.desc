@@ -1,4 +1,5 @@
 CORE
 main.py
 --unwind 5 --multi-property
-^ERROR: .*main.py:16:4: .a\.f., where .a. holds an instance of A or B depending on the path, is not supported$
+uncaught exception: AttributeError
+^VERIFICATION FAILED$

@@ -32,11 +32,6 @@ bool expr2ct::is_padding(std::string tag)
   return is_padding_name(tag);
 }
 
-bool expr2ct::is_anonymous_member(std::string tag)
-{
-  return has_prefix(tag, "anon$");
-}
-
 // The following is a simple workaround to determine when a struct/union
 // type is defined using the "typedef" keyword since it changes
 // the type declaration syntax. This information is reflected only in the

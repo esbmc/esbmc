@@ -1,0 +1,8 @@
+CORE
+main.c
+--ir-ieee --z3 --multi-property
+^  FAILED .* line +8 .*$
+^  FAILED .* line +9 .*$
+^  FAILED .* line +12 .*$
+^  FAILED .* line +15 .*$
+^VERIFICATION FAILED$

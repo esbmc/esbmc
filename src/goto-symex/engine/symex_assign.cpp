@@ -12,6 +12,7 @@
 #include <util/lang/c_types.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/simplify_assumptions.h>
 #include <util/base/i2string.h>
 #include <util/message/message.h>
 #include <util/base/usr_utils.h>
@@ -706,6 +707,11 @@ void goto_symext::symex_assign_symbol(
   if (has_prefix(to_symbol2t(lhs).thename.as_string(), "symex::invalid_object"))
     return;
 
+  // The step is guarded by the path guard, so its values are read only where
+  // it holds (plan §16, Q6).
+  const simplify_assumptions::sourcet source = path_conditions();
+  const simplify_assumptions under_path_guard(source);
+
   // The step records the guard read in the state before the write, as the rhs
   // reads it; unrenamed, its L1 names would be free in the formula.
   expr2tc step_guard = guard.as_expr();
@@ -980,6 +986,9 @@ void goto_symext::symex_assign_union(
 {
   // For unions, assign through the active member
   const constant_union2t &the_union = to_constant_union2t(lhs);
+  // A member-less union has no active member to assign (#7498).
+  if (the_union.datatype_members.empty())
+    return;
   const expr2tc &lhs_memb = the_union.datatype_members[0];
   expr2tc rhs_memb = member2tc(lhs_memb->type, rhs, the_union.init_field);
 

@@ -185,6 +185,11 @@ public:
     // loop exits at the unwinding bound, despite --partial-loops (#1320).
     bool exits_at_bound;
 
+    // Set by goto_k_induction on a claim it restates at a loop head for the
+    // inductive step, and on each copy: the node the claim first occupied,
+    // whose property both report as. Compared, never dereferenced.
+    const instructiont *restates = nullptr;
+
     // The pass that placed a LOOP_INVARIANT marker, if one did. Such a marker
     // sits immediately before its own loop head, so the extractor binds it
     // only there (#7690).
@@ -220,6 +225,7 @@ public:
       flipped_guard = false;
       loop_invariant_havoc = false;
       exits_at_bound = false;
+      restates = nullptr;
       invariant_owner = invariant_ownert::user;
     }
 
@@ -448,6 +454,7 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
         location_number(other.location_number),
@@ -482,6 +489,7 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
         location_number(other.location_number),
@@ -523,6 +531,7 @@ public:
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
       std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(restates, instruction.restates);
       std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
       // Swap location_number too — same copy-assign-through-swap

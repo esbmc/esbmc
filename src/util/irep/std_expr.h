@@ -467,11 +467,6 @@ public:
   {
     set(exprt::a_comp_name, component_name);
   }
-
-  inline void set_component_number(unsigned component_number)
-  {
-    set(exprt::a_comp_name, component_number);
-  }
 };
 
 /*! \brief Cast a generic exprt to a \ref union_exprt

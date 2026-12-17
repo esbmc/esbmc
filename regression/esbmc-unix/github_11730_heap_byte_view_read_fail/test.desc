@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --no-pointer-check
+^VERIFICATION FAILED$
+assertion buf\[0\] == 1

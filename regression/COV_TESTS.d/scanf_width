@@ -1,0 +1,9 @@
+regression/cstd/scanf_float_width
+regression/cstd/scanf_float_width_fail
+regression/cstd/scanf_member_int_width_fail
+regression/cstd/scanf_member_width
+regression/cstd/scanf_member_width_fail
+regression/cstd/scanf_row_width
+regression/cstd/scanf_row_width_fail
+regression/cstd/scanf_vla_width
+regression/cstd/scanf_vla_width_fail

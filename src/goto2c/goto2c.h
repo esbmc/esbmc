@@ -47,11 +47,6 @@ public:
     return goto_functions;
   }
 
-  namespacet get_namespace()
-  {
-    return ns;
-  }
-
 protected:
   namespacet &ns;
   goto_functionst goto_functions;

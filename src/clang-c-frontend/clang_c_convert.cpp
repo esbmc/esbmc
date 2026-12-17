@@ -17,6 +17,7 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Index/USRGeneration.h>
 #include <clang/Frontend/ASTUnit.h>
 #include <llvm/Support/Regex.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/raw_os_ostream.h>
 #include <clang-c-frontend/clang_ast_dump.h>
 CC_DIAGNOSTIC_POP()
@@ -36,6 +37,7 @@ CC_DIAGNOSTIC_POP()
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/expr/symbolic_types.h>
+#include <clang-c-frontend/clang_c_base_layout.h>
 #include <util/symtab/base_subobject.h>
 
 #include <boost/algorithm/string/replace.hpp>
@@ -559,6 +561,7 @@ bool clang_c_convertert::get_static_var_init(
    * function's scope. */
   const clang::Stmt *stmt = &elided_copy_source(*vd.getInit());
   code_blockt *orig = current_block;
+  llvm::SaveAndRestore<bool> static_init(in_ctor_initializer, false);
   if (!dynamic_local_init)
     current_block = nullptr;
 
@@ -809,10 +812,18 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   code_declt decl(symbol_expr(*added_symbol));
   decl.location() = location_begin;
 
-  if (vd.hasInit() && !vd.isExceptionVariable())
+  if (vd.hasInit())
   {
+    exprt self;
+    if (vd.isExceptionVariable())
+    {
+      self = symbol_expr(*added_symbol);
+      catch_parameter = &self;
+    }
     exprt val;
-    if (get_expr(elided_copy_source(*vd.getInit()), val))
+    const bool failed = get_expr(elided_copy_source(*vd.getInit()), val);
+    catch_parameter = nullptr;
+    if (failed)
       return true;
 
     gen_typecast(ns, val, t);
@@ -840,6 +851,9 @@ bool clang_c_convertert::get_function_signature(
 
   if (get_function_params(fd, type.arguments()))
     return true;
+
+  if (fd.isNoReturn())
+    type.set("#noreturn", true);
 
   // Check for __ESBMC_contract annotation
   if (fd.hasAttrs())
@@ -2274,7 +2288,7 @@ bool clang_c_convertert::get_base_flattened_inits(
     for (unsigned j = 0, n = init.getNumInits(); j < n; ++j)
     {
       exprt val;
-      if (get_expr(*init.getInit(j), val))
+      if (get_expr(elided_copy_source(*init.getInit(j)), val))
         return true;
       flat.push_back(std::move(val));
     }
@@ -2309,7 +2323,7 @@ bool clang_c_convertert::get_base_flattened_inits(
       continue;
     }
     exprt val;
-    if (get_expr(*e, val))
+    if (get_expr(elided_copy_source(*e), val))
       return true;
     flat.push_back(std::move(val));
   }
@@ -2338,6 +2352,47 @@ bool clang_c_convertert::report_unsupported_init_list(
   return true;
 }
 
+/// clang 20's arm_neon.h passes vceqz, vcgtz and vcltz the code of the
+/// unsigned mask they return, the same for vceqzq_f32, vceqzq_s32 and
+/// vceqzq_u32, and clang's codegen takes the lane type from the cast around
+/// the operand; clang 22's passes the lane type itself. Take it from the cast,
+/// so that neon.c compares a float or signed lane as one.
+void clang_c_convertert::set_neon_compare_zero_lane_type(
+  const clang::CallExpr &call,
+  side_effect_expr_function_callt &expr)
+{
+  static const llvm::Regex compare_zero("^__builtin_neon_vc(eq|gt|lt)zq?_v$");
+  const clang::FunctionDecl *fd = call.getDirectCallee();
+  if (!fd || !fd->getBuiltinID() || !compare_zero.match(fd->getName()))
+    return;
+
+  const auto *cast = llvm::dyn_cast<clang::ExplicitCastExpr>(
+    call.getArg(0)->IgnoreParenImpCasts());
+  const clang::VectorType *vt = cast ? cast->getSubExpr()
+                                         ->IgnoreParenImpCasts()
+                                         ->getType()
+                                         ->getAs<clang::VectorType>()
+                                     : nullptr;
+  if (!vt)
+    return;
+
+  // NeonTypeFlags: Int8-Int64 are 0-3, Float32 9, Float64 10; 0x20 is quad.
+  const clang::QualType lane = vt->getElementType();
+  const uint64_t bits = ASTContext->getTypeSize(lane);
+  unsigned code;
+  if (lane->isRealFloatingType() && bits >= 32)
+    code = bits == 32 ? 9 : 10;
+  else if (lane->isSignedIntegerType())
+    code = llvm::Log2_64(bits / 8);
+  else
+    return;
+  if (ASTContext->getTypeSize(clang::QualType(vt, 0)) == 128)
+    code |= 0x20;
+
+  exprt &type_code = expr.arguments().back();
+  type_code = from_integer(code, type_code.type());
+}
+
 bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 {
   locationt location;
@@ -2357,6 +2412,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   {
     const clang::OpaqueValueExpr &opaque_expr =
       static_cast<const clang::OpaqueValueExpr &>(stmt);
+
+    if (!opaque_expr.getSourceExpr() && catch_parameter)
+    {
+      new_expr = *catch_parameter;
+      break;
+    }
 
     if (get_expr(*opaque_expr.getSourceExpr(), new_expr))
       return true;
@@ -2775,6 +2836,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
       call.arguments().push_back(single_arg);
     }
+    set_neon_compare_zero_lane_type(function_call, call);
 
     new_expr = call;
     break;
@@ -2835,14 +2897,30 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     get_default_symbol(
       cl, get_modulename_from_path(path), t, cl.name, cl.id, location);
 
-    cl.static_lifetime = !current_block || compound.isFileScope();
+    cl.static_lifetime =
+      compound.isFileScope() || (!current_block && !in_ctor_initializer);
     cl.is_extern = false;
     cl.file_local = true;
     cl.set_value(initializer);
 
     new_expr = symbol_expr(cl);
 
-    if (!cl.static_lifetime)
+    if (!cl.static_lifetime && !current_block)
+    {
+      /* A mem-initializer: bind to a local of a statement expression, so
+       * each constructor call gets its own object (R154 residual). */
+      code_declt decl(new_expr);
+      decl.copy_to_operands(initializer);
+      decl.location() = location;
+      code_expressiont value;
+      value.op0() = new_expr;
+      code_blockt binding;
+      binding.move_to_operands(decl, value);
+      side_effect_exprt stmt_expr("statement_expression", t);
+      stmt_expr.move_to_operands(binding);
+      new_expr.swap(stmt_expr);
+    }
+    else if (!cl.static_lifetime)
     {
       /* The underlying storage is automatic here, i.e., local. In order for
        * it to be recognized as being local in ESBMC, it requires a declaration,
@@ -4393,7 +4471,8 @@ void clang_c_convertert::convert_derived_to_base(
   const clang::CXXBaseSpecifier *const *path_begin,
   const clang::CXXBaseSpecifier *const *path_end,
   bool checked,
-  bool operand_is_pure)
+  bool operand_is_pure,
+  bool operand_is_prvalue)
 {
   // Route the derived->base conversion structurally through the nested
   // base-subobject components ("@base@<id>") added by
@@ -4403,16 +4482,58 @@ void clang_c_convertert::convert_derived_to_base(
   // per CXXBaseSpecifier on the cast path. This is sound in ESBMC's
   // dereference model (no char* arithmetic). See #1866, #3894.
   bool routed = true;
-  exprt cur = expr;
-  const bool ptr_mode = cur.type().is_pointer();
+  const bool ptr_mode = expr.type().is_pointer();
+
+  // The address of a materialized temporary is never null.
+  const bool needs_guard = ptr_mode && checked && !expr.is_address_of();
+  const bool crosses_virtual_base =
+    std::any_of(path_begin, path_end, [](const clang::CXXBaseSpecifier *spec) {
+      return spec->isVirtual();
+    });
+
+  // A temporary is a complete object of its static class, so its virtual
+  // bases are in its own storage and its expression is named once.
+  const bool is_temporary =
+    !operand_is_pure && (ptr_mode ? expr.is_address_of() : operand_is_prvalue);
+  const exprt temporary = !is_temporary ? expr : ptr_mode ? expr.op0() : expr;
+
+  // Otherwise the null guard and the route through a virtual base name a
+  // side-effecting operand more than once, so it is evaluated once into a
+  // temporary (#9373). An lvalue is bound by address.
+  const bool bind_operand =
+    !operand_is_pure && !is_temporary && (needs_guard || crosses_virtual_base);
+  const bool by_address = bind_operand && !ptr_mode;
+  exprt bound_value = by_address ? exprt(address_of_exprt(expr)) : expr;
+  symbolt *bound = nullptr;
+  if (bind_operand)
+  {
+    // A reference-typed temporary would be read as its referent, not as the
+    // address it holds.
+    if (is_lvalue_or_rvalue_reference(bound_value.type()))
+      bound_value = typecast_exprt(
+        bound_value, pointer_typet(bound_value.type().subtype()));
+    const std::string path = expr.location().file().as_string();
+    bound = &anon_symbol.new_symbol(
+      context, bound_value.type(), path + "$derived_to_base$");
+    get_default_symbol(
+      *bound,
+      get_modulename_from_path(path),
+      bound_value.type(),
+      bound->name,
+      bound->id,
+      expr.location());
+    bound->lvalue = true;
+  }
+  const exprt operand = bound ? symbol_expr(*bound) : expr;
+  const bool cur_is_pointer = ptr_mode || by_address;
+
+  exprt cur = operand;
   for (auto it = path_begin; it != path_end; ++it)
   {
     const clang::CXXBaseSpecifier *spec = *it;
     const clang::CXXRecordDecl *base_decl =
       spec->getType()->getAsCXXRecordDecl();
-    // Virtual bases have a dynamic offset and no static @base@ subobject
-    // yet; fall back to the plain typecast (handled below).
-    if (spec->isVirtual() || !base_decl)
+    if (!base_decl)
     {
       routed = false;
       break;
@@ -4426,12 +4547,14 @@ void clang_c_convertert::convert_derived_to_base(
       break;
     }
     const typet base_t = symbol_typet(base_sym->id);
-    const irep_idt comp = base_subobject_name(base_id);
+    const irep_idt comp = spec->isVirtual()
+                            ? irep_idt(vbase_offset_name(base_id))
+                            : irep_idt(base_subobject_name(base_id));
     // Only route structurally when the current class actually carries the
-    // nested subobject: a hierarchy containing a virtual base keeps the
+    // nested subobject: a hierarchy with a polymorphic virtual base keeps the
     // legacy flattened layout, so fall back to the plain typecast there.
     const typet cur_struct =
-      ns.follow(ptr_mode ? cur.type().subtype() : cur.type());
+      ns.follow(cur_is_pointer ? cur.type().subtype() : cur.type());
     if (
       !cur_struct.is_struct() ||
       !to_struct_type(cur_struct).has_component(comp))
@@ -4439,7 +4562,23 @@ void clang_c_convertert::convert_derived_to_base(
       routed = false;
       break;
     }
-    if (ptr_mode)
+    if (spec->isVirtual())
+    {
+      exprt shared;
+      if (is_temporary)
+        shared = address_of_exprt(
+          member_exprt(temporary, vbase_storage_name(base_id), base_t));
+      else
+        shared = vbase_address(
+          cur_is_pointer ? exprt(dereference_exprt(cur, cur.type())) : cur,
+          base_id,
+          base_t,
+          true);
+      cur = cur_is_pointer ? shared
+                           : exprt(dereference_exprt(shared, shared.type()));
+      continue;
+    }
+    if (cur_is_pointer)
     {
       // dereference_exprt(op, tp) types the node tp.subtype(): tp is the
       // pointer, not the pointee.
@@ -4455,12 +4594,29 @@ void clang_c_convertert::convert_derived_to_base(
   {
     // [conv.ptr]/3: a null pointer converts to a null pointer, not to the
     // base subobject's offset from null. CK_UncheckedDerivedToBase only
-    // feeds member access, which is UB on null. A side-effecting operand is
-    // left unguarded rather than evaluated twice, as in
-    // clang_c_adjust::adjust_derived_to_base.
-    if (ptr_mode && checked && operand_is_pure)
+    // feeds member access, which is UB on null.
+    if (needs_guard)
       cur = if_exprt(
-        equality_exprt(expr, gen_zero(expr.type())), gen_zero(cur.type()), cur);
+        equality_exprt(operand, gen_zero(operand.type())),
+        gen_zero(cur.type()),
+        cur);
+    if (by_address)
+      cur = dereference_exprt(cur, cur.type());
+    if (bound)
+    {
+      code_blockt body;
+      code_declt decl(symbol_expr(*bound));
+      decl.operands().push_back(bound_value);
+      decl.location() = expr.location();
+      body.move_to_operands(decl);
+      code_expressiont result(cur);
+      result.location() = expr.location();
+      body.move_to_operands(result);
+      side_effect_exprt stmt_expr("statement_expression", cur.type());
+      stmt_expr.copy_to_operands(body);
+      stmt_expr.location() = expr.location();
+      cur = stmt_expr;
+    }
     expr = cur;
     return;
   }
@@ -4562,7 +4718,8 @@ bool clang_c_convertert::get_cast_expr(
       cast.path_begin(),
       cast.path_end(),
       cast.getCastKind() == clang::CK_DerivedToBase,
-      !cast.getSubExpr()->HasSideEffects(*ASTContext));
+      !cast.getSubExpr()->HasSideEffects(*ASTContext),
+      cast.getSubExpr()->isPRValue());
     break;
 
   case clang::CK_BaseToDerived:
@@ -5001,11 +5158,11 @@ bool clang_c_convertert::get_binary_operator_expr(
 // Clang types a vector comparison as a vector of lane masks: all ones where the
 // relation holds, zero elsewhere (#7897). Relations are boolean, so compare
 // lane by lane. A lane reads its operand again, so anything but a symbol or a
-// constant is first assigned to a temporary, declared in the enclosing block
-// like a compound literal: replicating a call would evaluate it once per lane
-// (also for a `pure` callee, which clang reports as side-effect free), and
-// replicating a dereference puts an index over it that the dereference
-// machinery rejects.
+// constant is first bound to a local of a statement expression: replicating a
+// call would evaluate it once per lane (also for a `pure` callee, which clang
+// reports as side-effect free), and replicating a dereference puts an index
+// over it that the dereference machinery rejects. A local of the enclosing
+// block would be static in a mem-initializer and shared by recursive calls.
 void clang_c_convertert::get_vector_comparison(
   const clang::BinaryOperator &binop,
   irep_idt relation,
@@ -5017,7 +5174,7 @@ void clang_c_convertert::get_vector_comparison(
   locationt location;
   get_start_location_from_stmt(binop, location);
 
-  std::vector<exprt> bindings;
+  code_blockt bindings;
   auto bind = [&](exprt &op) {
     if (op.is_symbol() || op.is_constant())
       return;
@@ -5033,14 +5190,12 @@ void clang_c_convertert::get_vector_comparison(
       tmp.name,
       tmp.id,
       location);
-    tmp.static_lifetime = !current_block;
     tmp.file_local = true;
-    if (current_block)
-      current_block->copy_to_operands(code_declt(symbol_expr(tmp)));
 
-    side_effect_exprt assign("assign", op.type());
-    assign.copy_to_operands(symbol_expr(tmp), op);
-    bindings.push_back(assign);
+    code_declt decl(symbol_expr(tmp));
+    decl.copy_to_operands(op);
+    decl.location() = location;
+    bindings.move_to_operands(decl);
     op = symbol_expr(tmp);
   };
   bind(lhs);
@@ -5064,12 +5219,15 @@ void clang_c_convertert::get_vector_comparison(
     new_expr.operands()[i] = if_exprt(holds, set, gen_zero(mask_type));
   }
 
-  for (auto it = bindings.rbegin(); it != bindings.rend(); ++it)
-  {
-    exprt comma("comma", type);
-    comma.copy_to_operands(*it, new_expr);
-    new_expr.swap(comma);
-  }
+  if (bindings.operands().empty())
+    return;
+
+  code_expressiont value;
+  value.op0() = new_expr;
+  bindings.move_to_operands(value);
+  side_effect_exprt stmt_expr("statement_expression", type);
+  stmt_expr.move_to_operands(bindings);
+  new_expr.swap(stmt_expr);
 }
 
 bool clang_c_convertert::get_compound_assign_expr(
@@ -5712,15 +5870,8 @@ void clang_c_convertert::get_decl_name(
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       !rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
-      name = kind_name + " __anon_" + kind_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_" + kind_name + "_at_" +
+             get_decl_location_name(rd);
 
       /* A lambda closure declared inside a function template is a distinct
        * type in every instantiation, but file/line/column are shared by all
@@ -5780,14 +5931,6 @@ void clang_c_convertert::get_decl_name(
       rd.getCanonicalDecl()->getNameAsString().empty() &&
       rd.getCanonicalDecl()->getTypedefNameForAnonDecl())
     {
-      locationt location_begin;
-      get_location_from_decl(rd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      std::string kind_name = rd.getKindName().str();
 #if CLANG_VERSION_MAJOR >= 22
       std::string tag_name = getFullyQualifiedName(
         ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
@@ -5796,13 +5939,13 @@ void clang_c_convertert::get_decl_name(
       std::string tag_name =
         getFullyQualifiedName(ASTContext->getTagDeclType(&rd), *ASTContext);
 #endif
-      name =
-        kind_name + " __anon_typedef_" + tag_name + "_at_" + location_begin_str;
+      name = kind_name + " __anon_typedef_" + tag_name + "_at_" +
+             get_decl_location_name(rd);
       std::replace(name.begin(), name.end(), '.', '_');
     }
     else
 #if CLANG_VERSION_MAJOR >= 22
-      name = rd.getKindName().str() + " " +
+      name = kind_name + " " +
              getFullyQualifiedName(
                ASTContext->getTypeDeclType(llvm::cast<clang::TypeDecl>(&rd)),
                *ASTContext);
@@ -5858,14 +6001,7 @@ void clang_c_convertert::get_decl_name(
       // Anonymous variable, generate a name based on the location,
       // see regression union1
       const clang::VarDecl &vd = static_cast<const clang::VarDecl &>(nd);
-      locationt location_begin;
-      get_location_from_decl(vd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      name = "__anon_var_at_" + location_begin_str;
+      name = "__anon_var_at_" + get_decl_location_name(vd);
       id = getFullyQualifiedName(vd.getType(), *ASTContext);
       return;
     }
@@ -5970,6 +6106,15 @@ void clang_c_convertert::get_location_from_decl(
   set_location(PLoc, function_name, location);
 }
 
+std::string clang_c_convertert::get_decl_location_name(const clang::Decl &decl)
+{
+  locationt location;
+  get_location_from_decl(decl, location);
+  return location.file().as_string() + "_" + location.function().as_string() +
+         "_" + location.line().as_string() + "_" +
+         location.column().as_string();
+}
+
 void clang_c_convertert::get_presumed_location(
   const clang::SourceLocation &loc,
   clang::PresumedLoc &PLoc)
@@ -6044,36 +6189,6 @@ void clang_c_convertert::set_location(
   last_loc_filename = filename;
   last_loc_function = function_name;
   last_loc_valid = true;
-}
-
-std::string clang_c_convertert::get_modulename_from_path(std::string path)
-{
-  std::string filename = get_filename_from_path(path);
-
-  if (filename.find_last_of('.') != std::string::npos)
-    return filename.substr(0, filename.find_last_of('.'));
-
-  return filename;
-}
-
-std::string clang_c_convertert::get_filename_from_path(std::string path)
-{
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
-}
-
-void clang_c_convertert::convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
 }
 
 const clang::Decl *

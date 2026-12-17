@@ -13,6 +13,10 @@ typet any_type();
 // and the __ESBMC_return_value lowering cannot disagree about what None means.
 bool returns_no_value(const typet &t);
 
+// True when an annotation admits no isinstance check: missing, Any, an
+// unresolved type, or Optional.
+bool should_skip_type_assertion(const typet &annotated_type);
+
 // Classification of Python "internal model aggregate" struct types.
 //
 // The Python frontend lowers a handful of built-in container/union types to

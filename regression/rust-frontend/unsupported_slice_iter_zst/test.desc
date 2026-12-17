@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust expression at .*macros\.rs:[0-9]+:[0-9]+: [0-9]+:[0-9]+ in core code called at .*main\.rs:4:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

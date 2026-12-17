@@ -5,6 +5,10 @@ weight: 4
 
 > **Note**: The following limitations apply to the current version of ESBMC-Python. Many are actively being addressed. Check the [issue tracker](https://github.com/esbmc/esbmc/issues) for the latest status.
 
+## Numbers
+
+- By default `int` is a 64-bit bit-vector that wraps silently, so a program whose integers leave the 64-bit range can be reported `VERIFICATION SUCCESSFUL` for a property that fails in CPython. `--ir` and `--ir-ieee` make `int` unbounded but change how `float` is encoded. An integer literal of `2**63` or more is refused in the default mode; `--ir` and `--ir-ieee` accept it up to 512 bits. See [Usage: Integer and float semantics](/docs/python/usage#integer-and-float-semantics).
+
 ## Control Flow and Loops
 
 - `for` loops support direct iteration over `range()`, lists, strings (including the result of a `str(...)` call, e.g. `for digit in str(n)`), tuples, and generators (functions using `yield` and generator expressions).
@@ -36,6 +40,7 @@ weight: 4
 ## Dictionaries
 
 - Supported operations are: literals, subscript access/assignment, `del`, `in`/`not in`, equality, iteration over `keys()`/`values()`/`items()`, `update()`, `get()`, `setdefault()`, `pop()`, `popitem()`, `clear()`, `copy()`, and merging with `{**a, **b}`, `a | b` and `a |= b`. Other methods are not yet implemented.
+- Adding a key to a dict while iterating over it fails a check `RuntimeError: dictionary changed size during iteration` ([#11667](https://github.com/esbmc/esbmc/pull/11667)). The check is a property, not a raised exception, so an `except RuntimeError:` around the loop does not catch it and the program is reported `VERIFICATION FAILED` although CPython handles the error.
 
 ## Complex Numbers
 
@@ -45,7 +50,7 @@ weight: 4
 ## Built-in Functions
 
 - `min()` and `max()` support two-argument form and single-list form only (`default` is supported). `key=` is folded over **constant** lists for the `lambda x: x[K]`, `key=abs` and `key=len` forms, and otherwise lowered to a linear scan that really applies the key, including over a list literal whose elements are symbolic *scalars*. Ties keep the first occurrence (as CPython does), and an empty iterable raises `IndexError` where CPython raises `ValueError`. A shape the scan cannot lower — a list literal containing tuples, a dict view call (`d.keys()`/`.values()`/`.items()`), a bound method as the key, an element the key subscripts arriving as a subscripted parameter — is refused with a named error rather than answered with the key dropped.
-- `any()` and `all()` currently support only list literals as arguments. `any()` rejects other iterables with a parse-time error; `all()` may trigger a dereference failure on non-list iterables.
+- `any()` and `all()` accept a list, tuple or set (literal or variable), a `range()` and a generator expression. Any other argument, such as a dict or a string, stops conversion with `any() currently only supports list/tuple/set literals or list, set, or tuple variables` (or `all() ...`).
 - `sum()` supports `int` and `float` element types only.
 - `sorted()` supports `int`, `float`, and `str` element types, plus a homogeneous list of tuples (the element types are carried through, so `for u, v in sorted(pairs)` unpacks). `reverse=` is supported. `key=` is applied over a list literal whose elements are symbolic scalars, and over a constant list or dict literal — the latter read through `d.__getitem__` — with a lambda or an undecorated, never-rebound module-level `def` as the key, including when the call is a `for` loop's iterable. A list *of tuples* has only the constant-fold path: with symbolic tuple elements the scan declines it. A dict with a symbolic value, a bound method other than `__getitem__` (`key=d.get`), or any other shape the preprocessor cannot fold is refused with `sorted() with key= is only supported over a constant iterable` rather than sorted in natural order.
 - `input()` is modelled as a nondeterministic string with a maximum length of 256 characters (under-approximation).
@@ -73,7 +78,7 @@ weight: 4
 
 - Complex expressions inside f-strings may have limited support.
 - Custom format specifications for user-defined types are not supported.
-- `!r`, `!a` and `=` are modelled for ints, bools, floats, `None` and ASCII strings. A container, a non-ASCII string, and any `!r`/`!a` field that also has a format spec (`f"{x!r:>6}"`) yield an unconstrained string, so an assertion on the exact text reports `VERIFICATION FAILED`.
+- `!r`, `!a` and `=` are modelled for ints, bools, floats, `None` and ASCII strings. `str()`, `repr()`, `!r` and `%r` of a list whose elements are ints, floats, bools or strs render as CPython does ([#11713](https://github.com/esbmc/esbmc/pull/11713)). Any other container, a non-ASCII string, and any `!r`/`!a` field that also has a format spec (`f"{x!r:>6}"`) yield an unconstrained string, so an assertion on the exact text reports `VERIFICATION FAILED`.
 - `str()` of a runtime float is exact only for integral values below 2**53 and values in [1e-4, 2**32) whose 6-digit decimal reads back as the same value; any other runtime float renders as an unconstrained string. Float constants are always rendered exactly.
 
 ## Strings
@@ -82,7 +87,7 @@ weight: 4
 - With a width that is not a constant, `center()`, `ljust()`, `rjust()` and `zfill()` return the receiver unchanged where the width cannot add padding (at most the length of a constant receiver, or at most 0 for a non-constant one), and otherwise fail a check `Unsupported: <method>() symbolic width may require padding` ([#10730](https://github.com/esbmc/esbmc/pull/10730)).
 - `partition()` on a non-constant receiver returns `("", "", "")` — the same shape Python uses when the separator is not found.
 - `splitlines()` on a non-constant receiver returns an empty list.
-- Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, a folded `chr()` and a `str` parameter read directly (`def g(s: str): return len(s)`, [#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point, but a string built at run time (`chr(n) * 2`, `s = chr(n); len(s)`, a parameter copied to a local first) and indexing (`s[i]`) still work on bytes.
+- Strings are stored as UTF-8 bytes. `len()` counts code points for a literal, `chr(n)` and a `str` parameter ([#10933](https://github.com/esbmc/esbmc/pull/10933)), and `ord()` decodes the first code point. When the program has a non-ASCII `str` literal, indexing (`s[i]`) counts code points too ([#11717](https://github.com/esbmc/esbmc/pull/11717)). A string built at run time by repetition or concatenation (`len(chr(n) * 2)`) is still measured in bytes, and slicing works on bytes, so `assert "aéb"[0:2] == "aé"` reports `VERIFICATION FAILED`.
 
 ## Dynamic Typing
 
@@ -94,7 +99,7 @@ within these bounds:
 - Arithmetic (`+`, `-`, `*`, `/`) is supported against a **literal** operand, and `+`, `-` and `/` between two tagged operands; `+` additionally concatenates strings. A non-numeric operand raises `TypeError`. The compound forms `+=`, `-=`, `/=` desugar to the same dispatch, and unary `-x` is supported; any other compound operator is refused cleanly rather than crashing.
 - A tagged scalar can be **passed as a function argument**: an unannotated parameter is promoted to the tagged type when a call site feeds it a branch-divergent variable, and a concrete numeric or string argument is boxed into one. Indirect calls and list elements, where no parameter type is known, are still refused.
 - A tagged scalar can be **stored in a list** and read back. The push and insert paths use a bounded copy, because a tagged scalar's size can be symbolic after a branch join and the generic `memcpy`-based copy never finishes unwinding over it.
-- Ordered comparisons (`<`, `<=`, `>`, `>=`) work against a literal and between two tagged operands, raising `TypeError` when a `str` meets a number. `bool`, `int` and `float` compare by value, as in CPython (`True == 1`, `2.0 == 2`), and a NaN makes every ordering false ([#10449](https://github.com/esbmc/esbmc/pull/10449)). Arithmetic on a tag holding a `float` is not modelled: it fails a check `Unsupported: arithmetic or comparison on a dynamically-typed float`, or stops conversion with an error when the other operand is a float or no check can be emitted.
+- Ordered comparisons (`<`, `<=`, `>`, `>=`) work against a literal and between two tagged operands, raising `TypeError` when a `str` meets a number. `bool`, `int` and `float` compare by value, as in CPython (`True == 1`, `2.0 == 2`), and a NaN makes every ordering false ([#10449](https://github.com/esbmc/esbmc/pull/10449)). On a tag holding a `float`, only `/` is modelled ([#11664](https://github.com/esbmc/esbmc/pull/11664)); `+`, `-`, `*`, `%` and `//` fail a check `Unsupported: arithmetic on a dynamically-typed value holding a float`, or stop conversion with an error when the other operand is a float or no check can be emitted.
 - Divergence is detected across an `if`/`elif`/`else` chain when every branch assigns the name, and across an `if`/`elif` chain with no `else` whose arms assign it different types; an `if`/`else` chain with a branch that leaves it unassigned is not tagged.
 - An element of a list mixing strings and numbers (`[3.0, "+", 2.0]`) is read as a tagged value, so `isinstance` answers per element.
 - Inside a function, `isinstance()` and `type()` on a name bound to an `int` on one path and a `float` on another are refused with `... holds an int or a float depending on the path, is not supported` ([#10790](https://github.com/esbmc/esbmc/pull/10790)).
@@ -127,14 +132,14 @@ within these bounds:
 
 - Functions beyond `random()`, `uniform()`, `randint()`, `getrandbits()`, `randrange()`, `choice()`, `shuffle()`, `sample()`, and `seed()` are not yet supported.
 - `random.shuffle(lst)` is an under-approximation that leaves the list untouched.
-- `random.sample(population, k)` is an under-approximation that returns the first `k` elements of `population` rather than `k` distinct nondeterministic indices.
+- `random.sample(population, k)` is an under-approximation that returns the first `k` elements of `population` rather than `k` distinct nondeterministic indices. An assertion on the order after `shuffle` or on which elements `sample` returns can therefore be reported `VERIFICATION SUCCESSFUL` although it fails in CPython (see [Random Module](/docs/python/random-operational-model#randomshufflelst)).
 - `random.choice()` and `random.sample()` dispatch on the sequence type, so a `str`, a tuple, or a list of floats or strings no longer runs the int-list model and reports a dereference failure. `sample` over a tuple is still refused as an unsupported sequence rather than given a bogus claim.
 - `random.seed(a)` is a no-op; the model is stateless, so seeding cannot make subsequent calls deterministic.
 
 ## Collections Module
 
 - `defaultdict`: subscript access/assignment and the common type-factory forms are supported — `defaultdict(list)` (with `.append()` on the materialised list), the built-in scalar factories `defaultdict(int)` / `float` / `bool` / `str`, and nullary `lambda` factories whose body is a constant or built-in constructor (e.g. `defaultdict(lambda: float('inf'))`). On an unannotated dict the value type is also inferred from a constant literal subscript assignment (`d[k] = 5`). The `__missing__` hook and other methods are not.
-- `Counter`: only `__getitem__`, `__setitem__` (with `int`, `str` or `(int, int)` keys), `values()`, `clear()`, `update()` with no argument, and truthiness are supported. `update()` with an argument fails a check `Counter.update with an argument is not modelled`, and a keyword argument (`c.update(a=1)`) is refused at conversion ([#10551](https://github.com/esbmc/esbmc/pull/10551)). `most_common()` fails a check `Counter.most_common is not modelled` ([#4665](https://github.com/esbmc/esbmc/issues/4665)). `elements()`, `subtract()`, and arithmetic operators are not supported. `dict.update()` accepts keyword arguments.
+- `Counter`: only `__getitem__`, `__setitem__` (with `int`, `str` or `(int, int)` keys), `values()`, `items()`, `keys()` ([#11533](https://github.com/esbmc/esbmc/pull/11533)), `clear()`, `update()` with no argument, and truthiness are supported. `update()` with an argument fails a check `Counter.update with an argument is not modelled`, and a keyword argument (`c.update(a=1)`) is refused at conversion ([#10551](https://github.com/esbmc/esbmc/pull/10551)). `most_common()` fails a check `Counter.most_common is not modelled` ([#4665](https://github.com/esbmc/esbmc/issues/4665)). `elements()`, `subtract()`, and arithmetic operators are not supported. `dict.update()` accepts keyword arguments.
 - `Counter(iterable)` is not modelled: a non-empty list argument fails a check `Counter with a non-empty argument is not modelled`, so `c = Counter([1, 1, 2]); assert c[1] == 2` reports `VERIFICATION FAILED` although CPython passes it ([#10931](https://github.com/esbmc/esbmc/pull/10931)). `Counter()` and `Counter([])` start empty. A mapping argument, even `{}`, is reported as an out-of-bounds read in the list model.
 - `OrderedDict` supports construction and basic indexing / append / `__setitem__`. `deque` adds the FIFO-front methods `popleft()` and `appendleft()` on top of construction / indexing / `append` / `__setitem__`; other `deque` methods (`extend`, `rotate`, `maxlen`, etc.) are not supported. A `namedtuple` class is supported only at module level and is lowered to plain tuples, so a field is read only on a name bound by its constructor; other uses of the class are refused. `ChainMap` and other `collections` types are not supported.
 
@@ -238,5 +243,6 @@ within these bounds:
 ## Module System
 
 - Built-in variable support is limited to `__name__` and `__file__`; `__doc__`, `__package__`, and other built-ins are not yet supported.
+- `dir()`, `globals()`, `locals()` and `vars()` are not modelled; a call stops conversion with `ERROR: <name>() is not supported` ([#11557](https://github.com/esbmc/esbmc/pull/11557)).
 - A module CPython imports but that ESBMC has no AST for — a builtin such as `sys`, or a stdlib file the resolver filters out such as `json` — is skipped rather than aborting the run with a raw temp path. `sys` has a data-only model. A function-scope import of an absent module verifies clean, matching module scope ([#7674](https://github.com/esbmc/esbmc/issues/7674)).
 - A module that fails to compile is reported as `module-parse-failed` and one whose body raises as `module-import-failed`, instead of escaping as a CPython traceback with no verdict. A module whose body raises is still converted when a module-level `import m` or `from m import *` imports it, so its exception is reported as an uncaught exception; a nested import or a named `from m import f` drops the module, and a call into it fails as an unsupported function. A rejection from the preprocessor is reported as the frontend's located `ERROR:` diagnostic with exit 4; anything raised outside the preprocessor keeps its traceback, so a real parser crash is still visible.

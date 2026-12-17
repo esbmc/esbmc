@@ -1,0 +1,4 @@
+CORE
+main.c
+--no-library --data-races-check --k-induction --no-pointer-check
+^VERIFICATION SUCCESSFUL$

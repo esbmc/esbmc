@@ -87,7 +87,8 @@ public:
     const expr2tc &symbol,
     const sourcet &source,
     const expr2tc &old = expr2tc(),
-    const expr2tc &footprint = expr2tc()) override;
+    const expr2tc &footprint = expr2tc(),
+    const expr2tc &touches = expr2tc()) override;
 
   // `runtime_encoded_equationt` overrides `convert` and supports only the
   // default mode; incremental BMC callers must run probes through the
@@ -163,7 +164,9 @@ public:
 
     expr2tc guard;
 
-    // for ASSIGNMENT; RENUMBER reuses lhs = symbol, rhs = new size
+    // for ASSIGNMENT; RENUMBER reuses lhs = symbol, rhs = new size, and a
+    // --partial-order event lhs = symbol, rhs = old value, original_lhs =
+    // footprint and original_rhs = when it touches the object
     expr2tc lhs, rhs;
     expr2tc original_lhs, original_rhs;
 
@@ -291,15 +294,6 @@ public:
     void dump() const;
   };
 
-  unsigned count_ignored_SSA_steps() const
-  {
-    unsigned i = 0;
-    for (const auto &SSA_step : SSA_steps)
-      if (SSA_step.ignore)
-        i++;
-    return i;
-  }
-
   typedef std::list<SSA_stept> SSA_stepst;
   SSA_stepst SSA_steps;
 
@@ -372,17 +366,6 @@ public:
   void for_each_step(Held &&held, Cut &&cut) const
   {
     visit_steps(*this, held, cut);
-  }
-
-  SSA_stepst::iterator get_SSA_step(unsigned s)
-  {
-    SSA_stepst::iterator it = SSA_steps.begin();
-    for (; s != 0; s--)
-    {
-      assert(it != SSA_steps.end());
-      it++;
-    }
-    return it;
   }
 
   void output(std::ostream &out) const;

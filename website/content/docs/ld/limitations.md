@@ -82,7 +82,7 @@ supported and the known restrictions.
   serialisations are not parsed.
 - **POU body notations.** Only the `<LD>` / `<ladderDiagram>` body of a program
   POU, and the `<ST>` body of a function block, are translated. A POU whose body is `<ST>`, `<FBD>`,
-  `<SFC>` or `<IL>` is rejected with
+  `<SFC>`, `<IL>` or an unknown tag is rejected with
   `UnsupportedConstruct(<notation> body of POU '<name>', tier=2)`. Ladder nested
   in `<SFC>` step actions is rejected with the rest of the chart: the step and
   transition sequencing that gates those actions is not modelled, so running

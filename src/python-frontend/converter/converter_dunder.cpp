@@ -9,6 +9,8 @@
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
 #include <util/lang/python_types.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 
 #include <algorithm>
 #include <limits>
@@ -405,9 +407,7 @@ dunder_other_arg(const exprt &operand, const code_typet &method_type)
     return typecast_exprt(operand, param_type);
   // An unannotated parameter is `Any`; a plain method call passes an int to it
   // by value too. A float would be truncated, so it is not passed this way.
-  if (
-    param_type == any_type() &&
-    (operand.type().is_signedbv() || operand.type().is_unsignedbv()))
+  if (param_type == any_type() && is_bv_type(migrate_type(operand.type())))
     return typecast_exprt(operand, param_type);
   return dunder_ref_arg(operand);
 }
@@ -612,11 +612,12 @@ void python_converter::retype_placeholder_to_class(
   const typet &new_type)
 {
   const typet &existing = sym.get_type();
+  const type2tc existing2 = python_expr::scalar_probe_type(existing);
   const bool existing_is_safe_placeholder =
     existing == none_type() ||
     (existing.is_pointer() && existing.subtype().id() == "empty") ||
-    existing.is_signedbv() || existing.is_unsignedbv() ||
-    existing.is_floatbv() || existing.is_bool();
+    is_signedbv_type(existing2) || is_unsignedbv_type(existing2) ||
+    is_floatbv_type(existing2) || is_bool_type(existing2);
 
   if (
     is_user_class_pointer(new_type) && existing_is_safe_placeholder &&
@@ -783,8 +784,7 @@ static exprt item_dunder_arg(const exprt &arg, const typet &param_type)
 {
   const bool to_number =
     is_number(param_type) ||
-    (param_type == any_type() &&
-     (arg.type().is_signedbv() || arg.type().is_unsignedbv()));
+    (param_type == any_type() && is_bv_type(migrate_type(arg.type())));
   return is_number(arg.type()) && to_number ? typecast_exprt(arg, param_type)
                                             : arg;
 }
@@ -948,7 +948,10 @@ bool python_converter::lacks_binary_dunder(
   for (const exprt *operand : {&lhs, &rhs})
   {
     const typet t = resolve_operand_type(*operand, symbol_table_, ns);
-    if (t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() || t.is_bool())
+    const type2tc t2 = python_expr::scalar_probe_type(t);
+    if (
+      is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_floatbv_type(t2) ||
+      is_bool_type(t2))
       continue;
     if (
       !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||

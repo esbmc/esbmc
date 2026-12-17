@@ -1,0 +1,5 @@
+CORE
+main.py
+--incremental-bmc --unwind 6
+^VERIFICATION FAILED$
+uncaught exception: ValueError

@@ -127,6 +127,11 @@ public:
     const exprt &length,
     int buffer_size,
     const locationt &location);
+  void assume_nul_at(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
   void assume_no_nul_before(
     const exprt &array,
     const exprt &length,
@@ -981,6 +986,13 @@ private:
 
   // Helper methods for internal use
   bool try_extract_const_string_expr(const exprt &expr, std::string &out);
+  exprt format_runtime_padding(
+    const exprt &expr,
+    const std::string &format,
+    const std::string &presentation,
+    int width,
+    char align,
+    bool zero_pad);
 
   /**
    * @brief Create a character array expression

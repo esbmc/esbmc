@@ -28,11 +28,11 @@ Parser::Parser(const char* inFile)
 		{
 			getline(file, line);
 
-			if((*line.begin()) == 'c') // comentario
+			if(!line.empty() && (*line.begin()) == 'c') // comentario
 			{
 				continue;
 			}
-			else if((*line.begin()) == 'p') // começa o programa
+			else if(!line.empty() && (*line.begin()) == 'p') // começa o programa
 			{
 				if(has_p)
 					throw 2;

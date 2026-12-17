@@ -18,8 +18,8 @@ __ESBMC_assert(x > 0, "x must be positive");
 
 `nondet_X()` returns a non-deterministic, side-effect-free value of type `X`.
 ESBMC forward-declares a convenience set where `X` is one of `bool`, `char`,
-`schar`, `uchar`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`,
-`double`, conceptually defined as:
+`schar`, `uchar`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`,
+`longlong`, `ulonglong`, `float`, `double`, conceptually defined as:
 
 ```c
 X nondet_X() { X val; return val; }
@@ -28,10 +28,12 @@ X nondet_X() { X val; return val; }
 The same functions are also available under the SV-COMP `__VERIFIER_nondet_X`
 spelling. More generally, **any function whose body is unavailable returns a
 fresh non-deterministic value of its return type**, so an external function that
-is declared but not defined behaves like a `nondet_` call. A call through a
-function pointer that matches no function in the program is skipped, and its
-result is non-deterministic in the same way, unless `--closed-world-fnptr`
-makes such a call unreachable.
+is declared but not defined behaves like a `nondet_` call. Such a call writes no
+memory, unless `--havoc-undefined-functions` is given: then each object its
+non-const pointer arguments may point to also gets a non-deterministic value.
+A call through a function pointer that matches no function in the program is
+skipped, and its result is non-deterministic in the same way, unless
+`--closed-world-fnptr` makes such a call unreachable.
 
 `__ESBMC_assume(e)` ignores the current execution when `e` is false, and is a
 no-op otherwise (also available as `__VERIFIER_assume`):
@@ -49,12 +51,12 @@ __ESBMC_atomic_begin();
 __ESBMC_atomic_end();
 ```
 
-`__ESBMC_init_object()` initializes a memory object, marking any pointer or
-symbol as non-deterministic:
+`__ESBMC_init_object(void *p)` gives the object `p` points to a
+non-deterministic value:
 
 ```c
 my_complex_type T = {0, 0, 0};
-__ESBMC_init_object(T);
+__ESBMC_init_object(&T);  // T's members may now hold any value
 ```
 
 ## Example
@@ -71,29 +73,33 @@ int main() {
 }
 ```
 
-Invoke ESBMC with `esbmc file.c`, and it produces a counterexample:
+Invoke ESBMC with `esbmc file.c`, and it produces a counterexample (the values
+depend on the solver; this run used Bitwuzla, the default):
 
 ```
-Counterexample:
+[Counterexample]
 
-State 1 file file.c line 2 function main thread 0
+
+State 1 file file.c line 2 column 3 function main thread 0
 ----------------------------------------------------
-x = 252 (00000000 00000000 00000000 11111100)
+  x = 8192 (00000000 00000000 00100000 00000000)
 
-State 2 file file.c line 2 function main thread 0
+State 2 file file.c line 2 column 3 function main thread 0
 ----------------------------------------------------
-y = 561 (00000000 00000000 00000010 00110001)
+  y = 6144 (00000000 00000000 00011000 00000000)
 
-State 3 file file.c line 2 function main thread 0
+State 3 file file.c line 2 column 3 function main thread 0
 ----------------------------------------------------
-z = 615 (00000000 00000000 00000010 01100111)
+  z = 10240 (00000000 00000000 00101000 00000000)
 
-State 6 file file.c line 5 function main thread 0
+State 6 file file.c line 5 column 3 function main thread 0
 ----------------------------------------------------
 Violated property:
-file file.c line 5 function main
-assertion
-(_Bool)(x * x + y * y != z * z)
+  file file.c line 5 column 3 function main
+  assertion x * x + y * y != z * z
+  x * x + y * y != z * z
+
+...
 
 VERIFICATION FAILED
 ```

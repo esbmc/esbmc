@@ -4,7 +4,7 @@
 
 struct big
 {
-  int a[64];
+  int a[512];
 };
 
 struct big b;

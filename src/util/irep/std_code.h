@@ -300,11 +300,6 @@ public:
     return static_cast<const codet &>(op1());
   }
 
-  bool has_else_case() const
-  {
-    return op2().is_not_nil();
-  }
-
   const codet &else_case() const
   {
     return static_cast<const codet &>(op2());
@@ -543,11 +538,6 @@ public:
   void set_destination(const irep_idt &label)
   {
     set("destination", label);
-  }
-
-  const irep_idt &get_destination() const
-  {
-    return get("destination");
   }
 };
 
@@ -849,6 +839,9 @@ extern inline const code_expressiont &to_code_expression(const codet &code)
   assert(code.get_statement() == "expression");
   return static_cast<const code_expressiont &>(code);
 }
+
+/// Wraps @p expr in place in an expression statement, unless it is code.
+void convert_expression_to_code(exprt &expr);
 
 class side_effect_exprt : public exprt
 {

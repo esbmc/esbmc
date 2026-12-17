@@ -83,7 +83,16 @@ assert len(s) == 2                     # always holds
 
 ### `random.shuffle(lst)`
 
-Under-approximation: leaves `lst` untouched. A precise model would express the permutation symbolically; the current stub keeps the operation a no-op so callers that only rely on length / membership remain sound. Properties that depend on a specific reshuffled order cannot be verified.
+Under-approximation: leaves `lst` untouched. A precise model would express the permutation symbolically; the current stub keeps the operation a no-op so callers that only rely on length / membership remain sound. A property that depends on the order is checked only against the unshuffled list, so it can be reported `VERIFICATION SUCCESSFUL` although it fails in CPython:
+
+```python
+import random
+xs = [1, 2, 3]
+random.shuffle(xs)
+assert xs[0] == 1    # VERIFICATION SUCCESSFUL, but fails for most CPython runs
+```
+
+The same holds for `random.sample`: `assert random.sample([1, 2, 3, 4], 2) == [1, 2]` is reported `VERIFICATION SUCCESSFUL`.
 
 ### `random.seed(a=0)`
 
@@ -95,10 +104,10 @@ Functions outside the list above (e.g. `triangular`, `gauss`, `betavariate`, …
 
 ## Modelling Approach
 
-Each supported function calls an ESBMC nondeterministic primitive (`nondet_int()` or `nondet_float()`) and immediately constrains the result with `__ESBMC_assume()`. From the solver's perspective the return value is a free variable bounded by the assume — equivalent to quantifying over all values in the range.
+Each supported function other than `sample`, `shuffle` and `seed` calls an ESBMC nondeterministic primitive (`nondet_int()` or `nondet_float()`) and immediately constrains the result with `__ESBMC_assume()`. From the solver's perspective the return value is a free variable bounded by the assume — equivalent to quantifying over all values in the range.
 
 This means:
 
-- **Assertions that must hold for all outcomes** are verified soundly.
+- **Assertions that must hold for all outcomes** are verified soundly, except where they depend on the result of the under-approximated `sample` and `shuffle`.
 - **`random.seed()` has no effect** — the model is stateless; seeding cannot make results deterministic.
 - **Distribution is irrelevant** — ESBMC considers every value in the range equally, so statistical properties (expected value, variance) cannot be verified with this model.

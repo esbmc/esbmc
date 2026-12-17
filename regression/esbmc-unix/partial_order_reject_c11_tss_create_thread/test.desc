@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a call to pthread_key_create outside main yet, at file .*main\.c line 5 column 18 function r$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

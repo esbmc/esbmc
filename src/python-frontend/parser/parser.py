@@ -65,7 +65,7 @@ threading_lowering = _DEPS.threading_lowering
 
 def parse_file(filename: str) -> tuple[ast.AST, Preprocessor]:
     """Open, parse, and run Preprocessor on a Python source file."""
-    with open(filename, "r", encoding="utf-8") as src:
+    with open(filename, "rb") as src:
         tree = ast.parse(src.read())
     preprocessor = Preprocessor(filename)
     tree = preprocessor.visit(tree)

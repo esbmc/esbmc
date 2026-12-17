@@ -489,18 +489,6 @@ result_symbol(const irep_idt &identifier, const typet &type, contextt &context)
   return symbol;
 }
 
-static void convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
-}
-
 /* __sync_bool_compare_and_swap(ptr, old, new) and
  * __sync_val_compare_and_swap(ptr, old, new): store new if *ptr == old, and
  * return whether it did or the value *ptr held before. */

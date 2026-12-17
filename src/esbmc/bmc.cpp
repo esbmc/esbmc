@@ -752,7 +752,8 @@ void bmct::report_success()
   // Wording deliberately avoids "unwinding assertion loop", which
   // esbmc-wrapper.py's parse_result() matches on (docs/roadmap
   // /goto-symex-verification-plan.md, R28).
-  if (saw_bounded_loop_truncation)
+  // An inductive-step proof covers the paths past the bound (#12006).
+  if (saw_bounded_loop_truncation && !options.get_bool_option("inductive-step"))
     log_warning(
       "the unwinding bound cut a loop short while unwinding checks were "
       "disabled, so paths past the bound were assumed away rather than "
@@ -1590,10 +1591,10 @@ static bool is_kpath_maximal(const std::string &claim_sig)
 // Reuses the branch-coverage instrumentation: a probe `assert(c)` (an
 // instrumented assertion over a branch guard) that multi_property_check never
 // violated proves `!c` infeasible up to the current unwinding bound — so `!c`
-// is the dead direction, and the advisory names goto_coveraget::claim_negation
-// rather than the claim's own comment. claim_negation is keyed by, and rebuilt
-// with, goto_coveraget::all_claims, so the dead set is exactly the entries
-// below that reached_claims does not hold. Findings are advisory: they are
+// is the dead direction, and the advisory names the guard text that
+// goto_coveraget::all_claims maps the claim to rather than the claim's own
+// comment. The dead set is exactly the entries that reached_claims does not
+// hold. Findings are advisory: they are
 // printed as a separate [Dead code] section and, when --sarif-output is set,
 // emitted at SARIF note level. They never flip the verdict (see report_result).
 static void report_dead_code(
@@ -1603,7 +1604,7 @@ static void report_dead_code(
 {
   std::vector<dead_code_finding_t> findings;
 
-  for (const auto &[claim, dead_guard] : goto_coveraget::claim_negation)
+  for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
   {
     const auto &[comment, loc] = claim;
     if (reached_claims.count(comment + "\t" + loc))
@@ -1659,8 +1660,8 @@ static size_t
 count_reached_goals(const std::unordered_set<std::string> &reached_claims)
 {
   size_t reached = 0;
-  for (const auto &[comment, loc] : goto_coveraget::all_claims)
-    if (reached_claims.count(comment + "\t" + loc))
+  for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
+    if (reached_claims.count(claim.first + "\t" + claim.second))
       ++reached;
   return reached;
 }
@@ -1678,10 +1679,10 @@ static void report_branch_coverage(
   if (cov_set_active)
   {
     tracked_instance = 0;
-    for (const auto &[cond, loc] : goto_coveraget::all_claims)
+    for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
       if (
-        goto_coveraget::covered_set.count({cond, loc}) ||
-        reached_claims.count(cond + "\t" + loc))
+        goto_coveraget::covered_set.count(claim) ||
+        reached_claims.count(claim.first + "\t" + claim.second))
         ++tracked_instance;
   }
   log_success("\n[Coverage]\n");
@@ -1719,9 +1720,9 @@ static void report_branch_coverage(
   // atomic rewrite. Previously witnessed edges remain covered.
   if (cov_set_active)
   {
-    for (const auto &[cond, loc] : goto_coveraget::all_claims)
-      if (reached_claims.count(cond + "\t" + loc))
-        goto_coveraget::covered_set.emplace(cond, loc);
+    for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
+      if (reached_claims.count(claim.first + "\t" + claim.second))
+        goto_coveraget::covered_set.insert(claim);
     goto_coveraget::write_covered_set_atomic();
     log_success(
       "coverage covered-set written to {}",
@@ -1816,9 +1817,9 @@ void report_coverage(
     // branch was pruned by a constant guard, or their path guard is
     // unsatisfiable so the claim is vacuously valid (discussion #5745).
     std::vector<std::string> unreached_claims;
-    for (const auto &[claim_msg, claim_loc] : goto_coveraget::all_claims)
+    for (const auto &[claim, dead_guard] : goto_coveraget::all_claims)
     {
-      const std::string claim_sig = claim_msg + "\t" + claim_loc;
+      const std::string claim_sig = claim.first + "\t" + claim.second;
       if (reached_mul_claims.count(claim_sig) == 0)
         unreached_claims.push_back(claim_sig);
     }
@@ -2066,8 +2067,9 @@ void report_coverage(
     std::set<std::string> source_files;
     json claims_json = json::array();
 
-    for (const auto &[claim_msg, claim_loc] : all_claims)
+    for (const auto &[claim, dead_guard] : all_claims)
     {
+      const auto &[claim_msg, claim_loc] = claim;
       std::string claim_sig = claim_msg + "\t" + claim_loc;
       bool covered = reached_claims.count(claim_sig) > 0;
 
@@ -2645,6 +2647,8 @@ smt_resultt bmct::start_bmc()
     report_property_verdicts(res);
     report_reported_properties();
   }
+  if (options.get_bool_option("should-panic"))
+    res = should_panic_result(res);
   report_result(res);
 
   // Dead-store advisories are verdict-independent, but the trace paths that
@@ -4733,6 +4737,37 @@ static const char *reported_label(const property_rowt &row)
     break;
   }
   return "UNDECIDED";
+}
+
+smt_resultt bmct::should_panic_result(smt_resultt res) const
+{
+  if (res == P_SATISFIABLE)
+    log_result("should_panic: an assertion other than a panic fails");
+  if (res != P_UNSATISFIABLE)
+    return res;
+  bool reachable = false;
+  bool undecided = false;
+  for (const auto &[key, result] :
+       goto_functionst::reported_verdicts.snapshot())
+    if (result.loc.property_class == "panic")
+    {
+      reachable |= result.verdict == property_verdictt::Failed;
+      undecided |= result.verdict == property_verdictt::Unknown ||
+                   result.verdict == property_verdictt::NotChecked;
+    }
+  // Kani fails a harness with any undecided check, a panic included.
+  if (undecided)
+    log_result("should_panic: a panic is undecided");
+  else if (reachable)
+  {
+    log_result("should_panic: a panic is reachable");
+    return res;
+  }
+  else if (search_stopped_short())
+    log_result("should_panic: no panic found on the explored paths");
+  else
+    log_result("should_panic: no panic is reachable");
+  return P_SATISFIABLE;
 }
 
 void bmct::report_reported_properties() const

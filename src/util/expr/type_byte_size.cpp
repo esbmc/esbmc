@@ -43,6 +43,25 @@ struct type_sizet
  * this a field access costs time linear in the record's width (#7521). */
 thread_local std::unordered_map<type2tc, BigInt, type2_hash> record_sizes;
 
+/* Equal record types are often distinct nodes, and a hit in record_sizes then
+ * compares every member: Θ(M) per lookup of an M-member struct. Each entry
+ * holds its node, so the address is not reused while the entry exists. */
+thread_local std::unordered_map<const type2t *, std::pair<type2tc, BigInt>>
+  record_sizes_by_node;
+
+const BigInt *cached_record_size(const type2tc &type)
+{
+  if (
+    auto it = record_sizes_by_node.find(type.get());
+    it != record_sizes_by_node.end())
+    return &it->second.second;
+  auto it = record_sizes.find(type);
+  if (it == record_sizes.end())
+    return nullptr;
+  return &record_sizes_by_node.emplace(type.get(), std::pair{type, it->second})
+            .first->second.second;
+}
+
 /* The offsets of a struct's members, filled in member order up to the furthest
  * one asked for. Without it a walk over all M members costs Θ(M²). */
 struct member_offset_table
@@ -375,8 +394,8 @@ BigInt type_sizet::size_bits(const type2tc &type)
 
 BigInt type_sizet::record_size_bits(const type2tc &type)
 {
-  if (auto it = record_sizes.find(type); it != record_sizes.end())
-    return it->second;
+  if (const BigInt *size = cached_record_size(type))
+    return *size;
 
   const bool followed_outer = followed_symbol;
   followed_symbol = false;
@@ -516,8 +535,8 @@ expr2tc type_sizet::size_bits_expr(const type2tc &type)
   case type2t::struct_id:
   case type2t::union_id:
   {
-    if (auto it = record_sizes.find(type); it != record_sizes.end())
-      return bitsize(it->second);
+    if (const BigInt *size = cached_record_size(type))
+      return bitsize(*size);
 
     const bool followed_outer = followed_symbol;
     followed_symbol = false;

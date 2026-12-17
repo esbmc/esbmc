@@ -11,6 +11,7 @@
 class python_converter;
 class type_handler;
 class contextt;
+class symbolt;
 class string_handler;
 
 /// Helper class for building and manipulating string expressions in Python
@@ -39,9 +40,6 @@ public:
 
   /// Create a null-terminated string from a std::string
   exprt build_string_literal(const std::string &str);
-
-  /// Create a null-terminated string from a vector of bytes
-  exprt build_byte_string(const std::vector<uint8_t> &bytes);
 
   /// Ensure an expression is a null-terminated string
   /// Converts single characters or promotes to proper string arrays
@@ -84,9 +82,20 @@ public:
   exprt
   build_runtime_str_join_call(const exprt &separator, const exprt &list_expr);
 
+  /// A call to the `__python_list_repr` model: repr() of the list
+  /// `list_expr`, which is also its str().
+  exprt build_runtime_list_repr_call(const exprt &list_expr);
+
 private:
   python_converter &converter_;
   string_handler *str_handler_;
+  /// The model function `fn_name` returning a char *, declared with
+  /// `arg_types` when the symbol table does not hold it yet.
+  const symbolt &char_ptr_model_function(
+    const std::string &fn_name,
+    const std::vector<typet> &arg_types);
+  /// `list_expr` as the `__ESBMC_PyListObj *` a list model takes.
+  exprt list_model_argument(const exprt &list_expr);
   contextt &get_symbol_table() const;
   type_handler &get_type_handler();
 };

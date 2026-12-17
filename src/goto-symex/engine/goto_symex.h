@@ -14,6 +14,7 @@
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/config/options.h>
+#include <util/expr/simplify_assumptions.h>
 #include <util/irep/std_types.h>
 
 class reachability_treet; // Forward dec
@@ -178,6 +179,21 @@ public:
   void record_guard_definition(const expr2tc &guard_expr, const expr2tc &rhs);
 
   /**
+   *  Pass \p visit each branch condition among the latest conjuncts of the
+   *  path guard, with guard symbols replaced by what they stand for.
+   */
+  void for_each_path_condition(
+    const std::function<void(const expr2tc &)> &visit) const;
+
+  /** The branch conditions of the path guard as simplifier assumptions. */
+  simplify_assumptions::sourcet path_conditions() const
+  {
+    return [this](const simplify_assumptions::visitort &visit) {
+      for_each_path_condition(visit);
+    };
+  }
+
+  /**
    *  A path-guard conjunct rewritten onto the canonical basis
    *  path_guard_decides compares on.
    */
@@ -338,7 +354,7 @@ protected:
    *  variables (which is what entering a function and declaring variables
    *  does).
    */
-  void symex_decl(const expr2tc &code);
+  virtual void symex_decl(const expr2tc &code);
 
   /**
    *  Interpret an DEAD instruction.
@@ -625,6 +641,13 @@ protected:
   /** Assign a fresh nondet value to @p ret, the result of a call that symex
    *  skips; a nil @p ret is left alone. */
   void assign_nondet_call_result(const expr2tc &ret);
+
+  /** Report a call to @p identifier, which has no body, and model what it
+   *  writes: nothing by default, or under --havoc-undefined-functions a nondet
+   *  value in each object its pointer arguments may reach (#12005). */
+  void havoc_bodyless_call_writes(
+    const code_function_call2t &call,
+    const irep_idt &identifier);
 
   /**
    *  Model a call to a "__ESBMC_uninterpreted_*" or "__CPROVER_uninterpreted_*"

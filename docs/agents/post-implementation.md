@@ -9,7 +9,9 @@ After implementing any non-trivial coding task, before committing:
    correctly. Apply the same pass to test code.
 2. **Verify with ESBMC** when the task touches C/C++ code or ESBMC's own
    headers/frontends. Use the `esbmc-verifier` agent to confirm the patch works and introduces no new errors. For non-ESBMC tasks (e.g. Python frontend,
-   build scripts), run the project's normal lint/typecheck/test commands. A
+   build scripts), run the project's normal lint/typecheck/test commands. Run
+   every ESBMC check under both Bitwuzla and Z3
+   (`docs/agents/regression-tests.md`). A
    patch that adds or removes a branch in ESBMC's own source also owes an
    `esbmc-verifier` Mode C proof: C-Live for an added branch, C-Dead for a
    removed one.
@@ -40,8 +42,8 @@ preferred over ad-hoc shell commands when their description fits the task.
   Invoke for the post-implementation ESBMC step (§Post-implementation Pass #2),
   for deterministic witnesses when sanitizers cannot reproduce a memory/UB bug
   (`docs/agents/bug-fixing.md`), and when diagnosing unexpected ESBMC
-  results (`docs/agents/debugging.md`). Defaults to bitwuzla; honours
-  `test.desc` flags when present. For one-shot sanity checks
+  results (`docs/agents/debugging.md`). Runs each check under Bitwuzla (the
+  default) and again under Z3; honours `test.desc` flags when present. For one-shot sanity checks
   (`esbmc file.c --incremental-bmc`), call `esbmc` directly instead.
 - **`code-reviewer`** — Diff review against the priorities in §Code Review
   Priorities. Invoke for the post-implementation review step

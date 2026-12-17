@@ -695,6 +695,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       bmc.options.set_option("unwind", integer2string(k_step));
 
       log_status("Checking inductive step, k = {:d}", k_step);
+      record_base_case_cut_loops(options, goto_functions, k_step);
 
       // If an exception was thrown, we should abort the process
       smt_resultt res = P_ERROR;
@@ -811,6 +812,45 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   }
 
   return tvt(tvt::TV_UNKNOWN);
+}
+
+/// Publishes, for the inductive step at @p k_step, the loops the base case at
+/// that k cuts, from a symex of it alone (see inductive_claims.cpp).
+void esbmc_parseoptionst::record_base_case_cut_loops(
+  optionst &options,
+  goto_functionst &goto_functions,
+  uint64_t k_step)
+{
+  optionst base = options;
+  base.set_option("base-case", true);
+  base.set_option("inductive-step", false);
+  base.set_option("partial-loops", false);
+  base.set_option("unwind", integer2string(k_step));
+  base.set_option("kind-base-cut-loops-running", "");
+  base.set_option("multi-property", false);
+  base.set_option("smt-during-symex", false);
+
+  const namespacet ns(context);
+  reachability_treet art(
+    goto_functions,
+    ns,
+    base,
+    std::make_shared<symex_target_equationt>(ns),
+    context);
+  art.setup_for_new_explore();
+  try
+  {
+    art.get_next_formula();
+  }
+  catch (...)
+  {
+    // Without the record no claim becomes a hypothesis.
+    return;
+  }
+  options.set_option(
+    "kind-base-cut-loops",
+    integer2string(k_step) + ":" +
+      base.get_option("kind-base-cut-loops-running"));
 }
 
 // This checks whether "there is a set of inputs for which one of the loop

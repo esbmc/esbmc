@@ -172,17 +172,6 @@ exprt gen_binary(
   return result;
 }
 
-exprt gen_binary(
-  irep_idt &id,
-  const typet &type,
-  const exprt &op1,
-  const exprt &op2)
-{
-  exprt result(id, type);
-  result.copy_to_operands(op1, op2);
-  return result;
-}
-
 exprt gen_and(const exprt &op1, const exprt &op2)
 {
   return gen_binary("and", typet("bool"), op1, op2);
@@ -278,6 +267,16 @@ bool expr_has_floatbv(const exprt &src)
   auto t = src.type();
   return t.is_vector() ? to_vector_type(t).subtype().is_floatbv()
                        : t.is_floatbv();
+}
+
+bool has_side_effect(const exprt &expr)
+{
+  if (expr.id() == "sideeffect")
+    return true;
+  forall_operands (it, expr)
+    if (has_side_effect(*it))
+      return true;
+  return false;
 }
 
 bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)

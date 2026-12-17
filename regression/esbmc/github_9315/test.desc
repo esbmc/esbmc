@@ -1,4 +1,5 @@
 CORE
 main.c
 --i386-macos --32
+REQUIRES arch32
 ^VERIFICATION SUCCESSFUL$

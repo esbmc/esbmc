@@ -180,6 +180,24 @@ static std::string get_classname_from_symbol_id(const std::string &symbol_id)
   return class_name;
 }
 
+/// The first ClassDef named @p name at any depth under @p node, or null.
+static nlohmann::json
+find_class_def(const nlohmann::json &node, const std::string &name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "ClassDef" &&
+    node.value("name", "") == name)
+    return node;
+  if (node.is_object() || node.is_array())
+    for (const auto &child : node)
+    {
+      nlohmann::json found = find_class_def(child, name);
+      if (!found.is_null())
+        return found;
+    }
+  return nlohmann::json();
+}
+
 // Does @p class_name, or any class it transitively derives from, define
 // __init__? Answers whether constructing it has observable effects; a class
 // with no __init__ anywhere has nothing to run, and has no constructor symbol
@@ -187,7 +205,10 @@ static std::string get_classname_from_symbol_id(const std::string &symbol_id)
 static bool
 class_defines_init(const nlohmann::json &ast, const std::string &class_name)
 {
-  const auto class_node = json_utils::find_class(ast["body"], class_name);
+  auto class_node = json_utils::find_class(ast["body"], class_name);
+  // A class defined in a function, which the module body does not list.
+  if (class_node == nlohmann::json())
+    class_node = find_class_def(ast, class_name);
   if (class_node == nlohmann::json())
     return false;
 
@@ -1372,6 +1393,14 @@ exprt function_call_expr::handle_bytes_constructor(
     "constant integers is supported");
 }
 
+// A type convert_to_string renders: scalars, strings and lists.
+static bool is_stringifiable_type(const type_handler &th, const typet &t)
+{
+  return t.is_bool() || type_utils::is_integer_type(t) || t.is_floatbv() ||
+         type_utils::is_string_type(t) || th.is_tagged_scalar_type(t) ||
+         t == th.get_list_type();
+}
+
 exprt function_call_expr::build_constant_from_arg() const
 {
   const std::string &func_name = function_id_.get_function();
@@ -1792,10 +1821,7 @@ exprt function_call_expr::build_constant_from_arg() const
       // char array literal and dispatches non-constants to the matching
       // __python_*_to_str operational model. Strings flow through unchanged.
       const typet &vt = value_expr.type();
-      if (
-        vt.is_bool() || type_utils::is_integer_type(vt) || vt.is_floatbv() ||
-        type_utils::is_string_type(vt) ||
-        type_handler_.is_tagged_scalar_type(vt))
+      if (is_stringifiable_type(type_handler_, vt))
         return converter_.get_string_handler().convert_to_string(value_expr);
     }
 
@@ -5093,6 +5119,9 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
 
 static std::string math_function_name(const std::string &raw_func_name)
 {
+  // Kept apart from math.remainder, whose model checks its arguments first.
+  if (raw_func_name == "__ESBMC_remainder")
+    return raw_func_name;
   return raw_func_name.rfind("__ESBMC_", 0) == 0 ? raw_func_name.substr(8)
                                                  : raw_func_name;
 }
@@ -6701,7 +6730,8 @@ bool function_call_expr::eval_const_int(const exprt &e, BigInt &out) const
     (e.type().is_signedbv() || e.type().is_unsignedbv() || e.is_boolean()))
   {
     out = binary2integer(
-      to_constant_expr(e).value().c_str(), e.type().is_signedbv());
+      to_constant_expr(e).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(e.type())));
     return true;
   }
   if (e.is_symbol())
@@ -6749,7 +6779,8 @@ bool function_call_expr::eval_const_str(const exprt &e, std::string &out) const
     if (!c.is_constant())
       return false;
     BigInt v = binary2integer(
-      to_constant_expr(c).value().c_str(), c.type().is_signedbv());
+      to_constant_expr(c).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(c.type())));
     if (v == 0)
       break;
     out.push_back(static_cast<char>(v.to_int64()));
@@ -7559,6 +7590,15 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     }
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
+    // The reversed() models read an int, float or str element; any other
+    // element, such as a tuple, is copied as it is.
+    if (
+      func_name == "reversed" && !elem_type.is_nil() &&
+      !elem_type.is_floatbv() && !type_utils::is_integer_type(elem_type) &&
+      !elem_type.is_bool() && !type_utils::is_string_type(elem_type))
+      return python_list(converter_, call_)
+        .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
+
     // Dispatch to typed builtin based on element type
     if (has_default_kwarg)
       actual_func_name += "_default";
@@ -7617,8 +7657,8 @@ std::optional<exprt> function_call_expr::try_indirect_variable_call()
         }
       }
       if (
-        !resolved && is_pointer_type(migrate_symbol_type(*var_symbol)) &&
-        var_symbol->get_type().subtype().is_code())
+        !resolved && is_pointer_type(var_type) &&
+        is_code_type(to_pointer_type(var_type).subtype))
       {
         call.type() =
           to_code_type(var_symbol->get_type().subtype()).return_type();
@@ -8411,6 +8451,9 @@ size_t function_call_expr::bind_call_receiver(
   }
   else if (function_type_ == FunctionType::InstanceMethod)
   {
+    converter_.reject_model_private_name(
+      func_symbol->name.as_string(),
+      func_symbol->location.get_file().as_string());
     if (obj_symbol)
     {
       call.arguments().push_back(bind_instance_receiver_symbol(*obj_symbol));
@@ -8640,7 +8683,6 @@ exprt function_call_expr::int_power_of_two_argument(
     node["left"]["value"].get<long long>() != 2 ||
     node["right"].value("_type", "") != "Name" ||
     config.ansi_c.double_width != 64 ||
-    config.options.get_bool_option("int-encoding") ||
     !converter_.can_emit_runtime_guard())
     return arg;
 
@@ -8763,6 +8805,20 @@ exprt function_call_expr::size_of_aggregate(
     function_id_.get_function() == "strlen" &&
     converter_.is_user_class_pointer(arg.type()))
     return len_of_instance(arg, location);
+  // strlen's scan has no bound when the NUL position is symbolic, as in
+  // str(n) for a symbolic n; this one stops at the object's end (#10395).
+  const symbolt *str_len_sym = converter_.find_symbol("c:@F@__python_str_len");
+  if (
+    function_id_.get_function() == "strlen" && str_len_sym && !arg.is_code() &&
+    arg.type().is_pointer() && arg.type().subtype() == char_type())
+  {
+    code_function_callt str_len_call;
+    str_len_call.function() = build_symbol(*str_len_sym);
+    str_len_call.arguments().push_back(arg);
+    str_len_call.type() = long_long_int_type();
+    str_len_call.location() = location;
+    return str_len_call;
+  }
   return nil_exprt();
 }
 
@@ -9997,6 +10053,11 @@ bool function_call_expr::argument_matches_parameter(
   // one would reinterpret a member it cannot represent.
   if (param.type() != any_type())
     return false;
+
+  // A C-declared or frontend-built callee, such as len's object-size
+  // intrinsic, names no parameter and has no annotation to check.
+  if (param.get_identifier().empty())
+    return true;
 
   // Python parameters are registered as symbols alongside their identifier.
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());

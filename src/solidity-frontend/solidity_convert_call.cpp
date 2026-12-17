@@ -7,7 +7,7 @@
 /// calls with argument conversion and this-pointer injection.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -1791,7 +1791,7 @@ void solidity_convertert::rewrite_returns_for_delegate_shadow(
     {
       exprt rv = node.op0();
       if (rv.type() != ret_lvalue.type())
-        solidity_gen_typecast(ns, rv, ret_lvalue.type());
+        c_implicit_typecast(rv, ret_lvalue.type(), ns);
       exprt assign = side_effect_exprt("assign", ret_lvalue.type());
       assign.copy_to_operands(ret_lvalue, rv);
       convert_expression_to_code(assign);

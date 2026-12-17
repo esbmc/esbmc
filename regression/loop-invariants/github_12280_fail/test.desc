@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --loop-invariant-check --z3
+^VERIFICATION FAILED$
+loop invariant base case

@@ -1,0 +1,4 @@
+CORE
+main.c
+--ir-ieee --cvc5
+^VERIFICATION SUCCESSFUL$

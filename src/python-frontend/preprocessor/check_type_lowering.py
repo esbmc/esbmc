@@ -46,7 +46,7 @@ def _unsupported(node, module_name, detail):
 
 def _parse(filename):
     try:
-        with open(filename, "r", encoding="utf-8") as src:
+        with open(filename, "rb") as src:
             return ast.parse(src.read())
     except (OSError, SyntaxError, ValueError):
         return None

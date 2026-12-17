@@ -7,7 +7,7 @@
 /// dispatching to contract, declaration, and utility conversion methods.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -852,7 +852,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     s.lvalue = true;
     s.static_lifetime = true; // static
     symbolt &_sym = *move_symbol_to_context(s);
-    solidity_gen_typecast(ns, string, ct);
+    c_implicit_typecast(string, ct, ns);
     _sym.set_value(string);
   }
 
@@ -952,7 +952,7 @@ bool solidity_convertert::populate_auxiliary_vars()
       // rhs
       exprt cname_str;
       get_cname_expr(str, cname_str);
-      solidity_gen_typecast(ns, cname_str, ct);
+      c_implicit_typecast(cname_str, ct, ns);
       // assign
       exprt ass_expr = side_effect_exprt("assign", ct);
       ass_expr.copy_to_operands(idx, cname_str);

@@ -68,10 +68,14 @@ public:
 
     // Dereference operators
     reference operator*() const {
+        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+                       "dereference of an invalidated unordered_set iterator");
         return data_[pos_];
     }
     
     pointer operator->() const {
+        __ESBMC_assert(pos_ < size_ && !((*dead_ >> pos_) & 1),
+                       "dereference of an invalidated unordered_set iterator");
         return &data_[pos_];
     }
 
@@ -367,9 +371,9 @@ public:
     
     // Clear all elements
     void clear() noexcept {
-        size_ = 0;
-        erased_ = 0;
-        dead_ = 0;
+        // Mark every slot erased, so an iterator taken earlier fails its check.
+        dead_ = size_ == MAX_SIZE ? ~0ULL : (1ULL << size_) - 1;
+        erased_ = size_;
     }
 
     // Lookup operations
@@ -425,6 +429,10 @@ public:
     
     void reserve(size_type /*count*/) {
         // No-op for fixed-size array
+    }
+
+    void rehash(size_type /*count*/) {
+        // No-op for fixed-size array; iterators are indices, so none moves
     }
 
     // Observers
@@ -621,7 +629,10 @@ public:
         return removed;
     }
 
-    void clear() { size_ = 0; erased_ = 0; dead_ = 0; }
+    void clear() {
+        dead_ = size_ == MAX_SIZE ? ~0ULL : (1ULL << size_) - 1;
+        erased_ = size_;
+    }
 
     iterator find(const key_type& key) const {
         size_type idx = find_index(key);
@@ -643,6 +654,12 @@ public:
 
     bool contains(const key_type& key) const {
         return find_index(key) != MAX_SIZE;
+    }
+
+    void rehash(size_type /*count*/) {
+    }
+
+    void reserve(size_type /*count*/) {
     }
 
     void swap(unordered_multiset& other) {

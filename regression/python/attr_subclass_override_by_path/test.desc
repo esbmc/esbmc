@@ -1,0 +1,4 @@
+CORE
+main.py
+
+attribute 'c' holds a 'C' and is assigned a 'D', which overrides 'val'

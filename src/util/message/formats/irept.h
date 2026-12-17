@@ -8,17 +8,8 @@
 // irept Specialization
 #include <util/irep/irep.h>
 template <>
-struct fmt::formatter<irept>
+struct fmt::formatter<irept> : esbmc_unformatted_parse
 {
-  // irept does not support any specific format
-  constexpr auto parse(format_parse_context &ctx)
-  {
-    auto it = ctx.begin(), end = ctx.end();
-    if (it != end && *it != '}')
-      throw format_error("invalid format");
-    return it;
-  }
-
   // This will teach fmt how to convert irept into a str.
   template <typename FormatContext>
   auto format(const irept &p, FormatContext &ctx) const

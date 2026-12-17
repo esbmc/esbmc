@@ -38,14 +38,14 @@ CC_DIAGNOSTIC_POP()
 //   - Boost >= 1.88: the `boost/process/v1.hpp` umbrella was removed;
 //                    v1 is still shipped under `boost/process/v1/*.hpp`
 //                    subheaders. Include the ones we use.
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
+#if BOOST_VERSION >= 108800
 #  include <boost/process/v1/child.hpp>
 #  include <boost/process/v1/io.hpp>
 #  include <boost/process/v1/pipe.hpp>
 #  include <boost/process/v1/search_path.hpp>
+namespace bp = boost::process::v1;
+#elif defined(__APPLE__) || (BOOST_VERSION == 108700)
+#  include <boost/process/v1.hpp>
 namespace bp = boost::process::v1;
 #else
 #  include <boost/process.hpp>
@@ -323,11 +323,12 @@ bool solidity_languaget::convert_intrinsics(contextt &context)
   if (converter.convert())
     return true;
 
-  // The C++ contract-intrinsic header defines __ESBMC_return_value as a
-  // C++ definition. The Solidity operational-model goto binary (sol64)
-  // also carries it as a C-mode symbol. Drop the C++ version here so the
-  // phase-2 add_cprover_library merge does not see a duplicate.
-  context.erase_symbol("c:@__ESBMC_return_value");
+  // The Solidity operational-model goto binary (sol64) carries
+  // __ESBMC_return_value as a C-mode symbol. Drop a C++ one, if the
+  // intrinsics made it, so the phase-2 add_cprover_library merge does not see
+  // a duplicate.
+  if (context.find_symbol("c:@__ESBMC_return_value"))
+    context.erase_symbol("c:@__ESBMC_return_value");
 
   return false;
 }

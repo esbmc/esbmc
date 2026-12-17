@@ -641,6 +641,15 @@ bool esbmc_parseoptionst::process_goto_program(
     if (cmdline.isset("gcse"))
       apply_gcse(goto_functions, context, cmdline);
 
+    // The ranges it infers hold for one thread only: another thread may write
+    // between two reads (#12004).
+    if (cmdline.isset("interval-analysis") && spawns_threads(goto_functions))
+    {
+      log_warning(
+        "--interval-analysis is ignored: the program may create threads");
+      cmdline.vm.erase("interval-analysis");
+    }
+
     bool is_k_induction =
       needs_k_induction_havoc(cmdline, options, ts_strategy_requested());
 

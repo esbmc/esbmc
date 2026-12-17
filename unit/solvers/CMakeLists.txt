@@ -95,6 +95,9 @@ new_unit_test(simplification_equivalence_test
 new_unit_test(tuple_node_update_test "tuple_node_update.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")
 
+new_unit_test(byte_extract_array_source_test "byte_extract_array_source.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+
 # Bounds on a tuple field index, over both flatteners. The mismatch that made
 # them read and write out of bounds needs an expression whose struct type
 # disagrees with its AST's sort, which no C input produces.

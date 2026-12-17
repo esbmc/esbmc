@@ -9,6 +9,7 @@
 #include <python-frontend/python-list/python_list.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
@@ -173,6 +174,8 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
 
   // Create struct type for the tuple
   struct_typet tuple_type = create_tuple_struct_type(element_types);
+  for (size_t i = 0; i < element_exprs.size(); i++)
+    converter_.note_tuple_member_list(tuple_type, i, element_exprs[i]);
 
   // Create the tuple struct expression. V.3: build the value in IREP2,
   // back-migrating once. The operands are the already-materialised element temp
@@ -621,8 +624,6 @@ exprt tuple_handler::handle_tuple_subscript(
   return result;
 }
 
-using python_frontend::has_side_effect;
-
 exprt tuple_handler::prepare_rhs_for_unpacking(
   const nlohmann::json &ast_node,
   exprt &rhs,
@@ -771,11 +772,15 @@ void tuple_handler::handle_tuple_unpacking(
       member_access,
       converter_.get_location_from_decl(ast_node),
       target_block);
-    // A list taken out of a tuple literal keeps its element types (#8928).
+    // A list taken out of a tuple literal keeps its element types (#8928),
+    // one out of a tuple parameter those its calls pass, and one out of an
+    // annotated tuple its annotation's (#10234).
     const exprt source = unpacked_list_source(rhs, i);
     if (source.is_symbol())
       converter_.get_element_type_registry().assign_from(
         source.identifier().as_string(), target.identifier().as_string());
+    else if (!converter_.record_param_tuple_member(rhs, i, target))
+      converter_.record_annotated_tuple_member(member_access, target);
   }
 }
 

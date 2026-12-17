@@ -520,19 +520,6 @@ symbolt python_converter::create_return_temp_variable(
   return temp_symbol;
 }
 
-const nlohmann::json &get_return_statement(const nlohmann::json &function)
-{
-  for (const auto &stmt : function["body"])
-  {
-    if (python_frontend::get_statement_type(stmt) == StatementType::RETURN)
-      return stmt;
-  }
-
-  throw std::runtime_error(
-    "Function " + function["name"].get<std::string>() +
-    " has no return statement");
-}
-
 bool python_converter::function_has_missing_return_paths(
   const nlohmann::json &function_node)
 {
@@ -2372,7 +2359,7 @@ bool python_converter::record_literal_elements(
     return true;
   }
 
-  if (mixes_str_and_number(id + "$mixed_probe", pooled))
+  if (mixes_str_and_number(pooled))
   {
     for (const typet &t : pooled)
       element_type_registry_.record(id, "", t);
@@ -2387,15 +2374,11 @@ bool python_converter::record_literal_elements(
          record_literal_positions(id, literals, kinds[0]);
 }
 
-/// Whether \p kinds, recorded under the scratch id \p probe, are strings and
-/// numbers only, both present.
+/// Whether \p kinds are strings and numbers only, both present.
 bool python_converter::mixes_str_and_number(
-  const std::string &probe,
-  const std::vector<typet> &kinds)
+  const std::vector<typet> &kinds) const
 {
-  for (const typet &t : kinds)
-    element_type_registry_.record(probe, "", t);
-  return element_type_registry_.mixes_str_and_number(probe) &&
+  return element_type_registry::mixes_str_and_number(kinds) &&
          std::none_of(kinds.begin(), kinds.end(), [this](const typet &t) {
            return t == type_handler_.get_list_type();
          });
@@ -2435,7 +2418,7 @@ bool python_converter::seed_mixed_call_site_elements(
 
   // A tagged read answers for any position, so the calls need not agree on
   // where the strings and numbers sit (#8472).
-  if (!complete || !mixes_str_and_number(param_id + "$mixed_probe", pooled))
+  if (!complete || !mixes_str_and_number(pooled))
     return false;
   if (
     direct && param_keeps_positions(func_name, param_index) &&
@@ -5502,11 +5485,87 @@ bool python_converter::entry_module_passes_tagged(
   return false;
 }
 
+/// \p name is bound once in \p function to an element of its own parameter, as
+/// a `for` loop over the parameter binds its target, and every call of
+/// \p callee fills that parameter with lists mixing strings and numbers, so
+/// the element is read as a tagged scalar (#8921).
+bool python_converter::reads_mixed_param_element(
+  const std::string &name,
+  const nlohmann::json &function,
+  const std::string &callee) const
+{
+  const nlohmann::json *value =
+    count_bindings(function, name) == 1
+      ? dynamic_type_detail::assigned_value_in(function, name)
+      : nullptr;
+  if (
+    value == nullptr || value->value("_type", "") != "Subscript" ||
+    (*value)["value"].value("_type", "") != "Name" ||
+    (*value)["slice"].value("_type", "") != "Name")
+    return false;
+  const std::string list = (*value)["value"].value("id", "");
+  const auto &params = function["args"]["args"];
+  for (size_t i = 0; i < params.size(); ++i)
+  {
+    if (params[i].value("arg", "") != list)
+      continue;
+    std::vector<nlohmann::json> literals;
+    std::vector<std::vector<typet>> kinds;
+    bool direct = true;
+    return count_bindings(function, list) == 1 &&
+           call_site_list_literals(callee, i, literals, direct, 0) &&
+           literal_element_kinds(literals, kinds) &&
+           mixes_str_and_number(pooled_kinds(kinds));
+  }
+  return false;
+}
+
+/// \p callee names `inner` defined in module-level `outer` as
+/// `outer@F@inner`: its parameter \p param_index is tagged when a call
+/// `outer` makes passes a name bound to divergent literal kinds or to an
+/// element of a list mixing strs and numbers.
+bool python_converter::infer_nested_dynamic_param(
+  const std::string &callee,
+  const std::string &param_name,
+  size_t param_index) const
+{
+  const std::size_t sep = callee.find("@F@");
+  const std::string outer_name = callee.substr(0, sep);
+  const std::string inner_name = callee.substr(sep + 3);
+  const nlohmann::json &module_body = (*ast_json)["body"];
+  const nlohmann::json *outer = find_function_def(module_body, outer_name);
+  const nlohmann::json *inner =
+    outer ? find_function_def((*outer)["body"], inner_name) : nullptr;
+  if (
+    inner == nullptr ||
+    tagged_param_return_unsafe(*inner, param_name, module_body))
+    return false;
+
+  std::vector<call_context> sites;
+  collect_call_contexts((*outer)["body"], outer, "", sites);
+  const nlohmann::json callables = kind_module_body();
+  return std::any_of(sites.begin(), sites.end(), [&](const call_context &site) {
+    const nlohmann::json &call = *site.call;
+    if (
+      site.function != outer || call["func"].value("_type", "") != "Name" ||
+      call["func"].value("id", "") != inner_name ||
+      call["args"].size() <= param_index ||
+      call["args"][param_index].value("_type", "") != "Name")
+      return false;
+    const std::string arg = call["args"][param_index].value("id", "");
+    return dynamic_type_handler_.scope_assigns_divergent_literal_types(
+             arg, (*outer)["body"], callables) ||
+           reads_mixed_param_element(arg, *outer, outer_name);
+  });
+}
+
 bool python_converter::try_infer_dynamic_param_type(
   const std::string &callee,
   const std::string &param_name,
   size_t param_index) const
 {
+  if (callee.find("@F@") != std::string::npos)
+    return infer_nested_dynamic_param(callee, param_name, param_index);
   std::set<std::string> visiting;
   return infer_dynamic_param_forwarded(
     callee, param_name, param_index, visiting);
@@ -5531,7 +5590,8 @@ bool python_converter::infer_dynamic_param_forwarded(
   collect_call_contexts(module_body, nullptr, "", call_sites);
   const nlohmann::json callables = kind_module_body();
 
-  // A parameter of the call's own function that is tagged in turn.
+  // A parameter of the call's own function that is tagged in turn, or a local
+  // bound to an element of one fed mixed lists.
   auto forwards_tagged_param =
     [&](const nlohmann::json &arg, const call_context &site) {
       const std::string name = arg.value("id", "");
@@ -5541,7 +5601,8 @@ bool python_converter::infer_dynamic_param_forwarded(
           return count_bindings(*site.function, name) <= 1 &&
                  infer_dynamic_param_forwarded(
                    callee_name_of(site), name, i, visiting);
-      return false;
+      return reads_mixed_param_element(
+        name, *site.function, callee_name_of(site));
     };
 
   auto diverges_at_site =

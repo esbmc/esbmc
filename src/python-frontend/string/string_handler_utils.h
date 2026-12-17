@@ -52,14 +52,6 @@ long long required_constant_int_arg(
   const nlohmann::json &arg_node,
   const std::string &error_message,
   python_converter &converter);
-
-std::string optional_constant_string_arg_or_default(
-  const nlohmann::json *arg_node,
-  const std::string &default_value,
-  python_converter &converter,
-  const std::function<bool(const nlohmann::json &, std::string &)>
-    &extract_constant_string_cb,
-  const std::function<bool(const nlohmann::json &)> &is_none_literal);
 } // namespace string_call_utils
 
 #endif
