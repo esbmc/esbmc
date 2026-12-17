@@ -111,7 +111,7 @@ limitations.
 | `alloc::alloc::{alloc, alloc_zeroed, realloc, dealloc}` called from the crate's `unsafe` code | alloc's own MIR for the four functions, which call `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc` and `__rust_dealloc` (`malloc`, `realloc`, `code_free2t`, as for `Vec`); the driver adds `code_assert2t` of `size != 0` before each allocation and of the new size before `realloc`, and `code_assert2t(typecast2t(dynamic_size2t(ptr)) == layout size)` before `realloc` and `dealloc` | supported (this PR) | `unsafe_alloc_*`, `unsafe_dealloc_layout_fail`, `unsafe_realloc_*`, `unsupported_unsafe_layout_unchecked` | allocation never fails and its pointer is assumed non-null, as for `Box::new`; alignment of the layout is not checked (dynamic objects are aligned) and contents of `alloc` are nondet (reading them is not flagged as uninitialised); `Layout::from_size_align_unchecked` stays rejected as an `unsafe` call; frees and leaks are checked by symex (`unsafe_alloc_double_free_fail`, `unsafe_alloc_leak_fail` with `--memory-leak-check`) |
 | `ptr::write_bytes` (and `<*mut T>::write_bytes`) called from the crate's `unsafe` code, and the `write_bytes` intrinsic in core, on integer pointees of 8 to 128 bits | core's `write_bytes` with its aligned-and-non-null precondition, ending in the intrinsic: a loop assigning each element through `dereference2t`, the byte repeated across the element's width (`(uN)byte * 0x0101..01`, cast to the signed type for `iN`) | supported (this PR) | `unsafe_write_bytes_*` | symex checks every element write for dangling, out of bounds and misalignment; a symbolic count needs `--unwind`. Null cannot be built in the crate (no integer-to-pointer cast, `null_mut` is an unsupported constant), so the precondition's null arm is untested. `bool`, `char`, floats, pointers and structs stay `unmodelled` (a byte pattern is not a valid value, or its layout is not modelled). Kani agrees on every concrete-count case and on the three `_fail` verdicts (at its own checks); it reports FAILED on a symbolic count (`unsafe_write_bytes_pass`, last block), as for its symbolic-size memmove, while the native oracle holds on 15376 runs. Miri could not run (no sysroot MIR); the three `_fail` fixtures that read no panic natively are UB |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
-| `mem::size_of_val` and `align_of_val` of a sized pointee | the layout size or alignment as a `usize` constant | in progress (this PR) | `size_of_val_*` | an unsized pointee (slice, `str`, `dyn`) stays rejected |
+| `mem::size_of_val` and `align_of_val` of a sized pointee | the layout size or alignment as a `usize` constant | supported (this PR) | `size_of_val_pass`, `size_of_val_padding_fail`, `unsupported_size_of_val_slice` | `size_of_val` and `align_of_val` are the `size_of_val`/`min_align_of_val` intrinsics; the driver reads the layout from rustc, so padding is counted (`{u8, u32}` is 8, not 5); an unsized pointee (slice, `str`, `dyn`) stays rejected as `unsupported Rust call` |
 
 ## Kani suite
 
@@ -2123,3 +2123,44 @@ diagnostic kind (master, 127): `f32`/`f64` std methods 18, unsize coercions
 `mem` calls 3, `u128` niche enums 3, the rest local types (`Box<dyn Any>`,
 `Box<dyn Debug>`, `dyn FnOnce`, coroutines, `Rc`, `RefCell`). Next candidates:
 `*const dyn Trait` (`FatPointers/trait2`, `trait3`), `Box<dyn FnOnce>`.
+
+## `size_of_val` increment
+
+The `size_of_val` and `align_of_val` intrinsics, reached through
+`mem::size_of_val` and `mem::align_of_val`, lower to a `usize` constant taken
+from rustc's layout of the sized pointee (`Op::Use` of a constant; no C++ or
+irep2 change). The pointer argument is not read. Previously core's
+`mem::size_of_val` stopped at `unsupported Rust call`.
+
+- Fixtures: 3 new. 526/526 Rust fixtures pass under Z3 (master: 523/523).
+  Bitwuzla not run: it is not built in this environment (CaDiCaL download
+  refused by the proxy), so the two-solver gate is open.
+- GOTO (`size_of_val_padding_fail`): `rust::std::mem::size_of_val::<Padded>`
+  assigns `_0=8` and the caller compares `_4 == 5`; the assertion is present.
+- Native oracle: 2/2 agree (the passing fixture exhaustively; the failing one
+  panics at line 11 with ESBMC's message). Kani 0.68.0: 2/2 agree (SUCCESSFUL,
+  and FAILED at line 11).
+- Mutation (copy of `driver.rs`, rebuilt, restored): adding 1 to the size
+  fails `size_of_val_pass`.
+- Complexity gate: no increase. Coverage unmeasured (no
+  `-DENABLE_COVERAGE=On` build); the change is Rust code in `driver.rs`.
+
+Kani suite (`oracle/adapt_kani.py`, Kani `4343409`, 791 harnesses, 317
+dropped), Z3, 30 s, master `92d1ce2cc` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 208 (26.3%) | 211 (26.7%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) |
+| rejected by the frontend | 126 (15.9%) | 123 (15.5%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gain: `Enum/discriminant_128bits`, `Enum/niche_many_variants`,
+`Enum/niche_variants_with_data`. `Projection/slice_slice_projection`
+(`size_of_val` of a slice) stays rejected. Master's 126 frontend rejections
+by diagnostic: `unsupported Rust call` 51 (float `sin`/`cos`/`exp`/`log` 18,
+`String`/`Vec`/`Path` constructors, `format_args` macros 5), `local type` 28,
+`expression` 12, `constant` 10 (extern and thread-local statics), `unsafe
+call` 7, `unsize coercion` 6, `transmute in the crate` 6, polymorphic
+recursion 2.

@@ -3677,6 +3677,21 @@ fn lower<'tcx>(
                                 ctx.operand(&a.node)?,
                                 ctx.operand(&b.node)?,
                             ),
+                            // A sized pointee has a fixed layout; the pointer is not read.
+                            ("size_of_val" | "align_of_val" | "min_align_of_val", [_]) => {
+                                let env = ty::TypingEnv::fully_monomorphized();
+                                let layout = tcx
+                                    .layout_of(env.as_query_input(fn_args.type_at(0)))
+                                    .ok()
+                                    .filter(|layout| layout.is_sized())
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                let bytes = if name.as_str() == "size_of_val" {
+                                    layout.size.bytes()
+                                } else {
+                                    layout.align.abi.bytes()
+                                };
+                                (Op::Use, FfiOperand::bits(Type::U64, bytes.into()), unit)
+                            }
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
                             ("copysignf32" | "copysignf64", [x, y]) => {
