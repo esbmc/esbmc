@@ -502,7 +502,7 @@ private:
   void float_bits(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
-  void swap_nonoverlapping(const rust_statementt &object);
+  void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1537,7 +1537,10 @@ void convertert::statement(const rust_statementt &object)
     copy_checked(object, false);
     return;
   case rust_opt::swap_nonoverlapping:
-    swap_nonoverlapping(object);
+    swap_nonoverlapping(object, false);
+    return;
+  case rust_opt::swap_overlapping:
+    swap_nonoverlapping(object, true);
     return;
   case rust_opt::copy_overlapping:
     copy_checked(object, true);
@@ -2325,8 +2328,10 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
 
 // `typed_swap_nonoverlapping(x, y)`: the pointees must not overlap, then each
 // is read and written through its own dereference, which symex checks for null,
-// dangling, out-of-bounds and misaligned pointers.
-void convertert::swap_nonoverlapping(const rust_statementt &object)
+// dangling, out-of-bounds and misaligned pointers. `ptr::swap` allows overlap.
+void convertert::swap_nonoverlapping(
+  const rust_statementt &object,
+  bool overlap_ok)
 {
   validate_slice(object.operands);
   if (object.operands.size != 1)
@@ -2349,13 +2354,14 @@ void convertert::swap_nonoverlapping(const rust_statementt &object)
     typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), y));
   auto check = loc;
   check.comment("typed_swap_nonoverlapping pointees overlap");
-  body.push_back(code_assert2tc(
-    or2tc(
-      not2tc(same_object2tc(x, y)),
+  if (!overlap_ok)
+    body.push_back(code_assert2tc(
       or2tc(
-        lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
-        lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
-    check));
+        not2tc(same_object2tc(x, y)),
+        or2tc(
+          lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
+          lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
+      check));
   body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
   body.push_back(code_assign2tc(
     dereference2tc(element, x), dereference2tc(element, y), loc));
