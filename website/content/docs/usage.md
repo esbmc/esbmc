@@ -1056,6 +1056,83 @@ therefore leaves out most of its own implicit alignment claims, while keeping
 the assertions the binary carries
 ([#10902](https://github.com/esbmc/esbmc/pull/10902)).
 
+## Translating the GOTO program back to C
+
+`--goto2c` prints the GOTO program as C and stops without verifying.
+It shows what the frontend made of the source and of ESBMC's own C library
+models, whose functions (`__ESBMC_atexit_handler`, `__VERIFIER_nondet_memory`,
+...) appear next to yours. Each statement ends with a comment naming the GOTO
+instruction it came from. `--output FILE` writes the translation to `FILE`
+instead of standard output.
+
+```c
+int nondet_int(void);
+
+int main(void)
+{
+  int x = nondet_int();
+  int y = 0;
+  while (x > 0)
+  {
+    y += 2;
+    x--;
+  }
+  __ESBMC_assert(y % 2 == 0, "y is even");
+  return 0;
+}
+```
+
+```sh
+esbmc file.c --goto2c --output file.goto.c
+```
+
+By default a loop is printed as labels and `goto`s. This is `main` in
+`file.goto.c`:
+
+```c
+int  main()
+{
+int x; //  // DECL
+int return_value__nondet_int_1; //  // DECL
+return_value__nondet_int_1=__VERIFIER_nondet_int(); //  // ASSIGN
+x=return_value__nondet_int_1; //  // ASSIGN
+int y; //  // DECL
+y=0; //  // ASSIGN
+__ESBMC_goto_label_1:; // Target
+if(!(x > 0)) goto __ESBMC_goto_label_2; //  // GOTO
+y=y + 2; //  // ASSIGN
+x=x - 1; //  // ASSIGN
+goto __ESBMC_goto_label_1; //  // GOTO
+__ESBMC_goto_label_2:; // Target
+assert(y % 2 == 0); // y is even // ASSERT
+return 0; //  // RETURN
+// main; //  // END_FUNCTION
+}
+```
+
+With `--goto2c-structured-loops` the same loop is printed as a C statement:
+
+```c
+__ESBMC_goto_label_1:; // Target
+while(x > 0)
+{
+y=y + 2; //  // ASSIGN
+x=x - 1; //  // ASSIGN
+}
+__ESBMC_goto_label_2:; // Target
+```
+
+`--goto2c-structured-loops` also prints a forward branch as `if`. A block that
+would cut across a variable's scope stays as labels and `goto`s.
+
+The translation is meant to be read, not compiled or verified again:
+
+- it includes `<esbmc_intrinsics.h>`, a header that exists only inside ESBMC,
+  and prints some expressions as names no C compiler knows, such as
+  `__ESBMC_INF_SIZE` for an array of unbounded size and `pointer_offset`;
+- an `__ESBMC_assume` is printed as a comment, `// assume(...)`, so the
+  printed program allows executions that the original excludes.
+
 ## Checking `restrict` pointer aliasing
 
 The C `restrict` qualifier is a promise to the compiler that, for the lifetime of
