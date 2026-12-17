@@ -152,6 +152,29 @@ expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
   return result;
 }
 
+// The trailing zero bits of an integer's bit pattern as a u32: the lowest set
+// bit i, w for zero.
+expr2tc trailing_zeros(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("trailing zeros of a non-integer");
+  const unsigned width = operand->type->get_width();
+  const type2tc u32 = unsignedbv_type2tc(32);
+  expr2tc result = constant_int2tc(u32, BigInt(width));
+  for (unsigned i = width; i-- > 0;)
+    result = if2tc(
+      u32,
+      notequal2tc(
+        bitand2tc(
+          operand->type,
+          operand,
+          constant_int2tc(operand->type, BigInt::power2(i))),
+        gen_zero(operand->type)),
+      constant_int2tc(u32, BigInt(i)),
+      result);
+  return result;
+}
+
 // The set bits of an integer's bit pattern as a u32.
 expr2tc population_count(const expr2tc &operand, rust_typet kind)
 {
@@ -381,6 +404,7 @@ private:
     const expr2tc &size,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
+  void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
     const expr2tc &pointer,
@@ -1184,6 +1208,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
+  case rust_opt::cttz:
+  case rust_opt::cttz_nonzero:
+    return {trailing_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::ctpop:
     return {population_count(lhs, kind), rust_typet::u32};
   case rust_opt::bswap:
@@ -1252,6 +1279,8 @@ rust_opt wrapping(rust_opt op)
   case rust_opt::checked_mul:
   case rust_opt::unchecked_mul:
     return rust_opt::mul;
+  case rust_opt::ref_checked:
+    return rust_opt::ref;
   default:
     return op;
   }
@@ -1293,6 +1322,10 @@ void convertert::statement(const rust_statementt &object)
   }
   case rust_opt::write_bytes:
     write_bytes(object);
+    return;
+  case rust_opt::read_unaligned:
+  case rust_opt::write_unaligned:
+    unaligned_access(object);
     return;
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
@@ -1365,12 +1398,16 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
     break;
+  case rust_opt::ref_checked:
+    body.push_back(code_expression2tc(operand(object.lhs).first, loc));
+    break;
   case rust_opt::ctlz_nonzero:
+  case rust_opt::cttz_nonzero:
   {
     const expr2tc nonzero = notequal2tc(
       operand(object.lhs).first, gen_zero(operand(object.lhs).first->type));
     auto check = loc;
-    check.comment("ctlz_nonzero of zero");
+    check.comment("ctlz_nonzero or cttz_nonzero of zero");
     body.push_back(code_assert2tc(nonzero, check));
     body.push_back(code_assume2tc(nonzero, loc));
     break;
@@ -1877,6 +1914,57 @@ void convertert::fill(
   body.push_back(code_goto2tc(label, loc));
   body.push_back(
     code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
+}
+
+// `ptr::read_unaligned` and `ptr::write_unaligned` of an integer: the pointer
+// must be valid for size_of::<T>() bytes but need not be aligned. Each byte is
+// accessed through its own u8 dereference, which symex checks for null,
+// dangling and out-of-bounds pointers; the bytes are in little-endian order.
+void convertert::unaligned_access(const rust_statementt &object)
+{
+  const bool read = object.op == rust_opt::read_unaligned;
+  const auto [pointer, pointer_kind] = operand(object.lhs);
+  if (!is_pointer_type(pointer->type))
+    invalid("unaligned access operand");
+  const type2tc &element = to_pointer_type(pointer->type).subtype;
+  if (!is_bv_type(element))
+  {
+    unmodelled(object, read ? "read_unaligned" : "write_unaligned");
+    return;
+  }
+  const auto loc = location(object.line);
+  const unsigned width = element->get_width();
+  const type2tc bits = unsignedbv_type2tc(width);
+  const type2tc byte = get_uint8_type();
+  const expr2tc bytes = typecast2tc(pointer_type2tc(byte), pointer);
+  const auto at = [&](unsigned i) {
+    return dereference2tc(
+      byte, add2tc(bytes->type, bytes, constant_int2tc(size_type2(), i)));
+  };
+  if (read)
+  {
+    expr2tc value = gen_zero(bits);
+    for (unsigned i = 0; i < width / 8; i++)
+      value = bitor2tc(
+        bits,
+        value,
+        shl2tc(
+          bits,
+          typecast2tc(bits, at(i)),
+          constant_int2tc(bits, BigInt(8 * i))));
+    body.push_back(code_assign2tc(
+      place(object.dst).first, typecast2tc(element, value), loc));
+    return;
+  }
+  const auto [value, value_kind] = operand(object.rhs);
+  const expr2tc unsigned_value = typecast2tc(bits, value);
+  for (unsigned i = 0; i < width / 8; i++)
+    body.push_back(code_assign2tc(
+      at(i),
+      typecast2tc(
+        byte,
+        lshr2tc(bits, unsigned_value, constant_int2tc(bits, BigInt(8 * i)))),
+      loc));
 }
 
 // `ptr::write_bytes(pointer, byte, count)` of an integer type: each element

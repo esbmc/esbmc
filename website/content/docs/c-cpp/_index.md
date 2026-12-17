@@ -115,7 +115,9 @@ single-lane loads and stores (`vld1q_lane_s32`, `vst1q_lane_s32`), the scalar
 conversions (`vcvts_s32_f32`) and `vcvtx`, has no model: ESBMC warns
 `no body for function __builtin_neon_...`, the call returns a nondeterministic
 value, and it writes no memory, so an assertion on what an unmodelled store
-should have written can be reported as holding.
+should have written can be reported as holding. `--havoc-undefined-functions`
+makes such a call write a nondeterministic value to each object its non-const
+pointer arguments may point to.
 
 These C library functions gained operational models, so a call reads and
 writes memory and returns the value the standard specifies rather than a
@@ -241,6 +243,12 @@ between; code after the `longjmp` is unreachable
 is no longer active, because its frame has returned or it was never set, fails
 with `longjmp to a jmp_buf whose setjmp is not active`. A `jmp_buf` set by
 another thread is not covered by this check.
+
+A call to a function with no body returns a nondeterministic value and the path
+goes on. If the function is declared `_Noreturn`, `__attribute__((noreturn))`
+or `[[noreturn]]`, the path ends at the call instead, since the function does
+not return to its caller. `longjmp`, `pthread_exit` and `thrd_exit` are the
+exceptions: control goes on at `setjmp` or in the other threads.
 
 When `main` returns or the program calls `exit`, the handlers registered with
 `atexit` run, and in C++ the destructors of objects with static storage
