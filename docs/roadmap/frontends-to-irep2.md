@@ -6818,3 +6818,20 @@ temporary-directory names and address-derived `unpack_N` names. Unit tests 1065/
 fails none, so the signed-flag uses rest on equivalence, not on a pinning test. `complex_pow_*` tests exhaust memory
 with Z3 under `--fp2bv` for the unmodified binary as well. Not run: Bitwuzla, the full python label, SV-COMP, coverage
 gate, clang-format 23 (local is 18; only the changed hunks were formatted).
+
+## 206. The nditer dtype kind and width tests read the IREP2 type (2026-12-17)
+
+`dtype_kind` and `dtype_width` in `numpy_nditer.cpp` (used by `can_cast` and the `op_dtypes` error text) now call
+`is_bool_type`, `is_floatbv_type` and `is_unsignedbv_type` on `python_expr::scalar_probe_type`, as entries 193 to 205
+do. The width itself is still read off the legacy type. A nil type probes as `empty` and fails every test, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The
+`is_*()` tests in `numpy_dtype.cpp` are not moved here: `numpy_dtype_of_element` is also called on array and struct
+leaf types, which this entry did not audit for `migrate_type`.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 80 `regression/numpy` directories that mention `nditer` is
+identical before and after, apart from timing lines and `__file__` temporary-directory arrays. Unit tests 1065/1065; the
+191 `regression/numpy` tests matching `nditer`, `nd_view` and `ndarray_argmin` pass. `nditer_can_cast_kinds_{success,fail}`
+pin the bool, unsigned and float branches of `dtype_kind` through `casting="safe"` (bool to int8, uint8 to int16 allowed;
+uint8 to int8, int64 to uint64 and float64 to float32 refused). Inverting the three `dtype_kind` tests makes the success
+test fail, as well as `nditer_dtype_alias_edge` and `nditer_invalid_op_dtype_fail`. The `dtype_width` bool test rests on
+equivalence. Not run: Bitwuzla, the full numpy label, SV-COMP, coverage gate, clang-format 23 (local is 18).
