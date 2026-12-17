@@ -1035,6 +1035,12 @@ void python_converter::convert()
         symbolt *len_ptr = symbol_table_.move_symbol_to_context(len_sym);
         exprt len = symbol_expr(*len_ptr);
 
+        // A symbol without a value is unranged under --ir; a nondet
+        // assignment gets the unsigned range constraint.
+        exprt len_value = exprt("sideeffect", size_type());
+        len_value.statement("nondet");
+        block.copy_to_operands(code_assignt(len, len_value));
+
         exprt le_max("<=", bool_type());
         le_max.copy_to_operands(len, from_integer(4, size_type()));
         block.copy_to_operands(code_assumet(le_max));

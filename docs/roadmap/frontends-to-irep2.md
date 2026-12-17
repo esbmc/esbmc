@@ -6711,3 +6711,127 @@ The four `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites i
 now use a file-local `constant_int_value` that reads `is_signedbv_type` of `python_expr::scalar_probe_type`, the helper
 entry 198 added to `string_method_handler.cpp`. Same type ids; a nil type decodes unsigned as before. The `python_math.cpp`
 and `converter_*.cpp` sites are not moved here.
+
+## 200. The python_math constant decoding reads the IREP2 type (2026-12-16)
+
+The five `binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites in `python_math.cpp`
+(`handle_floor_division`, `handle_modulo`, `promote_int_to_float`) now use a file-local `constant_int_value` that reads
+`is_signedbv_type` of `python_expr::scalar_probe_type`, the helper entries 198 and 199 use. Same type ids; a nil type
+decodes unsigned as before. The `converter_stmt.cpp`, `converter_compare.cpp` and `string_handler.cpp:1717` sites are not
+moved here.
+
+Evidence, Z3 only: the 55 `python` tests matching `floor|modulo|promot` pass. Inverting the signed flag in the helper
+fails none of them and `-7 // 2`, `-7 % 3` still verify, so the change rests on equivalence, not on a pinning test (the
+sites are reached only for literals the frontend has not already folded). Not run: SV-COMP, Bitwuzla, full python label
+(a parallel run was OOM-killed), `--goto-functions-only` diff, coverage gate.
+
+## 201. The function_call constant decoding reads the IREP2 type (2026-12-17)
+
+The three `binary2integer(<const>.value(), <const>.type().is_signedbv())` sites in `function_call/` (the `as_int`
+lambda of three-argument `pow`, `eval_const_int` and `eval_const_str`) now read `is_signedbv_type` of
+`python_expr::scalar_probe_type`, as `str_conv.cpp` and entries 198 to 200 do. Same type ids; a nil type decodes
+unsigned as before. Every operand is a constant of an integer, bool or 8-bit element type, so `migrate_type` sees a type
+`migrate_expr` would also see. The sites in `converter_*.cpp` and `string_handler.cpp:1717` belong to the open entry-199
+and 200 work and are not moved here.
+
+Evidence, Z3 only: unit tests 1064/1064; the 22 `sorted_tuple*`, `pow_*` and `github_7557` python tests pass. No test
+was added: negative literals reach these sites as unary minus over a positive constant, and the string path casts the
+decoded value back to `char`, so inverting the flag at all three sites fails none of them (checked on `pow(-2, 3, 5)`,
+`sorted` over negative tuple components, and the same files). The change rests on equivalence, not on a pinning test.
+Not run: SV-COMP, Bitwuzla, the full python label (a parallel run exceeded the 10-minute cap and was OOM-killed),
+`--goto-functions-only` diff, coverage gate, clang-format 23 (local is 18).
+## 202. The constant-argument and constant-return tests in converter_funcall read the IREP2 type (2026-12-17)
+
+The three `type().is_unsignedbv() || type().is_signedbv()` tests in `converter_funcall.cpp` (`resolve_function_call`
+for an identity-function argument, and the two returns in `get_function_constant_return`) now call `is_bv_type` on
+`python_expr::scalar_probe_type`, the helper entries 197 to 200 use. Each test is still guarded by `is_constant()` and
+follows the array tests, so only a non-array constant reaches it. A nil type probes as `empty` and is not a bv, as
+before. One difference in type ids: `migrate_type` maps a `c_enum` or `incomplete_c_enum` type to `signedbv`, so such a
+constant would now be accepted where it was refused. The Python frontend builds no `c_enum` type, so no input reaches
+that case; it is recorded here rather than assumed away.
+
+Evidence, Z3 only: `--goto-functions-only` output of the first 1500 `regression/python` directories is identical
+before and after, apart from timing lines, temporary-directory names and the run-to-run order of `ESBMC_compvar_N` and
+`ESBMC_unpack_temp_N` names (the baseline binary differs from itself on those). Forcing the helper to `false` changes the
+output of none of the same 1500, so no test pins these sites and none was added (a test that survives the mutation
+would not pin anything). Not run: SV-COMP, Bitwuzla, the remaining regression directories, coverage gate. The
+`converter_stmt.cpp`, `converter_compare.cpp`, `builtins.cpp:2023` and `string_handler.cpp:1717` sites are not moved
+here.
+## 202. One shared constant_int_value reads the IREP2 type (2026-12-16)
+
+`python_expr::constant_int_value` (`python_expr_builder.{h,cpp}`) replaces the three file-local copies entries 198-200
+added to `string_method_handler.cpp`, `string_handler.cpp` and `python_math.cpp`. It moves the remaining three
+`binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites to it: `converter_stmt.cpp`
+(int-to-float promotion of a constant RHS), `converter_compare.cpp` (folded constant index) and
+`string_handler.cpp::constant_to_string`. Same type ids; a nil type decodes unsigned as before. No
+`binary2integer(..., ...is_signedbv())` site remains under `src/python-frontend`.
+
+## 203. The numpy scalar type tests read the IREP2 type (2026-12-17)
+
+The seven `type().is_floatbv()`, `is_bool()`, `is_signedbv()` and `is_unsignedbv()` tests left in
+`numpy_call_expr.cpp` (absolute/fabs, a bool element, a float target, the `mean` cast, the overflow-check operand, and
+the two `size_expr` tests for `np.full`-style and shape arguments) now call `is_floatbv_type`, `is_bool_type` and
+`is_bv_type` on `python_expr::scalar_probe_type`, as entries 193 to 202 do. A nil type probes as `empty` and fails every
+test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 54 `regression/python` tests that mention numpy is identical
+before and after (apart from `__file__` temporary-directory names); those 54 and the 1065 unit tests pass. Inverting
+each site in turn changes the verdict of no existing test. Only the `absolute`/`fabs` float test is pinned, by the new
+`irep2_numpy_float_abs{,_fail}` (inverting it makes ESBMC segfault and both fail). The other six rest on equivalence, not
+on a pinning test. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 204. The builtins scalar type tests read the IREP2 type (2026-12-17)
+
+Eleven `type().is_floatbv()`, `is_signedbv()`, `is_unsignedbv()` and `is_bool()` tests in `function_call/builtins.cpp`
+(symbolic-power check, three-argument `pow`, `abs` of a bool, `type()` of an int, `is_int_like`, and the float tests of
+`min`/`max` and lambda results) now call `is_floatbv_type`, `is_bv_type`, `is_bool_type` and `is_signedbv_type` on
+`python_expr::scalar_probe_type`, as entries 193 to 203 do. A nil type probes as `empty` and fails every test, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The sites that
+read a width (`to_signedbv_type(t).get_width()`) and the `subtype()` tests are not moved here.
+
+Evidence, Z3 only: `--goto-functions-only` output of 858 `regression/python` directories whose `main.py` mentions
+`pow`, `min`, `max`, `abs`, `type(`, `sorted` or `lambda` is identical before and after, apart from `__file__`
+temporary-directory arrays; 1065 unit tests pass. Inverting every moved test at once makes `abs(True)` abort with a Z3
+sort error, `max(1, 2.5)` fail and `pow(2, 3, 5)` raise TypeError; the new `irep2_builtins_abs_bool`,
+`irep2_builtins_minmax_mixed` and `irep2_builtins_pow_mod_int` (each with a `_fail` twin) pin those three. The remaining
+sites rest on equivalence, not on a pinning test. Of the `power|min|max|abs|sorted` python tests run, `power5-fail` and
+`sorted4_fail` need `--bitwuzla` (not built here) and `power21_fail` is killed for memory on the unmodified binary too.
+Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks
+formatted).
+
+## 205. The python_math integer and float type tests read the IREP2 type (2026-12-17)
+
+The remaining `type().is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` tests in `python_math.cpp`
+(`try_fold_int_constant`, `try_resolve_constant_double`, `promote_to_double_if_needed`, `handle_power`,
+`handle_floor_division`, `handle_modulo`, `promote_int_to_float`, the divmod path and the tuple-power member casts) now
+go through three file-local helpers over `python_expr::scalar_probe_type`, as entries 193 to 203 do. The two leftover
+`binary2integer(..., is_signedbv())` sites use `python_expr::constant_int_value`. A nil type probes as `empty` and fails
+every test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds
+none. The `is_bool()` and `type_utils::is_integer_type` tests in the same file are not moved here.
+
+Evidence, Z3 only: `--goto-functions-only` output of 2585 `regression/python` directories (those mentioning `//`, `%`,
+`**`, `pow`, `math`, `float`, `round`, `floor`, `ceil` or `int(`) is identical before and after, apart from timing lines,
+temporary-directory names and address-derived `unpack_N` names. Unit tests 1065/1065. 99 `pow_`, `floor`, `modulo`,
+`divmod` and `promot` python tests pass. Making the integer test always false fails six of them
+(`divmod_untyped_param{,_fail}`, `github_10243_bool_divisor_divmod_fail`, `github_1964_pow_overflow`,
+`bool_ctor_symbolic_pow_mod{,_fail}`) and making the float test always false fails 25. Inverting the signedness helper
+fails none, so the signed-flag uses rest on equivalence, not on a pinning test. `complex_pow_*` tests exhaust memory
+with Z3 under `--fp2bv` for the unmodified binary as well. Not run: Bitwuzla, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18; only the changed hunks were formatted).
+
+## 206. The nditer dtype kind and width tests read the IREP2 type (2026-12-17)
+
+`dtype_kind` and `dtype_width` in `numpy_nditer.cpp` (used by `can_cast` and the `op_dtypes` error text) now call
+`is_bool_type`, `is_floatbv_type` and `is_unsignedbv_type` on `python_expr::scalar_probe_type`, as entries 193 to 205
+do. The width itself is still read off the legacy type. A nil type probes as `empty` and fails every test, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The
+`is_*()` tests in `numpy_dtype.cpp` are not moved here: `numpy_dtype_of_element` is also called on array and struct
+leaf types, which this entry did not audit for `migrate_type`.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 80 `regression/numpy` directories that mention `nditer` is
+identical before and after, apart from timing lines and `__file__` temporary-directory arrays. Unit tests 1065/1065; the
+191 `regression/numpy` tests matching `nditer`, `nd_view` and `ndarray_argmin` pass. `nditer_can_cast_kinds_{success,fail}`
+pin the bool, unsigned and float branches of `dtype_kind` through `casting="safe"` (bool to int8, uint8 to int16 allowed;
+uint8 to int8, int64 to uint64 and float64 to float32 refused). Inverting the three `dtype_kind` tests makes the success
+test fail, as well as `nditer_dtype_alias_edge` and `nditer_invalid_op_dtype_fail`. The `dtype_width` bool test rests on
+equivalence. Not run: Bitwuzla, the full numpy label, SV-COMP, coverage gate, clang-format 23 (local is 18).

@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-16, WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-17, WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -35,7 +35,7 @@ traced out of this subsystem into `src/pointer-analysis`.
   design.
 - Residuals recorded in the rows of R60, R64, R68/R74 (R68's `--ir --no-slice`
   residual no longer reproduces, 2026-12-12), the
-  second R69, R70 and R75. R65's residuals are closed (R81, R154), and so
+  second R69 (its C++14 nested-copy residual no longer reproduces, 2026-12-17), R70 and R75. R65's residuals are closed (R81, R154), and so
   is R154's (R156). R61's residual was closed by R82 and is pinned
   (§15 M9 (R61 residual)). The first R69's "nondet count with struct
   elements" residual does not reproduce on master 2026-12-03 (§15 M9 (R80)). Each row says what is left. Re-probed on master
@@ -951,6 +951,7 @@ this document** — each is a prioritised target for the cited harness.
 | **R156** | **High (false FAILED, default configuration, C++)** — R154's residual, §15 M9 (R156); **FIXED**, same entry | **A compound literal in a mem-initializer was static.** The `CompoundLiteralExpr` case took a literal with no `current_block` to be at file scope, and a mem-initializer has none, so the literal got static lifetime and its initializer ran once at program start, from an unconstrained parameter. `M(int n) : m(((struct P){n, n + 1}).a)` gave `M(3).m` any value. The error is in the over-approximating direction, so the `_fail` half passes on master too. | `get_expr` (`CompoundLiteralExprClass`), `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/compound_literal_mem_init{,_fail}` | — | **Fixed**: while a constructor's initializers are converted, such a literal is bound to a local of a statement expression, as R154 binds vector operands. A static local's initializer keeps its static literal. |
 | **R157** | **Medium (false FAILED, default configuration)** — found under §16 Q6, bounded-offset entry; §15 M9 (R157); **FIXED**, same entry | **A mask constant counted as a pointer.** The `bitor`/`bitand`/`bitxor` arm of `get_value_set_rec` read its operands under a dereference, so the constant `8` in `i & 8` became `invalid`. `retire_objectless_operand` only retires a set that is all `unknown`, so in `(uintptr_t)g + (i & 8)` both operands kept objects, the add fell through to `unknown`, and `*(int *)` of the sum reported `invalid pointer`. | `get_value_set_rec`, `src/pointer-analysis/value_set.cpp`; `regression/esbmc/q6_uintptr_bitand_offset{,_fail}`, `q6_uintptr_bitand_wild_fail` | — | **Fixed**: the operands are read as free-standing values, as the add arm reads its own, so a constant adds nothing. A wild `(int *)(i | 16)` still reports `invalid pointer`. |
 | **R158** | **High (false FAILED, `--std c++11`/`c++14`)** — R69's residual, §15 M9 (R158); **FIXED**, same entry | **The elidable copy of an init-list element was built.** Before C++17 clang wraps each class element of `C arr[2] = {C(1), C(2)};` and `S s = {C(3)};` in an elidable copy and elides it. ESBMC ran the copy constructor and destroyed a second object per element, so `assert(dtors == 3)` failed; the program passes natively. | `get_base_flattened_inits`, `src/clang-c-frontend/clang_c_convert.cpp`; `regression/esbmc-cpp/cpp/cxx14_elided_copy_init_list{,_fail}` | — | **Fixed**: each element is converted from the elided copy's source. |
+| **R159** | **Medium (a folded fixedbv cast disagrees with the solver, `--fixedbv`)** — found reading the weekly simplifier-equivalence log, §15 M9 (R159); **FIXED**, same entry | **A constant `fixedbv` narrowing was rounded to nearest and not wrapped.** The simplifier's fold of `(float)d` for a constant `double d` called `fixedbvt::round`, which rounds the dropped fraction half away from zero and takes the integer part with `%`. The solver's cast drops the low fraction bits (toward minus infinity) and keeps the low integer bits, so `-0.00577027...` folded to `-378/65536` and encoded as `-379/65536`, and `40000.25` into 16 integer bits stayed positive in the fold and went negative in the encoding. A verdict depended on whether the cast was folded. | `fixedbvt::truncate_to`, `src/util/arith/fixedbv.cpp`; `fold_constant_fixedbv_source`, `src/util/expr/expr_simplifier.cpp`; `regression/esbmc/fixedbv_narrow_fold{,_fail}` | — | **Fixed**: the fold follows the solver's cast. `fixedbvt::round` is unchanged for `*=` and `/=`. |
 
 ---
 
@@ -11364,6 +11365,7 @@ is then 0 natively too.
 Not fixed: in C++14, `const W &r = W{M(8)};` still destroys the copied-from
 `M(8)` at block exit rather than at the end of the declaration, so
 `assert(live == 1)` there is FAILED. That is R69's nested elidable copy.
+(Closed: does not reproduce on master 2026-12-17, §15 M9 (R69 nested copy).)
 
 R64's note that mem-initializer temporaries die at the end of the constructor
 no longer reproduces on master: since #8110, `P() : a(get(C(1))) {}` destroys
@@ -13485,6 +13487,70 @@ against 268 and 266 s, so the extra field costs nothing visible (unlike
 iterators, iterators from `insert`/`erase` returns (they pass through `+`).
 Next run: WI-4 or WI-6.
 
+### M9 (WI-5, twenty-fifth step) — 2026-12-17, a dereference outside a `std::string_view` was not checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`ac14e8164`. `basic_string_view::iterator` was `const CharT *`, so `*sv.end()`
+and `*sv.substr(0, 2).end()` verified when the address stayed inside the viewed
+object, although each is undefined behaviour. The iterator is now
+`__sv_iterator`, which carries the bounds of the view it came from; `operator*`,
+`operator->` and `operator[]` assert `first <= p < last`
+("Dereference of an invalid string_view iterator"). It converts implicitly to
+`const CharT *`, so code that treats it as a pointer, as libstdc++ allows,
+still compiles. Regression tests: `string_view_iterator_{end,substr}_deref_fail`
+report `VERIFICATION SUCCESSFUL` on master and `FAILED` with the change;
+`string_view_iterator_live` (a loop over a `substr`, `end() - 1`, `[]`, the
+difference of two iterators, the pointer conversion) passes both ways. `ctest -R`
+over the tests whose source names `string_view` and over `esbmc-cpp/string/`
+(299 tests, on a build of `ac14e8164` plus the change): all pass but `github_8698_string_view_uncaught_fail`, which fails
+the same way on master (its regex expects `class std::out_of_range`, this build
+prints `std::out_of_range`). Not done: Bitwuzla, SV-COMP, reverse iterators
+(`basic_string_view` has no `rbegin`), a timing comparison. Next run: WI-4 or
+WI-6.
+
+### M9 (WI-6, second step) — 2026-12-16, what the weekly CI runs say about the equivalence check and the oracles
+
+Read from the run logs of `ci-weekly.yml` through the REST API; nothing was
+built or run here. The `Simplifier equivalence` job has not finished once in the
+two runs whose logs are kept (2026-12-07 `47852900962`, 2026-12-14
+`49390077446`): both end `cancelled` at the 210-minute `timeout-minutes`, in the
+step `Regression suites under the equivalence check`, which got through 1463 of
+4306 and 383 of 4421 tests. The unit tests and the planted-fold probe passed in
+both. Two findings:
+
+- **One real violation.** `regression/esbmc/github_10774_interval_fixedbv` fails
+  under the check with 13 `simplifier changed the meaning of an expression`
+  reports, each a `typecast` of a `constant_fixedbv` from `fixedbv(64, 32)` to
+  `fixedbv(32, 16)` (before `-0.00577027001418173313140869140625`, after
+  `-0.005767822265625`). The 2026-12-14 run was cancelled before test 919, so it
+  neither confirms nor clears it. Open PR #12257 (fold fixedbv narrowing as the
+  solver encodes it) is the fix for this shape; it has not been run under the
+  check.
+- **A budget problem, not a soundness one.** Twelve `array_loop_summary*` tests
+  (`esbmc/array_loop_summary`, `_counter{,_fail}`, `_decrement{,_fail}`, `_fail`,
+  `_k_induction{,_fail}`, `_store{,_fail}`, `_stride{,_fail}`) hit the 900 s
+  `ESBMC_REGRESS_TIMEOUT_MAX` cap in both runs, 12 and 12 failures, about 3 h of
+  the job at `-j2`. They report no violation: the check is too slow on them, or
+  does not terminate. That is what keeps the job from reaching the later tests,
+  so every suite after `array_loop_summary` is unchecked.
+
+The other weekly jobs of 2026-12-13 (run `49146528038`, `oracles`): `asan` fails
+to build, because `c2goto` reports `use-after-poison` inside clang's
+`Preprocessor::RegisterBuiltinMacro` (prebuilt LLVM 22.1.6) while generating
+`clib64.goto`, so the sanitizer legs never run the suite; `tsan` fails to link
+`unit/solvers/bitwuzla_frees_its_terms_test` (`duplicate symbol: operator
+new(unsigned long)`); `simplify-parity` was killed by a runner shutdown (exit
+143) 30 minutes into its baseline step; `interval-guard-parity` failed and
+`slice-parity` was cancelled, and the logs of both have expired (`BlobNotFound`),
+so their findings are unknown. `claim-parity`, `state-hashing-parity`,
+`por-parity`, `unwinding-monotonicity`, `solver-parity`,
+`incremental-equation-parity` and `ubsan` passed.
+
+Not done: reproducing any of these on a build, the cause of the
+`array_loop_summary` time, a rerun of `interval-guard-parity`, Bitwuzla,
+SV-COMP. Next run: WI-5 `string_view` iterators, or WI-4; or time
+`array_loop_summary` under `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On` on a build.
+
 ### M9 (WI-5, tenth step) — 2026-12-13, a dereference of an erased `std::set` reverse iterator was not checked
 
 Linux x86-64, Release, Z3 4.13.3, Ubuntu 24.04, LLVM 18, 4 cores, master
@@ -13712,6 +13778,91 @@ The first fails on master; the second passes both ways and pins the other half. 
 after `throw C(1)` verifies `dtors == 1`, which aborts natively) and NRVO
 `return local;` (FAILED against `dtors == 1`, which holds natively). Not run:
 Bitwuzla, SV-COMP, the Mode C proof, the full corpus.
+
+### M9 (R159) — 2026-12-16, a folded fixedbv narrowing disagreed with the solver
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 only,
+Ubuntu 24.04, LLVM 18, 4 cores, master `48723e916`. This is WI-6's next step
+from the 2026-12-16 scoping: read the weekly CI log for the checker's
+violations. In the two weekly `Simplifier equivalence` jobs that reached the
+regression step (2026-12-07 and 2026-12-14) the step was cancelled at the job's
+budget, not finished: twelve `array_loop_summary*` tests ran into the 900 s
+cap, at about 15 minutes each under `-j2`, which is most of the 1 h 43 min and
+2 h 4 min the step ran. The unit tests (1070 and 1080) and the planted-fold
+probe passed in both. On 2026-12-07 the check also reported 13 rewrites in
+`github_10774_interval_fixedbv`, all the same shape; the 2026-12-14 run was
+cancelled before reaching that test, so the log has no later result for it.
+
+Every report is a typecast of a constant `fixedbv` (64 bits, 32 integer) to a
+`fixedbv` of 32 bits and 16 integer. Before: the cast. After: a constant that
+differs from what the solver computes in the low fraction bit, for example
+`-0.00577027001418173...` folded to `-0.005767822265625` (-378/65536) where the
+cast gives -379/65536; one value near 2^31 differs in the integer part.
+`fixedbvt::round` rounds the dropped fraction to nearest and reduces the
+integer part with `%`; `convert_typecast_to_fixedbv_nonint_from_fixedbv`
+extracts the top fraction bits and the low integer bits. **Fixed** by
+`fixedbvt::truncate_to`, which does what the solver does, used by the fold
+only.
+
+| Test | master | fix |
+|---|---|---|
+| `fixedbv_narrow_fold` | FAILED (`f < -0.00577f`), and the check reports the rewrite | SUCCESSFUL; `--no-simplify` SUCCESSFUL |
+| `fixedbv_narrow_fold_fail` | FAILED at `f < -0.00577f` | FAILED at `w > 0`, as the regex requires |
+| `github_10774_interval_fixedbv` under the check | `simplifier changed the meaning` (13 in the CI log) | SUCCESSFUL, no report |
+
+`ctest` over the 57 tests whose `test.desc` uses `--fixedbv`, plus
+`github_10774*`: 50 passed, 4 skipped for missing solvers, none failed. Not
+done: the `array_loop_summary*` tests under the check (they need a run of
+their own to see whether the check or the program is slow), Bitwuzla, SV-COMP,
+the rest of the corpus under the check. Next run: those twelve tests, else
+WI-4 or WI-6's slicer half.
+
+### M9 (R69 nested copy) — 2026-12-17, the C++14 `const W &r = W{M(8)};` residual is closed
+
+R99 left one shape open: under `--std c++14`, `const W &r = W{M(8)};` destroyed
+the copied-from `M(8)` at block exit, so `assert(live == 1)` was FAILED. It does
+not reproduce on master `8a049e042` (Linux x86-64, Release, Z3, Ubuntu 24.04,
+LLVM 18, built for this check). The element copy is elided as `g++ -std=c++14`
+does: `live == 1` after the declaration and `live == 0` after the block, for a
+reference bound to `W{M(8)}`, to a returned `W{M(4)}`, and to `A{{M(1), M(2)}}`
+(`live == 2`). The likely closer is R158's init-list element fix.
+
+`cxx14_braced_temporary_ref` pins those three shapes and agrees with the native
+program; `cxx14_braced_temporary_ref_fail` asserts `live == 2` after the first
+declaration and is FAILED. With no engine change there is no mutation to show.
+`ctest -R 'cxx14_braced_temporary_ref|cxx14_elided|braced_list'`: 20 of 20 pass
+under Z3. Not done: Bitwuzla, SV-COMP.
+
+### M9 (WI-6, third step) — 2026-12-17, the `array_loop_summary` tests: one query, a lambda read past its extent
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `10021222c`. The 2026-12-16 entry
+left the twelve tests that hit the 900 s cap in the weekly job without a cause.
+Without the check each takes 0.5 to 0.7 s on the same build. Under it
+`array_loop_summary_counter` (extent 100000) ran past 120 s; scaled down to
+extent 100 / 150 / 250 it takes 3.0 / 13 / 86 s (about cubic) while the check
+proves 47 rewrites. Timing every `check()` call showed one query is all of it
+(2.7 s of 2.7 s at 100, 12.9 s at 150), and it is the one the check reports as
+`differs`: `index(array_lambda(i, if(0 <= i < N, 3 * i, 0)), (int64)x)` against
+`if((int64)x < N, 3 * x, 0)`. The witness is `x = 1431656457`, outside the
+array: the solver leaves a lambda array unconstrained past its extent, and the
+simplifier reads the lambda's body there. That is not a wrong fold, because a
+read of a lambda array is covered by the bounds claims, and the check had no
+way to say so. **Fixed** in the checker, not the simplifier: `is_unstatable_shape`
+declines an `index` over an `array_lambda`, as it declines a float narrowing
+that is undefined out of range. A decline only drops a query; no verdict of
+ESBMC changes.
+
+| Measure (Z3, check build) | before | after |
+|---|---|---|
+| `array_loop_summary_counter`, extent 250 | 86 s, 1 violation | 0.5 s at extent 100000, 0 violations |
+| the 43 `array_loop_summary*` tests, one run each | 12 over the 900 s cap in CI | longest 3.1 s, 0 violations |
+| unit test `simplification_equivalence_test` | new case fails (reports `differs`) | 72 of 72 assertions pass |
+
+Not done: the check over the rest of the corpus (the job's later suites were
+never reached, so they may hold more shapes), Bitwuzla, SV-COMP, the `slice`
+and `interval-guard` parity jobs. Next run: the weekly job's later suites under
+the check, else WI-4 or WI-6's slicer half.
 
 ### M9 (WI-6, fourth step) — 2026-12-17, the weekly job's later `esbmc` suites under the check: no violation, 14 tests over the cap
 

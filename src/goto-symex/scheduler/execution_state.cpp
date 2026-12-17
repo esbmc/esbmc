@@ -1418,7 +1418,10 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
   for (; is_part_of(*e);)
     if (is_index2t(*e))
     {
-      cur_state->rename(to_index2t(*e).index);
+      expr2tc &index = to_index2t(*e).index;
+      if (has_dereference(index))
+        dereference(index, dereferencet::READ, true);
+      cur_state->rename(index);
       e = &to_index2t(*e).source_value;
     }
     else
@@ -1471,11 +1474,17 @@ static bool is_heap_object(const expr2tc &e)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global, a heap object or a
-/// function. The scope check admits only user functions.
+/// if \p object is not unknown, invalid, null, part of a shared global, a heap
+/// object or a function. The scope check admits only user functions.
+/// Dereference turns an unknown or invalid entry into an invalid object, never
+/// a shared one; an extern pointer with no definition, as glibc's `stdin` is
+/// once its declaration conflicts with the operational model's, holds one.
+/// A call without a body may return one too, which the caller rejects.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
+  if (is_unknown2t(object) || is_invalid2t(object))
+    return unknown2tc(type);
   if (!is_object_descriptor2t(object))
     return expr2tc();
   const object_descriptor2t &d = to_object_descriptor2t(object);
@@ -1516,7 +1525,9 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
   for (const expr2tc &object : objects)
   {
     const expr2tc value = pointer_to(object, ns, target->type);
-    if (is_nil_expr(value))
+    if (
+      is_nil_expr(value) ||
+      (is_unknown2t(value) && !cur_state->source.pc->is_assign()))
     {
       log_error(
         "--partial-order does not support a global pointer assigned other "
@@ -1526,6 +1537,8 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     }
     if (targets.insert(value).second && pointers.read.count(name))
       pointers.stale = true;
+    if (is_unknown2t(value))
+      continue;
     const expr2tc &pointee = to_object_descriptor2t(object).object;
     if (is_heap_object(pointee))
       share_heap_object(to_symbol2t(pointee).thename);

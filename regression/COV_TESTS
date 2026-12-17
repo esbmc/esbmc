@@ -3346,8 +3346,6 @@ regression/esbmc-unix/partial_order_race_array
 regression/esbmc-unix/partial_order_race_array_fail
 regression/esbmc-unix/partial_order_race_struct
 regression/esbmc-unix/partial_order_race_struct_fail
-regression/esbmc-unix/partial_order_reject_race_address
-regression/esbmc-unix/partial_order_reject_race_deref_index
 regression/esbmc-unix/partial_order_trylock
 regression/esbmc-unix/partial_order_trylock_fail
 regression/esbmc-unix/partial_order_trylock_busy
@@ -3430,3 +3428,9 @@ regression/esbmc-unix/partial_order_cleanup_unlock
 regression/esbmc-unix/partial_order_cleanup_unlock_fail
 regression/esbmc-unix/partial_order_reject_cleanup_exit
 regression/esbmc-unix/partial_order_reject_cleanup_unpaired
+regression/esbmc-unix/partial_order_race_scanf
+regression/esbmc-unix/partial_order_race_scanf_fail
+regression/esbmc-unix/partial_order_scanf
+regression/esbmc-unix/partial_order_scanf_fail
+regression/esbmc-unix/partial_order_scanf_part
+regression/esbmc-unix/partial_order_scanf_part_fail

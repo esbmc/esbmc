@@ -3831,7 +3831,7 @@ static std::optional<expr2tc> fold_constant_fixedbv_source(
 
   if (is_fixedbv_type(type))
   {
-    fbv.round(fixedbv_spect(to_fixedbv_type(type)));
+    fbv.truncate_to(fixedbv_spect(to_fixedbv_type(type)));
     return constant_fixedbv2tc(fbv);
   }
 

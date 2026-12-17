@@ -148,6 +148,17 @@ enum Op {
     RotateRight = 72,
     CopyChecked = 73,
     CopyOverlapping = 74,
+    Cttz = 75,
+    CttzNonzero = 76,
+    ReadUnaligned = 77,
+    WriteUnaligned = 78,
+    DerefCheck = 79,
+    Transmute = 80,
+    FloatBits = 82,
+    SwapNonoverlapping = 83,
+    ValidRange = 84,
+    NullPointer = 85,
+    SwapOverlapping = 86,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -711,6 +722,9 @@ struct Lower<'a, 'tcx> {
     // The crate has `unsafe` code, which may dereference a raw pointer to a
     // local after its scope ends: storage statements are lowered.
     track_storage: bool,
+    // The crate has `unsafe` code: a reference taken through a raw pointer,
+    // in the crate or in core, is checked.
+    crate_unsafe: bool,
     // The function instances found so far, and the one being lowered.
     ids: std::cell::RefCell<&'a mut Instances<'tcx>>,
     index: usize,
@@ -906,9 +920,87 @@ fn zst_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .and_then(|pointee| tcx.layout_of(env.as_query_input(pointee)).ok())
         .is_some_and(|layout| layout.is_zst())
 }
+// `copy_to`, `copy_from` and their `_nonoverlapping` forms on a raw pointer
+// or a `NonNull` of a sized pointee: whether the copy may overlap, and whether
+// the receiver is the source.
+fn pointer_copy_method(tcx: TyCtxt<'_>, id: DefId) -> Option<(bool, bool)> {
+    let method = match tcx.item_name(id).as_str() {
+        "copy_to" => (true, true),
+        "copy_to_nonoverlapping" => (false, true),
+        "copy_from" => (true, false),
+        "copy_from_nonoverlapping" => (false, false),
+        _ => return None,
+    };
+    (tcx.crate_name(id.krate).as_str() == "core"
+        && tcx.impl_of_assoc(id).is_some_and(|i| {
+            matches!(tcx.type_of(i).skip_binder().kind(), ty::RawPtr(..))
+                || matches!(tcx.type_of(i).skip_binder().kind(),
+                    ty::Adt(def, _) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+        }))
+    .then_some(method)
+}
+
+// `slice::from_raw_parts` and `from_raw_parts_mut`.
+fn slice_from_raw_parts(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    tcx.crate_name(id.krate).as_str() == "core"
+        && matches!(
+            tcx.item_name(id).as_str(),
+            "from_raw_parts" | "from_raw_parts_mut"
+        )
+        && tcx
+            .fn_sig(id)
+            .skip_binder()
+            .output()
+            .skip_binder()
+            .builtin_deref(true)
+            .is_some_and(|pointee| pointee.is_slice())
+}
+// The pointee of a thin raw pointer or a `NonNull` of a sized type.
+fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let sized = |p: Ty<'tcx>| p.is_sized(tcx, ty::TypingEnv::fully_monomorphized());
+    match t.kind() {
+        ty::RawPtr(pointee, _) if sized(*pointee) => Some(*pointee),
+        ty::Adt(def, args)
+            if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did())
+                && sized(args.type_at(0)) =>
+        {
+            Some(args.type_at(0))
+        }
+        _ => None,
+    }
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
+}
+// The bytes of the integers a type holds, if it is only integers, arrays,
+// tuples and structs of them with no padding; every bit pattern of such a
+// type is valid.
+fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let sum = |tys: Vec<Ty<'tcx>>| {
+        tys.into_iter()
+            .try_fold(0u64, |n, t| Some(n + plain_bytes(tcx, t)?))
+    };
+    let bytes = match t.kind() {
+        ty::Int(_) | ty::Uint(_) => tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes(),
+        ty::Array(element, length) => {
+            plain_bytes(tcx, *element)?.checked_mul(length.try_to_target_usize(tcx)?)?
+        }
+        ty::Tuple(ts) => sum(ts.iter().collect())?,
+        ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
+            .all_fields()
+            .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
+            .collect::<Result<_, _>>()
+            .ok()?)?,
+        _ => return None,
+    };
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
+}
+// A transmute between two plain-data types of the same size.
+fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
 }
 // A call through a fn pointer, directly or through rustc's shim for a fn
 // pointer passed as `F: Fn`.
@@ -1259,7 +1351,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let ty::Ref(_, pointee, _) = *t.kind() {
             return self.borrow_constant(value, pointee, t);
         }
-        // Only the address of a mutable static is a raw pointer constant.
+        // The null pointer of a thin raw pointer type (`ptr::null`, `null_mut`).
+        if thin_pointer(self.tcx, t)
+            && value
+                .try_to_scalar_int()
+                .is_some_and(|v| v.to_bits(v.size()) == 0)
+        {
+            return self.build(t, 0, Op::NullPointer, FfiOperand::default());
+        }
+        // Otherwise only the address of a mutable static is a raw pointer constant.
         if let (ty::RawPtr(pointee, _), Some(_)) = (t.kind(), self.mutable_static(value)) {
             return self.borrow_constant(value, *pointee, t);
         }
@@ -1567,6 +1667,22 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 .map(|s| Statement { line, ..s }),
         );
     }
+    // `&*p`, `&mut *p` or `&(*p).f` of a raw pointer `p`, in a crate with
+    // `unsafe` code, of a sized pointee that occupies memory.
+    fn reborrows_raw_pointer(&self, q: &Place<'tcx>) -> bool {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let mut place = rustc_middle::mir::PlaceTy::from_ty(self.body.local_decls[q.local].ty);
+        let mut raw = false;
+        for elem in q.projection {
+            raw |= matches!(elem, ProjectionElem::Deref) && place.ty.is_raw_ptr();
+            place = place.projection_ty(self.tcx, elem);
+        }
+        let layout = self.tcx.layout_of(env.as_query_input(place.ty));
+        self.crate_unsafe
+            && raw
+            && place.ty.is_sized(self.tcx, env)
+            && layout.is_ok_and(|layout| !layout.is_zst())
+    }
     fn local(&self, p: Place<'tcx>) -> Result<FfiOperand, String> {
         let (id, projection) = self.place(p)?;
         Ok(self.slot(id, projection))
@@ -1583,16 +1699,31 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // The place an operand reads; a tuple or closure constant is first built
     // into a fresh local.
     // A pointer that is valid for no access but is non-null and aligned.
-    // ESBMC has no integer-to-pointer cast, so it points at a static of the
-    // pointee's type that nothing else touches.
+    // ESBMC has no integer-to-pointer cast, so it points at a static that
+    // nothing else touches: of the pointee's type when that is zero-sized,
+    // else an empty array, so an access of the pointee is out of bounds.
     fn dangling(&self, pointee: Ty<'tcx>, dst: FfiOperand) -> Result<Statement, String> {
-        let Some(object) = self.temp(pointee, 1) else {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let zst = self
+            .tcx
+            .layout_of(env.as_query_input(pointee))
+            .is_ok_and(|layout| layout.is_zst());
+        let object_ty = if zst {
+            pointee
+        } else {
+            Ty::new_array(self.tcx, pointee, 0)
+        };
+        let Some(object) = self.temp(object_ty, 1) else {
+            return self.fail(self.body.span, "dangling pointer");
+        };
+        let object_ptr = Ty::new_mut_ptr(self.tcx, object_ty);
+        let Some(address) = self.build(object_ptr, 0, Op::Ref, self.slot(object, vec![])) else {
             return self.fail(self.body.span, "dangling pointer");
         };
         Ok(Statement {
-            op: Op::Ref,
+            op: Op::Cast,
             dst,
-            lhs: self.slot(object, vec![]),
+            lhs: address,
             ..Default::default()
         })
     }
@@ -1962,10 +2093,11 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             ..Default::default()
         };
         // A transmute is lowered by representation, which core's callers keep
-        // valid; in the crate only a char (checked), a pointer's address and the
-        // identity are.
+        // valid; in the crate only a char (checked), a pointer's address, plain
+        // integer data and the identity are.
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
+                && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && *to.kind() != ty::Char
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
@@ -2000,6 +2132,14 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // Plain integer data of equal size (`to_le_bytes`, `from_be_bytes`,
+            // `[u8; 4]` as a `u32`): the bytes are regrouped.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                s.op = Op::Transmute;
+                s.lhs = self.operand(o)?;
+            }
             // core's char::from_u32 after its range check; the C++ side
             // asserts the result is a valid char.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -2008,6 +2148,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                         == ty::Uint(ty::UintTy::U32) =>
             {
                 s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // `to_bits` and `from_bits`: a float and the unsigned integer of
+            // its width.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
+                        | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
+                        | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
+                        | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
+                ) =>
+            {
+                s.op = Op::FloatBits;
                 s.lhs = self.operand(o)?;
             }
             // `[T; N] == [U; N]` transmutes `&[U; N]` to `&[T; N]`, a copy
@@ -2151,22 +2305,38 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
-            // `str::as_ptr`: a raw slice pointer's address.
+            // `str::as_ptr` and `is_null`: a raw slice or `dyn` pointer's address.
             Rvalue::Cast(CastKind::PtrToPtr, o, to)
                 if matches!(
                     o.ty(&self.body.local_decls, self.tcx).kind(),
-                    ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str()
+                    ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str() || inner.is_trait()
                 ) && thin_pointer(self.tcx, *to) =>
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // `*const dyn T` as `*mut dyn T` (and the identity cast after an
+            // unsize coercion) keeps the pointer and its tag.
+            Rvalue::Cast(CastKind::PtrToPtr, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::RawPtr(from, _), ty::RawPtr(to, _)) if from.is_trait() && from == to
+                ) =>
+            {
+                s.op = Op::Use;
+                s.lhs = self.operand(o)?;
+            }
             // Thin raw pointers to and from each other, and to their address
             // (a `Box` dereference's null and alignment checks).
-            Rvalue::Cast(kind @ (CastKind::PtrToPtr | CastKind::Transmute), o, to)
-                if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
-                    && (thin_pointer(self.tcx, *to)
-                        || (*kind == CastKind::Transmute && *to == self.tcx.types.usize)) =>
+            Rvalue::Cast(
+                kind @ (CastKind::PtrToPtr
+                | CastKind::Transmute
+                | CastKind::PointerExposeProvenance),
+                o,
+                to,
+            ) if thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx))
+                && (thin_pointer(self.tcx, *to)
+                    || (*kind != CastKind::PtrToPtr && *to == self.tcx.types.usize)) =>
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
@@ -2203,6 +2373,46 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.dst = pointer(dst)?;
                 s.lhs = pointer(*p)?;
+            }
+            // `Box<dyn Sub>` to `Box<dyn Super>` upcasts the pointer the box
+            // holds as a reference is upcast below.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                Operand::Copy(p) | Operand::Move(p),
+                to,
+            ) if boxed(self.tcx, p.ty(&self.body.local_decls, self.tcx).ty)
+                .zip(boxed(self.tcx, *to))
+                .is_some_and(|(from, to)| from.is_trait() && to.is_trait()) =>
+            {
+                let from = p.ty(&self.body.local_decls, self.tcx).ty;
+                let (Some(sub), Some(sup)) = (boxed(self.tcx, from), boxed(self.tcx, *to)) else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let pointer = |place| {
+                    let (id, mut projection) = self.place(place)?;
+                    projection.extend(BOX_POINTER);
+                    Ok::<_, String>(self.slot(id, projection))
+                };
+                s.dst = pointer(dst)?;
+                s.lhs = pointer(*p)?;
+                if from == *to {
+                    s.op = Op::Use;
+                    return Ok(s);
+                }
+                let ty::Dynamic(predicates, ..) = sup.kind() else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let mut types = self.types.borrow_mut();
+                if predicates.principal_def_id().is_none()
+                    || types.index(self.tcx, sub).is_none()
+                    || types.index(self.tcx, sup).is_none()
+                {
+                    drop(types);
+                    return self.fail(span, "unsize coercion");
+                }
+                types.dyn_upcasts.push((sub, sup));
+                drop(types);
+                s.op = Op::DynUpcast;
             }
             // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
             // in both the source and the destination box. Its
@@ -2251,8 +2461,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 o,
                 to,
             ) => {
-                let (ty::Ref(_, from, _), ty::Ref(_, to, _)) =
-                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind())
+                let (
+                    ty::Ref(_, from, _) | ty::RawPtr(from, _),
+                    ty::Ref(_, to, _) | ty::RawPtr(to, _),
+                ) = (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind())
                 else {
                     return self.fail(span, "unsize coercion");
                 };
@@ -2396,13 +2608,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     ) else {
                         return self.fail(span, "raw pointer operation");
                     };
-                    self.pending
-                        .borrow_mut()
-                        .iter_mut()
-                        .rev()
-                        .nth(2)
-                        .unwrap()
-                        .rhs = s.rhs;
+                    let mut pending = self.pending.borrow_mut();
+                    let distance = pending.iter_mut().rev().nth(2).unwrap();
+                    distance.rhs = s.rhs;
+                    distance.variant = 1;
                     (s.lhs, s.rhs) = (lhs, rhs);
                 }
             }
@@ -2846,6 +3055,9 @@ fn lower<'tcx>(
         };
         locals.push((id, overflow));
     }
+    let crate_unsafe = tcx
+        .hir_body_owners()
+        .any(|id| user_unsafe(tcx, id.to_def_id()));
     let ctx = Lower {
         tcx,
         body,
@@ -2857,10 +3069,8 @@ fn lower<'tcx>(
         pending: Default::default(),
         entry,
         user_unsafe: entry.is_none() && user_unsafe(tcx, body.source.def_id()),
-        track_storage: entry.is_none()
-            && tcx
-                .hir_body_owners()
-                .any(|id| user_unsafe(tcx, id.to_def_id())),
+        track_storage: entry.is_none() && crate_unsafe,
+        crate_unsafe,
         ids: std::cell::RefCell::new(ids),
         index,
     };
@@ -3104,6 +3314,20 @@ fn lower<'tcx>(
                         let mut statement = ctx.expr(*p, rv, s.source_info.span)?;
                         statement.line = line;
                         ctx.flush(&mut stmts, line);
+                        // Creating a reference through a raw pointer is
+                        // undefined behaviour unless the pointee is valid
+                        // and aligned: read the place first so that symex
+                        // checks it.
+                        if let Rvalue::Ref(_, _, q) = rv {
+                            if ctx.reborrows_raw_pointer(q) {
+                                stmts.push(Statement {
+                                    op: Op::DerefCheck,
+                                    line,
+                                    lhs: ctx.local(*q)?,
+                                    ..Default::default()
+                                });
+                            }
+                        }
                         stmts.push(statement);
                     }
                 }
@@ -3256,7 +3480,8 @@ fn lower<'tcx>(
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
                 // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
-                // are lowered in place with its checks, and a callee in
+                // are lowered in place with its checks, the atomic types'
+                // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3266,6 +3491,7 @@ fn lower<'tcx>(
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
+                    && pointer_copy_method(tcx, id).is_none()
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
@@ -3283,10 +3509,38 @@ fn lower<'tcx>(
                             | "byte_offset_from"
                             | "read"
                             | "write"
+                            | "read_unaligned"
+                            | "write_unaligned"
                             | "copy_nonoverlapping"
                             | "copy"
+                            | "get_unchecked"
+                            | "get_unchecked_mut"
                             | "write_bytes"
+                            | "swap"
+                            | "replace"
+                            | "read_volatile"
+                            | "write_volatile"
+                            | "offset_from_unsigned"
+                            | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
+                    && !slice_from_raw_parts(tcx, id)
+                    // `as_ref` and `as_mut` of a sized pointee: the borrow in
+                    // core's body is checked (`DerefCheck`). A `dyn` pointee is
+                    // checked when its methods read it, and a raw slice
+                    // pointer's range by `ValidRange` below.
+                    && !(matches!(tcx.item_name(id).as_str(), "as_ref" | "as_mut")
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && fn_args.types().next().is_some_and(|pointee| {
+                            pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+                                || pointee.is_trait()
+                                || (matches!(pointee.kind(), ty::Slice(_) | ty::Str)
+                                    && args.first().is_some_and(|receiver| {
+                                        receiver
+                                            .node
+                                            .ty(&body.local_decls, tcx)
+                                            .is_raw_ptr()
+                                    }))
+                        }))
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
                 }
@@ -3329,6 +3583,48 @@ fn lower<'tcx>(
                 let name = tcx.def_path_str(id);
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
+                // `slice::from_raw_parts` in the crate's `unsafe` code: core's
+                // body checks alignment, null and size; the range must also be
+                // valid for reads, which the dereferences of its first and last
+                // element check.
+                if let [data, len] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && slice_from_raw_parts(tcx, id)
+                    {
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::ValidRange,
+                            line,
+                            lhs: ctx.operand(&data.node)?,
+                            rhs: ctx.operand(&len.node)?,
+                            ..Default::default()
+                        });
+                    }
+                }
+                // `as_ref` and `as_mut` of a raw slice pointer: the reference
+                // is valid only if the whole range is, as for `from_raw_parts`.
+                if let [receiver] = &args[..] {
+                    if ctx.user_unsafe
+                        && matches!(name.as_str().rsplit("::").next(), Some("as_ref" | "as_mut"))
+                        && krate == "core"
+                        && matches!(receiver.node.ty(&body.local_decls, tcx).kind(),
+                            ty::RawPtr(pointee, _) if pointee.is_slice() || pointee.is_str())
+                    {
+                        let slice = ctx.operand(&receiver.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::ValidRange,
+                            line,
+                            lhs: slice.clone(),
+                            rhs: slice,
+                            ..Default::default()
+                        });
+                    }
+                }
                 match (krate, name.as_str(), &args[..], target) {
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
@@ -3510,6 +3806,162 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // `copy_to`, `copy_from` and their `_nonoverlapping` forms called
+                    // from the crate's `unsafe` code: the same checked copy as
+                    // `ptr::copy` and `ptr::copy_nonoverlapping`, from the receiver's
+                    // raw pointer.
+                    ("core", _, [this, other, count], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && pointer_copy_method(tcx, id).is_some() =>
+                    {
+                        let (overlapping, from_this) = pointer_copy_method(tcx, id).unwrap();
+                        let index = ctx
+                            .temp(tcx.types.usize, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> =
+                            Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                        let (this, other) =
+                            (ctx.raw_pointer(&this.node)?, ctx.raw_pointer(&other.node)?);
+                        let (lhs, rhs) = if from_this {
+                            (this, other)
+                        } else {
+                            (other, this)
+                        };
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: if overlapping {
+                                Op::CopyOverlapping
+                            } else {
+                                Op::CopyChecked
+                            },
+                            line,
+                            lhs,
+                            rhs,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        });
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `ptr::read_unaligned` and `ptr::write_unaligned` of an integer
+                    // called from the crate's `unsafe` code: byte-wise accesses
+                    // that symex checks for null, dangling and out-of-bounds
+                    // pointers; no alignment is required.
+                    ("core", _, [pointer, ..], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "read_unaligned" | "write_unaligned"
+                            )
+                            && thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            && pointer
+                                .node
+                                .ty(&body.local_decls, tcx)
+                                .builtin_deref(true)
+                                .is_some_and(|p| p.is_integral() && scalar(p).is_some()) =>
+                    {
+                        let read = tcx.item_name(id).as_str() == "read_unaligned";
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: if read {
+                                Op::ReadUnaligned
+                            } else {
+                                Op::WriteUnaligned
+                            },
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: ctx.operand(&pointer.node)?,
+                            rhs: match &args[..] {
+                                [_, value] => ctx.operand(&value.node)?,
+                                _ => FfiOperand::default(),
+                            },
+                            ..Default::default()
+                        });
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `ptr::read_volatile` and `ptr::write_volatile` end in these
+                    // intrinsics after core's aligned-and-non-null precondition.
+                    // Without threads or devices a volatile access is an ordinary
+                    // one: the dereference is checked by symex.
+                    ("core", _, [pointer, rest @ ..], Some(target))
+                        if tcx.intrinsic(id).is_some()
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "volatile_load" | "volatile_store"
+                            )
+                            && thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            && rest.len()
+                                == usize::from(tcx.item_name(id).as_str() == "volatile_store") =>
+                    {
+                        let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                        projection.push(Projection::Deref);
+                        let place = ctx.slot(local, projection);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(match rest {
+                            [value] => Statement {
+                                op: Op::Use,
+                                line,
+                                dst: place,
+                                lhs: ctx.operand(&value.node)?,
+                                ..Default::default()
+                            },
+                            _ => Statement {
+                                op: Op::Use,
+                                line,
+                                dst: ctx.local(*destination)?,
+                                lhs: place,
+                                ..Default::default()
+                            },
+                        });
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
+                    // `unsafe` code (core inlines `ptr::swap` into the last): the
+                    // pointees are exchanged through a scratch local, as core's body
+                    // copies them, but through checked dereferences.
+                    ("core", _, [x, y], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && tcx.item_name(id).as_str() == "swap"
+                            && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
+                            && thin_pointee(tcx, x.node.ty(&body.local_decls, tcx)).is_some()
+                            && x.node.ty(&body.local_decls, tcx)
+                                == y.node.ty(&body.local_decls, tcx) =>
+                    {
+                        let pointee = thin_pointee(tcx, x.node.ty(&body.local_decls, tcx))
+                            .ok_or_else(|| "swap of a non-pointer".to_string())?;
+                        let scratch = ctx
+                            .temp(pointee, 0)
+                            .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                        let operands: Box<[FfiOperand]> = Box::new([ctx.slot(scratch, vec![])]);
+                        let (lhs, rhs) = (ctx.raw_pointer(&x.node)?, ctx.raw_pointer(&y.node)?);
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::SwapOverlapping,
+                            line,
+                            lhs,
+                            rhs,
+                            operands: Slice::from_slice(&operands),
+                            ..Default::default()
+                        });
+                        ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
                     ("core", _, [_, ..], Some(target))
                         if tcx
                             .intrinsic(id)
@@ -3545,16 +3997,17 @@ fn lower<'tcx>(
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
                                 (Op::Use, unit, unit)
                             }
-                            // The leading zeros of the bit pattern; a signed
+                            // The leading or trailing zeros of the bit pattern; a signed
                             // operand counts as its unsigned counterpart.
-                            ("ctlz" | "ctlz_nonzero", [arg])
+                            ("ctlz" | "ctlz_nonzero" | "cttz" | "cttz_nonzero", [arg])
                                 if arg.node.ty(&body.local_decls, tcx).is_integral()
                                     && scalar(arg.node.ty(&body.local_decls, tcx)).is_some() =>
                             {
-                                let op = if name.as_str() == "ctlz" {
-                                    Op::Ctlz
-                                } else {
-                                    Op::CtlzNonzero
+                                let op = match name.as_str() {
+                                    "ctlz" => Op::Ctlz,
+                                    "ctlz_nonzero" => Op::CtlzNonzero,
+                                    "cttz" => Op::Cttz,
+                                    _ => Op::CttzNonzero,
                                 };
                                 (op, ctx.operand(&arg.node)?, unit)
                             }
@@ -3606,6 +4059,63 @@ fn lower<'tcx>(
                                 } else {
                                     (Op::Offset, ctx.operand(&p.node)?, ctx.operand(&count.node)?)
                                 }
+                            }
+                            // The size and the alignment of the pointee: constant for a
+                            // sized type, the element's for a slice, and 1 for `str`.
+                            ("size_of_val" | "min_align_of_val" | "align_of_val", [ptr]) => {
+                                let usize_type = scalar(tcx.types.usize).unwrap_or_default();
+                                let pointee = ptr
+                                    .node
+                                    .ty(&body.local_decls, tcx)
+                                    .builtin_deref(true)
+                                    .ok_or_else(|| "size_of_val of a non-pointer".to_string())?;
+                                let sized = pointee.is_sized(tcx, env);
+                                let element = match *pointee.kind() {
+                                    ty::Slice(element) => element,
+                                    ty::Str => tcx.types.u8,
+                                    _ if sized => pointee,
+                                    _ => return ctx.fail(term.source_info.span, "call"),
+                                };
+                                let layout = tcx
+                                    .layout_of(env.as_query_input(element))
+                                    .map_err(|_| "layout".to_string())?;
+                                if name.as_str() != "size_of_val" {
+                                    let align = layout.align.abi.bytes() as u128;
+                                    (Op::Use, FfiOperand::bits(usize_type, align), unit)
+                                } else if sized {
+                                    let size = layout.size.bytes() as u128;
+                                    (Op::Use, FfiOperand::bits(usize_type, size), unit)
+                                } else {
+                                    let len = ctx
+                                        .build(tcx.types.usize, 0, Op::Length, ctx.operand(&ptr.node)?)
+                                        .map_or_else(
+                                            || ctx.fail(term.source_info.span, "call"),
+                                            Ok,
+                                        )?;
+                                    let size = layout.size.bytes() as u128;
+                                    (Op::UncheckedMul, len, FfiOperand::bits(usize_type, size))
+                                }
+                            }
+                            // `mem::swap`: two disjoint places of one type exchange values.
+                            ("typed_swap_nonoverlapping", [x, y])
+                                if thin_pointer(tcx, x.node.ty(&body.local_decls, tcx))
+                                    && x.node.ty(&body.local_decls, tcx)
+                                        == y.node.ty(&body.local_decls, tcx) =>
+                            {
+                                let pointee = x
+                                    .node
+                                    .ty(&body.local_decls, tcx)
+                                    .builtin_deref(true)
+                                    .ok_or_else(|| "swap of a non-pointer".to_string())?;
+                                let scratch = ctx
+                                    .temp(pointee, 0)
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                operands = Box::new([ctx.slot(scratch, vec![])]);
+                                (
+                                    Op::SwapNonoverlapping,
+                                    ctx.operand(&x.node)?,
+                                    ctx.operand(&y.node)?,
+                                )
                             }
                             ("write_bytes", [pointer, value, count])
                                 if thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx)) =>

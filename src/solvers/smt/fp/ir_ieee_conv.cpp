@@ -334,6 +334,16 @@ void ir_ieee_convt::store_combined_nan_pred(
 }
 
 smt_astt
+ir_ieee_convt::get_min_normal_real(const floatbv_type2t &fbv_type) const
+{
+  const auto single_spec = ieee_float_spect::single_precision();
+  return (fbv_type.exponent == single_spec.e &&
+          fbv_type.fraction == single_spec.f)
+           ? ctx->get_single_min_normal()
+           : ctx->get_double_min_normal();
+}
+
+smt_astt
 ir_ieee_convt::get_max_normal_real(const floatbv_type2t &fbv_type) const
 {
   const auto single_spec = ieee_float_spect::single_precision();
@@ -694,7 +704,8 @@ smt_astt ir_ieee_convt::round_to_format(
   const expr2tc &rounding_mode,
   smt_astt pos_inf,
   smt_astt neg_inf,
-  bool dyadic_sum)
+  bool dyadic_sum,
+  bool pow2_scale)
 {
   smt_astt flushed = ctx->mk_subnormal_flush(exact, fbv_type, rounding_mode);
   // Returning the exact value would make every operation exact (#11807):
@@ -762,6 +773,16 @@ smt_astt ir_ieee_convt::round_to_format(
       on_grid = ctx->mk_and(on_grid, ctx->mk_isint(ctx->mk_mul(op, scale)));
     representable = ctx->mk_or(representable, on_grid);
   }
+  // Scaling by 2^k keeps the significand, so a normal-range result is exact.
+  smt_astt abs_flushed =
+    ctx->mk_ite(ctx->mk_lt(flushed, zero), ctx->mk_sub(zero, flushed), flushed);
+  representable = ctx->mk_or(
+    representable,
+    ctx->mk_and(
+      ctx->mk_smt_bool(pow2_scale),
+      ctx->mk_and(
+        ctx->mk_le(get_min_normal_real(fbv_type), abs_flushed),
+        ctx->mk_le(abs_flushed, get_max_normal_real(fbv_type)))));
   for (smt_astt op : operands)
     representable = ctx->mk_or(
       representable,
@@ -782,6 +803,14 @@ smt_astt ir_ieee_convt::round_to_format(
   if (smt_astt neg_zero = get_neg_zero_pred(flushed))
     store_neg_zero_pred(result, neg_zero);
   return result;
+}
+
+static bool is_pow2_constant(const expr2tc &e)
+{
+  if (!is_constant_floatbv2t(e))
+    return false;
+  const ieee_floatt &v = to_constant_floatbv2t(e).value;
+  return v.is_normal() && v.get_fraction() == power(2, v.spec.f);
 }
 
 static bool is_single_or_double(const floatbv_type2t &fbv_type)
@@ -1080,14 +1109,19 @@ smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
       ctx->mk_or(is_inf_real(side1, fbv_type), is_inf_real(side2, fbv_type)),
       ctx->mk_not(operand_is_zero));
     smt_astt negative = ctx->mk_xor(is_negative(side1), is_negative(side2));
+    // An integer product within the significand range is representable even
+    // when a factor is not an integer, e.g. 4 * 1.5.
     smt_astt flushed = round_to_format(
       real_result,
-      ctx->mk_and(ctx->mk_isint(side1), ctx->mk_isint(side2)),
+      ctx->mk_isint(real_result),
       {side1, side2},
       fbv_type,
       rounding_mode,
       ctx->mk_and(inf_product, ctx->mk_not(negative)),
-      ctx->mk_and(inf_product, negative));
+      ctx->mk_and(inf_product, negative),
+      false,
+      is_pow2_constant(to_ieee_mul2t(expr).side_1) ||
+        is_pow2_constant(to_ieee_mul2t(expr).side_2));
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
@@ -1198,7 +1232,9 @@ smt_astt ir_ieee_convt::encode_ieee_div(const expr2tc &expr)
       fbv_type,
       rounding_mode,
       ctx->mk_and(inf_quotient, ctx->mk_not(negative)),
-      ctx->mk_and(inf_quotient, negative));
+      ctx->mk_and(inf_quotient, negative),
+      false,
+      is_pow2_constant(to_ieee_div2t(expr).side_2));
     smt_astt a = ctx->mk_ite(
       div_by_zero, inf_result, ctx->mk_ite(zero_quotient, zero, flushed));
     // When div_by_zero fires (denominator flushed to zero), the result is

@@ -525,6 +525,11 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
   return std::nullopt;
 }
 
+bool is_percent_base(char conversion)
+{
+  return conversion == 'x' || conversion == 'X' || conversion == 'o';
+}
+
 // The f-string part for one %s/%d/%i/%f/%c/%r conversion of `value`;
 // `precision` is that of a `%.<digits>f`, or -1 when the spec has none.
 // `list_type` is the type of a list, whose %r is its repr.
@@ -546,7 +551,8 @@ std::optional<nlohmann::json> formatted_part(
       return std::nullopt;
     value = *operand;
   }
-  else if (conversion == 'd' || conversion == 'i')
+  else if (
+    conversion == 'd' || conversion == 'i' || is_percent_base(conversion))
   {
     if (!percent_d_accepts(type))
       return std::nullopt;
@@ -655,16 +661,19 @@ std::optional<nlohmann::json> formatted_percent_part(
 {
   if (
     field.has_width &&
-    ((field.conversion != 'd' && field.conversion != 'i') ||
+    ((field.conversion != 'd' && field.conversion != 'i' &&
+      !is_percent_base(field.conversion)) ||
      field.precision >= 0 || field.width >= max_percent_field))
     return std::nullopt;
   auto part =
     formatted_part(field.conversion, value, type, field.precision, list_type);
-  if (part && field.width > 0)
+  if (part && (field.width > 0 || is_percent_base(field.conversion)))
   {
     (*part)["format_spec"] = ast_node("Constant", value);
     (*part)["format_spec"]["value"] =
-      (field.zero_pad ? "0" : "") + std::to_string(field.width) + "d";
+      (field.zero_pad ? "0" : "") +
+      (field.width > 0 ? std::to_string(field.width) : "") +
+      (field.conversion == 'i' ? 'd' : field.conversion);
   }
   return part;
 }
@@ -3852,19 +3861,53 @@ exprt python_converter::get_binary_operator_expr(
 }
 
 // Python raises ZeroDivisionError for zero to a negative power, for int and
-// float operands alike.
+// float operands alike, and OverflowError when finite operands give an
+// infinite float.
 exprt python_converter::build_power(
-  const exprt &base,
-  const exprt &exponent,
+  exprt base,
+  exprt exponent,
   const nlohmann::json &element)
 {
   const typet &type = base.type();
-  if (
-    (!type.is_signedbv() && !type.is_unsignedbv() && !type.is_floatbv() &&
-     !type.is_bool()) ||
-    !needs_operand_guard("Pow", exponent))
-    return math_handler_.handle_power(base, exponent);
-  return build_guarded_binop("Pow", base, exponent, element);
+  const bool numeric = type.is_signedbv() || type.is_unsignedbv() ||
+                       type.is_floatbv() || type.is_bool();
+  // An int to a negative int power is at most 1 in magnitude, so it cannot
+  // overflow.
+  const bool float_operand = type.is_floatbv() || exponent.type().is_floatbv();
+  const bool check_overflow =
+    numeric && float_operand && can_emit_runtime_guard();
+  if (check_overflow)
+  {
+    base = hoist_side_effecting_operand(base, element, "$pow_base$");
+    exponent = hoist_side_effecting_operand(exponent, element, "$pow_exp$");
+  }
+
+  exprt result = !numeric || !needs_operand_guard("Pow", exponent)
+                   ? math_handler_.handle_power(base, exponent)
+                   : build_guarded_binop("Pow", base, exponent, element);
+  if (!check_overflow || !result.type().is_floatbv())
+    return result;
+
+  return guard_operand(
+    std::move(result),
+    element,
+    "pow",
+    [this, &base, &exponent](const expr2tc &value, const locationt &loc) {
+      expr2tc overflow = isinf2tc(value);
+      for (const exprt *operand : {&base, &exponent})
+      {
+        if (!operand->type().is_floatbv())
+          continue;
+        expr2tc operand2;
+        migrate_expr(*operand, operand2);
+        overflow = and2tc(overflow, not2tc(isinf2tc(operand2)));
+      }
+      emit_guarded_raise(
+        migrate_expr_back(overflow),
+        "OverflowError",
+        "(34, 'Numerical result out of range')",
+        loc);
+    });
 }
 
 exprt python_converter::build_guarded_binop(

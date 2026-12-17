@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust unsize coercion at .*main.rs:19:
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -1022,6 +1022,51 @@ typet tuple_handler::get_tuple_type_from_annotation(
   return create_tuple_struct_type(element_types);
 }
 
+// Python's `x in (a, b, c)` is element-wise equality: x == a or x == b or ...
+// Strings are compared by content (strcmp), not by pointer/array identity, so
+// each string element needs handle_string_comparison rather than
+// equality_exprt. An Any variable (void *) holds an int as a pointer, so an
+// int or bool element is cast to it, as `v == 1` does.
+expr2tc tuple_handler::member_equality(
+  const exprt &lhs,
+  const exprt &member,
+  const nlohmann::json &element)
+{
+  const bool lhs_is_any =
+    lhs.type().is_pointer() && lhs.type().subtype().is_empty();
+  const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
+  const bool comp_is_string =
+    member.type().is_array() || member.type().is_pointer();
+
+  expr2tc l2, m2;
+  migrate_expr(lhs, l2);
+  migrate_expr(member, m2);
+  if (lhs_is_string && comp_is_string)
+  {
+    // handle_string_comparison folds to a boolean or returns nil, which
+    // signals a strcmp(...) == 0 expression assembled like the binop caller.
+    exprt l = lhs;
+    exprt r = member;
+    exprt equality = converter_.handle_string_comparison("Eq", l, r, element);
+    if (equality.is_nil())
+    {
+      migrate_expr(l, l2);
+      migrate_expr(r, m2);
+      return equality2tc(l2, m2);
+    }
+    migrate_expr(equality, m2);
+    return m2;
+  }
+  if (
+    lhs_is_any &&
+    (type_utils::is_integer_type(member.type()) || member.type().is_bool()))
+    return equality2tc(l2, typecast2tc(l2->type, m2));
+  // Cross-type: a string is never == a non-string in Python.
+  if (lhs_is_string != comp_is_string)
+    return gen_false_expr();
+  return equality2tc(l2, m2);
+}
+
 exprt tuple_handler::handle_tuple_membership(
   const exprt &lhs,
   const exprt &rhs,
@@ -1049,12 +1094,6 @@ exprt tuple_handler::handle_tuple_membership(
       return false_exprt();
   }
 
-  // Python's `x in (a, b, c)` is element-wise equality: x == a or x == b or ...
-  // Strings are compared by content (strcmp), not by pointer/array identity, so
-  // each string element needs handle_string_comparison rather than
-  // equality_exprt.
-  const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
-
   // An inline tuple literal `(a, b, c)` is a struct_exprt whose operands are
   // already-materialised, addressable element symbols. A member access into
   // such a constant struct is not addressable, so taking the base address for
@@ -1067,47 +1106,12 @@ exprt tuple_handler::handle_tuple_membership(
   expr2tc result2;
   for (size_t i = 0; i < components.size(); i++)
   {
-    std::string member_name = "element_" + std::to_string(i);
     exprt member_access =
       rhs_is_struct_literal
         ? rhs.operands()[i]
-        : build_member(rhs, member_name, components[i].type());
-
-    const bool comp_is_string =
-      components[i].type().is_array() || components[i].type().is_pointer();
-
-    expr2tc eq2;
-    if (lhs_is_string && comp_is_string)
-    {
-      // String content equality via the shared comparison machinery, which
-      // either folds to a boolean or sets up a strcmp(...) == 0 expression
-      // (signalled by a nil return — assemble it like the binop caller does).
-      exprt l = lhs;
-      exprt r = member_access;
-      exprt equality = converter_.handle_string_comparison("Eq", l, r, element);
-      if (equality.is_nil())
-      {
-        expr2tc l2, r2;
-        migrate_expr(l, l2);
-        migrate_expr(r, r2);
-        eq2 = equality2tc(l2, r2);
-      }
-      else
-        migrate_expr(equality, eq2);
-    }
-    else if (lhs_is_string != comp_is_string)
-    {
-      // Cross-type: a string is never == a non-string in Python.
-      eq2 = gen_false_expr();
-    }
-    else
-    {
-      expr2tc l2, m2;
-      migrate_expr(lhs, l2);
-      migrate_expr(member_access, m2);
-      eq2 = equality2tc(l2, m2);
-    }
-
+        : build_member(
+            rhs, "element_" + std::to_string(i), components[i].type());
+    expr2tc eq2 = member_equality(lhs, member_access, element);
     result2 = (i == 0) ? eq2 : or2tc(result2, eq2);
   }
 

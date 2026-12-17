@@ -202,16 +202,6 @@ exprt string_builder::build_string_literal(const std::string &str)
   return build_null_terminated_string(chars);
 }
 
-exprt string_builder::build_byte_string(const std::vector<uint8_t> &bytes)
-{
-  std::vector<exprt> chars;
-  chars.reserve(bytes.size());
-  for (uint8_t byte : bytes)
-    chars.push_back(make_char_constant(byte));
-
-  return build_null_terminated_string(chars);
-}
-
 exprt string_builder::ensure_null_terminated_string(exprt &e)
 {
   // Already a proper string array - return as is

@@ -79,7 +79,14 @@ protected:
   // Recursively flatten a (possibly nested) &&/|| contract clause
   // (__ESBMC_requires / __ESBMC_ensures), hoisting side effects (e.g.
   // __ESBMC_old()) only at the leaves so no conjunct is dropped (#6298).
-  void flatten_contract_clause(exprt &clause, goto_programt &dest);
+  // With \p guard_effects, a leaf's side effects run only when no earlier
+  // operand of the enclosing &&/|| short-circuited, as a branch marked with
+  // guarded_effects_marker (#12290).
+  void flatten_contract_clause(
+    exprt &clause,
+    goto_programt &dest,
+    const exprt &skip_if = nil_exprt(),
+    bool guard_effects = false);
 
   bool rewrite_vla_decl(typet &var_type, goto_programt &dest);
   bool rewrite_vla_decl_size(exprt &size, goto_programt &dest);

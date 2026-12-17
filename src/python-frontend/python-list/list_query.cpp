@@ -940,6 +940,8 @@ exprt python_list::contains(const exprt &item, const exprt &list)
   bool item_by_value = item_type.is_pointer() && !erased_item &&
                        !converter_.is_user_class_pointer(item_type);
 
+  exprt item_sym = build_symbol(*item_info.elem_symbol);
+
   // For void/char pointers from iteration, use stored type info from list
   exprt type_hash = build_symbol(*item_info.elem_type_sym);
   exprt elem_size = item_info.elem_size;
@@ -1012,10 +1014,32 @@ exprt python_list::contains(const exprt &item, const exprt &list)
           break; // Found string array type, use it
         }
       }
+
+      // An Any item holds an int as a pointer value, which the model would
+      // compare under the hash of void*. Read it as the int element type.
+      const typet uniform_elem = elem_types().uniform_element_type(list_name);
+      if (!item_by_value && type_utils::is_integer_type(uniform_elem))
+      {
+        const typecast_exprt int_value(item_sym, uniform_elem);
+        symbolt &int_item = converter_.create_tmp_symbol(
+          list_value_, "$any_int_item$", uniform_elem, int_value);
+        code_declt int_item_decl(build_symbol(int_item));
+        int_item_decl.copy_to_operands(int_value);
+        int_item_decl.location() = item_info.location;
+        converter_.add_instruction(int_item_decl);
+        item_sym = build_symbol(int_item);
+        constant_exprt int_hash(size_type());
+        int_hash.set_value(integer2binary(
+          std::hash<std::string>{}(
+            converter_.get_type_handler().type_to_string(uniform_elem)),
+          config.ansi_c.address_width));
+        type_hash = int_hash;
+        elem_size =
+          from_integer(type_byte_size(migrate_type(uniform_elem)), size_type());
+      }
     }
   }
 
-  const exprt item_sym = build_symbol(*item_info.elem_symbol);
   contains_call.arguments().push_back(
     item_by_value ? item_sym : build_address_of(item_sym));
   contains_call.arguments().push_back(type_hash);

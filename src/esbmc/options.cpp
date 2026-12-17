@@ -578,6 +578,11 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Treat a function-pointer call with no compatible target as unreachable "
      "rather than assuming an external definition may supply one"},
+    {"havoc-undefined-functions",
+     NULL,
+     "Write a nondeterministic value to each non-const object a call to a "
+     "function with no body may reach through its pointer arguments; by "
+     "default such a call writes no memory"},
     {"no-slice", NULL, "Do not remove unused equations"},
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),

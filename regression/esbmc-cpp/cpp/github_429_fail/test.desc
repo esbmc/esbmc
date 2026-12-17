@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+^  assertion x >= 0 && x < 100$
+^VERIFICATION FAILED$

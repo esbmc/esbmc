@@ -3654,7 +3654,7 @@ expr2tc dereferencet::stitch_together_from_byte_array(
 {
   /* TODO: check array bounds, (alignment?) */
   assert(is_array_type(byte_array));
-  assert(to_array_type(byte_array->type).subtype->get_width() == 8);
+  assert(get_base_array_subtype(byte_array->type)->get_width() == 8);
 
   /* Is the value to be constructed also a byte-array? */
   if (is_array_type(type) && is_constant_int2t(offset_bits))

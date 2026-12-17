@@ -866,8 +866,7 @@ void python_converter::adjust_statement_types(exprt &lhs, exprt &rhs) const
     try
     {
       // Convert binary string value to integer
-      BigInt value(
-        binary2integer(rhs.value().as_string(), rhs_type.is_signedbv()));
+      BigInt value(python_expr::constant_int_value(rhs));
 
       // Create a float literal string (e.g., "42.0")
       std::string rhs_float = integer2string(value) + ".0";

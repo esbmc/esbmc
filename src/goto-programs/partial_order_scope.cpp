@@ -5,7 +5,6 @@
 #include <util/message/message.h>
 
 #include <algorithm>
-#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -307,8 +306,8 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
 class scope_checkt
 {
 public:
-  scope_checkt(const namespacet &ns, bool races, bool deadlocks)
-    : ns(ns), races(races), deadlocks(deadlocks)
+  scope_checkt(const namespacet &ns, bool deadlocks)
+    : ns(ns), deadlocks(deadlocks)
   {
   }
 
@@ -343,7 +342,6 @@ public:
 
 private:
   const namespacet &ns;
-  const bool races;
   const bool deadlocks;
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
@@ -373,88 +371,7 @@ private:
       return (is_symbol2t(call.function) || check_expr(call.function)) &&
              check_c11_call(call) && check_call(call);
     }
-    if (races && !check_race_footprints(instruction))
-      return false;
     return check_expr(instruction.code) && check_expr(instruction.guard);
-  }
-
-  /// A read event names one element or field of an array or struct, which
-  /// the race claims compare by its index, renamed but not dereferenced.
-  bool check_race_footprints(const goto_programt::instructiont &instr) const
-  {
-    bool ok = true;
-    std::function<void(const expr2tc &)> on_read, locate;
-    on_read = [&](const expr2tc &e) {
-      if (is_nil_expr(e) || !ok)
-        return;
-      if (is_address_of2t(e))
-        return locate(to_address_of2t(e).ptr_obj);
-      if (is_shared_aggregate(root_of_part(e)))
-        return locate(e);
-      e->foreach_operand(on_read);
-    };
-    // The indices that locating an lvalue reads.
-    locate = [&](const expr2tc &e) {
-      if (is_index2t(e))
-      {
-        if (has_dereference(to_index2t(e).index))
-          ok = reject(
-            "checking data races on a global array indexed "
-            "through a pointer");
-        on_read(to_index2t(e).index);
-        locate(to_index2t(e).source_value);
-      }
-      else if (is_member2t(e))
-        locate(to_member2t(e).source_value);
-      else if (!is_symbol2t(e))
-        on_read(e);
-    };
-
-    visit_accesses(instr, on_read, locate);
-    return ok;
-  }
-
-  /// Calls \p on_read on what \p instr reads and \p locate on what it writes.
-  template <typename R, typename L>
-  static void visit_accesses(
-    const goto_programt::instructiont &instr,
-    const R &on_read,
-    const L &locate)
-  {
-    if (instr.is_assign())
-    {
-      on_read(to_code_assign2t(instr.code).source);
-      locate(to_code_assign2t(instr.code).target);
-      return;
-    }
-    if (!instr.is_function_call())
-    {
-      on_read(instr.code);
-      on_read(instr.guard);
-      return;
-    }
-    const code_function_call2t &call = to_code_function_call2t(instr.code);
-    for (const expr2tc &arg : call.operands)
-      on_read(arg);
-    if (!is_nil_expr(call.ret))
-      locate(call.ret);
-  }
-
-  bool is_shared_aggregate(const expr2tc &e) const
-  {
-    return is_symbol2t(e) &&
-           (is_array_type(e->type) || is_struct_type(e->type)) &&
-           is_shared(to_symbol2t(e));
-  }
-
-  static bool has_dereference(const expr2tc &e)
-  {
-    if (is_dereference2t(e))
-      return true;
-    bool found = false;
-    e->foreach_operand(
-      [&found](const expr2tc &op) { found = found || has_dereference(op); });
-    return found;
   }
 
   bool check_call(const code_function_call2t &call) const
@@ -478,7 +395,10 @@ private:
         is_address_of2t(arg) && is_symbol2t(to_address_of2t(arg).ptr_obj))
         continue;
       // A symex intrinsic writes through the pointer without recording events.
-      if (is_shared_address(arg) && !has_body(call))
+      // symex_input stores through symex_assign, which records them.
+      static const std::set<std::string> input_calls{
+        "scanf", "sscanf", "fscanf"};
+      if (is_shared_address(arg) && !has_body(call) && !input_calls.count(name))
         return reject("passing the address of a global to " + name);
       if (!check_expr(arg))
         return false;
@@ -669,11 +589,6 @@ private:
 
     if (is_pointer_address(e))
       return reject("taking the address of a global pointer");
-    // An access through the pointer would have no footprint.
-    if (races && is_address_of2t(e) && is_shared_aggregate(root_of(e)))
-      return reject(
-        "checking data races on a global array or struct whose "
-        "address is taken");
 
     if (is_symbol2t(e) && !check_symbol(e))
       return false;
@@ -898,10 +813,9 @@ bool is_partial_order_global(const namespacet &ns, const irep_idt &name)
 bool partial_order_in_scope(
   const goto_functionst &goto_functions,
   const namespacet &ns,
-  bool races,
   bool deadlocks)
 {
-  return scope_checkt(ns, races, deadlocks).check(goto_functions);
+  return scope_checkt(ns, deadlocks).check(goto_functions);
 }
 
 bool is_partial_order_user_function(

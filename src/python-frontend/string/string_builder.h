@@ -41,9 +41,6 @@ public:
   /// Create a null-terminated string from a std::string
   exprt build_string_literal(const std::string &str);
 
-  /// Create a null-terminated string from a vector of bytes
-  exprt build_byte_string(const std::vector<uint8_t> &bytes);
-
   /// Ensure an expression is a null-terminated string
   /// Converts single characters or promotes to proper string arrays
   exprt ensure_null_terminated_string(exprt &e);
