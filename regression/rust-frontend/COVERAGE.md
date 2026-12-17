@@ -117,6 +117,7 @@ limitations.
 | `ptr::read_unaligned` and `ptr::write_unaligned` (also `<*const T>::read_unaligned`, `<*mut T>::write_unaligned`) called from the crate's `unsafe` code, on integer pointees of 8 to 128 bits | lowered at the call site: `size_of::<T>()` little-endian `u8` dereferences of the pointer cast to `*u8`, combined with `|` and `<<` for a read and stored from `>>` shifts for a write | supported (this PR) | `unsafe_unaligned_*`, `unsafe_read_unaligned_*`, `unsafe_write_unaligned_*` | symex checks each byte access for dangling and out of bounds; no alignment is required (Rust reference, `ptr::read_unaligned` safety: `src` valid for reads of `size_of::<T>()` bytes). Other pointee types stay rejected (core's body builds a `MaybeUninit` union). Initialisation of the bytes is not checked. |
 | `Atomic*::from_ptr` (`AtomicBool`, `AtomicPtr<T>` and the integer atomics) called from the crate's `unsafe` code | core's own body, `&*ptr.cast()`; the reference it makes from a raw pointer is preceded by a read of the pointee (`deref_check`, see the reference through a raw pointer row), so symex checks it as an access | supported (this PR) | `unsafe_atomic_from_ptr_*` | rustc's null and alignment checks are built into the user's crate only, so without that read a misaligned or out-of-bounds pointer passed to `from_ptr` and never used verified; the same read now applies to every raw-pointer reborrow in core's MIR (no other fixture changed). Valid for the pointee's whole size, not for the lifetime `'a`, so a pointer that dangles later is not caught; data races and mixed atomic and non-atomic access are not modelled (single thread) |
 | `size_of_val` and `align_of_val` (`min_align_of_val`) of a sized, slice or `str` pointee, and `typed_swap_nonoverlapping` (`mem::swap`, `mem::replace` is core's `read`/`write`) | the size and alignment are constants from rustc's layout; a slice or `str` size is the `Length` of the fat pointer times the element size as an unchecked multiply (`code_assert2t` of no `usize` overflow); `typed_swap_nonoverlapping` asserts `!same_object(x, y) \|\| x + size <= y \|\| y + size <= x`, then moves `*x` through a scratch local of the pointee type with three dereference assignments, so symex checks null, dangling, bounds and alignment | supported (PR vrs/mem-intrinsics-size-of-val-swap) | `size_of_val_*`, `align_of_val_fail`, `mem_swap_*`, `unsafe_mem_swap_*`, `unsafe_size_of_val_overflow_fail` | `size_of_val` of a `dyn` pointee stays `unsupported Rust call` (needs a vtable). The slice size is flagged only when `len * size` overflows `usize`, not when it exceeds `isize::MAX` (the intrinsic's documented limit). A zero-sized pointee swaps nothing. `mem::swap` of two `&mut` is safe Rust, so the overlap assert is reachable only through raw pointers (`unsafe_mem_swap_alias_fail`) |
+| `slice::from_raw_parts` and `from_raw_parts_mut` called from the crate's `unsafe` code | core's body (its `assert_unsafe_precondition!` asserts alignment, non-null and size), preceded by a `code_expression2t` of `*data` and `data[len - 1]` (`dereference2t`, `add2t`, `sub2t`) under `len != 0`, so symex checks null, dangling and out-of-bounds before the slice is formed | supported | `unsafe_slice_from_raw_parts_*` | core's precondition does not check that the range lies in one object: without the dereferences a length past the array reads SUCCESSFUL (`_len_fail`); a zero-sized element or `len == 0` makes no access; a constant or integer-cast pointer is still rejected |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -2335,3 +2336,54 @@ pointer comparison 2, diverging call 1, boolean operation 1 (this PR). By
 construct, the next candidates are `*const dyn Trait` (raw pointer to a dyn
 value, 4 harnesses with `as_ref`), `dyn FnOnce`/`Box<dyn FnOnce>` (3) and
 `u128` niche enums (3).
+
+## `slice::from_raw_parts` increment
+
+`slice::from_raw_parts` and `from_raw_parts_mut` called from the crate's
+`unsafe` code are admitted (new `Op::ValidRange`, `rust_opt::valid_range`):
+the call runs core's own body, and the statement before it dereferences the
+first and last element when `len != 0`.
+
+- Fixtures (7): `unsafe_slice_from_raw_parts_{pass,heap_pass}` and
+  `_{len,start,align,freed,value}_fail`. Under Bitwuzla and under `--z3` the
+  Rust fixtures pass 580 of 580 (573 before, 7 new).
+- GOTO (`_len_fail`): `IF !(5 != 0) THEN GOTO 1; OTHER *_3; OTHER _3[5 - 1];
+  1: FUNCTION_CALL _0 = rust::std::slice::from_raw_parts::<'_, u8>(_3, 5)`,
+  then the `len()` assertion.
+- Mutation (copy of `rust_mir.cpp`, `valid_range` made a no-op, rebuilt,
+  restored): `_len_fail`, `_start_fail`, `_freed_fail` and `_align_fail` read
+  SUCCESSFUL or lose their expected property.
+- Native oracle: 3 of 7 agree (`_pass` 10018 runs, `_heap_pass`, `_value_fail`).
+  The other four are undefined behaviour that native execution cannot observe
+  (`_len`, `_start`, `_freed`: no panic) or reports at the same line from
+  core's own precondition with another message (`_align`). Kani 0.68.0: FAILED on
+  those four, SUCCESSFUL on both passing fixtures, so 7 of 7 verdicts agree
+  (3 report the same check as ESBMC; for the others Kani fails inside its
+  `from_raw_parts` contract, not at the user line).
+- Shared code is untouched: only `src/rust-frontend` changed. Complexity gate:
+  no increase. `git clang-format` (v18 here) and `rustfmt`: clean. Coverage
+  unmeasured.
+
+Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-17: 791 harnesses,
+317 dropped), Z3, 30 s, 4 at a time, master `ac14e8164` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 214 (27.1%) | 215 (27.2%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 13 (1.6%) | 13 (1.6%) |
+| rejected by the frontend | 119 (15.0%) | 118 (14.9%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+New match: `Uninit/alloc-zeroed-to-slice`. Master's 119 frontend rejections by
+first diagnostic: `unsupported Rust call` 51, local type 28 (`Box<dyn>` and
+`dyn Fn*` locals about 10, `u128` niche enums 3, unions 3, coroutines 2), constant
+10 (extern and thread-local statics 6, raw pointer constants 2), unsize
+coercion 8, expression 8 (integer-to-pointer casts 2, `NonNull` casts 2),
+unsafe call 5 (4 after this PR: `copy_nonoverlapping` on a generic `T` or
+after `Vec::set_len` 2, `mem::zeroed` 1, `Slice/const_dangling_empty`, which then stops at
+a raw pointer constant), transmute in the crate 4, fn pointer comparison 2,
+polymorphic recursion 2, diverging call 1. Next candidates: raw pointer
+constants (`NonNull::dangling().as_ptr()`, `const PTR: *const T`) and
+integer-to-pointer casts (4 harnesses), `Box<dyn FnOnce>` (3), `u128` niche
+enums (3).
