@@ -143,7 +143,11 @@ enum class rust_opt : uint32_t
   // The trailing zero bits of lhs, an integer; cttz_nonzero asserts lhs is not
   // zero.
   cttz = 75,
-  cttz_nonzero = 76
+  cttz_nonzero = 76,
+  // ptr::read_unaligned and ptr::write_unaligned of an integer from the crate's
+  // unsafe code: lhs is the pointer, rhs the value written.
+  read_unaligned = 77,
+  write_unaligned = 78
 };
 
 template <typename T>

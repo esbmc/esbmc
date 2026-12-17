@@ -6725,7 +6725,7 @@ fails none of them and `-7 // 2`, `-7 % 3` still verify, so the change rests on 
 sites are reached only for literals the frontend has not already folded). Not run: SV-COMP, Bitwuzla, full python label
 (a parallel run was OOM-killed), `--goto-functions-only` diff, coverage gate.
 
-## 202. The constant-argument and constant-return tests in converter_funcall read the IREP2 type (2026-12-17)
+## 201. The constant-argument and constant-return tests in converter_funcall read the IREP2 type (2026-12-17)
 
 The three `type().is_unsignedbv() || type().is_signedbv()` tests in `converter_funcall.cpp` (`resolve_function_call`
 for an identity-function argument, and the two returns in `get_function_constant_return`) now call `is_bv_type` on
@@ -6742,3 +6742,11 @@ output of none of the same 1500, so no test pins these sites and none was added 
 would not pin anything). Not run: SV-COMP, Bitwuzla, the remaining regression directories, coverage gate. The
 `converter_stmt.cpp`, `converter_compare.cpp`, `builtins.cpp:2023` and `string_handler.cpp:1717` sites are not moved
 here.
+## 202. One shared constant_int_value reads the IREP2 type (2026-12-16)
+
+`python_expr::constant_int_value` (`python_expr_builder.{h,cpp}`) replaces the three file-local copies entries 198-200
+added to `string_method_handler.cpp`, `string_handler.cpp` and `python_math.cpp`. It moves the remaining three
+`binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites to it: `converter_stmt.cpp`
+(int-to-float promotion of a constant RHS), `converter_compare.cpp` (folded constant index) and
+`string_handler.cpp::constant_to_string`. Same type ids; a nil type decodes unsigned as before. No
+`binary2integer(..., ...is_signedbv())` site remains under `src/python-frontend`.
