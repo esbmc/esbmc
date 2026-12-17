@@ -156,6 +156,7 @@ enum Op {
     Transmute = 80,
     FloatBits = 82,
     SwapNonoverlapping = 83,
+    ValidRange = 84,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -935,6 +936,22 @@ fn pointer_copy_method(tcx: TyCtxt<'_>, id: DefId) -> Option<(bool, bool)> {
                     ty::Adt(def, _) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
         }))
     .then_some(method)
+}
+
+// `slice::from_raw_parts` and `from_raw_parts_mut`.
+fn slice_from_raw_parts(tcx: TyCtxt<'_>, id: DefId) -> bool {
+    tcx.crate_name(id.krate).as_str() == "core"
+        && matches!(
+            tcx.item_name(id).as_str(),
+            "from_raw_parts" | "from_raw_parts_mut"
+        )
+        && tcx
+            .fn_sig(id)
+            .skip_binder()
+            .output()
+            .skip_binder()
+            .builtin_deref(true)
+            .is_some_and(|pointee| pointee.is_slice())
 }
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
@@ -3452,6 +3469,7 @@ fn lower<'tcx>(
                             | "write_bytes"
                             | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
+                    && !slice_from_raw_parts(tcx, id)
                     // `NonNull::as_ref` and `as_mut` of a sized pointee: the
                     // borrow in core's body is checked (`DerefCheck`).
                     && !(matches!(tcx.item_name(id).as_str(), "as_ref" | "as_mut")
@@ -3501,6 +3519,28 @@ fn lower<'tcx>(
                 let name = tcx.def_path_str(id);
                 let crate_name = tcx.crate_name(id.krate);
                 let krate = crate_name.as_str();
+                // `slice::from_raw_parts` in the crate's `unsafe` code: core's
+                // body checks alignment, null and size; the range must also be
+                // valid for reads, which the dereferences of its first and last
+                // element check.
+                if let [data, len] = &args[..] {
+                    if ctx.user_unsafe
+                        && !term
+                            .source_info
+                            .span
+                            .in_external_macro(tcx.sess.source_map())
+                        && slice_from_raw_parts(tcx, id)
+                    {
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::ValidRange,
+                            line,
+                            lhs: ctx.operand(&data.node)?,
+                            rhs: ctx.operand(&len.node)?,
+                            ..Default::default()
+                        });
+                    }
+                }
                 match (krate, name.as_str(), &args[..], target) {
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;

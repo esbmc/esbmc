@@ -427,6 +427,7 @@ private:
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void swap_nonoverlapping(const rust_statementt &object);
+  void valid_range(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
     const expr2tc &pattern,
@@ -1465,6 +1466,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::copy_overlapping:
     copy_checked(object, true);
     return;
+  case rust_opt::valid_range:
+    valid_range(object);
+    return;
   // StorageLive declares the local anew and StorageDead ends its lifetime, so
   // a pointer to it fails the dereference check afterwards. The driver sends
   // them only for plain locals.
@@ -2280,6 +2284,31 @@ void convertert::swap_nonoverlapping(const rust_statementt &object)
   body.push_back(code_assign2tc(
     dereference2tc(element, x), dereference2tc(element, y), loc));
   body.push_back(code_assign2tc(dereference2tc(element, y), scratch, loc));
+}
+
+// `slice::from_raw_parts(data, len)` in the crate's unsafe code: undefined
+// behaviour unless `data` is valid for reads of `len` elements, which core's
+// precondition does not check. Dereferencing the first and the last element
+// has symex check null, dangling and out-of-bounds pointers.
+void convertert::valid_range(const rust_statementt &object)
+{
+  const auto [data, data_kind] = operand(object.lhs);
+  const auto [len, len_kind] = operand(object.rhs);
+  if (!is_pointer_type(data->type) || len_kind != rust_typet::u64)
+    invalid("valid_range operands");
+  const type2tc &element = to_pointer_type(data->type).subtype;
+  if (is_empty_type(element) || type_byte_size(element).is_zero())
+    return;
+  const auto loc = location(object.line);
+  const expr2tc last =
+    add2tc(data->type, data, sub2tc(size_type2(), len, gen_one(size_type2())));
+  body.push_back(code_ifthenelse2tc(
+    notequal2tc(len, gen_zero(size_type2())),
+    code_block2tc(std::vector<expr2tc>{
+      code_expression2tc(dereference2tc(element, data), loc),
+      code_expression2tc(dereference2tc(element, last), loc)}),
+    expr2tc(),
+    loc));
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

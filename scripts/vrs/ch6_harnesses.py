@@ -300,7 +300,8 @@ def main():
         for name, body in crates.items():
             src = (HEAD + body + "}\n").replace("{t}", t)
             os.makedirs(os.path.join(out, name), exist_ok=True)
-            with open(os.path.join(out, name, "main.rs"), "w") as f:
+            with open(os.path.join(out, name, "main.rs"), "w",
+                      encoding="utf-8") as f:
                 f.write(src)
             n += 1
     print(n, "crates in", out)
