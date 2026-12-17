@@ -6724,3 +6724,19 @@ Evidence, Z3 only: the 55 `python` tests matching `floor|modulo|promot` pass. In
 fails none of them and `-7 // 2`, `-7 % 3` still verify, so the change rests on equivalence, not on a pinning test (the
 sites are reached only for literals the frontend has not already folded). Not run: SV-COMP, Bitwuzla, full python label
 (a parallel run was OOM-killed), `--goto-functions-only` diff, coverage gate.
+
+## 201. The function_call constant decoding reads the IREP2 type (2026-12-17)
+
+The three `binary2integer(<const>.value(), <const>.type().is_signedbv())` sites in `function_call/` (the `as_int`
+lambda of three-argument `pow`, `eval_const_int` and `eval_const_str`) now read `is_signedbv_type` of
+`python_expr::scalar_probe_type`, as `str_conv.cpp` and entries 198 to 200 do. Same type ids; a nil type decodes
+unsigned as before. Every operand is a constant of an integer, bool or 8-bit element type, so `migrate_type` sees a type
+`migrate_expr` would also see. The sites in `converter_*.cpp` and `string_handler.cpp:1717` belong to the open entry-199
+and 200 work and are not moved here.
+
+Evidence, Z3 only: unit tests 1064/1064; the 22 `sorted_tuple*`, `pow_*` and `github_7557` python tests pass. No test
+was added: negative literals reach these sites as unary minus over a positive constant, and the string path casts the
+decoded value back to `char`, so inverting the flag at all three sites fails none of them (checked on `pow(-2, 3, 5)`,
+`sorted` over negative tuple components, and the same files). The change rests on equivalence, not on a pinning test.
+Not run: SV-COMP, Bitwuzla, the full python label (a parallel run exceeded the 10-minute cap and was OOM-killed),
+`--goto-functions-only` diff, coverage gate, clang-format 23 (local is 18).
