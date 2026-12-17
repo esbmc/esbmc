@@ -1,11 +1,12 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-16):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-17):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
+thread arguments that point into a pointer's target, as `&p[i]`,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -58,7 +59,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-16.
+**Last updated:** 2026-12-17.
 
 ## 1. Goal
 
@@ -900,6 +901,15 @@ symex reads its value set: a heap object main allocates becomes an event
 object, as a global pointer's does, and any target but null, a global or a
 shared local stops the run (`partial_order_thread_arg_heap*`,
 `partial_order_reject_thread_arg_heap_*`).
+The argument may also be the address of an element or field of a pointer's
+target, as `&p[i]` or `&p->f`; symex checks the pointer's targets in the same
+way (`partial_order_thread_arg_heap_{element,member}*`,
+`partial_order_race_thread_arg_heap_element*`,
+`partial_order_reject_thread_arg_local_element`). Of the 19 sv-benchmarks
+`eb5dbd4` runs the scope check rejected for this, 8 enter scope; with Z3 all
+8 verdicts are right, and the default times out at 60 s on 5. Bitwuzla stops
+with "SMT solver failed" on `per-thread-array-init-race`, an equality over
+the constant array `calloc` writes.
 
 Done, item 4, fifth part: a heap object that threads share may be freed.
 Symex runs main, and so its free, before the threads, so the operational

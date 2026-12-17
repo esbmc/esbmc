@@ -1559,8 +1559,9 @@ void execution_statet::share_stored_heap_objects(const expr2tc &value)
 }
 
 /// The pointer a user call to pthread_create or thrd_create passes its
-/// thread, or nil. The scope check accepts a value, a shared local's address
-/// and a pointer; only the pointer's targets are unknown until symex.
+/// thread, or nil. The scope check accepts a value, a shared local's address,
+/// a pointer and the address of a part of a pointer's target; only the
+/// pointer's targets are unknown until symex.
 static expr2tc
 thread_arg_pointer(const goto_programt::instructiont &instruction)
 {
@@ -1576,7 +1577,10 @@ thread_arg_pointer(const goto_programt::instructiont &instruction)
   expr2tc arg = call.operands.back();
   while (is_typecast2t(arg))
     arg = to_typecast2t(arg).from;
-  return is_pointer_type(arg->type) && !is_address_of2t(arg) ? arg : expr2tc();
+  return is_pointer_type(arg->type) &&
+             (!is_address_of2t(arg) || has_dereference(arg))
+           ? arg
+           : expr2tc();
 }
 
 void execution_statet::share_thread_arg_targets(
