@@ -793,6 +793,10 @@ fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::alloc::dealloc"
         )
 }
+fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "alloc"
+        && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
 }
@@ -3529,7 +3533,8 @@ fn lower<'tcx>(
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
                 // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
-                // are lowered in place with its checks, the atomic types'
+                // are lowered in place with its checks, `Vec::set_len` runs alloc's
+                // body with its capacity check, the atomic types'
                 // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
@@ -3540,6 +3545,7 @@ fn lower<'tcx>(
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
+                    && !vec_set_len(tcx, id)
                     && pointer_copy_method(tcx, id).is_none()
                     && !(matches!(
                         tcx.item_name(id).as_str(),

@@ -128,6 +128,7 @@ limitations.
 | structs, tuples and enum payloads whose fields have different alignments (esbmc#12227) | explicit padding members (`anon_pad#N`, `u8[n]`, the name the C frontend uses) between fields and after the last one, so each field offset and the element stride are multiples of the field's alignment and `type_byte_size` equals the C layout; a struct value is built by `padded_value`, which zero-fills the padding; a transmute skips it | supported (PR #12312) | `struct_padding_*` | before this, `&s[1]` for `s: [(u8, u32); 2]` sat at offset 5 and a valid read failed `Incorrect alignment` (a false failure, never a false pass). Without the padding `struct_padding_pass` reads FAILED and `struct_padding_value_fail` reports the alignment failure instead of its assertion (checked by mutation). `struct_padding_misaligned_fail` pins that a genuinely misaligned `u32` read is still reported. Fields stay in declaration order, so for a struct that rustc reorders (`{u8, u32, u8}`: rustc 8 bytes) ESBMC's size is larger (12); `size_of` constants come from rustc, so `Box::new`, `alloc` and `Vec` sizes and ESBMC's element stride can differ for such a struct (a false out-of-bounds, not a false pass). An enum is still its discriminant and every payload side by side (not rustc's size) |
 | `Box<dyn FnOnce(..) -> R>` of closures and fn items (and `&fn item`) without drop glue: coercion, call by value, drop | alloc's `Box<F>::call_once` MIR (`_8 = transmute(box) as *const F`; `call_once(move *_8, args)`; `Box::drop`, a `free` of the data pointer). The unsized operand `move *p` is passed as the fat pointer `p`; the dispatcher takes it as `*const dyn` and switches on the tag as for `Fn`, calling each concrete `call_once` with the value read through the data pointer (`dereference2t`), or for a closure whose kind is `Fn`/`FnMut` (rustc's `ClosureOnceShim`) its body on the pointer, or for a fn item the item | supported | `box_dyn_fn_once_*` | the call consumes the box and the box is freed after it, so `--memory-leak-check` passes after a call and still reports a forgotten box; a closure or box with drop glue is rejected at the coercion (`unsupported_box_dyn_fn_once_drop_glue`); `&dyn FnOnce` cannot be called, and `Box<Box<dyn FnOnce>>` is rejected as an unsize coercion |
 | `<*const T>::as_ref`, `as_mut` of an unsized pointee (`dyn Trait`, `[T]`, `str`) called from the crate's `unsafe` code | core's own body (`is_null`, then `Some(&*self)`); a raw `dyn` or slice pointer cast to its thin pointer is `typecast2t` of the struct's `data` member (as `str::as_ptr`); before the call a raw slice pointer gets `ValidRange`: under `len != 0`, `code_expression2t` of `dereference2t(data)` and `dereference2t(data + len - 1)`, so symex checks null, dangling and out-of-bounds before the reference exists | supported (this PR) | `unsafe_unsized_as_ref_*`, `unsupported_unsized_as_ref_nonnull_slice` | creating a dangling or out-of-bounds reference is undefined behaviour even if it is never read (Miri confirms the slice `_dangling_fail` and `_oob_fail` fixtures and `dyn_dangling_fail`); a `dyn` pointee has no range check at the borrow, so a dangling `dyn` pointer is caught only when a method reads `self`, as for `&*p` (a method that ignores `self` reads SUCCESSFUL); `NonNull<[T]>::as_ref`/`as_mut` stay `unsupported Rust unsafe call` (the range is not checked); natively the three UB fixtures do not panic, Kani agrees on every verdict at its own check |
+| `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*`, `unsupported_unsafe_vec_from_raw_parts` | elements between the old and new length are not checked for initialisation |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -2612,6 +2613,49 @@ rejections by Kani directory: `Intrinsics` 28, `DynTrait` 8, `Uninit` 6,
 `Strings` 6, `Slice` 6, `Vectors` 5, `FunctionSymbols` 5, `Drop` 5, the rest 1-4
 each; the per-construct ranking was not re-measured in this run.
 
+## `Vec::set_len` increment
+
+`Vec::set_len` called from the crate's `unsafe` code is no longer rejected as an
+unsafe call; the driver lowers alloc's body like any other `alloc` callee. The
+precondition `new_len <= capacity()` is core's own `precondition_check`
+(`ASSERT 0 // unsafe precondition(s) violated: Vec::set_len requires that
+new_len <= capacity()` under `IF _3 == 0`), and the body is `ASSIGN self->len=new_len`.
+Other unsafe `Vec` calls (`from_raw_parts`) stay rejected. Driver change only:
+no FFI, C++ or irep2 change.
+
+- Fixtures: `unsafe_vec_set_len_{pass,nondet_pass,capacity_fail,len_fail,
+  index_fail,value_fail}` and `unsupported_unsafe_vec_from_raw_parts`.
+  645/645 Rust fixtures pass under Z3; Bitwuzla was not built in this run
+  (CaDiCaL download refused, apt's 1.7.4 is not accepted), so that column is
+  not run.
+- Native oracle: 5/6 verdict fixtures agree. `capacity_fail` panics with the
+  same message natively but inside alloc (line 2188, `set_len` is not
+  `#[track_caller]`), ESBMC reports the call line, as for `atomic_load_order_fail`.
+- Kani 0.68.0: 6/6 verdicts agree; same check on 4/6. `capacity_fail` fails at
+  Kani's own dereference check (it has no `set_len` precondition) and
+  `index_fail` at core's index line.
+- Mutation (copy of `driver.rs`, rebuilt, restored): without the whitelist
+  entry all 6 verdict fixtures are rejected.
+- Limitation: elements between the old and new length are not checked for
+  initialisation, as for any read of malloc'd memory.
+
+Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-17: 791
+harnesses, 317 dropped), Z3, 30 s, 3 GB, 4 at a time, master `189d366f7`
+against this PR: no harness changes outcome (227 match 28.7%, 5 differs 0.6%,
+13 resource-limited 1.6%, 113 frontend 14.3%, 433 rustc 54.7%).
+`Intrinsics/Copy/copy_nonoverlapping_append` moves past `set_len` and now
+stops at core's slice comparison (`slice/cmp.rs`).
+
+Master's 113 frontend rejections by construct (rejected local's type or
+callee, printed by a scratch driver): `f32`/`f64` transcendental methods
+(`exp`, `log`, `sin`, `cos`, `powf`, `powi`) 21, `Box<dyn>`/`Rc<dyn>`/`Arc`
+locals 20, other local types (`Option<Signed>` niche enums, unions,
+coroutines) 12, constants 9, transmutes 4, unsize coercions 4, library
+calls and expressions in core about 20, unsafe calls 3 (`Vec::set_len` fixed
+here, `mem::uninitialized`, `mem::zeroed`-like `assert_zero_valid`), fn
+pointer comparison 2 (rejected deliberately: Rust leaves it unspecified).
+Next candidate: `mem::zeroed` and `mem::uninitialized`, or slice comparison
+in core (`slice/cmp.rs`).
 ## Diverging calls increment
 
 A MIR `Call` with no return block (a `-> !` function, a function returning an
