@@ -3862,10 +3862,11 @@ exprt python_converter::build_power(
   const typet &type = base.type();
   const bool numeric = type.is_signedbv() || type.is_unsignedbv() ||
                        type.is_floatbv() || type.is_bool();
-  const bool float_result =
-    numeric && (type.is_floatbv() || exponent.type().is_floatbv() ||
-                exponent.type().is_signedbv());
-  const bool check_overflow = float_result && can_emit_runtime_guard();
+  // An int to a negative int power is at most 1 in magnitude, so it cannot
+  // overflow.
+  const bool float_operand = type.is_floatbv() || exponent.type().is_floatbv();
+  const bool check_overflow =
+    numeric && float_operand && can_emit_runtime_guard();
   if (check_overflow)
   {
     base = hoist_side_effecting_operand(base, element, "$pow_base$");
