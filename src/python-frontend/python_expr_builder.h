@@ -28,6 +28,10 @@ namespace python_expr
 // A nil type migrates as the empty type, which fails every scalar test.
 type2tc scalar_probe_type(const typet &t);
 
+// Value of the integer constant `c`, decoded by the signedness of its IREP2
+// type. A nil type decodes unsigned.
+BigInt constant_int_value(const exprt &c);
+
 // True iff `t` is, or transitively points to/contains, an array whose size is
 // nil or non-constant (a dyn-sized array that does not survive migrate_type).
 bool contains_dyn_array(const typet &t);

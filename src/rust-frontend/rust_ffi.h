@@ -144,9 +144,19 @@ enum class rust_opt : uint32_t
   // zero.
   cttz = 75,
   cttz_nonzero = 76,
+  // ptr::read_unaligned and ptr::write_unaligned of an integer from the crate's
+  // unsafe code: lhs is the pointer, rhs the value written.
+  read_unaligned = 77,
+  write_unaligned = 78,
+  // ref of a raw-pointer place in core: the place is read once first, so symex
+  // checks the pointee as rustc does in the user's crate.
+  ref_checked = 79,
+  // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
+  // as the float. A NaN's bits are any NaN pattern.
+  float_bits = 82,
   // lhs and rhs, pointers to one type, exchange pointees; args[0] is a local of
   // that type. The pointees must not overlap.
-  swap_nonoverlapping = 77
+  swap_nonoverlapping = 83
 };
 
 template <typename T>

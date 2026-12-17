@@ -150,7 +150,11 @@ enum Op {
     CopyOverlapping = 74,
     Cttz = 75,
     CttzNonzero = 76,
-    SwapNonoverlapping = 77,
+    ReadUnaligned = 77,
+    WriteUnaligned = 78,
+    RefChecked = 79,
+    FloatBits = 82,
+    SwapNonoverlapping = 83,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2013,6 +2017,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
+            // `to_bits` and `from_bits`: a float and the unsigned integer of
+            // its width.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::Float(ty::FloatTy::F32), ty::Uint(ty::UintTy::U32))
+                        | (ty::Uint(ty::UintTy::U32), ty::Float(ty::FloatTy::F32))
+                        | (ty::Float(ty::FloatTy::F64), ty::Uint(ty::UintTy::U64))
+                        | (ty::Uint(ty::UintTy::U64), ty::Float(ty::FloatTy::F64))
+                ) =>
+            {
+                s.op = Op::FloatBits;
+                s.lhs = self.operand(o)?;
+            }
             // `[T; N] == [U; N]` transmutes `&[U; N]` to `&[T; N]`, a copy
             // when T and U are the same type.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -2206,6 +2224,46 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Unsize;
                 s.dst = pointer(dst)?;
                 s.lhs = pointer(*p)?;
+            }
+            // `Box<dyn Sub>` to `Box<dyn Super>` upcasts the pointer the box
+            // holds as a reference is upcast below.
+            Rvalue::Cast(
+                CastKind::PointerCoercion(adjustment::PointerCoercion::Unsize, _),
+                Operand::Copy(p) | Operand::Move(p),
+                to,
+            ) if boxed(self.tcx, p.ty(&self.body.local_decls, self.tcx).ty)
+                .zip(boxed(self.tcx, *to))
+                .is_some_and(|(from, to)| from.is_trait() && to.is_trait()) =>
+            {
+                let from = p.ty(&self.body.local_decls, self.tcx).ty;
+                let (Some(sub), Some(sup)) = (boxed(self.tcx, from), boxed(self.tcx, *to)) else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let pointer = |place| {
+                    let (id, mut projection) = self.place(place)?;
+                    projection.extend(BOX_POINTER);
+                    Ok::<_, String>(self.slot(id, projection))
+                };
+                s.dst = pointer(dst)?;
+                s.lhs = pointer(*p)?;
+                if from == *to {
+                    s.op = Op::Use;
+                    return Ok(s);
+                }
+                let ty::Dynamic(predicates, ..) = sup.kind() else {
+                    return self.fail(span, "unsize coercion");
+                };
+                let mut types = self.types.borrow_mut();
+                if predicates.principal_def_id().is_none()
+                    || types.index(self.tcx, sub).is_none()
+                    || types.index(self.tcx, sup).is_none()
+                {
+                    drop(types);
+                    return self.fail(span, "unsize coercion");
+                }
+                types.dyn_upcasts.push((sub, sup));
+                drop(types);
+                s.op = Op::DynUpcast;
             }
             // `Box<T>` to `Box<dyn Trait>` converts the pointer the box holds,
             // in both the source and the destination box. Its
@@ -2412,6 +2470,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;
                 s.lhs = self.local(*p)?;
+                // rustc's pointer checks are built into the user's crate, not
+                // into core's MIR, so a reference core makes from a raw pointer
+                // is read once to check the pointee (`AtomicU8::from_ptr`).
+                let sized = p
+                    .ty(&self.body.local_decls, self.tcx)
+                    .ty
+                    .is_sized(self.tcx, ty::TypingEnv::fully_monomorphized());
+                let raw_deref = p.iter_projections().any(|(base, elem)| {
+                    matches!(elem, ProjectionElem::Deref)
+                        && base.ty(self.body, self.tcx).ty.is_raw_ptr()
+                });
+                if sized && raw_deref && !self.body.source.def_id().is_local() {
+                    s.op = Op::RefChecked;
+                }
             }
             // `()` is a unit scalar, not a tuple.
             Rvalue::Aggregate(kind, fields)
@@ -3259,7 +3331,8 @@ fn lower<'tcx>(
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
                 // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
-                // are lowered in place with its checks, and a callee in
+                // are lowered in place with its checks, the atomic types'
+                // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
                 if ctx.user_unsafe
                     && !term
@@ -3286,11 +3359,14 @@ fn lower<'tcx>(
                             | "byte_offset_from"
                             | "read"
                             | "write"
+                            | "read_unaligned"
+                            | "write_unaligned"
                             | "copy_nonoverlapping"
                             | "copy"
                             | "get_unchecked"
                             | "get_unchecked_mut"
                             | "write_bytes"
+                            | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
@@ -3512,6 +3588,47 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                         ctx.arena.borrow_mut().operands.push(operands);
+                        t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    // `ptr::read_unaligned` and `ptr::write_unaligned` of an integer
+                    // called from the crate's `unsafe` code: byte-wise accesses
+                    // that symex checks for null, dangling and out-of-bounds
+                    // pointers; no alignment is required.
+                    ("core", _, [pointer, ..], Some(target))
+                        if ctx.user_unsafe
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map())
+                            && matches!(
+                                tcx.item_name(id).as_str(),
+                                "read_unaligned" | "write_unaligned"
+                            )
+                            && thin_pointer(tcx, pointer.node.ty(&body.local_decls, tcx))
+                            && pointer
+                                .node
+                                .ty(&body.local_decls, tcx)
+                                .builtin_deref(true)
+                                .is_some_and(|p| p.is_integral() && scalar(p).is_some()) =>
+                    {
+                        let read = tcx.item_name(id).as_str() == "read_unaligned";
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: if read {
+                                Op::ReadUnaligned
+                            } else {
+                                Op::WriteUnaligned
+                            },
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: ctx.operand(&pointer.node)?,
+                            rhs: match &args[..] {
+                                [_, value] => ctx.operand(&value.node)?,
+                                _ => FfiOperand::default(),
+                            },
+                            ..Default::default()
+                        });
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }

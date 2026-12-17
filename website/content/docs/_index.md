@@ -44,6 +44,7 @@ interleavings. Each reported violation is annotated with its matching
 {{< card link="/docs/integrations" title="Editor Integration" >}}
 {{< card link="/docs/c-cpp" title="C / C++" >}}
 {{< card link="/docs/python" title="Python" >}}
+{{< card link="/docs/jimple" title="Java / Kotlin" >}}
 {{< card link="/docs/ld" title="Ladder Diagram" >}}
 {{< card link="/docs/solidity" title="Solidity" >}}
 {{< card link="/docs/cwe-mapping" title="CWE Mapping" >}}

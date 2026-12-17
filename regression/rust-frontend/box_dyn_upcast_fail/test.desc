@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 50 function rust::main$
+^\s+assertion failed: s == 0 && got == v \+ 1$
+^VERIFICATION FAILED$
