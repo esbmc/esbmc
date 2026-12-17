@@ -131,6 +131,19 @@ expr2tc valid_char(const expr2tc &value)
       lessthan2tc(value, bound(0xD800)), greaterthan2tc(value, bound(0xDFFF))));
 }
 
+// A NaN's bit pattern: the unsigned integer of a float's width, ignoring the
+// sign bit, exceeds the infinity's.
+expr2tc nan_pattern(const expr2tc &bits)
+{
+  const unsigned width = bits->type->get_width();
+  const BigInt sign = BigInt::power2(width - 1);
+  const BigInt infinity =
+    width == 32 ? BigInt(0x7F800000) : BigInt(0x7FF) * BigInt::power2(52);
+  return greaterthan2tc(
+    bitand2tc(bits->type, bits, constant_int2tc(bits->type, sign - BigInt(1))),
+    constant_int2tc(bits->type, infinity));
+}
+
 // The leading zero bits of an integer's bit pattern as a u32: w - 1 - i for
 // the highest set bit i, w for zero.
 expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
@@ -148,6 +161,29 @@ expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
       greaterthanequal2tc(
         value, constant_int2tc(value->type, BigInt::power2(i))),
       constant_int2tc(u32, BigInt(width - 1 - i)),
+      result);
+  return result;
+}
+
+// The trailing zero bits of an integer's bit pattern as a u32: the lowest set
+// bit i, w for zero.
+expr2tc trailing_zeros(const expr2tc &operand, rust_typet kind)
+{
+  if (!is_integer(kind))
+    invalid("trailing zeros of a non-integer");
+  const unsigned width = operand->type->get_width();
+  const type2tc u32 = unsignedbv_type2tc(32);
+  expr2tc result = constant_int2tc(u32, BigInt(width));
+  for (unsigned i = width; i-- > 0;)
+    result = if2tc(
+      u32,
+      notequal2tc(
+        bitand2tc(
+          operand->type,
+          operand,
+          constant_int2tc(operand->type, BigInt::power2(i))),
+        gen_zero(operand->type)),
+      constant_int2tc(u32, BigInt(i)),
       result);
   return result;
 }
@@ -381,6 +417,8 @@ private:
     const expr2tc &size,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
+  void float_bits(const rust_statementt &object);
+  void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
     const expr2tc &pointer,
@@ -1184,6 +1222,9 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
+  case rust_opt::cttz:
+  case rust_opt::cttz_nonzero:
+    return {trailing_zeros(lhs, kind), rust_typet::u32};
   case rust_opt::ctpop:
     return {population_count(lhs, kind), rust_typet::u32};
   case rust_opt::bswap:
@@ -1252,6 +1293,8 @@ rust_opt wrapping(rust_opt op)
   case rust_opt::checked_mul:
   case rust_opt::unchecked_mul:
     return rust_opt::mul;
+  case rust_opt::ref_checked:
+    return rust_opt::ref;
   default:
     return op;
   }
@@ -1293,6 +1336,13 @@ void convertert::statement(const rust_statementt &object)
   }
   case rust_opt::write_bytes:
     write_bytes(object);
+    return;
+  case rust_opt::float_bits:
+    float_bits(object);
+    return;
+  case rust_opt::read_unaligned:
+  case rust_opt::write_unaligned:
+    unaligned_access(object);
     return;
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
@@ -1365,12 +1415,16 @@ void convertert::statement(const rust_statementt &object)
       body.push_back(code_assume2tc(valid_char(rhs), loc));
     }
     break;
+  case rust_opt::ref_checked:
+    body.push_back(code_expression2tc(operand(object.lhs).first, loc));
+    break;
   case rust_opt::ctlz_nonzero:
+  case rust_opt::cttz_nonzero:
   {
     const expr2tc nonzero = notequal2tc(
       operand(object.lhs).first, gen_zero(operand(object.lhs).first->type));
     auto check = loc;
-    check.comment("ctlz_nonzero of zero");
+    check.comment("ctlz_nonzero or cttz_nonzero of zero");
     body.push_back(code_assert2tc(nonzero, check));
     body.push_back(code_assume2tc(nonzero, loc));
     break;
@@ -1879,8 +1933,87 @@ void convertert::fill(
     code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
+// `ptr::read_unaligned` and `ptr::write_unaligned` of an integer: the pointer
+// must be valid for size_of::<T>() bytes but need not be aligned. Each byte is
+// accessed through its own u8 dereference, which symex checks for null,
+// dangling and out-of-bounds pointers; the bytes are in little-endian order.
+void convertert::unaligned_access(const rust_statementt &object)
+{
+  const bool read = object.op == rust_opt::read_unaligned;
+  const auto [pointer, pointer_kind] = operand(object.lhs);
+  if (!is_pointer_type(pointer->type))
+    invalid("unaligned access operand");
+  const type2tc &element = to_pointer_type(pointer->type).subtype;
+  if (!is_bv_type(element))
+  {
+    unmodelled(object, read ? "read_unaligned" : "write_unaligned");
+    return;
+  }
+  const auto loc = location(object.line);
+  const unsigned width = element->get_width();
+  const type2tc bits = unsignedbv_type2tc(width);
+  const type2tc byte = get_uint8_type();
+  const expr2tc bytes = typecast2tc(pointer_type2tc(byte), pointer);
+  const auto at = [&](unsigned i) {
+    return dereference2tc(
+      byte, add2tc(bytes->type, bytes, constant_int2tc(size_type2(), i)));
+  };
+  if (read)
+  {
+    expr2tc value = gen_zero(bits);
+    for (unsigned i = 0; i < width / 8; i++)
+      value = bitor2tc(
+        bits,
+        value,
+        shl2tc(
+          bits,
+          typecast2tc(bits, at(i)),
+          constant_int2tc(bits, BigInt(8 * i))));
+    body.push_back(code_assign2tc(
+      place(object.dst).first, typecast2tc(element, value), loc));
+    return;
+  }
+  const auto [value, value_kind] = operand(object.rhs);
+  const expr2tc unsigned_value = typecast2tc(bits, value);
+  for (unsigned i = 0; i < width / 8; i++)
+    body.push_back(code_assign2tc(
+      at(i),
+      typecast2tc(
+        byte,
+        lshr2tc(bits, unsigned_value, constant_int2tc(bits, BigInt(8 * i)))),
+      loc));
+}
+
 // `ptr::write_bytes(pointer, byte, count)` of an integer type: each element
 // is the byte repeated across its width.
+// A NaN's bits are not fixed by the SMT float sort, so to_bits of a NaN is a
+// nondet value constrained to a NaN pattern. Any other float is bitcast, and
+// from_bits is a bitcast.
+void convertert::float_bits(const rust_statementt &object)
+{
+  const auto [dst, dst_type] = place(object.dst);
+  const auto [source, source_kind] = operand(object.lhs);
+  const auto loc = location(object.line);
+  if (
+    !is_scalar(source_kind) ||
+    dst->type->get_width() != source->type->get_width())
+    invalid("malformed float bits");
+  if (is_floatbv_type(source->type) && is_unsignedbv_type(dst->type))
+  {
+    const expr2tc nan = isnan2tc(source);
+    body.push_back(code_assign2tc(
+      dst,
+      if2tc(
+        dst->type, nan, gen_nondet(dst->type), bitcast2tc(dst->type, source)),
+      loc));
+    body.push_back(code_assume2tc(or2tc(not2tc(nan), nan_pattern(dst)), loc));
+  }
+  else if (is_unsignedbv_type(source->type) && is_floatbv_type(dst->type))
+    body.push_back(code_assign2tc(dst, bitcast2tc(dst->type, source), loc));
+  else
+    invalid("malformed float bits");
+}
+
 void convertert::write_bytes(const rust_statementt &object)
 {
   validate_slice(object.operands);

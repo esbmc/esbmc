@@ -797,10 +797,8 @@ exprt python_math::handle_floor_division(
       lhs.is_constant() && rhs.is_constant() &&
       (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
     {
-      const BigInt lhs_val =
-        binary2integer(lhs.value().as_string(), lhs.type().is_signedbv());
-      const BigInt rhs_val =
-        binary2integer(rhs.value().as_string(), rhs.type().is_signedbv());
+      const BigInt lhs_val = python_expr::constant_int_value(lhs);
+      const BigInt rhs_val = python_expr::constant_int_value(rhs);
 
       if (rhs_val != 0)
       {
@@ -856,10 +854,8 @@ exprt python_math::handle_int_modulo(
     (lhs.type().is_signedbv() || lhs.type().is_unsignedbv()) &&
     (rhs.type().is_signedbv() || rhs.type().is_unsignedbv()))
   {
-    const BigInt lhs_val =
-      binary2integer(lhs.value().as_string(), lhs.type().is_signedbv());
-    const BigInt rhs_val =
-      binary2integer(rhs.value().as_string(), rhs.type().is_signedbv());
+    const BigInt lhs_val = python_expr::constant_int_value(lhs);
+    const BigInt rhs_val = python_expr::constant_int_value(rhs);
     if (rhs_val != 0)
     {
       BigInt rem = lhs_val % rhs_val; // C remainder, sign of dividend
@@ -966,8 +962,7 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
   {
     try
     {
-      const BigInt int_val =
-        binary2integer(op.value().as_string(), op_type.is_signedbv());
+      const BigInt int_val = python_expr::constant_int_value(op);
       double as_double;
       if (op_type.is_signedbv())
       {
