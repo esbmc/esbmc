@@ -33,17 +33,6 @@ public:
     return (result.first)->second;
   }
 
-  bool get_number(const T &a, unsigned &n) const
-  {
-    typename numberst::const_iterator it = numbers.find(a);
-
-    if (it == numbers.end())
-      return true;
-
-    n = it->second;
-    return false;
-  }
-
   void clear()
   {
     vec.clear();
@@ -96,17 +85,6 @@ public:
     }
 
     return (result.first)->second;
-  }
-
-  bool get_number(const T &a, unsigned &n) const
-  {
-    typename numberst::const_iterator it = numbers.find(a);
-
-    if (it == numbers.end())
-      return true;
-
-    n = it->second;
-    return false;
   }
 
   void clear()

@@ -108,9 +108,9 @@ exprt python_dict_handler::handle_dict_get(
   try_find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
-    key_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -163,19 +163,20 @@ exprt python_dict_handler::handle_dict_get(
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
-  if (result_type.is_floatbv())
+  const type2tc result2 = migrate_type(result_type);
+  if (is_floatbv_type(result2))
   {
     exprt value_as_float_ptr =
       build_typecast(obj_value, pointer_typet(result_type));
     retrieved_value = build_dereference(value_as_float_ptr, result_type);
   }
-  else if (result_type.is_signedbv() || result_type.is_unsignedbv())
+  else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
   {
     exprt value_as_int_ptr =
       build_typecast(obj_value, pointer_typet(result_type));
     retrieved_value = build_dereference(value_as_int_ptr, result_type);
   }
-  else if (result_type.is_bool())
+  else if (is_bool_type(result2))
   {
     exprt value_as_bool_ptr =
       build_typecast(obj_value, pointer_typet(bool_type()));
@@ -338,9 +339,9 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Build key arg
   exprt key_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
-    key_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -398,19 +399,20 @@ exprt python_dict_handler::handle_dict_setdefault(
 
   // Cast and assign the retrieved value to result_type
   exprt retrieved_value;
-  if (result_type.is_floatbv())
+  const type2tc result2 = migrate_type(result_type);
+  if (is_floatbv_type(result2))
   {
     exprt value_as_float_ptr =
       build_typecast(obj_value, pointer_typet(result_type));
     retrieved_value = build_dereference(value_as_float_ptr, result_type);
   }
-  else if (result_type.is_signedbv() || result_type.is_unsignedbv())
+  else if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
   {
     exprt value_as_int_ptr =
       build_typecast(obj_value, pointer_typet(result_type));
     retrieved_value = build_dereference(value_as_int_ptr, result_type);
   }
-  else if (result_type.is_bool())
+  else if (is_bool_type(result2))
   {
     exprt value_as_bool_ptr =
       build_typecast(obj_value, pointer_typet(bool_type()));
@@ -515,9 +517,9 @@ exprt python_dict_handler::handle_dict_setdefault(
       list_elem_info value_info =
         list_handler.get_list_element_info(call_node, effective_default);
 
-      if (
-        is_pointer_type(migrate_symbol_type(*value_info.elem_symbol)) &&
-        value_info.elem_symbol->get_type().subtype() == char_type())
+      if (const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
+          is_pointer_type(sym_type) &&
+          to_pointer_type(sym_type).subtype == migrate_type(char_type()))
         value_arg = build_symbol(*value_info.elem_symbol);
       else
         value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
@@ -658,13 +660,14 @@ static exprt retrieve_list_value(
 {
   if (result_type.is_pointer() && result_type.subtype() == char_type())
     return build_typecast(obj_value, gen_pointer_type(char_type()));
-  if (result_type.is_floatbv())
+  const type2tc result2 = migrate_type(result_type);
+  if (is_floatbv_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(result_type)), result_type);
-  if (result_type.is_signedbv() || result_type.is_unsignedbv())
+  if (is_signedbv_type(result2) || is_unsignedbv_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(result_type)), result_type);
-  if (result_type.is_bool())
+  if (is_bool_type(result2))
     return build_dereference(
       build_typecast(obj_value, pointer_typet(bool_type())), bool_type());
   const exprt struct_value = handler.read_struct_value(obj_value, result_type);
@@ -746,9 +749,9 @@ exprt python_dict_handler::handle_dict_pop(
   try_find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
-    key_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));

@@ -76,7 +76,8 @@ exprt python_list::build_symbolic_fill_list(
   size_decl.location() = location;
   converter_.add_instruction(size_decl);
 
-  if (!size.type().is_unsignedbv())
+  const bool size_is_unsigned = is_unsignedbv_type(migrate_type(size.type()));
+  if (!size_is_unsigned)
   {
     exprt raise = converter_.get_exception_handler().gen_exception_raise(
       "ValueError", "negative dimensions are not allowed");
@@ -91,7 +92,7 @@ exprt python_list::build_symbolic_fill_list(
   }
 
   exprt size_as_unsigned =
-    size.type().is_unsignedbv() ? size : build_typecast(size, size_type());
+    size_is_unsigned ? size : build_typecast(size, size_type());
   code_assignt size_assign(build_symbol(size_sym), size_as_unsigned);
   size_assign.location() = location;
   converter_.add_instruction(size_assign);
@@ -211,10 +212,10 @@ exprt python_list::get()
     elems.push_back(converter_.get_expr(e));
     converter_.current_lhs = saved_lhs;
 
-    const typet &t = elems.back().type();
-    if (t.is_floatbv())
+    const type2tc t = migrate_type(elems.back().type());
+    if (is_floatbv_type(t))
       has_float = true;
-    else if (t.is_signedbv() || t.is_unsignedbv() || t.is_bool())
+    else if (is_bv_type(t) || is_bool_type(t))
       has_int = true; // bool is int-like in Python (True == 1)
     else
       has_other = true;
@@ -226,8 +227,8 @@ exprt python_list::get()
   {
     // Promote integer (and bool) elements to double in a mixed int/float
     // literal, matching the list[float] annotation Python infers for the mix.
-    const typet &t = elem.type();
-    if (promote_ints && (t.is_signedbv() || t.is_unsignedbv() || t.is_bool()))
+    const type2tc t = migrate_type(elem.type());
+    if (promote_ints && (is_bv_type(t) || is_bool_type(t)))
       elem = build_typecast(elem, double_type());
 
     exprt map_elem = materialize_list_elem(elem);
@@ -336,7 +337,9 @@ exprt python_list::build_list_from_range(
     exprt expr = converter.get_expr(arg);
 
     if (expr.is_constant())
-      return binary2integer(expr.value().as_string(), expr.type().is_signedbv())
+      return binary2integer(
+               expr.value().as_string(),
+               is_signedbv_type(scalar_probe_type(expr.type())))
         .to_int64();
 
     // Handle UnaryOp (e.g., -1)
@@ -345,10 +348,10 @@ exprt python_list::build_list_from_range(
       const exprt &operand = expr.operands()[0];
       if (operand.is_constant())
       {
-        long long val =
-          binary2integer(
-            operand.value().as_string(), operand.type().is_signedbv())
-            .to_int64();
+        long long val = binary2integer(
+                          operand.value().as_string(),
+                          is_signedbv_type(scalar_probe_type(operand.type())))
+                          .to_int64();
         return -val;
       }
     }
@@ -404,7 +407,7 @@ void python_list::set_list_symbolic_size(
   const exprt &size_expr,
   const nlohmann::json &element)
 {
-  if (!list_expr.type().is_pointer())
+  if (!is_pointer_type(migrate_type(list_expr.type())))
     return;
 
   typet pointee_type = list_expr.type().subtype();
@@ -512,7 +515,8 @@ exprt python_list::handle_symbolic_range(
   // a function whose return type stayed unresolved, github_4525), fall back
   // to the empty list this path produced before rather than building a
   // malformed subtraction.
-  if (!elem_type.is_signedbv() && !elem_type.is_unsignedbv())
+  const type2tc elem_type2 = scalar_probe_type(elem_type);
+  if (!is_signedbv_type(elem_type2) && !is_unsignedbv_type(elem_type2))
     return builder.get();
   exprt start = has_start
                   ? build_typecast(converter.get_expr(range_args[0]), elem_type)

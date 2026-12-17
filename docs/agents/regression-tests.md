@@ -29,6 +29,39 @@ byte-identical, the test is not a gate. If no end-to-end test can be made to
 bite, say so explicitly in the PR and name what does pin the change (e.g. a
 unit test).
 
+**Validate with two solvers: Bitwuzla and Z3.** Bitwuzla is the default, so a
+`test.desc` that names no solver runs on it, in CI too; CI exercises Z3 only
+where a test pins `--z3`. A change is not validated until the tests it adds or
+touches, and every reproducer and measurement quoted in its PR, have been run
+under both. Build with `-DENABLE_BITWUZLA=On -DENABLE_Z3=On`. To re-run
+regression tests under Z3, point `testing_tool.py` at a wrapper that appends
+`--z3` unless the test already names a solver (ESBMC rejects two):
+
+```sh
+cat > build/esbmc-z3 <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+  --z3|--bitwuzla|--boolector|--cvc|--cvc4|--cvc5|--yices|--mathsat|--smtlib|--bitwuzllob|--neurosym)
+    exec "$ESBMC_BIN" "$@" ;;
+  esac
+done
+exec "$ESBMC_BIN" "$@" --z3
+EOF
+chmod +x build/esbmc-z3
+export ESBMC_BIN="$PWD/build/src/esbmc/esbmc"
+python3 regression/testing_tool.py --tool="$PWD/build/esbmc-z3" \
+  --regression="$PWD/regression/<suite>" --modes CORE KNOWNBUG FUTURE THOROUGH \
+  --file=<test>
+```
+
+A verdict that differs between the two solvers is an ESBMC bug: file it, do not
+pick one. A test whose expected output only one solver can produce pins that
+solver in its flags line and says why in the PR. If the environment cannot
+build one of the two (a blocked dependency download, say), the validation is
+incomplete: say which solver was not run, and do not describe the change as
+verified.
+
 **Pin the mode in every test that depends on it.** A `test.desc` with a blank
 flags line inherits whatever LLVM ESBMC was built against — `gnu++17` for
 ESBMC's bundled clang, `gnu++14` for Apple clang. A test relying on that is not

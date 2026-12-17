@@ -200,7 +200,7 @@ exprt python_converter::resolve_function_call(
     arg.id() == "string-constant" || (arg.is_constant() && arg.is_array()) ||
     (arg.is_constant() && arg.type().is_array()) ||
     (arg.is_constant() &&
-     (arg.type().is_unsignedbv() || arg.type().is_signedbv())))
+     is_bv_type(python_expr::scalar_probe_type(arg.type()))))
   {
     return arg;
   }
@@ -227,8 +227,8 @@ exprt python_converter::get_function_constant_return(const exprt &func_value)
         return_val.id() == "string-constant" ||
         (return_val.is_constant() && return_val.is_array()) ||
         (return_val.is_constant() && return_val.type().is_array()) ||
-        (return_val.is_constant() && (return_val.type().is_unsignedbv() ||
-                                      return_val.type().is_signedbv())))
+        (return_val.is_constant() &&
+         is_bv_type(python_expr::scalar_probe_type(return_val.type()))))
       {
         return return_val;
       }
@@ -251,8 +251,8 @@ exprt python_converter::get_function_constant_return(const exprt &func_value)
             return_val.id() == "string-constant" ||
             (return_val.is_constant() && return_val.is_array()) ||
             (return_val.is_constant() && return_val.type().is_array()) ||
-            (return_val.is_constant() && (return_val.type().is_unsignedbv() ||
-                                          return_val.type().is_signedbv())))
+            (return_val.is_constant() &&
+             is_bv_type(python_expr::scalar_probe_type(return_val.type()))))
           {
             return return_val;
           }
@@ -453,12 +453,11 @@ exprt python_converter::get_len_on_bound_instance(
   if (cls.empty())
     return nil_exprt();
 
+  // Without a resolved owner, as for a model class whose MRO the program does
+  // not hold, len_of_instance decides, refusing it when a subclass exists.
   const std::optional<std::string> owner = family_method_owner(cls, "__len__");
   if (!owner)
-    throw std::runtime_error(
-      "len() of an instance of class '" + cls +
-      "' is not supported when its subclasses or bases leave __len__ "
-      "unresolved");
+    return nil_exprt();
   if (owner->empty())
     return get_exception_handler().gen_exception_raise(
       "TypeError", "object of type '" + cls + "' has no len()");
@@ -641,7 +640,7 @@ std::optional<exprt> python_converter::try_get_numpy_subscript_pointer_view_len(
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
   // The characters of a numpy string array are not one of its axes.
-  if (!source || type_utils::is_string_type(source->get_type().subtype()))
+  if (!source || type_utils::has_string_elements(migrate_symbol_type(*source)))
     return std::nullopt;
 
   const namespacet ns(symbol_table_);
@@ -2040,6 +2039,10 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
       // Check if this is a dict type
       if (dict_handler_->is_dict_type(obj_expr.type()))
       {
+        // A view of a call's result reads a member of that result, not of the
+        // call statement.
+        obj_expr = store_call_result(
+          obj_expr, get_location_from_decl(element), "dict_view_of");
         typet list_type = type_handler_.get_list_type();
         // V.3: IREP2 member access (exact round-trip of member_exprt);
         // `obj_expr` is dict-typed (is_dict_type ⇒ struct), so the member2t
@@ -2857,7 +2860,6 @@ exprt python_converter::materialize_list_function_call(
   const nlohmann::json &element,
   codet &target_block)
 {
-  // Check if this is a function call returning a list
   if (expr.id() != "code" || expr.get("statement") != "function_call")
     return expr;
 
@@ -2868,16 +2870,17 @@ exprt python_converter::materialize_list_function_call(
   // before it can be indexed or sliced, since a code_function_callt embedded
   // directly as an index/slice operand is a statement, not a value (#4807's
   // list case; bytes hits the same gap when a `-> bytes` call is indexed
-  // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`).
+  // inline, e.g. `f()[0:8]`, and a dict when read as `f()[k]`). An instance
+  // needs one too: its __getitem__ takes the temporary as self.
   if (
     call.type() != type_handler_.get_list_type() && !call.type().is_array() &&
     !dict_handler_->is_dict_type(ns.follow(call.type())) &&
-    !tuple_handler_->is_tuple_type(ns.follow(call.type())))
+    !tuple_handler_->is_tuple_type(ns.follow(call.type())) &&
+    !is_user_class_pointer(call.type()))
     return expr;
 
   locationt location = get_location_from_decl(element);
 
-  // Create temporary variable for the list
   symbolt &tmp_var_symbol = create_tmp_symbol(
     element, "$iter_temp$", call.type(), gen_zero(call.type()));
 
@@ -3017,8 +3020,6 @@ python_converter::keywords_as_positional(const nlohmann::json &call)
 }
 
 static const char tagged_callee_id[] = "py:$tagged_callee$";
-
-using python_frontend::has_side_effect;
 
 void python_converter::guard_tagged_callee(
   const exprt &call,

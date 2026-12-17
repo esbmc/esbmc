@@ -91,6 +91,13 @@ public:
     static const std::string s = "<unresolved>";
     return s;
   }
+  /// Sentinel for an argument that is the called function's own result and
+  /// whose type is not settled yet, as in `f(f(x))`.
+  static const std::string &own_result_arg_type()
+  {
+    static const std::string s = "<own result>";
+    return s;
+  }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
   std::string
@@ -480,7 +487,9 @@ private:
   void annotate_class(Json &class_element);
   void infer_loop_variable_types(Json &while_stmt, bool synthesized_only);
   Json list_element_annotation(const Json &iter_node);
+  std::string returned_list_element_type(const Json &call);
   Json self_attr_list_element(const std::string &attr);
+  std::string appended_attr_element_type(const std::string &attr);
   void annotate_branch_blocks(Json &element);
   void add_annotation(Json &body);
   std::string widen_to_optional_scalar(

@@ -1,0 +1,5 @@
+CORE
+main.c
+--32 --partial-order
+REQUIRES arch32
+^VERIFICATION FAILED$

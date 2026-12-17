@@ -53,8 +53,9 @@ std::string property_key(
   const std::string key = description + " at " + pc.location.as_string();
   // The node's address, not its location_number: --bidirectional inserts an
   // ASSERT mid-run and renumbers the program, but no instruction moves.
+  const auto *own = pc.restates ? pc.restates : &pc;
   return is_own_assertion(pc, description)
-           ? key + "\t@" + std::to_string(reinterpret_cast<std::uintptr_t>(&pc))
+           ? key + "\t@" + std::to_string(reinterpret_cast<std::uintptr_t>(own))
            : key;
 }
 

@@ -1,4 +1,6 @@
 #include <goto-programs/destructor.h>
+#include <util/irep/migrate.h>
+#include <irep2/irep2_utils.h>
 
 const struct_typet *resolve_class_type(const namespacet &ns, const typet &type)
 {
@@ -21,7 +23,7 @@ const struct_typet *resolve_class_type(const namespacet &ns, const typet &type)
     tag.empty() ? nullptr : ns.lookup("tag-" + id2string(tag));
 
   return &to_struct_type(
-    (type_sym != nullptr && type_sym->get_type().id() == "struct")
+    (type_sym != nullptr && is_struct_type(migrate_symbol_type(*type_sym)))
       ? type_sym->get_type()
       : type);
 }

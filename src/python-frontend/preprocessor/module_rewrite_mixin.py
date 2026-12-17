@@ -9,6 +9,7 @@ from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_me
 from preprocessor.bound_method_values import lower_method_values
 from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
+from preprocessor.closure_copies import copy_closure_factories_per_call_site
 from preprocessor.dotted_imports import alias_dotted_imports
 from preprocessor.decorator_lowering import lower_user_decorators
 from preprocessor.dict_function_reads import lower_dict_function_reads
@@ -24,6 +25,7 @@ from preprocessor.not_callable_values import wrap_never_callable_values
 from preprocessor.open_lowering import lower_builtin_open
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_params import inline_def_aliases, raise_not_callable_arms
+from preprocessor.unread_loop_targets import mark_unread_loop_targets
 from preprocessor.function_value_types import apply_imported_tags, reject_mixed_function_values
 from preprocessor.held_method_tags import tag_held_methods
 from preprocessor.iter_next_lowering import lower_iter_next
@@ -635,9 +637,11 @@ class ModuleRewriteMixin:
         module imports."""
         if entry:
             _rename_builtin_defs(node)
+            mark_unread_loop_targets(node)
             inline_def_aliases(node)
             raise_not_callable_arms(node)
             copy_classes_per_argument_kinds(node)
+            copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
         inline_literal_eval(node)

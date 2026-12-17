@@ -445,6 +445,158 @@ inline std::string forwarded_return_kind(
   return "";
 }
 
+// The method `name` a module-level class `cls` defines itself, or null.
+inline const nlohmann::json *own_method(
+  const nlohmann::json &module_body,
+  const std::string &cls,
+  const std::string &name)
+{
+  for (const auto &stmt : module_body)
+    if (
+      stmt.is_object() && stmt.value("_type", "") == "ClassDef" &&
+      stmt.value("name", "") == cls)
+      for (const auto &member : stmt["body"])
+        if (
+          member.value("_type", "") == "FunctionDef" &&
+          member.value("name", "") == name)
+          return &member;
+  return nullptr;
+}
+
+// Whether `node` reads `self.<attr>`.
+inline bool is_self_attribute(const nlohmann::json &node)
+{
+  return node.is_object() && node.value("_type", "") == "Attribute" &&
+         node.contains("value") && node["value"].value("_type", "") == "Name" &&
+         node["value"].value("id", "") == "self";
+}
+
+// The `self.<attr>` target a store statement writes, or null. The annotator
+// spells a store `self.a: T = a`.
+inline nlohmann::json self_store_target(const nlohmann::json &stmt)
+{
+  const std::string type = stmt.value("_type", "");
+  if (type == "AnnAssign")
+    return stmt.value("target", nlohmann::json());
+  if (type == "Assign" && stmt["targets"].size() == 1)
+    return stmt["targets"][0];
+  return nlohmann::json();
+}
+
+// What `__init__` stores in each `self.<attr>`, with `bound`'s arguments in
+// place of its parameters. Null when `__init__` does anything but store.
+inline std::optional<std::unordered_map<std::string, nlohmann::json>>
+init_stored_values(
+  const nlohmann::json &init,
+  const nlohmann::json &bound,
+  const nlohmann::json &module_body,
+  unsigned depth)
+{
+  nlohmann::json init_def = init;
+  nlohmann::json &params = init_def["args"]["args"];
+  if (params.empty())
+    return std::nullopt;
+  params.erase(params.begin());
+  std::unordered_map<std::string, nlohmann::json> stored;
+  for (const auto &stmt : init["body"])
+  {
+    const nlohmann::json target = self_store_target(stmt);
+    if (
+      !target.is_object() || !is_self_attribute(target) ||
+      !stmt.value("value", nlohmann::json()).is_object())
+      return std::nullopt;
+    const nlohmann::json value =
+      substitute_arguments(init_def, bound, stmt["value"], module_body, depth);
+    if (
+      value.is_null() ||
+      !stored.emplace(target.value("attr", ""), value).second)
+      return std::nullopt;
+  }
+  return stored;
+}
+
+// Replaces each `self.<attr>` read in `value` by the value stored for it,
+// without recursion. False when an attribute has no stored value or `self` is
+// used otherwise.
+inline bool substitute_self_reads(
+  nlohmann::json &value,
+  const std::unordered_map<std::string, nlohmann::json> &stored)
+{
+  std::vector<nlohmann::json *> pending{&value};
+  while (!pending.empty())
+  {
+    nlohmann::json &node = *pending.back();
+    pending.pop_back();
+    if (is_self_attribute(node))
+    {
+      const auto it = stored.find(node.value("attr", ""));
+      if (it == stored.end())
+        return false;
+      node = it->second;
+      continue;
+    }
+    if (
+      node.is_object() && node.value("_type", "") == "Name" &&
+      node.value("id", "") == "self")
+      return false;
+    if (node.is_structured())
+      for (auto &child : node)
+        pending.push_back(&child);
+  }
+  return true;
+}
+
+// The kind `o.<leaf>()` returns, where `o` is bound once at module level to
+// `C(args)` and `leaf` is C's own method that stores `self.<attr>` values and
+// ends in one `return`, over attributes that C's `__init__` only stores: each
+// `self.<attr>` read becomes the value last stored, with `args` in place of
+// `__init__`'s parameters (#11677, #11153).
+inline std::string instance_method_kind(
+  const nlohmann::json &call,
+  const std::string &callee,
+  const std::string &leaf,
+  const nlohmann::json &module_body,
+  unsigned depth)
+{
+  if (
+    callee.size() <= leaf.size() + 1 ||
+    !call.value("args", nlohmann::json::array()).empty())
+    return "";
+  const nlohmann::json *bound = module_instance_value(
+    module_body, callee.substr(0, callee.size() - leaf.size() - 1));
+  if (!bound)
+    return "";
+  // Only a `C(args)` call has a `func` with an `id`; own_method finds no "".
+  const std::string cls =
+    bound->value("func", nlohmann::json::object()).value("id", "");
+  const nlohmann::json *init = own_method(module_body, cls, "__init__");
+  const nlohmann::json *method = own_method(module_body, cls, leaf);
+  if (!init || !method)
+    return "";
+  const nlohmann::json &body = (*method)["body"];
+  if (
+    body.empty() || body.back().value("_type", "") != "Return" ||
+    !body.back()["value"].is_object())
+    return "";
+  auto stored = init_stored_values(*init, *bound, module_body, depth);
+  if (!stored)
+    return "";
+  for (std::size_t i = 0; i + 1 < body.size(); ++i)
+  {
+    const nlohmann::json target = self_store_target(body[i]);
+    nlohmann::json stored_value = body[i].value("value", nlohmann::json());
+    if (
+      !is_self_attribute(target) || !stored_value.is_object() ||
+      !substitute_self_reads(stored_value, *stored))
+      return "";
+    (*stored)[target.value("attr", "")] = stored_value;
+  }
+  nlohmann::json value = body.back()["value"];
+  if (!substitute_self_reads(value, *stored))
+    return "";
+  return classify_literal_value_kind(value, module_body, depth + 1);
+}
+
 // The kind of a call: a nondet_<type> function, a builtin conversion, abs of
 // a number, or a function with a scalar return annotation.
 inline std::string classify_call_kind(
@@ -471,6 +623,12 @@ inline std::string classify_call_kind(
   const std::string kind = annotated_return_kind(callee, module_body);
   if (!kind.empty())
     return kind;
+  // The values the constructor stored give the method's result; an inferred
+  // annotation types every copy of a class the same way (#11677).
+  const std::string instance_kind =
+    instance_method_kind(call, callee, leaf, module_body, depth);
+  if (!instance_kind.empty())
+    return instance_kind;
   const std::string method_kind = is_instance_call(callee, leaf, module_body)
                                     ? method_return_kind(leaf, module_body)
                                     : "";

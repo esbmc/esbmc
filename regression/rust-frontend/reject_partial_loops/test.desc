@@ -1,0 +1,5 @@
+CORE
+main.rs
+--partial-loops
+Rust does not support option partial-loops
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

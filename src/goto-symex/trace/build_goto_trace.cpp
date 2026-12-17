@@ -863,37 +863,3 @@ void build_goto_trace(
 
   order_by_clock(target, smt_conv, goto_trace, sources);
 }
-
-void build_successful_goto_trace(
-  const symex_target_equationt &target,
-  const namespacet &ns,
-  goto_tracet &goto_trace)
-{
-  unsigned step_nr = 0;
-  for (const symex_target_equationt::SSA_stept &SSA_step : target.SSA_steps)
-  {
-    if (
-      (SSA_step.is_assert() || SSA_step.is_assume()) &&
-      (is_valid_witness_expr(ns, SSA_step.lhs)))
-    {
-      // When building the correctness witness, we only care about
-      // asserts and assumes
-      if (!(SSA_step.is_assert() || SSA_step.is_assume()))
-        continue;
-
-      goto_trace.steps.emplace_back();
-      goto_trace_stept &goto_trace_step = goto_trace.steps.back();
-      goto_trace_step.thread_nr = SSA_step.source.thread_nr;
-      goto_trace_step.lhs = SSA_step.lhs;
-      goto_trace_step.rhs = SSA_step.rhs;
-      goto_trace_step.pc = SSA_step.source.pc;
-      goto_trace_step.comment = id2string(SSA_step.comment);
-      goto_trace_step.original_lhs = SSA_step.original_lhs;
-      goto_trace_step.type = SSA_step.type;
-      goto_trace_step.step_nr = step_nr++;
-      if (SSA_step.output_data)
-        goto_trace_step.format_string = SSA_step.output_data->format_string;
-      goto_trace_step.stack_trace = SSA_step.stack_trace();
-    }
-  }
-}

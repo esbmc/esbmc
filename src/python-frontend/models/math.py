@@ -52,6 +52,10 @@ def __ESBMC_hypot(x: float, y: float) -> float:
     ...
 
 
+def __ESBMC_remainder(x: float, y: float) -> float:
+    ...
+
+
 pi: float = 3.141592653589793
 e: float = 2.718281828459045
 inf: float = float('inf')
@@ -712,23 +716,7 @@ def remainder(x: float, y: float) -> float:
     if y == 0.0:
         raise ValueError("math domain error")
 
-    q: float = x / y
-    n_int: int = trunc(q)
-    n: float = n_int * 1.0
-    frac: float = q - n
-
-    if frac > 0.5:
-        n = n + 1.0
-    elif frac < -0.5:
-        n = n - 1.0
-    elif frac == 0.5 or frac == -0.5:
-        if fmod(n, 2.0) != 0.0:
-            if q > 0.0:
-                n = n + 1.0
-            else:
-                n = n - 1.0
-
-    return x - n * y
+    return __ESBMC_remainder(x, y)
 
 
 def sumprod(a: list[float], b: list[float]) -> float:

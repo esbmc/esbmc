@@ -366,26 +366,29 @@ bool opens_binding_scope(const std::string &kind)
   return kinds.count(kind) != 0;
 }
 
-// Argument `index` of every call to `name` under `node`. All of them, not just
-// the first: a lambda called with two different types has one frozen signature,
-// so committing to the first call's type would mistype the rest (#7328).
+// Argument `index` of every call to `name` under `node`; with `chained`, of
+// every `name(...)(...)` instead. All of them, not just the first: a lambda
+// called with two different types has one frozen signature, so committing to
+// the first call's type would mistype the rest (#7328).
 void collect_call_arguments(
   const nlohmann::json &node,
   const std::string &name,
   size_t index,
   bool nested,
-  call_argument_scan &out)
+  call_argument_scan &out,
+  bool chained = false)
 {
   const std::string kind = node.is_object() ? node.value("_type", "") : "";
 
-  if (kind == "Call")
+  const nlohmann::json::json_pointer callee_path(
+    chained ? "/func/func" : "/func");
+  if (kind == "Call" && node.contains(callee_path))
   {
-    const auto func = node.find("func");
+    const nlohmann::json &callee = node[callee_path];
     if (
-      func != node.end() && func->is_object() &&
-      func->value("_type", "") == "Name" && func->value("id", "") == name &&
-      node.contains("args") && node["args"].is_array() &&
-      node["args"].size() > index)
+      callee.is_object() && callee.value("_type", "") == "Name" &&
+      callee.value("id", "") == name && node.contains("args") &&
+      node["args"].is_array() && node["args"].size() > index)
     {
       if (nested)
         out.foreign_scope_call = true;
@@ -400,7 +403,8 @@ void collect_call_arguments(
   const bool child_nested = nested || opens_binding_scope(kind);
 
   for (const auto &child : node.items())
-    collect_call_arguments(child.value(), name, index, child_nested, out);
+    collect_call_arguments(
+      child.value(), name, index, child_nested, out, chained);
 }
 
 // Only a list literal materialises each element into a symbol whose type is
@@ -874,6 +878,10 @@ std::vector<std::optional<typet>> returned_lambda_argument_types(
     std::vector<const nlohmann::json *> args;
     std::optional<typet> agreed;
     bool known = arguments_through_return(ast, lambda, function, i, args);
+    call_argument_scan chained;
+    collect_call_arguments(ast["body"], function, i, false, chained, true);
+    known &= !chained.foreign_scope_call;
+    args.insert(args.end(), chained.args.begin(), chained.args.end());
     for (const nlohmann::json *arg : args)
     {
       const std::optional<typet> one = scalar_argument_type(*arg, ast, types);
@@ -974,7 +982,8 @@ std::vector<std::optional<typet>> python_lambda::narrowed_parameter_types(
     if (!arg && passed.value("_type", "") == "Name")
       arg = converter_.get_expr(passed).type();
     const bool narrows =
-      arg && arg->is_signedbv() && params[i].type().is_floatbv();
+      arg && is_signedbv_type(python_expr::scalar_probe_type(*arg)) &&
+      is_floatbv_type(python_expr::scalar_probe_type(params[i].type()));
     narrowed |= narrows;
     types.push_back(narrows ? *arg : params[i].type());
   }

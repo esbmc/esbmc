@@ -66,6 +66,7 @@ public:
     mapped_type *it_value;
     mutable value_type it_pair;
     int it_pos;
+    const int *it_size;
 
     iterator(const iterator &x)
     {
@@ -73,10 +74,12 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
     }
     iterator()
     {
       this->it_pos = -1;
+      this->it_size = NULL;
     }
     iterator &operator=(const iterator &x)
     {
@@ -84,16 +87,25 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -148,6 +160,7 @@ public:
     const mapped_type *it_value;
     mutable value_type it_pair;
     int it_pos;
+    const int *it_size;
 
     const_iterator(const const_iterator &x)
     {
@@ -155,6 +168,7 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
     }
     // Convert a (mutable) iterator to a const_iterator.
     const_iterator(const iterator &x)
@@ -163,10 +177,12 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
     }
     const_iterator()
     {
       this->it_pos = -1;
+      this->it_size = NULL;
     }
     const_iterator &operator=(const const_iterator &x)
     {
@@ -174,16 +190,25 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -249,6 +274,7 @@ public:
     }
     reverse_iterator()
     {
+      this->it_size = NULL;
       this->it_pos = -1;
     }
     reverse_iterator &operator=(const reverse_iterator &x)
@@ -263,11 +289,19 @@ public:
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -381,6 +415,7 @@ public:
     }
     const_reverse_iterator()
     {
+      this->it_size = NULL;
       this->it_pos = -1;
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &x)
@@ -395,11 +430,19 @@ public:
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -634,6 +677,7 @@ public:
     iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = 0;
     it.it_pair.first = this->_key[0];
     it.it_pair.second = this->_value[0];
@@ -644,6 +688,7 @@ public:
     iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = this->_size;
     it.it_pair.first = this->_key[it.it_pos];
     it.it_pair.second = this->_value[it.it_pos];
@@ -654,6 +699,7 @@ public:
     const_iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = 0;
     it.it_pair.first = this->_key[0];
     it.it_pair.second = this->_value[0];
@@ -664,6 +710,7 @@ public:
     const_iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = this->_size;
     it.it_pair.first = this->_key[it.it_pos];
     it.it_pair.second = this->_value[it.it_pos];
@@ -1030,6 +1077,7 @@ public:
         iterator it;
         it.it_key = this->_key;
         it.it_value = this->_value;
+        it.it_size = &(this->_size);
         it.it_pos = i;
         it.it_pair.first = this->_key[i];
         it.it_pair.second = this->_value[i];
@@ -1040,6 +1088,7 @@ public:
     iterator end_it;
     end_it.it_key = this->_key;
     end_it.it_value = this->_value;
+    end_it.it_size = &(this->_size);
     end_it.it_pos = this->_size;
     end_it.it_pair.first = key_type();
     end_it.it_pair.second = mapped_type();
@@ -1305,6 +1354,7 @@ public:
     mapped_type *it_value;
     mutable value_type it_pair;
     int it_pos;
+    const int *it_size;
 
     iterator(const iterator &x)
     {
@@ -1312,10 +1362,12 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
     }
     iterator()
     {
       this->it_pos = -1;
+      this->it_size = NULL;
     }
     iterator &operator=(const iterator &x)
     {
@@ -1323,16 +1375,25 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -1387,6 +1448,7 @@ public:
     const mapped_type *it_value;
     mutable value_type it_pair;
     int it_pos;
+    const int *it_size;
 
     const_iterator(const const_iterator &x)
     {
@@ -1394,6 +1456,7 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
     }
     // Convert a (mutable) iterator to a const_iterator.
     const_iterator(const iterator &x)
@@ -1402,10 +1465,12 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
     }
     const_iterator()
     {
       this->it_pos = -1;
+      this->it_size = NULL;
     }
     const_iterator &operator=(const const_iterator &x)
     {
@@ -1413,16 +1478,25 @@ public:
       this->it_pos = x.it_pos;
       this->it_value = x.it_value;
       this->it_pair = x.it_pair;
+      this->it_size = x.it_size;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -1488,6 +1562,7 @@ public:
     }
     reverse_iterator()
     {
+      this->it_size = NULL;
       this->it_pos = -1;
     }
     reverse_iterator &operator=(const reverse_iterator &x)
@@ -1502,11 +1577,19 @@ public:
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -1620,6 +1703,7 @@ public:
     }
     const_reverse_iterator()
     {
+      this->it_size = NULL;
       this->it_pos = -1;
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &x)
@@ -1634,11 +1718,19 @@ public:
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return &(this->it_pair);
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        this->it_size == NULL ||
+          (this->it_pos >= 0 && this->it_pos < *this->it_size),
+        "Dereference of an erased or end iterator");
       return this->it_pair;
     }
 
@@ -1925,6 +2017,7 @@ public:
     iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = 0;
     it.it_pair.first = this->_key[0];
     it.it_pair.second = this->_value[0];
@@ -1935,6 +2028,7 @@ public:
     iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = this->_size;
     it.it_pair.first = this->_key[it.it_pos];
     it.it_pair.second = this->_value[it.it_pos];
@@ -1945,6 +2039,7 @@ public:
     const_iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = 0;
     it.it_pair.first = this->_key[0];
     it.it_pair.second = this->_value[0];
@@ -1955,6 +2050,7 @@ public:
     const_iterator it;
     it.it_key = this->_key;
     it.it_value = this->_value;
+    it.it_size = &(this->_size);
     it.it_pos = this->_size;
     it.it_pair.first = this->_key[it.it_pos];
     it.it_pair.second = this->_value[it.it_pos];

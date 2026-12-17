@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --unwind 2 --no-unwinding-assertions
+^VERIFICATION FAILED$
+dereference failure: Access to object out of bounds: heap object

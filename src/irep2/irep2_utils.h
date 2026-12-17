@@ -84,6 +84,13 @@ inline bool is_scalar_type(const expr2tc &e)
   return is_scalar_type(e->type);
 }
 
+/** Test whether type is a union with no members, whose gen_zero constant has
+ * no initialiser (#7468). */
+inline bool is_empty_union(const type2tc &t)
+{
+  return is_union_type(t) && to_union_type(t).members.empty();
+}
+
 inline bool is_multi_dimensional_array(const type2tc &t)
 {
   if (is_array_type(t))
@@ -358,6 +365,9 @@ bool mentions_symbol(const expr2tc &e, const irep_idt &id);
 /// Whether @p e contains a sideeffect2t.
 bool contains_sideeffect(const expr2tc &e);
 
+/// Whether @p e contains a forall2t or exists2t.
+bool has_quantifier(const expr2tc &e);
+
 /** Build the canonical zero value of @p type. Handles bool, BV
  *  (signed/unsigned, any width), fixedbv, floatbv, vector, array,
  *  pointer (NULL), struct (zero-of-each-member) and union (zero-of-
@@ -370,14 +380,30 @@ expr2tc gen_zero(const type2tc &type, bool array_as_array_of = false);
 
 /** Whether @p e is a table of addresses: a constant array, an array of one
  *  value or a `with` chain over either, whose elements are null or
- *  `(uintptr_t)&symbol`. */
-bool is_address_table(const expr2tc &e);
+ *  `(uintptr_t)&symbol`. With @p field, @p e is an array of struct literals
+ *  and the table is their member number @p field. */
+bool is_address_table(
+  const expr2tc &e,
+  std::optional<unsigned> field = std::nullopt);
 
 /** @p table, an address table, with its elements cast to @p pointer_type, or
  *  nil. A pointer cast of a read of it is the same read of this table, so no
  *  integer-to-pointer chain is needed (plan section 16, Q6). */
+expr2tc address_table_as_pointers(
+  const type2tc &pointer_type,
+  const expr2tc &table,
+  std::optional<unsigned> field = std::nullopt);
+
+/** The `t[i]` of @p e, either `t[i]` or `t[i].m`, with @p field set to the
+ *  number of `m` in the struct elements of `t` for the second form. Null when
+ *  @p e has neither shape. */
+const index2t *
+address_table_index_read(const expr2tc &e, std::optional<unsigned> &field);
+
+/** @p e, a read of an address table, as the same read of the table of
+ *  pointers, or nil. */
 expr2tc
-address_table_as_pointers(const type2tc &pointer_type, const expr2tc &table);
+address_table_read_as_pointers(const type2tc &pointer_type, const expr2tc &e);
 
 /** Build the canonical one value of @p type. Defined for bool, BV
  *  (any width), fixedbv, floatbv. Aborts on aggregate types — "one"

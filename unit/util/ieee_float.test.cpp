@@ -189,6 +189,72 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+  "ieee float rounds to integral in every mode",
+  "[core][util][ieee_floatt]")
+{
+  const std::pair<int, ieee_floatt::rounding_modet> modes[] = {
+    {FE_TONEAREST, ieee_floatt::ROUND_TO_EVEN},
+    {FE_TOWARDZERO, ieee_floatt::ROUND_TO_ZERO},
+    {FE_UPWARD, ieee_floatt::ROUND_TO_PLUS_INF},
+    {FE_DOWNWARD, ieee_floatt::ROUND_TO_MINUS_INF}};
+
+  std::vector<double> values;
+  // Ties, values one ulp either side of a tie, and the edge of 2^52.
+  for (int k = -64; k <= 64; ++k)
+  {
+    const double tie = k + 0.5;
+    values.push_back(tie);
+    values.push_back(std::nextafter(tie, -INFINITY));
+    values.push_back(std::nextafter(tie, INFINITY));
+    values.push_back(k + 0.25);
+  }
+  for (double d : {4503599627370495.5, 4503599627370496.0, 0.49999999999999994})
+  {
+    values.push_back(d);
+    values.push_back(-d);
+  }
+
+  std::mt19937_64 rng(11956);
+  for (unsigned i = 0; i < 20000; ++i)
+  {
+    uint64_t bits = rng();
+    // Most values get a small exponent, so they have a fractional part.
+    if (rng() % 4 != 0)
+      bits = (bits & 0x800fffffffffffffULL) | ((1013 + rng() % 40) << 52);
+    double d;
+    std::memcpy(&d, &bits, sizeof d);
+    if (!std::isnan(d))
+      values.push_back(d);
+  }
+
+  for (const double d : values)
+  {
+    ieee_floatt x;
+    x.from_double(d);
+
+    for (const auto &[host_mode, mode] : modes)
+    {
+      std::fesetround(host_mode);
+      volatile double vd = d;
+      const double expected = std::nearbyint(vd);
+      std::fesetround(FE_TONEAREST);
+
+      x.rounding_mode = mode;
+      const double got = x.round_to_integral().to_double();
+      CAPTURE(d, host_mode, expected, got);
+      REQUIRE(got == expected);
+      REQUIRE(std::signbit(got) == std::signbit(expected));
+    }
+
+    x.rounding_mode = ieee_floatt::ROUND_TO_AWAY;
+    const double got = x.round_to_integral().to_double();
+    CAPTURE(d, std::round(d), got);
+    REQUIRE(got == std::round(d));
+    REQUIRE(std::signbit(got) == std::signbit(std::round(d)));
+  }
+}
+
 TEST_CASE("ieee float packs NaN as a quiet NaN", "[core][util][ieee_floatt]")
 {
   const ieee_float_spect single = ieee_float_spect::single_precision();

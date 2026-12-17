@@ -17,7 +17,6 @@ CC_DIAGNOSTIC_POP()
 #include <clang-c-frontend/clang_c_convert.h>
 #include <clang-c-frontend/clang_c_language.h>
 #include <clang-c-frontend/clang_c_main.h>
-#include <util/lang/c_expr2string.h>
 #include <set>
 #include <sstream>
 #include <util/lang/c_link.h>
@@ -906,6 +905,8 @@ int nondet_int();
 unsigned int nondet_uint();
 long nondet_long();
 unsigned long nondet_ulong();
+long long nondet_longlong();
+unsigned long long nondet_ulonglong();
 short nondet_short();
 unsigned short nondet_ushort();
 char nondet_char();
@@ -920,6 +921,8 @@ int __VERIFIER_nondet_int();
 unsigned int __VERIFIER_nondet_uint();
 long __VERIFIER_nondet_long();
 unsigned long __VERIFIER_nondet_ulong();
+long long __VERIFIER_nondet_longlong();
+unsigned long long __VERIFIER_nondet_ulonglong();
 short __VERIFIER_nondet_short();
 unsigned short __VERIFIER_nondet_ushort();
 char __VERIFIER_nondet_char();
@@ -1005,7 +1008,11 @@ void __ESBMC_unroll(int);
  * Active contract enforcement only kicks in with --enforce-contract etc. */
 void __ESBMC_requires(_Bool);
 void __ESBMC_ensures(_Bool);
+/* C++ declares it on lookup with the enclosing function's return type
+ * (build_ast.cpp). */
+#ifndef __cplusplus
 int __ESBMC_return_value;
+#endif
 /* Cumulative stack bits charged to contract-replaced (summarised) callees.
  * When a contract clause constrains it, each --replace-call-with-contract site
  * adds the callee's real frame size, the same per-local bit count ESBMC charges
@@ -1059,39 +1066,4 @@ struct cap_info __ESBMC_cheri_info[1];
   }
 
   return intrinsics;
-}
-
-bool clang_c_languaget::from_expr(
-  const exprt &expr,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_expr2string(expr, ns, flags);
-  return false;
-}
-
-bool clang_c_languaget::from_type(
-  const typet &type,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_type2string(type, ns, flags);
-  return false;
-}
-
-unsigned clang_c_languaget::default_flags(presentationt target) const
-{
-  unsigned f = 0;
-  switch (target)
-  {
-  case presentationt::HUMAN:
-    f |= c_expr2stringt::SHORT_ZERO_COMPOUNDS;
-    break;
-  case presentationt::WITNESS:
-    f |= c_expr2stringt::UNIQUE_FLOAT_REPR;
-    break;
-  }
-  return f;
 }

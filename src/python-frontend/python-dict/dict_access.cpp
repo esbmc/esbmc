@@ -71,7 +71,9 @@ static char scalar_kind(const typet &t)
 {
   if (type_utils::is_string_type(t))
     return 's';
-  return t.is_signedbv() || t.is_unsignedbv() || t.is_floatbv() || t.is_bool()
+  const type2tc t2 = scalar_probe_type(t);
+  return is_signedbv_type(t2) || is_unsignedbv_type(t2) ||
+             is_floatbv_type(t2) || is_bool_type(t2)
            ? 'n'
            : '\0';
 }
@@ -233,9 +235,9 @@ exprt python_dict_handler::handle_dict_subscript(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
-    key_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -483,9 +485,11 @@ exprt python_dict_handler::handle_dict_subscript(
   // widen; value equality still holds), mirroring how .values()/dict_eq read a
   // mixed dict. Only literal-built dicts have a values-list in the map; a dict
   // parameter returns an empty id and falls through to the static paths below.
+  const type2tc resolved2 =
+    resolved_type.is_nil() ? get_empty_type() : migrate_type(resolved_type);
   if (
-    resolved_type.is_signedbv() || resolved_type.is_unsignedbv() ||
-    resolved_type.is_floatbv())
+    is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2) ||
+    is_floatbv_type(resolved2))
   {
     const std::string dict_id = dict_expr.is_symbol()
                                   ? dict_expr.identifier().as_string()
@@ -527,7 +531,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle float types
-  if (resolved_type.is_floatbv())
+  if (is_floatbv_type(resolved2))
   {
     exprt value_as_float_ptr =
       build_typecast(obj_value, pointer_typet(resolved_type));
@@ -537,7 +541,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle integer types
-  if (resolved_type.is_signedbv() || resolved_type.is_unsignedbv())
+  if (is_signedbv_type(resolved2) || is_unsignedbv_type(resolved2))
   {
     exprt value_as_int_ptr =
       build_typecast(obj_value, pointer_typet(resolved_type));
@@ -547,7 +551,7 @@ exprt python_dict_handler::handle_dict_subscript(
   }
 
   // Handle boolean types
-  if (resolved_type.is_bool())
+  if (is_bool_type(resolved2))
   {
     exprt value_as_bool_ptr =
       build_typecast(obj_value, pointer_typet(bool_type()));
@@ -699,9 +703,9 @@ void python_dict_handler::handle_dict_subscript_assign(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
-    key_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));
@@ -722,9 +726,9 @@ void python_dict_handler::handle_dict_subscript_assign(
   set_value_call.arguments().push_back(build_symbol(index_var));
 
   exprt value_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*value_info.elem_symbol)) &&
-    value_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*value_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     value_arg = build_symbol(*value_info.elem_symbol);
   else
     value_arg = build_address_of(build_symbol(*value_info.elem_symbol));
@@ -927,9 +931,9 @@ void python_dict_handler::handle_dict_delete(
   find_call.arguments().push_back(keys_member);
 
   exprt key_arg;
-  if (
-    is_pointer_type(migrate_symbol_type(*key_info.elem_symbol)) &&
-    key_info.elem_symbol->get_type().subtype() == char_type())
+  if (const type2tc sym_type = migrate_symbol_type(*key_info.elem_symbol);
+      is_pointer_type(sym_type) &&
+      to_pointer_type(sym_type).subtype == migrate_type(char_type()))
     key_arg = build_symbol(*key_info.elem_symbol);
   else
     key_arg = build_address_of(build_symbol(*key_info.elem_symbol));

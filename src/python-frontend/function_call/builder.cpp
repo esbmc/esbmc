@@ -524,7 +524,7 @@ void function_call_builder::check_clause_name(
   }
 
   const symbolt *sym = clause_name_symbol(name);
-  if (sym && sym->get_type() == any_type())
+  if (sym && migrate_symbol_type(*sym) == migrate_type(any_type()))
     throw std::runtime_error(
       fmt::format(
         "{} clause at line {} references '{}', whose type could not be "
@@ -1641,7 +1641,7 @@ symbol_id function_call_builder::build_function_id() const
       // Check if this is a tuple by looking up the variable's type
       if (var_type == "tuple" || var_type.empty())
       {
-        if (var_symbol && var_symbol->get_type().id() == "struct")
+        if (var_symbol && is_struct_type(migrate_symbol_type(*var_symbol)))
         {
           const struct_typet &struct_type =
             to_struct_type(var_symbol->get_type());
@@ -1992,16 +1992,20 @@ void function_call_builder::raise_if_none_receiver() const
   symbol_id sid = converter_.create_symbol_id();
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  if (!symbol || !is_pointer_type(migrate_symbol_type(*symbol)))
+  if (!symbol)
+    return;
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
+  if (!is_pointer_type(symbol_type))
     return;
 
-  const typet &pointee = symbol->get_type().subtype();
-  const std::string tag =
-    pointee.id() == "symbol" ? pointee.identifier().as_string() : "";
+  const type2tc &pointee = to_pointer_type(symbol_type).subtype;
+  const std::string tag = is_symbol_type(pointee)
+                            ? to_symbol_type(pointee).symbol_name.as_string()
+                            : "";
   const bool is_instance =
     boost::starts_with(tag, "tag-") &&
     json_utils::is_class(tag.substr(4), converter_.ast());
-  if (!is_instance && !type_utils::is_string_type(symbol->get_type()))
+  if (!is_instance && !type_utils::is_string_type(symbol_type))
     return;
 
   const exprt ref = symbol_expr(*symbol);
@@ -2078,7 +2082,7 @@ bool function_call_builder::receiver_is_untyped_name() const
     converter_.current_function_name());
   sid.set_object(receiver["id"].get<std::string>());
   const symbolt *symbol = converter_.find_symbol(sid.to_string());
-  return symbol && symbol->get_type() == any_type();
+  return symbol && migrate_symbol_type(*symbol) == migrate_type(any_type());
 }
 
 exprt function_call_builder::build_method_call_on_receiver() const
@@ -2340,7 +2344,7 @@ exprt function_call_builder::build() const
 
     exprt condition = converter_.get_expr(call_["args"][0]);
     converter_.convert_function_call_to_side_effect(condition);
-    if (!condition.type().is_bool())
+    if (!is_bool_type(migrate_type(condition.type())))
       condition = build_typecast(condition, bool_type());
 
     // Create code_assume statement
@@ -2362,7 +2366,7 @@ exprt function_call_builder::build() const
 
     exprt condition = converter_.get_expr(args[0]);
     converter_.convert_function_call_to_side_effect(condition);
-    if (!condition.type().is_bool())
+    if (!is_bool_type(migrate_type(condition.type())))
       condition = build_typecast(condition, bool_type());
 
     code_assertt assert_code(condition);

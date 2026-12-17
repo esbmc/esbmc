@@ -1214,7 +1214,9 @@ void python_adjust::derive_exception_ids_rec(
     // symbol (the W3 attribute-carriage gap); the type-symbol pre-pass
     // preserves it across its write-back precisely so this read stays valid.
     const symbolt *tag = context.find_symbol("tag-" + bare);
-    if (tag != nullptr && tag->is_type && tag->get_type().is_struct())
+    if (
+      tag != nullptr && tag->is_type &&
+      is_struct_type(migrate_symbol_type(*tag)))
     {
       const irept &bases = tag->get_type().find("bases");
       for (const auto &b : bases.get_sub())

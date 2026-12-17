@@ -1280,6 +1280,25 @@ bool goto_convertt::drop_inactive_contract_clause(bool is_clause) const
   return is_clause && !options.contracts_enabled();
 }
 
+// A call to an annotation no mode reads: a contract clause outside contract
+// mode, or a loop invariant with a side effect when nothing reads invariants.
+// Dropping it leaves no FUNCTION_CALL step and no side effect of its argument;
+// a call hoisted out of an invariant would run before the loop, on whatever
+// its arguments then hold (#11835). The declarations remain in the
+// unconditional intrinsics section so annotated files still compile.
+bool goto_convertt::is_unread_annotation(
+  const symbolt &function,
+  const exprt::operandst &arguments) const
+{
+  const std::string &name = id2string(function.name);
+  if (
+    name == "__ESBMC_requires" || name == "__ESBMC_ensures" ||
+    name == "__ESBMC_assigns_impl")
+    return !options.contracts_enabled();
+  return name == "__ESBMC_loop_invariant" && arguments.size() == 1 &&
+         has_side_effect(arguments.front()) && !options.loop_invariants_used();
+}
+
 // The assigns marker is an assignment, so symex reads its right-hand side. A
 // whole array read through a pointer is the one rvalue dereference refuses to
 // build (pointer-analysis/dereference.cpp), so carry an array target by

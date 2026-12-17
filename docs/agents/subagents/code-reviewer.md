@@ -167,6 +167,9 @@ coverage of the symex-side checks is thin. Look for:
   vacuous rather than verified
 - Simplifications or constant folding that discard a case
 - Any change to when a checker fires that no test pins
+- Validation on one solver only: the tests or runs the change reports ran under
+  Bitwuzla or Z3 but not both (e.g. "Z3 only"). Ask for the other run; a
+  verdict that differs between the two is an ESBMC bug
 - In operational-model, harness, and regression-test diffs: a widened or added
   __ESBMC_assume, which makes the test vacuous — it then passes for the wrong reason
 

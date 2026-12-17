@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+attempt to divide by zero
+^VERIFICATION FAILED$

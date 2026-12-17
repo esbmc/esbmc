@@ -1126,6 +1126,54 @@ BigInt ieee_floatt::to_integer() const
   return result;
 }
 
+ieee_floatt ieee_floatt::round_to_integral() const
+{
+  if (NaN_flag || infinity_flag || is_zero())
+    return *this;
+
+  const BigInt shift = BigInt(spec.f) - exponent;
+  if (shift <= 0)
+    return *this;
+
+  const BigInt divisor = power(2, shift);
+  BigInt magnitude = fraction / divisor;
+  const BigInt twice_rem = (fraction % divisor) * 2;
+  if (!twice_rem.is_zero())
+  {
+    bool away;
+    switch (rounding_mode)
+    {
+    case ROUND_TO_ZERO:
+      away = false;
+      break;
+    case ROUND_TO_PLUS_INF:
+      away = !sign_flag;
+      break;
+    case ROUND_TO_MINUS_INF:
+      away = sign_flag;
+      break;
+    case ROUND_TO_AWAY:
+      away = twice_rem >= divisor;
+      break;
+    case ROUND_TO_EVEN:
+      away =
+        twice_rem > divisor || (twice_rem == divisor && magnitude.is_odd());
+      break;
+    default:
+      assert(!"round_to_integral: not an IEEE rounding mode");
+      abort();
+    }
+    if (away)
+      ++magnitude;
+  }
+
+  ieee_floatt result(spec);
+  result.rounding_mode = rounding_mode;
+  result.from_integer(magnitude);
+  result.sign_flag = sign_flag;
+  return result;
+}
+
 void ieee_floatt::from_double(const double d)
 {
   spec.f = 52;

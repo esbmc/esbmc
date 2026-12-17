@@ -267,6 +267,11 @@ private:
   /// silent, leaving the report to the phase that does.
   void report_property_verdicts(smt_resultt res) const;
 
+  /// Kani's #[kani::should_panic] verdict (kani-driver
+  /// verification_outcome_from_properties): the harness holds when a panic is
+  /// reachable and no other assertion fails.
+  smt_resultt should_panic_result(smt_resultt res) const;
+
   /// Render the verdict table as coverage goals rather than properties.
   void report_coverage_goal_verdicts(
     const std::map<std::string, property_resultt> &verdicts) const;

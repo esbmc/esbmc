@@ -1,4 +1,6 @@
 #include <iostream> /* std::cout */
+#include <tuple>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <z3_conv.h>
 
 #define new_ast new_solver_ast<z3_smt_ast>
@@ -264,10 +266,19 @@ smt_astt z3_convt::overflow_arith(const expr2tc &expr)
   const expr2tc &op1 = *overflow.operand->get_sub_expr(0);
   const expr2tc &op2 = *overflow.operand->get_sub_expr(1);
 
+  // Before 4.8.15, Z3 folds bvsmul_no_overflow on numerals as if they were
+  // unsigned, so -3 * 5 overflows (Z3 commit 2551631, Z3 issue #5797).
+  static const bool z3_folds_smul_correctly = [] {
+    unsigned major, minor, build, revision;
+    Z3_get_version(&major, &minor, &build, &revision);
+    return std::tie(major, minor, build) >= std::make_tuple(4u, 8u, 15u);
+  }();
+
   // Z3's predicates avoid the generic check's double-width multiplier (#9222).
   if (
     int_encoding || !is_mul2t(overflow.operand) || !is_bv_type(op1) ||
-    op1->type != op2->type)
+    op1->type != op2->type ||
+    (is_signedbv_type(op1) && !z3_folds_smul_correctly))
     return smt_solver_baset::overflow_arith(expr);
 
   const z3::expr &a = to_solver_smt_ast<z3_smt_ast>(convert_ast(op1))->a;
@@ -441,6 +452,28 @@ smt_astt z3_convt::mk_bvneg(smt_astt a)
   return new_ast((-to_solver_smt_ast<z3_smt_ast>(a)->a), a->sort);
 }
 
+smt_astt z3_convt::mk_int_bitop(
+  smt_astt a,
+  smt_astt b,
+  z3::expr (*op)(const z3::expr &, const z3::expr &))
+{
+  // Two's complement on Int is exact while both operands fit in the width;
+  // beyond it the result is left unconstrained (an over-approximation).
+  constexpr unsigned width = 576;
+  const z3::expr &x = to_solver_smt_ast<z3_smt_ast>(a)->a;
+  const z3::expr &y = to_solver_smt_ast<z3_smt_ast>(b)->a;
+  z3::expr bound = z3_ctx.int_val(1);
+  for (unsigned i = 1; i < width; ++i)
+    bound = bound * 2;
+  bound = bound.simplify();
+  auto fits = [&](const z3::expr &e) { return e >= -bound && e < bound; };
+  z3::expr exact =
+    z3::bv2int(op(z3::int2bv(width, x), z3::int2bv(width, y)), true);
+  z3::expr unknown =
+    z3_ctx.int_const(mk_fresh_name("z3_convt::int_bitop").c_str());
+  return new_ast(z3::ite(fits(x) && fits(y), exact, unknown), mk_int_sort());
+}
+
 smt_astt z3_convt::mk_bvnot(smt_astt a)
 {
   assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -450,21 +483,8 @@ smt_astt z3_convt::mk_bvnot(smt_astt a)
 smt_astt z3_convt::mk_bvxor(smt_astt a, smt_astt b)
 {
   if (int_encoding)
-  {
-    assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
-    z3::expr a_expr = to_solver_smt_ast<z3_smt_ast>(a)->a;
-    z3::expr b_expr = to_solver_smt_ast<z3_smt_ast>(b)->a;
-    // Get the signedbv bit-width
-    size_t bit_width = signed_size_type2()->get_width();
-    // Convert integers to bit-vectors
-    z3::expr a_bv = z3::int2bv(bit_width, a_expr);
-    z3::expr b_bv = z3::int2bv(bit_width, b_expr);
-    // Perform bitwise XOR using the correct syntax
-    z3::expr xor_bv = a_bv ^ b_bv; // Equivalent to mk_bvxor
-    // Convert result back to integer
-    z3::expr int_xor = z3::bv2int(xor_bv, true); // 'true' = signed conversion
-    return new_ast(int_xor, mk_int_sort());
-  }
+    return mk_int_bitop(
+      a, b, [](const z3::expr &x, const z3::expr &y) { return x ^ y; });
   else
   {
     assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -480,21 +500,8 @@ smt_astt z3_convt::mk_bvxor(smt_astt a, smt_astt b)
 smt_astt z3_convt::mk_bvor(smt_astt a, smt_astt b)
 {
   if (int_encoding)
-  {
-    assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
-    z3::expr a_expr = to_solver_smt_ast<z3_smt_ast>(a)->a;
-    z3::expr b_expr = to_solver_smt_ast<z3_smt_ast>(b)->a;
-    // Get the signedbv bit-width
-    size_t bit_width = signed_size_type2()->get_width();
-    // Convert integers to bit-vectors
-    z3::expr a_bv = z3::int2bv(bit_width, a_expr);
-    z3::expr b_bv = z3::int2bv(bit_width, b_expr);
-    // Perform bitwise OR operation
-    z3::expr or_bv = a_bv | b_bv; // Equivalent to mk_bvor
-    // Convert result back to integer
-    z3::expr int_or = z3::bv2int(or_bv, true); // 'true' = signed conversion
-    return new_ast(int_or, mk_int_sort());
-  }
+    return mk_int_bitop(
+      a, b, [](const z3::expr &x, const z3::expr &y) { return x | y; });
   else
   {
     assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -510,21 +517,8 @@ smt_astt z3_convt::mk_bvor(smt_astt a, smt_astt b)
 smt_astt z3_convt::mk_bvand(smt_astt a, smt_astt b)
 {
   if (int_encoding)
-  {
-    assert(a->sort->id == SMT_SORT_INT && b->sort->id == SMT_SORT_INT);
-    z3::expr a_expr = to_solver_smt_ast<z3_smt_ast>(a)->a;
-    z3::expr b_expr = to_solver_smt_ast<z3_smt_ast>(b)->a;
-    // Get the signed bit-width
-    size_t bit_width = signed_size_type2()->get_width();
-    // Convert integers to bit-vectors
-    z3::expr a_bv = z3::int2bv(bit_width, a_expr);
-    z3::expr b_bv = z3::int2bv(bit_width, b_expr);
-    // Perform bitwise AND operation
-    z3::expr and_bv = a_bv & b_bv; // Equivalent to mk_bvand
-    // Convert result back to integer
-    z3::expr int_and = z3::bv2int(and_bv, true); // 'true' = signed conversion
-    return new_ast(int_and, mk_int_sort());
-  }
+    return mk_int_bitop(
+      a, b, [](const z3::expr &x, const z3::expr &y) { return x & y; });
   else
   {
     assert(a->sort->id != SMT_SORT_INT && a->sort->id != SMT_SORT_REAL);
@@ -1135,7 +1129,8 @@ smt_astt z3_convt::tuple_create(const expr2tc &structdef)
   // Populate tuple with members of that struct
   z3::expr_vector args(z3_ctx);
   for (std::size_t i = 0; i < member_types.size(); ++i)
-    args.push_back(to_solver_smt_ast<z3_smt_ast>(convert_ast(members[i]))->a);
+    args.push_back(
+      to_solver_smt_ast<z3_smt_ast>(ir_ieee_api->stored(members[i]))->a);
 
   // Create tuple itself, return to caller. This is a lump of data, we don't
   // need to bind it to a name or symbol.

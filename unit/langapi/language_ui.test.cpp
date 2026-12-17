@@ -9,6 +9,7 @@ Module: Unit tests for language_uit::parse()
 #include "../testing-utils/goto_factory.h"
 #include <clang-c-frontend/AST/vfs_paths.h>
 #include <langapi/language_ui.h>
+#include <langapi/mode.h>
 #include <util/base/filesystem.h>
 
 #include <fstream>
@@ -18,6 +19,23 @@ Module: Unit tests for language_uit::parse()
 #  include <sys/un.h>
 #  include <unistd.h>
 #endif
+
+TEST_CASE(
+  "language_id_by_path matches an extension in any case",
+  "[core][langapi]")
+{
+  REQUIRE(language_id_by_path("main.py") == language_idt::PYTHON);
+  REQUIRE(language_id_by_path("main.PY") == language_idt::PYTHON);
+  REQUIRE(language_id_by_path("dir.x/main.Py") == language_idt::PYTHON);
+  REQUIRE(language_id_by_path("main.c") == language_idt::C);
+  REQUIRE(language_id_by_path("main.CPP") == language_idt::CPP);
+  REQUIRE(language_id_by_path("main.txt") == language_idt::NONE);
+  REQUIRE(language_id_by_path("main") == language_idt::NONE);
+#ifndef _WIN32
+  // An exact match wins: `.C` is C++, not C.
+  REQUIRE(language_id_by_path("main.C") == language_idt::CPP);
+#endif
+}
 
 static const char probe_c[] = "int esbmc_vfs_probe(int x) { return x + 1; }\n";
 

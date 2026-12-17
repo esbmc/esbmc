@@ -25,7 +25,7 @@ int main ()
   do {
     cout << (*it).first << " => " << (*it).second << endl;
   } while ( mycomp((*it++).first, highest) );
-  assert(mycomp((*it++).first, highest));
+  assert(!mycomp(highest, highest));
   cout << endl;
 
   return 0;

@@ -4,10 +4,12 @@
 #include <solvers/smt/smt_ast.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_type.h>
+#include <initializer_list>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 class smt_solver_baset;
 
@@ -79,6 +81,11 @@ public:
   /** Integer-encoding path for ieee_fma (fused multiply-add). */
   smt_astt encode_ieee_fma(const expr2tc &expr);
 
+  /** Integer-encoding path for a floatbv-to-floatbv cast. Rounds a narrowing
+   *  cast (double to float) under --ir-ieee; returns nullptr for any other
+   *  cast, format or rounding mode, which then keeps the exact value. */
+  smt_astt encode_fp_narrowing(const typecast2t &cast);
+
   /** Encode ieee_rem2t (IEEE 754 remainder, C's remainder()). Exact, so no
    *  rounding, enclosure or flush; r is pinned as x - n*y through a fresh
    *  integer n nearest x/y, even on ties. */
@@ -96,6 +103,49 @@ public:
    *  Called from smt_solver_baset::convert_assign alongside
    *  propagate_interval. */
   void propagate_nan_pred(smt_astt lhs, smt_astt rhs);
+
+  /** `a`, the value of the float expression `expr`, with its NaN status
+   *  carried in the value as well: a NaN is ±nan_sentinel. A value read back
+   *  from a struct member or array element has no predicate of its own, so
+   *  its NaN predicate is taken from that value (#11955), and its sign from
+   *  the negative-zero sentinel that stored() writes (#11959). */
+  smt_astt carry_nan_in_value(const expr2tc &expr, smt_astt a);
+
+  /** `a` without the NaN carrying of carry_nan_in_value. */
+  smt_astt payload(smt_astt a) const;
+
+  /** The value of the float expression `e` for an operation whose result a
+   *  NaN operand already makes NaN, so without the wrapper added by
+   *  carry_nan_in_value. */
+  smt_astt arith_operand(const expr2tc &e);
+
+  /** The value of the float expression `e` as stored to a struct member or
+   *  array element: a -0.0 is the negative-zero sentinel there, which
+   *  carry_nan_in_value turns back into a zero with its sign when the value
+   *  is read (#11959). */
+  smt_astt stored(const expr2tc &e);
+
+  /** The rounding enclosure for `rounding_mode`; for a symbolic mode, the hull
+   *  of the round-up and round-down enclosures. */
+  std::pair<smt_astt, smt_astt> apply_enclosure(
+    smt_astt real_result,
+    smt_astt lo_r,
+    smt_astt hi_r,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode);
+
+  /** Give `a`, the value ite(cond, t, f), the NaN and negative-zero
+   *  predicates of the branch it takes. */
+  void merge_preds(smt_astt a, smt_astt cond, smt_astt t, smt_astt f);
+
+  /** Forget the wrappers made at context level `level` or above, whose ASTs
+   *  smt_solver_baset::pop_ctx() deletes. */
+  void pop_nan_payloads(unsigned level);
+
+  /** Replace the converted operands `args` of a float comparison `expr`
+   *  with their values without NaN carrying: apply_nan_cmp decides a NaN
+   *  operand. */
+  void uncarry_compared(const expr2tc &expr, std::vector<smt_astt> &args) const;
 
   /** Wrap a comparison result with IEEE NaN semantics.
    *  If either operand has a known NaN predicate, returns
@@ -122,6 +172,42 @@ public:
    *  negative-zero metadata is recorded for t. */
   smt_astt get_neg_zero_pred(smt_astt t) const;
 
+  /** True iff the real t stands for a negative value, -0.0 included. */
+  smt_astt is_negative(smt_astt t) const;
+
+  /** Record that a zero `result` of a unary operation on `operand` has the
+   *  operand's sign, or the opposite one if `flip`. */
+  void store_zero_sign(smt_astt result, smt_astt operand, bool flip);
+
+  /** Under round-to-nearest, `result` = a + b (a - b if `negate_b`) is the
+   *  operand whose half ulp the other is below. */
+  void assert_absorbed_sum(
+    smt_astt result,
+    smt_astt a,
+    smt_astt b,
+    bool negate_b,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode);
+
+  /** Rounding is monotone and an operand is representable, so adding a
+   *  non-negative value never lowers `result` = a + b (a - b if `negate_b`)
+   *  below the other operand, and a non-positive one never raises it. */
+  void assert_sum_monotone(
+    smt_astt result,
+    smt_astt a,
+    smt_astt b,
+    bool negate_b,
+    smt_astt guard);
+
+  /** Record on `result` the sign of an exact zero sum of addends whose signs
+   *  are `a_neg` and `b_neg` (IEEE 754-2019 6.3). */
+  void store_zero_sum_sign(
+    smt_astt result,
+    smt_astt exact,
+    smt_astt a_neg,
+    smt_astt b_neg,
+    const expr2tc &rounding_mode);
+
   /** Propagate a negative-zero predicate from rhs to lhs after an SSA
    *  assignment. Called from smt_solver_baset::convert_assign alongside
    *  propagate_interval and propagate_nan_pred.
@@ -145,6 +231,41 @@ public:
     smt_astt outer,
     smt_astt inner,
     smt_astt guard);
+
+  /** The value of an operation whose exact real result is `exact`: a fresh
+   *  real within the rounding enclosure of the subnormal-flushed `exact`, of
+   *  the same sign, and equal to it when it is zero, the value of one of
+   *  `operands` (negated or not), or an integer in the significand range;
+   *  past the overflow threshold, ±infinity or ±max_normal.
+   *  `exact_is_int` (may be nullptr) implies that `exact` is an integer.
+   *  `dyadic_sum` marks a sum or difference: when both operands are
+   *  multiples of 2^-10 and `exact` is small enough that its multiple of 2^-10
+   *  fits the significand, `exact` is representable, as for 0.5 + 1.
+   *  `pow2_scale` marks a product or quotient with a constant power of two:
+   *  scaling a double by 2^k only moves its exponent, so a result in the
+   *  normal range is representable.
+   *  `pos_inf`/`neg_inf` (may be nullptr) force an infinite result, for an
+   *  infinite operand, which the sentinel encoding does not carry into
+   *  `exact`. */
+  smt_astt round_to_format(
+    smt_astt exact,
+    smt_astt exact_is_int,
+    std::initializer_list<smt_astt> operands,
+    const floatbv_type2t &fbv_type,
+    const expr2tc &rounding_mode,
+    smt_astt pos_inf = nullptr,
+    smt_astt neg_inf = nullptr,
+    bool dyadic_sum = false,
+    bool pow2_scale = false);
+
+  /** True iff x > max_normal (positive infinity in the real-arithmetic
+   * encoding). */
+  smt_astt is_pos_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
+
+  /** Widen [lo, hi] to hold zero, which mk_subnormal_flush may produce, and
+   *  `result`, which overflow may move past the operand-derived bounds. */
+  std::pair<smt_astt, smt_astt>
+  widen_to_result(smt_astt lo, smt_astt hi, smt_astt result);
 
   /** Interval-lifted RNE enclosure helper.
    *  Input: exact real result and pre-computed interval endpoints [lo_r, hi_r].
@@ -192,9 +313,22 @@ private:
   std::unordered_map<const smt_ast *, ra_interval_t> ir_ra_interval_map;
 
   /** Map from AST pointer to its NaN predicate (a boolean SMT term that is
-   *  true iff the value is NaN).  Only populated for sqrt results where
-   *  the operand may be negative. */
+   *  true iff the value is NaN): for results that may be NaN, nondet floats,
+   *  and every float symbol, struct member and array element, whose
+   *  predicate comes from its value (carry_nan_in_value). */
   std::unordered_map<const smt_ast *, smt_astt> ir_ieee_nan_map;
+
+  /** Each wrapper made by carry_nan_in_value, mapped to the value it wraps
+   *  and the context level it was made at. */
+  std::unordered_map<smt_astt, std::pair<smt_astt, unsigned>> nan_payload;
+
+  /** 2 * inf sentinel + 1/3: above the infinity sentinel, which single and
+   *  double results saturate to, and not dyadic, unlike any float value. */
+  smt_astt nan_sentinel() const;
+
+  /** -(2 * inf sentinel + 2/3): stands for -0.0 in memory, and like
+   *  nan_sentinel unlike any float value. */
+  smt_astt neg_zero_sentinel() const;
 
   /** Map from AST pointer to its negative-zero predicate (a boolean SMT
    *  term that is true iff the value stands for IEEE 754 -0.0). Predicates
@@ -202,6 +336,7 @@ private:
    *  (smt_solver_baset::mk_subnormal_flush) and when a literal
    *  negative-zero float constant is converted
    *  (smt_solver_baset::convert_terminal's constant_floatbv_id case), and
+   *  when a struct member or array element is read (carry_nan_in_value), and
    *  may subsequently be propagated through assignments or wrapper terms;
    *  an absent entry means that no negative-zero metadata is recorded for
    *  the value.
@@ -228,9 +363,8 @@ private:
   /** Returns the max-normal threshold for the given float precision. */
   smt_astt get_max_normal_real(const floatbv_type2t &fbv_type) const;
 
-  /** True iff x > max_normal (positive infinity in the real-arithmetic
-   * encoding). */
-  smt_astt is_pos_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
+  /** Returns the min-normal threshold for the given float precision. */
+  smt_astt get_min_normal_real(const floatbv_type2t &fbv_type) const;
 
   /** True iff x < −max_normal (negative infinity in the real-arithmetic
    * encoding). */
@@ -239,17 +373,16 @@ private:
   /** True iff |x| > max_normal (either sign of infinity). */
   smt_astt is_inf_real(smt_astt x, const floatbv_type2t &fbv_type) const;
 
-  /** Dispatch the appropriate five-way rounding-mode enclosure. */
-  std::pair<smt_astt, smt_astt> apply_enclosure(
-    smt_astt real_result,
-    smt_astt lo_r,
-    smt_astt hi_r,
-    const floatbv_type2t &fbv_type,
-    const expr2tc &rounding_mode);
-
-  /** Widen [lo, hi] to [min(0,lo), max(0,hi)] so that the zero produced by
-   *  mk_subnormal_flush is always within the stored interval. */
-  std::pair<smt_astt, smt_astt> widen_for_flush(smt_astt lo, smt_astt hi);
+  /** `rounded`, or the overflow value of `exact` in format `to` under `rm`:
+   *  ±infinity, or ±max_normal for a directed mode toward zero. `to_pos_inf`
+   *  and `to_neg_inf` force an infinite result. */
+  smt_astt saturate(
+    smt_astt exact,
+    smt_astt rounded,
+    const floatbv_type2t &to,
+    const expr2tc &rm,
+    smt_astt to_pos_inf,
+    smt_astt to_neg_inf);
 };
 
 #endif /* SOLVERS_SMT_FP_IR_IEEE_CONV_H_ */

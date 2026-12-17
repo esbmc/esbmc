@@ -8,7 +8,7 @@
 /// irep2 symbol expressions.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -618,7 +618,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               exprt val;
               if (get_expr(func["arguments"][0], expr["argumentTypes"][0], val))
                 return true;
-              solidity_gen_typecast(ns, val, elem_type);
+              c_implicit_typecast(val, elem_type, ns);
               assign_elem.copy_to_operands(idx_expr, val);
             }
             convert_expression_to_code(assign_elem);
@@ -773,7 +773,7 @@ bool solidity_convertert::get_sol_builtin_ref(
 
             // push value must be byte-sized
             if (value_expr.type() != unsigned_char_type())
-              solidity_gen_typecast(ns, value_expr, unsigned_char_type());
+              c_implicit_typecast(value_expr, unsigned_char_type(), ns);
             mem.arguments().push_back(value_expr);
           }
           mem.arguments().push_back(pool_member);

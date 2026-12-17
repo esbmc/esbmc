@@ -36,7 +36,7 @@ The CWE ids appear in:
 
 ## Mapping table
 
-The mapping is implemented in `src/util/cwe_mapping.cpp` as a first-match-wins
+The mapping is implemented in `src/util/base/cwe_mapping.cpp` as a first-match-wins
 substring table ordered longest-substring-first.
 
 | ESBMC violation comment substring                            | CWE ids                                     |
@@ -67,7 +67,7 @@ substring table ordered longest-substring-first.
 | `data race on`                                               | 362, 366                                    |
 | `Deadlocked state`                                           | 833                                         |
 | `use of uninitialized variable`                              | 457                                         |
-| `unchecked return value`                                     | 252                                         |
+| `unchecked return value` _(`--unchecked-return-value-check`)_ | 252                                       |
 | `excessive allocation size`                                  | 789                                         |
 | `unreachable code reached`                                   | 617                                         |
 | `non-terminating execution`                                  | 835                                         |

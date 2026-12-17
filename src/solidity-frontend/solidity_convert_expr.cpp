@@ -7,7 +7,7 @@
 /// ESBMC's irep2 expression tree.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -1443,7 +1443,7 @@ bool solidity_convertert::get_call_expr(
 
           // Cast to uint256 if needed (e.g. string → uint256)
           if (single_arg.type() != target_type)
-            solidity_gen_typecast(ns, single_arg, target_type);
+            c_implicit_typecast(single_arg, target_type, ns);
 
           call.arguments().push_back(single_arg);
           found_arg = true;
@@ -1554,7 +1554,7 @@ bool solidity_convertert::get_call_expr(
         &to_struct_type(t).components().at(i);
       typet elem_type = c->type();
 
-      solidity_gen_typecast(ns, init, elem_type);
+      c_implicit_typecast(init, elem_type, ns);
       inits.operands().at(i) = init;
     }
 
@@ -2020,7 +2020,7 @@ bool solidity_convertert::get_index_access_expr(
     {
       // Nested mapping access: m[k1][k2] — base is itself an IndexAccess
       // The inner access was already resolved; just index into the result.
-      solidity_gen_typecast(ns, pos, unsignedbv_typet(256));
+      c_implicit_typecast(pos, unsignedbv_typet(256), ns);
       xor_fold_key_to_64bit(pos);
       new_expr = index_exprt(array, pos, t);
     }
@@ -2360,7 +2360,7 @@ bool solidity_convertert::get_new_object_expr(
 
     // do assignment
     exprt _assign = side_effect_exprt("assign", lhs.type());
-    solidity_gen_typecast(ns, rhs, lhs.type());
+    c_implicit_typecast(rhs, lhs.type(), ns);
     _assign.operands().push_back(lhs);
     _assign.operands().push_back(rhs);
 
@@ -2777,7 +2777,7 @@ bool solidity_convertert::get_binary_operator_expr(
               rhs_json["components"][i]["typeDescriptions"],
               val))
             return true;
-          solidity_gen_typecast(ns, val, elem_type);
+          c_implicit_typecast(val, elem_type, ns);
           exprt idx = constant_exprt(
             integer2binary(i, bv_width(unsignedbv_typet(256))),
             std::to_string(i),
@@ -2832,7 +2832,7 @@ bool solidity_convertert::get_binary_operator_expr(
       acpy_call.arguments().push_back(rhs);
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
-      solidity_gen_typecast(ns, acpy_call, lt);
+      c_implicit_typecast(acpy_call, lt, ns);
 
       rhs = acpy_call;
     }
@@ -2872,7 +2872,7 @@ bool solidity_convertert::get_binary_operator_expr(
       acpy_call.arguments().push_back(rhs);
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
-      solidity_gen_typecast(ns, acpy_call, lt);
+      c_implicit_typecast(acpy_call, lt, ns);
 
       rhs = acpy_call;
       // fall through to do assignment
@@ -2889,7 +2889,7 @@ bool solidity_convertert::get_binary_operator_expr(
       const nlohmann::json lit_type = callee_arg_json["typeDescriptions"];
       if (get_expr(callee_arg_json, lit_type, size_expr))
         return true;
-      solidity_gen_typecast(ns, size_expr, unsignedbv_typet(256));
+      c_implicit_typecast(size_expr, unsignedbv_typet(256), ns);
 
       std::string len_id = lhs.identifier().as_string() + "_dynarray_len";
       const symbolt *len_sym = ns.lookup(len_id);
@@ -2929,7 +2929,7 @@ bool solidity_convertert::get_binary_operator_expr(
       acpy_call.arguments().push_back(rhs);
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
-      solidity_gen_typecast(ns, acpy_call, lt);
+      c_implicit_typecast(acpy_call, lt, ns);
 
       rhs = acpy_call;
     }
@@ -3464,7 +3464,7 @@ bool solidity_convertert::get_cast_expr(
   {
   case SolidityGrammar::ImplicitCastTypeT::LValueToRValue:
   {
-    solidity_gen_typecast(ns, expr, type);
+    c_implicit_typecast(expr, type, ns);
     break;
   }
   case SolidityGrammar::ImplicitCastTypeT::FunctionToPointerDecay:

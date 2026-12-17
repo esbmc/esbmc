@@ -150,9 +150,6 @@ protected:
   /// array element reached through a pointer (issue #5224).
   void collect_lhs_symbols(const expr2tc &expr, function_summaryt &out) const;
 
-  void add_modified_var(loopst &loop, const expr2tc &expr);
-  void add_unmodified_var(loopst &loop, const expr2tc &expr);
-
   void add_loop_var(loopst &loop, const expr2tc &expr, bool is_modified);
 
 public:

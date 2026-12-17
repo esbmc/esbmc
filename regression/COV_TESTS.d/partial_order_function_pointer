@@ -1,0 +1,7 @@
+regression/esbmc-unix/partial_order_function_pointer
+regression/esbmc-unix/partial_order_function_pointer_fail
+regression/esbmc-unix/partial_order_function_pointer_callback
+regression/esbmc-unix/partial_order_function_pointer_callback_fail
+regression/esbmc-unix/partial_order_race_function_pointer
+regression/esbmc-unix/partial_order_race_function_pointer_fail
+regression/esbmc-unix/partial_order_reject_function_pointer_lock

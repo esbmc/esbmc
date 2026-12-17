@@ -91,6 +91,18 @@ static bool accesses_atomic_object(const expr2tc &access, const namespacet &ns)
   return atomic;
 }
 
+bool call_runs_body(const expr2tc &code, const namespacet &ns)
+{
+  const code_function_call2t &call = to_code_function_call2t(code);
+  if (!is_symbol2t(call.function))
+    return true;
+  // k-induction calls __ESBMC_havoc_object, which has no symbol when the
+  // library that declares it is not linked (--no-library, a build without the
+  // 32-bit library).
+  const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
+  return callee && !callee->get_value().is_nil();
+}
+
 void rw_sett::compute(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
@@ -149,8 +161,9 @@ void rw_sett::compute(const expr2tc &expr)
     // function. If not, we need to check these args.
     if (is_symbol2t(code.function))
     {
-      const symbolt *symbol = ns.lookup(to_symbol2t(code.function).thename);
-      if (symbol->get_value().is_nil() || symbol->name == "__VERIFIER_assert")
+      if (
+        !call_runs_body(expr, ns) ||
+        to_symbol2t(code.function).thename == "c:@F@__VERIFIER_assert")
         for (const expr2tc &arg : code.operands)
         {
           if (is_address_of2t(arg))

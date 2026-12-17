@@ -1,0 +1,10 @@
+CORE
+main.py
+--goto-functions-only
+FUNCTION_CALL:\s+return_value\$___python_char_isalpha\$\d+=__python_char_isalpha\(\(signed int\)c\)
+FUNCTION_CALL:\s+return_value\$___python_char_isdigit\$\d+=__python_char_isdigit\(\(signed int\)c\)
+FUNCTION_CALL:\s+return_value\$___python_char_islower\$\d+=__python_char_islower\(\(signed int\)c\)
+FUNCTION_CALL:\s+return_value\$___python_char_upper\$\d+=__python_char_upper\(\(signed int\)c\)
+FUNCTION_CALL:\s+return_value\$___python_char_lower\$\d+=__python_char_lower\(\(signed int\)c\)
+FUNCTION_CALL:\s+return_value\$_isspace\$\d+=isspace\(\(signed int\)c\)
+ASSERT \(signed int\)\(\(unsigned char\)c\) < 128

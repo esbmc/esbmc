@@ -102,7 +102,7 @@ class _ResolverCallbacksDeps:
 
 def _read_ast_from_file(filename: str) -> ast.Module:
     """Read and parse a Python source file into an AST module."""
-    with open(filename, "r", encoding="utf-8") as source:
+    with open(filename, "rb") as source:
         return ast.parse(source.read())
 
 
@@ -175,7 +175,7 @@ def _emit_model_jsons(
         if import_resolver.is_imported_model(module_name) and module_name != "typing":
             continue
 
-        with open(python_file, encoding="utf-8") as model:
+        with open(python_file, "rb") as model:
             model_tree = ast.parse(model.read())
             generate_ast_json_fn(model_tree, filename, None, output_dir)
 

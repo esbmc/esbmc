@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  argument of integer logarithm must be positive
+^VERIFICATION FAILED$

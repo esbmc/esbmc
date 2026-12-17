@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::main\n\s+assertion failed: a\.compare_exchange_weak\(3, 4, Ordering::SeqCst, Ordering::Relaxed\)\.is_ok\(\)$
+^VERIFICATION FAILED$

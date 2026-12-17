@@ -273,6 +273,8 @@ public:
   /// set is per object, so a read after `p` was reassigned would resolve
   /// against the new set.
   bool has_usable_constant(const valuet &entry) const;
+  /// Each arm of an `if` checked as the value itself.
+  bool is_usable_value(const expr2tc &value) const;
   bool all_l2_symbols_current(const expr2tc &expr) const;
 
   void get_ident_name(expr2tc &symbol) const override;

@@ -1,0 +1,4 @@
+regression/ir-ra/ra-neg-zero-through-memory
+regression/ir-ra/ra-neg-zero-through-memory-fail
+regression/ir-ra/ra-neg-zero-if-merge-lost-sign
+regression/ir-ra/ra-neg-zero-ternary-order-lost-sign

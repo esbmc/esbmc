@@ -131,7 +131,7 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_constant_fixedbv2t(expr) && expr->type->get_width() > 64)
     return true;
 
-  // Byte ops over an aggregate. convert_byte_extract() asserts outright on an
+  // Byte ops over an aggregate. convert_byte_extract() reads an
   // array source, and over a struct the simplifier reasons about members while
   // conversion reasons about a flat bitvector -- the two disagree on shapes
   // this check cannot arbitrate. The pipeline lowers aggregates before

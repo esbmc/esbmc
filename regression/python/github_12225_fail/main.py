@@ -1,0 +1,1 @@
+assert "é".upper() == "é"

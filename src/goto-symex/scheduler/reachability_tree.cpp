@@ -992,6 +992,9 @@ goto_symext::symex_resultt reachability_treet::generate_schedule_formula()
 
 goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
 {
+  // Above zero when an earlier run on this context, such as the previous k of
+  // --incremental-bmc, minted heap objects.
+  const unsigned first_dynamic = get_cur_state().get_dynamic_counter();
   // Targets only grow, so the passes end.
   for (;;)
   {
@@ -1005,7 +1008,10 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
     {
       ex_state.switch_to_thread(tid);
       if (tid == 0)
+      {
         ex_state.record_heap_initial_writes();
+        ex_state.clear_cancel_request(0);
+      }
       while (ex_state.can_execution_continue())
         ex_state.symex_step(*this);
     }
@@ -1019,7 +1025,7 @@ goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()
       abort();
     }
     // Each pass must give a heap object the name its targets record.
-    execution_statet::reset_dynamic_counter();
+    execution_statet::reset_dynamic_counter(first_dynamic);
     setup_for_new_explore();
   }
 

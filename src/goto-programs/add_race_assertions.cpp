@@ -526,16 +526,6 @@ compute_always_atomic_functions(const goto_functionst &goto_functions)
   return always_atomic;
 }
 
-// Whether a call runs a function body at this instruction; rw_sett uses the
-// same test to read a body-less callee's arguments at the call site.
-static bool call_runs_body(const expr2tc &code, const namespacet &ns)
-{
-  const code_function_call2t &call = to_code_function_call2t(code);
-  if (!is_symbol2t(call.function))
-    return true;
-  return !ns.lookup(to_symbol2t(call.function).thename)->get_value().is_nil();
-}
-
 static bool has_write(const rw_sett &rw_set)
 {
   return std::any_of(

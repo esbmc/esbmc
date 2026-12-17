@@ -2,12 +2,11 @@
  * check on the program it builds. */
 #include <pthread.h>
 int x;
+pthread_key_t k;
 void *t(void *arg)
 {
-  pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
-  pthread_mutex_lock(&m);
+  pthread_key_create(&k, 0);
   x = 1;
-  pthread_mutex_unlock(&m);
   return 0;
 }
 int main()

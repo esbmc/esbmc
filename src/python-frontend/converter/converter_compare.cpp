@@ -124,10 +124,13 @@ exprt python_converter::compare_constants_internal(
     return binary2integer(e.value().as_string(), false);
   };
 
+  auto is_char_int = [](const exprt &e) {
+    const type2tc t = migrate_type(e.type());
+    return is_unsignedbv_type(t) || is_signedbv_type(t);
+  };
+
   // Single character comparisons
-  if (
-    (lhs.type().is_unsignedbv() || lhs.type().is_signedbv()) &&
-    (rhs.type().is_unsignedbv() || rhs.type().is_signedbv()))
+  if (is_char_int(lhs) && is_char_int(rhs))
   {
     const BigInt l = char_value(lhs);
     const BigInt r = char_value(rhs);
@@ -158,9 +161,7 @@ exprt python_converter::compare_constants_internal(
   }
 
   // Mixed character vs array comparisons
-  if (
-    (lhs.type().is_unsignedbv() || lhs.type().is_signedbv()) &&
-    rhs.type().is_array())
+  if (is_char_int(lhs) && rhs.type().is_array())
   {
     const exprt::operandst &rhs_ops = rhs.operands();
     if (rhs_ops.size() == 1)
@@ -173,9 +174,7 @@ exprt python_converter::compare_constants_internal(
                                          : nil_exprt();
   }
 
-  if (
-    lhs.type().is_array() &&
-    (rhs.type().is_unsignedbv() || rhs.type().is_signedbv()))
+  if (lhs.type().is_array() && is_char_int(rhs))
   {
     const exprt::operandst &lhs_ops = lhs.operands();
     if (lhs_ops.size() == 1)
@@ -213,8 +212,7 @@ exprt python_converter::handle_indexed_comparison_internal(
     return nil_exprt();
 
   const exprt &index = lhs.operands()[1];
-  BigInt idx =
-    binary2integer(index.value().as_string(), index.type().is_signedbv());
+  BigInt idx = python_expr::constant_int_value(index);
 
   std::string rhs_str = string_handler_.extract_string_from_array_operands(rhs);
 
@@ -467,13 +465,22 @@ exprt python_converter::handle_string_comparison(
   if (!mismatch_result.is_nil())
     return mismatch_result;
 
-  // At this point, both operands should be strings (arrays of char)
+  // At this point, both operands should be strings (arrays of char).
+  // strcmp stops at a fixed-size array's NUL, such as a literal's, but not
+  // when both NUL positions are symbolic, as in a slice of str(n) (#10395).
+  std::string compare = "c:@F@__python_str_cmp";
   if (resolved_lhs.type().is_array())
+  {
     resolved_lhs = string_handler_.get_array_base_address(resolved_lhs);
+    compare = "c:@F@strcmp";
+  }
   if (resolved_rhs.type().is_array())
+  {
     resolved_rhs = string_handler_.get_array_base_address(resolved_rhs);
+    compare = "c:@F@strcmp";
+  }
 
-  symbolt *strncmp_symbol = symbol_table_.find_symbol("c:@F@strcmp");
+  symbolt *strncmp_symbol = symbol_table_.find_symbol(compare);
   if (!strncmp_symbol)
     throw std::runtime_error(
       "strcmp function not found in symbol table for string comparison");
@@ -599,6 +606,11 @@ exprt python_converter::none_flag_of_attribute(const exprt &operand) const
   const member_exprt &member = to_member_expr(*read);
   const std::string attr = member.get_component_name().as_string();
   if (!none_flagged_attributes_.count(attr))
+    return nil_exprt();
+  // The set is keyed by name, and a class copy may keep `attr` Optional.
+  const typet &owner = ns.follow(member.struct_op().type());
+  if (
+    !owner.is_struct() || !to_struct_type(owner).has_component(attr + "$none"))
     return nil_exprt();
   return member_exprt(member.struct_op(), attr + "$none", bool_type());
 }
@@ -875,33 +887,44 @@ static bool has_starred(const nlohmann::json &elts)
   });
 }
 
-/// The list and element index that a top-level `x, y = list` binds to
-/// @p name when no other statement binds it, or {"", -1}.
-static std::pair<std::string, long long>
-unpacked_element(const nlohmann::json &module, const std::string &name)
+/// The list and element index that an `x, y = list` under @p node binds to
+/// @p name when no other statement binds it, or {"", -1}. Function and class
+/// definitions (kinds ending in "Def") are skipped: their names are scoped
+/// separately.
+static std::pair<std::string, long long> unpacked_element(
+  const nlohmann::json &module,
+  const nlohmann::json &node,
+  const std::string &name)
 {
-  for (const auto &stmt : module["body"])
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (kind.ends_with("Def"))
+    return {"", -1};
+  if (kind == "Assign" && node["value"].value("_type", "") == "Name")
   {
-    if (
-      stmt.value("_type", "") != "Assign" ||
-      stmt["value"].value("_type", "") != "Name")
-      continue;
-    const std::string list = stmt["value"]["id"].get<std::string>();
-    if (!unpacks_name(stmt, list) || has_starred(stmt["targets"][0]["elts"]))
-      continue;
-    const nlohmann::json &elts = stmt["targets"][0]["elts"];
-    const bool bound_here_only = json_utils::count_name_bindings(stmt, name) ==
-                                 json_utils::count_name_bindings(module, name);
-    for (std::size_t i = 0; bound_here_only && i < elts.size(); ++i)
-      if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
-        return {list, static_cast<long long>(i)};
+    const std::string list = node["value"]["id"].get<std::string>();
+    if (unpacks_name(node, list))
+    {
+      const nlohmann::json &elts = node["targets"][0]["elts"];
+      const bool bound_here_only =
+        json_utils::count_name_bindings(node, name) ==
+        json_utils::count_name_bindings(module, name);
+      for (std::size_t i = 0;
+           bound_here_only && !has_starred(elts) && i < elts.size();
+           ++i)
+        if (elts[i].value("_type", "") == "Name" && elts[i]["id"] == name)
+          return {list, static_cast<long long>(i)};
+    }
   }
+  for (const auto &child : node)
+    if (child.is_structured())
+      if (auto found = unpacked_element(module, child, name); found.second >= 0)
+        return found;
   return {"", -1};
 }
 
 /// "list[i]" when @p node reads element i of a module-level list literal whose
 /// elements are never replaced: `list[i]` with a constant i, or a name bound
-/// only by a top-level `x, y = list`. "" otherwise.
+/// only by one `x, y = list`. "" otherwise.
 static std::string
 list_element_read(const nlohmann::json &module, const nlohmann::json &node)
 {
@@ -915,7 +938,8 @@ list_element_read(const nlohmann::json &module, const nlohmann::json &node)
       node["value"]["id"].get<std::string>(),
       node["slice"]["value"].get<long long>()};
   else if (node.value("_type", "") == "Name")
-    element = unpacked_element(module, node["id"].get<std::string>());
+    element =
+      unpacked_element(module, module["body"], node["id"].get<std::string>());
   const auto &[list, index] = element;
   const nlohmann::json *value =
     list.empty() ? nullptr : json_utils::top_level_value(module, list);
