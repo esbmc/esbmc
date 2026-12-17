@@ -156,7 +156,10 @@ enum class rust_opt : uint32_t
   transmute = 80,
   // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
   // as the float. A NaN's bits are any NaN pattern.
-  float_bits = 82
+  float_bits = 82,
+  // lhs and rhs, pointers to one type, exchange pointees; args[0] is a local of
+  // that type. The pointees must not overlap.
+  swap_nonoverlapping = 83
 };
 
 template <typename T>
