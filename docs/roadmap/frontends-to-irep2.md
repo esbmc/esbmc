@@ -6765,3 +6765,17 @@ added to `string_method_handler.cpp`, `string_handler.cpp` and `python_math.cpp`
 (int-to-float promotion of a constant RHS), `converter_compare.cpp` (folded constant index) and
 `string_handler.cpp::constant_to_string`. Same type ids; a nil type decodes unsigned as before. No
 `binary2integer(..., ...is_signedbv())` site remains under `src/python-frontend`.
+
+## 203. The numpy scalar type tests read the IREP2 type (2026-12-17)
+
+The seven `type().is_floatbv()`, `is_bool()`, `is_signedbv()` and `is_unsignedbv()` tests left in
+`numpy_call_expr.cpp` (absolute/fabs, a bool element, a float target, the `mean` cast, the overflow-check operand, and
+the two `size_expr` tests for `np.full`-style and shape arguments) now call `is_floatbv_type`, `is_bool_type` and
+`is_bv_type` on `python_expr::scalar_probe_type`, as entries 193 to 202 do. A nil type probes as `empty` and fails every
+test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 54 `regression/python` tests that mention numpy is identical
+before and after (apart from `__file__` temporary-directory names); those 54 and the 1065 unit tests pass. Inverting
+each site in turn changes the verdict of no existing test. Only the `absolute`/`fabs` float test is pinned, by the new
+`irep2_numpy_float_abs{,_fail}` (inverting it makes ESBMC segfault and both fail). The other six rest on equivalence, not
+on a pinning test. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
