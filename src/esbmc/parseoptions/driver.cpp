@@ -1002,7 +1002,7 @@ int esbmc_parseoptionst::doit()
 
   // Create and preprocess a GOTO program
   if (get_goto_program(options, goto_functions))
-    return 6;
+    return goto_program_output_done ? 0 : 6;
 
   // Output claims about this program
   // (Fedor: should be moved to the output method perhaps)

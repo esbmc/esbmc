@@ -228,6 +228,10 @@ protected:
   // coverage mode
   bool is_coverage;
 
+  /// get_goto_program stopped because an output-only option such as
+  /// --goto2c or --output-goto did its job, not because of an error.
+  bool goto_program_output_done = false;
+
 private:
   bool resolve_color_option() const;
   void close_file(FILE *f)
