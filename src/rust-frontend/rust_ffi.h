@@ -153,7 +153,10 @@ enum class rust_opt : uint32_t
   ref_checked = 79,
   // lhs, plain integer data, reinterpreted as the destination's type of the
   // same size: its bytes in memory order (little-endian), regrouped.
-  transmute = 80
+  transmute = 80,
+  // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
+  // as the float. A NaN's bits are any NaN pattern.
+  float_bits = 82
 };
 
 template <typename T>
