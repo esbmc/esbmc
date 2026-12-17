@@ -1109,9 +1109,11 @@ smt_astt ir_ieee_convt::encode_ieee_mul(const expr2tc &expr)
       ctx->mk_or(is_inf_real(side1, fbv_type), is_inf_real(side2, fbv_type)),
       ctx->mk_not(operand_is_zero));
     smt_astt negative = ctx->mk_xor(is_negative(side1), is_negative(side2));
+    // An integer product within the significand range is representable even
+    // when a factor is not an integer, e.g. 4 * 1.5.
     smt_astt flushed = round_to_format(
       real_result,
-      ctx->mk_and(ctx->mk_isint(side1), ctx->mk_isint(side2)),
+      ctx->mk_isint(real_result),
       {side1, side2},
       fbv_type,
       rounding_mode,

@@ -83,15 +83,16 @@ def _same_constant(a, b):
     return type(a.value) is type(b.value) and a.value == b.value
 
 
-def _reaches_init_unseen(module, forward):
+def _reaches_init_unseen(module, forwarding_funcs):
     """Whether `module` can run an `__init__` other than through a construction
-    by class name or `forward`: `type(...)`, `__class__` or another `.__init__`."""
+    by class name or one of `forwarding_funcs`: `type(...)`, `__class__` or
+    another `.__init__`."""
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id in ("type", "__class__"):
             return True
-        if isinstance(node,
-                      ast.Attribute) and (node.attr == "__class__" or
-                                          (node.attr == "__init__" and node is not forward.func)):
+        if isinstance(node, ast.Attribute) and (node.attr == "__class__" or
+                                                (node.attr == "__init__"
+                                                 and node not in forwarding_funcs)):
             return True
     return False
 
@@ -153,40 +154,72 @@ def _family(module, child):
     return base, base_init, child_init, forwards[0], child_keys, base_keys
 
 
-def _other_subclasses(module, family_names, child):
-    return any(
-        isinstance(n, ast.ClassDef) and n is not child and any(
-            isinstance(b, ast.Name) and b.id in family_names for b in n.bases)
-        for n in ast.walk(module))
+def _missing(keys, present):
+    return {k: v for k, v in keys.items() if k not in present}
+
+
+def _forward_base_keys(forward, base_keys):
+    forward.keywords = [
+        ast.keyword(arg=key, value=ast.Name(id=key, ctx=ast.Load())) for key in base_keys
+    ]
+
+
+def _subclasses(module, base):
+    return [
+        n for n in ast.walk(module) if isinstance(n, ast.ClassDef) and any(
+            isinstance(b, ast.Name) and b.id == base.name for b in n.bases)
+    ]
+
+
+def _allowed_loads(members):
+    """The reads of a base name that the rewrite leaves valid: each subclass's base
+    list and `Base.__init__` forwarding call."""
+    allowed = {id(child.bases[0]) for child, _ in members}
+    for _, family in members:
+        if isinstance(family[3].func.value, ast.Name):
+            allowed.add(id(family[3].func.value))
+    return allowed
+
+
+def _rewritable_keys(module, found, members, bind_counts):
+    """The keys each of `members` takes after the rewrite of `found`'s base, or
+    None when the module breaks what the rewrite assumes."""
+    base, base_keys = found[0], found[5]
+    names = {base.name, *(child.name for child, _ in members)}
+    forwarding_funcs = [family[3].func for _, family in members]
+    if (any(bind_counts[name] != 1 for name in names)
+            or _reaches_init_unseen(module, forwarding_funcs)):
+        return None
+    calls = _constructions(module, names, _allowed_loads(members))
+    if calls is None or not _passes_only(calls[base.name], base_keys.keys()):
+        return None
+    merged = [{**family[4], **_missing(base_keys, family[4])} for _, family in members]
+    if any(not _passes_only(calls[child.name], keys.keys())
+           for (child, _), keys in zip(members, merged)):
+        return None
+    return merged
 
 
 def forward_init_kwargs(module):
-    """Rewrite each subclass that forwards its **kwargs to its base's `__init__`."""
+    """Rewrite a base and the subclasses that forward their **kwargs to its `__init__`."""
     if any(
             isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
             for n in ast.walk(module)):
         return
     bind_counts = Counter(name for node in ast.walk(module) for name in _bound_names(node))
-    for child in list(_class_defs(module).values()):
-        found = _family(module, child)
-        if found is None:
+    done = set()
+    for first in list(_class_defs(module).values()):
+        found = _family(module, first)
+        if found is None or found[0].name in done:
             continue
-        base, base_init, child_init, forward, child_keys, base_keys = found
-        names = {base.name, child.name}
-        if (any(bind_counts[name] != 1 for name in names)
-                or _other_subclasses(module, names, child)
-                or _reaches_init_unseen(module, forward)):
+        done.add(found[0].name)
+        members = [(child, _family(module, child)) for child in _subclasses(module, found[0])]
+        if any(family is None or _subclasses(module, child) for child, family in members):
             continue
-        allowed = {id(child.bases[0])}
-        if isinstance(forward.func.value, ast.Name):
-            allowed.add(id(forward.func.value))
-        calls = _constructions(module, names, allowed)
-        merged = {**child_keys, **{k: v for k, v in base_keys.items() if k not in child_keys}}
-        if (calls is None or not _passes_only(calls[base.name], base_keys.keys())
-                or not _passes_only(calls[child.name], merged.keys())):
+        merged = _rewritable_keys(module, found, members, bind_counts)
+        if merged is None:
             continue
-        forward.keywords = [
-            ast.keyword(arg=key, value=ast.Name(id=key, ctx=ast.Load())) for key in base_keys
-        ]
-        read_kwargs_gets_as_parameters(base_init, base_keys)
-        read_kwargs_gets_as_parameters(child_init, {k: copy.deepcopy(v) for k, v in merged.items()})
+        read_kwargs_gets_as_parameters(found[1], found[5])
+        for (_, family), keys in zip(members, merged):
+            _forward_base_keys(family[3], found[5])
+            read_kwargs_gets_as_parameters(family[2], copy.deepcopy(keys))

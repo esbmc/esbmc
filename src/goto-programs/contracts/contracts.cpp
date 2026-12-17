@@ -5311,10 +5311,35 @@ static void collect_clause_globals(
     [&ns, &out](const expr2tc &op) { collect_clause_globals(op, ns, out); });
 }
 
+/// Whether [a, a+na) and [b, b+nb) share no byte, for two pointers into one
+/// object. Both extents fit the object, as the lowered is_fresh asserts, so the
+/// comparison is made without an addition that could wrap.
+static expr2tc byte_ranges_disjoint(
+  const expr2tc &a,
+  const expr2tc &na,
+  const expr2tc &b,
+  const expr2tc &nb)
+{
+  auto offset = [](const expr2tc &p) {
+    return typecast2tc(
+      size_type2(),
+      pointer_offset2tc(get_int_type(config.ansi_c.address_width), p));
+  };
+  auto ends_before =
+    [&](const expr2tc &x, const expr2tc &nx, const expr2tc &y) {
+      return and2tc(
+        lessthanequal2tc(offset(x), offset(y)),
+        lessthanequal2tc(
+          typecast2tc(size_type2(), nx),
+          sub2tc(size_type2(), offset(y), offset(x))));
+    };
+  return or2tc(ends_before(a, na, b), ends_before(b, nb, a));
+}
+
 static std::vector<expr2tc> is_fresh_separations(
   const code_type2t &params,
   const std::vector<expr2tc> &actual_args,
-  const std::set<size_t> &fresh_params,
+  const std::map<size_t, expr2tc> &fresh_params,
   const std::vector<expr2tc> &fresh_others,
   const std::vector<expr2tc> &clause_globals,
   const std::vector<expr2tc> &relief)
@@ -5345,7 +5370,7 @@ static std::vector<expr2tc> is_fresh_separations(
     separate_from_globals(fresh_others[a]);
   }
 
-  for (size_t i : fresh_params)
+  for (const auto &[i, size] : fresh_params)
   {
     if (i >= actual_args.size())
       continue;
@@ -5360,6 +5385,13 @@ static std::vector<expr2tc> is_fresh_separations(
         continue;
 
       expr2tc separate = not2tc(same_object2tc(actual_args[i], actual_args[j]));
+      // Two fresh extents within one object, such as two rows of an array,
+      // are as separate as the harness's two objects.
+      if (fresh_params.count(j))
+        separate = or2tc(
+          separate,
+          byte_ranges_disjoint(
+            actual_args[i], size, actual_args[j], fresh_params.at(j)));
       // A parameter that is fresh only under a condition owes the separation
       // only where the clause needs that freshness (#12148).
       obligations.push_back(or2tc(relief[j], separate));
@@ -5393,7 +5425,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
 
   const code_type2t &params = to_code_type(func_type);
 
-  std::set<size_t> fresh_params;
+  std::map<size_t, expr2tc> fresh_params;
   std::vector<expr2tc> fresh_others;
   std::vector<is_fresh_mapping_t> req_is_fresh;
   // Temps of the is_fresh calls on a parameter that the clause asks for only
@@ -5440,7 +5472,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
       asserted_unconditionally(requires_clause, to_symbol2t(call->ret).thename))
     {
       if (fresh_param != params.arguments.size())
-        fresh_params.insert(fresh_param);
+        fresh_params.emplace(fresh_param, size);
       else
         // A global, `s->p`, `*out`: the enforce harness allocates that lvalue
         // on its own just as it does a bare parameter, so the separation has

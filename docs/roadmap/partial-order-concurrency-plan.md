@@ -6,9 +6,11 @@ item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
+thread arguments that point into a pointer's target, as `&p[i]`,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
+locks on a mutex in a heap object,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 races through pointers to global arrays and structs and on an element
 whose index is read through a pointer,
@@ -233,6 +235,19 @@ scope check rejected for it, 7 enter scope (Z3 4.8.12, `--unwind 3
 --no-unwinding-assertions`, the wrapper's options, 60 s) and get the
 expected verdict in at most 2.5 s; the default times out on 6 of them. The
 other 2, `twostage_3`, stop at a mutex that is not a variable.
+
+A mutex may be a heap object, or lie at a constant offset in one, as a
+`malloc` through a `void *` wrapper allocates it: a lock names the heap
+object and the offset its pointer's value set gives, and the object's
+liveness is shared, so a `free` in main after the joins is not a use after
+free (`partial_order_heap_mutex*`, `partial_order_deadlock_heap_mutex*`).
+Of the 9 runs in sv-benchmarks `eb5dbd4` that stopped at such a mutex
+(Bitwuzla, `--unwind 3 --no-unwinding-assertions`, 60 s), `twostage_3`
+`unreach-call` and `twostage_3-race` `no-data-race` are now FALSE, as
+expected, in under 5 s and 18 s, and the default times out on both;
+`twostage_3` `no-data-race` times out in both modes. The 6
+`per-thread-array-join-counter*` runs still stop: their mutex array has a
+size that is not a constant.
 
 ### Phase 2 — properties (3–4 weeks)
 
@@ -902,6 +917,15 @@ symex reads its value set: a heap object main allocates becomes an event
 object, as a global pointer's does, and any target but null, a global or a
 shared local stops the run (`partial_order_thread_arg_heap*`,
 `partial_order_reject_thread_arg_heap_*`).
+The argument may also be the address of an element or field of a pointer's
+target, as `&p[i]` or `&p->f`; symex checks the pointer's targets in the same
+way (`partial_order_thread_arg_heap_{element,member}*`,
+`partial_order_race_thread_arg_heap_element*`,
+`partial_order_reject_thread_arg_local_element`). Of the 19 sv-benchmarks
+`eb5dbd4` runs the scope check rejected for this, 8 enter scope; with Z3 all
+8 verdicts are right, and the default times out at 60 s on 5. Bitwuzla stops
+with "SMT solver failed" on `per-thread-array-init-race`, an equality over
+the constant array `calloc` writes.
 
 Done, item 4, fifth part: a heap object that threads share may be freed.
 Symex runs main, and so its free, before the threads, so the operational
