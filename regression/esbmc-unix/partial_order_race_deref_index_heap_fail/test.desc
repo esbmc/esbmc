@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check --force-malloc-success
+^VERIFICATION FAILED$
+R/W data race on c:@a
