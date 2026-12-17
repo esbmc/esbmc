@@ -7,6 +7,7 @@
 #include <cstdint> /* SIZE_MAX */
 #include <cstring>
 #include "char_traits.h"
+#include "iterator_tags.h"
 /* Deliberately no <algorithm>: <string> includes this header, so pulling
  * <algorithm> in here would make std::for_each and friends visible to every
  * translation unit that includes <string>. Programs that define their own
@@ -33,6 +34,80 @@ struct dependent
 };
 } // namespace __sv_detail
 
+/* [string.view.iterators]: dereferencing an iterator outside the view it came
+ * from is undefined even when the address is inside the viewed object (a
+ * substr() of a longer string, or end()), so the iterator carries the bounds
+ * of its view. The implicit conversion keeps code that treats it as a pointer,
+ * as libstdc++'s const CharT * iterator allows, compiling. */
+template <class CharT>
+class __sv_iterator
+{
+  const CharT *p;
+  const CharT *first;
+  const CharT *last;
+
+public:
+  typedef random_access_iterator_tag iterator_category;
+  typedef CharT value_type;
+  typedef ptrdiff_t difference_type;
+  typedef const CharT *pointer;
+  typedef const CharT &reference;
+
+  __sv_iterator() : p(nullptr), first(nullptr), last(nullptr) {}
+  __sv_iterator(const CharT *p, const CharT *first, const CharT *last)
+    : p(p), first(first), last(last)
+  {
+  }
+
+  operator const CharT *() const { return p; }
+
+  const CharT &operator*() const
+  {
+    check();
+    return *p;
+  }
+  const CharT *operator->() const
+  {
+    check();
+    return p;
+  }
+  const CharT &operator[](ptrdiff_t n) const { return *(*this + n); }
+
+  __sv_iterator &operator++() { ++p; return *this; }
+  __sv_iterator operator++(int) { __sv_iterator t = *this; ++p; return t; }
+  __sv_iterator &operator--() { --p; return *this; }
+  __sv_iterator operator--(int) { __sv_iterator t = *this; --p; return t; }
+  __sv_iterator &operator+=(ptrdiff_t n) { p += n; return *this; }
+  __sv_iterator &operator-=(ptrdiff_t n) { p -= n; return *this; }
+  __sv_iterator operator+(ptrdiff_t n) const
+  {
+    return __sv_iterator(p + n, first, last);
+  }
+  __sv_iterator operator-(ptrdiff_t n) const
+  {
+    return __sv_iterator(p - n, first, last);
+  }
+  friend __sv_iterator operator+(ptrdiff_t n, const __sv_iterator &i)
+  {
+    return i + n;
+  }
+  ptrdiff_t operator-(const __sv_iterator &o) const { return p - o.p; }
+
+  bool operator==(const __sv_iterator &o) const { return p == o.p; }
+  bool operator!=(const __sv_iterator &o) const { return p != o.p; }
+  bool operator<(const __sv_iterator &o) const { return p < o.p; }
+  bool operator<=(const __sv_iterator &o) const { return p <= o.p; }
+  bool operator>(const __sv_iterator &o) const { return p > o.p; }
+  bool operator>=(const __sv_iterator &o) const { return p >= o.p; }
+
+private:
+  void check() const
+  {
+    __ESBMC_assert(
+      p >= first && p < last, "Dereference of an invalid string_view iterator");
+  }
+};
+
 /* [string.view.template]: string_view is basic_string_view<char>, not a class
  * of its own. Code that names the template -- boost's lexical_cast and fmt both
  * specialise on it -- did not compile while only the char instantiation
@@ -51,7 +126,7 @@ public:
   using const_pointer = const value_type *;
   using reference = value_type &;
   using const_reference = const value_type &;
-  using const_iterator = const_pointer;
+  using const_iterator = __sv_iterator<CharT>;
   using iterator = const_iterator;
   using size_type = size_t;
   using difference_type = ptrdiff_t;
@@ -72,10 +147,16 @@ public:
   }
 
   // Iterators
-  OM_CONSTEXPR const_iterator begin() const noexcept { return str; }
-  OM_CONSTEXPR const_iterator cbegin() const noexcept { return str; }
-  OM_CONSTEXPR const_iterator end() const noexcept { return str + len; }
-  OM_CONSTEXPR const_iterator cend() const noexcept { return str + len; }
+  const_iterator begin() const noexcept
+  {
+    return const_iterator(str, str, str + len);
+  }
+  const_iterator cbegin() const noexcept { return begin(); }
+  const_iterator end() const noexcept
+  {
+    return const_iterator(str + len, str, str + len);
+  }
+  const_iterator cend() const noexcept { return end(); }
 
   // Capacity
   OM_CONSTEXPR size_t size() const noexcept { return len; }
