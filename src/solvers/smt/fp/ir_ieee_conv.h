@@ -241,6 +241,9 @@ public:
    *  `dyadic_sum` marks a sum or difference: when both operands are
    *  multiples of 2^-10 and `exact` is small enough that its multiple of 2^-10
    *  fits the significand, `exact` is representable, as for 0.5 + 1.
+   *  `pow2_scale` marks a product or quotient with a constant power of two:
+   *  scaling a double by 2^k only moves its exponent, so a result in the
+   *  normal range is representable.
    *  `pos_inf`/`neg_inf` (may be nullptr) force an infinite result, for an
    *  infinite operand, which the sentinel encoding does not carry into
    *  `exact`. */
@@ -252,7 +255,8 @@ public:
     const expr2tc &rounding_mode,
     smt_astt pos_inf = nullptr,
     smt_astt neg_inf = nullptr,
-    bool dyadic_sum = false);
+    bool dyadic_sum = false,
+    bool pow2_scale = false);
 
   /** True iff x > max_normal (positive infinity in the real-arithmetic
    * encoding). */
@@ -358,6 +362,9 @@ private:
 
   /** Returns the max-normal threshold for the given float precision. */
   smt_astt get_max_normal_real(const floatbv_type2t &fbv_type) const;
+
+  /** Returns the min-normal threshold for the given float precision. */
+  smt_astt get_min_normal_real(const floatbv_type2t &fbv_type) const;
 
   /** True iff x < −max_normal (negative infinity in the real-arithmetic
    * encoding). */
