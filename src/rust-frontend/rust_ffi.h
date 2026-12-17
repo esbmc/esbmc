@@ -143,7 +143,10 @@ enum class rust_opt : uint32_t
   // The trailing zero bits of lhs, an integer; cttz_nonzero asserts lhs is not
   // zero.
   cttz = 75,
-  cttz_nonzero = 76
+  cttz_nonzero = 76,
+  // lhs, a float, as the unsigned integer of its width, or lhs, that integer,
+  // as the float. A NaN's bits are any NaN pattern.
+  float_bits = 78
 };
 
 template <typename T>

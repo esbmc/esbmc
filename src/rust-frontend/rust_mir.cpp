@@ -131,6 +131,19 @@ expr2tc valid_char(const expr2tc &value)
       lessthan2tc(value, bound(0xD800)), greaterthan2tc(value, bound(0xDFFF))));
 }
 
+// A NaN's bit pattern: the unsigned integer of a float's width, ignoring the
+// sign bit, exceeds the infinity's.
+expr2tc nan_pattern(const expr2tc &bits)
+{
+  const unsigned width = bits->type->get_width();
+  const BigInt sign = BigInt::power2(width - 1);
+  const BigInt infinity =
+    width == 32 ? BigInt(0x7F800000) : BigInt(0x7FF) * BigInt::power2(52);
+  return greaterthan2tc(
+    bitand2tc(bits->type, bits, constant_int2tc(bits->type, sign - BigInt(1))),
+    constant_int2tc(bits->type, infinity));
+}
+
 // The leading zero bits of an integer's bit pattern as a u32: w - 1 - i for
 // the highest set bit i, w for zero.
 expr2tc leading_zeros(const expr2tc &operand, rust_typet kind)
@@ -404,6 +417,7 @@ private:
     const expr2tc &size,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
+  void float_bits(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void fill(
     const expr2tc &pointer,
@@ -1320,6 +1334,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_bytes:
     write_bytes(object);
     return;
+  case rust_opt::float_bits:
+    float_bits(object);
+    return;
   case rust_opt::copy_nonoverlapping:
     unmodelled(object, "copy_nonoverlapping");
     return;
@@ -1908,6 +1925,34 @@ void convertert::fill(
 
 // `ptr::write_bytes(pointer, byte, count)` of an integer type: each element
 // is the byte repeated across its width.
+// A NaN's bits are not fixed by the SMT float sort, so to_bits of a NaN is a
+// nondet value constrained to a NaN pattern. Any other float is bitcast, and
+// from_bits is a bitcast.
+void convertert::float_bits(const rust_statementt &object)
+{
+  const auto [dst, dst_type] = place(object.dst);
+  const auto [source, source_kind] = operand(object.lhs);
+  const auto loc = location(object.line);
+  if (
+    !is_scalar(source_kind) ||
+    dst->type->get_width() != source->type->get_width())
+    invalid("malformed float bits");
+  if (is_floatbv_type(source->type) && is_unsignedbv_type(dst->type))
+  {
+    const expr2tc nan = isnan2tc(source);
+    body.push_back(code_assign2tc(
+      dst,
+      if2tc(
+        dst->type, nan, gen_nondet(dst->type), bitcast2tc(dst->type, source)),
+      loc));
+    body.push_back(code_assume2tc(or2tc(not2tc(nan), nan_pattern(dst)), loc));
+  }
+  else if (is_unsignedbv_type(source->type) && is_floatbv_type(dst->type))
+    body.push_back(code_assign2tc(dst, bitcast2tc(dst->type, source), loc));
+  else
+    invalid("malformed float bits");
+}
+
 void convertert::write_bytes(const rust_statementt &object)
 {
   validate_slice(object.operands);
