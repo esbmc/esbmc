@@ -19,6 +19,7 @@ limitations.
 | `f32`, `f64` locals, constants, `esbmc::any_f32()`/`any_f64()`, `+ - * /`, unary `-`, comparisons, `as` between floats and integers | `floatbv_type2t` (23/8, 52/11), `constant_floatbv2t` from the IEEE encoding, `ieee_add2t`/`ieee_sub2t`/`ieee_mul2t`/`ieee_div2t` and int/float `typecast2t` with a constant round-to-nearest-even mode, `neg2t`; float to int is `if2t`(`isnan2t` → 0, `<= MIN` → MIN, `>= 2^w` → MAX, else `typecast2t`) | supported | `float_*` | Rust has no rounding-mode control, so the mode is the constant 0, not `__ESBMC_rounding_mode`; `equality2t` and the orderings are IEEE comparisons (NaN unordered, `-0 == 0`, `float_nan_fail`); the saturation bounds are powers of two, exact in both formats; the backend always truncates a float-to-int `typecast2t`, whatever its rounding field |
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
 | float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
+| `transmute` between plain integer data of equal size (integers, and arrays, tuples and structs of integers with no padding: `[u8; 4]` as `u32`, `u32` as `[u16; 2]`, `u8` as `i8`), and core's `to_{le,be,ne}_bytes` and `from_{le,be,ne}_bytes` built on it | `Op::Transmute`: the source's bytes are `typecast2t` to `u8` of `lshr2t` (little-endian, as the x86_64 host), regrouped by `shl2t`/`bitor2t` into the destination's integers, which `constant_array2t` and `constant_struct2t` collect | supported | `transmute_bytes_*`, `unsupported_transmute_padding` | the driver admits a pair only when both types hold nothing but integers, their layout size equals the sum of the integer sizes (no padding bytes to read) and neither has a niche; `bool`, `char`, floats (a NaN's bits do not survive the SMT float sort), enums, references and padded structs stay rejected as `transmute in the crate` |
 | `f32::to_bits`, `f64::to_bits`, `from_bits` (`transmute` between a float and the unsigned integer of its width) and the core methods built on them (`is_sign_negative`, `is_sign_positive`, `is_normal`, `is_subnormal`, `classify`, `%` on floats through `is_normal`) | `rust_opt::float_bits`: `from_bits` is `bitcast2t`; `to_bits` is `if2t(isnan(x), nondet, bitcast2t(x))` followed by `code_assume2t(!isnan(x) \|\| (bits & 0x7FFF..) > 0x7F80..)` | supported (this PR) | `float_bits_*`, `vec_macro_float_pass` | a NaN's bits are not fixed by the SMT float sort, so `to_bits` of a NaN is any NaN pattern (sign and payload free), which contains the bits of every hardware NaN; every read of a NaN is independent, so `x.is_sign_negative() == (x.to_bits() >> 31 == 1)` can fail spuriously for a NaN, and `from_bits(b).to_bits() == b` for a NaN `b`; no spurious pass |
 | float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
@@ -2225,3 +2226,59 @@ by diagnostic: `unsupported Rust call` 51 (float `sin`/`cos`/`exp`/`log` 18,
 `expression` 12, `constant` 10 (extern and thread-local statics), `unsafe
 call` 7, `unsize coercion` 6, `transmute in the crate` 6, polymorphic
 recursion 2.
+
+## Byte-level transmute increment
+
+`transmute` between plain integer data of equal size lowers to a new
+`rust_opt::transmute`: `bytes_of` splits the source into `u8` values
+(`typecast2t(u8, lshr2t(bits, 8*i))`, arrays by `index2t`, structs and tuples
+by `member2t`), `from_bytes` regroups them for the destination
+(`bitor2t`/`shl2t` of zero-extended bytes, `constant_array2t` or
+`constant_struct2t`). This admits core's `to_{le,be,ne}_bytes` and
+`from_{le,be,ne}_bytes` and the crate's own `transmute::<[u8; 4], u32>`. No
+irep2 change. `plain_bytes` in `driver.rs` admits only integers, arrays,
+tuples and non-SIMD structs of them whose layout size equals the sum of the
+integer sizes and which have no niche. Previously every such transmute in the
+crate was rejected and core's byte conversions stopped at `unsupported Rust
+expression`. `unsupported_unsafe_transmute` now pins `u8` to `bool`
+(`u8` to `i8` verifies, `transmute_bytes_pass`).
+
+- Fixtures: 6 new (`transmute_bytes_{pass,endian_fail,nondet_fail,sign_fail,struct_fail}`,
+  `unsupported_transmute_padding`), 1 changed (`unsupported_unsafe_transmute`).
+  529/529 Rust fixtures pass under Z3 (master: 523/523). Bitwuzla not run:
+  its build downloads CaDiCaL from GitHub, which this environment's proxy
+  refuses (HTTP 403), so the two-solver gate is open.
+- GOTO (`transmute_bytes_nondet_fail`, `u16` as `[u8; 2]`):
+  `b={ (unsigned char)(0 | ((unsigned char)((unsigned char)(_3 >> 0))) << 0),
+  (unsigned char)(0 | ((unsigned char)((unsigned char)(_3 >> 8))) << 0) }`;
+  the bounds and `assertion failed` claims are present.
+- Native oracle: 5/5 agree (passing fixture: 15005 runs, 8-bit exhaustive
+  plus boundary and 10000 random; each `_fail` replays ESBMC's inputs and
+  panics at the same line). Kani 0.68.0: 5/5 agree (SUCCESSFUL, and FAILED at
+  the same line on the four `_fail` fixtures).
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): reversing the byte
+  order in `from_bytes` fails `transmute_bytes_pass`.
+- Complexity gate: no function over the threshold added (`bytes_of` 10,
+  `from_bytes` 12). Coverage unmeasured (no `-DENABLE_COVERAGE=On` build).
+
+Kani suite (`oracle/adapt_kani.py`, Kani `4343409`, 791 harnesses, 317
+dropped), Z3, 30 s, 4 at a time; master `92d1ce2cc` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 208 (26.3%) | 210 (26.5%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 12 (1.5%) | 12 (1.5%) |
+| rejected by the frontend | 126 (15.9%) | 124 (15.7%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gain: `Transmute/bytes_to_u32`, `Transmute/arr_to_struct`. Master's 126
+frontend rejections by first diagnostic: `unsupported Rust call` 51 (`String`
+and `Vec` constructors, `str::from_utf8`, `Path`, `f32`/`f64` math without an
+exact result 18, `mem::size_of_val`), `local type` 28 (`Box<dyn FnOnce>` 4,
+`Box<dyn Error/Write/Send>` 3, `Rc`/`Arc<Mutex<dyn>>`, `u128` niche enums,
+coroutines), `expression` 12 (`powi`/`powf`, `NonNull` in alloc), `constant`
+10 (extern and thread-local statics), `unsafe call` 7, `unsize coercion` 6,
+`transmute in the crate` 6 (now 4), polymorphic recursion 2, `fn` pointer
+comparison 2. Next candidates: `Box<dyn FnOnce>` (needs an unsized move out of
+the box), `String`/`&str` construction.
