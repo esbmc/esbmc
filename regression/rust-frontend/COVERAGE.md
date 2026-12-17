@@ -70,8 +70,8 @@ limitations.
 | `&dyn Sub` to `&dyn Super` upcasts (and `&mut`, chains) on crate-local traits | `dyn_upcast` statement: `constant_struct2t` of the target dyn type built from `member2t` of the source's `data` and `vtable`; the tag is the position of the concrete type in one list shared by all dyn types, so it is unchanged, and the program-closing step adds `(Super, C)` for every `(Sub, C)` coercion, transitively, so Super's dispatchers cover every value an upcast can produce | supported (this PR) | `dyn_upcast_pass`, `dyn_upcast_fail`, `dyn_upcast_mut_fail`, `dyn_upcast_chain_pass` | tags were per (dyn type, concrete type) pair and are now per concrete type, which changes no verdict (all 356 fixtures pass); the Box form is the next row |
 | `*const dyn Trait`/`*mut dyn Trait` from `*const T` (unsize coercion), `*const dyn Sub` to `*const dyn Super` upcasts, `*const dyn T` as `*mut dyn T`, and calls through `&*p` in `unsafe` | the reference unsize and `dyn_upcast` statements, applied to raw pointers (same `{data, tag}` struct as a reference); a `PtrToPtr` between equal `dyn` pointer types is an assignment | supported (this PR) | `raw_dyn_*`, `unsupported_raw_dyn_as_ref` | a raw `dyn` pointer is read only through `(*p).m()` in `unsafe`, whose `&*p` reborrow is a checked dereference (`raw_dyn_dangling_fail`: `accessed expired variable pointer`); `<*const dyn T>::as_ref` stays `unsupported Rust unsafe call`; the dispatch tag survives the cast (`raw_dyn_dispatch_fail`, `raw_dyn_upcast_fail` read SUCCESSFUL otherwise) |
 | `Box<dyn Sub>` to `Box<dyn Super>` upcasts (and dropping `+ Send`/`+ Sync`) on crate-local traits | the box's pointer is upcast as a reference is (`dyn_upcast`) | supported (this PR) | `box_dyn_upcast_*` | the tag names the concrete type, so an upcast keeps it; the super trait's dispatchers must cover every type coerced to the sub trait |
-| `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is rejected (its call moves an unsized value, `unsupported_dyn_fn_once`); a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
-| `dyn` of core/std traits other than `Fn`/`FnMut` (`&dyn Debug`, `dyn FnOnce`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_fn_once`, `unsupported_dyn_core_trait`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
+| `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is the next row; a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
+| `dyn` of core/std traits other than `Fn`/`FnMut`/`FnOnce` (`&dyn Debug`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_core_trait`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
 | function pointers: `fn(A) -> R` locals, parameters, results, struct fields and array elements; fn items (crate-local, generic instances, core fns with exported MIR) coerced to `fn`; calls through a `fn` pointer; fn items and `fn` pointers passed as `F: Fn`/`FnMut`/`FnOnce` (rustc's `FnPtrShim`) | a `fn` pointer is `pointer_type2t` to a `code_type2t` with empty parameter names; a fn item is the zero-sized unit scalar; `ReifyFnPointer` is `typecast2t(address_of2t(function symbol))`, typed against the callee's signature; a call through a pointer is `code_function_call2t` on `dereference2t` of it, and symex calls each function in its value set; a Fn-trait call on a fn item calls the item, and on a `fn` pointer calls through it (dereferenced when the receiver is `&fn`), with the argument tuple untupled | supported | `fn_pointer_*`, `fn_item_as_closure_*` | safe Rust has no null or dangling `fn` pointer and no nondet one, so every call has a lowered target; symex disables the k-induction inductive step at a call through a pointer; `#[track_caller]` fns reify to a `ReifyShim` and are rejected, as are tuple-struct and variant constructors coerced to `fn`; a core fn reached through a pointer reports the line of the coercion, not of the call (natively such a panic reports a core line) |
 | closures coerced to `fn`, `fn` pointer comparisons (`==`, `<`), `fn` pointer constants (`const F: fn()`), calls through a pointer to a diverging fn | none | rejected | `unsupported_closure_fn_pointer`, `unsupported_ctor_fn_pointer`, `unsupported_fn_pointer_compare`, `unsupported_fn_pointer_constant`, `unsupported_diverging_fn_pointer` | `unsupported Rust closure coerced to a fn pointer` / `fn pointer comparison` / `constant` / `diverging call`; Rust does not specify whether two pointers to one fn compare equal or whether pointers to distinct fns differ (identical bodies may be merged), so no answer is sound |
 | tuple-struct and enum-variant constructors used as `Fn`/`FnMut`/`FnOnce` values (`opt.map(Some)`, `.map(Wrapper)`, `apply(E::B, x)`), local or from core | a Fn-trait call on the constructor's fn item (rustc's `FnPtrShim`) is an `Aggregate` statement into the destination: the variant index of the constructor (`variant_index_with_ctor_id`) and the untupled arguments, as for a direct `Some(x)`; core exports no MIR for a constructor | supported (#12215) | `ctor_fn_value_*` | the variant index is what `ctor_fn_value_variant_fail` pins (variant 0 for every constructor reads SUCCESSFUL); a constructor coerced to a `fn` pointer stays rejected (`unsupported_ctor_fn_pointer`) |
@@ -124,7 +124,7 @@ limitations.
 | `size_of_val` and `align_of_val` (`min_align_of_val`) of a sized, slice or `str` pointee, and `typed_swap_nonoverlapping` (`mem::swap`, `mem::replace` is core's `read`/`write`) | the size and alignment are constants from rustc's layout; a slice or `str` size is the `Length` of the fat pointer times the element size as an unchecked multiply (`code_assert2t` of no `usize` overflow); `typed_swap_nonoverlapping` asserts `!same_object(x, y) \|\| x + size <= y \|\| y + size <= x`, then moves `*x` through a scratch local of the pointee type with three dereference assignments, so symex checks null, dangling, bounds and alignment | supported (PR vrs/mem-intrinsics-size-of-val-swap) | `size_of_val_*`, `align_of_val_fail`, `mem_swap_*`, `unsafe_mem_swap_*`, `unsafe_size_of_val_overflow_fail` | `size_of_val` of a `dyn` pointee stays `unsupported Rust call` (needs a vtable). The slice size is flagged only when `len * size` overflows `usize`, not when it exceeds `isize::MAX` (the intrinsic's documented limit). A zero-sized pointee swaps nothing. `mem::swap` of two `&mut` is safe Rust, so the overlap assert is reachable only through raw pointers (`unsafe_mem_swap_alias_fail`) |
 | `slice::from_raw_parts` and `from_raw_parts_mut` called from the crate's `unsafe` code | core's body (its `assert_unsafe_precondition!` asserts alignment, non-null and size), preceded by a `code_expression2t` of `*data` and `data[len - 1]` (`dereference2t`, `add2t`, `sub2t`) under `len != 0`, so symex checks null, dangling and out-of-bounds before the slice is formed | supported | `unsafe_slice_from_raw_parts_*` | core's precondition does not check that the range lies in one object: without the dereferences a length past the array reads SUCCESSFUL (`_len_fail`); a zero-sized element or `len == 0` makes no access; a constant or integer-cast pointer is still rejected |
 | structs, tuples and enum payloads whose fields have different alignments (esbmc#12227) | explicit padding members (`anon_pad#N`, `u8[n]`, the name the C frontend uses) between fields and after the last one, so each field offset and the element stride are multiples of the field's alignment and `type_byte_size` equals the C layout; a struct value is built by `padded_value`, which zero-fills the padding; a transmute skips it | supported (PR #12312) | `struct_padding_*` | before this, `&s[1]` for `s: [(u8, u32); 2]` sat at offset 5 and a valid read failed `Incorrect alignment` (a false failure, never a false pass). Without the padding `struct_padding_pass` reads FAILED and `struct_padding_value_fail` reports the alignment failure instead of its assertion (checked by mutation). `struct_padding_misaligned_fail` pins that a genuinely misaligned `u32` read is still reported. Fields stay in declaration order, so for a struct that rustc reorders (`{u8, u32, u8}`: rustc 8 bytes) ESBMC's size is larger (12); `size_of` constants come from rustc, so `Box::new`, `alloc` and `Vec` sizes and ESBMC's element stride can differ for such a struct (a false out-of-bounds, not a false pass). An enum is still its discriminant and every payload side by side (not rustc's size) |
-| `Box<dyn FnOnce(..) -> R>` of closures and fn items: coercion, call by value, drop | in progress: the call frees the box after calling the concrete `call_once` through the dispatcher | in progress (this PR) | `box_dyn_fn_once_*` | the call consumes the box: no later drop of the contents or the allocation |
+| `Box<dyn FnOnce(..) -> R>` of closures and fn items (and `&fn item`) without drop glue: coercion, call by value, drop | alloc's `Box<F>::call_once` MIR (`_8 = transmute(box) as *const F`; `call_once(move *_8, args)`; `Box::drop`, a `free` of the data pointer). The unsized operand `move *p` is passed as the fat pointer `p`; the dispatcher takes it as `*const dyn` and switches on the tag as for `Fn`, calling each concrete `call_once` with the value read through the data pointer (`dereference2t`), or for a closure whose kind is `Fn`/`FnMut` (rustc's `ClosureOnceShim`) its body on the pointer, or for a fn item the item | supported | `box_dyn_fn_once_*` | the call consumes the box and the box is freed after it, so `--memory-leak-check` passes after a call and still reports a forgotten box; a closure or box with drop glue is rejected at the coercion (`unsupported_box_dyn_fn_once_drop_glue`); `&dyn FnOnce` cannot be called, and `Box<Box<dyn FnOnce>>` is rejected as an unsize coercion |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -2497,3 +2497,70 @@ raw `dyn`), `expression` 8, `transmute in the crate` 4, `unsafe call` 3,
 Next candidate: `<*const T>::as_ref`/`as_mut` for `dyn` and slice pointees
 (unlocks the four `FatPointers/trait*` harnesses).
 
+## `Box<dyn FnOnce>` increment
+
+`Box<dyn FnOnce(A..) -> R>` of closures and fn items (also `Box::new(&item)`)
+can be coerced, called and dropped. Driver change only (`driver.rs`: `dyn_trait`
+admits `FnOnce`; the call site passes the fat pointer of a by-value `dyn`
+operand; the dispatcher accepts a by-value `dyn` receiver); no FFI, C++ or
+irep2 change. rustc infers a closure's kind from the expected type, so a
+closure written inside `Box::new(..)` is `FnOnce` and is called by value; a
+closure bound first is `Fn` or `FnMut` and goes through `ClosureOnceShim`
+(`box_dyn_fn_once_shim_*`, `box_dyn_fn_once_mutate_*`).
+
+- Fixtures: 17 new (`box_dyn_fn_once_{pass,fail,item_pass,item_fail,ref_pass,
+  ref_fail,overflow_fail,move_pass,mutate_pass,mutate_fail,shim_pass,shim_fail,
+  generic_pass,leak_pass,leak_fail,drop_pass}`, `unsupported_box_dyn_fn_once_drop_glue`),
+  1 removed (`unsupported_dyn_fn_once`, now supported). 646/646 Rust fixtures
+  pass under Z3. Bitwuzla was not run: its CaDiCaL download returns 403 here.
+- GOTO (`box_dyn_fn_once_pass`): `IF _1.vtable == 0 THEN GOTO 1; IF _1.vtable
+  == 1 THEN GOTO 2` in `<dyn FnOnce(u8) -> u8 as FnOnce<(u8,)>>::call_once`,
+  each case `_4=(closure*)_1.data; _0=main::{closure#0}(*_4, _2.0)`; in
+  `<Box<dyn FnOnce(u8) -> u8> as FnOnce<(u8,)>>::call_once`:
+  `_8=_3.0.pointer.pointer; _0=<dyn FnOnce..>::call_once(_8, args); _4=&_3;
+  FREE(_4->0.pointer.pointer.data)`. For a `Fn`/`FnMut` closure the case calls
+  `main::{closure#0}(_3, _2.0)` with the pointer.
+- Native oracle: 16/16 verdict fixtures agree (exhaustive for the 8-bit
+  nondets; each `_fail` panics at ESBMC's line with its message;
+  `box_dyn_fn_once_leak_fail` leaks under LeakSanitizer). Kani 0.68.0: 13 agree,
+  `_leak_fail` is not given to it (no leak check); `box_dyn_fn_once_item_{pass,fail}` get no
+  verdict (2) because Kani's own compiler panics on a `Box<dyn FnOnce>` of a bare fn
+  item (checked on a minimal Kani harness: not an ESBMC disagreement).
+- Mutation (copies of `driver.rs`, rebuilt, restored): disabling the
+  `ClosureOnceShim` arm fails the four `mutate_*`/`shim_*` fixtures; reversing
+  the dispatcher's switch targets fails `box_dyn_fn_once_pass` and
+  `box_dyn_fn_once_item_pass`; passing the data pointer instead of the value
+  fails 10 fixtures.
+
+Kani suite (`oracle/adapt_kani.py` adaptation, Kani checkout of 2026-12-17: 791
+harnesses, 317 dropped), Z3, 30 s, 3 GB, 4 at a time, master `c39cd95ba` against
+this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 223 (28.2%) | 225 (28.4%) |
+| verdict differs | 5 (0.6%) | 5 (0.6%) |
+| resource-limited | 5 (0.6%) | 5 (0.6%) |
+| other (unwinding does not stop) | 8 (1.0%) | 8 (1.0%) |
+| rejected by the frontend | 117 (14.8%) | 115 (14.5%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+New matches: `DynTrait/{boxed_closure,dyn_fn_once}`. The other two harnesses that
+stopped at `Box<dyn FnOnce>` stay rejected: `Drop/drop_after_move_closure_call`
+(a closure with drop glue) and `DynTrait/nested_closures` (`Box<Box<dyn
+FnOnce>>`). Master's 115 remaining frontend rejections, by the construct the
+diagnostic stops at: local types 34 (`Box<dyn Error/Write/Any>`, `Arc`/`Rc`
+of `Mutex`/`dyn`, `Option` of a niche enum 4, `&mut dyn Iterator` 2, `MaybeUninit<U>`,
+async blocks, ...), std float methods (`exp`, `log`, `sin`, `cos`, `powf`,
+`powi`) 21, calls into alloc and `String`/`Vec` 14, constants 11 (thread locals,
+foreign items, extern statics), `unsafe` calls 7 (`as_ref` of unsized
+pointers 4, `mem::zeroed`, `copy_nonoverlapping` with `mem::uninitialized`), unsize
+coercions 4, `transmute` in the crate 4, `fn` pointer comparison 2, polymorphic
+recursion 2, expressions 4-6, slice comparison 3. Float transcendental methods
+have no exactly specified result and stay rejected. Next candidates: `Option`
+of niche enums (4 harnesses), `mem::zeroed` for plain types, `Box<Box<dyn
+FnOnce>>`.
+
+Environment of this run: Z3 only (Bitwuzla's CaDiCaL download is refused),
+LLVM 18, Kani 0.68.0 installed and used, coverage unmeasured (no C++ line
+changed).
