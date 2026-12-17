@@ -525,6 +525,11 @@ percent_f_operand(const nlohmann::json &value, const typet &type)
   return std::nullopt;
 }
 
+bool is_percent_base(char conversion)
+{
+  return conversion == 'x' || conversion == 'X' || conversion == 'o';
+}
+
 // The f-string part for one %s/%d/%i/%f/%c/%r conversion of `value`;
 // `precision` is that of a `%.<digits>f`, or -1 when the spec has none.
 // `list_type` is the type of a list, whose %r is its repr.
@@ -546,7 +551,8 @@ std::optional<nlohmann::json> formatted_part(
       return std::nullopt;
     value = *operand;
   }
-  else if (conversion == 'd' || conversion == 'i')
+  else if (
+    conversion == 'd' || conversion == 'i' || is_percent_base(conversion))
   {
     if (!percent_d_accepts(type))
       return std::nullopt;
@@ -655,16 +661,19 @@ std::optional<nlohmann::json> formatted_percent_part(
 {
   if (
     field.has_width &&
-    ((field.conversion != 'd' && field.conversion != 'i') ||
+    ((field.conversion != 'd' && field.conversion != 'i' &&
+      !is_percent_base(field.conversion)) ||
      field.precision >= 0 || field.width >= max_percent_field))
     return std::nullopt;
   auto part =
     formatted_part(field.conversion, value, type, field.precision, list_type);
-  if (part && field.width > 0)
+  if (part && (field.width > 0 || is_percent_base(field.conversion)))
   {
     (*part)["format_spec"] = ast_node("Constant", value);
     (*part)["format_spec"]["value"] =
-      (field.zero_pad ? "0" : "") + std::to_string(field.width) + "d";
+      (field.zero_pad ? "0" : "") +
+      (field.width > 0 ? std::to_string(field.width) : "") +
+      (field.conversion == 'i' ? 'd' : field.conversion);
   }
   return part;
 }

@@ -1,5 +1,0 @@
-CORE
-main.rs
-
-unsupported Rust expression at .*core/src/num/f32\.rs
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

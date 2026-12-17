@@ -6711,3 +6711,71 @@ The four `binary2integer(c.value().as_string(), c.type().is_signedbv())` sites i
 now use a file-local `constant_int_value` that reads `is_signedbv_type` of `python_expr::scalar_probe_type`, the helper
 entry 198 added to `string_method_handler.cpp`. Same type ids; a nil type decodes unsigned as before. The `python_math.cpp`
 and `converter_*.cpp` sites are not moved here.
+
+## 200. The python_math constant decoding reads the IREP2 type (2026-12-16)
+
+The five `binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites in `python_math.cpp`
+(`handle_floor_division`, `handle_modulo`, `promote_int_to_float`) now use a file-local `constant_int_value` that reads
+`is_signedbv_type` of `python_expr::scalar_probe_type`, the helper entries 198 and 199 use. Same type ids; a nil type
+decodes unsigned as before. The `converter_stmt.cpp`, `converter_compare.cpp` and `string_handler.cpp:1717` sites are not
+moved here.
+
+Evidence, Z3 only: the 55 `python` tests matching `floor|modulo|promot` pass. Inverting the signed flag in the helper
+fails none of them and `-7 // 2`, `-7 % 3` still verify, so the change rests on equivalence, not on a pinning test (the
+sites are reached only for literals the frontend has not already folded). Not run: SV-COMP, Bitwuzla, full python label
+(a parallel run was OOM-killed), `--goto-functions-only` diff, coverage gate.
+
+## 201. The function_call constant decoding reads the IREP2 type (2026-12-17)
+
+The three `binary2integer(<const>.value(), <const>.type().is_signedbv())` sites in `function_call/` (the `as_int`
+lambda of three-argument `pow`, `eval_const_int` and `eval_const_str`) now read `is_signedbv_type` of
+`python_expr::scalar_probe_type`, as `str_conv.cpp` and entries 198 to 200 do. Same type ids; a nil type decodes
+unsigned as before. Every operand is a constant of an integer, bool or 8-bit element type, so `migrate_type` sees a type
+`migrate_expr` would also see. The sites in `converter_*.cpp` and `string_handler.cpp:1717` belong to the open entry-199
+and 200 work and are not moved here.
+
+Evidence, Z3 only: unit tests 1064/1064; the 22 `sorted_tuple*`, `pow_*` and `github_7557` python tests pass. No test
+was added: negative literals reach these sites as unary minus over a positive constant, and the string path casts the
+decoded value back to `char`, so inverting the flag at all three sites fails none of them (checked on `pow(-2, 3, 5)`,
+`sorted` over negative tuple components, and the same files). The change rests on equivalence, not on a pinning test.
+Not run: SV-COMP, Bitwuzla, the full python label (a parallel run exceeded the 10-minute cap and was OOM-killed),
+`--goto-functions-only` diff, coverage gate, clang-format 23 (local is 18).
+## 202. The constant-argument and constant-return tests in converter_funcall read the IREP2 type (2026-12-17)
+
+The three `type().is_unsignedbv() || type().is_signedbv()` tests in `converter_funcall.cpp` (`resolve_function_call`
+for an identity-function argument, and the two returns in `get_function_constant_return`) now call `is_bv_type` on
+`python_expr::scalar_probe_type`, the helper entries 197 to 200 use. Each test is still guarded by `is_constant()` and
+follows the array tests, so only a non-array constant reaches it. A nil type probes as `empty` and is not a bv, as
+before. One difference in type ids: `migrate_type` maps a `c_enum` or `incomplete_c_enum` type to `signedbv`, so such a
+constant would now be accepted where it was refused. The Python frontend builds no `c_enum` type, so no input reaches
+that case; it is recorded here rather than assumed away.
+
+Evidence, Z3 only: `--goto-functions-only` output of the first 1500 `regression/python` directories is identical
+before and after, apart from timing lines, temporary-directory names and the run-to-run order of `ESBMC_compvar_N` and
+`ESBMC_unpack_temp_N` names (the baseline binary differs from itself on those). Forcing the helper to `false` changes the
+output of none of the same 1500, so no test pins these sites and none was added (a test that survives the mutation
+would not pin anything). Not run: SV-COMP, Bitwuzla, the remaining regression directories, coverage gate. The
+`converter_stmt.cpp`, `converter_compare.cpp`, `builtins.cpp:2023` and `string_handler.cpp:1717` sites are not moved
+here.
+## 202. One shared constant_int_value reads the IREP2 type (2026-12-16)
+
+`python_expr::constant_int_value` (`python_expr_builder.{h,cpp}`) replaces the three file-local copies entries 198-200
+added to `string_method_handler.cpp`, `string_handler.cpp` and `python_math.cpp`. It moves the remaining three
+`binary2integer(<const>.value().as_string(), <const>.type().is_signedbv())` sites to it: `converter_stmt.cpp`
+(int-to-float promotion of a constant RHS), `converter_compare.cpp` (folded constant index) and
+`string_handler.cpp::constant_to_string`. Same type ids; a nil type decodes unsigned as before. No
+`binary2integer(..., ...is_signedbv())` site remains under `src/python-frontend`.
+
+## 203. The numpy scalar type tests read the IREP2 type (2026-12-17)
+
+The seven `type().is_floatbv()`, `is_bool()`, `is_signedbv()` and `is_unsignedbv()` tests left in
+`numpy_call_expr.cpp` (absolute/fabs, a bool element, a float target, the `mean` cast, the overflow-check operand, and
+the two `size_expr` tests for `np.full`-style and shape arguments) now call `is_floatbv_type`, `is_bool_type` and
+`is_bv_type` on `python_expr::scalar_probe_type`, as entries 193 to 202 do. A nil type probes as `empty` and fails every
+test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 54 `regression/python` tests that mention numpy is identical
+before and after (apart from `__file__` temporary-directory names); those 54 and the 1065 unit tests pass. Inverting
+each site in turn changes the verdict of no existing test. Only the `absolute`/`fabs` float test is pinned, by the new
+`irep2_numpy_float_abs{,_fail}` (inverting it makes ESBMC segfault and both fail). The other six rest on equivalence, not
+on a pinning test. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).

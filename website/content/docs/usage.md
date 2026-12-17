@@ -419,6 +419,29 @@ validator before, either way. YAML witnesses have no equivalent, so there a
 waypoint is hoisted to its innermost call site inside an input file and one that
 cannot name an input file is dropped, as `README-YAML.md` requires.
 
+`--witness-producer NAME` puts `NAME` in place of `ESBMC` as the producer in
+either format. `--witness-programfile PATH` sets the `programfile` of a GraphML
+witness; the YAML `input_files` keep the name of the file that was verified.
+
+### Validating a witness
+
+ESBMC can also check a YAML witness against the program, with the witness
+given by `--witness FILE`, which must end in `.yaml` or `.yml`.
+`--validate-violation-witness` follows the witness's waypoints: `VERIFICATION
+FAILED` confirms the violation, and `VERIFICATION SUCCESSFUL` means the witness
+does not lead to it. For the program above:
+
+```sh
+esbmc main.c --witness-output-yaml main.yml
+esbmc main.c --validate-violation-witness --witness main.yml
+```
+
+The second run fails the same `assertion x == y`.
+`--validate-correctness-witness` checks each `loop_invariant` of a correctness
+witness by k-induction: `VERIFICATION SUCCESSFUL` confirms them, and an
+invariant that does not hold fails a `loop invariant base case` or
+`loop invariant inductive step` claim.
+
 ## Unwinding Assertions
 
 ESBMC unwinds loops: it replaces each loop by guarded copies of its body; the
@@ -1033,6 +1056,83 @@ therefore leaves out most of its own implicit alignment claims, while keeping
 the assertions the binary carries
 ([#10902](https://github.com/esbmc/esbmc/pull/10902)).
 
+## Translating the GOTO program back to C
+
+`--goto2c` prints the GOTO program as C and stops without verifying.
+It shows what the frontend made of the source and of ESBMC's own C library
+models, whose functions (`__ESBMC_atexit_handler`, `__VERIFIER_nondet_memory`,
+...) appear next to yours. Each statement ends with a comment naming the GOTO
+instruction it came from. `--output FILE` writes the translation to `FILE`
+instead of standard output.
+
+```c
+int nondet_int(void);
+
+int main(void)
+{
+  int x = nondet_int();
+  int y = 0;
+  while (x > 0)
+  {
+    y += 2;
+    x--;
+  }
+  __ESBMC_assert(y % 2 == 0, "y is even");
+  return 0;
+}
+```
+
+```sh
+esbmc file.c --goto2c --output file.goto.c
+```
+
+By default a loop is printed as labels and `goto`s. This is `main` in
+`file.goto.c`:
+
+```c
+int  main()
+{
+int x; //  // DECL
+int return_value__nondet_int_1; //  // DECL
+return_value__nondet_int_1=__VERIFIER_nondet_int(); //  // ASSIGN
+x=return_value__nondet_int_1; //  // ASSIGN
+int y; //  // DECL
+y=0; //  // ASSIGN
+__ESBMC_goto_label_1:; // Target
+if(!(x > 0)) goto __ESBMC_goto_label_2; //  // GOTO
+y=y + 2; //  // ASSIGN
+x=x - 1; //  // ASSIGN
+goto __ESBMC_goto_label_1; //  // GOTO
+__ESBMC_goto_label_2:; // Target
+assert(y % 2 == 0); // y is even // ASSERT
+return 0; //  // RETURN
+// main; //  // END_FUNCTION
+}
+```
+
+With `--goto2c-structured-loops` the same loop is printed as a C statement:
+
+```c
+__ESBMC_goto_label_1:; // Target
+while(x > 0)
+{
+y=y + 2; //  // ASSIGN
+x=x - 1; //  // ASSIGN
+}
+__ESBMC_goto_label_2:; // Target
+```
+
+`--goto2c-structured-loops` also prints a forward branch as `if`. A block that
+would cut across a variable's scope stays as labels and `goto`s.
+
+The translation is meant to be read, not compiled or verified again:
+
+- it includes `<esbmc_intrinsics.h>`, a header that exists only inside ESBMC,
+  and prints some expressions as names no C compiler knows, such as
+  `__ESBMC_INF_SIZE` for an array of unbounded size and `pointer_offset`;
+- an `__ESBMC_assume` is printed as a comment, `// assume(...)`, so the
+  printed program allows executions that the original excludes.
+
 ## Checking `restrict` pointer aliasing
 
 The C `restrict` qualifier is a promise to the compiler that, for the lifetime of
@@ -1108,6 +1208,59 @@ esbmc file.c --function f --restrict-assume
 The assumption is scoped to the entry point only, and it does not imply the
 parameters are distinct pointers: `f(NULL, NULL)` is a conforming call
 (C11 6.7.3.1p4), so `a != b` still does not follow.
+
+## Other opt-in checks
+
+Each of these options adds claims that a default run does not make:
+
+| Option | Fails when | Violation text |
+| ------ | ---------- | -------------- |
+| `--unchecked-return-value-check` | the result of a call that can fail is used before it is tested (CWE-252) | `unchecked return value of <function>: <variable>` |
+| `--ub-shift-check` | a shift count is negative or at least the operand's width, or a left shift overflows; `--overflow-check` checks these too | `undefined behavior on shift operation` or `arithmetic overflow on shl` |
+| `--clz-zero-check` | `__builtin_clz` or `__builtin_ctz` is given zero | `__builtin_clz/ctz of zero is undefined` |
+| `--struct-fields-check` | a read that starts at a struct field is wider than the field | `dereference failure: Over-sized read of struct field` |
+| `--is-instance-check` | a Python variable holds a value that is not of its annotated type | `Expected '<variable>' to be of type '<type>'` or `Type annotation check for '<variable>'` |
+
+`--unchecked-return-value-check` knows a fixed list of functions and what
+success means for each: a non-NULL pointer (`fopen`, `calloc`, `strdup`,
+`getenv`, ...), a non-negative integer (`read`, `write`, `open`, ...) or zero
+(`pthread_mutex_lock`, `pthread_create`, ...). A use of the result before any
+branch or `__ESBMC_assume` on it is flagged:
+
+```c
+#include <stdio.h>
+
+int main(void)
+{
+  FILE *f = fopen("data.txt", "r");
+  int c = fgetc(f);
+  fclose(f);
+  return c;
+}
+```
+
+```sh
+esbmc file.c --unchecked-return-value-check
+```
+
+```
+Violated property:
+  file file.c line 6 column 11 function main
+  unchecked return value of fopen: f
+  CWE: CWE-252
+  return_value$_fopen$1 != 0
+```
+
+Without the option ESBMC reports `VERIFICATION SUCCESSFUL` for this program.
+With `if (f == NULL) return 1;` after the call it reports success with the
+option as well. The check looks only within one function, and it skips a call
+whose result is not stored.
+
+Two options take a check away instead. `--no-unlimited-scanf-check` stops
+`--overflow-check` from reporting `buffer overflow on scanf` for a `%s` or `%[`
+conversion with no field width. `--no-abnormal-memory-leak` limits
+`--memory-leak-check` to normal termination, so memory still allocated when the
+program calls `abort()` is not reported as leaked.
 
 ## Per-property results
 
@@ -1215,6 +1368,15 @@ Violated property:
   dereference failure: memset of memory segment of size 4 with 8 bytes
   CWE: CWE-120, CWE-125, CWE-787
 ```
+
+Two options shorten the counterexample. `--cex-only` prints only the state
+with the violated property, without the assignments that lead to it.
+`--simplify-trace` drops assignments to variables that do not come from the
+input files and heads each state with `file F line N function f` only.
+
+`--show-call-sites` lists every call in the GOTO program, one per line as
+`caller -> callee(arguments) [file:line]`, including the calls inside ESBMC's
+operational models, and stops without verifying.
 
 ## Bounding the stack
 

@@ -6730,7 +6730,8 @@ bool function_call_expr::eval_const_int(const exprt &e, BigInt &out) const
     (e.type().is_signedbv() || e.type().is_unsignedbv() || e.is_boolean()))
   {
     out = binary2integer(
-      to_constant_expr(e).value().c_str(), e.type().is_signedbv());
+      to_constant_expr(e).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(e.type())));
     return true;
   }
   if (e.is_symbol())
@@ -6778,7 +6779,8 @@ bool function_call_expr::eval_const_str(const exprt &e, std::string &out) const
     if (!c.is_constant())
       return false;
     BigInt v = binary2integer(
-      to_constant_expr(c).value().c_str(), c.type().is_signedbv());
+      to_constant_expr(c).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(c.type())));
     if (v == 0)
       break;
     out.push_back(static_cast<char>(v.to_int64()));

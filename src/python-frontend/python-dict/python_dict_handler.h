@@ -757,22 +757,6 @@ private:
   static size_t generate_nested_dict_type_hash(const typet &dict_type);
 
   /**
-   * @brief Safely cast void* through pointer_type to dict pointer type
-   * Performs the multi-step casting required to convert stored pointer
-   * values back to typed dict pointers.
-   * @param node AST node for context
-   * @param obj_value The void* value from storage
-   * @param target_ptr_type The target pointer type
-   * @param location Source location
-   * @return Expression of target_ptr_type
-   */
-  exprt safe_cast_to_dict_pointer(
-    const nlohmann::json &node,
-    const exprt &obj_value,
-    const typet &target_ptr_type,
-    const locationt &location);
-
-  /**
    * @brief Store a nested dictionary value in the values list
    * @param element AST node for the dict element
    * @param values_list Symbol for the values list

@@ -16,8 +16,12 @@ CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/FrontendActions.h>
+#include <clang/Frontend/FrontendPluginRegistry.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <clang/Lex/PreprocessorOptions.h>
+#include <clang/Sema/ExternalSemaSource.h>
+#include <clang/Sema/Lookup.h>
+#include <clang/Sema/Sema.h>
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Option/ArgList.h>
@@ -59,6 +63,90 @@ static clang::driver::Driver *newDriver(
 #endif
   return CompilerDriver;
 }
+
+namespace
+{
+/* C++ rejects `__ESBMC_return_value == &g` in a function returning `int *`
+ * when the intrinsic is an `int` (#9000), so the C++ intrinsics leave it
+ * undeclared and a lookup that finds nothing gets it typed by the enclosing
+ * function's return type; `int` where that type is not known yet. */
+class return_value_sourcet : public clang::ExternalSemaSource
+{
+public:
+  void InitializeSema(clang::Sema &S) override
+  {
+    sema = &S;
+  }
+
+  void ForgetSema() override
+  {
+    sema = nullptr;
+  }
+
+  bool LookupUnqualified(clang::LookupResult &R, clang::Scope *) override
+  {
+    const clang::IdentifierInfo *name = R.getLookupName().getAsIdentifierInfo();
+    if (
+      !sema || R.isForRedeclaration() ||
+      R.getLookupKind() != clang::Sema::LookupOrdinaryName || !name ||
+      name->getName() != "__ESBMC_return_value")
+      return false;
+
+    clang::ASTContext &ctx = sema->getASTContext();
+    clang::QualType type = ctx.IntTy;
+    if (const clang::FunctionDecl *fd = sema->getCurFunctionDecl(true))
+    {
+      const clang::QualType ret = fd->getReturnType();
+      if (
+        !ret->isDependentType() && !ret->isUndeducedType() &&
+        !ret->isVoidType())
+        type = ret.getNonReferenceType();
+    }
+    R.addDecl(
+      clang::VarDecl::Create(
+        ctx,
+        ctx.getTranslationUnitDecl(),
+        R.getNameLoc(),
+        R.getNameLoc(),
+        const_cast<clang::IdentifierInfo *>(name),
+        type,
+        ctx.getTrivialTypeSourceInfo(type),
+        clang::SC_Extern));
+    return true;
+  }
+
+private:
+  clang::Sema *sema = nullptr;
+};
+
+class return_value_actiont : public clang::PluginASTAction
+{
+protected:
+  std::unique_ptr<clang::ASTConsumer>
+  CreateASTConsumer(clang::CompilerInstance &CI, llvm::StringRef) override
+  {
+    if (CI.getLangOpts().CPlusPlus)
+      CI.setExternalSemaSource(
+        llvm::makeIntrusiveRefCnt<return_value_sourcet>());
+    return std::make_unique<clang::ASTConsumer>();
+  }
+
+  bool ParseArgs(
+    const clang::CompilerInstance &,
+    const std::vector<std::string> &) override
+  {
+    return true;
+  }
+
+  ActionType getActionType() override
+  {
+    return AddBeforeMainAction;
+  }
+};
+
+const clang::FrontendPluginRegistry::Add<return_value_actiont>
+  return_value_action("esbmc-return-value", "");
+} // namespace
 
 std::unique_ptr<clang::ASTUnit> buildASTs(
   const std::string &intrinsics,

@@ -67,7 +67,7 @@ substring table ordered longest-substring-first.
 | `data race on`                                               | 362, 366                                    |
 | `Deadlocked state`                                           | 833                                         |
 | `use of uninitialized variable`                              | 457                                         |
-| `unchecked return value`                                     | 252                                         |
+| `unchecked return value` _(`--unchecked-return-value-check`)_ | 252                                       |
 | `excessive allocation size`                                  | 789                                         |
 | `unreachable code reached`                                   | 617                                         |
 | `non-terminating execution`                                  | 835                                         |
