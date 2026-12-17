@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-unsupported Rust local type at .*main\.rs:2:
+unsupported Rust Box<dyn> of a type with drop glue at .*main\.rs:3:
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

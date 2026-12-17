@@ -733,13 +733,13 @@ struct Lower<'a, 'tcx> {
 // core function, the crate's call that entered core.
 type Instances<'tcx> = Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>;
 // A trait whose `dyn` values the frontend lowers: a crate-local trait, or
-// `Fn`/`FnMut`, whose methods take the receiver by reference. A `dyn FnOnce`
-// is called by value, which needs an unsized move.
+// `Fn`/`FnMut`/`FnOnce`. A `dyn FnOnce` is called by value: the call passes
+// the fat pointer of the unsized operand `move *p`.
 fn dyn_trait(tcx: TyCtxt<'_>, id: DefId) -> bool {
     id.is_local()
         || matches!(
             tcx.fn_trait_kind_from_def_id(id),
-            Some(ty::ClosureKind::Fn | ty::ClosureKind::FnMut)
+            Some(ty::ClosureKind::Fn | ty::ClosureKind::FnMut | ty::ClosureKind::FnOnce)
         )
 }
 // A pointer or box to a dyn value. Coercing one to a dyn value (`&f` for
@@ -2074,6 +2074,23 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         Ok((self.slot(id, projection), self.untuple(&tuple.node)?))
     }
+    // An operand of `dyn` type, which only `move *p` of a fat pointer p is.
+    fn unsized_operand(&self, op: &Operand<'tcx>) -> bool {
+        op.ty(&self.body.local_decls, self.tcx).is_trait()
+    }
+    // The fat pointer `p` of the by-value `dyn` operand `move *p`.
+    fn unsized_pointer(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
+        let (Operand::Copy(p) | Operand::Move(p)) = op else {
+            return self.fail(self.body.span, "dyn operand");
+        };
+        match p.projection.split_last() {
+            Some((ProjectionElem::Deref, rest)) => self.local(Place {
+                local: p.local,
+                projection: self.tcx.mk_place_elems(rest),
+            }),
+            _ => self.fail(self.body.span, "dyn operand"),
+        }
+    }
     // A fresh `&mut` to the closure an operand holds.
     fn borrow(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
         let t = op.ty(&self.body.local_decls, self.tcx);
@@ -2811,12 +2828,13 @@ fn dispatch<'tcx>(
     );
     let inputs = sig.inputs();
     let receiver = inputs.first().ok_or_else(fail)?;
-    let &ty::Ref(_, object, mutability) = receiver.kind() else {
-        return Err(fail());
+    // `FnOnce::call_once` takes the receiver by value: an unsized `dyn`,
+    // passed as the pointer to it.
+    let (object, mutability, by_value) = match receiver.kind() {
+        &ty::Ref(_, object, mutability) if object.is_trait() => (object, mutability, false),
+        _ if receiver.is_trait() => (*receiver, ty::Mutability::Mut, true),
+        _ => return Err(fail()),
     };
-    if !object.is_trait() {
-        return Err(fail());
-    }
     let line = tcx.sess.source_map().lookup_char_pos(span.lo()).line;
     let mut arena = Arena::default();
     let mut slot = |id: usize, projection: Vec<Projection>| {
@@ -2835,6 +2853,11 @@ fn dispatch<'tcx>(
         .chain(inputs.iter().copied())
         .enumerate()
     {
+        let t = if by_value && i == 1 {
+            Ty::new_imm_ptr(tcx, object)
+        } else {
+            t
+        };
         locals.push(Local {
             ty: types.index(tcx, t).ok_or_else(fail)?,
             name: format!("_{i}"),
@@ -2885,8 +2908,19 @@ fn dispatch<'tcx>(
         // A fn item's `Fn` impl is rustc's shim, which calls the item; the
         // item takes no receiver.
         let resolve = |id, args| ty::Instance::try_resolve(tcx, env, id, args).ok().flatten();
-        let (callee, fn_item) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
-            (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false),
+        let (callee, fn_item, by_ref) = match (resolve(def, tcx.mk_args(&args)), concrete.kind()) {
+            (Some(callee), _) if lowerable(tcx, callee.def) => (callee, false, false),
+            // A closure that only borrows its captures runs its body on a
+            // reference to the value, as in a direct call.
+            (
+                Some(ty::Instance {
+                    def: ty::InstanceKind::ClosureOnceShim { .. },
+                    ..
+                }),
+                &ty::Closure(id, a),
+            ) if by_value && id.is_local() && !concrete.needs_drop(tcx, env) => {
+                (ty::Instance::new_raw(id, a), false, true)
+            }
             (
                 Some(ty::Instance {
                     def: ty::InstanceKind::FnPtrShim(..),
@@ -2894,7 +2928,7 @@ fn dispatch<'tcx>(
                 }),
                 &ty::FnDef(id, a),
             ) => match resolve(id, a) {
-                Some(item) if lowerable(tcx, item.def) => (item, true),
+                Some(item) if lowerable(tcx, item.def) => (item, true, false),
                 _ => return Err(fail()),
             },
             _ => return Err(fail()),
@@ -2912,6 +2946,8 @@ fn dispatch<'tcx>(
         });
         let mut call_args = if fn_item {
             vec![]
+        } else if by_value && !by_ref {
+            vec![slot(data, vec![Projection::Deref])]
         } else {
             vec![slot(data, vec![])]
         };
@@ -4417,6 +4453,9 @@ fn lower<'tcx>(
                         let closure = tcx.def_kind(callee.def_id()) == DefKind::Closure;
                         for (i, a) in args.iter().enumerate() {
                             match (i, &a.node) {
+                                (0, op) if ctx.unsized_operand(op) => {
+                                    call_args.push(ctx.unsized_pointer(op)?)
+                                }
                                 (0, op) if by_ref => call_args.push(ctx.borrow(op)?),
                                 (0, _) if fn_item => {}
                                 (1, op) if closure || fn_item => call_args.extend(ctx.untuple(op)?),
