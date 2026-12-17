@@ -1020,6 +1020,13 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   if (is_code_type(func_type))
   {
     const code_type2t &declared_type = to_code_type(func_type);
+    // C11 6.3.2.3p8: a call through an incompatible type is undefined, so a
+    // dropped target must not be the one the pointer holds (#40). The guard is
+    // the target's value-set condition: a target the pointer cannot hold, as
+    // in #5296, gives a claim that holds. C only, where the types are exact.
+    const bool claim_incompatible =
+      config.language.lid == language_idt::C &&
+      !options.get_bool_option("no-pointer-check");
     std::list<std::pair<guard2tc, expr2tc>> compatible;
     for (auto &it : l)
       if (
@@ -1028,10 +1035,16 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
           declared_type, to_code_type(it.second->type), ns))
         compatible.push_back(it);
       else
+      {
         log_debug(
           "function-pointer",
           "dropping incompatible call target '{}'",
           to_symbol2t(it.second).thename.as_string());
+        if (claim_incompatible)
+          claim(
+            not2tc(it.first.as_expr()),
+            "function called through an incompatible type");
+      }
 
     if (!compatible.empty())
       l = std::move(compatible);
