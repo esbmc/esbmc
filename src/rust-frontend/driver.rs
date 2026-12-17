@@ -1018,6 +1018,8 @@ fn calls_pointer<'tcx>(tcx: TyCtxt<'tcx>, func: Ty<'tcx>) -> bool {
 }
 // Marks a local that only carries panic-message data (see panic_metadata).
 const METADATA: usize = usize::MAX;
+// The target of a call that never returns.
+const NO_TARGET: usize = usize::MAX;
 // `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
 // `assert_failed`, and `format_args!` builds `fmt::Argument`s into an
 // `fmt::Arguments` for `panic_fmt`; they only shape the panic message.
@@ -3457,13 +3459,10 @@ fn lower<'tcx>(
                 target,
                 ..
             } if calls_pointer(tcx, func.ty(&body.local_decls, tcx)) => {
-                let Some(target) = target else {
-                    return ctx.fail(term.source_info.span, "diverging call");
-                };
                 (t.arg, call_args) = ctx.pointer_call(func, args, term.source_info.span)?;
                 t.op = Op::CallIndirect;
                 t.dst = ctx.local(*destination)?;
-                t.target = target.as_usize();
+                t.target = target.map_or(NO_TARGET, |block| block.as_usize());
             }
             TerminatorKind::Call {
                 func,
@@ -4404,12 +4403,9 @@ fn lower<'tcx>(
                                     .fail(term.source_info.span, "generic or associated call")
                             }
                         };
-                        let Some(target) = target else {
-                            return ctx.fail(term.source_info.span, "diverging call");
-                        };
                         t.op = Op::Call;
                         t.dst = ctx.local(*destination)?;
-                        t.target = target.as_usize();
+                        t.target = target.map_or(NO_TARGET, |block| block.as_usize());
                         t.callee = ctx.function_index(callee, term.source_info.span)?;
                         // A closure body or fn item takes the tuple of a
                         // Fn-trait call's arguments untupled; a fn item has

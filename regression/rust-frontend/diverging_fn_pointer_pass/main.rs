@@ -4,5 +4,8 @@ fn stop() -> ! {
 
 fn main() {
     let f: fn() -> ! = stop;
-    f();
+    let x = esbmc::any_u8();
+    if x > 200 && x < 100 {
+        f();
+    }
 }
