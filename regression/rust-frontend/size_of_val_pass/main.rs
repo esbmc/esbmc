@@ -1,25 +1,26 @@
-struct Pair {
+use std::mem::{align_of_val, size_of_val};
+
+struct Padded {
     a: u8,
     b: u32,
 }
 
-fn main() {
-    let word = esbmc::any_u32();
-    assert_eq!(core::mem::size_of_val(&word), 4);
-    assert_eq!(core::mem::align_of_val(&word), 4);
-    let pair = Pair { a: 1, b: 2 };
-    assert_eq!(core::mem::size_of_val(&pair), 8);
-    assert_eq!(core::mem::align_of_val(&pair), 4);
-    assert_eq!(core::mem::size_of_val(&()), 0);
-    assert_eq!(core::mem::size_of_val(&i128::MAX), 16);
+fn size_of_arg<T>(value: &T) -> usize {
+    size_of_val(value)
+}
 
-    let array = [word; 5];
-    let len = esbmc::any_usize();
-    esbmc::assume(len <= 5);
-    let slice = &array[..len];
-    assert_eq!(core::mem::size_of_val(slice), len * 4);
-    assert_eq!(core::mem::align_of_val(slice), 4);
-    assert_eq!(core::mem::size_of_val(&[1u8, 2, 3, 4][..3]), 3);
-    assert_eq!(core::mem::size_of_val("hello"), 5);
-    assert_eq!(core::mem::align_of_val("hello"), 1);
+fn main() {
+    let x: u32 = 5;
+    let p = Padded { a: 1, b: 2 };
+    let t = (1u8, 2u64);
+    let arr = [0u16; 5];
+    assert!(size_of_val(&x) == 4);
+    assert!(size_of_val(&p) == 8);
+    assert!(size_of_val(&p.a) == 1);
+    assert!(size_of_val(&t) == 16);
+    assert!(align_of_val(&t) == 8);
+    assert!(align_of_val(&p) == 4);
+    assert!(size_of_val(&arr) == 10);
+    assert!(size_of_arg(&p) == 8);
+    assert!(size_of_arg(&x) == 4);
 }

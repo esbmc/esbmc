@@ -455,7 +455,7 @@ and is not attempted here.
 
 Mutants fail: dropping the multiplication in the slice size (`size_of_val_fail`,
 `unsafe_size_of_val_overflow_fail` read SUCCESSFUL), returning the size for the
-alignment (`size_of_val_pass` FAILED), skipping the swap (`mem_swap_fail` and the
+alignment (`size_of_val_slice_pass` FAILED), skipping the swap (`mem_swap_fail` and the
 two unsafe fixtures read SUCCESSFUL, the three pass fixtures FAILED) and
 dropping the overlap assert (`unsafe_mem_swap_alias_fail` reads SUCCESSFUL).
 The 10 new fixtures pass under Bitwuzla and Z3 (528 of 528 `rust-frontend`
@@ -485,6 +485,29 @@ workflow on goto-binaries (`--binary`), not through the native frontend, so
 these harnesses are evidence, not a submission. The wrapper pattern the module
 uses (a `#[requires]`/`#[ensures]` wrapper per body-less intrinsic) is not
 replicated here.
+
+### Challenge 6 (NonNull): first probe
+
+Probed 2026-12-16 with this PR's parent (ESBMC master `92d1ce2cc`), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, Bitwuzla and
+Z3. Nine scratch crates, one construct each, not the Ch6 harnesses (CBMC was
+not run). The ranking of the first stopping construct:
+
+| Crate | Result (both solvers) | Stops at |
+|---|---|---|
+| `NonNull::new`, `as_ptr` | SUCCESSFUL | |
+| `NonNull::new_unchecked`, `read`, `write` | SUCCESSFUL | |
+| `NonNull::add`, `offset_from` | SUCCESSFUL | |
+| `NonNull::as_ref`, `as_mut` | rejected | `unsupported Rust unsafe call`; admitted by this PR |
+| `NonNull::cast`, `addr`, `is_aligned` | rejected | `NonZero::new` at `nonzero.rs:407` (transmute to `Option<NonZero<usize>>`, esbmc#12231) |
+| `ptr::swap`, `ptr::replace` | rejected | `unsupported Rust unsafe call` |
+| `slice::from_raw_parts`, `from_raw_parts_mut` | rejected | `unsupported Rust unsafe call` |
+| `ptr::read_volatile`, `write_volatile` | rejected | `unsupported Rust unsafe call` |
+| `ptr::drop_in_place` | rejected | `unsupported Rust unsafe call` |
+
+Struct field references through a raw pointer to a struct with fields of
+different alignment still fail alignment on use: the missing padding of
+esbmc#12227 (`&(*q).b` for `struct { a: u8, b: u32 }`, then `*r`).
 
 ### Next increment by the ranking
 
@@ -520,4 +543,5 @@ replicated here.
 | esbmc#12250 | `vrs/switch-128bit` | this PR: `match` on `u128`/`i128` values above 64 bits (`SwitchInt` targets carry a high word). `checked_abs_i128`, `checked_neg_i128`, `overflowing_neg_i128` (Ch12) stopped at `unsupported Rust switch on a value of more than 64 bits` and now give SUCCESSFUL under Bitwuzla and Z3 (0.1 s; Linux x86_64, Bitwuzla 0.9.0 built from source with CaDiCaL fetched through git, `esbmc main.rs [--z3]`, ESBMC master `f69f410fb` plus this PR). Ch12 total with this PR and esbmc#12231: 483 of 545 (88.6%) by the arithmetic of the table above (not re-run in full); none opposite. 4 `switch_{u128,i128}_{pass,fail}` fixtures: 482 of 482 `rust-frontend` fixtures pass under both solvers; oracle and Kani 0.68.0 agree on all four |
 | esbmc#12255 | `vrs/unsafe-byte-offset` | this PR: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` in the crate (core's bodies; `ptr::metadata` and `aggregate_raw_ptr` of a thin pointer lowered), 6 `unsafe_byte_*` fixtures (esbmc#12258 filed for the zero-sized case). Both solvers (Linux x86_64, Bitwuzla 0.9.0 and Z3 4.13.3): `rust-frontend` suite passes in full. Miri confirms the `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on every verdict (messages differ). Ch3 measurement above: 214 of 214 crates as expected |
 | esbmc#12254 | `vrs/unsafe-get-unchecked` | this PR: `get_unchecked`/`get_unchecked_mut` (usize and `Range` index) in the crate's unsafe code, admitted by name; core's index/range precondition is asserted for every caller. 4 `unsafe_get_unchecked_*` fixtures: 501 of 501 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `f69f410fb`+); native oracle agrees on all 4; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check. Admission removed: all 4 fixtures fail. No Ch2/3/13 harness re-measured: a feature increment |
-| esbmc#12273 | `vrs/mem-intrinsics-size-of-val-swap` | this PR: `size_of_val`, `align_of_val` and `typed_swap_nonoverlapping` (`mem::swap`), 10 fixtures; `rust-frontend` suite 528 of 528 under Bitwuzla and Z3 (Linux x86_64, Bitwuzla 0.9.0 and Z3 built here). Ch2 measurement above: 22 of 36 crates that need it go from rejected to the expected verdict |
+| esbmc#12273 | `vrs/mem-intrinsics-size-of-val-swap` | this PR: `size_of_val`, `align_of_val` and `typed_swap_nonoverlapping` (`mem::swap`), 10 fixtures; `rust-frontend` suite 528 of 528 under Bitwuzla and Z3 (Linux x86_64, Bitwuzla 0.9.0 and Z3 built here). Ch2 measurement above: 22 of 36 crates that need it go from rejected to the expected verdict. Merged with master 2026-12-17: esbmc#12294 had lowered `size_of_val` of sized types; its driver arm is replaced by this PR's (sized, slice, `str`), `unsupported_size_of_val_slice` is removed (now supported) and this PR's pass fixture is `size_of_val_slice_pass`. After the merge `rust-frontend` 562 of 562 and unit tests 965 of 965 under Z3 only (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403) |
+| esbmc#12288 | `vrs/fix-12288-ref-raw-pointer-validity` | this PR: a reference taken through a raw pointer (`&*p`, `&mut *p`, `&(*p).f`) in a crate with `unsafe` code, in the crate or in core, reads the place first so symex checks null, dangling, bounds and alignment at the borrow (before: `&*p` of a dangling `p` read SUCCESSFUL, esbmc#12288); `NonNull::as_ref` and `as_mut` of a sized pointee admitted (Ch6). 8 `unsafe_ref_*` and `unsafe_nonnull_*` fixtures: 531 of 531 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `92d1ce2cc`+, Bitwuzla 0.9.0 with CaDiCaL fetched through git); unit tests 972 of 972. Miri confirms the 7 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails 6 of the 7 `_fail` fixtures at their own check (messages differ); on `unsafe_ref_field_bounds_fail` Kani reports SUCCESSFUL, Miri reports UB. Mutation: the check disabled flips 5 fixtures, the admission removed flips 3. A feature increment: no challenge harness re-measured |
