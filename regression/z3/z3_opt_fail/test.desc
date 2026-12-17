@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --z3-opt relevancy=2 --z3-opt random_seed=7
+^VERIFICATION FAILED$
