@@ -1126,7 +1126,7 @@ class GeneratorMixin:
         if isinstance(stmt, ast.While):
             guard = ast.If(
                 test=ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(stmt.test)),
-                body=[self._make_stop_iteration_raise(stmt)],
+                body=[self._build_stop_iteration_raise(stmt)],
                 orelse=[],
             )
             self.ensure_all_locations(guard, stmt)
@@ -1226,20 +1226,6 @@ class GeneratorMixin:
             i += 1
         return outer_init, yields
 
-    def _make_stop_iteration_raise(self, template_node):
-        """Build `raise StopIteration('StopIteration')` AST node."""
-        raise_node = ast.Raise(
-            exc=ast.Call(
-                func=ast.Name(id="StopIteration", ctx=ast.Load()),
-                args=[ast.Constant(value="StopIteration")],
-                keywords=[],
-            ),
-            cause=None,
-        )
-        ast.copy_location(raise_node, template_node)
-        ast.fix_missing_locations(raise_node)
-        return raise_node
-
     def _resolve_next_yield(self, gen_var, func_name):
         """Look up the next yield to inline for ``gen_var``.
 
@@ -1277,7 +1263,7 @@ class GeneratorMixin:
         if entry is None:
             return None
         if entry == "stop":
-            return [self._make_stop_iteration_raise(template_node)]
+            return [self._build_stop_iteration_raise(template_node)]
 
         pre_stmts, yield_val, post_stmts, _ = entry
 

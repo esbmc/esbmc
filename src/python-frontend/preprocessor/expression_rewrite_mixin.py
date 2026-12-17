@@ -698,7 +698,7 @@ for {i} in range(0, len({seq})):
         if next_gen_info is not None:
             gen_var, func_name = next_gen_info
             if func_name in self.early_return_generator_funcs:
-                return self._make_stop_iteration_raise(node)
+                return self._build_stop_iteration_raise(node)
             stmts = self._inline_next_call(None, func_name, gen_var, node)
             if stmts is not None:
                 return stmts
