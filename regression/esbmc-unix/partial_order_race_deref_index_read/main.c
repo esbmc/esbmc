@@ -1,4 +1,4 @@
-/* #10990: a footprint's index is renamed but not dereferenced. */
+/* #10990: a read whose index is read through a pointer. */
 #include <pthread.h>
 int a[2];
 void *t(void *arg)
@@ -12,6 +12,6 @@ int main()
   int k = 0;
   int *p = &k;
   pthread_create(&id, 0, t, 0);
-  a[*p] = 1;
-  return 0;
+  int v = a[*p];
+  return v;
 }
