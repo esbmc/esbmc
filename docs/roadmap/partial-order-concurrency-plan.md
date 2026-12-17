@@ -9,6 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
+locks on a mutex in a heap object,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 races through pointers to global arrays and structs and on an element
 whose index is read through a pointer,
@@ -232,6 +233,19 @@ scope check rejected for it, 7 enter scope (Z3 4.8.12, `--unwind 3
 --no-unwinding-assertions`, the wrapper's options, 60 s) and get the
 expected verdict in at most 2.5 s; the default times out on 6 of them. The
 other 2, `twostage_3`, stop at a mutex that is not a variable.
+
+A mutex may be a heap object, or lie at a constant offset in one, as a
+`malloc` through a `void *` wrapper allocates it: a lock names the heap
+object and the offset its pointer's value set gives, and the object's
+liveness is shared, so a `free` in main after the joins is not a use after
+free (`partial_order_heap_mutex*`, `partial_order_deadlock_heap_mutex*`).
+Of the 9 runs in sv-benchmarks `eb5dbd4` that stopped at such a mutex
+(Bitwuzla, `--unwind 3 --no-unwinding-assertions`, 60 s), `twostage_3`
+`unreach-call` and `twostage_3-race` `no-data-race` are now FALSE, as
+expected, in under 5 s and 18 s, and the default times out on both;
+`twostage_3` `no-data-race` times out in both modes. The 6
+`per-thread-array-join-counter*` runs still stop: their mutex array has a
+size that is not a constant.
 
 ### Phase 2 — properties (3–4 weeks)
 
