@@ -3480,6 +3480,13 @@ std::string python_annotation<Json>::get_type_from_rhs_variable(
     rhs_node["annotation"]["value"].value("id", "") == "list")
     return "list";
 
+  // A dict[K, V] alias keeps the value type, or `o = d; o[k]` reads an Any.
+  if (
+    rhs_node.contains("annotation") && rhs_node["annotation"].is_object() &&
+    rhs_node["annotation"].value("_type", "") == "Subscript" &&
+    rhs_node["annotation"]["value"].value("id", "") == "dict")
+    return subscript_annotation_type(rhs_node["annotation"]);
+
   return "Any"; // Default for cases where annotation is missing or null
 }
 

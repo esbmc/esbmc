@@ -6779,3 +6779,59 @@ before and after (apart from `__file__` temporary-directory names); those 54 and
 each site in turn changes the verdict of no existing test. Only the `absolute`/`fabs` float test is pinned, by the new
 `irep2_numpy_float_abs{,_fail}` (inverting it makes ESBMC segfault and both fail). The other six rest on equivalence, not
 on a pinning test. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 204. The builtins scalar type tests read the IREP2 type (2026-12-17)
+
+Eleven `type().is_floatbv()`, `is_signedbv()`, `is_unsignedbv()` and `is_bool()` tests in `function_call/builtins.cpp`
+(symbolic-power check, three-argument `pow`, `abs` of a bool, `type()` of an int, `is_int_like`, and the float tests of
+`min`/`max` and lambda results) now call `is_floatbv_type`, `is_bv_type`, `is_bool_type` and `is_signedbv_type` on
+`python_expr::scalar_probe_type`, as entries 193 to 203 do. A nil type probes as `empty` and fails every test, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The sites that
+read a width (`to_signedbv_type(t).get_width()`) and the `subtype()` tests are not moved here.
+
+Evidence, Z3 only: `--goto-functions-only` output of 858 `regression/python` directories whose `main.py` mentions
+`pow`, `min`, `max`, `abs`, `type(`, `sorted` or `lambda` is identical before and after, apart from `__file__`
+temporary-directory arrays; 1065 unit tests pass. Inverting every moved test at once makes `abs(True)` abort with a Z3
+sort error, `max(1, 2.5)` fail and `pow(2, 3, 5)` raise TypeError; the new `irep2_builtins_abs_bool`,
+`irep2_builtins_minmax_mixed` and `irep2_builtins_pow_mod_int` (each with a `_fail` twin) pin those three. The remaining
+sites rest on equivalence, not on a pinning test. Of the `power|min|max|abs|sorted` python tests run, `power5-fail` and
+`sorted4_fail` need `--bitwuzla` (not built here) and `power21_fail` is killed for memory on the unmodified binary too.
+Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks
+formatted).
+
+## 205. The python_math integer and float type tests read the IREP2 type (2026-12-17)
+
+The remaining `type().is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` tests in `python_math.cpp`
+(`try_fold_int_constant`, `try_resolve_constant_double`, `promote_to_double_if_needed`, `handle_power`,
+`handle_floor_division`, `handle_modulo`, `promote_int_to_float`, the divmod path and the tuple-power member casts) now
+go through three file-local helpers over `python_expr::scalar_probe_type`, as entries 193 to 203 do. The two leftover
+`binary2integer(..., is_signedbv())` sites use `python_expr::constant_int_value`. A nil type probes as `empty` and fails
+every test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds
+none. The `is_bool()` and `type_utils::is_integer_type` tests in the same file are not moved here.
+
+Evidence, Z3 only: `--goto-functions-only` output of 2585 `regression/python` directories (those mentioning `//`, `%`,
+`**`, `pow`, `math`, `float`, `round`, `floor`, `ceil` or `int(`) is identical before and after, apart from timing lines,
+temporary-directory names and address-derived `unpack_N` names. Unit tests 1065/1065. 99 `pow_`, `floor`, `modulo`,
+`divmod` and `promot` python tests pass. Making the integer test always false fails six of them
+(`divmod_untyped_param{,_fail}`, `github_10243_bool_divisor_divmod_fail`, `github_1964_pow_overflow`,
+`bool_ctor_symbolic_pow_mod{,_fail}`) and making the float test always false fails 25. Inverting the signedness helper
+fails none, so the signed-flag uses rest on equivalence, not on a pinning test. `complex_pow_*` tests exhaust memory
+with Z3 under `--fp2bv` for the unmodified binary as well. Not run: Bitwuzla, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18; only the changed hunks were formatted).
+
+## 206. The nditer dtype kind and width tests read the IREP2 type (2026-12-17)
+
+`dtype_kind` and `dtype_width` in `numpy_nditer.cpp` (used by `can_cast` and the `op_dtypes` error text) now call
+`is_bool_type`, `is_floatbv_type` and `is_unsignedbv_type` on `python_expr::scalar_probe_type`, as entries 193 to 205
+do. The width itself is still read off the legacy type. A nil type probes as `empty` and fails every test, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The
+`is_*()` tests in `numpy_dtype.cpp` are not moved here: `numpy_dtype_of_element` is also called on array and struct
+leaf types, which this entry did not audit for `migrate_type`.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 80 `regression/numpy` directories that mention `nditer` is
+identical before and after, apart from timing lines and `__file__` temporary-directory arrays. Unit tests 1065/1065; the
+191 `regression/numpy` tests matching `nditer`, `nd_view` and `ndarray_argmin` pass. `nditer_can_cast_kinds_{success,fail}`
+pin the bool, unsigned and float branches of `dtype_kind` through `casting="safe"` (bool to int8, uint8 to int16 allowed;
+uint8 to int8, int64 to uint64 and float64 to float32 refused). Inverting the three `dtype_kind` tests makes the success
+test fail, as well as `nditer_dtype_alias_edge` and `nditer_invalid_op_dtype_fail`. The `dtype_width` bool test rests on
+equivalence. Not run: Bitwuzla, the full numpy label, SV-COMP, coverage gate, clang-format 23 (local is 18).

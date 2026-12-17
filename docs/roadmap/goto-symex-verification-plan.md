@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-17, WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13487,6 +13487,27 @@ against 268 and 266 s, so the extra field costs nothing visible (unlike
 iterators, iterators from `insert`/`erase` returns (they pass through `+`).
 Next run: WI-4 or WI-6.
 
+### M9 (WI-5, twenty-fifth step) — 2026-12-17, a dereference outside a `std::string_view` was not checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`ac14e8164`. `basic_string_view::iterator` was `const CharT *`, so `*sv.end()`
+and `*sv.substr(0, 2).end()` verified when the address stayed inside the viewed
+object, although each is undefined behaviour. The iterator is now
+`__sv_iterator`, which carries the bounds of the view it came from; `operator*`,
+`operator->` and `operator[]` assert `first <= p < last`
+("Dereference of an invalid string_view iterator"). It converts implicitly to
+`const CharT *`, so code that treats it as a pointer, as libstdc++ allows,
+still compiles. Regression tests: `string_view_iterator_{end,substr}_deref_fail`
+report `VERIFICATION SUCCESSFUL` on master and `FAILED` with the change;
+`string_view_iterator_live` (a loop over a `substr`, `end() - 1`, `[]`, the
+difference of two iterators, the pointer conversion) passes both ways. `ctest -R`
+over the tests whose source names `string_view` and over `esbmc-cpp/string/`
+(299 tests, on a build of `ac14e8164` plus the change): all pass but `github_8698_string_view_uncaught_fail`, which fails
+the same way on master (its regex expects `class std::out_of_range`, this build
+prints `std::out_of_range`). Not done: Bitwuzla, SV-COMP, reverse iterators
+(`basic_string_view` has no `rbegin`), a timing comparison. Next run: WI-4 or
+WI-6.
+
 ### M9 (WI-6, second step) — 2026-12-16, what the weekly CI runs say about the equivalence check and the oracles
 
 Read from the run logs of `ci-weekly.yml` through the REST API; nothing was
@@ -13811,6 +13832,37 @@ program; `cxx14_braced_temporary_ref_fail` asserts `live == 2` after the first
 declaration and is FAILED. With no engine change there is no mutation to show.
 `ctest -R 'cxx14_braced_temporary_ref|cxx14_elided|braced_list'`: 20 of 20 pass
 under Z3. Not done: Bitwuzla, SV-COMP.
+
+### M9 (WI-6, third step) — 2026-12-17, the `array_loop_summary` tests: one query, a lambda read past its extent
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `10021222c`. The 2026-12-16 entry
+left the twelve tests that hit the 900 s cap in the weekly job without a cause.
+Without the check each takes 0.5 to 0.7 s on the same build. Under it
+`array_loop_summary_counter` (extent 100000) ran past 120 s; scaled down to
+extent 100 / 150 / 250 it takes 3.0 / 13 / 86 s (about cubic) while the check
+proves 47 rewrites. Timing every `check()` call showed one query is all of it
+(2.7 s of 2.7 s at 100, 12.9 s at 150), and it is the one the check reports as
+`differs`: `index(array_lambda(i, if(0 <= i < N, 3 * i, 0)), (int64)x)` against
+`if((int64)x < N, 3 * x, 0)`. The witness is `x = 1431656457`, outside the
+array: the solver leaves a lambda array unconstrained past its extent, and the
+simplifier reads the lambda's body there. That is not a wrong fold, because a
+read of a lambda array is covered by the bounds claims, and the check had no
+way to say so. **Fixed** in the checker, not the simplifier: `is_unstatable_shape`
+declines an `index` over an `array_lambda`, as it declines a float narrowing
+that is undefined out of range. A decline only drops a query; no verdict of
+ESBMC changes.
+
+| Measure (Z3, check build) | before | after |
+|---|---|---|
+| `array_loop_summary_counter`, extent 250 | 86 s, 1 violation | 0.5 s at extent 100000, 0 violations |
+| the 43 `array_loop_summary*` tests, one run each | 12 over the 900 s cap in CI | longest 3.1 s, 0 violations |
+| unit test `simplification_equivalence_test` | new case fails (reports `differs`) | 72 of 72 assertions pass |
+
+Not done: the check over the rest of the corpus (the job's later suites were
+never reached, so they may hold more shapes), Bitwuzla, SV-COMP, the `slice`
+and `interval-guard` parity jobs. Next run: the weekly job's later suites under
+the check, else WI-4 or WI-6's slicer half.
 
 ## 16. Scale: the quadratic costs
 

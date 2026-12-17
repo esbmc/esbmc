@@ -153,6 +153,12 @@ public:
     codet &target_block);
 
 private:
+  /// `lhs == member` for one element of a tuple membership test.
+  expr2tc member_equality(
+    const exprt &lhs,
+    const exprt &member,
+    const nlohmann::json &element);
+
   /**
    * @brief Build a unique tag name for a tuple based on element types
    * @param element_types Vector of types for tuple elements

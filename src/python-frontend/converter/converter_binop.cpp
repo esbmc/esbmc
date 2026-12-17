@@ -3861,19 +3861,53 @@ exprt python_converter::get_binary_operator_expr(
 }
 
 // Python raises ZeroDivisionError for zero to a negative power, for int and
-// float operands alike.
+// float operands alike, and OverflowError when finite operands give an
+// infinite float.
 exprt python_converter::build_power(
-  const exprt &base,
-  const exprt &exponent,
+  exprt base,
+  exprt exponent,
   const nlohmann::json &element)
 {
   const typet &type = base.type();
-  if (
-    (!type.is_signedbv() && !type.is_unsignedbv() && !type.is_floatbv() &&
-     !type.is_bool()) ||
-    !needs_operand_guard("Pow", exponent))
-    return math_handler_.handle_power(base, exponent);
-  return build_guarded_binop("Pow", base, exponent, element);
+  const bool numeric = type.is_signedbv() || type.is_unsignedbv() ||
+                       type.is_floatbv() || type.is_bool();
+  // An int to a negative int power is at most 1 in magnitude, so it cannot
+  // overflow.
+  const bool float_operand = type.is_floatbv() || exponent.type().is_floatbv();
+  const bool check_overflow =
+    numeric && float_operand && can_emit_runtime_guard();
+  if (check_overflow)
+  {
+    base = hoist_side_effecting_operand(base, element, "$pow_base$");
+    exponent = hoist_side_effecting_operand(exponent, element, "$pow_exp$");
+  }
+
+  exprt result = !numeric || !needs_operand_guard("Pow", exponent)
+                   ? math_handler_.handle_power(base, exponent)
+                   : build_guarded_binop("Pow", base, exponent, element);
+  if (!check_overflow || !result.type().is_floatbv())
+    return result;
+
+  return guard_operand(
+    std::move(result),
+    element,
+    "pow",
+    [this, &base, &exponent](const expr2tc &value, const locationt &loc) {
+      expr2tc overflow = isinf2tc(value);
+      for (const exprt *operand : {&base, &exponent})
+      {
+        if (!operand->type().is_floatbv())
+          continue;
+        expr2tc operand2;
+        migrate_expr(*operand, operand2);
+        overflow = and2tc(overflow, not2tc(isinf2tc(operand2)));
+      }
+      emit_guarded_raise(
+        migrate_expr_back(overflow),
+        "OverflowError",
+        "(34, 'Numerical result out of range')",
+        loc);
+    });
 }
 
 exprt python_converter::build_guarded_binop(
