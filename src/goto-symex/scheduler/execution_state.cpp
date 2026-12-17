@@ -1515,12 +1515,16 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   return add2tc(bytes, typecast2tc(bytes, address), offset);
 }
 
-void execution_statet::collect_pointer_targets(const expr2tc &lhs)
+void execution_statet::collect_pointer_targets(
+  const expr2tc &lhs,
+  bool fields_only)
 {
   expr2tc target = strip_lvalue_casts(lhs);
   while (is_member2t(target))
     target = to_member2t(target).source_value;
-  if (cur_state->guard.is_false() || !is_event_object(target))
+  if (
+    cur_state->guard.is_false() || !is_event_object(target) ||
+    (fields_only && is_pointer_type(target->type)))
     return;
 
   auto &pointers = art1->partial_order_pointers;
@@ -1962,10 +1966,7 @@ bool execution_statet::partial_order_update(
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old, part] : updates)
   {
-    // A plain shared pointer is written through a pointer only as a join's
-    // result, whose values the scope check already gathers.
-    if (is_struct_type(sym->type))
-      collect_pointer_targets(sym);
+    collect_pointer_targets(sym, true);
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
