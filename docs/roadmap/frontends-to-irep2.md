@@ -6779,3 +6779,23 @@ before and after (apart from `__file__` temporary-directory names); those 54 and
 each site in turn changes the verdict of no existing test. Only the `absolute`/`fabs` float test is pinned, by the new
 `irep2_numpy_float_abs{,_fail}` (inverting it makes ESBMC segfault and both fail). The other six rest on equivalence, not
 on a pinning test. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 204. The python_math integer and float type tests read the IREP2 type (2026-12-17)
+
+The remaining `type().is_signedbv()`, `is_unsignedbv()` and `is_floatbv()` tests in `python_math.cpp`
+(`try_fold_int_constant`, `try_resolve_constant_double`, `promote_to_double_if_needed`, `handle_power`,
+`handle_floor_division`, `handle_modulo`, `promote_int_to_float`, the divmod path and the tuple-power member casts) now
+go through three file-local helpers over `python_expr::scalar_probe_type`, as entries 193 to 203 do. The two leftover
+`binary2integer(..., is_signedbv())` sites use `python_expr::constant_int_value`. A nil type probes as `empty` and fails
+every test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds
+none. The `is_bool()` and `type_utils::is_integer_type` tests in the same file are not moved here.
+
+Evidence, Z3 only: `--goto-functions-only` output of 2585 `regression/python` directories (those mentioning `//`, `%`,
+`**`, `pow`, `math`, `float`, `round`, `floor`, `ceil` or `int(`) is identical before and after, apart from timing lines,
+temporary-directory names and address-derived `unpack_N` names. Unit tests 1065/1065. 99 `pow_`, `floor`, `modulo`,
+`divmod` and `promot` python tests pass. Making the integer test always false fails six of them
+(`divmod_untyped_param{,_fail}`, `github_10243_bool_divisor_divmod_fail`, `github_1964_pow_overflow`,
+`bool_ctor_symbolic_pow_mod{,_fail}`) and making the float test always false fails 25. Inverting the signedness helper
+fails none, so the signed-flag uses rest on equivalence, not on a pinning test. `complex_pow_*` tests exhaust memory
+with Z3 under `--fp2bv` for the unmodified binary as well. Not run: Bitwuzla, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18; only the changed hunks were formatted).
