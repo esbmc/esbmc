@@ -68,6 +68,7 @@ limitations.
 | closures (captures by shared or mutable reference and by value, none) called directly or through a generic `F: Fn`/`FnMut`/`FnOnce`, closures in generic fns | a closure is a `struct_type2t` of its upvars in rustc's order, built with `constant_struct2t`; its body is a function symbol whose first parameter is `pointer_type2t` to that struct (or the struct, for an `FnOnce` closure); a Fn-trait call passes the argument tuple as `member2t` fields; `FnOnce::call_once` on a `Fn`/`FnMut` closure calls the body on an `address_of2t` of the closure | supported | `closure_*` | captures are rustc's upvar types, so a by-reference capture is a pointer to the captured local (`closure_capture_fail`) and a `move` capture a copy (`closure_move_fail`); the `call_once` shim is only replaced when the closure has no drop glue |
 | `&dyn Trait`/`&mut dyn Trait` on crate-local traits (generic traits, auto-trait bounds such as `+ Send`, supertrait and default methods, generic impls): unsize coercion and dynamic method calls | a reference to `dyn Trait` is a `struct_type2t` `{data: pointer_type2t(empty_type2t), vtable: u64}`; the unsize coercion builds `constant_struct2t{typecast2t(&x), tag}`, the tag numbering each (dyn type, concrete type) coercion; a dyn call calls a dispatcher function that switches on `vtable` over every type coerced to that exact dyn type, `typecast2t`s `data` back to `&T` and calls T's method; any other tag reaches `code_assert2t(false)` | supported | `dyn_*` | the program is closed: every coercion is lowered before the dispatchers are final, and they are rebuilt until no function or coercion is new (at most rustc's recursion limit rounds, which no fixture reaches: rustc rejects the growing case first with E0275); a dyn value keeps its tag through an upcast (`dyn_key_pass`, `dyn_upcast_*`) |
 | `&dyn Sub` to `&dyn Super` upcasts (and `&mut`, chains) on crate-local traits | `dyn_upcast` statement: `constant_struct2t` of the target dyn type built from `member2t` of the source's `data` and `vtable`; the tag is the position of the concrete type in one list shared by all dyn types, so it is unchanged, and the program-closing step adds `(Super, C)` for every `(Sub, C)` coercion, transitively, so Super's dispatchers cover every value an upcast can produce | supported (this PR) | `dyn_upcast_pass`, `dyn_upcast_fail`, `dyn_upcast_mut_fail`, `dyn_upcast_chain_pass` | tags were per (dyn type, concrete type) pair and are now per concrete type, which changes no verdict (all 356 fixtures pass); the Box form is the next row |
+| `*const dyn Trait`/`*mut dyn Trait` from `*const T` (unsize coercion), `*const dyn Sub` to `*const dyn Super` upcasts, `*const dyn T` as `*mut dyn T`, and calls through `&*p` in `unsafe` | the reference unsize and `dyn_upcast` statements, applied to raw pointers (same `{data, tag}` struct as a reference); a `PtrToPtr` between equal `dyn` pointer types is an assignment | supported (this PR) | `raw_dyn_*`, `unsupported_raw_dyn_as_ref` | a raw `dyn` pointer is read only through `(*p).m()` in `unsafe`, whose `&*p` reborrow is a checked dereference (`raw_dyn_dangling_fail`: `accessed expired variable pointer`); `<*const dyn T>::as_ref` stays `unsupported Rust unsafe call`; the dispatch tag survives the cast (`raw_dyn_dispatch_fail`, `raw_dyn_upcast_fail` read SUCCESSFUL otherwise) |
 | `Box<dyn Sub>` to `Box<dyn Super>` upcasts (and dropping `+ Send`/`+ Sync`) on crate-local traits | the box's pointer is upcast as a reference is (`dyn_upcast`) | supported (this PR) | `box_dyn_upcast_*` | the tag names the concrete type, so an upcast keeps it; the super trait's dispatchers must cover every type coerced to the sub trait |
 | `&dyn Fn`/`&mut dyn FnMut`/`Box<dyn Fn>`/`Box<dyn FnMut>` (with auto-trait bounds) of crate-local closures, fn items and core fns with exported MIR: unsize coercion and calls | the existing dyn representation (`{data, vtable}` tag) and per-trait dispatcher; a virtual `Fn::call`/`FnMut::call_mut` dispatches to the closure body, or for a fn item (rustc's `FnPtrShim`) to the item, passing the argument tuple's fields; alloc's `Fn`/`FnMut` impls for `Box<F>` are lowered from their MIR | supported | `dyn_fn_*`, `dyn_fnmut_*` | a tag no coercion produced reaches `assert(false)`; `dyn FnOnce` is rejected (its call moves an unsized value, `unsupported_dyn_fn_once`); a coercion whose concrete type is a pointer or box to a dyn value is rejected, since the dispatcher would call itself through core's forwarding impl without bound (`unsupported_dyn_fn_nested`, `unsupported_dyn_fn_boxed_ref`) |
 | `dyn` of core/std traits other than `Fn`/`FnMut` (`&dyn Debug`, `dyn FnOnce`), `dyn` constants, `size_of_val` and other vtable reads | none | rejected | `unsupported_dyn_fn_once`, `unsupported_dyn_core_trait`, `unsupported_dyn_constant` | `unsupported Rust local type` / `unsize coercion` / `constant` |
@@ -2447,3 +2448,50 @@ enum discriminants (the driver's `u64::try_from(discr.val)` in `enumeration`; th
 then stop at a 128-bit field read through a reference, an `Option::map`
 instance and a transmute; the 128-bit read is fixed by this PR), `*const dyn
 Trait` (4), `dyn FnOnce` (3).
+
+## Raw dyn pointer increment
+
+`*const T as *const dyn Trait` (MIR `PointerCoercion(Unsize)` on raw pointers),
+`*const dyn Sub` to `*const dyn Super` and the `PtrToPtr` between equal `dyn`
+pointer types that rustc emits after an unsize coercion are lowered as the
+reference forms are: the `{data, vtable}` struct is built or copied with the
+same tag. Driver change only (`driver.rs`, two arms); no FFI, C++ or irep2 change.
+
+- Fixtures: 7 new (`raw_dyn_pass`, `raw_dyn_dispatch_fail`, `raw_dyn_mut_fail`,
+  `raw_dyn_dangling_fail`, `raw_dyn_upcast_pass`, `raw_dyn_upcast_fail`,
+  `unsupported_raw_dyn_as_ref`). 602/602 Rust fixtures pass under Bitwuzla and
+  602/602 under Z3.
+- GOTO (`raw_dyn_upcast_fail`): `ASSIGN _6=&b; ASSIGN _5=&(*_6); ASSIGN
+  _4={ .data=(void *)_5, .vtable=0 };`.
+- Native oracle: 5/6 verdict fixtures agree (`raw_dyn_pass`,
+  `raw_dyn_upcast_pass`: 512 exhaustive runs each; each `_fail` panics at
+  ESBMC's line with its message). `raw_dyn_dangling_fail` cannot agree: a read
+  of a dead local is undefined behaviour and the native run does not panic
+  (`unsafe_raw_deref_dangling_fail` is the same). Kani 0.68.0: 5/5 agree
+  (`raw_dyn_dangling_fail` not run).
+- Mutation (copies of `driver.rs`, rebuilt, restored): rejecting raw pointers in
+  the unsize arm fails all 6 verdict fixtures; disabling the `PtrToPtr` arm
+  fails `raw_dyn_pass`, `raw_dyn_dispatch_fail`, `raw_dyn_mut_fail` and
+  `raw_dyn_upcast_fail`.
+
+Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-17: 791 harnesses,
+317 dropped), Z3, 30 s, 3 GB, 4 at a time, master `bb6a992b17` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 222 (28.1%) | 222 (28.1%) |
+| verdict differs | 5 (0.6%) | 5 (0.6%) |
+| resource-limited | 13 (1.6%) | 13 (1.6%) |
+| rejected by the frontend | 118 (14.9%) | 118 (14.9%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+No harness changes outcome: `FatPointers/trait{2,3}{,_fail}` now pass the
+coercion and stop at `<*const dyn T>::as_ref` (`unsafe call`), which this PR
+leaves rejected. Master's 118 frontend rejections by first diagnostic: `local
+type` 28, `call` 53 (std `f32`/`f64` methods 20, `Vec`/`String`/`vec!` 8, slice
+comparison 3, ...), `constant` 11, `unsize coercion` 8 (4 of them this PR's
+raw `dyn`), `expression` 8, `transmute in the crate` 4, `unsafe call` 3,
+`fn` pointer comparison 2, polymorphic recursion 2, diverging call 1.
+Next candidate: `<*const T>::as_ref`/`as_mut` for `dyn` and slice pointees
+(unlocks the four `FatPointers/trait*` harnesses).
+

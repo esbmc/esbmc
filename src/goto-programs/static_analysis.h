@@ -250,18 +250,12 @@ protected:
 
   statet &get_state(locationt l) override
   {
-    typename state_mapt::iterator it = state_map.find(l);
-    if (it == state_map.end())
-      throw "failed to find state";
-    return it->second;
+    return (*this)[l];
   }
 
   const statet &get_state(locationt l) const override
   {
-    typename state_mapt::const_iterator it = state_map.find(l);
-    if (it == state_map.end())
-      throw "failed to find state";
-    return it->second;
+    return (*this)[l];
   }
 
   bool merge(statet &a, const statet &b, bool keepnew = false) override
