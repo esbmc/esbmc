@@ -51,16 +51,6 @@
 
 using namespace python_expr;
 
-namespace
-{
-BigInt constant_int_value(const exprt &c)
-{
-  return binary2integer(
-    c.value().as_string(),
-    is_signedbv_type(python_expr::scalar_probe_type(c.type())));
-}
-} // namespace
-
 string_handler::string_handler(
   python_converter &converter,
   contextt &symbol_table,
@@ -1714,7 +1704,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
   if (type_utils::is_integer_type(t))
   {
-    BigInt value = binary2integer(expr.value().as_string(), t.is_signedbv());
+    BigInt value = constant_int_value(expr);
     std::string str_value = integer2string(value);
 
     typet string_type =
