@@ -455,7 +455,7 @@ bool function_call_expr::is_symbolic_int_power(const nlohmann::json &node) const
     right.value("_type", "") == "Name" ? bound_value(right) : right;
   const nlohmann::json &literal =
     exponent.value("_type", "") == "UnaryOp" ? exponent["operand"] : exponent;
-  return (left_type.is_signedbv() || left_type.is_unsignedbv()) &&
+  return is_bv_type(python_expr::scalar_probe_type(left_type)) &&
          !(literal.value("_type", "") == "Constant" &&
            literal["value"].is_number_integer());
 }
@@ -467,7 +467,7 @@ void function_call_expr::refuse_type_of_symbolic_int_power(
   const nlohmann::json &arg,
   const exprt &value) const
 {
-  if (!value.type().is_floatbv())
+  if (!is_floatbv_type(python_expr::scalar_probe_type(value.type())))
     return;
   const nlohmann::json node =
     arg.value("_type", "") == "Name" ? bound_value(arg) : arg;
@@ -1599,7 +1599,8 @@ exprt function_call_expr::handle_type_call() const
   exprt arg_expr = converter_.get_expr(args[0]);
   refuse_type_of_symbolic_int_power(args[0], arg_expr);
   refuse_on_path_dependent_number(args[0], "type");
-  refuse_int_check_with_sklearn("type", arg_expr.type().is_signedbv());
+  refuse_int_check_with_sklearn(
+    "type", is_signedbv_type(python_expr::scalar_probe_type(arg_expr.type())));
   if (python_converter::is_class_object(arg_expr))
     return converter_.make_class_object("type");
   const std::string instance_class = exact_instance_class(args[0], arg_expr);
@@ -2003,8 +2004,9 @@ exprt function_call_expr::handle_pow() const
   // requires all three operands to be integers.
   exprt mod = converter_.get_expr(args[2]);
   if (
-    base.type().is_floatbv() || exp.type().is_floatbv() ||
-    mod.type().is_floatbv())
+    is_floatbv_type(python_expr::scalar_probe_type(base.type())) ||
+    is_floatbv_type(python_expr::scalar_probe_type(exp.type())) ||
+    is_floatbv_type(python_expr::scalar_probe_type(mod.type())))
     return converter_.get_exception_handler().gen_exception_raise(
       "TypeError",
       "pow() 3rd argument not allowed unless all arguments are integers");
@@ -2078,7 +2080,7 @@ exprt function_call_expr::handle_abs(nlohmann::json &arg) const
     // (abs(True) == 1, abs(False) == 0). Cast before building the abs node so
     // its `>= 0` comparison does not mix a bool and a signed-bitvector sort
     // (which trips a solver sort assertion).
-    if (operand.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(operand.type())))
       operand = build_typecast(operand, type_handler_.get_typet("int", 0));
     exprt dunder_result = converter_.dispatch_unary_dunder_operator(
       "abs", operand, converter_.get_location_from_decl(call_));
@@ -2819,7 +2821,8 @@ namespace
 {
 bool is_int_like(const typet &t)
 {
-  return t.is_signedbv() || t.is_unsignedbv() || t.is_bool();
+  const type2tc t2 = python_expr::scalar_probe_type(t);
+  return is_bv_type(t2) || is_bool_type(t2);
 }
 
 // An int or float constant, compared exactly as CPython compares them.
@@ -2886,7 +2889,9 @@ std::optional<exprt> select_mixed_int_float(
   const std::vector<exprt> &exprs,
   const std::string &func_name)
 {
-  const auto is_float = [](const exprt &e) { return e.type().is_floatbv(); };
+  const auto is_float = [](const exprt &e) {
+    return is_floatbv_type(python_expr::scalar_probe_type(e.type()));
+  };
   const auto is_int = [](const exprt &e) { return is_int_like(e.type()); };
   if (
     std::none_of(exprs.begin(), exprs.end(), is_float) ||
@@ -3109,7 +3114,7 @@ void function_call_expr::refuse_int_lambda_min_max(
 {
   if (
     !converter_.current_block || !converter_.is_lambda_result(call_) ||
-    !result_type.is_floatbv() ||
+    !is_floatbv_type(python_expr::scalar_probe_type(result_type)) ||
     std::none_of(exprs.begin(), exprs.end(), [](const exprt &e) {
       return is_int_like(e.type());
     }))
@@ -3134,8 +3139,8 @@ void function_call_expr::refuse_int_lambda_min_max(
 
   // handle_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
-  expr2tc best2,
-    returns_float2 = constant_bool2tc(exprs[0].type().is_floatbv());
+  expr2tc best2, returns_float2 = constant_bool2tc(is_floatbv_type(
+                   python_expr::scalar_probe_type(exprs[0].type())));
   migrate_expr(build_typecast(exprs[0], result_type), best2);
   for (size_t i = 1; i < exprs.size(); ++i)
   {
@@ -3148,7 +3153,8 @@ void function_call_expr::refuse_int_lambda_min_max(
     returns_float2 = if2tc(
       get_bool_type(),
       cond,
-      constant_bool2tc(exprs[i].type().is_floatbv()),
+      constant_bool2tc(
+        is_floatbv_type(python_expr::scalar_probe_type(exprs[i].type()))),
       returns_float2);
   }
   converter_.refuse_int_lambda_result(
@@ -3217,7 +3223,7 @@ exprt function_call_expr::compute_element_truthiness(const exprt &element) const
   if (element.type() == none_type())
     return migrate_expr_back(gen_false_expr());
 
-  if (element.type().is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(element.type())))
     return element;
 
   if (
