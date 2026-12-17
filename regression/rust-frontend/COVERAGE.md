@@ -29,6 +29,7 @@ limitations.
 | `&`, `\|`, `^` | `bitand2t`/`bitor2t`/`bitxor2t`; `and2t`/`or2t`/`xor2t` on `bool` | supported | `shift_bitwise_*` | |
 | `as` between integers, `bool as int` | `typecast2t` | supported | `cast_signed_*`, `symbolic_sum_fail` | wraps (truncate / sign- or zero-extend) |
 | comparisons | `equality2t`, `lessthan2t`, ... | supported | all | signed compare follows the operand type |
+| `<`, `<=`, `>`, `>=` on `bool` (false < true); `bool::cmp`, `min`, `max` through core | `and2t`/`or2t` of `not2t` of an operand: `lt` is `!a && b`, `le` is `!a \|\| b`, `gt` is `a && !b`, `ge` is `a \|\| !b` (MIR `Lt`/`Le`/`Gt`/`Ge` on `bool`, previously `invalid Rust MIR: unsupported boolean operation`); `cmp` is core's own body (`i8` subtraction) | supported (this PR) | `bool_order_*` | `bool_order_pass` pins all four operators, the reflexive cases, `cmp`, `min` and `max` against their truth tables; `bool_order_direction_fail` reads SUCCESSFUL if `gt` is lowered as `lt` (checked by mutation). Kani 0.68.0 reports FAILED on `bool_order_pass` (symbolic `a < b`, its own issue #5232, which `tests/kani/Bool-BoolOperators/ordering.rs` regresses); concrete bools and `as u8` comparisons agree with ESBMC and the native run is exhaustive (4 of 4 inputs) |
 | `if`/`while`/`loop`, integer `match` | `code_goto2t`, `code_ifthenelse2t` per MIR block | supported | `scalar_loop_*`, `match_switch_*`, `match_negative_*` | signed switch values are sign-extended constants |
 | `assert!`, `debug_assert!`, constant `panic!` | `code_assert2t` + `code_assume2t` | supported | `debug_assert_line_fail` | messages with format arguments: see formatted panics |
 | `esbmc::any_<int>()`, `any_bool()`, `esbmc::assume` | `sideeffect2t` nondet, `code_assume2t` | supported | most | one function per scalar type |
@@ -2282,3 +2283,55 @@ coroutines), `expression` 12 (`powi`/`powf`, `NonNull` in alloc), `constant`
 `transmute in the crate` 6 (now 4), polymorphic recursion 2, `fn` pointer
 comparison 2. Next candidates: `Box<dyn FnOnce>` (needs an unsized move out of
 the box), `String`/`&str` construction.
+
+## Bool ordering increment
+
+MIR `Lt`, `Le`, `Gt` and `Ge` on `bool` (`false < true`) lower to `and2t`/`or2t`
+of `not2t` of an operand in `logical()` (`rust_mir.cpp`); no driver or irep2
+change. `bool::cmp`, `min` and `max` already lowered through core's MIR and are
+now covered by a fixture. Previously these operators stopped at
+`invalid Rust MIR: unsupported boolean operation`.
+
+- Fixtures: 5 new (`bool_order_pass`, `bool_order_{direction,le,ge,cmp}_fail`).
+  558/558 Rust fixtures pass under Z3 (553 existing plus 5 new). Bitwuzla is not built in
+  this environment (meson's CaDiCaL download is refused with HTTP 403), so the
+  default-solver run of the two-solver gate is open; this build's default solver
+  is Z3, so both invocations ran Z3.
+- GOTO (`bool_order_direction_fail`): `_9 = _10 && !_11` for `a > b`, then
+  `ASSERT 0 // assertion failed: a > b` on the false branch; `bool_order_le_fail`:
+  `_4 = !_5 || _6`.
+- Native oracle: 5/5 agree (the passing fixture exhaustively, 4 of 4 inputs; each
+  `_fail` panics at ESBMC's line with its message). Kani 0.68.0: 4/5 agree
+  (the four `_fail` fixtures fail the same check); `bool_order_pass` is FAILED
+  in Kani because of its symbolic-bool ordering bug (issue #5232, see the row).
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): lowering `gt` as `lt` and
+  `ge` as `le` fails `bool_order_pass` and `bool_order_direction_fail`.
+- Complexity gate: no increase. `git clang-format`: no change. Coverage
+  unmeasured (no `-DENABLE_COVERAGE=On` build).
+
+Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-17: 791 harnesses,
+317 dropped), Z3, 30 s, 3 to 4 at a time, master `ac1761230` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 211 (26.7%) | 212 (26.8%) |
+| verdict differs | 12 (1.5%) | 12 (1.5%) |
+| resource-limited | 13 (1.6%) | 13 (1.6%) |
+| rejected by the frontend | 122 (15.4%) | 121 (15.3%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+New match: `Bool-BoolOperators/ordering/bool_other_comparisons`
+(`bool_lt_truth_table` uses `kani::cover!` and is not adapted). Master's 122
+frontend rejections by first diagnostic (rejected local type or callee read
+from the message): `unsupported Rust call` 51 (float `sin`/`cos`/`exp`/`ln`/`powi`
+and similar 24, `format!`/`vec!`/`String` macros and constructors 5, slice and
+`str` ordering in core 3, rest 1 each), `local type` 28 (`Box<dyn>` of core
+traits and `dyn Fn` locals about 10, unions 3, `u128` niches 3, coroutines 2,
+`Rc`, `OsStr`, DST structs), `constant` 10 (extern and thread-local statics 6),
+`unsize coercion` 8 (`*const dyn Trait` 4, DST tails 4), `expression` 8 (raw
+pointer and `NonNull` casts), `transmute in the crate` 6 (claimed by #12281),
+`unsafe call` 5, polymorphic recursion 2 (`Option::map` of a constructor), `fn`
+pointer comparison 2, diverging call 1, boolean operation 1 (this PR). By
+construct, the next candidates are `*const dyn Trait` (raw pointer to a dyn
+value, 4 harnesses with `as_ref`), `dyn FnOnce`/`Box<dyn FnOnce>` (3) and
+`u128` niche enums (3).

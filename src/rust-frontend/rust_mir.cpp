@@ -1085,6 +1085,15 @@ expr2tc logical(rust_opt op, const expr2tc &lhs, const expr2tc &rhs)
     return equality2tc(lhs, rhs);
   case rust_opt::ne:
     return notequal2tc(lhs, rhs);
+  // false < true
+  case rust_opt::lt:
+    return and2tc(not2tc(lhs), rhs);
+  case rust_opt::le:
+    return or2tc(not2tc(lhs), rhs);
+  case rust_opt::gt:
+    return and2tc(lhs, not2tc(rhs));
+  case rust_opt::ge:
+    return or2tc(lhs, not2tc(rhs));
   default:
     invalid("unsupported boolean operation");
   }
