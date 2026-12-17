@@ -551,7 +551,8 @@ std::optional<nlohmann::json> formatted_part(
       return std::nullopt;
     value = *operand;
   }
-  else if (conversion == 'd' || conversion == 'i' || is_percent_base(conversion))
+  else if (
+    conversion == 'd' || conversion == 'i' || is_percent_base(conversion))
   {
     if (!percent_d_accepts(type))
       return std::nullopt;
