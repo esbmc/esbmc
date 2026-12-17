@@ -502,7 +502,7 @@ private:
   void float_bits(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
-  void swap_nonoverlapping(const rust_statementt &object);
+  void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
@@ -1352,6 +1352,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::function_address:
     return {
       function_address(value.variant, destination), rust_typet::fn_pointer};
+  case rust_opt::null_pointer:
+    return {gen_zero(types[destination]), reference};
   case rust_opt::ref:
     if (!value.lhs.is_local)
       invalid("borrow of a constant");
@@ -1396,7 +1398,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
   case rust_opt::offset:
     return {add2tc(lhs->type, lhs, rhs), reference};
   // Elements from rhs to lhs; the statement asserts they share an object.
-  // The driver also emits it before a raw pointer comparison.
+  // The driver also emits it before a raw pointer comparison (variant 1: a null
+  // operand is accepted).
   case rust_opt::offset_from:
     return {
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
@@ -1537,7 +1540,10 @@ void convertert::statement(const rust_statementt &object)
     copy_checked(object, false);
     return;
   case rust_opt::swap_nonoverlapping:
-    swap_nonoverlapping(object);
+    swap_nonoverlapping(object, false);
+    return;
+  case rust_opt::swap_overlapping:
+    swap_nonoverlapping(object, true);
     return;
   case rust_opt::copy_overlapping:
     copy_checked(object, true);
@@ -1623,8 +1629,14 @@ void convertert::statement(const rust_statementt &object)
     const expr2tc a = operand(object.lhs).first, b = operand(object.rhs).first;
     auto check = loc;
     check.comment("distance or comparison of pointers to different objects");
-    body.push_back(code_assert2tc(same_object2tc(a, b), check));
-    body.push_back(code_assume2tc(same_object2tc(a, b), loc));
+    // A comparison (variant 1) with null is defined for any pointer.
+    const expr2tc null_operand = and2tc(
+      constant_bool2tc(object.variant == 1),
+      or2tc(
+        equality2tc(a, gen_zero(a->type)), equality2tc(b, gen_zero(b->type))));
+    const expr2tc same = or2tc(same_object2tc(a, b), null_operand);
+    body.push_back(code_assert2tc(same, check));
+    body.push_back(code_assume2tc(same, loc));
     break;
   }
   case rust_opt::offset:
@@ -2325,8 +2337,10 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
 
 // `typed_swap_nonoverlapping(x, y)`: the pointees must not overlap, then each
 // is read and written through its own dereference, which symex checks for null,
-// dangling, out-of-bounds and misaligned pointers.
-void convertert::swap_nonoverlapping(const rust_statementt &object)
+// dangling, out-of-bounds and misaligned pointers. `ptr::swap` allows overlap.
+void convertert::swap_nonoverlapping(
+  const rust_statementt &object,
+  bool overlap_ok)
 {
   validate_slice(object.operands);
   if (object.operands.size != 1)
@@ -2349,13 +2363,14 @@ void convertert::swap_nonoverlapping(const rust_statementt &object)
     typecast2tc(size_type2(), pointer_offset2tc(signed_size_type2(), y));
   auto check = loc;
   check.comment("typed_swap_nonoverlapping pointees overlap");
-  body.push_back(code_assert2tc(
-    or2tc(
-      not2tc(same_object2tc(x, y)),
+  if (!overlap_ok)
+    body.push_back(code_assert2tc(
       or2tc(
-        lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
-        lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
-    check));
+        not2tc(same_object2tc(x, y)),
+        or2tc(
+          lessthanequal2tc(add2tc(size_type2(), from, bytes), to),
+          lessthanequal2tc(add2tc(size_type2(), to, bytes), from))),
+      check));
   body.push_back(code_assign2tc(scratch, dereference2tc(element, x), loc));
   body.push_back(code_assign2tc(
     dereference2tc(element, x), dereference2tc(element, y), loc));
@@ -2368,8 +2383,15 @@ void convertert::swap_nonoverlapping(const rust_statementt &object)
 // has symex check null, dangling and out-of-bounds pointers.
 void convertert::valid_range(const rust_statementt &object)
 {
-  const auto [data, data_kind] = operand(object.lhs);
-  const auto [len, len_kind] = operand(object.rhs);
+  auto [data, data_kind] = operand(object.lhs);
+  auto [len, len_kind] = operand(object.rhs);
+  // A raw slice pointer passes itself as both operands.
+  if (is_struct_type(data->type))
+  {
+    data = member2tc(to_struct_type(data->type).members[0], data, "data");
+    len = member2tc(size_type2(), len, "len");
+    len_kind = rust_typet::u64;
+  }
   if (!is_pointer_type(data->type) || len_kind != rust_typet::u64)
     invalid("valid_range operands");
   const type2tc &element = to_pointer_type(data->type).subtype;
