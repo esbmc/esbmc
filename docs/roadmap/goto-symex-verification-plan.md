@@ -13864,6 +13864,42 @@ never reached, so they may hold more shapes), Bitwuzla, SV-COMP, the `slice`
 and `interval-guard` parity jobs. Next run: the weekly job's later suites under
 the check, else WI-4 or WI-6's slicer half.
 
+### M9 (WI-6, fourth step) — 2026-12-17, the weekly job's later `esbmc` suites under the check: no violation, 14 tests over the cap
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only (no Bitwuzla, no Boolector), Ubuntu 24.04, LLVM 18, 4 cores, master
+`26fa9d429`. `ctest -I 223,4211 -L '^esbmc/$' -j4`, `ESBMC_REGRESS_TIMEOUT_MAX=900`:
+the 3,989 tests of the `esbmc` label after `array_loop_summary*`, which the weekly
+job never reached. 4,179 s; 3,961 pass or skip, 28 fail. **No test reports
+`simplifier changed the meaning of an expression`**, so no new unsound fold.
+
+The 28 failures, by cause:
+
+- 14 reach the 900 s cap, so the check is too slow on them, as it was on
+  `array_loop_summary` before the third step: `builtin_overflow_generic`,
+  `gcse`, `github_10774_symbolic_fixedbv`, `github_2513`, `github_302`,
+  `github_306`, `github_9785_int_base_stores{,_fail}`,
+  `loop_unroll_incr_02_true`, `loop_unroll_incr_true`, `loop_unroll_kind_true`,
+  `realloc20`. Their cause is not isolated and they were not run without the
+  check, so whether the check or the solver is slow is not known. In the weekly
+  job they would cost about 3.5 h at `-j2`, over its 210-minute budget on their
+  own.
+- 12 fail in under 0.1 s because the test names a solver this build lacks;
+  `github_8706` prints "The bitwuzla solver has not been built" and the rest
+  (`github_10913{,_two_inputs}`, `github_536_boolector`, `math_log-rec{1,2}`,
+  `overflow_10_fir`, `overflow_16_fir_new`, `tuple_const_array_*` x4) fail in the
+  same time. Only `github_8706` was read. `gcc_popcount_01` also fails in 0.07 s
+  and fails with a master binary (§15 M9, R159 run).
+- `github_11421_fail` (0.6 s) reports another claim first in the stop-at-first-
+  violation mode; the check proved 78 rewrites and declined 31, no violation.
+  `github_1172-3` (THOROUGH, `--fp2bv`) spends 72 s in the solver with 0.2 s of
+  encoding; its failure is the harness's budget, not the check.
+
+Not done: why the 14 are slow, a run without the check to separate the check's
+cost from the solver's, the later labels (`floats`, `floats-regression`),
+Bitwuzla, SV-COMP, the `slice` and `interval-guard` parity jobs. Next run: time
+one of the 14 (`gcse`) with the third step's per-`check()` timing, else WI-4.
+
 ## 16. Scale: the quadratic costs
 
 The plan so far is about wrong verdicts. This section is about time and
