@@ -10214,7 +10214,7 @@ numpy_call_expr::unary_element(const std::string &function, const exprt &x)
     return reciprocal_element(x);
   if (function != "absolute" && function != "fabs")
     return std::nullopt;
-  if (x.type().is_floatbv())
+  if (is_floatbv_type(python_expr::scalar_probe_type(x.type())))
     return abs_double(x);
   return exprt(if_exprt(
     binary_relation_exprt(x, "<", from_integer(0, x.type())), negated, x));
@@ -10933,7 +10933,7 @@ exprt numpy_call_expr::elementwise_relation(
 
 exprt numpy_call_expr::truth_of(const exprt &element)
 {
-  if (element.type().is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(element.type())))
     return element;
   exprt nonzero("notequal", bool_type());
   nonzero.copy_to_operands(element, gen_zero(element.type()));
@@ -14537,7 +14537,7 @@ static exprt build_searchsorted_position_expr(
     exprt inc = if_exprt(satisfied, make_index(1), make_index(0));
     count = python_expr::build_add(count, inc, count.type());
   }
-  if (target.type().is_floatbv())
+  if (is_floatbv_type(python_expr::scalar_probe_type(target.type())))
   {
     exprt target_is_nan = python_expr::build_notequal(target, target);
     return if_exprt(target_is_nan, make_index(values.size()), count);
@@ -15255,7 +15255,9 @@ exprt numpy_call_expr::reduce_scalar(
     return from_double(0.0, double_type());
   if (function == "any" || function == "all")
     return typecast_exprt(value, bool_type());
-  if (function == "mean" && !value.type().is_floatbv())
+  if (
+    function == "mean" &&
+    !is_floatbv_type(python_expr::scalar_probe_type(value.type())))
     return typecast_exprt(value, double_type());
   return value;
 }
@@ -15682,7 +15684,9 @@ exprt numpy_call_expr::unfolded_scalar_binary(
     wide.type() = t;
     return wide;
   }
-  if (overflow_checks_enabled() && !wide.type().is_floatbv())
+  if (
+    overflow_checks_enabled() &&
+    !is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
   {
     const std::size_t bits = get_dtype_size();
     const bool is_unsigned = t.is_unsignedbv();
@@ -16591,9 +16595,7 @@ exprt numpy_call_expr::get()
             if (converter_.in_rhs_type_probe_)
               return gen_zero(converter_.get_type_handler().get_list_type());
             exprt size_expr = converter_.get_expr(call_["args"][0]);
-            if (
-              size_expr.type().is_signedbv() ||
-              size_expr.type().is_unsignedbv())
+            if (is_bv_type(python_expr::scalar_probe_type(size_expr.type())))
             {
               exprt fill_expr = converter_.get_expr(call_["args"][1]);
               typet elem_type = fill_expr.type();
@@ -16962,8 +16964,7 @@ exprt numpy_call_expr::get()
       try
       {
         exprt size_expr = converter_.get_expr(shape_arg);
-        if (
-          !size_expr.type().is_signedbv() && !size_expr.type().is_unsignedbv())
+        if (!is_bv_type(python_expr::scalar_probe_type(size_expr.type())))
           throw std::runtime_error("");
 
         // Determine fill value and its type from the fill constant + dtype.
