@@ -509,6 +509,17 @@ these harnesses are evidence, not a submission. The wrapper pattern the module
 uses (a `#[requires]`/`#[ensures]` wrapper per body-less intrinsic) is not
 replicated here.
 
+### Challenge 6 (NonNull): harnesses
+
+Status: in progress (this PR). `scripts/vrs/ch6_harnesses.py` writes 198
+crates for the `NonNull<T>` functions of the success criteria that are stable
+(`T` in `u8`, `u32`, `u64`, and `NonNull<[T]>` for `slice_from_raw_parts`,
+`len`, `is_empty`). Chosen over the other open challenges because the 2026-12-16
+probe above shows `new`, `new_unchecked`, `read`, `write`, `add`, `offset_from`,
+`as_ref` and `as_mut` already lower, so the stopping constructs are few and
+named. Measurement and the first stopping construct per harness follow in this
+section once the run completes.
+
 ### Next increment by the ranking
 
 0. Ch2 stopping constructs left after this PR: `dyn` pointees for `size_of_val`
@@ -529,6 +540,7 @@ replicated here.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#PR | `vrs/ch6-nonnull-harnesses` | in progress (this PR): Ch6 `NonNull` harnesses and the top stopping construct |
 | esbmc#12279 | `vrs/unsafe-read-unaligned` | this PR: `ptr::read_unaligned`/`write_unaligned` on integer pointees in the crate's unsafe code (byte-wise, bounds and dangling checked by symex; Ch2, Ch3, Ch13 use them), 5 `unsafe_*unaligned*` fixtures. 528 of 528 `rust-frontend` fixtures and 964 of 964 unit tests pass under Z3 (Linux x86_64; the default solver resolved to Z3 because Bitwuzla is not built here: CaDiCaL download from github.com returns HTTP 403). Miri agrees on all 5; the native oracle agrees on the two value fixtures and cannot replay the UB ones (as for `unsafe_write_bytes_*`). Mutations: reversed byte order fails 2, reading one byte fails 2. |
 | esbmc#12244 | `vrs/unsafe-write-bytes` | this PR: `ptr::write_bytes` called from the crate's unsafe code, and the intrinsic for integer pointees of 8 to 128 bits (before, only 8-bit ones; Ch2, Ch3, Ch13 use it). 6 `unsafe_write_bytes_*` fixtures; `rust-frontend` suite 479 of 479 and unit tests 964 of 964 under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403). Mutation (byte not repeated) fails 3 fixtures. Kani 0.68.0 agrees except on a symbolic count (its symbolic-size memset model: concrete counts agree). No challenge harness re-measured: feature increment |
 | esbmc#12238 | `vrs/ptr-copy` | this PR: `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site: a backward element loop when the ranges share an object and the destination is above the source, else forward; each element is a `dereference2t`, so symex checks null, dangling, bounds and alignment. 9 `unsafe_copy_*` fixtures, all pass under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403; the `rust-frontend` suite is 471 of 471 under Z3 with them). Native oracle agrees on `unsafe_copy_pass` (10067 runs) and the two direction fixtures; the other `_fail` fixtures are UB natively (no panic except align). Kani 0.68.0 agrees on the concrete-count overlap block of `unsafe_copy_pass` and on the two direction fixtures, and fails each other `_fail` fixture at its own precondition check (verdict agrees, message differs). Kani reports FAILED on the symbolic-count block (counterexample n=1, value 2^31): that holds natively and under ESBMC, and Kani fails the same way for `copy_nonoverlapping`, so it is Kani's symbolic-size memmove model, not the fixture. No Ch2/3/13 harness was re-measured: this is a feature increment |
