@@ -18,6 +18,7 @@ assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
 extern pointers with no definition, such as glibc's `stdin`,
+pointer fields of a global struct,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -1010,6 +1011,19 @@ the other 4.
 14 stop at a thread argument that may point to a local and 8 still at a
 global pointer, and the 4 `race-4_*-thread_local_vars` runs
 crash symex in `merge_gotos`, with ESBMC's own headers too.
+
+A global struct may hold pointers, in its own fields or a nested struct's,
+but not in an array. Symex tracks each pointer field by its path, as it
+tracks a global pointer: a read of the struct, by name or through a
+pointer, widens each field's value set to the targets any thread assigns
+it, and a write, also through a pointer, adds the field's new targets
+(`partial_order_pointer_field*`, `partial_order_race_pointer_field*`). No
+task of sv-benchmarks `svcomp27-freeze` enters scope with it alone: of the
+48 runs rejected for a struct with pointer fields (Z3 4.13.3, `--unwind 3
+--no-unwinding-assertions`, 60 s, with the extern-pointer change above), 33
+`pthread-driver-races` runs stop next at an external function's address in
+a struct initialiser, 7 at a string literal in a pointer field, and 8 at a
+union or an array of pointers.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
