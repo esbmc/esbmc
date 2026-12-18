@@ -1007,17 +1007,19 @@ slice_step_info once_bound_slice_step(
 }
 
 // The char pointer __python_str_slice reads: a str pointer, or a str held in
-// an array whose step is only known at run time. nullopt otherwise.
+// an array whose step is only known at run time, or any array when the slice
+// counts code points. nullopt otherwise.
 std::optional<exprt> str_slice_model_operand(
   const exprt &array,
   const typet &type,
-  bool constant_step)
+  bool constant_step,
+  bool by_codepoint)
 {
   if (!type_utils::is_char_storage(type.subtype()))
     return std::nullopt;
   if (type.is_pointer())
     return array;
-  if (constant_step || !type.is_array())
+  if ((constant_step && !by_codepoint) || !type.is_array())
     return std::nullopt;
   return build_address_of(
     build_index(array, gen_zero(size_type()), type.subtype()));
@@ -1873,14 +1875,16 @@ exprt python_list::remove_function_calls_recursive(
   return res;
 }
 
-const symbolt &python_list::get_str_slice_sym()
+const symbolt &python_list::get_str_slice_sym(bool by_codepoint)
 {
-  const std::string id = "c:@F@__python_str_slice";
+  const std::string name =
+    by_codepoint ? "__python_str_slice_cp" : "__python_str_slice";
+  const std::string id = "c:@F@" + name;
   symbolt *sym = converter_.symbol_table().find_symbol(id);
   if (!sym)
   {
     symbolt new_symbol;
-    new_symbol.name = "__python_str_slice";
+    new_symbol.name = name;
     new_symbol.id = id;
     new_symbol.mode = "C";
     new_symbol.is_extern = true;
@@ -3727,11 +3731,12 @@ exprt python_list::handle_range_slice(
     // For pointer types (function parameters), delegate to __python_str_slice
     // which uses __ESBMC_alloca and survives function returns. It also takes a
     // step only known at run time.
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
     if (
-      std::optional<exprt> str =
-        str_slice_model_operand(array, resolved_array_type, step_info.literal))
+      std::optional<exprt> str = str_slice_model_operand(
+        array, resolved_array_type, step_info.literal, by_codepoint))
     {
-      const symbolt &slice_func_ref = get_str_slice_sym();
+      const symbolt &slice_func_ref = get_str_slice_sym(by_codepoint);
 
       // Extract start/end bounds from slice node
       auto get_bound_expr =
