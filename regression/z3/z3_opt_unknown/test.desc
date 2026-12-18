@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --z3-opt no_such_param=1
+^ERROR: Z3 error unknown parameter 'no_such_param'

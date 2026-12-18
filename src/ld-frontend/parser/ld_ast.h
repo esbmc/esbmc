@@ -69,6 +69,8 @@ enum class FBKind
   TP,
   CTU,
   CTD,
+  R_TRIG,
+  F_TRIG,
   ADD,
   SUB,
   MUL,
@@ -113,6 +115,15 @@ struct CounterFBNode
   LdLocation loc;
 };
 
+struct EdgeFBNode
+{
+  FBKind kind = FBKind::R_TRIG;
+  std::string instance_name;
+  std::string CLK_var;
+  std::string Q_var;
+  LdLocation loc;
+};
+
 struct ArithFBNode
 {
   FBKind kind = FBKind::ADD;
@@ -134,6 +145,7 @@ enum class RungElementKind
   Coil,
   TimerFB,
   CounterFB,
+  EdgeFB,
   ArithFB
 };
 
@@ -144,6 +156,7 @@ struct RungElement
   CoilNode coil;
   TimerFBNode timer_fb;
   CounterFBNode counter_fb;
+  EdgeFBNode edge_fb;
   ArithFBNode arith_fb;
   LdLocation loc;
 };
@@ -173,8 +186,8 @@ enum class VarKind
   BOOL,
   INT,
   DINT,
-  TIME, // used for timer PT/ET fields
-  REAL, // IEC 60559 binary32 (analog process variables)
+  TIME,  // used for timer PT/ET fields
+  REAL,  // IEC 60559 binary32 (analog process variables)
   LREAL, // IEC 60559 binary64
 };
 
