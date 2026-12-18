@@ -814,7 +814,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         })
     };
     def.is_local()
-        || (tcx.is_mir_available(def)
+        || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
@@ -831,6 +831,22 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                 }
                 _ => false,
             })
+}
+// A `const fn` of core that exports only its const-evaluation MIR.
+fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local()
+        && tcx.crate_name(def.krate).as_str() == "core"
+        && !tcx.is_mir_available(def)
+        && tcx.is_const_fn(def)
+}
+fn instance_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: ty::InstanceKind<'tcx>,
+) -> rustc_middle::mir::Body<'tcx> {
+    match def {
+        ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
+        _ => tcx.instance_mir(def).clone(),
+    }
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
@@ -3260,7 +3276,7 @@ fn lower<'tcx>(
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
         env,
-        ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone()),
+        ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
@@ -3406,6 +3422,9 @@ fn lower<'tcx>(
                 }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
+                | StatementKind::FakeRead(..)
+                | StatementKind::PlaceMention(..)
+                | StatementKind::ConstEvalCounter
                 | StatementKind::Nop => {}
                 // A derived `PartialEq` on an enum assumes its discriminant
                 // is in range; the C++ side checks it first.
