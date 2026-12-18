@@ -1275,7 +1275,8 @@ exprt python_converter::boolop_string_truthiness(
   const exprt &value,
   const locationt &location)
 {
-  exprt cond = apply_string_truthiness(value, location);
+  exprt cond = apply_string_truthiness(
+    optional_or_instance_truth(value, location), location);
   // A str parameter may hold None, which is false; strlen must not read it.
   // A value with side effects is not read again.
   if (
