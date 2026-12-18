@@ -291,8 +291,11 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
   if (options.get_bool_option("smt-during-symex"))
   {
     runtime_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
-    auto equation =
-      std::make_shared<runtime_encoded_equationt>(ns, *runtime_solver);
+    auto equation = std::make_shared<runtime_encoded_equationt>(
+      ns, *runtime_solver, [opts = options, &n = ns]() mutable {
+        return std::unique_ptr<smt_convt>(
+          create_solver(effective_solver_name(opts), n, opts));
+      });
     equation->pre_register_addresses(funcs);
 
     symex = std::make_unique<reachability_treet>(
