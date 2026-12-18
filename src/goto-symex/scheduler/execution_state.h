@@ -520,9 +520,10 @@ public:
    *  first write. */
   void record_local_lifetime(const irep_idt &name, bool live);
 
-  /** --partial-order: end the parameters of \p function that are shared
-   *  locals, which have no DEAD instruction. */
-  void record_parameter_ends(const irep_idt &function);
+  /** --partial-order: end the parameters and locals of \p function that are
+   *  shared locals. A parameter has no DEAD instruction, and neither has a
+   *  local whose function ends in a return. */
+  void record_frame_ends(const irep_idt &function);
 
   /** --partial-order: claim that \p local, if another thread's, is live
    *  where \p ptr points to it. */

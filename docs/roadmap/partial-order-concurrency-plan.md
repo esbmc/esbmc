@@ -8,6 +8,7 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
+global pointers to a local of any function or thread,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -940,6 +941,21 @@ and through parameters, and shares each local it reaches
 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`, the wrapper's options,
 60 s): every verdict is right, in 1.8 to 8.7 s, against 0.6 to 29 s for the
 default at `--context-bound 3`.
+
+A global pointer may hold a local's address too, as `my_dev = &data->dev`
+in `ldv-races/race-3_*-container_of-global`: the scope check follows it back
+in the same way, and the pointer's targets name the local's level-1
+instance. A function's end now ends its shared locals as well as its
+parameters, since one that ends in a return has no DEAD for them, and an
+access through a shared pointer claims the local live with the value the
+pointer is read at; both were missed before, also for thread arguments
+(`partial_order_{,race_}global_pointer_local*`,
+`partial_order_global_pointer_thread_local*`,
+`partial_order_thread_arg_callee_return_local*`). The 5 `unreach-call` and
+`no-data-race` runs of `race-3_*` enter scope (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, the wrapper's options): every verdict is right,
+in 2.1 to 13.8 s, against 1.0 to 70.7 s for the default at
+`--context-bound 3`.
 
 Done, item 4, fifth part: a heap object that threads share may be freed.
 Symex runs main, and so its free, before the threads, so the operational

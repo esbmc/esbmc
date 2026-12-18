@@ -319,9 +319,9 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
         f(to_code_function_call2t(instruction.code));
 }
 
-/// The locals and parameters whose address may reach a thread argument. A
-/// function may copy the address through other locals or receive it through
-/// a parameter before passing it to pthread_create.
+/// The locals and parameters whose address may reach a thread argument or a
+/// shared global pointer. A function may copy the address through other
+/// locals or receive it through a parameter before passing it on.
 class thread_arg_flowt
 {
 public:
@@ -335,6 +335,13 @@ public:
     each_thread_create(
       goto_functions, [this](const code_function_call2t &call) {
         reach(call.operands.back());
+      });
+    each_pointer_assignment(
+      goto_functions,
+      ns,
+      [this](const irep_idt &, const expr2tc &value, const locationt &) {
+        if (!is_nil_expr(value) && !is_code_function_call2t(value))
+          reach(value);
       });
     while (changed)
     {
@@ -357,6 +364,8 @@ private:
 
   void reach(const expr2tc &e)
   {
+    if (is_nil_expr(e))
+      return;
     const expr2tc local = shared_local_of(ns, e);
     if (!is_nil_expr(local))
     {
