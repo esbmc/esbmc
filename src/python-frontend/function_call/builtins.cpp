@@ -2020,10 +2020,13 @@ exprt function_call_expr::handle_pow() const
   // (a negated literal such as -2 is a unary-minus expression, not a constant).
   std::function<std::optional<BigInt>(const exprt &)> as_int =
     [&](const exprt &e) -> std::optional<BigInt> {
-    if (e.is_constant() && type_utils::is_integer_type(e.type()))
-      return binary2integer(
-        to_constant_expr(e).get_value().as_string(),
-        is_signedbv_type(python_expr::scalar_probe_type(e.type())));
+    if (e.is_constant())
+    {
+      const type2tc probe = python_expr::scalar_probe_type(e.type());
+      if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
+        return binary2integer(
+          to_constant_expr(e).get_value().as_string(), is_signedbv_type(probe));
+    }
     if ((e.id() == "unary-" || e.id() == "-") && e.operands().size() == 1)
       if (auto v = as_int(e.operands()[0]))
         return -*v;
