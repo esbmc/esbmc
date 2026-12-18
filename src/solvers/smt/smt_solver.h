@@ -912,6 +912,15 @@ public:
    *  of some piece of data. */
   smt_astt convert_byte_extract(const expr2tc &expr);
   /* Integer mode byte extraction helper functions */
+  struct pointer_address_bytest
+  {
+    std::vector<smt_astt> bytes;
+    unsigned int level = 0;
+  };
+  /** The bytes of the Int address of @p ptr, @p width bits wide, which the
+   *  address is constrained to be the sum of. */
+  const pointer_address_bytest &
+  pointer_address_bytes_of(const expr2tc &ptr, unsigned width);
   smt_astt convert_byte_extract_int_mode(
     const byte_extract2t &data,
     expr2tc source,
@@ -1465,6 +1474,9 @@ public:
    *  the context level it was converted at. */
   std::unordered_map<expr2tc, std::pair<smt_astt, unsigned int>, irep2_hash>
     stored_pointer_bits;
+  /** The bytes of an Int-mode pointer address, as fresh variables tied to it
+   *  by one linear equation, and the context level they were made at. */
+  std::unordered_map<smt_astt, pointer_address_bytest> pointer_address_bytes;
   size_t flatten_count = 0;
   /** The flattens each SSA symbol's value may hold, and the context level it
    *  was recorded at. */

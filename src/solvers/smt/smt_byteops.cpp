@@ -39,6 +39,39 @@ static expr2tc whole_object_read(const byte_extract2t &data, unsigned src_width)
   return data.type == source->type ? source : bitcast2tc(data.type, source);
 }
 
+/* An address is an unbounded Int, so its bytes by div and mod are a nonlinear
+ * problem per byte, and an address outside [0, 2^width) does not read back
+ * from them. A pointer split into bytes gets fresh variables in [0, 256) with
+ * address == sum(byte_i * 256^i) instead: linear, and an address that is
+ * stored is one of the bit-vector range, as in bit-vector mode. Objects whose
+ * addresses are never stored stay unbounded. */
+const smt_solver_baset::pointer_address_bytest &
+smt_solver_baset::pointer_address_bytes_of(const expr2tc &ptr, unsigned width)
+{
+  smt_astt address = convert_ast(typecast2tc(get_uint_type(width), ptr));
+  pointer_address_bytest &entry = pointer_address_bytes[address];
+  if (!entry.bytes.empty())
+    return entry;
+
+  entry.level = ctx_level;
+  const BigInt byte_range = BigInt::power2(config.ansi_c.char_width);
+  smt_astt zero = mk_smt_int(BigInt(0));
+  smt_astt sum = nullptr;
+  BigInt scale = 1;
+  for (unsigned i = 0; i < width / config.ansi_c.char_width; i++)
+  {
+    smt_astt byte = mk_fresh(mk_int_sort(), "ptr_address_byte::", nullptr);
+    assert_ast(mk_le(zero, byte));
+    assert_ast(mk_lt(byte, mk_smt_int(byte_range)));
+    smt_astt term = mk_mul(byte, mk_smt_int(scale));
+    sum = sum ? mk_add(sum, term) : term;
+    scale = scale * byte_range;
+    entry.bytes.push_back(byte);
+  }
+  assert_ast(mk_eq(address, sum));
+  return entry;
+}
+
 smt_astt smt_solver_baset::convert_byte_extract_int_mode(
   const byte_extract2t &data,
   expr2tc source,
@@ -49,6 +82,18 @@ smt_astt smt_solver_baset::convert_byte_extract_int_mode(
     const expr2tc whole = whole_object_read(data, src_width);
     !is_nil_expr(whole))
     return convert_ast(whole);
+
+  const expr2tc &from = is_typecast2t(source)  ? to_typecast2t(source).from
+                        : is_bitcast2t(source) ? to_bitcast2t(source).from
+                                               : source;
+  if (
+    is_pointer_type(from) && !data.big_endian && is_constant_int2t(offs) &&
+    data.type->get_width() == config.ansi_c.char_width &&
+    from->type->get_width() == src_width &&
+    to_constant_int2t(offs).value < src_width / config.ansi_c.char_width &&
+    !to_constant_int2t(offs).value.is_negative())
+    return pointer_address_bytes_of(from, src_width)
+      .bytes[to_constant_int2t(offs).value.to_uint64()];
 
   // A typecast would take an aggregate's value, which has none (#11014).
   if (is_structure_type(source) || is_array_type(source))
