@@ -236,11 +236,6 @@ public:
     return get(a_literal);
   }
 
-  inline const irep_idt &loopid() const
-  {
-    return get(a_loopid);
-  }
-
   inline const irep_idt &mode() const
   {
     return get(a_mode);
@@ -505,11 +500,6 @@ public:
   inline bool ellipsis() const
   {
     return get_bool(a_ellipsis);
-  }
-
-  inline bool explict() const
-  {
-    return get_bool(a_explicit);
   }
 
   inline bool file_local() const
