@@ -5477,13 +5477,23 @@ static bool havoc_pointed_to_array(
     return false;
 
   const array_type2t &at = to_array_type(target->type);
-  if (!is_constant_int2t(at.array_size))
+  if (
+    !is_constant_int2t(at.array_size) ||
+    to_constant_int2t(at.array_size).value <= 0)
   {
-    // A symbolic extent has no element count to write out, so the frame cannot
-    // be havocked at all. Saying so beats a silent partial havoc.
-    log_warning(
-      "__ESBMC_assigns: array of unknown size reached through a pointer is "
-      "not havocked; the caller keeps its pre-call value");
+    // A VLA's extent is symbolic and a flexible array member's is 0, so there
+    // is no element count to write out. Havoc the whole object the array lives
+    // in instead: it may also havoc the struct's other fields, but the caller
+    // never keeps a value the callee may have overwritten.
+    const expr2tc first = index2tc(at.subtype, target, gen_ulong(0));
+    goto_programt::targett t = replacement.add_instruction(FUNCTION_CALL);
+    t->code = code_function_call2tc(
+      expr2tc(),
+      havoc_object_function(),
+      std::vector<expr2tc>{typecast2tc(
+        pointer_type2tc(get_empty_type()), address_of2tc(at.subtype, first))});
+    t->location = call_location;
+    t->location.comment("contract havoc assigns");
     return true;
   }
 
