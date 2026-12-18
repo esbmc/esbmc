@@ -1293,7 +1293,7 @@ static goto_programt::instructiont &loop_contract_instruction(
 
 void goto_convertt::do_loop_assigns(
   const exprt &lhs,
-  const symbolt &function,
+  const exprt &function,
   const exprt::operandst &arguments,
   goto_programt &dest)
 {
@@ -1364,7 +1364,7 @@ void goto_convertt::do_loop_assigns(
 
 void goto_convertt::do_loop_decreases(
   const exprt &lhs,
-  const symbolt &function,
+  const exprt &function,
   const exprt::operandst &arguments,
   goto_programt &dest)
 {

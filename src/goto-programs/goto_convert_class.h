@@ -684,13 +684,13 @@ protected:
     goto_programt &dest);
   void do_loop_assigns(
     const exprt &lhs,
-    const symbolt &function,
+    const exprt &function,
     const exprt::operandst &arguments,
     goto_programt &dest);
 
   void do_loop_decreases(
     const exprt &lhs,
-    const symbolt &function,
+    const exprt &function,
     const exprt::operandst &arguments,
     goto_programt &dest);
 
