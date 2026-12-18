@@ -1,0 +1,6 @@
+regression/ld/graphical_r_trig_safe
+regression/ld/graphical_r_trig_level_fail
+regression/ld/graphical_f_trig_safe
+regression/ld/graphical_f_trig_first_scan_fail
+regression/ld/trig_textual_safe
+regression/ld/trig_textual_level_fail
