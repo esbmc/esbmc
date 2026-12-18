@@ -190,7 +190,9 @@ Caveats:
   needs an `--unwind` bound that covers it
   ([#11199](https://github.com/esbmc/esbmc/pull/11199)).
 - Cutting the loop establishes **partial correctness** only: termination is not
-  proved. `--termination` cannot be combined with this mode in one run
+  proved unless the loop also has a
+  [variant](#loop-variants-__esbmc_loop_decreases). `--termination` cannot be
+  combined with this mode in one run
   (`--loop-invariant-check cannot be combined with --termination`), so check
   termination in a separate run.
 
@@ -268,6 +270,57 @@ for (i = 0; i < N; i++)
 
 With `--loop-invariant-check` the loop is cut, so `--unwind` only has to cover
 the rest of the function rather than the loop.
+
+## Loop Variants (`__ESBMC_loop_decreases`)
+
+Under `--loop-invariant-check`, `__ESBMC_loop_decreases(e)` next to the
+invariant also proves that the loop terminates. `e` is an integer expression,
+the loop's *variant*. ESBMC records its value where the havocked iteration
+starts, and at the end of each iteration that goes on to the next one it checks
+two claims (property `loop-variant`):
+
+- `loop variant non-negative`: the recorded value was at least 0. This is
+  checked only for a signed `e`, since an unsigned one cannot be negative.
+- `loop variant decreases`: `e` is now smaller than the recorded value.
+
+A value that is never negative and drops on every iteration cannot do so
+forever, so the loop cannot run forever.
+
+```c
+int n = nondet_int();
+__ESBMC_assume(n >= 0 && n < 100);
+int i = 0;
+__ESBMC_loop_invariant(i >= 0 && i <= n);
+__ESBMC_loop_decreases(n - i);
+while (i < n)
+  i++;
+```
+
+```
+** Results:
+main.c, function main
+  PASSED       [main.assertion.1]  line 8  loop invariant base case
+  PASSED       [main.assertion.2]  line 8  loop invariant inductive step
+  PASSED       [main.assertion.3]  line 8  loop variant decreases
+  PASSED       [main.assertion.4]  line 8  loop variant non-negative
+
+** 0 of 4 properties failed, 4 passed
+
+VERIFICATION SUCCESSFUL
+```
+
+Without the `i++`, `loop variant decreases` fails.
+
+- An iteration that leaves the loop, by its test or by `break`, is not
+  checked. A `continue` reaches the end of the iteration and is checked.
+- Like the inductive step, the claims are decided in the havoc abstraction, so
+  they must follow from the invariant and the loop test. A violation is
+  reported `FAILED`, not `UNKNOWN`.
+- A loop with a variant and no invariant is checked with the invariant `1`.
+- A variant that calls a function is ignored with a warning.
+- `--loop-invariant` does not check variants and warns that the variant is
+  checked only under `--loop-invariant-check`.
+- Termination of recursion is not covered.
 
 ## Companion Options
 
