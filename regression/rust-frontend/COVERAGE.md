@@ -1461,8 +1461,9 @@ changed line were each reported as disagreements.
 - Atomics are sequentially consistent and fences do nothing because
   threads are rejected; once threads are supported, `Relaxed`, `Acquire`
   and `Release` need a weaker model than ESBMC's interleavings. `AtomicPtr`
-  compare-exchange and pointer arithmetic and `AtomicU128`/`AtomicI128`
-  are rejected.
+  compare-exchange and pointer arithmetic are rejected. `AtomicU128` and
+  `AtomicI128` do not exist on x86_64 Linux (rustc sets no
+  `target_has_atomic = "128"` there), so they are not reachable.
 - A mutable static is initialised at the start of the entry function, so
   `main` called again by user code would not reset it, and a mutable static of
   a type that is not lowered is left out silently until it is used. Its raw
