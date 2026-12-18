@@ -131,37 +131,35 @@ struct array
     return &elems[N];
   }
 
-#  if 0
   reverse_iterator rbegin() noexcept
   {
-    return std::make_reverse_iterator(end());
+    return reverse_iterator(end());
   }
 
   const_reverse_iterator rbegin() const noexcept
   {
-    return std::make_reverse_iterator(end());
+    return const_reverse_iterator(end());
   }
 
   reverse_iterator rend() noexcept
   {
-    return std::make_reverse_iterator(begin());
+    return reverse_iterator(begin());
   }
 
   const_reverse_iterator rend() const noexcept
   {
-    return std::make_reverse_iterator(begin());
+    return const_reverse_iterator(begin());
   }
 
   const_reverse_iterator crbegin() const noexcept
   {
-    return std::make_reverse_iterator(cend());
+    return const_reverse_iterator(cend());
   }
 
   const_reverse_iterator crend() const noexcept
   {
-    return std::make_reverse_iterator(cbegin());
+    return const_reverse_iterator(cbegin());
   }
-#  endif
 
   __ESBMC_ARRAY_CONSTEXPR_17 void fill(const_reference value)
   {
