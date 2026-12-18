@@ -185,7 +185,11 @@ enum class rust_opt : uint32_t
   // valid to read, unless the count is zero.
   compare_bytes = 92,
   // dst, a union, with the one field operands[0] written as field variant.
-  union_aggregate = 93
+  union_aggregate = 93,
+  // lhs, a one-byte enum whose tag is a niche of the one bool or u8 payload
+  // of variant `variant`, as a u8: that payload, or rhs plus the variant's
+  // index.
+  enum_bits = 94
 };
 
 template <typename T>
@@ -201,7 +205,8 @@ using rust_textt = rust_slicet<char>;
 // length; a slice has its element type in pointee; a tuple or struct has
 // fields; a fn pointer has its parameter types in fields and its result type
 // in pointee. An enum has its discriminant type as field 0 and the payload
-// struct of variant v as field v + 1, with one discriminant value per variant.
+// struct of variant v as field v + 1, with one discriminant per variant as two
+// words: bits 0 to 63, then bits 64 to 127.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 struct rust_type_infot
 {
