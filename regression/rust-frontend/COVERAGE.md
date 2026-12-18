@@ -127,7 +127,7 @@ limitations.
 | `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` (pointees may overlap or be one place), `ptr::replace`, `ptr::read_volatile`, `ptr::write_volatile` and `ptr::offset_from_unsigned` called from the crate's `unsafe` code, thin sized pointees | `swap`: lowered at the call site through a scratch local with three `dereference2t` (`SwapOverlapping`; core inlines `ptr::swap` into `NonNull::swap`, whose body uses an unmodelled `copy_nonoverlapping`); `replace` and `offset_from_unsigned`: core's bodies with their preconditions; volatile: core's alignment precondition, then the `volatile_load`/`volatile_store` intrinsics as a plain `*p` read or write | supported (this PR) | `unsafe_ptr_swap_*`, `unsafe_nonnull_swap_*`, `unsafe_ptr_replace_*`, `unsafe_volatile_*`, `unsafe_offset_from_unsigned_*` | symex checks null, dangling, bounds and alignment of every dereference; a volatile access is an ordinary one (no threads or devices are modelled). `ptr::swap_nonoverlapping`, `drop_in_place` stay rejected (`unsupported_ptr_swap_nonoverlapping`) |
 | `ptr::drop_in_place` and `NonNull::drop_in_place` called from the crate's `unsafe` code, thin sized pointees | the pointee is read and written back through checked dereferences (the documented contract: valid for reads and writes, aligned), then the drop glue shim runs if the type has drop glue | supported (this PR) | `unsafe_drop_in_place_*` | a null, dangling, out-of-bounds or misaligned pointer fails at the read (symex checks every dereference); a pointee with drop glue runs its `Drop::drop` (`unsafe_drop_in_place_glue_fail`); `dyn` and slice pointees stay rejected (`unsafe_drop_in_place_dyn_unsupported`). The checks follow the documented contract (valid for reads and writes, aligned), also for types without drop glue, where the call is otherwise a no-op; Miri reports the same four cases as UB |
 | `ptr::read_unaligned` and `ptr::write_unaligned` (also `<*const T>::read_unaligned`, `<*mut T>::write_unaligned`) called from the crate's `unsafe` code, on integer pointees of 8 to 128 bits | lowered at the call site: `size_of::<T>()` little-endian `u8` dereferences of the pointer cast to `*u8`, combined with `|` and `<<` for a read and stored from `>>` shifts for a write | supported (this PR) | `unsafe_unaligned_*`, `unsafe_read_unaligned_*`, `unsafe_write_unaligned_*` | symex checks each byte access for dangling and out of bounds; no alignment is required (Rust reference, `ptr::read_unaligned` safety: `src` valid for reads of `size_of::<T>()` bytes). Other pointee types stay rejected (core's body builds a `MaybeUninit` union). Initialisation of the bytes is not checked. |
-| `MaybeUninit<T>`: `uninit()`, `new`, `write`, `as_ptr`, `as_mut_ptr`, `assume_init` | `MaybeUninit<T>` is a `struct_type2t` holding only `value`; `uninit: ()` is a `sideeffect2t` nondet of the whole struct, `value: v` a member assignment | in progress (this PR) | `maybe_uninit_*` | reading an uninitialised value is arbitrary here, not flagged (Kani needs `-Z uninit-checks`) |
+| `MaybeUninit<T>` of any lowered `T`: `uninit()`, `new`, `write`, `as_ptr`, `as_mut_ptr` and the `MaybeUninit { uninit: () }` / `{ value }` aggregates | `MaybeUninit<T>` is a `struct_type2t` holding only `value`; `uninit: ()` is `dst = sideeffect2t` nondet of the whole struct, `value: v` is that nondet followed by a `member2t` assignment; core's `assert_inhabited::<T>()` is a no-op for an inhabited `T` | supported (this PR) | `maybe_uninit_*` | an uninitialised value reads as an arbitrary one and an `unsafe` read of it is not flagged (Kani needs `-Z uninit-checks`); `assume_init` and the other `unsafe` methods stay rejected (`unsupported_maybe_uninit_assume_init`) |
 | `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's `unsafe` code | the same byte-wise lowering as for a raw pointer, from the `NonNull`'s pointer field | supported (this PR) | `unsafe_nonnull_*unaligned*` | fixes esbmc#12368: `NonNull::read_unaligned`/`write_unaligned` are core bodies that end in the unmodelled `copy_nonoverlapping` statement (a false alarm) or a `MaybeUninit` union (rejected); the call is now lowered at the call site on the `NonNull`'s pointer. Null, dangling and out-of-bounds are checked by symex per byte; no alignment is required. |
 | `Atomic*::from_ptr` (`AtomicBool`, `AtomicPtr<T>` and the integer atomics) called from the crate's `unsafe` code | core's own body, `&*ptr.cast()`; the reference it makes from a raw pointer is preceded by a read of the pointee (`deref_check`, see the reference through a raw pointer row), so symex checks it as an access | supported (this PR) | `unsafe_atomic_from_ptr_*` | rustc's null and alignment checks are built into the user's crate only, so without that read a misaligned or out-of-bounds pointer passed to `from_ptr` and never used verified; the same read now applies to every raw-pointer reborrow in core's MIR (no other fixture changed). Valid for the pointee's whole size, not for the lifetime `'a`, so a pointer that dangles later is not caught; data races and mixed atomic and non-atomic access are not modelled (single thread) |
 | `size_of_val` and `align_of_val` (`min_align_of_val`) of a sized, slice or `str` pointee, and `typed_swap_nonoverlapping` (`mem::swap`, `mem::replace` is core's `read`/`write`) | the size and alignment are constants from rustc's layout; a slice or `str` size is the `Length` of the fat pointer times the element size as an unchecked multiply (`code_assert2t` of no `usize` overflow); `typed_swap_nonoverlapping` asserts `!same_object(x, y) \|\| x + size <= y \|\| y + size <= x`, then moves `*x` through a scratch local of the pointee type with three dereference assignments, so symex checks null, dangling, bounds and alignment | supported (PR vrs/mem-intrinsics-size-of-val-swap) | `size_of_val_*`, `align_of_val_fail`, `mem_swap_*`, `unsafe_mem_swap_*`, `unsafe_size_of_val_overflow_fail` | `size_of_val` of a `dyn` pointee stays `unsupported Rust call` (needs a vtable). The slice size is flagged only when `len * size` overflows `usize`, not when it exceeds `isize::MAX` (the intrinsic's documented limit). A zero-sized pointee swaps nothing. `mem::swap` of two `&mut` is safe Rust, so the overlap assert is reachable only through raw pointers (`unsafe_mem_swap_alias_fail`) |
@@ -1505,7 +1505,7 @@ changed line were each reported as disagreements.
   dispatcher recursive; symex unwinds it without bound even when the
   recursion is infeasible, so plain BMC runs out of memory. No wrong
   verdict results, but no verdict either.
-- Unions of floats, `bool`, `char`, structs, references or `MaybeUninit`, and padded or packed unions are rejected.
+- Unions of floats, `bool`, `char`, structs, references or `MaybeUninit` fields, and padded or packed unions are rejected.
 - `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
   unsupported. `str` range slicing (`str_index_overflow_fail`
@@ -3089,3 +3089,66 @@ rejected) 21, constants (`extern` statics, thread locals) 13, local types
 `transmute` in the crate 5, the rest 1-3 each. Next candidates: `String`
 `clone`/`from_utf8` (`String::clone` has no exported MIR and is not
 `const`, so it needs a modelled body), `Rc`.
+
+## `MaybeUninit` increment
+
+`MaybeUninit::uninit()` and `MaybeUninit::new` build the union aggregate
+`MaybeUninit { uninit: () }` / `{ value: ManuallyDrop<T> }` on a type the
+frontend lowers as a struct holding only `value`. For a `T` other than the
+small integer unions this stopped with `invalid Rust MIR: aggregate field type
+mismatch` instead of a diagnostic (`MaybeUninit<*const u8>`, `MaybeUninit<U>`
+for a union `U`). `union_aggregate` now treats that struct specially: variant 0
+(`uninit`) assigns `NONDET` of the whole struct, variant 1 (`value`) assigns the
+member. core's `assert_inhabited::<T>()` (reached from `write` through
+`assume_init_mut`) is lowered to a no-op when `T`'s layout is inhabited; an
+uninhabited `T` stays rejected. No irep2 extension, no shared code.
+
+- Fixtures: `maybe_uninit_pass` (`uninit`, `new`, `write`, `as_ptr`,
+  `as_mut_ptr`, `[u8; 2]`), `maybe_uninit_fail` (wrong claim after `write`),
+  `maybe_uninit_overwrite_fail` (a second `write` replaces the first value),
+  `unsupported_maybe_uninit_assume_init`. 767/767 Rust fixtures pass under
+  `--z3` (the default-solver run of the four new fixtures also passes;
+  Bitwuzla's CaDiCaL download is refused in this environment, so it was not
+  built and the Bitwuzla column was not run).
+- GOTO (`maybe_uninit_overwrite_fail`, `--goto-functions-only`):
+  `ASSIGN u=NONDET(MaybeUninit<u8> {ManuallyDrop<u8> {MaybeDangling<u8> {unsigned char value;} value;} value;})`
+  for `uninit()`; `MaybeUninit::<u8>::new` has `_0=NONDET(...); _0.value=_2;`;
+  `write` and `as_ptr` are calls to their lowered core bodies; each read has its
+  `ASSERT` for alignment and null.
+- Native oracle: 3/3 agree (`maybe_uninit_pass` exhaustive, 65536 runs, all
+  feasible; both `_fail` fixtures panic at ESBMC's line with its message, for
+  the Z3 counterexamples too). Kani 0.68.0: 3/3 agree (the pass fixture
+  VERIFICATION SUCCESSFUL, the two `_fail` fixtures fail the same check).
+- Mutation (copies, rebuilt, restored): `rust_mir.cpp` at master fails the
+  three verdict fixtures (`invalid Rust MIR`); `driver.rs` without the
+  `assert_inhabited` arm fails the same three (`unsupported Rust call`).
+- Soundness: an `uninit()` value is any value, which over-approximates every
+  initialisation, but reading it (`*u.as_ptr()` before a write, `assume_init`)
+  is undefined behaviour in Rust that ESBMC does not report.
+  `Uninit/fixme_place_mention_uninit_pointer` (Kani `kani-verify-fail`, which
+  Kani itself verifies without `-Z uninit-checks`) now converts and reads
+  SUCCESSFUL, so it differs from the file's expected verdict. `assume_init`,
+  `assume_init_ref`, `assume_init_mut` and `assume_init_read` stay rejected
+  until initialisation is tracked.
+
+Kani suite (`oracle/adapt_kani.py` adaptation, Kani checkout of 2026-12-18,
+799 harnesses, 317 dropped), conversion only (`--goto-functions-only`, 40 s,
+4 at a time), master `c13dab2a3` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 266 (33.3%) | 268 (33.5%) |
+| rejected by the frontend | 100 (12.5%) | 98 (12.3%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+Gains: `Uninit/addr-of-raw-pointee` (`addr_of_local_uninit_union_field`: verdict
+matches Kani, Z3) and `Uninit/fixme_place_mention_uninit_pointer` (verdict
+differs, see above). What master's 100 frontend rejections stop at (first
+diagnostic): float intrinsics (`sin`, `cos`, `exp`, `log`, `pow`; kept
+rejected) 21, local types 27 (coroutines, `dyn Any`/`Debug`, `Rc`, unions with
+padding, DST structs), constants (`extern` statics, thread locals, dangling
+pointer constants) 13, unsize coercions 5, `transmute` in the crate 5, calls
+in the crate and in alloc 10, `fn` pointer comparison 2, the rest 1-3 each.
+Next candidates: thread-local statics (`thread_local!` goes through
+`LocalKey` and lazy storage), `transmute` between `&str` and `&[u8]`, padded
+unions.
