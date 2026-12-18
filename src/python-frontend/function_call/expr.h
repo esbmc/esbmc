@@ -609,6 +609,10 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// min()/max() over the str operands @p exprs with key=len, or nullopt.
+  std::optional<exprt> select_by_len_key(
+    const std::vector<exprt> &exprs,
+    irep_idt comparison_op) const;
   /// Refuses min()/max() over @p exprs, a lambda's result, where it selects
   /// an int while @p result_type is a float (#10671).
   void refuse_int_lambda_min_max(

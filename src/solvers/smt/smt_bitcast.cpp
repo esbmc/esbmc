@@ -261,6 +261,10 @@ smt_astt smt_solver_baset::encode_pointer_repr(
       auto it = stored_pointer_bits.find(ptr); it != stored_pointer_bits.end())
       return it->second.first;
   smt_astt address = convert_ast(typecast2tc(to_type, ptr));
+  /* A flattened pointer's bytes read back as its address only within the
+   * bit-vector range, which an Int address is not held to. */
+  if (int_encoding)
+    pointer_address_bytes_of(ptr, to_type->get_width());
   if (ptr == step_overwritten)
     return address;
   smt_astt pointer = convert_ast(ptr);
