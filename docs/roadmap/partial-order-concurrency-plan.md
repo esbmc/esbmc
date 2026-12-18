@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-17):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -20,6 +20,8 @@ assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
 extern pointers with no definition, such as glibc's `stdin`,
+pointer fields of a global struct, the address of a function without a body,
+string literals in a global pointer or a pointer field,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -61,7 +63,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-17.
+**Last updated:** 2026-12-18.
 
 ## 1. Goal
 
@@ -1034,6 +1036,39 @@ the other 4.
 14 stop at a thread argument that may point to a local and 8 still at a
 global pointer, and the 4 `race-4_*-thread_local_vars` runs
 crash symex in `merge_gotos`, with ESBMC's own headers too.
+
+A global struct may hold pointers, in its own fields or a nested struct's,
+but not in an array. Symex tracks each pointer field by its path, as it
+tracks a global pointer: a read of the struct, by name or through a
+pointer, widens each field's value set to the targets any thread assigns
+it, and a write, also through a pointer, adds the field's new targets
+(`partial_order_pointer_field*`, `partial_order_race_pointer_field*`). No
+task of sv-benchmarks `svcomp27-freeze` enters scope with it alone: of the
+48 runs rejected for a struct with pointer fields (Z3 4.13.3, `--unwind 3
+--no-unwinding-assertions`, 60 s, with the extern-pointer change above), 33
+`pthread-driver-races` runs stop next at an external function's address in
+a struct initialiser, 7 at a string literal in a pointer field, and 8 at a
+union or an array of pointers.
+
+The address of a function without a body, such as an extern callback in a
+driver's struct of operations, is accepted: a call through a pointer skips
+such a target in every mode, so it records no event
+(`partial_order_function_address_field*`). A sync call's model has a body,
+so its address is still rejected. On the 30 `unreach-call` tasks of
+`pthread-driver-races` (sv-benchmarks master, Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, 60 s), 23 now run, all to VERIFICATION
+SUCCESSFUL in about 1 s, as the default gives at the same bound; the other 7 (`char_generic_nvram_*`) stop next at
+a global pointer assigned other than a global's address.
+
+A global pointer, or a pointer field, may hold a string literal's address,
+as a driver's `miscdevice` names itself: the literal is read-only, so it is
+a target like a global's address and records no event
+(`partial_order_string_field*`, `partial_order_string_pointer*`). The 7
+`char_generic_nvram_*` tasks now run (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, 60 s). On the 3 `unreach-call` ones each verdict
+is right, in 1.5, 1.5 and 21.7 s against 3.8, 3.2 and 2.5 s for the default;
+`read_nvram_write_nvram-race` under `--data-races-check-only` reports its
+expected race in 41 s, where the default times out.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

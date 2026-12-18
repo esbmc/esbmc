@@ -1251,15 +1251,19 @@ void execution_statet::record_shared_reads(
   for (const auto &[sym, parts] : reads)
   {
     through[sym].emplace_back();
-    if (is_pointer_type(sym->type))
-      widen_pointer_value_set(sym);
+    widen_pointer_value_set(sym);
   }
-  for (const expr2tc &access : dereferences)
+  // Inner dereferences first: a pointer field read through a pointer is
+  // widened before a dereference of it looks up its value set.
+  for (auto it = dereferences.rbegin(); it != dereferences.rend(); ++it)
   {
+    const expr2tc &access = *it;
     const expr2tc &ptr = to_dereference2t(whole_object(access)).value;
     const std::set<expr2tc> pointees = shared_pointees(ptr);
     for (const expr2tc &sym : pointees)
     {
+      if (!reads.count(sym))
+        widen_pointer_value_set(sym);
       reads[sym].insert(access);
       claim_local_live(ptr, sym);
       through[sym].push_back(pointees.size() > 1 ? ptr : expr2tc());
@@ -1435,33 +1439,37 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
   return has_dereference(renamed) ? expr2tc() : renamed;
 }
 
-void execution_statet::widen_pointer_value_set(const expr2tc &sym)
+void execution_statet::widen_pointer_value_set(const expr2tc &object)
 {
   if (pointer_values.empty())
     pointer_values = partial_order_pointer_values(goto_functions, ns);
 
-  const irep_idt &name = to_symbol2t(sym).thename;
   auto &pointers = art1->partial_order_pointers;
-  pointers.read.insert(name);
-  std::vector<expr2tc> values;
-  const auto assigned = pointer_values.find(name);
-  if (assigned != pointer_values.end())
-    values = assigned->second;
-  const auto targets = pointers.targets.find(name);
-  if (targets != pointers.targets.end())
-    values.insert(values.end(), targets->second.begin(), targets->second.end());
-  // Every global is assigned at least its initialiser.
-  assert(!values.empty());
+  for (const expr2tc &sym : partial_order_pointers_in(object))
+  {
+    const irep_idt name = partial_order_pointer_name(sym);
+    pointers.read.insert(name);
+    std::vector<expr2tc> values;
+    const auto assigned = pointer_values.find(name);
+    if (assigned != pointer_values.end())
+      values = assigned->second;
+    const auto targets = pointers.targets.find(name);
+    if (targets != pointers.targets.end())
+      values.insert(
+        values.end(), targets->second.begin(), targets->second.end());
+    // Every global is assigned at least its initialiser.
+    assert(!values.empty());
 
-  const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
-  expr2tc lhs = sym;
-  expr2tc rhs = typecast2tc(sym->type, values.front());
-  for (size_t i = 1; i < values.size(); ++i)
-    rhs = if2tc(sym->type, choice, typecast2tc(sym->type, values[i]), rhs);
-  // Value sets hold L1 names; an L0 name would be a second pointer object.
-  cur_state->top().level1.rename(lhs);
-  cur_state->top().level1.rename(rhs);
-  cur_state->value_set.assign(lhs, rhs);
+    const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
+    expr2tc lhs = sym;
+    expr2tc rhs = typecast2tc(sym->type, values.front());
+    for (size_t i = 1; i < values.size(); ++i)
+      rhs = if2tc(sym->type, choice, typecast2tc(sym->type, values[i]), rhs);
+    // Value sets hold L1 names; an L0 name would be a second pointer object.
+    cur_state->top().level1.rename(lhs);
+    cur_state->top().level1.rename(rhs);
+    cur_state->value_set.assign(lhs, rhs);
+  }
 }
 
 static bool is_heap_symbol(const expr2tc &e)
@@ -1479,7 +1487,8 @@ static bool is_heap_object(const expr2tc &e)
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
 /// if \p object is not unknown, invalid, null, part of a shared global, a heap
-/// object or a function. The scope check admits only user functions.
+/// object, a string literal or a function. The scope check admits only user
+/// functions.
 /// Dereference turns an unknown or invalid entry into an invalid object, never
 /// a shared one; an extern pointer with no definition, as glibc's `stdin` is
 /// once its declaration conflicts with the operational model's, holds one.
@@ -1494,12 +1503,16 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   const object_descriptor2t &d = to_object_descriptor2t(object);
   if (is_null_object2t(d.object))
     return symbol2tc(type, "NULL");
+  // A string literal is read-only, so every thread sees the same characters.
+  const bool literal = is_constant_string2t(d.object);
   if (
-    !is_partial_order_event_symbol(d.object, ns, {}) &&
+    !literal && !is_partial_order_event_symbol(d.object, ns, {}) &&
     !is_heap_object(d.object) &&
     !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
-  const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
+  const expr2tc obj =
+    literal ? d.object
+            : symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
   if (
     is_constant_int2t(d.offset) && to_constant_int2t(d.offset).value.is_zero())
@@ -1511,41 +1524,49 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   return add2tc(bytes, typecast2tc(bytes, address), offset);
 }
 
-void execution_statet::collect_pointer_targets(const expr2tc &lhs)
+void execution_statet::collect_pointer_targets(
+  const expr2tc &lhs,
+  bool fields_only)
 {
-  const expr2tc target = strip_lvalue_casts(lhs);
+  expr2tc target = strip_lvalue_casts(lhs);
+  while (is_member2t(target))
+    target = to_member2t(target).source_value;
   if (
-    cur_state->guard.is_false() || !is_pointer_type(target->type) ||
-    !is_event_object(target))
+    cur_state->guard.is_false() || !is_event_object(target) ||
+    (fields_only && is_pointer_type(target->type)))
     return;
 
-  const irep_idt &name = to_symbol2t(target).thename;
-  expr2tc ptr = symbol2tc(target->type, name);
-  cur_state->top().level1.rename(ptr);
-  value_setst::valuest objects;
-  cur_state->value_set.get_value_set(ptr, objects);
   auto &pointers = art1->partial_order_pointers;
-  std::set<expr2tc> &targets = pointers.targets[name];
-  for (const expr2tc &object : objects)
+  const expr2tc whole = symbol2tc(target->type, to_symbol2t(target).thename);
+  for (const expr2tc &pointer : partial_order_pointers_in(whole))
   {
-    const expr2tc value = pointer_to(object, ns, target->type);
-    if (
-      is_nil_expr(value) ||
-      (is_unknown2t(value) && !cur_state->source.pc->is_assign()))
+    const irep_idt name = partial_order_pointer_name(pointer);
+    expr2tc ptr = pointer;
+    cur_state->top().level1.rename(ptr);
+    value_setst::valuest objects;
+    cur_state->value_set.get_value_set(ptr, objects);
+    std::set<expr2tc> &targets = pointers.targets[name];
+    for (const expr2tc &object : objects)
     {
-      log_error(
-        "--partial-order does not support a global pointer assigned other "
-        "than a global's address yet, at {}",
-        cur_state->source.pc->location.as_string());
-      abort();
+      const expr2tc value = pointer_to(object, ns, pointer->type);
+      if (
+        is_nil_expr(value) ||
+        (is_unknown2t(value) && !cur_state->source.pc->is_assign()))
+      {
+        log_error(
+          "--partial-order does not support a global pointer assigned other "
+          "than a global's address yet, at {}",
+          cur_state->source.pc->location.as_string());
+        abort();
+      }
+      if (targets.insert(value).second && pointers.read.count(name))
+        pointers.stale = true;
+      if (is_unknown2t(value))
+        continue;
+      const expr2tc &pointee = to_object_descriptor2t(object).object;
+      if (is_heap_object(pointee))
+        share_heap_object(to_symbol2t(pointee).thename);
     }
-    if (targets.insert(value).second && pointers.read.count(name))
-      pointers.stale = true;
-    if (is_unknown2t(value))
-      continue;
-    const expr2tc &pointee = to_object_descriptor2t(object).object;
-    if (is_heap_object(pointee))
-      share_heap_object(to_symbol2t(pointee).thename);
   }
 }
 
@@ -1958,6 +1979,7 @@ bool execution_statet::partial_order_update(
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old, part] : updates)
   {
+    collect_pointer_targets(sym, true);
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
