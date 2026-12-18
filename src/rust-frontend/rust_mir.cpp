@@ -2407,7 +2407,9 @@ void convertert::unchecked_precondition(const rust_statementt &object)
   const auto [x, x_kind] = operand(object.lhs);
   const auto [y, y_kind] = operand(object.rhs);
   expr2tc defined;
-  if (object.op == rust_opt::unchecked_shl || object.op == rust_opt::unchecked_shr)
+  if (
+    object.op == rust_opt::unchecked_shl ||
+    object.op == rust_opt::unchecked_shr)
   {
     const expr2tc amount = bit_pattern(y, y_kind);
     defined = lessthan2tc(
