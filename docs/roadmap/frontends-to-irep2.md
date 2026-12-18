@@ -6852,3 +6852,18 @@ No existing test pinned the operand names in `get_python_type_name`: swapping th
 tests that mention `unsupported operand` passing. `irep2_type_name_typeerror{,_fail}` pin them through
 `--goto-functions-only` and both fail under that swap. Not run: Bitwuzla (the `bitwuzla` package is unavailable here),
 the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks formatted).
+
+## 209. The tuple membership cast reads the IREP2 type (2026-12-18)
+
+`tuple_handler::member_equality` decided whether to cast an int or bool tuple element to the `Any` (`void *`) left operand
+with `type_utils::is_integer_type` and `is_bool()` on the legacy type. It now tests `python_expr::scalar_probe_type` with
+`is_bv_type` and `is_bool_type`, as entries 193 to 207 do. A nil type probes as `empty` and fails both tests, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The
+`lhs_is_any`, `lhs_is_string` and `comp_is_string` pointer and array tests are not moved here. The `is_number` test in
+`freeze_numpy_view_operand` is also left: it admits `complex` and `fixedbv`, which the IREP2 kinds do not map one to one.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 23 `regression/python` directories containing `in (` or `not in (`
+is identical before and after, apart from the `esbmc-python-astgen` temporary-directory names. Making the branch never
+taken fails `irep2_tuple_any_member{,_fail}` and `github_12308_any`. `irep2_tuple_any_member{,_fail}` pin the bool element
+branch, which no earlier test reached. Unit tests 1065/1065; 87 python tuple and membership tests pass. Not run: Bitwuzla,
+the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
