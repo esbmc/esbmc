@@ -10,6 +10,7 @@ thread arguments that point into a pointer's target, as `&p[i]`,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
+also a global pointer to a global mutex,
 locks on a mutex in a heap object,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 races through pointers to global arrays and structs and on an element
@@ -746,6 +747,17 @@ sv-benchmarks `eb5dbd4` that lock through a pointer enters scope yet
 (Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`): 21 stop at a global
 pointer assigned other than a global's address, the 6 `pthread-divine`
 barrier tasks at a thread argument, and one at a mutex kind.
+
+A global pointer may hold a global mutex's, spinlock's or rwlock's address,
+as `pthread_mutex_t *mp = &m1`: a lock through it names the mutex, so the
+mutex is a target like a global's address and records no event of its own
+(`partial_order_mutex_pointer_to_global*`,
+`partial_order_race_mutex_pointer_to_global*`). On
+`goblint-regression/28-race_reach_51-mutexptr_racefree` (sv-benchmarks
+`eb5dbd4`, Z3 4.13.3, `--unwind 3 --no-unwinding-assertions`), the one
+`unreach-call` task in the concurrency directories that stopped there,
+`--partial-order` proves `unreach-call` in 0.8 s and `no-data-race` in
+4.9 s; the default times out on both at 120 s.
 
 A mutex, spinlock or rwlock may be an element of a global array. Each
 element is a lock object of its own; a lock at a symbolic index is one
