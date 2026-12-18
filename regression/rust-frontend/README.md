@@ -25,7 +25,7 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
 as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
-`Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
+`Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
 traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` (with upcasts to supertraits) of
 crate-local traits and `Fn`/`FnMut`/`FnOnce` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
 `Option`, structs, enums, tuples and arrays, user `Drop` impls), `Vec<T>` of sized elements without drop glue
@@ -43,7 +43,7 @@ calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr` and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

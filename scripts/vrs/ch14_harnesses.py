@@ -14,8 +14,8 @@ target, e.g. `u32` to `usize`: the assumption would be infeasible).
 Float to int: `f32::to_int_unchecked::<T>` and `f64::to_int_unchecked::<T>`
 (the `FloatToInt` impls) on an input that is not NaN, not infinite and whose
 truncation is representable in `T`; the result must equal `x as T`.
-`*_fail` crates drop one precondition (NaN, infinity, out of range) and must
-read FAILED. `f16` and `f128` are not supported by the frontend and are not
+`*_fail` crates violate one precondition (NaN, infinity, below or above the
+range) and must read FAILED. `f16` and `f128` are not supported by the frontend and are not
 generated.
 
 No code is copied from core.
@@ -126,6 +126,14 @@ def float_crate(f, t, drop=None):
     lo, hi = float_bounds(f, t)
     conds = {"lo": lo, "hi": hi, "nan": "!x.is_nan()", "inf": "x.is_finite()"}
     kept = [c for k, c in conds.items() if k != drop]
+    # The range bounds are ordered comparisons, which already exclude NaN and
+    # the infinities: dropping that assumption alone leaves the precondition
+    # intact (the first run read SUCCESSFUL, a harness error). The crate
+    # instead assumes the violation.
+    if drop == "nan":
+        kept = ["x.is_nan()"]
+    elif drop == "inf":
+        kept = ["x.is_infinite()"]
     assume = "\n".join(f"    esbmc::assume({c});" for c in kept if c != "true")
     return f"""fn main() {{
     let x = esbmc::any_{f}();

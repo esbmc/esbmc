@@ -106,6 +106,15 @@ protected:
   /// insert_havoc_and_assume_before_condition, kept for use in the ASSERT
   /// step).
   std::vector<expr2tc> active_loop_assigns;
+  /// The current loop's variant (__ESBMC_loop_decreases) and the copy of its
+  /// value taken at the start of the abstract iteration; nil without one.
+  expr2tc active_variant;
+  expr2tc active_variant_old;
+  void snapshot_variant(goto_programt &dest, const locationt &location);
+  void check_variant(
+    goto_programt &dest,
+    const expr2tc &exit_cond,
+    const locationt &location);
   /// Largest pointee, in bits, the havoc will cover. Measured on
   /// quantified_array_invariant: 128 bits is free, 4096 bits costs eight
   /// seconds there and under a second in github_11986, and 16384 bits nine

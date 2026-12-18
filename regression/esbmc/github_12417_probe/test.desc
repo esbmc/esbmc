@@ -1,0 +1,6 @@
+CORE
+main.c
+--smt-symex-guard
+^Enabling --smt-during-symex to use features that involve encoding SMT during symex$
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*has no effect)[\s\S]*\Z
