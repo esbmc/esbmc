@@ -1,0 +1,4 @@
+CORE
+main.py
+--goto-functions-only
+^((?!unsupported operand type\(s\) for -: 'str').)*$

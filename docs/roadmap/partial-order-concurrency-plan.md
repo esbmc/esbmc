@@ -1075,7 +1075,7 @@ A global array may hold pointers, as elements or in its structs' fields.
 All of an array's elements share one name and one value set, as they do in
 the value-set analysis: a read of any element may see every target any
 thread assigns to any of them, and an initialiser gives each element's
-(`partial_order_array_of_pointers*`,
+targets (`partial_order_array_of_pointers*`,
 `partial_order_race_array_of_pointers*`). Of the 11 `unreach-call` tasks
 in 14 `c/pthread*`, `ldv-races`, `goblint-regression` and `weaver`
 directories (sv-benchmarks master) that the scope check rejected for such a
