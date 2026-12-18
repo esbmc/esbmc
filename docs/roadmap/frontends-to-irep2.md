@@ -6852,3 +6852,18 @@ No existing test pinned the operand names in `get_python_type_name`: swapping th
 tests that mention `unsupported operand` passing. `irep2_type_name_typeerror{,_fail}` pin them through
 `--goto-functions-only` and both fail under that swap. Not run: Bitwuzla (the `bitwuzla` package is unavailable here),
 the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks formatted).
+
+## 208. `get_python_type_name` drops its legacy string test (2026-12-18)
+
+The `(array || pointer) && is_char_storage(subtype)` test in `type_handler::get_python_type_name` is removed. It read the
+legacy type and returned "str", which the fall-through `type_to_string` already returns for the same inputs through the
+same `is_char_storage` test, and nothing between the two can match a character array or pointer (the complex test
+precedes it; the tuple and dict tests need a struct). Removing it leaves one fewer legacy kind reader; output is the same.
+
+Evidence, Z3 only: `--goto-functions-only` output of 300 `regression/python` directories (those mentioning `TypeError`,
+`type(`, `isinstance` or `unsupported operand`) is identical before and after, apart from timings, `__file__`,
+`unpack_temp_N` and the temporary astgen directory. `irep2_type_name_str_operand{,_fail}` pin the 'str' name of an array
+operand and of a pointer parameter. Disabling the array test in `type_to_string` fails the existing typeerror test and the
+new one; disabling its pointer test fails the new one only. Unit tests pass 1065/1065; 27 typeerror and irep2 python
+tests pass. Not run: Bitwuzla, the full python label (it exceeds the memory of this environment), SV-COMP, coverage gate,
+clang-format 23 (local is 18; the change deletes lines only).
