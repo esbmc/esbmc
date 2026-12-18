@@ -1062,7 +1062,9 @@ expr2tc convertert::enum_bits(const rust_statementt &value) const
             equality2tc(
               tag,
               constant(
-                kind(info.fields.data[0]), info.discriminants.data[i - 1])),
+                kind(info.fields.data[0]),
+                info.discriminants.data[2 * (i - 1)],
+                info.discriminants.data[2 * (i - 1) + 1])),
             bits,
             result)
         : bits;
