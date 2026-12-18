@@ -271,17 +271,6 @@ public:
   smt_astt make_n_ary_and(const ast_vec &v);
   smt_astt make_n_ary_or(const ast_vec &v);
 
-  /** Create the inverse of an smt_ast. Equivalent to a 'not' operation.
-   *  @param a The ast to invert. Must be boolean sorted.
-   *  @return The inverted piece of AST. */
-  smt_astt invert_ast(smt_astt a);
-
-  /** Create an ipmlication between two smt_ast's.
-   *  @param a The ast that implies the truth of the other. Boolean.
-   *  @param b The ast whos truth is implied. Boolean.
-   *  @return The resulting piece of AST. */
-  smt_astt imply_ast(smt_astt a, smt_astt b);
-
   /** Assert the truth of an ast. Equivalent to the 'assert' directive in the
    *  SMTLIB language, this informs the solver that in the satisfying
    *  assignment it attempts to produce, the formula corresponding to the
