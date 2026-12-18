@@ -7,6 +7,7 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 `--k-induction-parallel`, item 4's call results, the leak check, races on
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
+thread arguments that reach a local through a local pointer or a parameter,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -923,12 +924,23 @@ shared local stops the run (`partial_order_thread_arg_heap*`,
 The argument may also be the address of an element or field of a pointer's
 target, as `&p[i]` or `&p->f`; symex checks the pointer's targets in the same
 way (`partial_order_thread_arg_heap_{element,member}*`,
-`partial_order_race_thread_arg_heap_element*`,
-`partial_order_reject_thread_arg_local_element`). Of the 19 sv-benchmarks
+`partial_order_race_thread_arg_heap_element*`). Of the 19 sv-benchmarks
 `eb5dbd4` runs the scope check rejected for this, 8 enter scope; with Z3 all
 8 verdicts are right, and the default times out at 60 s on 5. Bitwuzla stops
 with "SMT solver failed" on `per-thread-array-init-race`, an equality over
 the constant array `calloc` writes.
+
+A thread argument may also be a pointer that holds a local's address, as
+`d = &data->dev` where `data` is a parameter that main passed `&data`. The
+scope check follows the address back through assignments to local pointers
+and through parameters, and shares each local it reaches
+(`partial_order_thread_arg_pointer_*`,
+`partial_order_race_thread_arg_pointer_local*`,
+`partial_order_c11_thread_arg_local`). The 14 `unreach-call` and
+`no-data-race` runs of `ldv-races/race-2_*-container_of` enter scope (Z3
+4.8.12, `--32 --unwind 3 --no-unwinding-assertions`, the wrapper's options,
+60 s): every verdict is right, in 1.8 to 8.7 s, against 0.6 to 29 s for the
+default at `--context-bound 3`.
 
 Done, item 4, fifth part: a heap object that threads share may be freed.
 Symex runs main, and so its free, before the threads, so the operational
