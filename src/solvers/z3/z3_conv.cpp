@@ -1,4 +1,8 @@
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <iostream> /* std::cout */
+#include <limits>
 #include <tuple>
 #include <solvers/smt/fp/ir_ieee_conv.h>
 #include <z3_conv.h>
@@ -9,6 +13,42 @@ static void error_handler(Z3_context c, Z3_error_code e)
 {
   log_error("Z3 error {} encountered", Z3_get_error_msg(c, e));
   abort();
+}
+
+// A --z3-opt name=value, typed the way Z3 reads the parameter: true or false,
+// an unsigned integer, a decimal, or otherwise a symbol (#1262).
+static void set_user_param(z3::params &p, const std::string &kv)
+{
+  const std::size_t eq = kv.find('=');
+  if (eq == 0 || eq == std::string::npos)
+  {
+    log_error("--z3-opt expects name=value, got \"{}\"", kv);
+    abort();
+  }
+  const std::string name = kv.substr(0, eq);
+  const std::string value = kv.substr(eq + 1);
+  const bool digits =
+    !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+      return std::isdigit(static_cast<unsigned char>(c));
+    });
+  char *end = nullptr;
+  const double real = std::strtod(value.c_str(), &end);
+  if (value == "true" || value == "false")
+    p.set(name.c_str(), value == "true");
+  else if (digits)
+  {
+    const unsigned long long n = std::strtoull(value.c_str(), nullptr, 10);
+    if (n > std::numeric_limits<unsigned>::max())
+    {
+      log_error("--z3-opt {}: {} is out of range", name, value);
+      abort();
+    }
+    p.set(name.c_str(), static_cast<unsigned>(n));
+  }
+  else if (!value.empty() && *end == '\0')
+    p.set(name.c_str(), real);
+  else
+    p.set(name.c_str(), value.c_str());
 }
 
 smt_solver_baset *create_new_z3_solver(
@@ -70,6 +110,12 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   p.set("relevancy", 0U);
   p.set("model", true);
   p.set("proof", false);
+  auto user = _options.option_values.find("z3-opt");
+  if (user != _options.option_values.end())
+    for (const std::string &kv : user->second)
+      set_user_param(p, kv);
+  // Z3 checks the parameters when the solver first runs, so a name or value
+  // it rejects reaches error_handler.
   solver.set(p);
   Z3_set_ast_print_mode(z3_ctx, Z3_PRINT_SMTLIB2_COMPLIANT);
   Z3_set_error_handler(z3_ctx, error_handler);

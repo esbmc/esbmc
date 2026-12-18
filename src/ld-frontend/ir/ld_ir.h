@@ -22,6 +22,7 @@ enum class LdIRNodeKind
   CoilAssign,  // assign coil output
   TimerStep,   // TON/TOF/TP fixed-tick step
   CounterStep, // CTU/CTD per-scan step
+  EdgeStep,    // R_TRIG/F_TRIG per-scan step
   ArithStep,   // arithmetic FB step
 };
 
@@ -55,6 +56,12 @@ struct LdIRNode
   std::string ctr_PV;
   std::string ctr_Q;
   FBKind ctr_kind = FBKind::CTU;
+
+  // Fields used by EdgeStep
+  std::string edge_instance; // FB instance name (for the M shadow variable)
+  std::string edge_CLK;
+  std::string edge_Q;
+  FBKind edge_kind = FBKind::R_TRIG;
 
   // Fields used by ArithStep
   std::string arith_IN1;

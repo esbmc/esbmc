@@ -52,19 +52,27 @@ local_id(const std::string &function, size_t local, const std::string &name)
 // type_byte_size.cpp gives it for the same types.
 BigInt alignment_of(const type2tc &type)
 {
-  if (is_array_type(type))
+  BigInt result = 1;
+  switch (type->type_id)
+  {
+  case type2t::array_id:
     return alignment_of(to_array_type(type).subtype);
-  if (is_struct_type(type))
+  case type2t::union_id:
+    for (const type2tc &member : to_union_type(type).members)
+      result = std::max(result, alignment_of(member));
+    return result;
+  case type2t::struct_id:
   {
     const struct_type2t &object = to_struct_type(type);
-    BigInt result = 1;
     for (size_t i = 0; i < object.members.size(); ++i)
       if (!is_padding_name(object.member_names[i].as_string()))
         result = std::max(result, alignment_of(object.members[i]));
     return result;
   }
-  return is_scalar_type(type) ? access_alignment(type_byte_size(type))
-                              : BigInt(1);
+  default:
+    return is_scalar_type(type) ? access_alignment(type_byte_size(type))
+                                : result;
+  }
 }
 
 // type_byte_size() sums member sizes, so a struct whose fields differ in
@@ -141,7 +149,7 @@ bool is_signed(rust_typet kind)
 bool is_aggregate(rust_typet kind)
 {
   return kind == rust_typet::tuple || kind == rust_typet::struct_ ||
-         kind == rust_typet::dyn_;
+         kind == rust_typet::union_ || kind == rust_typet::dyn_;
 }
 
 // A reference to `[T]` or `dyn Trait` is the place itself: a struct of the
@@ -481,6 +489,7 @@ private:
   std::vector<expr2tc> add_allocation_arrays();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
+  expr2tc memset_function();
   void unmodelled(const rust_statementt &object, const char *what);
   void check_offset_bounds(
     bool in_bounds,
@@ -499,9 +508,14 @@ private:
     const expr2tc &size,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
+  void compare_bytes(const rust_statementt &object);
   void float_bits(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
+  void union_aggregate(
+    const rust_statementt &object,
+    const expr2tc &dst,
+    size_t type);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void unchecked_precondition(const rust_statementt &object);
@@ -553,6 +567,7 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::opaque:
     return pointer_type2tc(get_empty_type());
   case rust_typet::enum_:
+  case rust_typet::union_:
   case rust_typet::slice:
   case rust_typet::fn_pointer:
   case rust_typet::dyn_:
@@ -640,7 +655,11 @@ void convertert::declare_types()
       members.push_back(types[index(info.fields.data[j], i)]);
       names.push_back(text(info.field_names.data[j]));
     }
-    types.push_back(padded_struct(members, names, "tag-" + text(info.name)));
+    const std::string tag = "tag-" + text(info.name);
+    types.push_back(
+      info.kind == rust_typet::union_
+        ? type2tc(union_type2tc(members, names, names, tag))
+        : padded_struct(members, names, tag));
   }
 }
 
@@ -802,6 +821,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
     return variant(value, type);
   case rust_typet::reference:
     return slice_pointer(value, type);
+  case rust_typet::union_:
+    invalid("union value outside a union aggregate");
   default:
     break;
   }
@@ -1530,6 +1551,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_bytes:
     write_bytes(object);
     return;
+  case rust_opt::compare_bytes:
+    compare_bytes(object);
+    return;
   case rust_opt::float_bits:
     float_bits(object);
     return;
@@ -1537,6 +1561,12 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_unaligned:
     unaligned_access(object);
     return;
+  case rust_opt::union_aggregate:
+  {
+    const auto [union_value, union_type] = place(object.dst);
+    union_aggregate(object, union_value, union_type);
+    return;
+  }
   case rust_opt::deref_check:
   {
     const auto [referent, referent_kind] = operand(object.lhs);
@@ -1694,6 +1724,32 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   body.push_back(code_assign2tc(dst, rhs, loc));
+}
+
+// A union value holds the bytes of the one field written; the others are
+// unspecified, so the union starts as nondeterministic bytes. A `()` field
+// writes none.
+void convertert::union_aggregate(
+  const rust_statementt &object,
+  const expr2tc &dst,
+  size_t type)
+{
+  const auto &info = mir.types.data[type];
+  validate_slice(object.operands);
+  const size_t field = index(object.variant, info.fields.size);
+  if (object.operands.size != 1)
+    invalid("union aggregate must write one field");
+  const auto loc = location(object.line);
+  const auto [member, member_kind] = operand(object.operands.data[0]);
+  const size_t member_type = info.fields.data[field];
+  if (member_kind != kind(member_type) || member->type != types[member_type])
+    invalid("aggregate field type mismatch");
+  body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
+  if (member_kind != rust_typet::unit)
+    body.push_back(code_assign2tc(
+      member2tc(member->type, dst, text(info.field_names.data[field])),
+      member,
+      loc));
 }
 
 void convertert::terminator(const rust_terminatort &object)
@@ -2237,6 +2293,68 @@ void convertert::float_bits(const rust_statementt &object)
     invalid("malformed float bits");
 }
 
+// `compare_bytes(left, right, count)`: memcmp. The result is the sign of the
+// first differing pair of bytes, compared as unsigned (-1, 0 or 1); each byte
+// is read through its own dereference, which symex checks, and none is when
+// the count is zero. Core only compares the result with zero or takes its sign.
+void convertert::compare_bytes(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 2)
+    invalid("compare_bytes takes a count and an index");
+  const auto [left, left_kind] = operand(object.lhs);
+  const auto [right, right_kind] = operand(object.rhs);
+  const auto [count, count_kind] = operand(object.operands.data[0]);
+  const auto [result, result_type] = place(object.dst);
+  const expr2tc index = place(object.operands.data[1]).first;
+  if (
+    !is_pointer_type(left->type) || !is_pointer_type(right->type) ||
+    count_kind != rust_typet::u64 || kind(result_type) != rust_typet::i32)
+    invalid("compare_bytes operands");
+  const auto loc = location(object.line);
+  const type2tc byte = get_uint8_type();
+  const type2tc status = get_int32_type();
+  const auto at = [&](const expr2tc &pointer) {
+    return dereference2tc(
+      byte,
+      add2tc(
+        pointer_type2tc(byte),
+        typecast2tc(pointer_type2tc(byte), pointer),
+        index));
+  };
+  const std::string label =
+    "compare" + std::to_string(object.operands.data[1].value);
+  body.push_back(code_assign2tc(result, gen_zero(status), loc));
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    greaterthanequal2tc(index, count),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_ifthenelse2tc(
+    notequal2tc(at(left), at(right)),
+    code_block2tc(
+      std::vector<expr2tc>{
+        code_assign2tc(
+          result,
+          if2tc(
+            status,
+            lessthan2tc(at(left), at(right)),
+            constant_int2tc(status, BigInt(-1)),
+            gen_one(status)),
+          loc),
+        code_goto2tc(label + "_end", loc)}),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
+}
+
 void convertert::write_bytes(const rust_statementt &object)
 {
   validate_slice(object.operands);
@@ -2264,13 +2382,19 @@ void convertert::write_bytes(const rust_statementt &object)
       bits,
       typecast2tc(bits, value),
       constant_int2tc(bits, (BigInt::power2(width) - 1) / 255)));
-  fill(
-    pointer,
-    pattern,
+  const auto loc = location(object.line);
+  const expr2tc bytes = mul2tc(
+    size_type2(),
     count,
-    place(object.operands.data[1]).first,
-    object.operands.data[1].value,
-    object.line);
+    constant_int2tc(size_type2(), type_byte_size(element)));
+  body.push_back(code_function_call2tc(
+    expr2tc(),
+    memset_function(),
+    std::vector<expr2tc>{
+      typecast2tc(pointer_type2tc(get_empty_type()), pointer),
+      typecast2tc(int_type2(), value),
+      bytes},
+    loc));
 }
 
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
@@ -2464,11 +2588,66 @@ void convertert::valid_range(const rust_statementt &object)
     add2tc(data->type, data, sub2tc(size_type2(), len, gen_one(size_type2())));
   body.push_back(code_ifthenelse2tc(
     notequal2tc(len, gen_zero(size_type2())),
-    code_block2tc(std::vector<expr2tc>{
-      code_expression2tc(dereference2tc(element, data), loc),
-      code_expression2tc(dereference2tc(element, last), loc)}),
+    code_block2tc(
+      std::vector<expr2tc>{
+        code_expression2tc(dereference2tc(element, data), loc),
+        code_expression2tc(dereference2tc(element, last), loc)}),
     expr2tc(),
     loc));
+}
+
+// `__ESBMC_memset` sets the range in one assignment when symex can; otherwise
+// it calls `__memset_impl`, which is this byte loop.
+expr2tc convertert::memset_function()
+{
+  const std::string id = "c:@F@__ESBMC_memset";
+  const std::string impl = "c:@F@__memset_impl";
+  const std::vector<type2tc> parameters{
+    pointer_type2tc(get_empty_type()), int_type2(), size_type2()};
+  const std::vector<irep_idt> names{
+    impl + "@ptr", impl + "@value", impl + "@n"};
+  const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
+  if (context.find_symbol(id))
+    return symbol2tc(type, id);
+
+  symbolt intrinsic;
+  intrinsic.id = id;
+  intrinsic.name = "__ESBMC_memset";
+  intrinsic.mode = "C";
+  intrinsic.module = "rust";
+  intrinsic.set_type(type);
+  context.move(intrinsic);
+
+  const auto declare_local = [&](const std::string &local, const type2tc &t) {
+    symbolt symbol;
+    symbol.id = local;
+    symbol.name = local;
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.lvalue = true;
+    symbol.is_parameter = local != impl + "@i";
+    symbol.set_type(t);
+    context.move(symbol);
+    return symbol2tc(t, local);
+  };
+  const expr2tc pointer = declare_local(names[0].as_string(), parameters[0]);
+  const expr2tc value = declare_local(names[1].as_string(), parameters[1]);
+  const expr2tc count = declare_local(names[2].as_string(), parameters[2]);
+  const expr2tc index = declare_local(impl + "@i", size_type2());
+  const type2tc byte = get_uint8_type();
+
+  auto caller = std::move(body);
+  body = {code_decl2tc(size_type2(), impl + "@i")};
+  fill(
+    typecast2tc(pointer_type2tc(byte), pointer),
+    typecast2tc(byte, value),
+    count,
+    index,
+    0,
+    0);
+  add_function_symbol(impl, type, code_block2tc(body));
+  body = std::move(caller);
+  return symbol2tc(type, id);
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

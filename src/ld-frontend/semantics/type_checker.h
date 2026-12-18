@@ -28,6 +28,7 @@ private:
   void check_rung_element(const RungElement &elem);
   void check_timer_fb(const TimerFBNode &fb);
   void check_counter_fb(const CounterFBNode &fb);
+  void check_edge_fb(const EdgeFBNode &fb);
   void check_arith_fb(const ArithFBNode &fb);
 
   VarKind lookup_type(const std::string &var, const LdLocation &loc) const;

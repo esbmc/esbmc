@@ -793,6 +793,10 @@ const struct group_opt_templ all_cmd_options[] = {
    {{"list-solvers", NULL, "List available solvers and exit"},
     {"boolector", NULL, "Use Boolector"},
     {"z3", NULL, "Use Z3"},
+    {"z3-opt",
+     boost::program_options::value<std::vector<std::string>>()->value_name(
+       "name=value"),
+     "Set a Z3 solver parameter, e.g. relevancy=2 (repeatable)"},
     {"z3-debug", NULL, "Extracts Z3 dump and SMT2 formula"},
     {"z3-debug-dump-file",
      boost::program_options::value<std::string>()->value_name("z3.log"),
