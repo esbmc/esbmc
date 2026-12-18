@@ -1,0 +1,6 @@
+CORE
+main.c
+--enforce-contract set
+^VERIFICATION FAILED$
+^\s+contract ensures$
+\A(?![\s\S]*Could not find definition for temporary variable)[\s\S]*\Z

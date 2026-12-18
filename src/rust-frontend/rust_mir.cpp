@@ -504,6 +504,7 @@ private:
   void copy_checked(const rust_statementt &object, bool overlapping);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
+  void unchecked_precondition(const rust_statementt &object);
   void fill(
     const expr2tc &pointer,
     const expr2tc &pattern,
@@ -1478,6 +1479,15 @@ rust_opt wrapping(rust_opt op)
   case rust_opt::checked_mul:
   case rust_opt::unchecked_mul:
     return rust_opt::mul;
+  case rust_opt::exact_div:
+  case rust_opt::unchecked_div:
+    return rust_opt::div;
+  case rust_opt::unchecked_rem:
+    return rust_opt::rem;
+  case rust_opt::unchecked_shl:
+    return rust_opt::shl;
+  case rust_opt::unchecked_shr:
+    return rust_opt::shr;
   default:
     return op;
   }
@@ -1600,6 +1610,13 @@ void convertert::statement(const rust_statementt &object)
     body.push_back(code_assume2tc(no_overflow, loc));
     break;
   }
+  case rust_opt::exact_div:
+  case rust_opt::unchecked_div:
+  case rust_opt::unchecked_rem:
+  case rust_opt::unchecked_shl:
+  case rust_opt::unchecked_shr:
+    unchecked_precondition(object);
+    break;
   // Only a u8 casts to char with `as`; core transmutes a u32 to char once it
   // has checked it, and an invalid char is undefined behaviour.
   case rust_opt::cast:
@@ -2380,6 +2397,46 @@ void convertert::swap_nonoverlapping(
   body.push_back(code_assign2tc(
     dereference2tc(element, x), dereference2tc(element, y), loc));
   body.push_back(code_assign2tc(dereference2tc(element, y), scratch, loc));
+}
+
+// The undefined behaviour of the unchecked intrinsics: a zero divisor, a signed
+// MIN / -1, a nonzero remainder for exact_div, and a shift by at least the
+// width of the operand. Undefined behaviour is asserted, then assumed away.
+void convertert::unchecked_precondition(const rust_statementt &object)
+{
+  const auto [x, x_kind] = operand(object.lhs);
+  const auto [y, y_kind] = operand(object.rhs);
+  expr2tc defined;
+  if (
+    object.op == rust_opt::unchecked_shl ||
+    object.op == rust_opt::unchecked_shr)
+  {
+    const expr2tc amount = bit_pattern(y, y_kind);
+    defined = lessthan2tc(
+      amount, constant_int2tc(amount->type, BigInt(x->type->get_width())));
+  }
+  else
+  {
+    defined = notequal2tc(y, gen_zero(y->type));
+    if (object.op == rust_opt::exact_div)
+      defined = and2tc(
+        defined, equality2tc(modulus2tc(x->type, x, y), gen_zero(x->type)));
+    if (is_signed(x_kind))
+    {
+      const expr2tc min =
+        constant_int2tc(x->type, -BigInt::power2(x->type->get_width() - 1));
+      defined = and2tc(
+        defined,
+        not2tc(and2tc(
+          equality2tc(x, min),
+          equality2tc(y, constant_int2tc(y->type, BigInt(-1))))));
+    }
+  }
+  auto check = location(object.line);
+  check.comment(
+    "undefined behaviour in an unchecked division, remainder or shift");
+  body.push_back(code_assert2tc(defined, check));
+  body.push_back(code_assume2tc(defined, location(object.line)));
 }
 
 // `slice::from_raw_parts(data, len)` in the crate's unsafe code: undefined

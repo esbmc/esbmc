@@ -6852,3 +6852,50 @@ No existing test pinned the operand names in `get_python_type_name`: swapping th
 tests that mention `unsupported operand` passing. `irep2_type_name_typeerror{,_fail}` pin them through
 `--goto-functions-only` and both fail under that swap. Not run: Bitwuzla (the `bitwuzla` package is unavailable here),
 the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks formatted).
+
+## 208. The tuple membership cast reads the IREP2 type (2026-12-18)
+
+`tuple_handler::member_equality` decided whether to cast an int or bool tuple element to the `Any` (`void *`) left operand
+with `type_utils::is_integer_type` and `is_bool()` on the legacy type. It now tests `python_expr::scalar_probe_type` with
+`is_bv_type` and `is_bool_type`, as entries 193 to 207 do. A nil type probes as `empty` and fails both tests, as before.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The
+`lhs_is_any`, `lhs_is_string` and `comp_is_string` pointer and array tests are not moved here. The `is_number` test in
+`freeze_numpy_view_operand` is also left: it admits `complex` and `fixedbv`, which the IREP2 kinds do not map one to one.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 23 `regression/python` directories containing `in (` or `not in (`
+is identical before and after, apart from the `esbmc-python-astgen` temporary-directory names. Making the branch never
+taken fails `irep2_tuple_any_member{,_fail}` and `github_12308_any`. `irep2_tuple_any_member{,_fail}` pin the bool element
+branch, which no earlier test reached. Unit tests 1065/1065; 87 python tuple and membership tests pass. Not run: Bitwuzla,
+the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 209. The call builder's scalar tests read the IREP2 type (2026-12-18)
+
+`is_snapshottable_scalar` (the `__ESBMC_old` operand check) and `function_call_builder::is_scalar_len_operand` in
+`function_call/builder.cpp` now probe `python_expr::scalar_probe_type` and test the IREP2 kind, as entries 193 to 207 do.
+A nil type probes as `empty` and fails every test, as before. Same type ids, except that `migrate_type` maps a `c_enum`
+to `signedbv`; the Python frontend builds none. The tagged-object comparison in `is_scalar_len_operand` stays legacy: it
+compares a whole struct type, not a kind.
+
+Evidence, Z3 only: `--goto-functions-only` output of 491 `regression/python-contracts` and `regression/python`
+directories (all contract tests plus the first 400 python tests that call `len(`) is identical before and after, apart
+from timing lines, `__file__` and `unpack_temp_N` names. `regression/python-contracts` 91 of 91 pass. Making
+`is_snapshottable_scalar` always false fails the twelve `old_*` contract tests that snapshot an int, float or bool; making
+the integer test in `is_scalar_len_operand` false fails `github_9336_{imported,local,package}_len_fail`. No test was
+added: both existing groups pin the changed branches. Not run: Bitwuzla (not built here, so `list_extend_str_len{,_fail}`
+fail on master as well), the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows
+unrelated hunks; the changed lines were formatted by hand).
+
+## 209. `get_python_type_name` drops its legacy string test (2026-12-18)
+
+The `(array || pointer) && is_char_storage(subtype)` test in `type_handler::get_python_type_name` is removed. It read the
+legacy type and returned "str", which the fall-through `type_to_string` already returns for the same inputs through the
+same `is_char_storage` test, and nothing between the two can match a character array or pointer (the complex test
+precedes it; the tuple and dict tests need a struct). Removing it leaves one fewer legacy kind reader; output is the same.
+
+Evidence, Z3 only: `--goto-functions-only` output of 300 `regression/python` directories (those mentioning `TypeError`,
+`type(`, `isinstance` or `unsupported operand`) is identical before and after, apart from timings, `__file__`,
+`unpack_temp_N` and the temporary astgen directory. `irep2_type_name_str_operand{,_fail}` pin the 'str' name of an array
+operand and of a pointer parameter. Disabling the array test in `type_to_string` fails the existing typeerror test and the
+new one; disabling its pointer test fails the new one only. Unit tests pass 1065/1065; 27 typeerror and irep2 python
+tests pass. Not run: Bitwuzla, the full python label (it exceeds the memory of this environment), SV-COMP, coverage gate,
+clang-format 23 (local is 18; the change deletes lines only).
