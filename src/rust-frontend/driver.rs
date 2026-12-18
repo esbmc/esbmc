@@ -832,6 +832,14 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                 _ => false,
             })
 }
+// An intrinsic whose fallback body in core is plain Rust over the integer
+// types, which a backend may replace: `carrying_mul_add` (the body behind
+// `widening_mul` and `carrying_mul`).
+fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.item_name(def).as_str() == "carrying_mul_add"
+        && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
+}
 // A `const fn` of core that exports only its const-evaluation MIR.
 fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
     !def.is_local()
@@ -3780,7 +3788,7 @@ fn lower<'tcx>(
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
-                // `unchecked_mul`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
+                // `unchecked_mul`, `unchecked_neg`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
                 // are lowered in place with its checks, `Vec::set_len` runs alloc's
                 // body with its capacity check, the atomic types'
@@ -3803,6 +3811,7 @@ fn lower<'tcx>(
                             | "unchecked_add"
                             | "unchecked_sub"
                             | "unchecked_mul"
+                            | "unchecked_neg"
                             | "unchecked_shl"
                             | "unchecked_shr"
                             | "to_int_unchecked"
@@ -3867,6 +3876,9 @@ fn lower<'tcx>(
                 let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
                     Ok(Some(callee)) => match (callee.def, receiver.kind()) {
                         (def, _) if lowerable(tcx, def) => Some(callee),
+                        (ty::InstanceKind::Intrinsic(def), _) if fallback_intrinsic(tcx, def) => {
+                            Some(ty::Instance::new_raw(def, fn_args))
+                        }
                         (ty::InstanceKind::Virtual(def, _), _)
                             if dyn_trait(tcx, tcx.parent(def)) =>
                         {
@@ -4368,7 +4380,9 @@ fn lower<'tcx>(
                     // is_val_statically_known may always return false,
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
-                    ("core", _, _, Some(target)) if tcx.intrinsic(id).is_some() => {
+                    ("core", _, _, Some(target))
+                        if tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id) =>
+                    {
                         let constant = |ty| FfiOperand {
                             ty,
                             ..Default::default()
@@ -4916,7 +4930,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];

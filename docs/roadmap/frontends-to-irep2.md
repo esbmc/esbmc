@@ -6964,3 +6964,17 @@ taken fails `irep2_builtins_pow_mod_int` (a false FAILED on `NotImplementedError
 `_fail` pair expects FAILED and so passes under that mutation too. Unit tests 1067/1067. Not run: Bitwuzla (not built here),
 the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows unrelated hunks; the changed
 lines match its output).
+
+## 214. The range-membership operand test reads the IREP2 type (2026-12-18)
+
+`arithmetic_range_operand` in `converter_binop.cpp` decided whether `x in range(...)` can be evaluated arithmetically with
+`type_utils::is_integer_type` on the legacy type of `x`. It now probes `python_expr::scalar_probe_type` and tests
+`is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 213 do, and probes only a symbol or constant. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 337 `regression/python` directories whose `main.py` has ` in range(`
+is identical before and after, apart from timings and `typed_dict_defaultdict{,_fail}`, whose output also differs between two
+runs of the same binary. Making the integer test always reject fails `irep2_range_member_int` (the range of a million elements
+hits the expansion limit) and `github_8199`; making it always accept fails `irep2_range_member_float{,_fail}` (a float would be
+lowered to the integer bounds check, so `1.5 in range(3)` would hold). Unit tests and the python label: see the PR. Not run:
+Bitwuzla (not built here), SV-COMP, coverage gate, clang-format 23.
