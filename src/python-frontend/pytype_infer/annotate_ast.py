@@ -48,7 +48,7 @@ def derive_param_and_return_types(
     return param_types, ret_type
 
 
-def annotate_parameters(funct_node: ast.FunctionDef, param_types, skip_names=None):
+def annotate_parameters(funct_node: ast.FunctionDef, param_types, skip_names=None, unavailable_classes: frozenset[str] = frozenset()):
 
     if skip_names is None:
         skip_names = set()
@@ -85,8 +85,19 @@ def annotate_parameters(funct_node: ast.FunctionDef, param_types, skip_names=Non
         if annotation is None:
             continue
 
-        if annotation is not None:
-            arg.annotation = annotation
+        if any(
+            isinstance(n, ast.Name)
+            and n.id in unavailable_classes
+            for n in ast.walk(annotation)
+        ):
+            print(
+                "[PYTYPE] Keeping parameter type internal:",
+                arg.arg,
+                t,
+            )
+            continue
+
+        arg.annotation = annotation
 
 def safe_parameter_to_annotate(function_name, index, observed_params):
    
@@ -882,7 +893,7 @@ def collect_incompatible_function_values(
     return functions
 
 
-def annotate_return(func_node: ast.FunctionDef, ret_type, has_receiver=False,):
+def annotate_return(func_node: ast.FunctionDef, ret_type, has_receiver=False, unavailable_classes: frozenset[str] = frozenset(),):
 
     if ret_type is None:
         return
@@ -934,7 +945,8 @@ def annotate_return(func_node: ast.FunctionDef, ret_type, has_receiver=False,):
     if annotation is None:
         return
 
-    if func_node.returns is not None:
+    if any(isinstance(n, ast.Name) and n.id in unavailable_classes for n in ast.walk(annotation)):
+        print("[PYTYPE] keeping return type internal:", func_node.name,)
         return
 
     func_node.returns = annotation
@@ -954,7 +966,29 @@ def merge_out_envs(out_envs):
 
 
 def convert_assign_to_annassign(stmt, inferred_type):
-    annotation = type_to_ast_annotation(inferred_type)
+    if can_materialize_optional_assignment(
+        stmt,
+        inferred_type,
+    ):
+
+        payload_type = get_optional_payload_type(inferred_type)
+
+        if payload_type is None:
+            return stmt
+
+        payload_annotation = type_to_ast_annotation(payload_type)
+
+        if payload_annotation is None:
+            return stmt 
+
+        annotation = ast.BinOp(
+            left=payload_annotation,
+            op=ast.BitOr(),
+            right=ast.Constant(value=None),
+        )
+
+    else:
+        annotation = type_to_ast_annotation(inferred_type)
 
     if annotation is None:
         return stmt
@@ -1175,6 +1209,7 @@ def annotate_function_with_env_and_signatures(
     context: InferenceContext,
     skip_function_signatures,
     skip_return_annotations=None,
+    unavailable_classes: frozenset[str] = frozenset(),
 ):
     if skip_return_annotations is None:
         skip_return_annotations = set()
@@ -1241,12 +1276,14 @@ def annotate_function_with_env_and_signatures(
             func_node,
             param_types,
             skip_parameters,
+            unavailable_classes=unavailable_classes,
         )
         if key not in skip_return_annotations:
             annotate_return(
                 func_node,
                  ret_type,
-                 has_receiver=has_implicit_receiver(func_node, context,)
+                 has_receiver=has_receiver,
+                 unavailable_classes=unavailable_classes,
              )
         else:
            print("[PYTYPE] Keeping return type internal:", key,)
@@ -1360,6 +1397,48 @@ def annotate_function_with_env_and_signatures(
 
     return func_node
 
+def get_optional_payload_type(t):
+
+    if not isinstance(t, UnionType):
+        return None
+
+    if len(t.members) != 2:
+        return None
+
+    non_none_members = [ member for member in t.members if not isinstance(member, NoneType)]
+
+    if len(non_none_members) != 1:
+        return None
+
+    return non_none_members[0]
+
+def can_materialize_optional_assignment(stmt, inferred_type):
+
+    payload_type = get_optional_payload_type(inferred_type)
+
+    if payload_type is None:
+        return False
+
+    supported_types = (IntType, BoolType, FloatType, StrType) #Bool, Float, Str
+
+    if not isinstance(payload_type, supported_types):
+        return False
+
+    if not isinstance(stmt.value, ast.IfExp):
+        return False
+
+    body_is_none = (
+        isinstance(stmt.value.body, ast.Constant)
+        and stmt.value.body.value is None
+    )
+
+    else_is_none = (
+        isinstance(stmt.value.orelse, ast.Constant)
+        and stmt.value.orelse.value is None
+    )
+
+    return body_is_none != else_is_none
+
 
 def is_typed_assignment(stmt, merged, already_annotated) -> TypeGuard[ast.Assign]:
     if not isinstance(stmt, ast.Assign):
@@ -1383,10 +1462,29 @@ def is_typed_assignment(stmt, merged, already_annotated) -> TypeGuard[ast.Assign
 
     inferred_type = merged[name]
 
+    if isinstance(stmt.value, ast.Tuple) and isinstance(inferred_type, TupleType):
+        return False
+
+    if ( isinstance(stmt.value, ast.Dict)
+        and isinstance(inferred_type, DictType)
+        and isinstance(inferred_type.val_t, UnionType)
+        and not any(
+            isinstance(member, NoneType)
+            for member in inferred_type.val_t.members
+          )
+        ):
+          return False
+
+    if isinstance(inferred_type, UnionType):
+
+        if any (isinstance(member, NoneType) for member in inferred_type.members):
+            if not can_materialize_optional_assignment(stmt, inferred_type):
+                return False
+
     if isinstance(inferred_type, (Unknown, NoneType)):
         return False
 
-    if not can_make_annotation(inferred_type):
+    if (not can_make_annotation(inferred_type) and not can_materialize_optional_assignment(stmt, inferred_type)):
         return False
 
 
@@ -1819,6 +1917,10 @@ def annotate_module_with_outenvs(
     skip_function_signatures,
     skip_return_annotations,
 ):
+    module_classes = {stmt.name: stmt for stmt in module_node.body if isinstance(stmt, ast.ClassDef)}
+
+    #available_classes = set()
+    
     for node, out_envs in out_envs_by_func.items():
         return_types = return_types_by_func.get(node, {})
         # if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1830,13 +1932,25 @@ def annotate_module_with_outenvs(
         #return_types = return_types_by_func.get(node.name, {})
         #print(ast.dump(module_node, indent=4))
         #print(ast.unparse(module_node))
+        owner = context.function_owners.get(id(node))
 
+        unavailable_classes = frozenset(class_name for class_name, class_node in module_classes.items()
+                                        if class_node.lineno >= node.lineno
+                                        or class_name == owner)
+        
         print(f"\n[ANNOTATE DEBUG] BEFORE function: {node.name}")
         #print(ast.unparse(node))
 
         print("[ANNOTATE DEBUG] outenvs:")
         print(out_envs)
-        annotate_function_with_env_and_signatures(node, out_envs, return_types, context, skip_function_signatures, skip_return_annotations)
+
+        print(
+            "[PYTYPE UNAVAILABLE CLASSES]",
+            node.name,
+            unavailable_classes,
+        )
+        
+        annotate_function_with_env_and_signatures(node, out_envs, return_types, context, skip_function_signatures, skip_return_annotations, unavailable_classes=unavailable_classes,)
 
         print(f"[ANNOTATE DEBUG] AFTER function: {node.name}")
         print(ast.unparse(node))
@@ -2965,5 +3079,8 @@ def annotate_ast(ast_node, opts=None):
     ast.fix_missing_locations(
         ast_node
     )
+
+    print("[PYTYPE FINAL SOURCE]")
+    print(ast.unparse(ast.fix_missing_locations(ast_node)))
 
     return ast_node

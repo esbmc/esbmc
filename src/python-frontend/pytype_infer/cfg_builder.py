@@ -9,25 +9,29 @@ class Block:
         ]  # list of AST nodes; first item may be a condition object stored as ('cond', node)
         self.succ = []  # successor block indices
         self.pred = []
-
+         
+        
 
 class CFG:
 
     def __init__(self):
         self.blocks = []
-
+        #Keeps track of the relationship between different blocks belonging to the same CFG
+        self.return_commit_blocks: dict[int, int] = {} 
 
 @dataclass
 class LoopContext:
     header: int
     break_target: int
     continue_target: int
+    final_boundary: "FinallyContext | None" = None
 
 
 @dataclass
 class FinallyContext:
     body: list[ast.stmt]
     outer: "FinallyContext | None " = None
+    lexical_loop: LoopContext | None = None
 
 
 class UnsupportedCFGError(RuntimeError):
@@ -46,6 +50,19 @@ def add_edge(cfg: CFG, src_idx: int | None, dst_idx: int | None):
     if src_idx not in cfg.blocks[dst_idx].pred:
         cfg.blocks[dst_idx].pred.append(src_idx)
 
+def function_needs_implicit_return(cfg: CFG, entry_idx: int, tail_idx: int | None ) -> bool:
+    
+    """Determine whether ther control flow can reach the
+        end of the function body without an explicit return."""
+
+    if tail_idx is None:
+        return False
+
+    reachable_blocks = collect_reachable_blocks(cfg, entry_idx,)
+
+
+    return tail_idx in reachable_blocks
+
 
 def build_cfg_for_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> CFG:
     cfg = CFG()
@@ -63,6 +80,23 @@ def build_cfg_for_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef) ->
     )
 
     if tail is not None:
+
+        if function_needs_implicit_return(
+            cfg,
+            entry_idx,
+            tail,
+        ):
+            implicit_return = ast.Return(value=None)
+
+            ast.copy_location(
+                implicit_return,
+                func_node,
+            )
+
+            cfg.blocks[tail].stmts.append(
+                implicit_return
+            )
+
         add_edge(cfg, tail, exit_idx)
 
     return cfg
@@ -110,6 +144,7 @@ def build_while(
         header=header_idx,
         break_target=exit_idx,
         continue_target=header_idx,
+        final_boundary=finally_ctx
     )
 
     body_tail = build_statements(
@@ -137,6 +172,9 @@ def build_while(
         if else_tail is not None:
             add_edge(cfg, else_tail, exit_idx)
 
+    if not cfg.blocks[exit_idx].pred:
+        return None
+        
     return exit_idx
 
 
@@ -174,6 +212,7 @@ def build_for(
         header=header_idx,
         break_target=exit_idx,
         continue_target=header_idx,
+        final_boundary=finally_ctx
     )
 
     body_tail = build_statements(
@@ -208,6 +247,8 @@ def build_for(
                 else_tail,
                 exit_idx,
             )
+    if not cfg.blocks[exit_idx].pred:
+        return None
 
     return exit_idx
 
@@ -217,7 +258,7 @@ def build_statements(statements,
                      current_idx: int,
                      loop_ctx: LoopContext | None = None,
                      function_exit_idx: int | None = None,
-                     finally_ctx=None):
+                     finally_ctx: FinallyContext | None = None,):
     current = current_idx
 
     for stmt in statements:
@@ -249,7 +290,7 @@ def build_statements(statements,
                 raise RuntimeError("continue outside loop")
 
             route_control_transfer(cfg, current, loop_ctx.continue_target, loop_ctx,
-                                   function_exit_idx, finally_ctx)
+                                   function_exit_idx, finally_ctx, final_boundary=loop_ctx.final_boundary,)
             #add_edge(cfg, current, loop_ctx.continue_target)
             current = None
             continue
@@ -262,15 +303,38 @@ def build_statements(statements,
             # can still infer its return type.
             cfg.blocks[current].stmts.append(stmt)
 
-            route_control_transfer(
-                cfg,
-                current,
-                function_exit_idx,
-                loop_ctx,
-                function_exit_idx,
-                finally_ctx,
-            )
+            if finally_ctx is None:
 
+                add_edge(
+                    cfg,
+                    current,
+                    function_exit_idx,
+                )
+
+            else:
+
+                # The return is committed only if control
+                # reaches this block after executing finally.
+                return_commit_idx = new_block(cfg)
+
+                cfg.return_commit_blocks[current] = (
+                    return_commit_idx
+                )
+
+                route_control_transfer(
+                    cfg,
+                    current,
+                    return_commit_idx,
+                    loop_ctx,
+                    function_exit_idx,
+                    finally_ctx,
+                )
+
+                add_edge(
+                    cfg,
+                    return_commit_idx,
+                    function_exit_idx,
+                )
             current = None
 
         elif isinstance(stmt, ast.Raise):
@@ -313,8 +377,11 @@ def route_control_transfer(
     target_idx,
     loop_ctx,
     function_exit_idx,
-    finally_ctx,
+    finally_ctx: FinallyContext | None,
+    final_boundary: FinallyContext | None = None,
 ):
+    """Route control through finally blocks that must
+    execute before reaching the transfer destination."""
     if finally_ctx is None:
         add_edge(
             cfg,
@@ -348,7 +415,27 @@ def route_control_transfer(
             loop_ctx,
             function_exit_idx,
             finally_ctx.outer,
+            final_boundary=final_boundary,
         )
+
+def collect_reachable_blocks(cfg:CFG, entry_idx: int, ) ->set[int]:
+    """Collect all CFG blocks reachable from the given entry block through successor edges."""
+
+    pending = [entry_idx]
+    visited = set()
+    
+    while pending:
+        current_idx = pending.pop()
+
+        if current_idx in visited:
+            continue
+
+        visited.add(current_idx)
+
+        pending.extend(cfg.blocks[current_idx].succ
+                       )
+
+    return visited    
 
 
 def build_try_statement(stmt,
@@ -381,8 +468,9 @@ def build_try_statement(stmt,
 
     if stmt.finalbody:
         active_finally = FinallyContext(
-            stmt.finalbody,
-            outer_finally,
+            body=stmt.finalbody,
+            outer=outer_finally,
+            lexical_loop=outer_loop,
         )
 
     try_tail = build_statements(stmt.body, cfg, try_entry, outer_loop, function_exit_idx,
@@ -438,48 +526,47 @@ def build_try_statement(stmt,
 
         normal_tail = build_statements(stmt.orelse, cfg, else_entry, outer_loop, function_exit_idx,
                                        active_finally)
+    normal_tails = []
 
-        if stmt.finalbody:
-            finally_entry = new_block(cfg)
+    if normal_tail is not None:
+        normal_tails.append(normal_tail)
 
-            if normal_tail is not None:
-                add_edge(cfg, normal_tail, finally_entry)
+    normal_tails.extend(handler_tails)
 
-            for handler_tail in handler_tails:
-                add_edge(cfg, handler_tail, finally_entry)
+    if not normal_tails:
+        return None    
 
-            final_tail = build_statements(
-                stmt.finalbody,
-                cfg,
-                finally_entry,
-                outer_loop,
-                function_exit_idx,
-                outer_finally,
+    if stmt.finalbody:
+        finally_entry = new_block(cfg)
+
+        for tail in normal_tails:
+            add_edge(cfg, tail, finally_entry)
+
+        final_tail = build_statements(
+            stmt.finalbody,
+            cfg,
+            finally_entry,
+            outer_loop,
+            function_exit_idx,
+            outer_finally,
             )
 
-            if final_tail is not None:
+        if final_tail is not None:
                 add_edge(
                     cfg,
                     final_tail,
                     after_try,
                 )
 
-        else:
-            if normal_tail is not None:
-                add_edge(
-                    cfg,
-                    normal_tail,
-                    after_try,
-                )
-
-            for handler_tail in handler_tails:
+    else:
+        for handler_tail in normal_tails:
                 add_edge(
                     cfg,
                     handler_tail,
                     after_try,
                 )
 
-        if not cfg.blocks[after_try].pred:
+    if not cfg.blocks[after_try].pred:
             return None
 
     return after_try
@@ -562,7 +649,7 @@ def build_with(
 
     add_edge(cfg, current_idx, body_idx)
 
-    cfg.blocks[header_idx].stmts.append("with", stmt.items)
+    cfg.blocks[header_idx].stmts.append(("with", stmt.items))
 
     add_edge(cfg, header_idx, body_idx)
 
@@ -629,6 +716,7 @@ def build_async_for(
         header=header_idx,
         break_target=exit_idx,
         continue_target=header_idx,
+        final_boundary=finally_ctx,
     )
 
     body_tail = build_statements(

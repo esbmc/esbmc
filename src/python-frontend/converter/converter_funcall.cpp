@@ -535,10 +535,12 @@ std::size_t python_converter::count_user_classes()
 
 // The element's `type_id`, read off the PyObject its converted value unwraps
 // (`*(C **)obj->value`), or nil when the expression is not such a read.
-exprt python_converter::list_element_type_id(const exprt &value)
+exprt python_converter::list_element_type_id(const exprt &value) const
 {
-  if (value.id() == "member" && value.get("component_name") == "value")
+  if (value.id() == "member" && value.get("component_name") == "value" && 
+    ns.follow(value.op0().type()) == ns.follow(type_handler_.get_tagged_object_type())) 
     return member_exprt(value.op0(), "type_id", size_type());
+  
   for (const exprt &op : value.operands())
   {
     exprt found = list_element_type_id(op);

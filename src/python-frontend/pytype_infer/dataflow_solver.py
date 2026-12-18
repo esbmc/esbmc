@@ -4,6 +4,7 @@ from typing import Dict, List, Any
 from dataclasses import dataclass, field
 from .lattice import DictType, ListType, BoolType, StrType, TupleType, Unknown, NoneType, Type
 from .lattice import *
+from .cfg_builder import Block
 from .cfg_builder import *
 from pathlib import Path
 #from node import Node
@@ -1078,13 +1079,15 @@ def analyze_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef,
                      context: InferenceContext,
                      max_iters: int = 50):
     cfg = build_cfg_for_function(func_node)
+    reachable_blocks = collect_reachable_blocks(cfg, 0)
+
     in_envs, out_envs = initialize_environments(
         func_node,
         cfg,
         context,
     )
 
-    return_types = {}
+    return_types_by_block: dict[tuple[int, int], Type] = {}
 
     changed = True
     iteration = 0
@@ -1093,7 +1096,15 @@ def analyze_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef,
         changed = False
         iteration += 1
 
+        previous_in_envs = [env.copy() for env in in_envs]
+
+        previous_return_types = dict(return_types_by_block)
+
         for i, block in enumerate(cfg.blocks):
+            
+            if i not in reachable_blocks:
+                continue
+            
             env, marker, stmts = prepare_block(block, in_envs, i)
 
             print(f"\nBLOCK {i}")
@@ -1115,11 +1126,21 @@ def analyze_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef,
                 else:
                     print("NOT AST!", repr(stmt))
                 if isinstance(stmt, ast.Return):
-                    return_types[id(stmt)] = infer_return_type(
-                        stmt,
-                        env,
-                        context,
-                    )
+                    current_return_type = infer_return_type(stmt, env, context,)
+
+                    commit_idx = cfg.return_commit_blocks.get(i)
+
+                    if (commit_idx is None or commit_idx in reachable_blocks):
+                        return_types_by_block[(i, id(stmt))] = current_return_type
+
+                    else:
+                        print(
+                            "[PYTYPE OVERRIDDEN RETURN]",
+                            function_key(func_node, context),
+                            "=>",
+                            current_return_type,
+                        )
+
                 #print(f"  BEFORE {ast.dump(stmt)}")
                 assert isinstance(env, dict), (f"BAD ENV BEFORE STATEMENT: "
                                                f"{type(env).__name__}: {env!r}")
@@ -1145,8 +1166,24 @@ def analyze_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef,
                 in_envs,
                 context,
             )
+        if in_envs != previous_in_envs:
+              changed = True
+
+        if return_types_by_block != previous_return_types:
+              changed = True    
+
     if changed:
         return None
+
+    return_types: dict[int, Type] = {}
+
+    for (_, stmt_id,), current_type in return_types_by_block.items():
+
+        if stmt_id not in return_types:
+            return_types[stmt_id] = current_type
+
+        else:
+            return_types[stmt_id] = merge_types(return_types.get(stmt_id), current_type)    
 
     return cfg, in_envs, out_envs, return_types
 
@@ -3067,7 +3104,7 @@ def infer_binop_type(expr, env, context):
         context,
     )
 
-    if ( isinstance(left, (IntType, BoolType)) and isinstance(right, (IntType, BoolType))):
+    if (isinstance(expr.op, ast.Pow) and isinstance(left, (IntType, BoolType)) and isinstance(right, (IntType, BoolType))):
 
         exponent = expr.right
 
@@ -3243,6 +3280,22 @@ def infer_add_type(left, right):
 
     return None
 
+def infer_random_call_type(func_name):
+
+    if func_name in {
+        "randint",
+        "randrange",
+    }:
+        return IntType()
+
+    if func_name in {
+        "random",
+        "uniform",
+    }:
+        return FloatType()
+
+    return None
+
 
 def infer_call_type(expr, env, context):
     func = expr.func
@@ -3258,6 +3311,15 @@ def infer_call_type(expr, env, context):
     if isinstance(func, ast.Attribute):
         if (isinstance(func.value, ast.Name) and func.value.id == "cmath"):
             return infer_cmath_call_type(func.attr, expr, env, context)
+
+        if ( isinstance(func.value, ast.Name) and func.value.id == "random"
+             and "random" not in env
+             and "random" not in context.known_classes
+            ):
+              random_type = infer_random_call_type(func.attr)
+
+              if random_type is not None:
+                  return random_type
 
         obj_type = infer_type_from_expr(
             func.value,

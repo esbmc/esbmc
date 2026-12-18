@@ -1392,7 +1392,7 @@ private:
   exprt get_len_on_computed_instance(
     const nlohmann::json &arg,
     const locationt &location);
-  static exprt list_element_type_id(const exprt &value);
+  exprt list_element_type_id(const exprt &value) const;
   std::size_t count_user_classes();
   exprt checked_len_result(const exprt &len_call, const locationt &location);
 
