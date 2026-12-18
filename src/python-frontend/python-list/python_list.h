@@ -1371,6 +1371,11 @@ private:
   exprt
   handle_index_access(const exprt &array, const nlohmann::json &slice_node);
   exprt index_value(const exprt &index, const nlohmann::json &slice_node);
+  void raise_on_float_index(
+    const exprt &array,
+    const exprt &index,
+    const nlohmann::json &node,
+    const std::string &message);
 
   // True when `array` is a 2-D+ numpy array parameter's decayed pointer
   // symbol (register_function_argument's row-pointer decay), i.e. one whose
@@ -1429,9 +1434,10 @@ private:
     unsigned axis,
     const nlohmann::json &element);
 
-  // Returns (registering if absent) the __python_str_slice symbol:
+  // Returns (registering if absent) the __python_str_slice symbol, or
+  // __python_str_slice_cp when by_codepoint:
   //   char* __python_str_slice(const char*, long long, long long, long long)
-  const symbolt &get_str_slice_sym();
+  const symbolt &get_str_slice_sym(bool by_codepoint = false);
 
   exprt remove_function_calls_recursive(exprt &e, const nlohmann::json &node);
 

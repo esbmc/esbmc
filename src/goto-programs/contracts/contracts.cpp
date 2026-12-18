@@ -668,10 +668,8 @@ static expr2tc reconstruct_conditional_value(
 // temporary variables (tmp$1, tmp$2, etc). This function recursively inlines
 // these temporaries to get back the original expression.
 //
-// IMPORTANT: When a temporary variable has multiple assignments (conditional
-// assignments), we need to handle this carefully. If one assignment is a
-// constant (like 0 or 1) and the other is a more complex expression, we take
-// the complex expression as the actual value.
+// A temporary with several (conditional) assignments is folded back into an
+// if-then-else under the guards that select them.
 static expr2tc inline_temporary_variables(
   const expr2tc &expr,
   const goto_programt &function_body,
@@ -694,14 +692,16 @@ static expr2tc inline_temporary_variables(
     //   "return_value$___ESBMC_forall$"  — result of __ESBMC_forall() call
     //   "return_value$___ESBMC_exists$"  — result of __ESBMC_exists() call
     // Note: We DON'T inline return_value$___ESBMC_old$X because those need to
-    // be matched against snapshots by replace_old_in_expr
+    // be matched against snapshots by replace_old_in_expr, nor the result of
+    // __ESBMC_is_fresh, which replace_is_fresh_temps lowers by its name.
     bool is_clang_tmp = sym_name.find("$tmp") != std::string::npos;
     bool is_quantifier_retval =
       sym_name.find("return_value$___ESBMC_forall$") != std::string::npos ||
       sym_name.find("return_value$___ESBMC_exists$") != std::string::npos;
     if (
       (is_clang_tmp || is_quantifier_retval) &&
-      sym_name.find("___ESBMC_old") == std::string::npos)
+      sym_name.find("___ESBMC_old") == std::string::npos &&
+      sym_name.find("return_value$___ESBMC_is_fresh$") == std::string::npos)
     {
       // Find all assignments to this variable
       std::vector<var_assignment_info> assignments =
@@ -764,64 +764,6 @@ static expr2tc inline_temporary_variables(
         "conditional or short-circuit operator around __ESBMC_old.",
         sym_name);
       abort();
-
-      expr2tc best_value;
-      goto_programt::const_targett best_location =
-        function_body.instructions.end();
-
-      for (const auto &assign : assignments)
-      {
-        // Skip NONDET (initialization)
-        if (
-          is_sideeffect2t(assign.value) &&
-          to_sideeffect2t(assign.value).kind == sideeffect2t::allockind::nondet)
-        {
-          continue;
-        }
-
-        // Skip trivial constant assignments (0, 1, false, true)
-        // These are short-circuit markers, not the actual expression
-        if (is_constant_bool2t(assign.value))
-        {
-          continue;
-        }
-        if (is_constant_int2t(assign.value))
-        {
-          auto val = to_constant_int2t(assign.value).value;
-          if (val == 0 || val == 1)
-            continue;
-        }
-
-        // Special case: if RHS is an old_snapshot sideeffect, DON'T inline
-        // further
-        if (
-          is_sideeffect2t(assign.value) &&
-          to_sideeffect2t(assign.value).kind ==
-            sideeffect2t::allockind::old_snapshot)
-        {
-          return expr;
-        }
-
-        // Found a meaningful assignment (references another temp or is a
-        // complex expr)
-        best_value = assign.value;
-        best_location = assign.location;
-        break;
-      }
-
-      if (is_nil_expr(best_value))
-      {
-        // All assignments were trivial - this shouldn't happen for valid
-        // ensures Fall back to returning the original expression
-        log_warning(
-          "Could not find meaningful assignment for temporary variable: {}",
-          sym_name);
-        return expr;
-      }
-
-      // Recursively inline the best value
-      return inline_temporary_variables(
-        best_value, function_body, best_location);
     }
   }
 
@@ -5311,10 +5253,35 @@ static void collect_clause_globals(
     [&ns, &out](const expr2tc &op) { collect_clause_globals(op, ns, out); });
 }
 
+/// Whether [a, a+na) and [b, b+nb) share no byte, for two pointers into one
+/// object. Both extents fit the object, as the lowered is_fresh asserts, so the
+/// comparison is made without an addition that could wrap.
+static expr2tc byte_ranges_disjoint(
+  const expr2tc &a,
+  const expr2tc &na,
+  const expr2tc &b,
+  const expr2tc &nb)
+{
+  auto offset = [](const expr2tc &p) {
+    return typecast2tc(
+      size_type2(),
+      pointer_offset2tc(get_int_type(config.ansi_c.address_width), p));
+  };
+  auto ends_before =
+    [&](const expr2tc &x, const expr2tc &nx, const expr2tc &y) {
+      return and2tc(
+        lessthanequal2tc(offset(x), offset(y)),
+        lessthanequal2tc(
+          typecast2tc(size_type2(), nx),
+          sub2tc(size_type2(), offset(y), offset(x))));
+    };
+  return or2tc(ends_before(a, na, b), ends_before(b, nb, a));
+}
+
 static std::vector<expr2tc> is_fresh_separations(
   const code_type2t &params,
   const std::vector<expr2tc> &actual_args,
-  const std::set<size_t> &fresh_params,
+  const std::map<size_t, expr2tc> &fresh_params,
   const std::vector<expr2tc> &fresh_others,
   const std::vector<expr2tc> &clause_globals,
   const std::vector<expr2tc> &relief)
@@ -5345,7 +5312,7 @@ static std::vector<expr2tc> is_fresh_separations(
     separate_from_globals(fresh_others[a]);
   }
 
-  for (size_t i : fresh_params)
+  for (const auto &[i, size] : fresh_params)
   {
     if (i >= actual_args.size())
       continue;
@@ -5360,6 +5327,13 @@ static std::vector<expr2tc> is_fresh_separations(
         continue;
 
       expr2tc separate = not2tc(same_object2tc(actual_args[i], actual_args[j]));
+      // Two fresh extents within one object, such as two rows of an array,
+      // are as separate as the harness's two objects.
+      if (fresh_params.count(j))
+        separate = or2tc(
+          separate,
+          byte_ranges_disjoint(
+            actual_args[i], size, actual_args[j], fresh_params.at(j)));
       // A parameter that is fresh only under a condition owes the separation
       // only where the clause needs that freshness (#12148).
       obligations.push_back(or2tc(relief[j], separate));
@@ -5393,7 +5367,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
 
   const code_type2t &params = to_code_type(func_type);
 
-  std::set<size_t> fresh_params;
+  std::map<size_t, expr2tc> fresh_params;
   std::vector<expr2tc> fresh_others;
   std::vector<is_fresh_mapping_t> req_is_fresh;
   // Temps of the is_fresh calls on a parameter that the clause asks for only
@@ -5440,7 +5414,7 @@ expr2tc code_contractst::lower_is_fresh_in_requires(
       asserted_unconditionally(requires_clause, to_symbol2t(call->ret).thename))
     {
       if (fresh_param != params.arguments.size())
-        fresh_params.insert(fresh_param);
+        fresh_params.emplace(fresh_param, size);
       else
         // A global, `s->p`, `*out`: the enforce harness allocates that lvalue
         // on its own just as it does a bare parameter, so the separation has
@@ -5503,13 +5477,23 @@ static bool havoc_pointed_to_array(
     return false;
 
   const array_type2t &at = to_array_type(target->type);
-  if (!is_constant_int2t(at.array_size))
+  if (
+    !is_constant_int2t(at.array_size) ||
+    to_constant_int2t(at.array_size).value <= 0)
   {
-    // A symbolic extent has no element count to write out, so the frame cannot
-    // be havocked at all. Saying so beats a silent partial havoc.
-    log_warning(
-      "__ESBMC_assigns: array of unknown size reached through a pointer is "
-      "not havocked; the caller keeps its pre-call value");
+    // A VLA's extent is symbolic and a flexible array member's is 0, so there
+    // is no element count to write out. Havoc the whole object the array lives
+    // in instead: it may also havoc the struct's other fields, but the caller
+    // never keeps a value the callee may have overwritten.
+    const expr2tc first = index2tc(at.subtype, target, gen_ulong(0));
+    goto_programt::targett t = replacement.add_instruction(FUNCTION_CALL);
+    t->code = code_function_call2tc(
+      expr2tc(),
+      havoc_object_function(),
+      std::vector<expr2tc>{typecast2tc(
+        pointer_type2tc(get_empty_type()), address_of2tc(at.subtype, first))});
+    t->location = call_location;
+    t->location.comment("contract havoc assigns");
     return true;
   }
 

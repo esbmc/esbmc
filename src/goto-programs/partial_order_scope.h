@@ -32,9 +32,9 @@ bool is_partial_order_user_function(
 /// as events. The operational model's own state is not one.
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name);
 
-/// The locals, other than parameters, whose address their function passes to
-/// pthread_create. Their accesses are events, named by the local, as a
-/// global's are.
+/// The locals and parameters whose address may reach a thread argument, also
+/// through local pointers and parameters. Their accesses are events, named by
+/// the local, as a global's are.
 std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
@@ -42,15 +42,34 @@ std::set<irep_idt> partial_order_shared_locals(
 /// Whether user code in \p goto_functions calls pthread_cancel.
 bool partial_order_cancels(const goto_functionst &goto_functions);
 
-/// The types of the globals --partial-order handles: scalars, and arrays and
-/// structs of them. An array or a struct is one object; an assignment to an
-/// element or a field updates it. With \p locks, a struct's fields may also
-/// be mutexes, spinlocks, rwlocks or condition variables.
-bool is_partial_order_type(const type2tc &t, bool locks = false);
+/// Whether \p t is a mutex, spinlock or rwlock, whose state the operational
+/// model keeps and LOCK and UNLOCK events order.
+bool is_mutex_type(const type2tc &t);
 
-/// is_partial_order_type with locks, or a pointer. A global pointer is a
-/// scalar whose values the scope check limits to globals' addresses and null.
+/// The types of the globals --partial-order handles: scalars, and arrays,
+/// structs and unions of them. An array, a struct or a union is one object;
+/// an assignment to an element or a field updates it. With \p locks, a
+/// struct's fields may also be mutexes, spinlocks, rwlocks or condition
+/// variables, and with \p pointers, pointers.
+bool is_partial_order_type(
+  const type2tc &t,
+  bool locks = false,
+  bool pointers = false);
+
+/// is_partial_order_type with locks and pointers, or a pointer. Symex tracks
+/// the values of a global pointer, and of a pointer field of a global struct,
+/// by partial_order_pointer_name.
 bool is_partial_order_global_type(const type2tc &t);
+
+/// The pointers \p object holds: itself if it is a pointer, else its pointer
+/// fields and elements, those of its nested structs and arrays included, as
+/// members of it and as element 0 of each array, which stands for them all.
+std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object);
+
+/// The name of \p pointer, a global pointer or a pointer field or element
+/// of a global, by which symex tracks the values assigned to it. All of an
+/// array's elements share one name, as they share one value set.
+irep_idt partial_order_pointer_name(const expr2tc &pointer);
 
 /// The values assigned to each shared global pointer, its initialiser
 /// included, by the pointer's name, that are null, a global's address or

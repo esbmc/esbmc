@@ -659,6 +659,15 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
       "during symex");
     options.set_option("smt-during-symex", true);
   }
+  else if (cmdline.isset("smt-during-symex"))
+  {
+    // Nothing asks the solver during symex, so the persistent solver would
+    // only encode what the slicer then drops (#12417).
+    log_status(
+      "--smt-during-symex has no effect without --smt-thread-guard, "
+      "--smt-symex-guard, --smt-symex-assert or --smt-symex-assume");
+    options.set_option("smt-during-symex", false);
+  }
 
   // A base-case start of k = 0 sets --unwind 0, which ESBMC treats as
   // "unlimited" (loop termination is gated on max_unwind != 0), so the base

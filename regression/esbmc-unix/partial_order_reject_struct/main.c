@@ -1,6 +1,6 @@
 #include <pthread.h>
 #include <assert.h>
-struct s
+union s
 {
   int *p;
 } g;

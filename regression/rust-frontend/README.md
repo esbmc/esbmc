@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
@@ -25,14 +25,14 @@ directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
 (fn items coerced to `fn`, calls through them, fn items and pointers passed
 as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
-`Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
+`Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
 traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` (with upcasts to supertraits) of
-crate-local traits and `Fn`/`FnMut` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
+crate-local traits and `Fn`/`FnMut`/`FnOnce` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
 `Option`, structs, enums, tuples and arrays, user `Drop` impls), `Vec<T>` of sized elements without drop glue
 (`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
-`malloc`, `realloc` and `free` and never fails), single-threaded atomics (`AtomicBool` and the integer atomics:
+`malloc`, `realloc` and `free` and never fails), `String` (`String::from(&str)`, `to_owned`, `to_string`, `len`, `as_str`, `push`, `push_str`, `pop`, `==` with `&str`, drop; `<[T]>::to_vec`), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
+`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `ptr as usize`, null raw pointers (`ptr::null`, `null_mut`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
@@ -41,9 +41,9 @@ and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` argumen
 functions without exported MIR, polymorphic recursion, diverging user
 calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
-pointer comparisons, `dyn FnOnce` and `dyn` of other core traits, `Box<[T]>` other than from an array, iterating `Vec`s,
+pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `write_bytes` and the atomic types' `from_ptr` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

@@ -55,6 +55,11 @@ typedef enum
 
 std::ostream &operator<<(std::ostream &, goto_program_instruction_typet);
 
+/// Comment on the GOTO and SKIP that bracket a loop invariant operand's side
+/// effects, which run only when the operand is evaluated (#12290).
+inline constexpr const char *guarded_effects_marker =
+  "loop invariant guarded side effects";
+
 /*! \brief A generic container class for a control flow graph
            for one function, in the form of a goto-program
     \ingroup gr_goto_programs
@@ -116,6 +121,7 @@ public:
     {
       std::list<expr2tc> invariants;
       std::list<expr2tc> assigns_targets; // for frame rule enforcement
+      expr2tc decreases;                  // the loop's variant, if any
     };
     std::unique_ptr<loop_contract_datat> loop_contract_data;
 
@@ -564,6 +570,16 @@ public:
     {
       return loop_contract_data ? loop_contract_data->assigns_targets
                                 : std::list<expr2tc>{};
+    }
+
+    void set_loop_decreases(const expr2tc &variant)
+    {
+      assert(is_loop_invariant());
+      loop_contract_payload().decreases = variant;
+    }
+    expr2tc get_loop_decreases() const
+    {
+      return loop_contract_data ? loop_contract_data->decreases : expr2tc();
     }
 
     //! A globally unique number to identify a program location.

@@ -363,6 +363,9 @@ void smt_solver_baset::pop_ctx()
   std::erase_if(stored_pointer_bits, [this](const auto &kv) {
     return kv.second.second >= ctx_level;
   });
+  std::erase_if(pointer_address_bytes, [this](const auto &kv) {
+    return kv.second.level >= ctx_level;
+  });
   if (base_addrspace_tied && *base_addrspace_tied >= ctx_level)
     base_addrspace_tied.reset();
   pop_entries(addrspace_stores, ctx_level, &addrspace_storet::asserted_at);
@@ -391,18 +394,6 @@ void smt_solver_baset::pop_ctx()
 
   array_api->pop_array_ctx();
   tuple_api->pop_tuple_ctx();
-}
-
-smt_astt smt_solver_baset::invert_ast(smt_astt a)
-{
-  assert(a->sort->id == SMT_SORT_BOOL);
-  return mk_not(a);
-}
-
-smt_astt smt_solver_baset::imply_ast(smt_astt a, smt_astt b)
-{
-  assert(a->sort->id == SMT_SORT_BOOL && b->sort->id == SMT_SORT_BOOL);
-  return mk_implies(a, b);
 }
 
 smt_astt smt_solver_baset::convert_extract(const extract2t &ex)
