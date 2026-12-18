@@ -62,11 +62,13 @@ bool is_partial_order_type(
 bool is_partial_order_global_type(const type2tc &t);
 
 /// The pointers \p object holds: itself if it is a pointer, else its pointer
-/// fields, those of its nested structs included, as members of it.
+/// fields and elements, those of its nested structs and arrays included, as
+/// members of it and as element 0 of each array, which stands for them all.
 std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object);
 
-/// The name of \p pointer, a global pointer or a pointer field of a global
-/// struct, by which symex tracks the values assigned to it.
+/// The name of \p pointer, a global pointer or a pointer field or element
+/// of a global, by which symex tracks the values assigned to it. All of an
+/// array's elements share one name, as they share one value set.
 irep_idt partial_order_pointer_name(const expr2tc &pointer);
 
 /// The values assigned to each shared global pointer, its initialiser

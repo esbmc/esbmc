@@ -896,7 +896,9 @@ const struct group_opt_templ all_cmd_options[] = {
      "Disable return value optimization to compute the stack size"}}},
 
   {"Incremental SMT",
-   {{"smt-during-symex", NULL, "Enable incremental SMT solving"},
+   {{"smt-during-symex",
+     NULL,
+     "Enable incremental SMT solving (needs one of the options below)"},
     {"smt-thread-guard",
      NULL,
      "Check the thread guard during thread exploration"},

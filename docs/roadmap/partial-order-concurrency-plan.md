@@ -22,7 +22,8 @@ assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
 extern pointers with no definition, such as glibc's `stdin`,
-pointer fields of a global struct, the address of a function without a body,
+pointer fields of a global struct, arrays of pointers, the address of a
+function without a body,
 string literals in a global pointer or a pointer field,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -1109,6 +1110,23 @@ a target like a global's address and records no event
 is right, in 1.5, 1.5 and 21.7 s against 3.8, 3.2 and 2.5 s for the default;
 `read_nvram_write_nvram-race` under `--data-races-check-only` reports its
 expected race in 41 s, where the default times out.
+
+A global array may hold pointers, as elements or in its structs' fields.
+All of an array's elements share one name and one value set, as they do in
+the value-set analysis: a read of any element may see every target any
+thread assigns to any of them, and an initialiser gives each element's
+targets (`partial_order_array_of_pointers*`,
+`partial_order_race_array_of_pointers*`). Of the 11 `unreach-call` tasks
+in 14 `c/pthread*`, `ldv-races`, `goblint-regression` and `weaver`
+directories (sv-benchmarks master) that the scope check rejected for such a
+global, 5 now run (Z3 4.8.12, `--unwind 3 --no-unwinding-assertions`, 60 s):
+the 4 `28-race_reach_8{6,7}` and `workstealqueue_mutex-{1,2}` runs give the
+default's verdict, SUCCESSFUL, in at most 8.8 s, and
+`elimination_backoff_stack` times out in both modes. Two of the four are
+expected FALSE, and both modes miss them: `lists_racing` spawns its threads
+after a 256-iteration loop, so no bound here reaches them, and
+`workstealqueue_mutex-1` times out in both modes at `--unwind 6` and 12
+(90 s). The other 6 stop at a struct that holds an array of mutexes.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

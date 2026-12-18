@@ -477,6 +477,9 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 
   // Extract loop assigns targets (for frame rule)
   std::vector<expr2tc> loop_assigns = extract_loop_assigns(loop);
+  active_variant = find_loop_invariant_before(
+                     goto_function.body, loop.get_original_loop_head())
+                     ->get_loop_decreases();
 
   // Extract invariant-related DECL/FUNCTION_CALLs and re-insert before each
   // ASSERT/ASSUME.
@@ -1175,8 +1178,61 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // It is reused in insert_inductive_step_and_termination for the ASSERT
   // compliance check, then freed in convert_loop_with_invariant.
 
+  snapshot_variant(dest, loop_head->location);
+
   // Insert before the loop condition
   goto_function.body.insert_swap(insert_point, dest);
+}
+
+void goto_loop_invariantt::snapshot_variant(
+  goto_programt &dest,
+  const locationt &location)
+{
+  static unsigned counter = 0;
+  if (is_nil_expr(active_variant))
+    return;
+
+  symbolt symbol;
+  symbol.name = "__ESBMC_loop_variant_" + std::to_string(counter++);
+  symbol.id = symbol.name;
+  set_symbol_type(symbol, active_variant->type);
+  symbol.lvalue = true;
+  const irep_idt id = context.move_symbol_to_context(symbol)->id;
+  active_variant_old = symbol2tc(active_variant->type, id);
+
+  goto_programt::targett decl = dest.add_instruction(DECL);
+  decl->code = code_decl2tc(active_variant->type, id);
+  decl->location = location;
+  goto_programt::targett init = dest.add_instruction(ASSIGN);
+  init->code = code_assign2tc(active_variant_old, active_variant);
+  init->location = location;
+}
+
+/// After an iteration that continues the loop, the variant must have started
+/// it non-negative (when signed) and be smaller now: the order on such values
+/// is well-founded, so no execution of the loop runs forever.
+void goto_loop_invariantt::check_variant(
+  goto_programt &dest,
+  const expr2tc &exit_cond,
+  const locationt &location)
+{
+  if (is_nil_expr(active_variant))
+    return;
+
+  auto claim = [&](const expr2tc &holds, const char *comment) {
+    goto_programt::targett t = dest.add_instruction(ASSERT);
+    t->guard = or2tc(exit_cond, holds);
+    t->location = location;
+    t->location.comment(comment);
+    t->location.property("loop-variant");
+  };
+  if (is_signedbv_type(active_variant))
+    claim(
+      greaterthanequal2tc(
+        active_variant_old, gen_zero(active_variant_old->type)),
+      "loop variant non-negative");
+  claim(
+    lessthan2tc(active_variant, active_variant_old), "loop variant decreases");
 }
 
 void goto_loop_invariantt::insert_inductive_step_and_termination(
@@ -1231,6 +1287,8 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
       t->location.set(invariant_claim_key, first_claim + i);
   }
 
+  check_variant(dest, exit_cond, loop_exit->location);
+
   // 4. Cut the back edge: the havoc already covers every iteration.
   goto_programt::targett t = dest.add_instruction(ASSUME);
   t->guard = exit_cond;
@@ -1266,7 +1324,15 @@ void goto_loop_invariant_combined(
 void goto_loop_invariant_combinedt::process_loops_combined()
 {
   for (auto &loop : function_loops)
+  {
+    const goto_programt::targett head = loop.get_original_loop_head();
+    if (!is_nil_expr(find_loop_invariant_before(goto_function.body, head)
+                       ->get_loop_decreases()))
+      log_warning(
+        "loop variant at {} is checked only under --loop-invariant-check",
+        head->location.as_string());
     insert_invariant_verification_branch(loop);
+  }
 }
 
 /// Constrain the copied iteration to one another would follow. A do-while's

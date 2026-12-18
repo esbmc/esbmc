@@ -6934,3 +6934,33 @@ changes the GOTO output of 16 or more of those directories, but no existing verd
 GOTO diff and not by a test. `irep2_ldexp_bool_exp` does not reach the bool branch of `handle_ldexp`: a bool exponent is
 converted before the call, so that branch is not pinned either. Unit tests 1065/1065; 64 python math, division, casting and
 unary tests pass. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 212. Dynamic-type scalar tests read the IREP2 type (2026-12-18)
+
+`scalar_kind` and `dynamic_type_handler::module_name_payload` tested the legacy kind with `type_utils::is_integer_type`,
+`is_bool()` and `is_floatbv()`. They now probe `python_expr::scalar_probe_type` and test `is_int_or_bool_type`,
+`is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type`, as entries 193 to 211 do. Same type ids, except that
+`migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of 1000 `regression/python` directories (every third one whose `main.py`
+has `class`, `__name__` or ` is `) is identical before and after, apart from timings, `__file__`, `unpack`, `compvar` and
+temporary paths. Making the `module_name_payload` test always reject fails `github_9348_module_name_float`. `scalar_kind` was
+pinned by no test: `irep2_scalar_kind_self_{int,float}{,_fail}` return `self.n` or a str from one method, and making the int
+arm or the float arm of `scalar_kind` never taken turns the matching success test into a false FAILED. The two other
+`type_utils::is_integer_type` uses in `python_list` and `builtins.cpp` are left for a later entry. Not run: Bitwuzla, the full
+python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 213. The three-argument `pow` constant fold reads the IREP2 type (2026-12-18)
+
+The `as_int` lambda in `function_call_expr::handle_pow` decided whether a constant operand is an integer with
+`type_utils::is_integer_type` on the legacy type. It now probes `python_expr::scalar_probe_type` and tests
+`is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 212 do, and probes only constants. Same type ids, except that
+`migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The other use named in entry 212, the
+pointer-subtype test in `python_list::is_bytes_param_pointer`, stays legacy for the reason given in entry 210.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 28 `regression/python` directories whose `main.py` calls `pow(` is
+identical before and after, apart from timings, `__file__`, `compvar` and `unpack` names. Making the constant test never
+taken fails `irep2_builtins_pow_mod_int` (a false FAILED on `NotImplementedError`), `pow_builtin` and `github_7557`; the
+`_fail` pair expects FAILED and so passes under that mutation too. Unit tests 1067/1067. Not run: Bitwuzla (not built here),
+the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows unrelated hunks; the changed
+lines match its output).

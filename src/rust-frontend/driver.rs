@@ -168,6 +168,7 @@ enum Op {
     CompareBytes = 92,
     UnionAggregate = 93,
     EnumBits = 94,
+    FloatToIntUnchecked = 95,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -813,7 +814,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         })
     };
     def.is_local()
-        || (tcx.is_mir_available(def)
+        || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
@@ -825,10 +826,27 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                         .is_some_and(|t| !t.is_local() && dyn_trait(tcx, t))
                         || vec_method(tcx, def)
                         || vec_macro_helper(tcx, def)
+                        || string_helper(tcx, def)
                         || global_allocator_function(tcx, def)
                 }
                 _ => false,
             })
+}
+// A `const fn` of core that exports only its const-evaluation MIR.
+fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local()
+        && tcx.crate_name(def.krate).as_str() == "core"
+        && !tcx.is_mir_available(def)
+        && tcx.is_const_fn(def)
+}
+fn instance_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: ty::InstanceKind<'tcx>,
+) -> rustc_middle::mir::Body<'tcx> {
+    match def {
+        ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
+        _ => tcx.instance_mir(def).clone(),
+    }
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
@@ -841,6 +859,25 @@ fn global_allocator_function(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 | "std::alloc::realloc"
                 | "std::alloc::dealloc"
         )
+}
+// The `alloc::slice` and `alloc::str` bodies that build an owned `Vec` or
+// `String` from a slice (`to_vec`, `str::to_owned`, `str::to_string`):
+// `Vec::with_capacity`, one `copy_nonoverlapping`, `set_len`.
+fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let str_impl = tcx.impl_of_assoc(def).is_some_and(|i| {
+        tcx.type_of(i)
+            .instantiate_identity()
+            .skip_normalization()
+            .is_str()
+            && matches!(tcx.item_name(def).as_str(), "to_owned" | "spec_to_string")
+    });
+    !def.is_local()
+        && (str_impl
+            || tcx.def_path_str(def) == "<T as std::string::ToString>::to_string"
+            || tcx.def_path_str(def).contains("ConvertVec")
+            || tcx
+                .def_path_str(def)
+                .starts_with("std::slice::<impl [T]>::to_vec"))
 }
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -884,7 +921,7 @@ fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
         tcx.crate_name(adt.did().krate).as_str() == "alloc"
             && (matches!(
                 tcx.item_name(adt.did()).as_str(),
-                "Vec" | "RawVec" | "RawVecInner" | "Global" | "IntoIter"
+                "Vec" | "RawVec" | "RawVecInner" | "Global" | "IntoIter" | "String"
             ) || (tcx.item_name(adt.did()).as_str() == "DropGuard"
                 && tcx
                     .def_path_str(adt.did())
@@ -3239,7 +3276,7 @@ fn lower<'tcx>(
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
         env,
-        ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone()),
+        ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
@@ -3385,15 +3422,36 @@ fn lower<'tcx>(
                 }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
+                | StatementKind::FakeRead(..)
+                | StatementKind::PlaceMention(..)
+                | StatementKind::ConstEvalCounter
                 | StatementKind::Nop => {}
                 // A derived `PartialEq` on an enum assumes its discriminant
                 // is in range; the C++ side checks it first.
                 StatementKind::Intrinsic(intrinsic) => {
                     if let NonDivergingIntrinsic::CopyNonOverlapping(copy) = &**intrinsic {
-                        let operands: Box<[FfiOperand]> = Box::new([ctx.operand(&copy.count)?]);
+                        // `to_vec` copies into a fresh allocation and
+                        // `append_elements` into reserved spare capacity, so
+                        // those copies are modelled; core's growth copies
+                        // are not.
+                        let modelled = string_helper(tcx, body.source.def_id())
+                            || tcx.def_path_str(body.source.def_id())
+                                == "std::vec::Vec::<T, A>::append_elements";
+                        let mut operands = vec![ctx.operand(&copy.count)?];
+                        if modelled {
+                            let index = ctx
+                                .temp(tcx.types.usize, 0)
+                                .map_or_else(|| ctx.fail(s.source_info.span, "statement"), Ok)?;
+                            operands.push(ctx.slot(index, vec![]));
+                        }
+                        let operands: Box<[FfiOperand]> = operands.into();
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
-                            op: Op::CopyNonOverlapping,
+                            op: if modelled {
+                                Op::CopyChecked
+                            } else {
+                                Op::CopyNonOverlapping
+                            },
                             line,
                             lhs: ctx.operand(&copy.src)?,
                             rhs: ctx.operand(&copy.dst)?,
@@ -3758,6 +3816,7 @@ fn lower<'tcx>(
                             | "unchecked_mul"
                             | "unchecked_shl"
                             | "unchecked_shr"
+                            | "to_int_unchecked"
                             | "add"
                             | "sub"
                             | "offset"
@@ -4382,6 +4441,19 @@ fn lower<'tcx>(
                                     _ => Op::UncheckedRem,
                                 };
                                 (op, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            // `f32::to_int_unchecked` and `f64::to_int_unchecked`: the
+                            // lowering asserts that the value is finite and its
+                            // truncation fits. A 128-bit target is rejected, as for `as`.
+                            ("float_to_int_unchecked", [x])
+                                if x.node.ty(&body.local_decls, tcx).is_floating_point()
+                                    && destination.ty(&body.local_decls, tcx).ty.is_integral()
+                                    && !matches!(
+                                        destination.ty(&body.local_decls, tcx).ty.kind(),
+                                        ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
+                                    ) =>
+                            {
+                                (Op::FloatToIntUnchecked, ctx.operand(&x.node)?, unit)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)

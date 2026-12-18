@@ -74,6 +74,19 @@ bool python_dict_handler::handle_literal_assignment_check(
     create_dict_from_literal(
       ast_node["value"], build_dereference(lhs, get_dict_struct_type()));
   }
+  // An Optional[Dict[K, V]] target is an Optional<dict> struct (#8235): build
+  // the dict on its own, then store it wrapped (#12359).
+  else if (
+    type_utils::is_optional_struct(ns.follow(lhs_type)) &&
+    holds_dict_lists(lhs_type))
+  {
+    code_assignt store(
+      lhs,
+      converter.wrap_if_optional(
+        get_dict_literal(ast_node["value"]), ns.follow(lhs_type)));
+    store.location() = converter.get_location_from_decl(ast_node);
+    converter.add_instruction(store);
+  }
   else
     create_dict_from_literal(ast_node["value"], lhs);
   converter.set_current_lhs(nullptr);

@@ -682,9 +682,9 @@ bool returns_dynamic_value(
 // names it: "num" for an int or bool, "str" for a str, else "".
 std::string scalar_kind(const typet &type)
 {
-  if (type_utils::is_integer_type(type) || type.is_bool())
+  if (is_int_or_bool_type(type))
     return "num";
-  if (type.is_floatbv())
+  if (is_floatbv_type(scalar_probe_type(type)))
     return "float";
   return type_utils::is_string_type(type) ? "str" : "";
 }
@@ -1041,9 +1041,12 @@ exprt dynamic_type_handler::module_name_payload(
   std::vector<codet> &instructions,
   exprt &elem_size)
 {
+  if (!rhs.is_symbol())
+    return nil_exprt();
+  const type2tc rhs_probe = scalar_probe_type(rhs.type());
   if (
-    !rhs.is_symbol() ||
-    (!type_utils::is_integer_type(rhs.type()) && !rhs.type().is_floatbv()))
+    !is_signedbv_type(rhs_probe) && !is_unsignedbv_type(rhs_probe) &&
+    !is_floatbv_type(rhs_probe))
     return nil_exprt();
   const symbolt *source =
     converter_.symbol_table().find_symbol(to_symbol_expr(rhs).get_identifier());
