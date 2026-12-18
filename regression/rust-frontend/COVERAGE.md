@@ -132,6 +132,7 @@ limitations.
 | `Box<dyn FnOnce(..) -> R>` of closures and fn items (and `&fn item`) without drop glue: coercion, call by value, drop | alloc's `Box<F>::call_once` MIR (`_8 = transmute(box) as *const F`; `call_once(move *_8, args)`; `Box::drop`, a `free` of the data pointer). The unsized operand `move *p` is passed as the fat pointer `p`; the dispatcher takes it as `*const dyn` and switches on the tag as for `Fn`, calling each concrete `call_once` with the value read through the data pointer (`dereference2t`), or for a closure whose kind is `Fn`/`FnMut` (rustc's `ClosureOnceShim`) its body on the pointer, or for a fn item the item | supported | `box_dyn_fn_once_*` | the call consumes the box and the box is freed after it, so `--memory-leak-check` passes after a call and still reports a forgotten box; a closure or box with drop glue is rejected at the coercion (`unsupported_box_dyn_fn_once_drop_glue`); `&dyn FnOnce` cannot be called, and `Box<Box<dyn FnOnce>>` is rejected as an unsize coercion |
 | `<*const T>::as_ref`, `as_mut` of an unsized pointee (`dyn Trait`, `[T]`, `str`) called from the crate's `unsafe` code | core's own body (`is_null`, then `Some(&*self)`); a raw `dyn` or slice pointer cast to its thin pointer is `typecast2t` of the struct's `data` member (as `str::as_ptr`); before the call a raw slice pointer gets `ValidRange`: under `len != 0`, `code_expression2t` of `dereference2t(data)` and `dereference2t(data + len - 1)`, so symex checks null, dangling and out-of-bounds before the reference exists | supported (this PR) | `unsafe_unsized_as_ref_*`, `unsupported_unsized_as_ref_nonnull_slice` | creating a dangling or out-of-bounds reference is undefined behaviour even if it is never read (Miri confirms the slice `_dangling_fail` and `_oob_fail` fixtures and `dyn_dangling_fail`); a `dyn` pointee has no range check at the borrow, so a dangling `dyn` pointer is caught only when a method reads `self`, as for `&*p` (a method that ignores `self` reads SUCCESSFUL); `NonNull<[T]>::as_ref`/`as_mut` stay `unsupported Rust unsafe call` (the range is not checked); natively the three UB fixtures do not panic, Kani agrees on every verdict at its own check |
 | `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*`, `unsupported_unsafe_vec_from_raw_parts` | elements between the old and new length are not checked for initialisation |
+| `compare_bytes` intrinsic (core's bytewise slice equality and `Ord::cmp` on `[u8]`: `Vec<u8> == Vec<u8>`, equality of slices of byte arrays) | one `u8` dereference loop: `result = 0`; for `i < count`, the first pair `left[i] != right[i]` sets `result = -1 or 1` (unsigned compare) and leaves the loop; `code_ifthenelse2t`, `code_goto2t`, `dereference2t` | supported (this PR) | `compare_bytes_{nested,vec_eq,cmp}_{pass,fail}` | each byte is read through a dereference symex checks, none when the count is zero (a dangling pointer is valid); only the sign of the result is meaningful (memcmp's magnitude is unspecified); needs `--incremental-bmc` when the length comes from a `Vec` |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -2692,6 +2693,53 @@ code changes.
   because a callee that never returns ends in its own `assume(false)` or a
   loop; it keeps the lowering sound if a callee's body were lowered with a
   return edge.
+
+## `compare_bytes` increment
+
+Core compares slices whose element type is `BytewiseEq` (integers, `bool`,
+`char`, arrays of them) with the `compare_bytes` intrinsic, and `Ord::cmp` on
+`[u8]` takes its sign. The driver sends the call as `Op::CompareBytes` with
+the byte count and a loop index; `rust_mir.cpp` emits the byte loop described
+in the matrix. `unsupported_slice_eq_array` (slices of `[u8; 2]`, rejected at
+`slice/cmp.rs`) is now `compare_bytes_nested_pass`; `Vec<u8> == Vec<u8>`,
+`assert_eq!(Vec::new(), Vec::new())` (the empty-vector memcmp of Kani's
+`MemCmpCpyZero/issue1489`) and `[u8]::cmp` verify. No shared code changes.
+
+- Fixtures: `compare_bytes_{nested,vec_eq,cmp}_{pass,fail}` (6); 681/681 Rust
+  fixtures pass under Bitwuzla and 681/681 under Z3.
+- GOTO (`equal_same_length` for `u8`): `ASSIGN _5=0; ASSIGN const#8=0;`
+  `compare8: IF const#8 >= size THEN GOTO end;`
+  `IF !(_6[const#8] != _7[const#8]) THEN GOTO next;`
+  `ASSIGN _5=_6[const#8] < _7[const#8] ? -1 : 1; GOTO end;`
+  `next: ASSIGN const#8=const#8 + 1; GOTO compare8;` then `_0=_5 == 0`.
+- Native oracle: 6/6 agree under Bitwuzla and under Z3 (the three passing
+  fixtures exhaustively over 256 inputs, the three `_fail` ones panic at
+  ESBMC's line with its message). Kani 0.68.0: 6/6 verdicts agree, the
+  `_fail` ones on the same check and line.
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): with the difference
+  test replaced by `false`, `compare_bytes_nested_fail` and
+  `compare_bytes_vec_eq_fail` read SUCCESSFUL; `compare_bytes_cmp_fail` still
+  fails (its expected `Less` is also wrong when the result is 0) and
+  `compare_bytes_cmp_pass` is what catches it.
+- Kani suite (`oracle/adapt_kani.py` harnesses, Kani checkout of 2026-12-18,
+  799 harnesses after dropping, Z3, 30 s, 3 GB, plain BMC), master `6fe266acc`
+  against this PR: matches 230 (28.8%) to 231 (28.9%), frontend rejections
+  118 (14.8%) to 115 (14.4%), rustc 433 (54.2%) both, timeouts 6 to 8
+  (1.0%), differs 5 to 6 (0.8%). `MemCmpCpyZero/issue1489` now matches.
+  `Vectors/vector_extend_bytes` moves from a rejection to a failure at
+  `Vec::extend`'s `copy_nonoverlapping is not modelled` assertion (the
+  existing marker for an unlowered construct, so Kani's SUCCESSFUL reads as a
+  difference); `copy_nonoverlapping_append` moves past the comparison and
+  needs `--incremental-bmc` (plain BMC does not terminate on a `Vec` length).
+- Master's remaining 115 frontend rejections by construct: calls 49
+  (`f32`/`f64` transcendental methods 21, `String`/`Path`/`RefCell`, `fmt`
+  macros), local types 31, constants 10, expressions 8, unsize coercions 5,
+  transmutes 4, unsafe calls 2, polymorphic recursion 2, fn pointer
+  comparison 2. `[T]` ordering (`<`) stops at `slice/cmp.rs:53` (an
+  expression in core's `partial_compare`).
+- Limitation: coverage of the added C++ lines unmeasured. Next candidates:
+  `copy_nonoverlapping` on non-integer `u8`-compatible pointees in alloc
+  (`Vec::extend` of slices), `[T]` ordering.
 
 ## Union increment
 

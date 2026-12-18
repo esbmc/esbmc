@@ -180,6 +180,10 @@ enum class rust_opt : uint32_t
   // width of lhs. Asserted.
   unchecked_shl = 90,
   unchecked_shr = 91,
+  // dst, an i32, is the memcmp of the byte ranges lhs and rhs (thin pointers)
+  // of operands[0] bytes; operands[1] is the loop index. Both ranges must be
+  // valid to read, unless the count is zero.
+  compare_bytes = 92,
   // dst, a union, with the one field operands[0] written as field variant.
   union_aggregate = 93
 };
