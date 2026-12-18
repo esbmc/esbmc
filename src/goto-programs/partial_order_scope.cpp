@@ -716,14 +716,23 @@ bool is_mutex_type(const type2tc &t)
          name.find("pthread_rwlock_t") != std::string::npos;
 }
 
+static bool is_lock_type(const type2tc &t)
+{
+  if (is_array_type(t))
+    return is_lock_type(to_array_type(t).subtype);
+  return is_mutex_type(t) ||
+         (is_struct_type(t) && to_struct_type(t).name.as_string().find(
+                                 "pthread_cond_t") != std::string::npos);
+}
+
 bool is_partial_order_type(const type2tc &t, bool locks)
 {
   if (is_array_type(t))
     return is_partial_order_type(to_array_type(t).subtype, locks);
   // The operational model's sync objects are ordered by LOCK and UNLOCK
-  // events, not by their fields. In a global struct they are fields that
-  // only the model writes, and a lock names its own object (#10990). A
-  // barrier is ordered by its fields, as a sem_t is.
+  // events, not by their fields. In a global struct they are fields, or
+  // arrays of them, that only the model writes, and a lock names its own
+  // object (#10990). A barrier is ordered by its fields, as a sem_t is.
   if (is_struct_type(t))
   {
     const struct_type2t &s = to_struct_type(t);
@@ -733,10 +742,7 @@ bool is_partial_order_type(const type2tc &t, bool locks)
            std::all_of(
              s.members.begin(), s.members.end(), [locks](const type2tc &m) {
                return is_partial_order_type(m, locks) ||
-                      (locks && (is_mutex_type(m) ||
-                                 (is_struct_type(m) &&
-                                  to_struct_type(m).name.as_string().find(
-                                    "pthread_cond_t") != std::string::npos)));
+                      (locks && is_lock_type(m));
              });
   }
   return is_bv_type(t) || is_bool_type(t) || is_fixedbv_type(t) ||

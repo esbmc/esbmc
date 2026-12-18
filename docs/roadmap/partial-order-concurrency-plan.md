@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-17):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -8,7 +8,7 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
 races on two parts of an array or struct read in one statement,
-locks that are fields of a global struct,
+locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 locks on a mutex in a heap object,
 recursive and error-checking mutexes, thread-specific data, cancellation,
@@ -61,7 +61,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-17.
+**Last updated:** 2026-12-18.
 
 ## 1. Goal
 
@@ -1034,6 +1034,14 @@ the other 4.
 14 stop at a thread argument that may point to a local and 8 still at a
 global pointer, and the 4 `race-4_*-thread_local_vars` runs
 crash symex in `merge_gotos`, with ESBMC's own headers too.
+
+A global struct may hold an array of mutexes or condition variables, as it
+already could one of each: a lock names the element, also at a symbolic
+index, and the array is not data (`partial_order_struct_field_mutex_array*`,
+`partial_order_struct_field_cond_array*`,
+`partial_order_race_struct_field_mutex_array*`). The sv-benchmarks tasks that
+stop at such a struct also need the arrays of pointers of #12410 and were not
+measured with this change alone.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
