@@ -654,6 +654,55 @@ carried in the result. For `NonNull::addr` the `None` arm is unreachable by the
 type's invariant, so the mutation that swaps it is not observable there; the
 payload is.
 
+### Challenge 6 (NonNull): re-measured on master, `dangling` harness corrected
+
+Measured 2026-12-18 on ESBMC master `6fe266acc9` (version 8.9.0), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, Bitwuzla
+0.9.0 and Z3 4.13.3, `esbmc main.rs` and `esbmc --z3 main.rs`, 120 s and a 6 GB
+address-space cap per crate, 4 jobs. CBMC was not run; "expected" is the
+contract's verdict. Open PRs esbmc#12374 (`drop_in_place`) and esbmc#12377
+(`align_offset`) claim two of the remaining stopping constructs and are not
+included.
+
+| Result (198 crates) | Before the harness fix | After |
+|---|---|---|
+| expected verdict | 177 (89.4%) | 180 (90.9%) |
+| rejected by the frontend | 12 | 12 |
+| wrong verdict | 3 | 0 |
+| timeout or out of memory | 6 | 6 |
+
+Bitwuzla and Z3 agree on every crate. The 12 rejected: `drop_in_place` 6
+(`unsupported Rust unsafe call`, esbmc#12374), `align_offset` 6
+(`ptr/mod.rs:2309`, esbmc#12377). The 6 resource-limited: `write_bytes` (4
+timeouts at 120 s, `u8` out of memory at the cap).
+
+**The 3 wrong verdicts were a harness error.** The `dangling` pass crates
+asserted `d.as_ptr() as usize == align_of::<T>()`. The challenge's contract for
+`NonNull::dangling` is `!result.as_ptr().is_null() && result.as_ptr().is_aligned()`
+(`non_null.rs:138` at the pinned commit); the address equal to the alignment is
+an implementation detail the documentation does not promise. Since esbmc#12328
+`dangling()` points at an empty static object whose address is not `align`, so
+the stronger assertion reads FAILED. The crates now assert the contract and read
+SUCCESSFUL under both solvers. Negating `!is_null` makes `dangling_u32` FAILED
+under both solvers. Native `rustc` agrees on the contract for `u8`, `u32`, `u64`.
+Kani not run.
+
+**`write_bytes` cause.** The frontend lowers `ptr::write_bytes` to a loop over
+`count` elements. With a concrete count and a symbolic start index the crate
+reads SUCCESSFUL in 0.1 s under both solvers (`NonNull<u8>::write_bytes(0, 4)`
+on an 8-element array, `k <= 4`). With the harness's symbolic count `c <= 8 - k`
+the loop guard is symbolic, symex cannot bound the unwinding, and the run does
+not finish (`--unwind` is rejected by the frontend: `Rust does not support this
+unwind bound`). The same applies to `copy` and `copy_nonoverlapping` with a
+symbolic count (see esbmc#12238). A fix needs a loop bound symex can see, for
+example the pointee object's size, with the range validity asserted first; it
+changes the lowering of three intrinsics and is the next frontend increment.
+
+### Next increment by the ranking
+
+-4. Ch6 after esbmc#12408 (180 of 198): `write_bytes` with a symbolic count (6 crates; the loop has no bound symex can see, shared with `copy` and `copy_nonoverlapping`), then the 12 crates of esbmc#12374 and esbmc#12377.
+
+-3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee), `align_offset` (6), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
 ### Challenge 6 (NonNull): `align_offset`
 
 Re-measured 2026-12-18 on ESBMC master `fc1ed5ee8f` plus esbmc#12377, Rust
@@ -715,6 +764,7 @@ real allocator's addresses.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12408 | `vrs/ch6-remeasure-dangling` | this PR: Ch6 re-measured on ESBMC master `6fe266acc9` (177 to 180 of 198 crates with the expected verdict, Bitwuzla and Z3 identical); the `dangling` harness asserts the contract (`!is_null`, `is_aligned`) instead of the implementation detail `addr == align_of`; the three wrong verdicts were a harness error, not a frontend bug. No frontend change, no fixture |
 | esbmc#12377 | `vrs/ptr-align-offset` | this PR: `align_offset` on raw pointers and `NonNull` (core's body; the `exact_div`, `unchecked_div`, `unchecked_rem` intrinsics and `BinOp::ShlUnchecked`/`ShrUnchecked` lowered with their preconditions asserted), `unchecked_shl`/`unchecked_shr` admitted in the crate. 8 fixtures (`unsafe_align_offset_*`, `unsafe_unchecked_sh*`): 684 of 684 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `fc1ed5ee8f`+, Z3 4.8.12); unit tests 973 of 973. Native oracle agrees on 7 of 8 (the eighth, `unsafe_align_offset_not_pow2_fail`, agrees on the panic and message; natively the location is core's `const_ptr.rs:1299`, ESBMC reports the call site); Kani not run (github.com is refused here, so `cargo kani setup` cannot download). Mutations: unchecked_rem as div flips 1, shifts swapped flips 1, `exact_div` as rem flips 2. The preconditions of the new intrinsics are not reachable from user code (core checks first), so no fixture pins them. esbmc#12380 filed: a loop on the overflow flag of a constant multiplication never terminates (core's `mod_inv`), which blocks `align_offset` with a nondeterministic alignment |
 | esbmc#12374 | `vrs/unsafe-drop-in-place` | this PR: `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's unsafe code, thin sized pointees: the pointee is read and written back through checked dereferences (null, dangling, bounds, alignment), then the drop glue shim runs. 7 `unsafe_drop_in_place_*` fixtures: 683 of 683 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `6fe266acc`+, LLVM 22 clang from the dependency download). Miri confirms the 4 UB `_fail` fixtures and the pass fixture as clean; the native oracle agrees on the pass and glue fixtures and cannot replay UB; Kani 0.68.0 agrees on all 6 (messages differ). Mutations: validity statements dropped flips 4, glue call dropped flips 2, admission removed flips 6. Coverage unmeasured |
 | esbmc#12369 | `vrs/fix-12368-core-unaligned` | this PR (fixes esbmc#12368): `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's unsafe code use the byte-wise lowering of the raw-pointer forms (before: `write_unaligned` reported `copy_nonoverlapping is not modelled`, `read_unaligned` was rejected). 6 `unsafe_nonnull_*unaligned*` fixtures: 644 of 644 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+); unit tests 973 of 973. Miri confirms the 4 UB `_fail` fixtures and the pass fixture; Kani 0.68.0 agrees on all 6 (messages differ; run with `use std::`). Mutation (lowering limited to raw pointers) flips 5 of 6; the sixth's pattern was then tightened. Ch6 crates affected: `read_unaligned` 6 rejected and `write_unaligned` pass 3 wrong, not re-run in full |
