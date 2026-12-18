@@ -966,6 +966,16 @@ run. Shared code (`src/goto-symex`) is unchanged.
    on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
    `from_mut` (24), and a strategy for the exponent loop of `pow` (24).
 
+### Challenge 11 (numeric primitives): harnesses measured
+
+Status: in progress (this PR). `scripts/vrs/ch11_harnesses.py` writes 138
+crates (`unchecked_{add,sub,mul,shl,shr}` on ten integer types and
+`unchecked_neg` on five, each with a `_fail` twin; `wrapping_{shl,shr}`;
+`widening_mul` and `carrying_mul` on `u8` to `u64`). Chosen because it is
+unmeasured and every method is pure integer code that the frontend already
+lowers in part (Ch12 and Ch6 use the same `unchecked_*` intrinsics). Results
+follow when the run completes.
+
 ### PRs
 
 | PR | Branch | Status |
