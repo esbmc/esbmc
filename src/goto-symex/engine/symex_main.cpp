@@ -60,9 +60,8 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
   }
   catch (runtime_encoded_equationt::dual_unsat_exception &e)
   {
-    log_error(
-      "This solver was unable to check this expression. Please try it with "
-      "another solver");
+    // The path assumptions contradict each other: the claim is on a dead
+    // path, so encode it as usual instead of blaming the solver.
   }
   return false;
 }
