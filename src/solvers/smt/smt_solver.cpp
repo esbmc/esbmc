@@ -393,18 +393,6 @@ void smt_solver_baset::pop_ctx()
   tuple_api->pop_tuple_ctx();
 }
 
-smt_astt smt_solver_baset::invert_ast(smt_astt a)
-{
-  assert(a->sort->id == SMT_SORT_BOOL);
-  return mk_not(a);
-}
-
-smt_astt smt_solver_baset::imply_ast(smt_astt a, smt_astt b)
-{
-  assert(a->sort->id == SMT_SORT_BOOL && b->sort->id == SMT_SORT_BOOL);
-  return mk_implies(a, b);
-}
-
 smt_astt smt_solver_baset::convert_extract(const extract2t &ex)
 {
   smt_astt a = convert_ast(ex.from);

@@ -39,6 +39,7 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
     // However, we add it as an assumption to reduce the solver time
     if (res.is_true())
     {
+      record_property_verdict(msg, property_verdictt::Passed, "smt");
       // convert assertion into an assumption
       assume(expr);
       // incremental verification succeeded

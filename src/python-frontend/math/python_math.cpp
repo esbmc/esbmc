@@ -916,41 +916,15 @@ void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
     if (!is_integer)
       return;
 
-    // Handle constant integers: convert them to float literals
-    if (e.is_constant())
+    // Constants beyond 64 bits (--ir) go through the typecast, which the
+    // solver rounds to the nearest double.
+    if (e.is_constant() && python_expr::constant_int_value(e).is_int64())
     {
-      try
-      {
-        const bool is_signed = is_signed_int(t);
-        const BigInt val = python_expr::constant_int_value(e);
-        double float_val;
-        if (is_signed)
-        {
-          if (!val.is_int64())
-            throw std::runtime_error("integer constant out of int64 range");
-          float_val = static_cast<double>(val.to_int64());
-        }
-        else
-        {
-          if (!val.is_uint64())
-            throw std::runtime_error("integer constant out of uint64 range");
-          float_val = static_cast<double>(val.to_uint64());
-        }
-        e = from_double(float_val, float_type);
-      }
-      catch (const std::exception &ex)
-      {
-        log_error(
-          "handle_float_division: failed to promote constant to float: {}",
-          ex.what());
-      }
+      const BigInt val = python_expr::constant_int_value(e);
+      e = from_double(static_cast<double>(val.to_int64()), float_type);
     }
     else
-    {
-      // For non-constant operands (like function parameters), create explicit
-      // typecast expression
       e = python_expr::build_plain_typecast(e, float_type);
-    }
   };
 
   promote_to_float(lhs);
