@@ -6060,8 +6060,55 @@ expr2tc overflow_cast2t::do_simplify() const
   return expr2tc();
 }
 
+/* An add, subtract or multiply of two constants of the operand's type
+ * overflows iff the exact result lies outside the type's range. Without this
+ * the flag stays symbolic, and a loop that exits on it never terminates under
+ * symbolic execution (#12380). */
+static expr2tc fold_constant_overflow(const expr2tc &operand)
+{
+  const expr2tc *side_1 = nullptr;
+  const expr2tc *side_2 = nullptr;
+  switch (operand->expr_id)
+  {
+  case expr2t::add_id:
+    side_1 = &to_add2t(operand).side_1;
+    side_2 = &to_add2t(operand).side_2;
+    break;
+  case expr2t::sub_id:
+    side_1 = &to_sub2t(operand).side_1;
+    side_2 = &to_sub2t(operand).side_2;
+    break;
+  case expr2t::mul_id:
+    side_1 = &to_mul2t(operand).side_1;
+    side_2 = &to_mul2t(operand).side_2;
+    break;
+  default:
+    return expr2tc();
+  }
+
+  const bool is_signed = is_signedbv_type(operand->type);
+  if (
+    (!is_signed && !is_unsignedbv_type(operand->type)) ||
+    !is_constant_int2t(*side_1) || !is_constant_int2t(*side_2) ||
+    (*side_1)->type != operand->type || (*side_2)->type != operand->type)
+    return expr2tc();
+
+  const BigInt &a = to_constant_int2t(*side_1).value;
+  const BigInt &b = to_constant_int2t(*side_2).value;
+  const BigInt exact = operand->expr_id == expr2t::add_id   ? a + b
+                       : operand->expr_id == expr2t::sub_id ? a - b
+                                                            : a * b;
+  return fits_in_width(exact, operand->type->get_width(), is_signed)
+           ? gen_false_expr()
+           : gen_true_expr();
+}
+
 expr2tc overflow2t::do_simplify() const
 {
+  expr2tc folded = fold_constant_overflow(operand);
+  if (!is_nil_expr(folded))
+    return folded;
+
   // `(wideT)a * (wideT)b`: a same-signedness w1-bit and w2-bit value always
   // produce a product that fits in w1+w2 bits of that signedness, so a
   // destination at least that wide can never overflow. Without this, the SMT
