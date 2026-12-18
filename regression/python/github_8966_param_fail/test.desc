@@ -2,4 +2,4 @@ CORE
 main.py
 --unwind 6 --no-unwinding-assertions
 ^VERIFICATION FAILED$
-^\s+file .*main\.py line 5 column 0$
+^\s+file .*main\.py line 6 column 0$
