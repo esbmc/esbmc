@@ -644,7 +644,7 @@ void convertert::declare_types()
       invalid("field name count mismatch");
     if (
       enumeration && (info.fields.size < 1 ||
-                      info.discriminants.size + 1 != info.fields.size ||
+                      info.discriminants.size != 2 * (info.fields.size - 1) ||
                       !is_integer(kind(index(info.fields.data[0], i)))))
       invalid("malformed enum");
     std::vector<type2tc> members;
@@ -876,7 +876,10 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
   const auto &info = mir.types.data[type];
   const size_t active = index(value.variant + 1, info.fields.size);
   std::vector<expr2tc> members{
-    constant(kind(info.fields.data[0]), info.discriminants.data[active - 1])};
+    constant(
+      kind(info.fields.data[0]),
+      info.discriminants.data[2 * (active - 1)],
+      info.discriminants.data[2 * (active - 1) + 1])};
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
@@ -908,7 +911,9 @@ expr2tc convertert::compare(const rust_statementt &value, size_t type) const
   }
   const auto tag = [&](size_t variant) {
     return constant(
-      kind(info.fields.data[0]), info.discriminants.data[variant]);
+      kind(info.fields.data[0]),
+      info.discriminants.data[2 * variant],
+      info.discriminants.data[2 * variant + 1]);
   };
   const type2tc &t = members[0]->type;
   members[0] = if2tc(

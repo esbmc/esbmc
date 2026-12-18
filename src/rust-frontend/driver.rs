@@ -676,7 +676,8 @@ impl<'tcx> Types<'tcx> {
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);
             let discr = def.discriminant_for_variant(tcx, index);
-            info.discriminants.push(u64::try_from(discr.val).ok()?);
+            info.discriminants.push(discr.val as u64);
+            info.discriminants.push((discr.val >> 64) as u64);
         }
         Some(info)
     }
