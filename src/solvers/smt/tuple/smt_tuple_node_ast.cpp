@@ -145,7 +145,14 @@ smt_astt tuple_node_smt_ast::eq(smt_solver_baset *ctx, smt_astt other) const
   smt_solver_baset::ast_vec eqs;
   eqs.reserve(members.size());
 
-  assert(sort->get_tuple_type() == other->sort->get_tuple_type());
+#ifndef NDEBUG
+  // A constant struct in a tuple array keeps its pointer fields' type, which
+  // the array's own sort lowers to pointer_struct; both project alike.
+  type2tc t1 = sort->get_tuple_type(), t2 = other->sort->get_tuple_type();
+  ctx->rewrite_ptrs_to_structs(t1);
+  ctx->rewrite_ptrs_to_structs(t2);
+  assert(t1 == t2);
+#endif
 
   // Iterate through each field and encode an equality.
   for (unsigned int i = 0; i < members.size(); i++)
