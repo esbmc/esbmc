@@ -1,15 +1,17 @@
 import ast
+import pytype_infer
 
 from preprocessor.kwargs_forwarding import forward_init_kwargs
 from preprocessor.numpy_annotations import drop_ndarray_annotations
 from preprocessor.numpy_path_bindings import lower_numpy_path_bindings
 from preprocessor.numpy_returned_views import lower_numpy_returned_views
 from preprocessor.path_dependent_attributes import lower_path_dependent_attributes
-from preprocessor.receiver_classes import refuse_path_dependent_receivers
-from preprocessor.receiver_split import split_path_dependent_receivers
+from preprocessor import *
 
 
 class ModuleLifecycleMixin:
+    pytype_module_name: str | None
+    is_entry_module: bool
 
     def adopt_module_signatures(self, other, imported_names, include_methods=False):
         """Learn an imported module's call signatures and defaults.
@@ -93,6 +95,21 @@ class ModuleLifecycleMixin:
         try:
             node = self.generic_visit(node)
             self._import_used_vararg_specs(node)
+
+            #print("Before pytype module annotations:")
+            print(ast.unparse(ast.fix_missing_locations(node)))
+            print(
+                "[PREPROCESSOR PYTYPE MODULE]",
+                repr(self.pytype_module_name),
+            )
+            node = pytype_infer.annotate_tree(
+                node,
+                module_name=self.pytype_module_name,
+                defer_function_signatures=(not self.is_entry_module),
+            )
+
+            # print("After pytype annotation module:")
+            #print(ast.unparse(node))
 
             if self._needs_dataclass_initvar_import:
                 self._ensure_dataclass_initvar_import(node)
