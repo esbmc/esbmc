@@ -207,6 +207,33 @@ SCENARIO(
           ns,
           options) == simplification_equivalencet::skipped);
     }
+    THEN("a read of a lambda array is declined")
+    {
+      // The solver leaves the array unconstrained past its extent and the
+      // simplifier reads the body there, so the pair differs at an index the
+      // bounds claims already cover.
+      const type2tc i64 = get_int64_type();
+      const expr2tc i = symbol2tc(i64, "i");
+      const expr2tc in_range = and2tc(
+        lessthanequal2tc(gen_zero(i64), i),
+        lessthan2tc(i, from_integer(4, i64)));
+      const expr2tc body = if2tc(get_int32_type(), in_range, one, zero);
+      const type2tc arr =
+        array_type2tc(get_int32_type(), from_integer(4, size_type2()), false);
+      const expr2tc idx = symbol2tc(i64, "idx");
+      const expr2tc before =
+        index2tc(get_int32_type(), array_lambda2tc(arr, i, body), idx);
+      const expr2tc after = if2tc(
+        get_int32_type(),
+        and2tc(
+          lessthanequal2tc(gen_zero(i64), idx),
+          lessthan2tc(idx, from_integer(4, i64))),
+        one,
+        zero);
+      REQUIRE(
+        check_simplification_equivalence(before, after, ns, options) ==
+        simplification_equivalencet::skipped);
+    }
   }
 
   GIVEN("every node kind that carries a rounding mode")

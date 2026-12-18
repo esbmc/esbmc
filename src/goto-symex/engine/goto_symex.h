@@ -914,6 +914,11 @@ protected:
    *  not a code object; nothing under --no-pointer-check. */
   void claim_not_code(const expr2tc &guard);
 
+  /** Claim that a function-pointer call does not reach, on the path @p guard
+   *  selects, a target whose type is incompatible with the pointer's; C only,
+   *  nothing under --no-pointer-check. */
+  void claim_compatible_target(const guard2tc &guard);
+
   /** Models a symbolic-length memcpy/memmove between byte arrays when one of
    *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
    *  destination becomes an array lambda reading the source over the range,

@@ -477,6 +477,9 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 
   // Extract loop assigns targets (for frame rule)
   std::vector<expr2tc> loop_assigns = extract_loop_assigns(loop);
+  active_variant = find_loop_invariant_before(
+                     goto_function.body, loop.get_original_loop_head())
+                     ->get_loop_decreases();
 
   // Extract invariant-related DECL/FUNCTION_CALLs and re-insert before each
   // ASSERT/ASSUME.
@@ -630,6 +633,22 @@ collect_symbols_local(const expr2tc &expr, std::set<irep_idt> &symbols)
   }
 }
 
+/// Append a copy of \p src to \p dest, keeping jumps inside it pointing at
+/// their copied targets.
+static void append_side_effects(goto_programt &dest, const goto_programt &src)
+{
+  std::map<goto_programt::const_targett, goto_programt::targett> copies;
+  for (auto it = src.instructions.begin(); it != src.instructions.end(); ++it)
+  {
+    dest.instructions.push_back(*it);
+    copies[it] = std::prev(dest.instructions.end());
+  }
+  for (auto &[from, to] : copies)
+    for (auto &target : to->targets)
+      if (auto found = copies.find(target); found != copies.end())
+        target = found->second;
+}
+
 /// True when evaluating \p expr reads through an array index or a pointer
 /// dereference, so the property checks it carries depend on other conjuncts.
 static bool reads_indexed_memory(const expr2tc &expr)
@@ -713,6 +732,7 @@ static void extract_and_remove_side_effects_impl(
   // Collect DECL only when the symbol is in dep_symbols and not modified in
   // the loop (so we do not move DECLs for user variables like i, sum).
   std::vector<goto_programt::targett> to_remove;
+  std::map<goto_programt::const_targett, goto_programt::targett> block_ends;
   std::set<irep_idt> dep_symbols = inv_symbols;
   std::set<irep_idt> fc_return_syms;
 
@@ -797,6 +817,23 @@ static void extract_and_remove_side_effects_impl(
     {
       if (to_remove.empty())
         continue;
+      // The branch that runs an operand's side effects only when it is
+      // evaluated (#12290) moves whole, so the callee's checks keep its guard.
+      if (
+        search->location.comment() == guarded_effects_marker &&
+        search->targets.size() == 1)
+      {
+        std::set<goto_programt::const_targett> block;
+        for (auto it = search; it != search->targets.front(); ++it)
+          block.insert(it);
+        while (!to_remove.empty() && block.count(to_remove.back()))
+          to_remove.pop_back();
+        block_ends[std::prev(search->targets.front())] = search;
+        for (auto it = search->targets.front(); it != search;)
+          to_remove.push_back(--it);
+        collect_symbols_local(search->guard, dep_symbols);
+        continue;
+      }
       // Collected code below a branch (`||`, `&&`, `?:`) is conditional
       // (#10997); re-running it unconditionally would clobber the temporary.
       // A jump that cannot land past its start, such as an earlier loop's
@@ -822,9 +859,17 @@ static void extract_and_remove_side_effects_impl(
   if (to_remove.empty())
     return;
 
+  std::map<goto_programt::const_targett, goto_programt::targett> moved;
   for (auto rit = to_remove.rbegin(); rit != to_remove.rend(); ++rit)
   {
     side_effects_out.instructions.push_back(**rit);
+    moved[*rit] = std::prev(side_effects_out.instructions.end());
+    if (auto end = block_ends.find(*rit); end != block_ends.end())
+    {
+      // The jump's target is the instruction after the block, which stays.
+      goto_programt::targett skip = side_effects_out.add_instruction(SKIP);
+      moved[end->second]->targets = {skip};
+    }
     /* Erasing dangles any goto that targets this instruction -- a preceding
      * loop's exit can land on one of the invariant's temporaries, and
      * compute_target_numbers then aborts on the unnumbered target. Leaving a
@@ -832,6 +877,10 @@ static void extract_and_remove_side_effects_impl(
      * reach here, so nothing that carries targets of its own is cleared. */
     (*rit)->make_skip();
   }
+  for (auto &[from, copy] : moved)
+    for (auto &target : copy->targets)
+      if (auto found = moved.find(target); found != moved.end())
+        target = found->second;
 }
 
 void goto_loop_invariantt::extract_and_remove_side_effects(
@@ -854,8 +903,7 @@ void goto_loop_invariantt::insert_assert_before_loop(
 
   for (const auto &instr : old_captures.instructions)
     dest.instructions.push_back(instr);
-  for (const auto &instr : side_effects.instructions)
-    dest.instructions.push_back(instr);
+  append_side_effects(dest, side_effects);
 
   for (size_t i = 0; i < invariants.size(); ++i)
   {
@@ -1120,8 +1168,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
     }
   }
 
-  for (const auto &instr : side_effects.instructions)
-    dest.instructions.push_back(instr);
+  append_side_effects(dest, side_effects);
   for (const auto &conjunct : impure)
     emit_assume(conjunct);
   for (const auto &conjunct : indexed)
@@ -1131,8 +1178,61 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // It is reused in insert_inductive_step_and_termination for the ASSERT
   // compliance check, then freed in convert_loop_with_invariant.
 
+  snapshot_variant(dest, loop_head->location);
+
   // Insert before the loop condition
   goto_function.body.insert_swap(insert_point, dest);
+}
+
+void goto_loop_invariantt::snapshot_variant(
+  goto_programt &dest,
+  const locationt &location)
+{
+  static unsigned counter = 0;
+  if (is_nil_expr(active_variant))
+    return;
+
+  symbolt symbol;
+  symbol.name = "__ESBMC_loop_variant_" + std::to_string(counter++);
+  symbol.id = symbol.name;
+  set_symbol_type(symbol, active_variant->type);
+  symbol.lvalue = true;
+  const irep_idt id = context.move_symbol_to_context(symbol)->id;
+  active_variant_old = symbol2tc(active_variant->type, id);
+
+  goto_programt::targett decl = dest.add_instruction(DECL);
+  decl->code = code_decl2tc(active_variant->type, id);
+  decl->location = location;
+  goto_programt::targett init = dest.add_instruction(ASSIGN);
+  init->code = code_assign2tc(active_variant_old, active_variant);
+  init->location = location;
+}
+
+/// After an iteration that continues the loop, the variant must have started
+/// it non-negative (when signed) and be smaller now: the order on such values
+/// is well-founded, so no execution of the loop runs forever.
+void goto_loop_invariantt::check_variant(
+  goto_programt &dest,
+  const expr2tc &exit_cond,
+  const locationt &location)
+{
+  if (is_nil_expr(active_variant))
+    return;
+
+  auto claim = [&](const expr2tc &holds, const char *comment) {
+    goto_programt::targett t = dest.add_instruction(ASSERT);
+    t->guard = or2tc(exit_cond, holds);
+    t->location = location;
+    t->location.comment(comment);
+    t->location.property("loop-variant");
+  };
+  if (is_signedbv_type(active_variant))
+    claim(
+      greaterthanequal2tc(
+        active_variant_old, gen_zero(active_variant_old->type)),
+      "loop variant non-negative");
+  claim(
+    lessthan2tc(active_variant, active_variant_old), "loop variant decreases");
 }
 
 void goto_loop_invariantt::insert_inductive_step_and_termination(
@@ -1147,8 +1247,7 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
   goto_programt dest;
 
   // 1. Emit side-effect instructions (post-iteration values).
-  for (const auto &instr : side_effects.instructions)
-    dest.instructions.push_back(instr);
+  append_side_effects(dest, side_effects);
 
   // 2. ASSERT loop assigns compliance (frame rule ASSERT mode).
   // After one loop body iteration, assert that variables NOT in the assigns
@@ -1188,6 +1287,8 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
       t->location.set(invariant_claim_key, first_claim + i);
   }
 
+  check_variant(dest, exit_cond, loop_exit->location);
+
   // 4. Cut the back edge: the havoc already covers every iteration.
   goto_programt::targett t = dest.add_instruction(ASSUME);
   t->guard = exit_cond;
@@ -1223,7 +1324,15 @@ void goto_loop_invariant_combined(
 void goto_loop_invariant_combinedt::process_loops_combined()
 {
   for (auto &loop : function_loops)
+  {
+    const goto_programt::targett head = loop.get_original_loop_head();
+    if (!is_nil_expr(find_loop_invariant_before(goto_function.body, head)
+                       ->get_loop_decreases()))
+      log_warning(
+        "loop variant at {} is checked only under --loop-invariant-check",
+        head->location.as_string());
     insert_invariant_verification_branch(loop);
+  }
 }
 
 /// Constrain the copied iteration to one another would follow. A do-while's
@@ -1370,8 +1479,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   goto_programt branch1;
 
   // [4a] Base-case ASSERT(INV)
-  for (const auto &instr : side_effects.instructions)
-    branch1.instructions.push_back(instr);
+  append_side_effects(branch1, side_effects);
   const unsigned first_claim = reserve_invariant_claims(invariants.size());
   for (size_t i = 0; i < invariants.size(); ++i)
   {
@@ -1399,8 +1507,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   }
 
   // [4c] ASSUME(INV)  — constrain the havoc'd state
-  for (const auto &instr : side_effects.instructions)
-    branch1.instructions.push_back(instr);
+  append_side_effects(branch1, side_effects);
   for (const auto &inv : invariants)
   {
     auto t = branch1.add_instruction(ASSUME);
@@ -1422,8 +1529,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   branch1.destructive_insert(branch1.instructions.end(), body_copy);
 
   // [4f] Inductive-step ASSERT(INV)
-  for (const auto &instr : side_effects.instructions)
-    branch1.instructions.push_back(instr);
+  append_side_effects(branch1, side_effects);
   for (size_t i = 0; i < invariants.size(); ++i)
   {
     auto t = branch1.add_instruction(ASSERT);
@@ -1476,8 +1582,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   for (const auto &inv : invariants)
   {
     goto_programt assume_inv;
-    for (const auto &instr : side_effects.instructions)
-      assume_inv.instructions.push_back(instr);
+    append_side_effects(assume_inv, side_effects);
     auto t = assume_inv.add_instruction(ASSUME);
     t->guard = inv;
     t->location = loop_head->location;

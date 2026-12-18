@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 2 function rust::die$
+^VERIFICATION FAILED$

@@ -136,7 +136,11 @@ exprt python_converter::wrap_stored_if_optional(
     return wrap_in_optional(value, type);
   const typet &value_type = to_struct_type(type).get_component("value").type();
   // A dict stored into its Optional<dict> is wrapped as a scalar is (#9081).
-  if (ns.follow(value.type()) == ns.follow(value_type))
+  // migrate_type drops the layout "alignment" attribute that only one of the
+  // two types may carry, so the comparison does not depend on it.
+  if (
+    migrate_type(ns.follow(value.type())) ==
+    migrate_type(ns.follow(value_type)))
     return wrap_in_optional(value, type);
   if (!type_utils::is_optional_scalar(value.type()))
     return value;

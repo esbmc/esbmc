@@ -64,6 +64,7 @@ private:
   codet translate_coil(const LdIRNode &n, const exprt &pf);
   codet translate_timer(const LdIRNode &n);
   codet translate_counter(const LdIRNode &n);
+  codet translate_edge_fb(const LdIRNode &n);
   codet translate_arith(const LdIRNode &n);
   codet translate_user_fb(const UserFBExec &ex);
   std::optional<code_blockt> translate_fb_body(const UserFBExec &ex);

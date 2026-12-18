@@ -35,7 +35,9 @@ enum class rust_typet : uint32_t
   // A Unicode scalar value: at most 0x10FFFF and not a surrogate.
   char_ = 21,
   u128 = 22,
-  i128 = 23
+  i128 = 23,
+  // A union with fields: its members overlap from offset 0.
+  union_ = 24
 };
 
 enum class rust_opt : uint32_t
@@ -159,7 +161,38 @@ enum class rust_opt : uint32_t
   float_bits = 82,
   // lhs and rhs, pointers to one type, exchange pointees; args[0] is a local of
   // that type. The pointees must not overlap.
-  swap_nonoverlapping = 83
+  swap_nonoverlapping = 83,
+  // lhs, a pointer, and rhs, a length: when the length is not zero, the first
+  // and the last of that many elements must be valid to read.
+  valid_range = 84,
+  // The null pointer of the destination's thin raw pointer type.
+  null_pointer = 85,
+  // As swap_nonoverlapping, for `ptr::swap`: the pointees may overlap or be
+  // the same place.
+  swap_overlapping = 86,
+  // Division and remainder from the unchecked intrinsics, and exact_div: the
+  // divisor must not be zero, a signed MIN / -1 is undefined, and exact_div
+  // needs a zero remainder. Asserted.
+  exact_div = 87,
+  unchecked_div = 88,
+  unchecked_rem = 89,
+  // A shift from the unchecked intrinsics: the amount must be less than the
+  // width of lhs. Asserted.
+  unchecked_shl = 90,
+  unchecked_shr = 91,
+  // dst, an i32, is the memcmp of the byte ranges lhs and rhs (thin pointers)
+  // of operands[0] bytes; operands[1] is the loop index. Both ranges must be
+  // valid to read, unless the count is zero.
+  compare_bytes = 92,
+  // dst, a union, with the one field operands[0] written as field variant.
+  union_aggregate = 93,
+  // lhs, a one-byte enum whose tag is a niche of the one bool or u8 payload
+  // of variant `variant`, as a u8: that payload, or rhs plus the variant's
+  // index.
+  enum_bits = 94,
+  // dst, an integer, is the float lhs truncated toward zero. The float must
+  // not be NaN or infinite and its truncation must fit dst. Asserted.
+  float_to_int_unchecked = 95
 };
 
 template <typename T>
@@ -175,7 +208,8 @@ using rust_textt = rust_slicet<char>;
 // length; a slice has its element type in pointee; a tuple or struct has
 // fields; a fn pointer has its parameter types in fields and its result type
 // in pointee. An enum has its discriminant type as field 0 and the payload
-// struct of variant v as field v + 1, with one discriminant value per variant.
+// struct of variant v as field v + 1, with one discriminant per variant as two
+// words: bits 0 to 63, then bits 64 to 127.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 struct rust_type_infot
 {
@@ -262,6 +296,7 @@ struct rust_terminatort
   rust_opt op;
   size_t line;
   rust_operandt dst;
+  // Block index; SIZE_MAX for a call that never returns.
   size_t target;
   size_t otherwise;
   uint32_t expected;

@@ -509,7 +509,500 @@ these harnesses are evidence, not a submission. The wrapper pattern the module
 uses (a `#[requires]`/`#[ensures]` wrapper per body-less intrinsic) is not
 replicated here.
 
+### Challenge 6 (NonNull): harnesses measured
+
+Measured 2026-12-17 on ESBMC master `066b5d7538` and this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc main.rs`
+(Bitwuzla 0.9.0) and `esbmc --z3 main.rs`, 120 s each. Challenge 6 is resolved
+upstream (#53); its 48 functions include unstable ones. `scripts/vrs/ch6_harnesses.py`
+writes 198 crates for the stable ones: 33 operations over `NonNull<T>` with `T`
+in `u8`, `u32`, `u64` (the pointee is an 8-element array, the index is
+nondeterministic and, in a pass crate, assumed to satisfy the precondition),
+and `slice_from_raw_parts`, `len`, `is_empty` on `NonNull<[T]>`. A `_fail`
+crate violates the documented precondition (null, out of bounds, overlap, a
+dangling pointee). The copy functions use a concrete count and offsets: a
+symbolic count over one buffer does not finish in 100 s (`ptr::copy` shows the
+same). CBMC was not run; "expected" is the contract's verdict. These are not
+Kani's `proof_for_contract` harnesses. Native check: the 114 pass crates run 149
+seeded inputs each without a panic; Miri confirms the three new `_fail`
+fixtures as UB.
+
+| Result | Master | This PR (both solvers, identical) |
+|---|---|---|
+| expected verdict | 69 of 198 (34.8%) | 108 of 198 (54.5%) |
+| rejected | 109 | 66 |
+| wrong verdict | 15 | 18 |
+| timeout | 5 | 6 |
+
+Stopping construct per family (crates, `T` over three types, pass and `_fail`):
+
+| Family | Crates | Result with this PR | First stop |
+|---|---|---|---|
+| `as_ptr`, `cast`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `is_aligned`, `add`, `sub`, `offset`, `offset_from`, `slice_from_raw_parts`, `len`, `is_empty`, `new_unchecked`; `read`, `write`, `as_ref`, `as_mut` (pass); `write_unaligned` (`_fail`) | 84 | as expected | `ptr as usize` (21 crates, fixed here) |
+| `copy_to`, `copy_from`, `copy_to_nonoverlapping`, `copy_from_nonoverlapping` | 24 | as expected, 0.1 s | `unsupported Rust unsafe call` (fixed here) |
+| `swap`, `replace`, `read_volatile`, `write_volatile`, `drop_in_place`, `offset_from_unsigned` | 36 | rejected | `unsupported Rust unsafe call` (not admitted by name) |
+| `new`, `new_unchecked` (`_fail`) | 9 | rejected | `ptr::null_mut()` constant (`unsupported Rust constant at no-location`) |
+| `addr`, `map_addr`, `with_addr` | 9 | rejected | `NonZero::new` at `nonzero.rs:407` (transmute of a pointer) |
+| `read_unaligned` | 6 | rejected | `unsupported Rust aggregate` at `maybe_uninit.rs:430` |
+| `align_offset` | 6 | rejected | `unsupported Rust call` at `ptr/mod.rs:2309` |
+| `write_bytes` | 6 | timeout | symbolic count over a buffer |
+| `read`, `write`, `as_ref`, `as_mut` `_fail` (dereference of `NonNull::dangling()`) | 12 | SUCCESSFUL, expected FAILED | esbmc#12313 |
+| `dangling` pass (address equals the alignment) | 3 | FAILED | esbmc#12313 (the pointer is a temporary, not the alignment) |
+| `write_unaligned` pass | 3 | FAILED | `copy_nonoverlapping is not modelled` (core's body; a fail-closed false alarm) |
+
+No wrong verdict hides a false proof except the 12 dangling ones, filed as
+esbmc#12313 (Miri confirms UB). The `as_ref`/`as_mut` pass crates still hold. Not
+covered: the unstable functions (`as_uninit_*`, `as_non_null_ptr`, `from_raw_parts`,
+`to_raw_parts`, `get_unchecked_mut`, `is_aligned_to`, `as_mut_ptr`), fat pointers,
+`*mut`-only contracts, Kani's contracts as such.
+
+**What this PR changes in the frontend.** `ptr as usize` of a thin raw pointer
+(`PointerExposeProvenance`; before, only a transmute was lowered), and
+`copy_to`, `copy_from`, `copy_to_nonoverlapping`, `copy_from_nonoverlapping` on a
+raw pointer or `NonNull`, lowered at the call site as `ptr::copy` and
+`ptr::copy_nonoverlapping` are. 9 fixtures: 581 of 581 `rust-frontend`
+fixtures pass under Bitwuzla and `--z3`; unit tests 973 of 973.
+
+**Re-measured 2026-12-17 with esbmc#12328** (ESBMC master `97a531939b` plus the PR, same 198 crates, `esbmc main.rs` and `--z3`, 120 s each, 3 jobs): 120 of 198
+(60.6%) have the expected verdict under both solvers (before: 108, 54.5%); wrong verdicts 18 to 6, rejected 66, timeout 6. The 12 false proofs
+(`read`, `write`, `as_ref`, `as_mut` of `NonNull::dangling()`) now read FAILED. The 6 wrong verdicts left are the `dangling` pass crates (3: the pointer is a
+distinct object, not the alignment's address; no integer-to-pointer cast exists) and the `write_unaligned` pass crates (3: `copy_nonoverlapping is not modelled`
+in core's body, a fail-closed false alarm).
+
+**Re-measured 2026-12-17 with esbmc#12333** (ESBMC master `cb7d33839` plus the PR, same 198 crates, `esbmc main.rs` and `--z3`, 120 s each, 3 jobs, Linux x86_64): 129 of 198
+(65.2%) have the expected verdict under both solvers, identical per crate (before: 120, 60.6%, with esbmc#12328 only); passing crates take 0.05 to 1.0 s (Bitwuzla) and 0.07 to 0.6 s (Z3). The 9 `new` and
+`new_unchecked` `_fail` crates were rejected at the `ptr::null_mut()` constant and now read FAILED, as does every `new` and `new_unchecked` pass crate (12 of 12 as expected). Wrong verdicts 6 (the `dangling` and
+`write_unaligned` pass crates, unchanged), rejected 57 (36 `unsafe` calls for `swap`, `replace`, volatile, `drop_in_place`, `offset_from_unsigned`; 9 `NonZero::new` at `nonzero.rs:407` for `addr`/`with_addr`/`map_addr`; 6 `align_offset`; 6
+`read_unaligned`), timeouts 6 (`write_bytes`). CBMC was not run.
+
+**Re-measured 2026-12-17 with esbmc#12374** (ESBMC master `6fe266acc` plus the PR, same 198 crates, `esbmc main.rs` and `--z3`, 120 s each, 4 jobs, Linux x86_64, Bitwuzla 0.9.0, Z3 4.13.3): 183 of 198 (92.4%)
+have the expected verdict, identical per crate under both solvers. Earlier figure: 129 of 198 (esbmc#12333); the merges of esbmc#12339, #12345, #12360 and #12369 and this PR moved it (a run of this PR's
+parent, before esbmc#12369, gave 174 with `read_unaligned` and `write_unaligned` still failing). The six `drop_in_place` crates (0.05 to 0.07 s each) were rejected at `unsupported Rust unsafe call` and now read as expected.
+Left: 3 wrong verdicts (the `dangling` pass crates: no integer-to-pointer cast), 6 rejected (`align_offset`, `ptr/mod.rs:2309`), 6 timeouts (`write_bytes`, symbolic count). CBMC was not run.
+
+**What a submission would need.** Challenge 6 is resolved upstream; these
+harnesses are evidence about the native frontend, not a submission.
+
+### Challenge 6 (NonNull): follow-up, `swap`, `replace`, volatile, `offset_from_unsigned`
+
+Re-measured 2026-12-17 with this PR on ESBMC master `bb6a992b1`, Rust
+`nightly-2026-05-01`, the 36 crates of `scripts/vrs/ch6_harnesses.py` for these
+six families (`T` over `u8`, `u32`, `u64`, pass and `_fail`), `esbmc main.rs`
+(Bitwuzla 0.9.0) and `esbmc --z3 main.rs`, 120 s each. CBMC was not run;
+"expected" is the contract's verdict (as above).
+
+| Family | Crates | Before (2026-12-17, esbmc#12310) | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|---|
+| `swap` | 6 | rejected: `unsupported Rust unsafe call` | 6 as expected | 6 as expected |
+| `replace` | 6 | rejected: same | 6 as expected | 6 as expected |
+| `read_volatile`, `write_volatile` | 12 | rejected: same | 12 as expected | 12 as expected |
+| `offset_from_unsigned` | 6 | rejected: same | 6 as expected | 6 as expected |
+| `drop_in_place` | 6 | rejected: same | rejected: same | rejected: same |
+
+30 of 36 crates move from rejected to the expected verdict under both solvers;
+with esbmc#12328's 120 of 198 the Ch6 total is 150 of 198 (75.8%) by the
+arithmetic of the two tables (the 198 were not re-run in full). No wrong
+verdict. `drop_in_place` stays rejected: its glue for a type without drop glue
+is a no-op, and the unsafe call is not admitted until a drop-glue body is
+lowered for the pointee.
+
+**What this PR changes in the frontend.** `ptr::swap`, `<*mut T>::swap` and
+`NonNull::swap` are lowered at the call site (core inlines `ptr::swap` into
+`NonNull::swap`, and its body copies through `copy_nonoverlapping`, which stays
+unmodelled in core): the pointees are exchanged through a scratch local with
+three checked dereferences, so overlap and `x == y` are allowed as the
+documentation says and null, dangling, out-of-bounds and misaligned pointers
+fail. `ptr::replace` and `offset_from_unsigned` are admitted by name: core's
+bodies assert alignment and `self >= origin`, and the frontend asserts the
+pointers share an object. `read_volatile` and `write_volatile` are admitted and
+their `volatile_load` and `volatile_store` intrinsics lowered as a plain read
+and write of `*p` after core's alignment precondition; no threads or devices
+are modelled, so a volatile access has no other effect.
+
+### Challenge 6 (NonNull): `addr`, `with_addr`, `map_addr`
+
+Re-measured 2026-12-17 on ESBMC master `189d366f7` plus esbmc#12360, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, the same 198 crates of
+`scripts/vrs/ch6_harnesses.py`, `esbmc main.rs` (Bitwuzla 0.9.0) and
+`esbmc --z3 main.rs`, 120 s each, 4 jobs, Linux x86_64. CBMC was not run;
+"expected" is the contract's verdict (as above).
+
+| Result | Master `189d366f7` (Bitwuzla) | With esbmc#12360 (Bitwuzla and Z3, identical per crate) |
+|---|---|---|
+| expected verdict | 159 of 198 (80.3%) | 168 of 198 (84.8%) |
+| rejected | 27 | 18 |
+| wrong verdict | 6 | 6 |
+| timeout | 6 | 6 |
+
+The 9 crates that move are `addr`, `with_addr` and `map_addr` over `u8`, `u32`,
+`u64` (all expected SUCCESSFUL). Stopping construct before: core's `NonNull::addr`
+transmutes the raw `*mut ()` to `Option<NonZero<usize>>`, and the frontend
+accepted only integer and `NonZero` sources (`nonzero.rs:407`). Left, by crates:
+`drop_in_place` 12 (`unsupported Rust unsafe call`), `align_offset` 6
+(`ptr/mod.rs:2309`), `read_unaligned` 6 (`unsupported Rust aggregate`,
+`maybe_uninit.rs:430`); wrong verdicts: the 3 `dangling` pass crates and the 3
+`write_unaligned` pass crates (unchanged); timeouts: the 6 `write_bytes` crates.
+One run of the `-P4` measurement was hit by an out-of-memory kill while the
+build ran; the counts above equal the first run's per solver.
+
+**What this PR changes in the frontend.** A thin raw pointer transmuted to
+`Option<NonZero<usize>>` is cast to its address, then lowered as the integer
+case: `None` for a zero address, `Some` otherwise. Every bit pattern of the
+source is valid for the destination, so no assertion is added. The address is
+ESBMC's object address plus offset (as for `ptr as usize`); provenance is not
+carried in the result. For `NonNull::addr` the `None` arm is unreachable by the
+type's invariant, so the mutation that swaps it is not observable there; the
+payload is.
+
+### Challenge 6 (NonNull): re-measured on master, `dangling` harness corrected
+
+Measured 2026-12-18 on ESBMC master `6fe266acc9` (version 8.9.0), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, Bitwuzla
+0.9.0 and Z3 4.13.3, `esbmc main.rs` and `esbmc --z3 main.rs`, 120 s and a 6 GB
+address-space cap per crate, 4 jobs. CBMC was not run; "expected" is the
+contract's verdict. Open PRs esbmc#12374 (`drop_in_place`) and esbmc#12377
+(`align_offset`) claim two of the remaining stopping constructs and are not
+included.
+
+| Result (198 crates) | Before the harness fix | After |
+|---|---|---|
+| expected verdict | 177 (89.4%) | 180 (90.9%) |
+| rejected by the frontend | 12 | 12 |
+| wrong verdict | 3 | 0 |
+| timeout or out of memory | 6 | 6 |
+
+Bitwuzla and Z3 agree on every crate. The 12 rejected: `drop_in_place` 6
+(`unsupported Rust unsafe call`, esbmc#12374), `align_offset` 6
+(`ptr/mod.rs:2309`, esbmc#12377). The 6 resource-limited: `write_bytes` (4
+timeouts at 120 s, `u8` out of memory at the cap).
+
+**The 3 wrong verdicts were a harness error.** The `dangling` pass crates
+asserted `d.as_ptr() as usize == align_of::<T>()`. The challenge's contract for
+`NonNull::dangling` is `!result.as_ptr().is_null() && result.as_ptr().is_aligned()`
+(`non_null.rs:138` at the pinned commit); the address equal to the alignment is
+an implementation detail the documentation does not promise. Since esbmc#12328
+`dangling()` points at an empty static object whose address is not `align`, so
+the stronger assertion reads FAILED. The crates now assert the contract and read
+SUCCESSFUL under both solvers. Negating `!is_null` makes `dangling_u32` FAILED
+under both solvers. Native `rustc` agrees on the contract for `u8`, `u32`, `u64`.
+Kani not run.
+
+**`write_bytes` cause.** The frontend lowers `ptr::write_bytes` to a loop over
+`count` elements. With a concrete count and a symbolic start index the crate
+reads SUCCESSFUL in 0.1 s under both solvers (`NonNull<u8>::write_bytes(0, 4)`
+on an 8-element array, `k <= 4`). With the harness's symbolic count `c <= 8 - k`
+the loop guard is symbolic, symex cannot bound the unwinding, and the run does
+not finish (`--unwind` is rejected by the frontend: `Rust does not support this
+unwind bound`). The same applies to `copy` and `copy_nonoverlapping` with a
+symbolic count (see esbmc#12238). A fix needs a loop bound symex can see, for
+example the pointee object's size, with the range validity asserted first; it
+changes the lowering of three intrinsics and is the next frontend increment.
+
+### Challenge 9 (Duration): harnesses measured
+
+Measured 2026-12-18 on ESBMC master `c4b004a70` (version 8.9.0), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc
+main.rs` (Bitwuzla 0.9.0) and `esbmc --z3 main.rs` (Z3 4.13.3), 4 jobs at a
+time, 120 s each. Bitwuzla was built outside CMake: its source and a `git
+clone --branch rel-2.1.2` of CaDiCaL into `subprojects/` (the tarball URL
+returns HTTP 403), `meson install` into `build/_deps/bitwuzla-build`, then
+`cmake -DENABLE_BITWUZLA=ON`. Chosen because Ch9 is integer arithmetic over
+`core::time::Duration` with no raw pointers, and no earlier run measured it.
+`scripts/vrs/ch9_harnesses.py` writes 31 crates for the 16 functions of the
+success criteria. A valid `Duration` is `Duration::new(any_u64, any_u32)` with
+`nanos < 10^9` assumed (the type invariant, so it relies on `new`, which has
+its own harness). No code is copied from core: every harness calls the public
+method. The specification is stated in three forms: `total` (exact `u128`
+arithmetic over `secs * 10^9 + nanos`), `_alt` (the same without `u128`
+division) and `_pair` (schoolbook arithmetic on the (seconds, nanoseconds)
+pair, no multiplication by 10^9). CBMC was not run: "expected" is the
+verdict of the challenge text. These are not Kani's `proof_for_contract`
+harnesses and no type invariant is written in Rust (`#[kani::invariant]` has
+no counterpart).
+
+| Group | Crates | Expected | Bitwuzla | Z3 | Time |
+|---|---|---|---|---|---|
+| `new`, `from_secs`, `from_millis`, `from_micros`, `from_nanos`, `as_secs`, `as_nanos`, `subsec_millis`, `subsec_micros`, `subsec_nanos` | 10 | SUCCESSFUL | 10 | 7 (`from_millis`, `from_micros`, `from_nanos` time out) | 0.0 to 0.2 s |
+| `as_millis_pair`, `as_micros_pair`, `checked_add_pair`, `checked_sub_pair` | 4 | SUCCESSFUL | 4 | 4 | 0.1 to 0.6 s (Bitwuzla), 0.1 to 1.7 s (Z3) |
+| `as_millis`, `as_micros`, `checked_add`, `checked_sub`, `checked_mul`, `checked_div` (`total` form) and `_alt` of the first five | 11 | SUCCESSFUL | 0, all time out | 0, all time out | 120 s |
+| `checked_mul_pair`, `checked_div_pair` | 2 | SUCCESSFUL | 0, time out | 0, time out | 120 s |
+| `new_overflow_fail`, `mut_checked_sub_fail`, `mut_checked_div_fail`, `mut_from_millis_fail` | 4 | FAILED | 4 | 4 | 0.1 to 1.3 s |
+
+Of the 31 crates, 18 have the expected verdict under Bitwuzla (58%) and 15
+under Z3 (48%); 13 (Bitwuzla) and 16 (Z3) time out (the 6 `total` and 5 `_alt` forms, the two
+`_pair` forms of `checked_mul` and `checked_div`, and under Z3 also `from_millis`, `from_micros`, `from_nanos`). None is rejected by the
+frontend, none has a wrong verdict, and Bitwuzla and Z3 agree wherever both
+decide. The 13 are solver cost, not frontend limits: the bit-vector
+equivalence of two multiplicative encodings of the same total (`secs * 10^9 +
+nanos` against core's separate seconds and nanoseconds) or a symbolic 64-bit
+division (`checked_div`) or multiplication by a symbolic `u32`
+(`checked_mul`). Even `x / 1000 * 1000 + x % 1000 == x` on a `u64` does not
+finish in 120 s under Z3; Bitwuzla decides the `from_millis` family in 0.1 s.
+The `_pair` form decides `checked_add` and `checked_sub` in under 2 s where the
+`total` form does not finish.
+
+Mutants fail under both solvers: `checked_add_pair` with `>` for `>=`,
+`checked_sub_pair` with `<=` for `<`, `as_millis_pair` with a factor of 100,
+`as_micros_pair` reading `subsec_millis`. Native `rustc` agrees on all 31 crates
+(4000 seeded runs each, `oracle/esbmc.rs`): the 27 pass crates never panic and
+the 4 `_fail` crates panic. Kani not run.
+
+**Not covered.** `checked_mul` and `checked_div` have no verdict; the safety
+condition of the `unsafe { Nanoseconds(nanos) }` constructions inside
+`Duration::new` and the checked methods is not examined separately (the
+frontend checks the arithmetic panics of core's body, as for any call into
+`core`); the type invariant and contracts as such; `Duration` methods beyond
+the 16 listed. These are all-input results for the 14 functions decided under Bitwuzla
+(`new`, `from_*`, `as_*`, `subsec_*`, `checked_add`, `checked_sub`; 11 under Z3), not bounded
+ones.
+
+**What a submission would need.** Challenge 9 is resolved upstream; its
+contracts are in `core::time` and run through the ESBMC workflow on
+goto-binaries, not through the native frontend, so these harnesses are
+evidence, not a submission.
+
+### Challenge 14 (convert::num): harnesses measured
+
+Measured 2026-12-18 on ESBMC master `2950cc22fe` (this PR changes no frontend
+code), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64,
+LLVM 18, `esbmc main.rs --z3` (Z3 4.13.3, default 64-bit), 4 jobs at a time,
+120 s each. **Bitwuzla was not measured:** its build needs CaDiCaL from
+`github.com`, which the session proxy refuses (HTTP 403), so the PR stays a
+draft. Challenge 14 is resolved upstream. `scripts/vrs/ch14_harnesses.py`
+writes 337 crates. No code is copied from core: each harness calls the public
+`From`/`TryFrom` impl of `NonZero<T>` or `f32`/`f64::to_int_unchecked`.
+
+Adaptation: Kani's arbitrary `NonZero<S>` is a nondet `S` assumed nonzero and
+passed to `NonZero::new(..).unwrap()`. `from_S_T`: the result equals the
+source value. `try_S_T`: `Ok` exactly when the value is in range of `T`
+(round trip through `as` plus a sign check) and then equals it. `try_S_T_fail`:
+the value is assumed out of range and `unwrap()` must panic; not generated for
+the 11 pairs where every value fits on the 64-bit target (`u32` to `usize`,
+`i64` to `isize`, ...), where the assumption is infeasible (the first run
+generated them and read SUCCESSFUL vacuously; that was the harness, not
+ESBMC). `float_F_T`: `x` not NaN, not infinite, truncation in range of `T`;
+`to_int_unchecked` must equal `x as T`. `float_F_T_no{nan,inf,lo,hi}_fail` drop
+one precondition. `f16` and `f128` are rejected by the frontend and not
+generated. These are not Kani's contracts; CBMC was not run, so "expected" is
+the challenge text's verdict.
+
+| Group | Crates | Expected | Z3 | Time |
+|---|---|---|---|---|
+| `from_S_T` (35 pairs) | 35 | SUCCESSFUL | 35 SUCCESSFUL | 0.1 to 0.3 s |
+| `try_S_T` (97 pairs) | 97 | SUCCESSFUL | 97 SUCCESSFUL | 0.1 to 0.2 s |
+| `try_S_T_fail` | 86 | FAILED | 86 FAILED | 0.1 to 0.2 s |
+| `float_F_T`, `F` in `f32`, `f64`, `T` in the 12 integer types | 24 | SUCCESSFUL | 24 rejected | |
+| `float_F_T_no*_fail` | 95 | FAILED | 95 rejected | |
+
+218 of 337 crates (64.7%) have the expected verdict, none the opposite; the
+other 119 (all the `to_int_unchecked` ones) stop at the same construct:
+`unsupported Rust unsafe call` at the `x.to_int_unchecked::<T>()` call. The
+unsafe call is not admitted and `float_to_int_unchecked` is not lowered, so the
+challenge's second half (float to int) is untouched.
+
+Native check (pinned rustc against `oracle/esbmc.rs`, 300 seeded runs per
+crate): all 35 + 97 pass crates compile and never panic; 80 of the 86
+`try_*_fail` crates panic under the seeds and the other six (all 128-bit
+sources, whose out-of-range values the seeded generator does not draw) panic on
+an explicit out-of-range input. The float crates are not evidence either way
+natively (`to_int_unchecked` out of range is UB, not a panic). Mutants (spec off by
+one in `from_u8_u16`, result `^ 1` in `try_u32_u8`, `Err` arm asserting `fits`
+in `try_i64_u16`) read FAILED. Kani not run (not attempted this run).
+
+Bounded or all-input: every NonZero result is for every input of the type, not
+a bounded one. What is unproved: the type invariant as a Kani invariant (here an
+assumption), and the float-to-int safety obligations.
+
+**What a submission would need.** Challenge 14 is resolved upstream; its
+contracts live in `core::convert::num` and run through the ESBMC workflow on
+goto-binaries, so these harnesses are evidence, not a submission.
+
+### Challenge 14 (convert::num): `to_int_unchecked` and Bitwuzla
+
+Measured 2026-12-18 on ESBMC master `350698a8d` plus esbmc#12452, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc
+main.rs` (Bitwuzla 0.9.0, built here: CaDiCaL cloned through git, as in the
+Ch6 note) and `esbmc main.rs --z3` (Z3 4.13.3), 3 jobs at a time, 120 s each.
+`scripts/vrs/ch14_harnesses.py` writes the 337 crates (generator fix below).
+
+| Group | Crates | Expected | Bitwuzla | Z3 | Time |
+|---|---|---|---|---|---|
+| `from_S_T`, `try_S_T` (NonZero conversions) | 132 | SUCCESSFUL | 132 | 132 | 0.1 s |
+| `try_S_T_fail` | 86 | FAILED | 86 | 86 | 0.1 s |
+| `float_F_T`, `T` of at most 64 bits | 20 | SUCCESSFUL | 20 | 20 | 0.1 s |
+| `float_F_T`, `T` in `u128`, `i128` | 4 | SUCCESSFUL | 4 rejected | 4 rejected | |
+| `float_F_T_no{nan,inf,lo,hi}_fail`, `T` of at most 64 bits | 80 | FAILED | 80 | 80 | 0.1 s |
+| same, `T` in `u128`, `i128` | 15 | FAILED | 15 rejected | 15 rejected | |
+
+318 of 337 crates (94.4%) have the expected verdict under both solvers; none has
+the opposite verdict. The other 19 stop at the same construct: a float to
+128-bit integer conversion (`unsupported Rust call` at `convert/num.rs:30`, in
+core's `to_int_unchecked`). This also gives the Bitwuzla column the 2026-12-18
+measurement above lacked: 218 of 218 NonZero crates agree with Z3.
+
+**Harness error found and fixed.** In the first run 40 `float_F_T_nonan_fail` and
+`_noinf_fail` crates read SUCCESSFUL, where the challenge expects FAILED. The
+generator dropped the `!x.is_nan()` or `x.is_finite()` assumption but kept the
+range bounds `x >= MIN` and `x < 2^w`, which are ordered comparisons and already
+exclude NaN and the infinities, so the precondition still held and the
+assertion was unreachable. That is a harness error, not an ESBMC verdict. The
+generator now assumes the violation (`x.is_nan()`, `x.is_infinite()`); the 80
+crates above are the fixed ones. Bounded or all-input: every result is for every
+float of the type, not a bounded one. What is unproved: the 128-bit targets, and
+`f16`/`f128`. CBMC was not run; Kani 0.68.0 agrees with the native frontend on
+the 4 pass fixtures that cover the same bounds.
+
+**What this PR changes in the frontend.** `float_to_int_unchecked` is an
+intrinsic that rustc exports to MIR as a call; the lowering is the saturating
+cast of the operand preceded by an assertion of the condition (not NaN, not
+infinite, truncation fits), then an assumption of it. `to_int_unchecked` is
+admitted by name in the crate's unsafe code, as the unchecked integer methods
+are. Core's body (`convert/num.rs`) has no precondition check of its own, so
+before this the call was rejected at the unsafe call; now every caller's
+precondition is asserted.
+
 ### Next increment by the ranking
+
+-4. Ch6 after esbmc#12408 (180 of 198): `write_bytes` with a symbolic count (6 crates; the loop has no bound symex can see, shared with `copy` and `copy_nonoverlapping`), then the 12 crates of esbmc#12374 and esbmc#12377.
+
+-3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee), `align_offset` (6), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
+### Challenge 6 (NonNull): `align_offset`
+
+Re-measured 2026-12-18 on ESBMC master `fc1ed5ee8f` plus esbmc#12377, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, the 6
+`align_offset` crates of `scripts/vrs/ch6_harnesses.py` (`T` over `u8`, `u32`,
+`u64`, pass and `_fail`), `esbmc main.rs` (Bitwuzla 0.9.0) and `esbmc --z3
+main.rs` (Z3 4.8.12), 120 s each. CBMC was not run; "expected" is the
+contract's verdict (as above).
+
+| Family | Crates | Before | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|---|
+| `align_offset` (pass: the pointer is aligned for `T`, offset 0; `_fail`: alignment 3 is not a power of two) | 6 | rejected: `unsupported Rust call` at `ptr/mod.rs:2309` (`unchecked_rem`) | 6 as expected, 0.1 s | 6 as expected, 0.1 to 0.5 s |
+
+Ch6 total by the arithmetic of the esbmc#12360 table (the 198 were not re-run
+in full): 168 + 6 = 174 of 198 (87.9%) have the expected verdict. The harness uses a concrete alignment: with a nondeterministic
+one symbolic execution does not terminate (esbmc#12380).
+
+**What this PR changes in the frontend.** The `exact_div`, `unchecked_div` and
+`unchecked_rem` intrinsics (core's `align_offset` calls them directly) and the
+unchecked shifts (`BinOp::ShlUnchecked`, `ShrUnchecked`, and the `unchecked_shl`
+and `unchecked_shr` methods, now admitted in the crate's unsafe code) are
+lowered as division, remainder and shift, preceded by an assertion of their
+documented condition: a nonzero divisor, no signed `MIN / -1`, a zero remainder
+for `exact_div`, a shift amount below the width. `<*const T>::align_offset`,
+`<*mut T>::align_offset` and `NonNull::align_offset` are safe functions and
+needed nothing else. Address alignment follows ESBMC's object model (the
+fixtures check `(addr + stride * o) % align == 0` and the offset bound), not a
+real allocator's addresses.
+
+### Challenge 6 (NonNull): `write_bytes` with a nondeterministic count
+
+Measured 2026-12-18 on ESBMC master `392abd1a1` (before) and plus esbmc#12414
+(after), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux
+x86_64, `esbmc main.rs` (Bitwuzla 0.9.0, built from source: the CaDiCaL
+tarball is refused with HTTP 403 but a `git clone` of it works) and `esbmc
+--z3 main.rs`, the 198 crates of `scripts/vrs/ch6_harnesses.py`, 4 jobs at a
+time, 120 s each. CBMC was not run; "expected" is the contract's verdict.
+
+| Family | Crates | Before, both solvers | After, Bitwuzla | After, Z3 |
+|---|---|---|---|---|
+| `write_bytes` over `u8`, `u32`, `u64` (nondeterministic offset and count in an 8-element array), pass and `_fail` | 6 | no verdict in 120 s (the per-element loop has no bound symex can see) | 6 as expected, 0.08 to 0.17 s | 6 as expected, 0.10 to 0.19 s |
+| all 198 | 198 | 189 | 195 | 195 |
+
+The 3 `dangling` pass crates differ in both columns: their assertion
+(`addr == align_of`) is the one esbmc#12408 corrects. `drop_in_place` (12) and
+`align_offset` (6) already give the expected verdict on master. 195 of 198
+(98.5%) have the expected verdict under both solvers; none has the opposite
+verdict except the 3 above.
+
+**What this PR changes in the frontend.** `ptr::write_bytes` of an integer
+pointee is one call of the `__ESBMC_memset` intrinsic for `count * size_of::<T>()`
+bytes, after core's own aligned-and-non-null precondition. Symex sets the whole
+range in one assignment and claims `memset length exceeds object bounds`. When
+it declines (a pointer that may point to several objects, an object over 1024
+bytes with a symbolic count) it calls `__memset_impl`, which the frontend emits
+as a byte loop; that case does not terminate for a symbolic count, as before.
+Mutation: dropping the element size from the byte count makes the `i64`, `u32`
+and `u8` pass fixtures FAILED and the `bounds` fixture SUCCESSFUL. Native
+`rustc` agrees on the pass fixtures (10 000 to 38 000 runs each). The `bounds`
+and `dangling` fixtures are undefined behaviour with no native panic. Kani not
+run. Shared code (`src/goto-symex`) is unchanged.
+
+### Challenge 14 (convert::num): casts between floats and 128-bit integers
+
+Measured 2026-12-18 on ESBMC master `fa631425f` plus esbmc#12462, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab` (unchanged), Linux x86_64,
+LLVM 18, `esbmc main.rs` (Bitwuzla 0.9.0, built from a `git clone` of CaDiCaL
+as in the Ch6 note) and `esbmc main.rs --z3` (Z3 4.8.12), 120 s each, the 19
+128-bit crates of `scripts/vrs/ch14_harnesses.py`. CBMC was not run; "expected"
+is the challenge text's verdict.
+
+| Group | Crates | Expected | Before, both solvers | Bitwuzla | Z3 |
+|---|---|---|---|---|---|
+| `float_F_T`, `F` in `f32`, `f64`, `T` in `u128`, `i128` | 4 | SUCCESSFUL | rejected | 4 | 4 |
+| `float_F_T_no{nan,inf,lo,hi}_fail` (`f32_u128` has no `hi` crate: every finite `f32` is below 2^128) | 15 | FAILED | rejected | 15 | 15 |
+
+With esbmc#12452, 318 of 337 crates (94.4%) had the expected verdict; with this
+PR 337 of 337 (100%) do under both solvers, 0.0 to 0.1 s each, none with the
+opposite verdict. Bounded or all-input: every result is for every float of the
+type. Unproved: `f16` and `f128` (rejected by the frontend, not generated),
+the type invariants as Kani invariants (here assumptions), and the contracts
+as such.
+
+**What this PR changes in the frontend.** The rejection of `as` between a float
+and a 128-bit integer, and of `to_int_unchecked::<u128>`/`<i128>` and the
+`float_to_int_unchecked` intrinsic to a 128-bit target, is removed. The
+lowering is the existing one at 128 bits: `typecast2t` with round-to-nearest-even
+for int to float (`u128::MAX as f32` is infinity), the `if2t` saturation for
+float to int, and for `to_int_unchecked` an assert then an assume of
+`x < 2^w && x > MIN - 1`. For `f32` and `u128` the bound 2^128 is not an `f32`
+and the constant is `+INFINITY`; every finite `f32` is below it, so the
+precondition and the saturation are still exact. GOTO excerpt (`f32` to
+`u128`): `ASSERT self < +INFINITY && self > -1.000000f // float_to_int_unchecked: NaN, infinity or out of range`, then
+`_0=isnan(self) ? 0 : self <= 0.000000f ? 0 : self >= +INFINITY ? 0xFFFF...FFFF : (unsigned _ExtInt(128))self`.
+19 new fixtures (`float_i128_*`, `float_u128_*`, `float_f64_to_i128_pass`,
+`float_f32_to_u128_pass`, `unsafe_float_to_int_*128*`) replace
+`unsupported_float_u128` and `unsupported_float_to_int_unchecked_u128`: 781 of
+781 `rust-frontend` fixtures pass under Bitwuzla and Z3. Mutation: rounding
+toward zero fails `float_i128_cast_pass`, `float_u128_round_fail` and
+`float_u128_inf_fail`; an off-by-one saturation limit and an inexact lower
+bound fail `float_i128_cast_pass`, `float_i128_saturate_fail`,
+`unsafe_float_to_int_u128_pass` and `unsafe_float_to_int_symbolic_u128_pass`.
+Native `rustc` (oracle) agrees on the 13 fixtures that run natively; Kani 0.68.0
+agrees on the 7 it was run on (`float_i128_cast_fail`, `float_i128_saturate_fail`,
+`float_u128_inf_fail`, `float_u128_round_fail`, `unsafe_float_to_int_u128_pass`,
+`float_i128_sign_pass`, `float_i128_cast_pass`); Miri confirms the six
+`unsafe_float_to_int_*_fail` fixtures as undefined behaviour (`float_to_int_unchecked`
+called on a value that cannot be represented). Symbolic 128-bit conversions cost
+Z3 up to 18 s, so the symbolic fixtures hold one property each.
+
+### Next increment by the ranking
+
+-11. Ch11 after esbmc#12471 (134 of 138 Bitwuzla, 137 of 138 Z3): the five solver-cost crates (a multiplier-equivalence miter; a different specification or `--ir`-style encoding is a solver question, not a frontend one); `f16` and `f128` `to_int_unchecked`. Next unmeasured by shape: Ch1 (transmutation), Ch13 (`CStr`), Ch7 (atomics).
+
+-10. Ch14 after esbmc#12462: all 337 crates have the expected verdict; what is left is `f16`/`f128` (rejected) and a submission through the ESBMC `--binary` workflow. Next by shape: Ch1 (transmutation), unmeasured.
+
+-9. ~~Ch14 after esbmc#12452 (318 of 337): float to 128-bit integer conversions (19 crates)~~ (esbmc#12462), then `f16` and `f128`. ~~`to_int_unchecked`~~ and ~~Bitwuzla for the NonZero crates~~ are done.
+
+-8. ~~Ch14: `f32`/`f64::to_int_unchecked`~~ (esbmc#12452).
+
+-7. Ch9 after esbmc#12441: `checked_mul` and `checked_div` need a decision procedure for a symbolic 64-bit multiplication or division (solver cost, no frontend construct stops); the next unmeasured challenge by shape is Ch14 (`convert::num`) or Ch1 (transmutation).
+
+-8. Ch6 after esbmc#12425: `align_offset` with a nondeterministic alignment (esbmc#12380 was its blocker; re-measure), then the byte-loop fallback of `write_bytes` for a pointer to several objects. esbmc#12227 (struct padding) is fixed on master (`struct_padding_*` fixtures; its reproducer is SUCCESSFUL under both solvers) and can be closed; esbmc#12258 (byte offset into a zero-sized allocation, false proof) is open and unclaimed.
+
+-4. Ch6 after esbmc#12374: ~~`align_offset`~~ (esbmc#12377), the `write_bytes` solver cost (6), the `dangling` pass crates (3 wrong verdicts: address equals the alignment), `read_unaligned` of a pointee that is not an integer.
+
+-6. Ch6 after esbmc#12414: the 3 `dangling` pass crates (esbmc#12408), then a pointer to several objects or a large object with a symbolic `write_bytes` count (the byte-loop fallback does not terminate).
+
+-5. esbmc#12380 (a loop on a constant multiplication's overflow flag does not terminate under symbolic execution; fix in `overflow2t::do_simplify`, shared code, needs `needs-svcomp-run`), then `align_offset` with a nondeterministic alignment.
+
+-3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee; esbmc#12374), ~~`align_offset` (6)~~ (esbmc#12377), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
+
+-2. Ch6 stopping constructs left after esbmc#12333 (null pointer constant, done): the 36 `unsafe` calls (esbmc#12331 claims `swap`, `replace`, volatile and `offset_from_unsigned`), the 9 `NonZero::new` transmute of a pointer for `addr`/`with_addr`/`map_addr` (`nonzero.rs:407`), `align_offset` (6), `read_unaligned` of a non-integer pointee (6).
+
+-1. Ch6 stopping constructs left after esbmc#12331, by crates: `drop_in_place` admitted in
+   the crate's unsafe code (6); `NonZero::new` for
+   `addr`/`with_addr`/`map_addr` (9); esbmc#12313 (fixed by esbmc#12328; the `dangling` pass crates and `write_unaligned` pass crates remain wrong).
 
 0. Ch2 stopping constructs left after this PR: `dyn` pointees for `size_of_val`
    and `align_of_val` (6 crates), the `vtable_size` and `vtable_align` intrinsics
@@ -525,10 +1018,89 @@ replicated here.
    on 128-bit values (3), the `&mut T` to `&mut NonZero<T>` cast behind
    `from_mut` (24), and a strategy for the exponent loop of `pow` (24).
 
+### Challenge 11 (numeric primitives): harnesses measured
+
+Measured 2026-12-18 on ESBMC master `c13dab2a3` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc
+main.rs` (Bitwuzla 0.9.0) and `esbmc main.rs --z3` (Z3 4.13.3), 4 jobs at a
+time, 120 s each. Challenge 11 is resolved upstream. Chosen because it was
+unmeasured and every method is pure integer code. `scripts/vrs/ch11_harnesses.py`
+writes 138 crates; no code is copied from core. Part 3 (`to_int_unchecked`) is
+the Ch14 measurement; `f16` and `f128` are rejected by the frontend. CBMC and
+Kani were not run on these crates, so "expected" is the challenge text's
+verdict: a pass crate assumes the documented precondition and asserts the
+result against an independent specification (arithmetic redone in `i128`, a
+shift redone with `<<`); a `_fail` crate assumes the precondition is violated.
+
+| Family (crates) | Expected | Before this PR | Bitwuzla | Z3 |
+|---|---|---|---|---|
+| `unchecked_{add,sub}`, pass and `_fail` (40) | SUCCESSFUL / FAILED | 40 | 40, at most 0.3 s | 40, at most 0.2 s |
+| `unchecked_mul` pass (10) | SUCCESSFUL | 8 Bitwuzla, 6 Z3 (first run, `i128` specification: `i32`, `i64` time out, Z3 also `i16`, `u64`) | 10 (`i16`: 31 s) | 9 (`i16` times out) |
+| `unchecked_mul` `_fail` (10) | FAILED | 10 | 10 | 10 |
+| `unchecked_{shl,shr}`, pass and `_fail` (40) | SUCCESSFUL / FAILED | 40 | 40 | 40 |
+| `wrapping_{shl,shr}` (20) | SUCCESSFUL | 20 | 20 | 20 |
+| `unchecked_neg`, pass and `_fail` (10) | SUCCESSFUL / FAILED | 0 rejected: `unsupported Rust unsafe call` | 10 | 10 |
+| `widening_mul` (4) | SUCCESSFUL | 0 rejected: feature not allowed | 2 (`u32`, `u64` time out) | 4, at most 0.4 s |
+| `carrying_mul` (4) | SUCCESSFUL | 0 rejected: feature not allowed | 2 (`u32`, `u64` time out) | 4, at most 0.8 s |
+
+Before this PR 118 of 138 (Bitwuzla) and 116 of 138 (Z3) crates had the
+expected verdict. After it, 134 of 138 (97.1%) under Bitwuzla and 137 of 138
+(99.3%) under Z3; no crate has the opposite verdict. The five misses are solver
+cost, not a rejected construct: Bitwuzla does not finish the equality of a 32 or
+64-bit product with its double-width form (`widening_mul_u32`, `_u64`,
+`carrying_mul_u32`, `_u64`; re-run alone, unloaded, still 120 s), and Z3 does
+not finish `unchecked_mul_i16` against its `i128` product. The generator
+compares `unchecked_mul` above 16 bits with `wrapping_mul` for the same reason:
+two different multiplier circuits do not finish in 120 s (the first run's
+`unchecked_mul_i32` and `_i64`). The property the challenge asks for, absence of
+overflow and undefined behaviour, is the method's own precondition check and is
+the same in both specifications. Bounded or all-input: every result is for every
+input of the type. Not covered: `u128` `widening_mul` and `carrying_mul` (a
+256-bit intermediate; the challenge lists `u8` to `u64`), and the signed forms
+(unstable, not listed).
+
+Native check (pinned rustc against `oracle/esbmc.rs`): the 6 new fixtures agree.
+Kani 0.68.0 agrees on `unsafe_unchecked_neg_pass`, `carrying_mul_pass` and
+`carrying_mul_fail`. It also reads FAILED on `unsafe_unchecked_neg_fail`, at the
+inner `unchecked_sub` overflow check, where ESBMC reports core's
+`i64::unchecked_neg cannot overflow` precondition check (same verdict, different
+property). Kani's own nightly (2026-08-21) changed `widening_mul` to return the
+double-width integer, so the two `widening_mul` fixtures do not compile there:
+Kani not run on them.
+
+**What this PR changes in the frontend.** `unchecked_neg` is admitted by name in
+the crate's unsafe code: core's body is `unchecked_sub(0, x)` behind
+`assert_unsafe_precondition!`, both already lowered. `-Zallow-features` gains
+`widening_mul`, which gates `widening_mul` and `carrying_mul` on this nightly.
+Both call the `carrying_mul_add` intrinsic, which has a fallback body in core
+(`CarryingMulAdd`, plain Rust that widens, multiplies, adds and splits); the
+driver lowers a call to it as a call to that body instead of rejecting the
+intrinsic. No C++ changed. `--goto-functions-only` for `u8` shows the widening to
+`unsigned short int`, the multiply and two adds, and the split with a shift by 8.
+
+**What a submission would need.** Challenge 11 is resolved upstream; its
+contracts live in `core::num` and run through the ESBMC workflow on
+goto-binaries, so these harnesses are evidence, not a submission.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |
+| esbmc#12462 | `vrs/float-128bit-cast` | this PR: `as` between `f32`/`f64` and `i128`/`u128`, and `to_int_unchecked` to a 128-bit target, no longer rejected (Ch14: 318 to 337 of 337 crates with the expected verdict under Bitwuzla and Z3). 19 fixtures replace 2 `unsupported_*` ones: 781 of 781 `rust-frontend` fixtures pass under both solvers |
+| esbmc#12452 | `vrs/float-to-int-unchecked` | this PR: `f32`/`f64::to_int_unchecked` and the `float_to_int_unchecked` intrinsic in the crate's unsafe code (targets up to 64 bits), with NaN, infinity and an unrepresentable truncation asserted. 12 `unsafe_float_to_int_*` fixtures and `unsupported_float_to_int_unchecked_u128`: 756 of 756 `rust-frontend` fixtures pass under Bitwuzla 0.9.0; under `--z3` 755 of 756 within the 45 s fixture budget (`string_from_pass`, unrelated to this change, takes 75 s under Z3 on this 4-core container, verdict SUCCESSFUL). Miri confirms the 8 `_fail` fixtures as UB; the native oracle and Kani 0.68.0 agree on the 4 pass fixtures and Kani fails the 8 `_fail` fixtures at its own check (messages differ). Mutations: assertion dropped flips 8, closed lower bound flips 4, `<=` upper bound flips 1, admission removed flips all 12. Ch14 re-measured below: 318 of 337 crates. Coverage unmeasured |
+| esbmc#12444 | `vrs/ch14-convert-num-harnesses` | this PR: Ch14 (`core::convert::num`) measured with the native frontend (337 crates; 218 with the expected verdict under Z3, 119 `to_int_unchecked` crates rejected, none wrong; Bitwuzla not built), `scripts/vrs/ch14_harnesses.py`. No frontend change, no fixture |
+| esbmc#12441 | `vrs/ch9-duration-harnesses` | this PR: Ch9 (`core::time::Duration`) measured with the native frontend (31 crates; 18 with the expected verdict under Bitwuzla, 15 under Z3, 13 time out under Bitwuzla and 16 under Z3, none rejected or wrong), `scripts/vrs/ch9_harnesses.py`. No frontend change, no fixture |
+| esbmc#12425 | `vrs/fix-12380-constant-overflow-fold` | this PR (fixes esbmc#12380): `overflow2t::do_simplify` folds an add, subtract or multiply of two constants of the operand's type to the exact range test, so a loop that exits on `overflowing_mul` of constants (core's `mod_inv`, reached by `align_offset` with a nondeterministic alignment) terminates (before: no verdict in 30 s, after: SUCCESSFUL in under 1 s, both solvers). 3 fixtures `overflow_const_{loop_pass,flags_pass,flag_fail}` and 2 unit tests: 714 of 714 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `2f5ace934b`+, LLVM 18); unit tests 975 of 975; native oracle agrees on all 3; Kani not run (github.com refused). Mutation (flag inverted) flips `flags_pass` and `flag_fail` under both solvers; `loop_pass` is pinned by the pre-fix hang. Shared code (`src/util/expr`), `needs-svcomp-run`. The `esbmc` regression label did not fit the 10-minute cap; the 910 tests matching overflow, simplif, mul, arith and bounds pass except `overflow_10_fir` and `overflow_16_fir_new`, which need `--boolector` (not built here). Coverage unmeasured |
+| esbmc#12408 | `vrs/ch6-remeasure-dangling` | this PR: Ch6 re-measured on ESBMC master `6fe266acc9` (177 to 180 of 198 crates with the expected verdict, Bitwuzla and Z3 identical); the `dangling` harness asserts the contract (`!is_null`, `is_aligned`) instead of the implementation detail `addr == align_of`; the three wrong verdicts were a harness error, not a frontend bug. No frontend change, no fixture |
+| esbmc#12377 | `vrs/ptr-align-offset` | this PR: `align_offset` on raw pointers and `NonNull` (core's body; the `exact_div`, `unchecked_div`, `unchecked_rem` intrinsics and `BinOp::ShlUnchecked`/`ShrUnchecked` lowered with their preconditions asserted), `unchecked_shl`/`unchecked_shr` admitted in the crate. 8 fixtures (`unsafe_align_offset_*`, `unsafe_unchecked_sh*`): 684 of 684 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `fc1ed5ee8f`+, Z3 4.8.12); unit tests 973 of 973. Native oracle agrees on 7 of 8 (the eighth, `unsafe_align_offset_not_pow2_fail`, agrees on the panic and message; natively the location is core's `const_ptr.rs:1299`, ESBMC reports the call site); Kani not run (github.com is refused here, so `cargo kani setup` cannot download). Mutations: unchecked_rem as div flips 1, shifts swapped flips 1, `exact_div` as rem flips 2. The preconditions of the new intrinsics are not reachable from user code (core checks first), so no fixture pins them. esbmc#12380 filed: a loop on the overflow flag of a constant multiplication never terminates (core's `mod_inv`), which blocks `align_offset` with a nondeterministic alignment |
+| esbmc#12374 | `vrs/unsafe-drop-in-place` | this PR: `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's unsafe code, thin sized pointees: the pointee is read and written back through checked dereferences (null, dangling, bounds, alignment), then the drop glue shim runs. 7 `unsafe_drop_in_place_*` fixtures: 683 of 683 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `6fe266acc`+, LLVM 22 clang from the dependency download). Miri confirms the 4 UB `_fail` fixtures and the pass fixture as clean; the native oracle agrees on the pass and glue fixtures and cannot replay UB; Kani 0.68.0 agrees on all 6 (messages differ). Mutations: validity statements dropped flips 4, glue call dropped flips 2, admission removed flips 6. Coverage unmeasured |
+| esbmc#12369 | `vrs/fix-12368-core-unaligned` | this PR (fixes esbmc#12368): `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's unsafe code use the byte-wise lowering of the raw-pointer forms (before: `write_unaligned` reported `copy_nonoverlapping is not modelled`, `read_unaligned` was rejected). 6 `unsafe_nonnull_*unaligned*` fixtures: 644 of 644 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+); unit tests 973 of 973. Miri confirms the 4 UB `_fail` fixtures and the pass fixture; Kani 0.68.0 agrees on all 6 (messages differ; run with `use std::`). Mutation (lowering limited to raw pointers) flips 5 of 6; the sixth's pattern was then tightened. Ch6 crates affected: `read_unaligned` 6 rejected and `write_unaligned` pass 3 wrong, not re-run in full |
+| esbmc#12360 | `vrs/nonzero-new-ptr-transmute` | this PR: transmute of a thin raw pointer to `Option<NonZero<usize>>` (`NonNull::addr`, `with_addr`, `map_addr`; the 9 Ch6 crates that stopped at `NonZero::new`, `nonzero.rs:407`). 5 fixtures (`nonzero_ptr_addr_{pass,fail,distinct_fail}`, `nonzero_ptr_with_addr_{pass,fail}`): 643 of 643 `rust-frontend` fixtures and 973 of 973 unit tests pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+). Native oracle agrees on all five; Kani 0.68.0 agrees on four and fails `nonzero_ptr_with_addr_pass` (CBMC's object-and-offset pointer model; see COVERAGE.md). Mutation (cast dropped, so the address is nondeterministic) flips `nonzero_ptr_addr_pass` to FAILED under both solvers. Coverage unmeasured |
+| esbmc#12331 | `vrs/unsafe-ptr-swap-replace-volatile` | this PR: `ptr::swap`, `<*mut T>::swap`, `NonNull::swap`, `ptr::replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned` in the crate's unsafe code (a Ch6 follow-up). 17 `unsafe_ptr_swap_*`, `unsafe_nonnull_swap_*`, `unsafe_ptr_replace_*`, `unsafe_volatile_*`, `unsafe_offset_from_unsigned_*` fixtures; the `unsupported_ptr_swap` rejection fixture is replaced by `unsupported_ptr_swap_nonoverlapping`. 612 of 612 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `bb6a992b1`+). Miri confirms the 7 UB `_fail` fixtures and the 5 pass fixtures as clean; the native oracle agrees on every value fixture; Kani 0.68.0 gives the same verdict on all 17 (messages differ). Mutations: swap's second write dropped fails 2, volatile store dropped fails 1, admission removed fails 15 of 15 |
+| esbmc#12333 | `vrs/null-pointer-constant` | this PR: the null pointer constant of thin raw pointers (`ptr::null`, `null_mut`, `0 as *const T`) lowered to `NULL`, and the same-object guard of a raw pointer comparison accepts a null operand (a valid pointer compared with null is defined). 12 `null_ptr_*` fixtures: 613 of 613 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `80a48d42b`+); unit tests 973 of 973. Miri confirms the 4 UB `_fail` fixtures that do not panic natively and the pass fixture as clean; Kani 0.68.0 fails each `_fail` fixture at its own check except `null_ptr_new_unchecked_fail` (Kani SUCCESSFUL: it does not check core's precondition). Mutations: a non-null "null" flips 5 fixtures, no null tolerance in the comparison flips 1. Ch6 re-measured below |
+| esbmc#12328 | `vrs/fix-12313-nonnull-dangling` | this PR (fixes esbmc#12313): `NonNull::dangling()` and `Layout::dangling_ptr` point at an empty array for a non-zero-sized pointee, so a read, write or `as_ref` through it fails with `array bounds violated` (before: SUCCESSFUL, a false proof). 4 `unsafe_nonnull_dangling_*` fixtures: 595 of 595 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `97a531939b`+); unit tests 973 of 973. Miri confirms the 3 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check (messages differ). Mutation (always the pointee's type) flips the 3 `_fail` fixtures to SUCCESSFUL |
+| esbmc#12310 | `vrs/ch6-nonnull-harnesses` | this PR: Ch6 measurement (198 crates; 69 to 108 with the expected verdict), `ptr as usize`, `copy_to`/`copy_from` and the `_nonoverlapping` forms, 9 fixtures; esbmc#12313 filed (`NonNull::dangling()` is a valid object) |
 | esbmc#12279 | `vrs/unsafe-read-unaligned` | this PR: `ptr::read_unaligned`/`write_unaligned` on integer pointees in the crate's unsafe code (byte-wise, bounds and dangling checked by symex; Ch2, Ch3, Ch13 use them), 5 `unsafe_*unaligned*` fixtures. 528 of 528 `rust-frontend` fixtures and 964 of 964 unit tests pass under Z3 (Linux x86_64; the default solver resolved to Z3 because Bitwuzla is not built here: CaDiCaL download from github.com returns HTTP 403). Miri agrees on all 5; the native oracle agrees on the two value fixtures and cannot replay the UB ones (as for `unsafe_write_bytes_*`). Mutations: reversed byte order fails 2, reading one byte fails 2. |
 | esbmc#12244 | `vrs/unsafe-write-bytes` | this PR: `ptr::write_bytes` called from the crate's unsafe code, and the intrinsic for integer pointees of 8 to 128 bits (before, only 8-bit ones; Ch2, Ch3, Ch13 use it). 6 `unsafe_write_bytes_*` fixtures; `rust-frontend` suite 479 of 479 and unit tests 964 of 964 under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403). Mutation (byte not repeated) fails 3 fixtures. Kani 0.68.0 agrees except on a symbolic count (its symbolic-size memset model: concrete counts agree). No challenge harness re-measured: feature increment |
 | esbmc#12238 | `vrs/ptr-copy` | this PR: `ptr::copy` (memmove, overlap allowed) called from the crate's unsafe code, lowered at the call site: a backward element loop when the ranges share an object and the destination is above the source, else forward; each element is a `dereference2t`, so symex checks null, dangling, bounds and alignment. 9 `unsafe_copy_*` fixtures, all pass under Z3 (Bitwuzla not built: CaDiCaL download from github.com returns HTTP 403; the `rust-frontend` suite is 471 of 471 under Z3 with them). Native oracle agrees on `unsafe_copy_pass` (10067 runs) and the two direction fixtures; the other `_fail` fixtures are UB natively (no panic except align). Kani 0.68.0 agrees on the concrete-count overlap block of `unsafe_copy_pass` and on the two direction fixtures, and fails each other `_fail` fixture at its own precondition check (verdict agrees, message differs). Kani reports FAILED on the symbolic-count block (counterexample n=1, value 2^31): that holds natively and under ESBMC, and Kani fails the same way for `copy_nonoverlapping`, so it is Kani's symbolic-size memmove model, not the fixture. No Ch2/3/13 harness was re-measured: this is a feature increment |

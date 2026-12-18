@@ -3,6 +3,8 @@
 #include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
 
@@ -1014,16 +1016,17 @@ typet dtype_type(const json &node)
 
 char dtype_kind(const typet &type)
 {
-  if (type.is_bool())
+  const type2tc t = python_expr::scalar_probe_type(type);
+  if (is_bool_type(t))
     return 'b';
-  if (type.is_floatbv())
+  if (is_floatbv_type(t))
     return 'f';
-  return type.is_unsignedbv() ? 'u' : 'i';
+  return is_unsignedbv_type(t) ? 'u' : 'i';
 }
 
 unsigned dtype_width(const typet &type)
 {
-  if (type.is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(type)))
     return 1;
   return std::stoul(type.width().as_string());
 }

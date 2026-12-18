@@ -272,16 +272,13 @@ std::string type_handler::get_python_type_name(const typet &t) const
 {
   if (is_complex_type(t))
     return "complex";
-  if (t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_bool_type(probe))
     return "bool";
-  if (t.is_floatbv())
+  if (is_floatbv_type(probe))
     return "float";
-  if (t.is_signedbv() || t.is_unsignedbv())
+  if (is_bv_type(probe))
     return "int";
-  if (
-    (t.is_array() || t.is_pointer()) &&
-    type_utils::is_char_storage(t.subtype()))
-    return "str";
 
   // Internal model aggregates know their Python kind; without this a tuple
   // would be named by its struct tag (GitHub #5936).
@@ -1387,11 +1384,7 @@ bool type_handler::is_string_type(const typet &t) const
 
 bool type_handler::is_numeric_scalar_type(const typet &t) const
 {
-  if (t.is_floatbv() || t.is_bool())
-    return true;
-  if (t.is_signedbv() || t.is_unsignedbv())
-    return bv_width(t) >= 16;
-  return false;
+  return is_numeric_scalar_type(python_expr::scalar_probe_type(t));
 }
 
 bool type_handler::is_string_type(const type2tc &t) const

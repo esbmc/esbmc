@@ -6,6 +6,7 @@
 #include "OM_compiler_defs.h" // OM_NOEXCEPT
 #include "char_traits.h"
 #include "iterator_tags.h"
+#include "iterator"
 #include "string_view"
 #include "cstring"
 #include "cstdio"
@@ -1065,6 +1066,18 @@ public:
     end.pos = len;
     end.live = &this->_size;
     return end;
+  }
+
+  typedef ::std::reverse_iterator<iterator> reverse_iterator;
+
+  reverse_iterator rbegin() const
+  {
+    return reverse_iterator(end());
+  }
+
+  reverse_iterator rend() const
+  {
+    return reverse_iterator(begin());
   }
   template <class T>
   basic_string<CharT, Traits, Alloc> &assign(T first, T last)

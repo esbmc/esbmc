@@ -508,9 +508,10 @@ public:
    *  pointer or call-result slot it writes through may name. */
   std::set<expr2tc> updated_objects(const expr2tc &target);
 
-  /** --partial-order: set the value set of the shared global pointer \p sym
-   *  to every value any thread assigns it, since a read may see any of them. */
-  void widen_pointer_value_set(const expr2tc &sym);
+  /** --partial-order: set the value set of each pointer the shared object
+   *  \p object holds, itself or its pointer fields, to every value any
+   *  thread assigns it, since a read may see any of them. */
+  void widen_pointer_value_set(const expr2tc &object);
 
   /** --partial-order: record the declaration or, if not \p live, the end
    *  of a local whose address main passes to a thread as a write to its
@@ -532,10 +533,12 @@ public:
    *  thread's in symex, so claim_local_live checks its lifetime. */
   bool is_foreign_shared_local(const expr2tc &sym) const;
 
-  /** --partial-order: if \p lhs is a shared global pointer, add what it now
-   *  points to to its targets. Aborts if that is not null, a global or a
-   *  heap object. */
-  void collect_pointer_targets(const expr2tc &lhs);
+  /** --partial-order: if \p lhs is, or is a field of, a shared global, add
+   *  what each pointer it holds now points to to that pointer's targets. Aborts
+   * if that is not null, a global or a heap object. With \p fields_only, a
+   * plain pointer is skipped: one is written through a pointer only as a
+   * join's result, whose values the scope check already gathers. */
+  void collect_pointer_targets(const expr2tc &lhs, bool fields_only = false);
 
   /** --partial-order: whether \p e, at L0, is a global, a shared local or a
    *  shared heap object, whose accesses are events. */
@@ -680,6 +683,11 @@ public:
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+  /// A mutex in a heap object whose type is not the mutex's, as a
+  /// malloc through a void * wrapper allocates, named by its offset.
+  bool heap_mutex_parts(
+    const expr2tc &mutex,
+    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
   /// The objects of each target a dereference \p obj chooses among.
   bool mutex_targets(
     const expr2tc &obj,
@@ -774,7 +782,7 @@ public:
 
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
-  static expr2tc end_value_object(unsigned int tid);
+  expr2tc end_value_object(unsigned int tid) const;
 
   /** --partial-order: write \p value, which the active thread ends with, as
    *  an event. */

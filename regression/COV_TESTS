@@ -2497,7 +2497,7 @@ regression/esbmc-unix/partial_order_thread_arg_value
 regression/esbmc-unix/partial_order_thread_arg_value_fail
 regression/esbmc-unix/partial_order_thread_arg_global
 regression/esbmc-unix/partial_order_thread_arg_global_fail
-regression/esbmc-unix/partial_order_reject_thread_arg_pointer
+regression/esbmc-unix/partial_order_thread_arg_pointer_copy
 regression/esbmc-unix/partial_order_thread_attr
 regression/esbmc-unix/partial_order_thread_attr_fail
 regression/esbmc-unix/partial_order_join_heap
