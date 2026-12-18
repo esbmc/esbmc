@@ -698,6 +698,69 @@ symbolic count (see esbmc#12238). A fix needs a loop bound symex can see, for
 example the pointee object's size, with the range validity asserted first; it
 changes the lowering of three intrinsics and is the next frontend increment.
 
+### Challenge 9 (Duration): harnesses measured
+
+Measured 2026-12-18 on ESBMC master `c4b004a70` (version 8.9.0), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc
+main.rs` (Bitwuzla 0.9.0) and `esbmc --z3 main.rs` (Z3 4.13.3), 4 jobs at a
+time, 120 s each. Bitwuzla was built outside CMake: its source and a `git
+clone --branch rel-2.1.2` of CaDiCaL into `subprojects/` (the tarball URL
+returns HTTP 403), `meson install` into `build/_deps/bitwuzla-build`, then
+`cmake -DENABLE_BITWUZLA=ON`. Chosen because Ch9 is integer arithmetic over
+`core::time::Duration` with no raw pointers, and no earlier run measured it.
+`scripts/vrs/ch9_harnesses.py` writes 31 crates for the 16 functions of the
+success criteria. A valid `Duration` is `Duration::new(any_u64, any_u32)` with
+`nanos < 10^9` assumed (the type invariant, so it relies on `new`, which has
+its own harness). No code is copied from core: every harness calls the public
+method. The specification is stated in three forms: `total` (exact `u128`
+arithmetic over `secs * 10^9 + nanos`), `_alt` (the same without `u128`
+division) and `_pair` (schoolbook arithmetic on the (seconds, nanoseconds)
+pair, no multiplication by 10^9). CBMC was not run: "expected" is the
+verdict of the challenge text. These are not Kani's `proof_for_contract`
+harnesses and no type invariant is written in Rust (`#[kani::invariant]` has
+no counterpart).
+
+| Group | Crates | Expected | Bitwuzla | Z3 | Time |
+|---|---|---|---|---|---|
+| `new`, `from_secs`, `from_millis`, `from_micros`, `from_nanos`, `as_secs`, `as_nanos`, `subsec_millis`, `subsec_micros`, `subsec_nanos` | 10 | SUCCESSFUL | 10 | 7 (`from_millis`, `from_micros`, `from_nanos` time out) | 0.0 to 0.2 s |
+| `as_millis_pair`, `as_micros_pair`, `checked_add_pair`, `checked_sub_pair` | 4 | SUCCESSFUL | 4 | 4 | 0.1 to 0.6 s (Bitwuzla), 0.1 to 1.7 s (Z3) |
+| `as_millis`, `as_micros`, `checked_add`, `checked_sub`, `checked_mul`, `checked_div` (`total` form) and `_alt` of the first five | 11 | SUCCESSFUL | 0, all time out | 0, all time out | 120 s |
+| `checked_mul_pair`, `checked_div_pair` | 2 | SUCCESSFUL | 0, time out | 0, time out | 120 s |
+| `new_overflow_fail`, `mut_checked_sub_fail`, `mut_checked_div_fail`, `mut_from_millis_fail` | 4 | FAILED | 4 | 4 | 0.1 to 1.3 s |
+
+Of the 31 crates, 18 have the expected verdict under Bitwuzla (58%) and 15
+under Z3 (48%); 13 (Bitwuzla) and 16 (Z3) time out (the 6 `total` and 5 `_alt` forms, the two
+`_pair` forms of `checked_mul` and `checked_div`, and under Z3 also `from_millis`, `from_micros`, `from_nanos`). None is rejected by the
+frontend, none has a wrong verdict, and Bitwuzla and Z3 agree wherever both
+decide. The 13 are solver cost, not frontend limits: the bit-vector
+equivalence of two multiplicative encodings of the same total (`secs * 10^9 +
+nanos` against core's separate seconds and nanoseconds) or a symbolic 64-bit
+division (`checked_div`) or multiplication by a symbolic `u32`
+(`checked_mul`). Even `x / 1000 * 1000 + x % 1000 == x` on a `u64` does not
+finish in 120 s under Z3; Bitwuzla decides the `from_millis` family in 0.1 s.
+The `_pair` form decides `checked_add` and `checked_sub` in under 2 s where the
+`total` form does not finish.
+
+Mutants fail under both solvers: `checked_add_pair` with `>` for `>=`,
+`checked_sub_pair` with `<=` for `<`, `as_millis_pair` with a factor of 100,
+`as_micros_pair` reading `subsec_millis`. Native `rustc` agrees on all 31 crates
+(4000 seeded runs each, `oracle/esbmc.rs`): the 27 pass crates never panic and
+the 4 `_fail` crates panic. Kani not run.
+
+**Not covered.** `checked_mul` and `checked_div` have no verdict; the safety
+condition of the `unsafe { Nanoseconds(nanos) }` constructions inside
+`Duration::new` and the checked methods is not examined separately (the
+frontend checks the arithmetic panics of core's body, as for any call into
+`core`); the type invariant and contracts as such; `Duration` methods beyond
+the 16 listed. These are all-input results for the 14 functions decided under Bitwuzla
+(`new`, `from_*`, `as_*`, `subsec_*`, `checked_add`, `checked_sub`; 11 under Z3), not bounded
+ones.
+
+**What a submission would need.** Challenge 9 is resolved upstream; its
+contracts are in `core::time` and run through the ESBMC workflow on
+goto-binaries, not through the native frontend, so these harnesses are
+evidence, not a submission.
+
 ### Next increment by the ranking
 
 -4. Ch6 after esbmc#12408 (180 of 198): `write_bytes` with a symbolic count (6 crates; the loop has no bound symex can see, shared with `copy` and `copy_nonoverlapping`), then the 12 crates of esbmc#12374 and esbmc#12377.
@@ -767,6 +830,8 @@ run. Shared code (`src/goto-symex`) is unchanged.
 
 ### Next increment by the ranking
 
+-7. Ch9 after esbmc#12441: `checked_mul` and `checked_div` need a decision procedure for a symbolic 64-bit multiplication or division (solver cost, no frontend construct stops); the next unmeasured challenge by shape is Ch14 (`convert::num`) or Ch1 (transmutation).
+
 -4. Ch6 after esbmc#12374: ~~`align_offset`~~ (esbmc#12377), the `write_bytes` solver cost (6), the `dangling` pass crates (3 wrong verdicts: address equals the alignment), `read_unaligned` of a pointee that is not an integer.
 
 -6. Ch6 after esbmc#12414: the 3 `dangling` pass crates (esbmc#12408), then a pointer to several objects or a large object with a symbolic `write_bytes` count (the byte-loop fallback does not terminate).
@@ -799,6 +864,7 @@ run. Shared code (`src/goto-symex`) is unchanged.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12441 | `vrs/ch9-duration-harnesses` | this PR: Ch9 (`core::time::Duration`) measured with the native frontend (31 crates; 18 with the expected verdict under Bitwuzla, 15 under Z3, 13 time out under Bitwuzla and 16 under Z3, none rejected or wrong), `scripts/vrs/ch9_harnesses.py`. No frontend change, no fixture |
 | esbmc#12408 | `vrs/ch6-remeasure-dangling` | this PR: Ch6 re-measured on ESBMC master `6fe266acc9` (177 to 180 of 198 crates with the expected verdict, Bitwuzla and Z3 identical); the `dangling` harness asserts the contract (`!is_null`, `is_aligned`) instead of the implementation detail `addr == align_of`; the three wrong verdicts were a harness error, not a frontend bug. No frontend change, no fixture |
 | esbmc#12377 | `vrs/ptr-align-offset` | this PR: `align_offset` on raw pointers and `NonNull` (core's body; the `exact_div`, `unchecked_div`, `unchecked_rem` intrinsics and `BinOp::ShlUnchecked`/`ShrUnchecked` lowered with their preconditions asserted), `unchecked_shl`/`unchecked_shr` admitted in the crate. 8 fixtures (`unsafe_align_offset_*`, `unsafe_unchecked_sh*`): 684 of 684 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `fc1ed5ee8f`+, Z3 4.8.12); unit tests 973 of 973. Native oracle agrees on 7 of 8 (the eighth, `unsafe_align_offset_not_pow2_fail`, agrees on the panic and message; natively the location is core's `const_ptr.rs:1299`, ESBMC reports the call site); Kani not run (github.com is refused here, so `cargo kani setup` cannot download). Mutations: unchecked_rem as div flips 1, shifts swapped flips 1, `exact_div` as rem flips 2. The preconditions of the new intrinsics are not reachable from user code (core checks first), so no fixture pins them. esbmc#12380 filed: a loop on the overflow flag of a constant multiplication never terminates (core's `mod_inv`), which blocks `align_offset` with a nondeterministic alignment |
 | esbmc#12374 | `vrs/unsafe-drop-in-place` | this PR: `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's unsafe code, thin sized pointees: the pointee is read and written back through checked dereferences (null, dangling, bounds, alignment), then the drop glue shim runs. 7 `unsafe_drop_in_place_*` fixtures: 683 of 683 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `6fe266acc`+, LLVM 22 clang from the dependency download). Miri confirms the 4 UB `_fail` fixtures and the pass fixture as clean; the native oracle agrees on the pass and glue fixtures and cannot replay UB; Kani 0.68.0 agrees on all 6 (messages differ). Mutations: validity statements dropped flips 4, glue call dropped flips 2, admission removed flips 6. Coverage unmeasured |
