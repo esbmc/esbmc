@@ -1055,19 +1055,17 @@ expr2tc convertert::enum_bits(const rust_statementt &value) const
         byte,
         base,
         constant_int2tc(byte, BigInt(static_cast<uint64_t>(i - 1))));
-    result =
-      result
-        ? if2tc(
-            byte,
-            equality2tc(
-              tag,
-              constant(
-                kind(info.fields.data[0]),
-                info.discriminants.data[2 * (i - 1)],
-                info.discriminants.data[2 * (i - 1) + 1])),
-            bits,
-            result)
-        : bits;
+    result = result ? if2tc(
+                        byte,
+                        equality2tc(
+                          tag,
+                          constant(
+                            kind(info.fields.data[0]),
+                            info.discriminants.data[2 * (i - 1)],
+                            info.discriminants.data[2 * (i - 1) + 1])),
+                        bits,
+                        result)
+                    : bits;
   }
   return result;
 }
