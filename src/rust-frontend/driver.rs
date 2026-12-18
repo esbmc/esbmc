@@ -677,7 +677,8 @@ impl<'tcx> Types<'tcx> {
             info.fields.push(self.list.len() - 1);
             info.field_names.push(name);
             let discr = def.discriminant_for_variant(tcx, index);
-            info.discriminants.push(u64::try_from(discr.val).ok()?);
+            info.discriminants.push(discr.val as u64);
+            info.discriminants.push((discr.val >> 64) as u64);
         }
         Some(info)
     }
@@ -881,10 +882,13 @@ fn vec_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
             return false;
         };
         tcx.crate_name(adt.did().krate).as_str() == "alloc"
-            && matches!(
+            && (matches!(
                 tcx.item_name(adt.did()).as_str(),
-                "Vec" | "RawVec" | "RawVecInner" | "Global"
-            )
+                "Vec" | "RawVec" | "RawVecInner" | "Global" | "IntoIter"
+            ) || (tcx.item_name(adt.did()).as_str() == "DropGuard"
+                && tcx
+                    .def_path_str(adt.did())
+                    .starts_with("<std::vec::IntoIter<")))
     })
 }
 // From a `Box<T>` to the raw pointer it holds: `Box.0: Unique`,
@@ -1220,6 +1224,45 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             what,
             self.tcx.sess.source_map().span_to_diagnostic_string(span)
         ))
+    }
+    // The operator of an `AssertKind` constant.
+    fn assert_kind(&self, c: &ConstOperand<'tcx>) -> Option<&'static str> {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let bits = c
+            .const_
+            .eval(self.tcx, env, c.span)
+            .ok()?
+            .try_to_scalar_int()?;
+        let ty::Adt(def, _) = c.const_.ty().kind() else {
+            return None;
+        };
+        let (index, _) = def
+            .discriminants(self.tcx)
+            .find(|(_, d)| d.val == bits.to_bits(bits.size()))?;
+        match def.variant(index).name.as_str() {
+            "Eq" => Some("=="),
+            "Ne" => Some("!="),
+            _ => None,
+        }
+    }
+    // Whether a constant is `Option::None`.
+    fn none_constant(&self, c: &ConstOperand<'tcx>) -> bool {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let ty::Adt(def, _) = c.const_.ty().kind() else {
+            return false;
+        };
+        c.const_
+            .eval(self.tcx, env, c.span)
+            .ok()
+            .is_some_and(|value| {
+                self.tcx
+                    .try_destructure_mir_constant_for_user_output(value, c.const_.ty())
+                    .and_then(|parts| parts.variant)
+                    .is_some_and(|v| {
+                        self.tcx.is_lang_item(def.did(), LangItem::Option)
+                            && def.variant(v).name.as_str() == "None"
+                    })
+            })
     }
     // A `()` field of a union has no bytes in Rust but one in ESBMC's union, so
     // reading it gives `()`, writing it does nothing, and nothing else may name it.
@@ -2368,6 +2411,27 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 projection.extend(BOX_POINTER);
                 s.lhs = self.slot(id, projection);
                 s.op = Op::Cast;
+            }
+            // `Vec::into_iter` retypes the buffer's `NonNull<u8>` to `NonNull<T>`:
+            // the pointer inside is cast.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if {
+                    let from = o.ty(&self.body.local_decls, self.tcx);
+                    let nonnull = |t: Ty<'tcx>| {
+                        matches!(t.kind(), ty::Adt(def, _)
+                            if self.tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()))
+                            && thin_pointee(self.tcx, t).is_some()
+                    };
+                    nonnull(from) && nonnull(*to)
+                } =>
+            {
+                s.op = Op::Cast;
+                let (id, mut projection) = self.place(dst)?;
+                projection.push(Projection::Field(0));
+                s.dst = self.slot(id, projection);
+                let (id, mut projection) = self.operand_place(o)?;
+                projection.push(Projection::Field(0));
+                s.lhs = self.slot(id, projection);
             }
             // `Atomic::new` and `into_inner` transmute between a value and the
             // single-field structs wrapping it (`AtomicBool` stores a `u8`), a
@@ -3889,21 +3953,30 @@ fn lower<'tcx>(
                         t.target = target.as_usize();
                     }
                     ("core", "core::panicking::assert_failed", [kind, _, _, arguments], None) => {
-                        let (Operand::Move(p), Operand::Move(q)) = (&kind.node, &arguments.node)
-                        else {
-                            return ctx.fail(term.source_info.span, "panic message");
-                        };
-                        if !p.projection.is_empty() || !q.projection.is_empty() {
-                            return ctx.fail(term.source_info.span, "panic message");
-                        }
-                        let operator = match metadata[p.local.as_usize()].as_deref() {
-                            Some("Eq") => "==",
-                            Some("Ne") => "!=",
+                        let (operator, text) = match (&kind.node, &arguments.node) {
+                            (Operand::Move(p), Operand::Move(q))
+                                if p.projection.is_empty() && q.projection.is_empty() =>
+                            {
+                                let operator = match metadata[p.local.as_usize()].as_deref() {
+                                    Some("Eq") => "==",
+                                    Some("Ne") => "!=",
+                                    _ => return ctx.fail(term.source_info.span, "panic message"),
+                                };
+                                (operator, metadata[q.local.as_usize()].clone())
+                            }
+                            // core's optimised MIR keeps `AssertKind::Eq` and
+                            // `None` as constants.
+                            (Operand::Constant(k), Operand::Constant(a)) => {
+                                match (ctx.assert_kind(k), ctx.none_constant(a)) {
+                                    (Some(operator), true) => (operator, None),
+                                    _ => return ctx.fail(term.source_info.span, "panic message"),
+                                }
+                            }
                             _ => return ctx.fail(term.source_info.span, "panic message"),
                         };
                         t.op = Op::Panic;
                         message = format!("assertion `left {operator} right` failed");
-                        if let Some(text) = &metadata[q.local.as_usize()] {
+                        if let Some(text) = &text {
                             message = format!("{message}: {text}");
                         }
                     }
@@ -4176,6 +4249,17 @@ fn lower<'tcx>(
                         } else {
                             t.op = Op::Goto;
                         }
+                        t.target = target.as_usize();
+                    }
+                    // core's own `drop_in_place` of a pointee with no drop glue (a
+                    // `vec::IntoIter` dropping its remaining elements) does nothing.
+                    ("core", _, [_], Some(target))
+                        if tcx.item_name(id).as_str() == "drop_in_place"
+                            && fn_args.types().next().is_some_and(|pointee| {
+                                !pointee.needs_drop(tcx, ty::TypingEnv::fully_monomorphized())
+                            }) =>
+                    {
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
