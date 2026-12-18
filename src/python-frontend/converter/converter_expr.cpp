@@ -1969,19 +1969,14 @@ bool python_converter::is_call_bound_dict(const nlohmann::json &name)
 /// The value type of the dict that @p call returns: the callee's `dict[K, V]`
 /// annotation, else the one scalar or str value type recorded for the dict
 /// its return statement names. Empty when neither is known, and nullopt when
-/// @p call does not call a module-level function.
+/// @p call calls neither a module-level function nor a method that
+/// called_def finds. A method is typed by its annotation alone.
 std::optional<typet>
 python_converter::call_dict_value_type(const nlohmann::json &call)
 {
   if (call.value("_type", "") != "Call")
     return std::nullopt;
-  const nlohmann::json &func = call["func"];
-  if (func.value("_type", "") != "Name")
-    return std::nullopt;
-  const std::string name = func["id"].get<std::string>();
-
-  const nlohmann::json func_def =
-    json_utils::try_find_function((*ast_json)["body"], name);
+  const nlohmann::json func_def = called_def(call);
   if (func_def.empty())
     return std::nullopt;
   if (func_def.contains("returns") && !func_def["returns"].is_null())
@@ -1991,8 +1986,11 @@ python_converter::call_dict_value_type(const nlohmann::json &call)
     if (!annotated.is_nil() && !annotated.is_empty())
       return annotated;
   }
+  if (call["func"].value("_type", "") != "Name")
+    return std::nullopt;
 
   // A callee defined after this call has not been converted yet.
+  const std::string name = call["func"]["id"].get<std::string>();
   const std::string func_id = symbol_id(python_file(), "", name).to_string();
   if (!symbol_table_.find_symbol(func_id))
     return empty_typet();
@@ -2008,6 +2006,27 @@ python_converter::call_dict_value_type(const nlohmann::json &call)
   if (uniform == typet() || type_handler_.type_to_string(uniform).empty())
     return empty_typet();
   return uniform;
+}
+
+/// The def that @p call calls: a module-level function named by it, or the
+/// method of a receiver that fixes its class, a constructor call `C()` or the
+/// class `C` itself (#12357). Empty otherwise.
+nlohmann::json python_converter::called_def(const nlohmann::json &call) const
+{
+  const nlohmann::json &func = call["func"];
+  if (func.value("_type", "") == "Name")
+    return json_utils::try_find_function(
+      (*ast_json)["body"], func["id"].get<std::string>());
+  if (func.value("_type", "") != "Attribute")
+    return nlohmann::json();
+  const nlohmann::json &receiver = func["value"];
+  const nlohmann::json &cls =
+    receiver.value("_type", "") == "Call" ? receiver["func"] : receiver;
+  const nlohmann::json *def =
+    cls.value("_type", "") == "Name"
+      ? sole_method_def(cls["id"].get<std::string>(), func.value("attr", ""))
+      : nullptr;
+  return def ? *def : nlohmann::json();
 }
 
 std::optional<exprt> python_converter::try_dispatch_multidim_tuple_axes(

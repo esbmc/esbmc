@@ -1134,6 +1134,7 @@ private:
     codet &target_block);
 
   std::optional<typet> call_dict_value_type(const nlohmann::json &call);
+  nlohmann::json called_def(const nlohmann::json &call) const;
   typet param_list_dict_value_type(const std::string &list);
 
   bool is_call_bound_dict(const nlohmann::json &name);
