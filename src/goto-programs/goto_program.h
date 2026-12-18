@@ -121,6 +121,7 @@ public:
     {
       std::list<expr2tc> invariants;
       std::list<expr2tc> assigns_targets; // for frame rule enforcement
+      expr2tc decreases;                  // the loop's variant, if any
     };
     std::unique_ptr<loop_contract_datat> loop_contract_data;
 
@@ -569,6 +570,16 @@ public:
     {
       return loop_contract_data ? loop_contract_data->assigns_targets
                                 : std::list<expr2tc>{};
+    }
+
+    void set_loop_decreases(const expr2tc &variant)
+    {
+      assert(is_loop_invariant());
+      loop_contract_payload().decreases = variant;
+    }
+    expr2tc get_loop_decreases() const
+    {
+      return loop_contract_data ? loop_contract_data->decreases : expr2tc();
     }
 
     //! A globally unique number to identify a program location.

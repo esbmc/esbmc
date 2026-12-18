@@ -10,4 +10,4 @@ regression/esbmc-unix/partial_order_c11_trylock
 regression/esbmc-unix/partial_order_c11_trylock_fail
 regression/esbmc-unix/partial_order_reject_c11_deadlock
 regression/esbmc-unix/partial_order_reject_c11_recursive
-regression/esbmc-unix/partial_order_reject_c11_thread_arg
+regression/esbmc-unix/partial_order_c11_thread_arg_local

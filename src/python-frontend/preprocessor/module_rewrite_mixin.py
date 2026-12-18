@@ -493,7 +493,7 @@ class ModuleRewriteMixin:
     def _collect_param_subscripting_funcs(self, module_node):
         """Names that may index the first argument they are called with.
 
-        Covers defs whose body subscripts their first parameter, plus every
+        Covers defs whose body indexes their first parameter, plus every
         imported name, whose body this scan cannot see. Keyed on name alone, so
         a nested or rebound def of the same name counts too: over-refusing
         costs a clear error, under-refusing costs a verdict.
@@ -503,7 +503,7 @@ class ModuleRewriteMixin:
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 names.update(alias.asname or alias.name for alias in stmt.names)
             elif (isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.args.args
-                  and self.subscripts_name(stmt, stmt.args.args[0].arg)):
+                  and self.indexes_name(stmt, stmt.args.args[0].arg)):
                 names.add(stmt.name)
         return names
 
