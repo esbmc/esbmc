@@ -911,7 +911,7 @@ void python_math::handle_float_division(exprt &lhs, exprt &rhs, exprt &bin_expr)
 
   auto promote_to_float = [&](exprt &e) {
     const typet &t = e.type();
-    const bool is_integer = type_utils::is_integer_type(t);
+    const bool is_integer = is_bv_type(python_expr::scalar_probe_type(t));
 
     if (!is_integer)
       return;
@@ -967,7 +967,7 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
   typet &op_type = op.type();
 
   // Only promote if operand is an integer type
-  if (!(type_utils::is_integer_type(op_type)))
+  if (!is_bv_type(python_expr::scalar_probe_type(op_type)))
     return;
 
   // Handle constant integers
@@ -1423,7 +1423,8 @@ exprt python_math::handle_ldexp(
   const exprt &i,
   const nlohmann::json &element)
 {
-  if (!type_utils::is_integer_type(i.type()) && !i.type().is_bool())
+  const type2tc i_probe = python_expr::scalar_probe_type(i.type());
+  if (!is_bv_type(i_probe) && !is_bool_type(i_probe))
     return nil_exprt();
   // C's ldexp takes an int. Past 2200 every finite nonzero x has already
   // overflowed or underflowed (2^-1074 to 2^1024 spans 2098), so clamp.
