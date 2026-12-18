@@ -1832,11 +1832,22 @@ void convertert::union_aggregate(
 {
   const auto &info = mir.types.data[type];
   validate_slice(object.operands);
-  const size_t field = index(object.variant, info.fields.size);
-  if (object.operands.size != 1)
+  // `MaybeUninit<T>` is a struct holding only `value` (rustc's field 1);
+  // its `uninit` field (0) is a `()` that leaves the value unspecified.
+  const bool maybe_uninit = info.kind == rust_typet::struct_;
+  const size_t field =
+    maybe_uninit ? 0 : index(object.variant, info.fields.size);
+  if (object.operands.size != 1 || (maybe_uninit && object.variant > 1))
     invalid("union aggregate must write one field");
   const auto loc = location(object.line);
   const auto [member, member_kind] = operand(object.operands.data[0]);
+  if (maybe_uninit && object.variant == 0)
+  {
+    if (member_kind != rust_typet::unit)
+      invalid("aggregate field type mismatch");
+    body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
+    return;
+  }
   const size_t member_type = info.fields.data[field];
   if (member_kind != kind(member_type) || member->type != types[member_type])
     invalid("aggregate field type mismatch");
