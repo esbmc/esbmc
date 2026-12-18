@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --smt-during-symex
+^VERIFICATION FAILED$
+\A(?![\s\S]*does not support a global pointer)[\s\S]*\Z

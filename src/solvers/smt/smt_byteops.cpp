@@ -2,6 +2,27 @@
 #include <solvers/smt/smt_solver.h>
 #include <util/expr/type_byte_size.h>
 
+/* The pointer whose address byte @p data reads at a constant offset, or nil. */
+static expr2tc pointer_byte_source(
+  const byte_extract2t &data,
+  const expr2tc &source,
+  const expr2tc &offs,
+  unsigned src_width)
+{
+  const expr2tc &from = is_typecast2t(source)  ? to_typecast2t(source).from
+                        : is_bitcast2t(source) ? to_bitcast2t(source).from
+                                               : source;
+  if (
+    !is_pointer_type(from) || data.big_endian || !is_constant_int2t(offs) ||
+    data.type->get_width() != config.ansi_c.char_width ||
+    from->type->get_width() != src_width)
+    return expr2tc();
+  const BigInt &i = to_constant_int2t(offs).value;
+  if (i.is_negative() || i >= src_width / config.ansi_c.char_width)
+    return expr2tc();
+  return from;
+}
+
 smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
 {
   const byte_extract2t &data = to_byte_extract2t(expr);
@@ -19,10 +40,15 @@ smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
     return mk_smt_symbol("out_of_bounds_byte_extract", s);
   }
 
-  if (int_encoding)
-    return convert_byte_extract_int_mode(data, source, offs, src_width);
-  else
+  if (!int_encoding)
     return convert_byte_extract_bv_mode(data, source, offs, src_width);
+
+  if (
+    const expr2tc ptr = pointer_byte_source(data, source, offs, src_width);
+    !is_nil_expr(ptr))
+    return pointer_address_bytes_of(ptr, src_width)
+      .bytes[to_constant_int2t(offs).value.to_uint64()];
+  return convert_byte_extract_int_mode(data, source, offs, src_width);
 }
 
 /* Reading a whole object as another type of its width, as Kani's transmutes
@@ -37,6 +63,39 @@ static expr2tc whole_object_read(const byte_extract2t &data, unsigned src_width)
     data.type->get_width() != src_width)
     return expr2tc();
   return data.type == source->type ? source : bitcast2tc(data.type, source);
+}
+
+/* An address is an unbounded Int, so its bytes by div and mod are a nonlinear
+ * problem per byte, and an address outside [0, 2^width) does not read back
+ * from them. A pointer split into bytes gets fresh variables in [0, 256) with
+ * address == sum(byte_i * 256^i) instead: linear, and an address that is
+ * stored is one of the bit-vector range, as in bit-vector mode. Objects whose
+ * addresses are never stored stay unbounded. */
+const smt_solver_baset::pointer_address_bytest &
+smt_solver_baset::pointer_address_bytes_of(const expr2tc &ptr, unsigned width)
+{
+  smt_astt address = convert_ast(typecast2tc(get_uint_type(width), ptr));
+  pointer_address_bytest &entry = pointer_address_bytes[address];
+  if (!entry.bytes.empty())
+    return entry;
+
+  entry.level = ctx_level;
+  const BigInt byte_range = BigInt::power2(config.ansi_c.char_width);
+  smt_astt zero = mk_smt_int(BigInt(0));
+  smt_astt sum = nullptr;
+  BigInt scale = 1;
+  for (unsigned i = 0; i < width / config.ansi_c.char_width; i++)
+  {
+    smt_astt byte = mk_fresh(mk_int_sort(), "ptr_address_byte::", nullptr);
+    assert_ast(mk_le(zero, byte));
+    assert_ast(mk_lt(byte, mk_smt_int(byte_range)));
+    smt_astt term = mk_mul(byte, mk_smt_int(scale));
+    sum = sum ? mk_add(sum, term) : term;
+    scale = scale * byte_range;
+    entry.bytes.push_back(byte);
+  }
+  assert_ast(mk_eq(address, sum));
+  return entry;
 }
 
 smt_astt smt_solver_baset::convert_byte_extract_int_mode(
