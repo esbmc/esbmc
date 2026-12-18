@@ -216,30 +216,48 @@ bool is_global_address(const namespacet &ns, const expr2tc &e)
          is_partial_order_global(ns, to_symbol2t(obj).thename);
 }
 
-/// A shared global pointer, or a pointer field of a shared global struct.
+/// A shared global pointer, or a pointer element or field of a shared global.
 bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 {
-  expr2tc root = e;
-  while (is_member2t(root))
-    root = to_member2t(root).source_value;
+  const expr2tc root = root_of_part(e);
   return is_symbol2t(root) && is_pointer_type(e->type) &&
          is_partial_order_global(ns, to_symbol2t(root).thename);
 }
 
-/// The value \p value gives \p field when assigned to the whole of the
-/// object \p field is a part of.
-expr2tc field_value(const expr2tc &value, const expr2tc &field)
+/// The values \p value gives \p part when assigned to the whole of the
+/// object \p part is a part of: an array element takes every element's.
+std::vector<expr2tc> part_values(const expr2tc &value, const expr2tc &part)
 {
-  if (is_symbol2t(field))
-    return value;
-  const member2t &m = to_member2t(field);
-  const expr2tc whole = field_value(value, m.source_value);
-  const std::optional<unsigned int> n =
-    is_constant_struct2t(whole)
-      ? struct_union_get_component_number(whole->type, m.member)
-      : std::nullopt;
-  return n ? to_constant_struct2t(whole).datatype_members.at(*n)
-           : member2tc(field->type, whole, m.member);
+  if (is_symbol2t(part))
+    return {value};
+  std::vector<expr2tc> values;
+  if (is_index2t(part))
+  {
+    const index2t &i = to_index2t(part);
+    for (const expr2tc &whole : part_values(value, i.source_value))
+      if (is_constant_array2t(whole))
+        values.insert(
+          values.end(),
+          to_constant_array2t(whole).datatype_members.begin(),
+          to_constant_array2t(whole).datatype_members.end());
+      else if (is_constant_array_of2t(whole))
+        values.push_back(to_constant_array_of2t(whole).initializer);
+      else
+        values.push_back(index2tc(part->type, whole, i.index));
+    return values;
+  }
+  const member2t &m = to_member2t(part);
+  for (const expr2tc &whole : part_values(value, m.source_value))
+  {
+    const std::optional<unsigned int> n =
+      is_constant_struct2t(whole)
+        ? struct_union_get_component_number(whole->type, m.member)
+        : std::nullopt;
+    values.push_back(
+      n ? to_constant_struct2t(whole).datatype_members.at(*n)
+        : member2tc(part->type, whole, m.member));
+  }
+  return values;
 }
 
 /// Calls \p f on each assignment to a shared global pointer, initialisers
@@ -286,10 +304,9 @@ void each_pointer_assignment(
       else if (
         is_symbol2t(target) &&
         is_partial_order_global(ns, to_symbol2t(target).thename))
-        for (const expr2tc &field : partial_order_pointers_in(target))
-          f(partial_order_pointer_name(field),
-            field_value(value, field),
-            instruction.location);
+        for (const expr2tc &part : partial_order_pointers_in(target))
+          for (const expr2tc &v : part_values(value, part))
+            f(partial_order_pointer_name(part), v, instruction.location);
     }
 }
 
@@ -318,6 +335,96 @@ void each_thread_create(const goto_functionst &goto_functions, F f)
           "pthread_create")
         f(to_code_function_call2t(instruction.code));
 }
+
+/// The locals and parameters whose address may reach a thread argument. A
+/// function may copy the address through other locals or receive it through
+/// a parameter before passing it to pthread_create.
+class thread_arg_flowt
+{
+public:
+  thread_arg_flowt(const goto_functionst &goto_functions, const namespacet &ns)
+    : goto_functions(goto_functions), ns(ns)
+  {
+  }
+
+  std::set<irep_idt> locals()
+  {
+    each_thread_create(
+      goto_functions, [this](const code_function_call2t &call) {
+        reach(call.operands.back());
+      });
+    while (changed)
+    {
+      changed = false;
+      for (const auto &[name, fn] : goto_functions.function_map)
+        if (is_partial_order_user_function(name, fn))
+          for (const auto &instruction : fn.body.instructions)
+            follow(instruction);
+    }
+    return shared;
+  }
+
+private:
+  const goto_functionst &goto_functions;
+  const namespacet &ns;
+  std::set<irep_idt> shared;
+  /// Local pointers and parameters whose value may become a thread argument.
+  std::set<irep_idt> carriers;
+  bool changed = false;
+
+  void reach(const expr2tc &e)
+  {
+    const expr2tc local = shared_local_of(ns, e);
+    if (!is_nil_expr(local))
+    {
+      changed |= shared.insert(to_symbol2t(local).thename).second;
+      return;
+    }
+    if (is_address_of2t(e))
+    {
+      const expr2tc obj = root_of_part(to_address_of2t(e).ptr_obj);
+      if (is_dereference2t(obj))
+        reach(to_dereference2t(obj).value);
+      return;
+    }
+    if (is_symbol2t(e) && is_pointer_type(e->type))
+    {
+      const symbolt *symbol = ns.lookup(to_symbol2t(e).thename);
+      if (symbol && !symbol->static_lifetime)
+        changed |= carriers.insert(to_symbol2t(e).thename).second;
+      return;
+    }
+    e->foreach_operand([this](const expr2tc &op) { reach(op); });
+  }
+
+  void follow(const goto_programt::instructiont &instruction)
+  {
+    if (instruction.is_assign())
+    {
+      const code_assign2t &assign = to_code_assign2t(instruction.code);
+      const expr2tc root = root_of_part(assign.target);
+      if (is_symbol2t(root) && carriers.count(to_symbol2t(root).thename))
+        reach(assign.source);
+      return;
+    }
+    if (!instruction.is_function_call())
+      return;
+    const code_function_call2t &call =
+      to_code_function_call2t(instruction.code);
+    if (!is_symbol2t(call.function))
+      return;
+    const auto callee =
+      goto_functions.function_map.find(to_symbol2t(call.function).thename);
+    if (
+      callee == goto_functions.function_map.end() ||
+      !is_code_type(callee->second.type))
+      return;
+    const auto &params = to_code_type(callee->second.type).argument_names;
+    for (size_t i = 0; i < params.size() && i < call.operands.size(); i++)
+      if (carriers.count(params[i]))
+        reach(call.operands[i]);
+  }
+};
 
 class scope_checkt
 {
@@ -749,26 +856,28 @@ bool is_mutex_type(const type2tc &t)
 
 bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
 {
-  // A pointer field's value set is tracked by its name, which an element of
-  // an array does not have.
+  if (pointers && is_pointer_type(t))
+    return true;
   if (is_array_type(t))
-    return is_partial_order_type(to_array_type(t).subtype, locks);
+    return is_partial_order_type(to_array_type(t).subtype, locks, pointers);
   // The operational model's sync objects are ordered by LOCK and UNLOCK
   // events, not by their fields. In a global struct they are fields that
   // only the model writes, and a lock names its own object (#10990). A
-  // barrier is ordered by its fields, as a sem_t is.
-  if (is_struct_type(t))
+  // barrier is ordered by its fields, as a sem_t is. glibc's sem_t and
+  // pthread_barrier_t are unions, which the model reads as its own structs.
+  if (is_structure_type(t))
   {
-    const struct_type2t &s = to_struct_type(t);
-    const std::string name = s.name.as_string();
+    const std::string name = struct_union_name(t).as_string();
+    const std::vector<type2tc> members = struct_union_members(t);
     return (name.find("pthread_") == std::string::npos ||
             name.find("pthread_barrier_t") != std::string::npos) &&
            std::all_of(
-             s.members.begin(),
-             s.members.end(),
-             [locks, pointers](const type2tc &m) {
+             members.begin(),
+             members.end(),
+             // Pointer fields are tracked by struct member names only.
+             [locks,
+              pointers = pointers && is_struct_type(t)](const type2tc &m) {
                return is_partial_order_type(m, locks, pointers) ||
-                      (pointers && is_pointer_type(m)) ||
                       (locks && (is_mutex_type(m) ||
                                  (is_struct_type(m) &&
                                   to_struct_type(m).name.as_string().find(
@@ -788,6 +897,10 @@ std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object)
 {
   if (is_pointer_type(object->type))
     return {object};
+  // Value sets keep one entry for all of an array's elements.
+  if (is_array_type(object->type))
+    return partial_order_pointers_in(
+      index2tc(to_array_type(object->type).subtype, object, gen_ulong(0)));
   std::vector<expr2tc> pointers;
   if (!is_struct_type(object->type))
     return pointers;
@@ -805,6 +918,10 @@ irep_idt partial_order_pointer_name(const expr2tc &pointer)
 {
   if (is_symbol2t(pointer))
     return to_symbol2t(pointer).thename;
+  if (is_index2t(pointer))
+    return partial_order_pointer_name(to_index2t(pointer).source_value)
+             .as_string() +
+           "[]";
   const member2t &m = to_member2t(pointer);
   return partial_order_pointer_name(m.source_value).as_string() + "." +
          m.member.as_string();
@@ -830,13 +947,7 @@ std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns)
 {
-  std::set<irep_idt> locals;
-  each_thread_create(goto_functions, [&](const code_function_call2t &call) {
-    const expr2tc local = shared_local_of(ns, call.operands.back());
-    if (!is_nil_expr(local))
-      locals.insert(to_symbol2t(local).thename);
-  });
-  return locals;
+  return thread_arg_flowt(goto_functions, ns).locals();
 }
 
 bool partial_order_cancels(const goto_functionst &goto_functions)

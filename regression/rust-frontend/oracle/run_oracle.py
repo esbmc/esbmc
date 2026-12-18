@@ -77,6 +77,7 @@ KANI_UNWIND = {
     "generic_bound_fail": 10,
     "box_recursion_pass": 5,
     "string_from_pass": 8,
+    "str_from_utf8_pass": 12,
     "str_eq_fail": 7,
     "str_eq_symbolic_pass": 7,
     "box_dyn_pass": 4,

@@ -32,9 +32,9 @@ bool is_partial_order_user_function(
 /// as events. The operational model's own state is not one.
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name);
 
-/// The locals, other than parameters, whose address their function passes to
-/// pthread_create. Their accesses are events, named by the local, as a
-/// global's are.
+/// The locals and parameters whose address may reach a thread argument, also
+/// through local pointers and parameters. Their accesses are events, named by
+/// the local, as a global's are.
 std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
@@ -46,11 +46,11 @@ bool partial_order_cancels(const goto_functionst &goto_functions);
 /// model keeps and LOCK and UNLOCK events order.
 bool is_mutex_type(const type2tc &t);
 
-/// The types of the globals --partial-order handles: scalars, and arrays and
-/// structs of them. An array or a struct is one object; an assignment to an
-/// element or a field updates it. With \p locks, a struct's fields may also
-/// be mutexes, spinlocks, rwlocks or condition variables, and with
-/// \p pointers, pointers.
+/// The types of the globals --partial-order handles: scalars, and arrays,
+/// structs and unions of them. An array, a struct or a union is one object;
+/// an assignment to an element or a field updates it. With \p locks, a
+/// struct's fields may also be mutexes, spinlocks, rwlocks or condition
+/// variables, and with \p pointers, pointers.
 bool is_partial_order_type(
   const type2tc &t,
   bool locks = false,
@@ -62,11 +62,13 @@ bool is_partial_order_type(
 bool is_partial_order_global_type(const type2tc &t);
 
 /// The pointers \p object holds: itself if it is a pointer, else its pointer
-/// fields, those of its nested structs included, as members of it.
+/// fields and elements, those of its nested structs and arrays included, as
+/// members of it and as element 0 of each array, which stands for them all.
 std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object);
 
-/// The name of \p pointer, a global pointer or a pointer field of a global
-/// struct, by which symex tracks the values assigned to it.
+/// The name of \p pointer, a global pointer or a pointer field or element
+/// of a global, by which symex tracks the values assigned to it. All of an
+/// array's elements share one name, as they share one value set.
 irep_idt partial_order_pointer_name(const expr2tc &pointer);
 
 /// The values assigned to each shared global pointer, its initialiser

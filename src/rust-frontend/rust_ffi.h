@@ -189,7 +189,10 @@ enum class rust_opt : uint32_t
   // lhs, a one-byte enum whose tag is a niche of the one bool or u8 payload
   // of variant `variant`, as a u8: that payload, or rhs plus the variant's
   // index.
-  enum_bits = 94
+  enum_bits = 94,
+  // dst, an integer, is the float lhs truncated toward zero. The float must
+  // not be NaN or infinite and its truncation must fit dst. Asserted.
+  float_to_int_unchecked = 95
 };
 
 template <typename T>

@@ -1660,13 +1660,13 @@ class GeneratorMixin:
         return key_kw
 
     def _key_indexes_element(self, key_value):
-        """True when applying ``key_value`` subscripts the element it is given.
+        """True when applying ``key_value`` indexes the element it is given.
 
         A key bound by assignment rather than by a def reads as not indexing,
         so such a call is still lowered to a scan.
         """
         if isinstance(key_value, ast.Lambda):
-            return self.subscripts_name(key_value.body, key_value.args.args[0].arg)
+            return self.indexes_name(key_value.body, key_value.args.args[0].arg)
         return isinstance(key_value, ast.Name) and key_value.id in self._param_subscripting_funcs
 
     def _is_scan_supported(self, iterable_expr, key_value):
@@ -1675,7 +1675,8 @@ class GeneratorMixin:
         The scan copies the iterable with a full slice and applies the key to
         each element, and two shapes exceed what the frontend models: copying a
         dict view does not terminate at the default unwind, and an element the
-        key subscripts raises a spurious IndexError. Declining leaves
+        key indexes raises a spurious IndexError. A key reading a dict entry
+        by a string constant is scanned. Declining leaves
         reject_unfoldable_key to report the unsupported key, which beats a hang
         or a wrong verdict.
         """
