@@ -2266,16 +2266,17 @@ void convertert::compare_bytes(const rust_statementt &object)
     loc));
   body.push_back(code_ifthenelse2tc(
     notequal2tc(at(left), at(right)),
-    code_block2tc(std::vector<expr2tc>{
-      code_assign2tc(
-        result,
-        if2tc(
-          status,
-          lessthan2tc(at(left), at(right)),
-          constant_int2tc(status, BigInt(-1)),
-          gen_one(status)),
-        loc),
-      code_goto2tc(label + "_end", loc)}),
+    code_block2tc(
+      std::vector<expr2tc>{
+        code_assign2tc(
+          result,
+          if2tc(
+            status,
+            lessthan2tc(at(left), at(right)),
+            constant_int2tc(status, BigInt(-1)),
+            gen_one(status)),
+          loc),
+        code_goto2tc(label + "_end", loc)}),
     expr2tc(),
     loc));
   body.push_back(code_assign2tc(
