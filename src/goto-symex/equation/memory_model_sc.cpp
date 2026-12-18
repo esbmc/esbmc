@@ -1043,11 +1043,8 @@ bool memory_model_sct::is_barrier_object(const irep_idt &object) const
   if (!symbol)
     return false;
   const type2tc t = ns->follow(migrate_symbol_type(*symbol));
-  const std::string name =
-    is_struct_type(t)  ? to_struct_type(t).name.as_string()
-    : is_union_type(t) ? to_union_type(t).name.as_string()
-                       : "";
-  return name.find("pthread_barrier_t") != std::string::npos;
+  return is_structure_type(t) && struct_union_name(t).as_string().find(
+                                   "pthread_barrier_t") != std::string::npos;
 }
 
 /// Whether \p footprint names an _Atomic field or element of \p object.

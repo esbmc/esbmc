@@ -760,18 +760,16 @@ bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
   // pthread_barrier_t are unions, which the model reads as its own structs.
   if (is_structure_type(t))
   {
-    const bool is_struct = is_struct_type(t);
-    const std::string name = is_struct ? to_struct_type(t).name.as_string()
-                                       : to_union_type(t).name.as_string();
-    const std::vector<type2tc> &members =
-      is_struct ? to_struct_type(t).members : to_union_type(t).members;
+    const std::string name = struct_union_name(t).as_string();
+    const std::vector<type2tc> members = struct_union_members(t);
     return (name.find("pthread_") == std::string::npos ||
             name.find("pthread_barrier_t") != std::string::npos) &&
            std::all_of(
              members.begin(),
              members.end(),
              // Pointer fields are tracked by struct member names only.
-             [locks, pointers = pointers && is_struct](const type2tc &m) {
+             [locks,
+              pointers = pointers && is_struct_type(t)](const type2tc &m) {
                return is_partial_order_type(m, locks, pointers) ||
                       (pointers && is_pointer_type(m)) ||
                       (locks && (is_mutex_type(m) ||
