@@ -1429,9 +1429,10 @@ private:
     unsigned axis,
     const nlohmann::json &element);
 
-  // Returns (registering if absent) the __python_str_slice symbol:
+  // Returns (registering if absent) the __python_str_slice symbol, or
+  // __python_str_slice_cp when by_codepoint:
   //   char* __python_str_slice(const char*, long long, long long, long long)
-  const symbolt &get_str_slice_sym();
+  const symbolt &get_str_slice_sym(bool by_codepoint = false);
 
   exprt remove_function_calls_recursive(exprt &e, const nlohmann::json &node);
 
