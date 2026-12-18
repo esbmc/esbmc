@@ -779,7 +779,7 @@ public:
 
   /** --partial-order: the value thread \p tid ends with, as a hidden
    *  object that only that thread writes, so a join reads it as an event. */
-  static expr2tc end_value_object(unsigned int tid);
+  expr2tc end_value_object(unsigned int tid) const;
 
   /** --partial-order: write \p value, which the active thread ends with, as
    *  an event. */

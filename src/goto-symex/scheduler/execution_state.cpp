@@ -2250,10 +2250,10 @@ void execution_statet::cancel_point()
     cur_state->top().halted = true;
 }
 
-expr2tc execution_statet::end_value_object(unsigned int tid)
+expr2tc execution_statet::end_value_object(unsigned int tid) const
 {
-  return symbol2tc(
-    pointer_type2tc(get_empty_type()), "__ESBMC_po_end$" + std::to_string(tid));
+  return hidden_object(
+    "__ESBMC_po_end$" + std::to_string(tid), pointer_type2tc(get_empty_type()));
 }
 
 void execution_statet::record_end_value(const expr2tc &value)
