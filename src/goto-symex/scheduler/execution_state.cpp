@@ -1487,7 +1487,8 @@ static bool is_heap_object(const expr2tc &e)
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
 /// if \p object is not unknown, invalid, null, part of a shared global, a heap
-/// object or a function. The scope check admits only user functions.
+/// object, a string literal or a function. The scope check admits only user
+/// functions.
 /// Dereference turns an unknown or invalid entry into an invalid object, never
 /// a shared one; an extern pointer with no definition, as glibc's `stdin` is
 /// once its declaration conflicts with the operational model's, holds one.
@@ -1502,12 +1503,16 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   const object_descriptor2t &d = to_object_descriptor2t(object);
   if (is_null_object2t(d.object))
     return symbol2tc(type, "NULL");
+  // A string literal is read-only, so every thread sees the same characters.
+  const bool literal = is_constant_string2t(d.object);
   if (
-    !is_partial_order_event_symbol(d.object, ns, {}) &&
+    !literal && !is_partial_order_event_symbol(d.object, ns, {}) &&
     !is_heap_object(d.object) &&
     !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
-  const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
+  const expr2tc obj =
+    literal ? d.object
+            : symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
   if (
     is_constant_int2t(d.offset) && to_constant_int2t(d.offset).value.is_zero())
