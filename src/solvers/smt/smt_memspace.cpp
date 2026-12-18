@@ -814,6 +814,17 @@ smt_astt smt_solver_baset::init_pointer_obj(
   expr2tc no_wraparound = greaterthanequal2tc(end_sym, start_sym);
   assert_expr(no_wraparound);
 
+  /* A bit-vector address cannot leave [0, 2^width); an Int one can, and then
+   * storing a pointer as bytes no longer reads it back. */
+  if (int_encoding)
+  {
+    assert_expr(greaterthanequal2tc(start_sym, gen_zero(ptr_loc_type)));
+    assert_expr(lessthanequal2tc(
+      end_sym,
+      constant_int2tc(
+        ptr_loc_type, BigInt::power2m1(ptr_loc_type->get_width()))));
+  }
+
   /* On a 64-bit target 2^63 lies in the non-canonical gap between user and
    * kernel addresses, so no object of at most PTRDIFF_MAX bytes crosses it and
    * the addresses inside one convert to intptr_t without wrapping (#10918).
