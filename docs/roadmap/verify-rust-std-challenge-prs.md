@@ -978,6 +978,8 @@ Z3 up to 18 s, so the symbolic fixtures hold one property each.
 
 ### Next increment by the ranking
 
+-12. Ch7 after this PR (268 of 268, no frontend gap on x86_64): `AtomicPtr` `compare_exchange` and `fetch_*` (rejected); weak-memory orderings need threads. Next unmeasured by shape: Ch13 (`CStr`), then Ch1 (transmutation).
+
 -11. Ch11 after esbmc#12471 (134 of 138 Bitwuzla, 137 of 138 Z3): the five solver-cost crates (a multiplier-equivalence miter; a different specification or `--ir`-style encoding is a solver question, not a frontend one); `f16` and `f128` `to_int_unchecked`. Next unmeasured by shape: Ch1 (transmutation), Ch13 (`CStr`), Ch7 (atomics).
 
 -10. Ch14 after esbmc#12462: all 337 crates have the expected verdict; what is left is `f16`/`f128` (rejected) and a submission through the ESBMC `--binary` workflow. Next by shape: Ch1 (transmutation), unmeasured.
@@ -1082,11 +1084,96 @@ intrinsic. No C++ changed. `--goto-functions-only` for `u8` shows the widening t
 contracts live in `core::num` and run through the ESBMC workflow on
 goto-binaries, so these harnesses are evidence, not a submission.
 
+### Challenge 7 (atomic types): harnesses measured
+
+Measured 2026-12-18 on ESBMC master `5e0c303633` (version 8.9.0, built with the
+Rust frontend, LLVM 18), Rust `nightly-2026-05-01`, verify-rust-std
+`a53917f2dab`, Linux x86_64, `esbmc main.rs` (Bitwuzla 0.9.0) and
+`esbmc --z3 main.rs` (Z3 4.13.3), 4 jobs at a time, 120 s and a 6 GB
+address-space cap each. Challenge 7 is open. Chosen because it was unmeasured
+and the frontend already lowers single-threaded atomics and `from_ptr`.
+`scripts/vrs/ch7_harnesses.py` writes 268 crates; no code is copied from core.
+CBMC and Kani were not run, so "expected" is the challenge text's verdict.
+
+- Part 1: `from_ptr` on `AtomicBool`, the ten integer atomics (`u8` to `u64`,
+  `usize`, `i8` to `i64`, `isize`) and `AtomicPtr<T>` for pointees of size 0, 1,
+  2, 4 and 12. A pass crate passes a valid pointer, reads and writes through the
+  atomic and checks the pointee. A `_fail` crate passes a null, misaligned,
+  one-past-the-end or dangling pointer, and uses the result (`load`) or does not
+  (`_unused`: the precondition of `from_ptr` itself).
+- Part 2 and 3: `store`, `load`, `swap`, `fetch_add`, `fetch_sub`, `fetch_and`,
+  `fetch_nand`, `fetch_or`, `fetch_xor`, `fetch_max`, `fetch_min`,
+  `compare_exchange`, `compare_exchange_weak` on the ten integer types, and the
+  `AtomicBool` forms. The ordering is a nondeterministic choice among the
+  orderings the method accepts, so one crate reaches the `_relaxed`, `_acquire`,
+  `_release`, `_acqrel` and `_seqcst` intrinsics of Part 3. The result and the
+  final value are compared with plain arithmetic on the initial value
+  (`wrapping_add`, `&`, `max`, ...). The invalid orderings of `store`, `load`
+  and the failure ordering of `compare_exchange` are `_fail` crates (the ordering
+  is chosen nondeterministically among the invalid ones: rustc's
+  `invalid_atomic_ordering` lint rejects a literal one).
+
+| Group | Crates | Expected | Bitwuzla | Z3 | Time |
+|---|---|---|---|---|---|
+| `store`, `load`, `swap`, `fetch_*` (11 methods) over 10 integer types | 110 | SUCCESSFUL | 110 | 110 | at most 0.3 s |
+| `compare_exchange`, `compare_exchange_weak` over 10 integer types | 20 | SUCCESSFUL | 20 | 20 | at most 0.3 s |
+| `AtomicBool` `store`, `swap`, `fetch_and`, `fetch_nand`, `fetch_or`, `fetch_xor`, `fetch_not`, `compare_exchange` | 8 | SUCCESSFUL | 8 | 8 | at most 0.1 s |
+| `from_ptr` pass: 10 integer types, `AtomicBool`, `AtomicPtr<T>` over 5 pointees | 16 | SUCCESSFUL | 16 | 16 | at most 0.2 s |
+| invalid ordering: `store` (Acquire, AcqRel), `load` (Release, AcqRel), `compare_exchange` failure (Release, AcqRel) | 30 | FAILED | 30 | 30 | at most 0.2 s |
+| `from_ptr` null, one past the end, dangling, used and `_unused` (10 integer types; `AtomicBool` used only) | 63 | FAILED | 63 | 63 | at most 0.2 s |
+| `from_ptr` misaligned, used and `_unused` (the 8 integer types wider than a byte) | 16 | FAILED | 16 | 16 | at most 0.2 s |
+| `AtomicPtr::from_ptr` of a null pointer, 5 pointees | 5 | FAILED | 5 | 5 | at most 0.1 s |
+
+268 of 268 crates give the expected verdict under both solvers (100%); none
+gives the opposite verdict; none is rejected. Each failing crate reports the
+property one would expect: `dereference failure: NULL pointer`, `array bounds
+violated`, `accessed expired variable pointer`, `Incorrect alignment when
+accessing data object` (all inside `Atomic::<T>::from_ptr`, also for the
+`_unused` forms), and core's `there is no such thing as an acquire-release
+store` / `load` / `failure ordering` for the ordering crates.
+
+Mutations of the harnesses fail as they should, under both solvers: each of
+the five orderings is reachable in `swap` (an `assert!(o != Ordering::X)` fails
+for every `X`), as are the three of `load` and of `store`; changing the
+specification of `fetch_add`, `fetch_sub`, `fetch_nand`, `fetch_and`,
+`fetch_or`, `fetch_xor`, `fetch_max`, `fetch_min`, `swap`, `store`,
+`compare_exchange`, `compare_exchange_weak`, the `AtomicBool` `fetch_nand`,
+`fetch_xor` and `compare_exchange`, `from_ptr` and `AtomicPtr::from_ptr` makes
+each FAILED.
+
+Native check (pinned rustc against `oracle/esbmc.rs`): all 268 crates compile;
+each of the 154 pass crates runs 60 seeded inputs without a panic; each of the
+30 ordering crates panics with core's message on 20 of 20 seeded runs. The 84
+`from_ptr` `_fail` crates are undefined behaviour and do not panic natively
+(Miri and Kani not run).
+
+**Not covered, and why.** `AtomicU128` and `AtomicI128` (Part 1 lists their
+`from_ptr`): rustc's `x86_64-unknown-linux-gnu` has no
+`target_has_atomic = "128"`, so the types do not exist there; they would need a
+macOS arm64 run and admitting `integer_atomics` in the driver, which cannot be
+tested here and is not done. Data races and weaker-than-`SeqCst` behaviour
+(threads are rejected; Part 3's per-ordering intrinsics are all lowered as a
+sequentially consistent read and write), `AtomicPtr` `compare_exchange` and
+`fetch_*` (rejected, COVERAGE.md), `AtomicPtr::from_ptr` of a misaligned,
+dangling or out-of-bounds slot, a `from_ptr` pointee reached through
+`*mut T` of arbitrary address (the harness points at objects: an arbitrary
+integer address has no pointer to cast from), `fetch_update`, Kani's contracts
+as such. The `from_ptr` check is for the pointee's size, not for the lifetime
+`'a`.
+
+**What this PR changes.** The frontend: nothing. `COVERAGE.md`'s limitation
+for `AtomicU128`/`AtomicI128` now says they are unreachable on this target.
+
+**What a submission would need.** Challenge 7 is open and its contracts would
+live in `core::sync::atomic` and `core::intrinsics`, run through the ESBMC
+workflow on goto-binaries (`--binary`), not through the native frontend, so
+these harnesses are evidence, not a submission.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#TBD | `vrs/ch7-atomic-int128` | in progress (this PR): Ch7 (atomic types) measured with the native frontend (270 crates; 268 with the expected verdict under Bitwuzla and Z3, none wrong; the two `AtomicU128`/`AtomicI128` crates are rejected: `integer_atomics` is not an allowed feature), `scripts/vrs/ch7_harnesses.py`; 128-bit atomics next |
+| esbmc#12477 | `vrs/ch7-atomic-int128` | this PR: Ch7 (atomic types) measured with the native frontend (268 crates; 268 with the expected verdict under Bitwuzla and Z3, none wrong, none rejected), `scripts/vrs/ch7_harnesses.py`. No frontend change, no fixture; `AtomicU128`/`AtomicI128` do not exist on the x86_64 Linux target |
 | esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |
 | esbmc#12462 | `vrs/float-128bit-cast` | this PR: `as` between `f32`/`f64` and `i128`/`u128`, and `to_int_unchecked` to a 128-bit target, no longer rejected (Ch14: 318 to 337 of 337 crates with the expected verdict under Bitwuzla and Z3). 19 fixtures replace 2 `unsupported_*` ones: 781 of 781 `rust-frontend` fixtures pass under both solvers |
 | esbmc#12452 | `vrs/float-to-int-unchecked` | this PR: `f32`/`f64::to_int_unchecked` and the `float_to_int_unchecked` intrinsic in the crate's unsafe code (targets up to 64 bits), with NaN, infinity and an unrepresentable truncation asserted. 12 `unsafe_float_to_int_*` fixtures and `unsupported_float_to_int_unchecked_u128`: 756 of 756 `rust-frontend` fixtures pass under Bitwuzla 0.9.0; under `--z3` 755 of 756 within the 45 s fixture budget (`string_from_pass`, unrelated to this change, takes 75 s under Z3 on this 4-core container, verdict SUCCESSFUL). Miri confirms the 8 `_fail` fixtures as UB; the native oracle and Kani 0.68.0 agree on the 4 pass fixtures and Kani fails the 8 `_fail` fixtures at its own check (messages differ). Mutations: assertion dropped flips 8, closed lower bound flips 4, `<=` upper bound flips 1, admission removed flips all 12. Ch14 re-measured below: 318 of 337 crates. Coverage unmeasured |
