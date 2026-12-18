@@ -928,7 +928,16 @@ and `u8` pass fixtures FAILED and the `bounds` fixture SUCCESSFUL. Native
 and `dangling` fixtures are undefined behaviour with no native panic. Kani not
 run. Shared code (`src/goto-symex`) is unchanged.
 
+### Challenge 14 (convert::num): casts between floats and 128-bit integers
+
+In progress (this PR, `vrs/float-128bit-cast`). Ch14's 19 remaining crates
+(`float_F_u128`, `float_F_i128` and their `_no*_fail` forms) stop at the
+frontend's rejection of `as` between a float and a 128-bit integer and of
+`to_int_unchecked::<u128>`. Measurements follow in this section.
+
 ### Next increment by the ranking
+
+-10. Ch14 after esbmc#12452: float to 128-bit integer conversions (this PR).
 
 -9. Ch14 after esbmc#12452 (318 of 337): float to 128-bit integer conversions (19 crates; `as` between a float and a 128-bit integer is rejected for the same reason), then `f16` and `f128`. ~~`to_int_unchecked`~~ and ~~Bitwuzla for the NonZero crates~~ are done.
 
