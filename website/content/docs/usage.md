@@ -1617,6 +1617,72 @@ count is taken from the GOTO program as generated, before any later pass
 transforms it, so it includes loops in functions that are never called.
 `--statistics` cannot be combined with `--k-induction-parallel`.
 
+## Printing the intermediate representations
+
+Each stage of the pipeline can be printed. The `-only` form prints it and
+stops; the `-too` form prints it and then verifies the program as usual:
+
+| Stage | Print and stop | Print and verify |
+|---|---|---|
+| Clang parse tree | `--parse-tree-only` | `--parse-tree-too` |
+| Symbol table | `--symbol-table-only` | `--symbol-table-too` |
+| GOTO program | `--goto-functions-only` | `--goto-functions-too` |
+| SSA program after symbolic execution and slicing | `--program-only` | `--program-too` |
+| SMT formula | `--smt-formula-only` | `--smt-formula-too` |
+
+The SSA program lists one numbered constraint per step, each under the GOTO
+instruction number and source location it came from. Two options add to it:
+
+- `--ssa-sliced` also prints the steps the slicer removed.
+- `--ssa-symbol-table` prints the symbol table before the constraints.
+
+`--smt-model` prints the model the solver returns when it finds a violation,
+for the solvers that support it, as SMT-LIB `define-fun` lines.
+
+Three more views of the GOTO program print and stop:
+
+- `--dump-goto-cfg` writes the control-flow graph of every function to a
+  Graphviz file, `cfg_<function id>.dot`, in the current directory.
+- `--show-goto-value-sets` prints the points-to sets that the value-set
+  analysis computes at each GOTO instruction.
+- `--show-ileave-points` prints the instructions that access a global
+  variable, which are the points where threads can interleave.
+
+## Tracing symbolic execution and encoding
+
+These options print each step as it happens, so the output is large even for a
+small program:
+
+| Option | Prints |
+|---|---|
+| `--symex-trace` | each GOTO instruction as symbolic execution runs it |
+| `--show-symex-value-sets` | the same, each instruction preceded by the value sets that hold before it runs |
+| `--symex-ssa-trace` | each SSA step as symbolic execution creates it; a debug message of the `ssa` module, so it needs `--verbosity ssa:9` |
+| `--ssa-trace` | each SSA step as it is encoded |
+| `--ssa-smt-trace` | the SMT-LIB term encoded for each step |
+
+`--ssa-guards` adds each step's guard (`Guard: ...`) to the steps that
+`--ssa-trace` and `--symex-ssa-trace` print.
+
+A long solver call prints nothing until it returns. `--enable-keep-alive`
+prints `Solver is still solving... Total Time: Ns` every 60 seconds while the
+solver runs, and `--keep-alive-interval N` changes the period to `N` seconds.
+
+## Debugging ESBMC itself
+
+These options help when working on ESBMC rather than on the program under
+verification:
+
+| Option | Effect |
+|---|---|
+| `--double-assign-check` | after symbolic execution, check that no SSA name is assigned twice; a duplicate stops the run with an internal error |
+| `--check-guard-subsumption` | turn every branch decision that symbolic execution takes from the path guard into a claim (`path-guard subsumption decision holds`), so the solver checks it and a wrong decision fails with a trace |
+| `--abort-on-recursion` | call `abort()` when symbolic execution enters a recursive call, to stop there under a debugger |
+| `--break-at N` | raise a debugger trap when symbolic execution reaches GOTO instruction `N`, the number `--goto-functions-only` prints; on x86 and x86-64 outside Windows only, elsewhere ESBMC aborts with an error |
+| `--enable-core-dump` | allow a core dump on a crash; ESBMC otherwise sets the core size limit to 0 (not on Windows) |
+| `--memstats` | print `/proc/self/status` at the end of the run (Linux only) |
+| `--z3-debug` | with `--z3`, log every Z3 API call to `z3.log`, or to the file `--z3-debug-dump-file` names |
+
 ## When an option value swallows another option
 
 `boost::program_options` takes the next token as a value-taking option's value,
