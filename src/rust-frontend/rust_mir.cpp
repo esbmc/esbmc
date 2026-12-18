@@ -332,6 +332,27 @@ expr2tc cast(const type2tc &to, const expr2tc &from)
         typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_ZERO)))));
 }
 
+// Whether a float truncates to a value of the integer type `to`. NaN and the
+// infinities fail the ordered comparisons. The bounds are the open interval
+// (MIN - 1, 2^(w-1)) or (-1, 2^w), whose ends are exact floats except
+// MIN - 1 of a type wider than the significand; there the closed bound MIN is
+// the same set, as the next float below MIN is at least 2 below it.
+expr2tc float_fits(const expr2tc &from, const type2tc &to)
+{
+  const unsigned width = to->get_width();
+  const bool sign = is_signedbv_type(to);
+  const unsigned significand = to_floatbv_type(from->type).fraction + 1;
+  const BigInt min = sign ? -BigInt::power2(width - 1) : BigInt(0);
+  const BigInt limit = BigInt::power2(sign ? width - 1 : width);
+  const expr2tc below_limit =
+    lessthan2tc(from, float_constant(from->type, limit));
+  const bool exact = width <= significand || !sign;
+  return and2tc(
+    below_limit,
+    exact ? greaterthan2tc(from, float_constant(from->type, min - BigInt(1)))
+          : greaterthanequal2tc(from, float_constant(from->type, min)));
+}
+
 // MIR shifts by the amount modulo the width of the left operand; overflow
 // checks are separate Assert terminators.
 expr2tc
@@ -1569,6 +1590,8 @@ rust_opt wrapping(rust_opt op)
     return rust_opt::div;
   case rust_opt::unchecked_rem:
     return rust_opt::rem;
+  case rust_opt::float_to_int_unchecked:
+    return rust_opt::cast;
   case rust_opt::unchecked_shl:
     return rust_opt::shl;
   case rust_opt::unchecked_shr:
@@ -1711,6 +1734,15 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::unchecked_shr:
     unchecked_precondition(object);
     break;
+  case rust_opt::float_to_int_unchecked:
+  {
+    const expr2tc fits = float_fits(operand(object.lhs).first, dst->type);
+    auto check = loc;
+    check.comment("float_to_int_unchecked: NaN, infinity or out of range");
+    body.push_back(code_assert2tc(fits, check));
+    body.push_back(code_assume2tc(fits, loc));
+    break;
+  }
   // Only a u8 casts to char with `as`; core transmutes a u32 to char once it
   // has checked it, and an invalid char is undefined behaviour.
   case rust_opt::cast:

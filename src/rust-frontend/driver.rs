@@ -168,6 +168,7 @@ enum Op {
     CompareBytes = 92,
     UnionAggregate = 93,
     EnumBits = 94,
+    FloatToIntUnchecked = 95,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -3796,6 +3797,7 @@ fn lower<'tcx>(
                             | "unchecked_mul"
                             | "unchecked_shl"
                             | "unchecked_shr"
+                            | "to_int_unchecked"
                             | "add"
                             | "sub"
                             | "offset"
@@ -4420,6 +4422,19 @@ fn lower<'tcx>(
                                     _ => Op::UncheckedRem,
                                 };
                                 (op, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
+                            // `f32::to_int_unchecked` and `f64::to_int_unchecked`: the
+                            // lowering asserts that the value is finite and its
+                            // truncation fits. A 128-bit target is rejected, as for `as`.
+                            ("float_to_int_unchecked", [x])
+                                if x.node.ty(&body.local_decls, tcx).is_floating_point()
+                                    && destination.ty(&body.local_decls, tcx).ty.is_integral()
+                                    && !matches!(
+                                        destination.ty(&body.local_decls, tcx).ty.kind(),
+                                        ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
+                                    ) =>
+                            {
+                                (Op::FloatToIntUnchecked, ctx.operand(&x.node)?, unit)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
