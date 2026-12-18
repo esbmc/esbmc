@@ -462,6 +462,7 @@ private:
     const std::vector<expr2tc> &bytes,
     size_t &next) const;
   expr2tc transmute(const rust_statementt &value, size_t type) const;
+  expr2tc enum_bits(const rust_statementt &value) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
@@ -489,6 +490,7 @@ private:
   std::vector<expr2tc> add_allocation_arrays();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
+  expr2tc memset_function();
   void unmodelled(const rust_statementt &object, const char *what);
   void check_offset_bounds(
     bool in_bounds,
@@ -1011,6 +1013,63 @@ expr2tc convertert::transmute(const rust_statementt &value, size_t type) const
   return result;
 }
 
+// A niche-tagged enum read as its byte: the untagged variant's payload when it
+// is active, otherwise the base plus the active variant's index.
+expr2tc convertert::enum_bits(const rust_statementt &value) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &info = mir.types.data[source_type];
+  const auto [base, base_kind] = operand(value.rhs);
+  if (info.kind != rust_typet::enum_ || base_kind != rust_typet::u8)
+    invalid("enum bits of a non-enum");
+  const size_t untagged = index(value.variant + 1, info.fields.size);
+  const type2tc byte = unsignedbv_type2tc(8);
+  const expr2tc tag = member2tc(
+    types[info.fields.data[0]], source, text(info.field_names.data[0]));
+  expr2tc result;
+  for (size_t i = 1; i < info.fields.size; ++i)
+  {
+    const auto &payload = mir.types.data[info.fields.data[i]];
+    expr2tc bits;
+    if (i == untagged)
+    {
+      if (payload.fields.size == 0)
+        invalid("niche payload is missing");
+      const auto *field = std::find_if(
+        payload.fields.data,
+        payload.fields.data + payload.fields.size,
+        [&](size_t f) { return is_scalar(kind(f)) && !is_float(kind(f)); });
+      if (field == payload.fields.data + payload.fields.size)
+        invalid("niche payload is not a scalar");
+      const size_t at = field - payload.fields.data;
+      bits = typecast2tc(
+        byte,
+        member2tc(
+          types[*field],
+          member2tc(
+            types[info.fields.data[i]], source, text(info.field_names.data[i])),
+          text(payload.field_names.data[at])));
+    }
+    else
+      bits = add2tc(
+        byte,
+        base,
+        constant_int2tc(byte, BigInt(static_cast<uint64_t>(i - 1))));
+    result =
+      result
+        ? if2tc(
+            byte,
+            equality2tc(
+              tag,
+              constant(
+                kind(info.fields.data[0]), info.discriminants.data[i - 1])),
+            bits,
+            result)
+        : bits;
+  }
+  return result;
+}
+
 expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
@@ -1368,6 +1427,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::transmute:
     return {transmute(value, destination), this->kind(destination)};
+  case rust_opt::enum_bits:
+    return {enum_bits(value), rust_typet::u8};
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
   case rust_opt::dyn_upcast:
@@ -2385,13 +2446,19 @@ void convertert::write_bytes(const rust_statementt &object)
       bits,
       typecast2tc(bits, value),
       constant_int2tc(bits, (BigInt::power2(width) - 1) / 255)));
-  fill(
-    pointer,
-    pattern,
+  const auto loc = location(object.line);
+  const expr2tc bytes = mul2tc(
+    size_type2(),
     count,
-    place(object.operands.data[1]).first,
-    object.operands.data[1].value,
-    object.line);
+    constant_int2tc(size_type2(), type_byte_size(element)));
+  body.push_back(code_function_call2tc(
+    expr2tc(),
+    memset_function(),
+    std::vector<expr2tc>{
+      typecast2tc(pointer_type2tc(get_empty_type()), pointer),
+      typecast2tc(int_type2(), value),
+      bytes},
+    loc));
 }
 
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
@@ -2591,6 +2658,60 @@ void convertert::valid_range(const rust_statementt &object)
         code_expression2tc(dereference2tc(element, last), loc)}),
     expr2tc(),
     loc));
+}
+
+// `__ESBMC_memset` sets the range in one assignment when symex can; otherwise
+// it calls `__memset_impl`, which is this byte loop.
+expr2tc convertert::memset_function()
+{
+  const std::string id = "c:@F@__ESBMC_memset";
+  const std::string impl = "c:@F@__memset_impl";
+  const std::vector<type2tc> parameters{
+    pointer_type2tc(get_empty_type()), int_type2(), size_type2()};
+  const std::vector<irep_idt> names{
+    impl + "@ptr", impl + "@value", impl + "@n"};
+  const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
+  if (context.find_symbol(id))
+    return symbol2tc(type, id);
+
+  symbolt intrinsic;
+  intrinsic.id = id;
+  intrinsic.name = "__ESBMC_memset";
+  intrinsic.mode = "C";
+  intrinsic.module = "rust";
+  intrinsic.set_type(type);
+  context.move(intrinsic);
+
+  const auto declare_local = [&](const std::string &local, const type2tc &t) {
+    symbolt symbol;
+    symbol.id = local;
+    symbol.name = local;
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.lvalue = true;
+    symbol.is_parameter = local != impl + "@i";
+    symbol.set_type(t);
+    context.move(symbol);
+    return symbol2tc(t, local);
+  };
+  const expr2tc pointer = declare_local(names[0].as_string(), parameters[0]);
+  const expr2tc value = declare_local(names[1].as_string(), parameters[1]);
+  const expr2tc count = declare_local(names[2].as_string(), parameters[2]);
+  const expr2tc index = declare_local(impl + "@i", size_type2());
+  const type2tc byte = get_uint8_type();
+
+  auto caller = std::move(body);
+  body = {code_decl2tc(size_type2(), impl + "@i")};
+  fill(
+    typecast2tc(pointer_type2tc(byte), pointer),
+    typecast2tc(byte, value),
+    count,
+    index,
+    0,
+    0);
+  add_function_symbol(impl, type, code_block2tc(body));
+  body = std::move(caller);
+  return symbol2tc(type, id);
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

@@ -185,7 +185,11 @@ enum class rust_opt : uint32_t
   // valid to read, unless the count is zero.
   compare_bytes = 92,
   // dst, a union, with the one field operands[0] written as field variant.
-  union_aggregate = 93
+  union_aggregate = 93,
+  // lhs, a one-byte enum whose tag is a niche of the one bool or u8 payload
+  // of variant `variant`, as a u8: that payload, or rhs plus the variant's
+  // index.
+  enum_bits = 94
 };
 
 template <typename T>
