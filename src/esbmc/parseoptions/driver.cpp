@@ -195,6 +195,16 @@ static bool ts_strategy_conflicts(const cmdlinet &cmdline)
       log_error("--ts-pdr cannot be combined with --{}", bmc);
       return true;
     }
+
+  // The strategies read the equation without the solver that symex built.
+  for (const char *ts : {"ts-bmc", "ts-pdr", "ts-check", "ts-btor2"})
+    for (const char *probe :
+         {"smt-symex-guard", "smt-symex-assert", "smt-symex-assume"})
+      if (cmdline.isset(ts) && cmdline.isset(probe))
+      {
+        log_error("--{} cannot be combined with --{}", ts, probe);
+        return true;
+      }
   return false;
 }
 
