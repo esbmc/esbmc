@@ -2,6 +2,27 @@
 #include <solvers/smt/smt_solver.h>
 #include <util/expr/type_byte_size.h>
 
+/* The pointer whose address byte @p data reads at a constant offset, or nil. */
+static expr2tc pointer_byte_source(
+  const byte_extract2t &data,
+  const expr2tc &source,
+  const expr2tc &offs,
+  unsigned src_width)
+{
+  const expr2tc &from = is_typecast2t(source)  ? to_typecast2t(source).from
+                        : is_bitcast2t(source) ? to_bitcast2t(source).from
+                                               : source;
+  if (
+    !is_pointer_type(from) || data.big_endian || !is_constant_int2t(offs) ||
+    data.type->get_width() != config.ansi_c.char_width ||
+    from->type->get_width() != src_width)
+    return expr2tc();
+  const BigInt &i = to_constant_int2t(offs).value;
+  if (i.is_negative() || i >= src_width / config.ansi_c.char_width)
+    return expr2tc();
+  return from;
+}
+
 smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
 {
   const byte_extract2t &data = to_byte_extract2t(expr);
@@ -19,10 +40,15 @@ smt_astt smt_solver_baset::convert_byte_extract(const expr2tc &expr)
     return mk_smt_symbol("out_of_bounds_byte_extract", s);
   }
 
-  if (int_encoding)
-    return convert_byte_extract_int_mode(data, source, offs, src_width);
-  else
+  if (!int_encoding)
     return convert_byte_extract_bv_mode(data, source, offs, src_width);
+
+  if (
+    const expr2tc ptr = pointer_byte_source(data, source, offs, src_width);
+    !is_nil_expr(ptr))
+    return pointer_address_bytes_of(ptr, src_width)
+      .bytes[to_constant_int2t(offs).value.to_uint64()];
+  return convert_byte_extract_int_mode(data, source, offs, src_width);
 }
 
 /* Reading a whole object as another type of its width, as Kani's transmutes
@@ -82,18 +108,6 @@ smt_astt smt_solver_baset::convert_byte_extract_int_mode(
     const expr2tc whole = whole_object_read(data, src_width);
     !is_nil_expr(whole))
     return convert_ast(whole);
-
-  const expr2tc &from = is_typecast2t(source)  ? to_typecast2t(source).from
-                        : is_bitcast2t(source) ? to_bitcast2t(source).from
-                                               : source;
-  if (
-    is_pointer_type(from) && !data.big_endian && is_constant_int2t(offs) &&
-    data.type->get_width() == config.ansi_c.char_width &&
-    from->type->get_width() == src_width &&
-    to_constant_int2t(offs).value < src_width / config.ansi_c.char_width &&
-    !to_constant_int2t(offs).value.is_negative())
-    return pointer_address_bytes_of(from, src_width)
-      .bytes[to_constant_int2t(offs).value.to_uint64()];
 
   // A typecast would take an aggregate's value, which has none (#11014).
   if (is_structure_type(source) || is_array_type(source))
