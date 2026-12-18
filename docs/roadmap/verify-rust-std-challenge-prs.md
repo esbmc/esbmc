@@ -1082,10 +1082,22 @@ intrinsic. No C++ changed. `--goto-functions-only` for `u8` shows the widening t
 contracts live in `core::num` and run through the ESBMC workflow on
 goto-binaries, so these harnesses are evidence, not a submission.
 
+### Challenge 13 (`CStr`): first probe
+
+Probed 2026-12-18 on ESBMC master `490cc39b1`, Rust `nightly-2026-05-01`,
+verify-rust-std `a53917f2dab`, Linux x86_64. Chosen because the challenge allows
+bounded harnesses, lists 9 safe methods and 3 unsafe functions that are byte-slice code, and
+`core` already carries Kani harnesses for them (`library/core/src/ffi/c_str.rs`,
+`mod verify`). `CStr::from_bytes_with_nul(&[u8; 4])` on a nondeterministic array
+stops at `unsupported Rust local type` (`c_str.rs:416`): `&CStr` points to a
+struct whose only field is `[c_char]`. Status: in progress (this PR), a
+single-field slice newtype is given the slice's representation.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#TBD | `vrs/ch13-cstr-slice-newtype` | this PR (in progress): `&CStr` and single-field slice newtypes; Ch13 probe |
 | esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |
 | esbmc#12462 | `vrs/float-128bit-cast` | this PR: `as` between `f32`/`f64` and `i128`/`u128`, and `to_int_unchecked` to a 128-bit target, no longer rejected (Ch14: 318 to 337 of 337 crates with the expected verdict under Bitwuzla and Z3). 19 fixtures replace 2 `unsupported_*` ones: 781 of 781 `rust-frontend` fixtures pass under both solvers |
 | esbmc#12452 | `vrs/float-to-int-unchecked` | this PR: `f32`/`f64::to_int_unchecked` and the `float_to_int_unchecked` intrinsic in the crate's unsafe code (targets up to 64 bits), with NaN, infinity and an unrepresentable truncation asserted. 12 `unsafe_float_to_int_*` fixtures and `unsupported_float_to_int_unchecked_u128`: 756 of 756 `rust-frontend` fixtures pass under Bitwuzla 0.9.0; under `--z3` 755 of 756 within the 45 s fixture budget (`string_from_pass`, unrelated to this change, takes 75 s under Z3 on this 4-core container, verdict SUCCESSFUL). Miri confirms the 8 `_fail` fixtures as UB; the native oracle and Kani 0.68.0 agree on the 4 pass fixtures and Kani fails the 8 `_fail` fixtures at its own check (messages differ). Mutations: assertion dropped flips 8, closed lower bound flips 4, `<=` upper bound flips 1, admission removed flips all 12. Ch14 re-measured below: 318 of 337 crates. Coverage unmeasured |
