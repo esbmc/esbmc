@@ -1353,7 +1353,8 @@ exprt python_converter::listed_class_value(const nlohmann::json &node)
   if (classes.empty())
     return nil_exprt();
   const exprt index = get_expr(slice);
-  if (!type_utils::is_integer_type(index.type()))
+  const type2tc probe = python_expr::scalar_probe_type(index.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
     return nil_exprt();
 
   // An index out of range already raised IndexError where the subscript
