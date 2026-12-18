@@ -1688,6 +1688,11 @@ Bitwuzla's command line without the leading dashes, e.g.
 does not recognise is reported as a Bitwuzla error
 ([#8655](https://github.com/esbmc/esbmc/pull/8655)).
 
+`--z3-opt name=value` does the same for Z3's solver parameters, e.g.
+`--z3 --z3-opt relevancy=2`. It is applied after ESBMC's own defaults
+(`relevancy=0`, `model=true`, `proof=false`), so it can override them, and a
+parameter Z3 does not recognise is reported as a Z3 error.
+
 Floating-point arithmetic is encoded with the SMT floating-point theory
 (`fp.add`, `fp.lt`, …) on every backend that offers it — Bitwuzla, Z3, MathSAT,
 CVC4/CVC5 — and lowered to bit-vectors elsewhere. `--fp2bv` forces the

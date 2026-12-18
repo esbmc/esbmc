@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 4 function rust::main
+  assertion failed: p.align_offset\(2\) == 1
+^VERIFICATION FAILED$

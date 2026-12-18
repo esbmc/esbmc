@@ -170,8 +170,18 @@ enum class rust_opt : uint32_t
   // As swap_nonoverlapping, for `ptr::swap`: the pointees may overlap or be
   // the same place.
   swap_overlapping = 86,
+  // Division and remainder from the unchecked intrinsics, and exact_div: the
+  // divisor must not be zero, a signed MIN / -1 is undefined, and exact_div
+  // needs a zero remainder. Asserted.
+  exact_div = 87,
+  unchecked_div = 88,
+  unchecked_rem = 89,
+  // A shift from the unchecked intrinsics: the amount must be less than the
+  // width of lhs. Asserted.
+  unchecked_shl = 90,
+  unchecked_shr = 91,
   // dst, a union, with the one field operands[0] written as field variant.
-  union_aggregate = 87
+  union_aggregate = 93
 };
 
 template <typename T>

@@ -3573,13 +3573,18 @@ bool function_call_expr::is_set_method_call() const
   if (call_["func"]["_type"] != "Attribute")
     return false;
 
-  const std::string &method_name = function_id_.get_function();
-  if (
-    method_name != "add" && method_name != "discard" &&
-    method_name != "issubset" && method_name != "issuperset" &&
-    method_name != "isdisjoint" && method_name != "update" &&
-    method_name != "symmetric_difference" && method_name != "union" &&
-    method_name != "intersection" && method_name != "difference")
+  static const std::set<std::string> set_methods = {
+    "add",
+    "discard",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+    "update",
+    "symmetric_difference",
+    "union",
+    "intersection",
+    "difference"};
+  if (!set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3587,6 +3592,8 @@ bool function_call_expr::is_set_method_call() const
   // through get_object_list_symbol() would emit the set-construction IR as a
   // side-effect, and discriminators must stay pure.
   const auto &func_value = call_["func"]["value"];
+  if (func_value["_type"] == "Set")
+    return true;
   if (func_value["_type"] == "Call")
     return func_value["func"].contains("id") &&
            (func_value["func"]["id"] == "set" ||
@@ -3618,18 +3625,20 @@ exprt function_call_expr::handle_set_method() const
   // `set(xs).issuperset(...)` inside a loop would otherwise rebuild the set
   // (one push plus one containment scan per element) on every iteration
   // (#4805).
-  if (
-    method_name == "issubset" || method_name == "issuperset" ||
-    method_name == "isdisjoint")
+  static const std::set<std::string> relation_methods = {
+    "issubset", "issuperset", "isdisjoint"};
+  if (relation_methods.count(method_name))
   {
     const auto &receiver = call_["func"]["value"];
+    const bool is_set_literal = receiver["_type"] == "Set";
+    const std::string ctor =
+      receiver["_type"] == "Call" ? receiver["func"].value("id", "") : "";
     if (
-      receiver["_type"] == "Call" && receiver["func"].contains("id") &&
-      (receiver["func"]["id"] == "set" ||
-       receiver["func"]["id"] == "frozenset") &&
-      receiver["args"].size() == 1)
+      is_set_literal ||
+      ((ctor == "set" || ctor == "frozenset") && receiver["args"].size() == 1))
     {
-      exprt iterable = converter_.get_expr(receiver["args"][0]);
+      exprt iterable =
+        converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
       if (iterable.type() == type_handler_.get_list_type())
       {
         exprt other = converter_.get_expr(args[0]);

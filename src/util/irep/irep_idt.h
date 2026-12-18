@@ -17,12 +17,6 @@ public:
   {
   }
 
-  // this is safe for static objects
-  constexpr static irep_idt make_from_table_index(unsigned no)
-  {
-    return irep_idt(no);
-  }
-
   // this one is not safe for static objects
   irep_idt(const char *s) : no(get_string_pool()[s])
   {

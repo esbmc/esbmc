@@ -1057,9 +1057,8 @@ expr2tc tuple_handler::member_equality(
     migrate_expr(equality, m2);
     return m2;
   }
-  if (
-    lhs_is_any &&
-    (type_utils::is_integer_type(member.type()) || member.type().is_bool()))
+  const type2tc member_probe = python_expr::scalar_probe_type(member.type());
+  if (lhs_is_any && (is_bv_type(member_probe) || is_bool_type(member_probe)))
     return equality2tc(l2, typecast2tc(l2->type, m2));
   // Cross-type: a string is never == a non-string in Python.
   if (lhs_is_string != comp_is_string)
