@@ -36,6 +36,7 @@ CC_DIAGNOSTIC_POP()
 #include <util/lang/exception_specification.h>
 #include <util/expr/string_constant.h>
 #include <util/expr/symbolic_types.h>
+#include <clang-c-frontend/clang_c_base_layout.h>
 #include <util/symtab/base_subobject.h>
 
 clang_cpp_convertert::clang_cpp_convertert(
@@ -234,17 +235,7 @@ void clang_cpp_convertert::get_decl_name(
     if (name.empty())
     {
       // Anonymous constructor, generate a name based on the location
-      const clang::CXXConstructorDecl &cd =
-        static_cast<const clang::CXXConstructorDecl &>(nd);
-
-      locationt location_begin;
-      get_location_from_decl(cd, location_begin);
-      std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                       location_begin.function().as_string() +
-                                       "_" + location_begin.line().as_string() +
-                                       "_" +
-                                       location_begin.column().as_string();
-      name = "__anon_constructor_at_" + location_begin_str;
+      name = "__anon_constructor_at_" + get_decl_location_name(nd);
       std::replace(name.begin(), name.end(), '.', '_');
       // "id" will be derived from USR so break instead of return here
       break;
@@ -257,13 +248,7 @@ void clang_cpp_convertert::get_decl_name(
     // location since the DecompositionDecl is unnamed in the source.
     // Clang's USR generator does not handle DecompositionDecl, so derive
     // the id from the location too rather than falling through.
-    locationt location_begin;
-    get_location_from_decl(nd, location_begin);
-    std::string location_begin_str = location_begin.file().as_string() + "_" +
-                                     location_begin.function().as_string() +
-                                     "_" + location_begin.line().as_string() +
-                                     "_" + location_begin.column().as_string();
-    name = "__decomp_at_" + location_begin_str;
+    name = "__decomp_at_" + get_decl_location_name(nd);
     std::replace(name.begin(), name.end(), '.', '_');
     id = "c:@" + name;
     return;
@@ -2180,9 +2165,82 @@ exprt clang_cpp_convertert::base_dtor_this(
     return address_of_exprt(
       member_exprt(deref, comp, symbol_typet(base_sym->id)));
 
+  if (
+    derived_struct.is_struct() &&
+    to_struct_type(derived_struct).has_component(vbase_offset_name(base_id)))
+    return vbase_address(deref, base_id, symbol_typet(base_sym->id), true);
+
   exprt this_expr = symbol_exprt(this_id, this_ptr_type);
   this_expr.set("#derived_to_base", base_sym->id);
   return this_expr;
+}
+
+// The complete object's constructor stores the virtual base offsets, guarded by
+// the hidden `__is_complete` flag, before any base constructor runs.
+void clang_cpp_convertert::add_vbase_offset_wiring(
+  const clang::CXXConstructorDecl &cxxcd,
+  const code_typet &ctor_type,
+  exprt::operandst &initializers)
+{
+  if (!ctor_needs_is_complete_param(cxxcd) || cxxcd.isDelegatingConstructor())
+    return;
+
+  const symbolt *this_sym =
+    context.find_symbol(ctor_type.arguments().at(0).get("#identifier"));
+  const symbolt *complete_sym =
+    context.find_symbol(ctor_type.arguments().back().get("#identifier"));
+  assert(this_sym && complete_sym);
+
+  code_ifthenelset guard;
+  guard.cond() = symbol_expr(*complete_sym);
+  guard.then_case() = wire_vbase_offsets(symbol_expr(*this_sym));
+  // Base constructors run after the offsets are stored, and the vptr
+  // assignments after those.
+  guard.set("#base_ctor_call_guard", true);
+  initializers.push_back(guard);
+}
+
+// Store, in every "@vbaseoff@" component of the object `this_expr` addresses
+// and of each subobject nested in it, the distance from that subobject to the
+// object's own virtual base storage. Only the complete object's constructor
+// does this, before any base constructor runs, since a base constructor may
+// write through the shared base.
+code_blockt clang_cpp_convertert::wire_vbase_offsets(const exprt &this_expr)
+{
+  code_blockt wiring;
+  const dereference_exprt object(this_expr, this_expr.type());
+  const struct_typet &complete =
+    to_struct_type(ns.follow(this_expr.type().subtype()));
+  std::function<void(const typet &, const exprt &)> wire =
+    [&](const typet &type, const exprt &access) {
+      const typet followed = ns.follow(type);
+      if (!followed.is_struct())
+        return;
+      for (const auto &comp : to_struct_type(followed).components())
+      {
+        const std::string name = comp.get_name().as_string();
+        if (comp.get_bool("is_vbase_offset"))
+        {
+          const std::string id = name.substr(VBASE_OFFSET_PREFIX.size());
+          const typet &offset_type = comp.type();
+          const irep_idt storage = vbase_storage_name(id);
+          exprt storage_offset("pointer_offset", offset_type);
+          storage_offset.copy_to_operands(address_of_exprt(member_exprt(
+            object, storage, complete.get_component(storage).type())));
+          exprt own_offset("pointer_offset", offset_type);
+          own_offset.copy_to_operands(address_of_exprt(access));
+          wiring.copy_to_operands(code_assignt(
+            member_exprt(access, comp.get_name(), offset_type),
+            minus_exprt(storage_offset, own_offset)));
+        }
+        else if (
+          comp.get_bool("is_base_subobject") ||
+          comp.get_bool("is_vbase_storage"))
+          wire(comp.type(), member_exprt(access, comp.get_name(), comp.type()));
+      }
+    };
+  wire(this_expr.type().subtype(), object);
+  return wiring;
 }
 
 const symbolt *
@@ -2383,6 +2441,47 @@ private:
   }
 };
 } // namespace
+
+namespace
+{
+/// Finds a class with a polymorphic virtual base.
+class polymorphic_vbase_findert
+  : public clang::RecursiveASTVisitor<polymorphic_vbase_findert>
+{
+public:
+  bool found = false;
+
+  bool VisitCXXRecordDecl(clang::CXXRecordDecl *rd)
+  {
+    if (!rd->hasDefinition() || rd->isDependentType())
+      return true;
+    found = std::any_of(
+      rd->vbases_begin(),
+      rd->vbases_end(),
+      [](const clang::CXXBaseSpecifier &spec) {
+        const clang::CXXRecordDecl *vb = spec.getType()->getAsCXXRecordDecl();
+        return !vb || vb->isPolymorphic();
+      });
+    return !found;
+  }
+};
+} // namespace
+
+bool clang_cpp_convertert::uses_vbase_offsets()
+{
+  if (!vbase_offsets)
+  {
+    polymorphic_vbase_findert finder;
+    finder.TraverseDecl(ASTContext->getTranslationUnitDecl());
+    vbase_offsets = !finder.found;
+  }
+  return *vbase_offsets;
+}
+
+bool clang_cpp_convertert::flattens_virtual_bases(bool has_virtual_bases)
+{
+  return has_virtual_bases && !uses_vbase_offsets();
+}
 
 bool clang_cpp_convertert::user_code_uses_exceptions()
 {
@@ -2819,6 +2918,27 @@ bool clang_cpp_convertert::get_function_body(
                         ? to_code_block(to_code(new_expr.op0()))
                         : to_code_block(to_code(new_expr));
 
+  // Clang leaves the body of an implicit union copy/move assignment without
+  // the object-representation copy ([class.copy.assign]/12); CodeGen adds it.
+  if (const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd))
+    if (
+      md->isImplicit() && md->getParent()->isUnion() &&
+      (md->isCopyAssignmentOperator() || md->isMoveAssignmentOperator()))
+    {
+      const auto &args = ftype.arguments();
+      const typet &other_type = args.at(1).type();
+      exprt rhs = dereference_exprt(
+        symbol_exprt(args.at(1).cmt_identifier(), other_type),
+        other_type.subtype());
+      code_assignt copy(
+        dereference_exprt(
+          symbol_exprt(args.at(0).cmt_identifier(), args.at(0).type()),
+          args.at(0).type().subtype()),
+        rhs);
+      copy.location() = body.location();
+      body.operands().insert(body.operands().begin(), copy);
+    }
+
   // if it's a constructor, check for initializers
   if (fd.getKind() == clang::Decl::CXXConstructor)
   {
@@ -2840,6 +2960,8 @@ bool clang_cpp_convertert::get_function_body(
     symbolt *array_init_sym = nullptr; /* temp symbol for array init */
     /* track whether the temp symbol is up to date. */
     bool init_sym_uptodate = true;
+
+    add_vbase_offset_wiring(cxxcd, ftype, initializers);
 
     // Parse the initializers, if any
 
@@ -2887,17 +3009,18 @@ bool clang_cpp_convertert::get_function_body(
           ftype.arguments().at(0).get("#identifier"));
         initializer.base_ctor_derived(true);
         // Route the base ctor `this` structurally through the nested
-        // "@base@<id>" subobject (non-virtual bases). See #1866, #3894.
-        if (!init->isBaseVirtual())
+        // "@base@<id>" subobject, or through the "@vbase@<id>" storage of a
+        // virtual base. See #1866, #3894.
+        const clang::CXXRecordDecl *base_rd =
+          init->getBaseClass()->getAsCXXRecordDecl();
+        if (base_rd)
         {
-          const clang::CXXRecordDecl *base_rd =
-            init->getBaseClass()->getAsCXXRecordDecl();
-          if (base_rd)
-          {
-            std::string bn, bid;
-            get_decl_name(*base_rd, bn, bid);
-            initializer.set("#base_subobject", base_subobject_name(bid));
-          }
+          std::string bn, bid;
+          get_decl_name(*base_rd, bn, bid);
+          initializer.set(
+            "#base_subobject",
+            init->isBaseVirtual() ? vbase_storage_name(bid)
+                                  : base_subobject_name(bid));
         }
         if (get_expr(*init->getInit(), initializer))
           return true;
@@ -3955,6 +4078,7 @@ void clang_cpp_convertert::get_base_components_methods(
   const clang::CXXRecordDecl &cxxrd)
 {
   irept::subt &base_ids = type.add("bases").get_sub();
+  const bool flatten_virtual_bases = flattens_virtual_bases(has_virtual_bases);
   for (const auto &base : map)
   {
     std::string class_id = base.first;
@@ -3966,7 +4090,7 @@ void clang_cpp_convertert::get_base_components_methods(
 
     const struct_typet &base_type = to_struct_type(s->get_type());
 
-    if (has_virtual_bases)
+    if (flatten_virtual_bases)
     {
       // Legacy flattened layout. A shared virtual base must appear exactly
       // once in the most-derived object, which per-path nested subobjects
@@ -4003,7 +4127,7 @@ void clang_cpp_convertert::get_base_components_methods(
     }
   }
 
-  if (has_virtual_bases)
+  if (flatten_virtual_bases)
     return;
 
   // Nested base subobjects: one "@base@<class_id>" component per *direct*
@@ -4017,6 +4141,10 @@ void clang_cpp_convertert::get_base_components_methods(
   // docs/design/cpp-multiple-inheritance-subobjects.md.
   for (const clang::CXXBaseSpecifier &base_spec : cxxrd.bases())
   {
+    // A virtual base is stored once, by the vbase components added below.
+    if (base_spec.isVirtual())
+      continue;
+
     const clang::CXXRecordDecl *base_rd =
       base_spec.getType()->getAsCXXRecordDecl();
     if (!base_rd)
@@ -4039,20 +4167,57 @@ void clang_cpp_convertert::get_base_components_methods(
     if (!is_duplicate_component(base_comp, type))
       to_struct_type(type).components().push_back(base_comp);
   }
+
+  add_vbase_components(cxxrd, type);
+}
+
+// One storage component and one offset component per virtual base in the
+// closure, so a complete object holds each virtual base once.
+void clang_cpp_convertert::add_vbase_components(
+  const clang::CXXRecordDecl &cxxrd,
+  struct_union_typet &type)
+{
+  for (const clang::CXXBaseSpecifier &vbase_spec : cxxrd.vbases())
+  {
+    const clang::CXXRecordDecl *vbase_rd =
+      vbase_spec.getType()->getAsCXXRecordDecl();
+    if (!vbase_rd)
+      continue;
+
+    std::string vbase_name, vbase_id;
+    get_decl_name(*vbase_rd, vbase_name, vbase_id);
+    const symbolt *s = context.find_symbol(vbase_id);
+    if (!s)
+      continue;
+
+    struct_typet::componentt storage;
+    const std::string storage_name = vbase_storage_name(vbase_id);
+    storage.set_name(storage_name);
+    storage.set_base_name(storage_name);
+    storage.set_pretty_name(storage_name);
+    storage.type() = symbol_typet(s->id);
+    storage.set("from_base", true);
+    storage.set("is_vbase_storage", true);
+
+    struct_typet::componentt offset;
+    const std::string offset_name = vbase_offset_name(vbase_id);
+    offset.set_name(offset_name);
+    offset.set_base_name(offset_name);
+    offset.set_pretty_name(offset_name);
+    offset.type() = signed_size_type();
+    offset.set("from_base", true);
+    offset.set("is_vbase_offset", true);
+
+    to_struct_type(type).components().push_back(offset);
+    to_struct_type(type).components().push_back(storage);
+  }
 }
 
 bool clang_cpp_convertert::is_duplicate_component(
   const struct_typet::componentt &component,
   const struct_union_typet &type)
 {
-  const struct_typet &stype = to_struct_type(type);
-  const struct_typet::componentst &components = stype.components();
-  for (const auto &existing_component : components)
-  {
-    if (component.name() == existing_component.name())
-      return true;
-  }
-  return false;
+  return to_struct_type(type).has_component(component.name());
 }
 
 bool clang_cpp_convertert::is_duplicate_method(

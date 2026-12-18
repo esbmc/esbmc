@@ -289,6 +289,9 @@ STATIC_CAPABILITIES = {
     # whose solve genuinely takes minutes: the PR leg caps every test at 120s,
     # where such a test can only ever report a timeout.
     "long_timeout",
+    # The cvc5 backend is built in, for tests that select it with --cvc5. It is
+    # off on aarch64 Linux and macOS (scripts/build.sh).
+    "cvc5",
 }
 
 # Capabilities of the frontend itself, which the build system cannot answer:

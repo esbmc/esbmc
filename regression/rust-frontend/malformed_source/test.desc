@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+error: expected expression
+Rust compilation failed \(status 1\)
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -165,6 +165,7 @@ def _is_imported_model(module_name: str) -> bool:
         "threading",
         "queue",
         "torch",
+        "sklearn",
         "unittest",
         "sys",
         "subprocess",
@@ -352,6 +353,17 @@ def _collect_import_targets(
     return module_names, imported_elements
 
 
+def _refuse_sklearn_module_import(node: ast.Import | ast.ImportFrom, module_name: str) -> None:
+    """The scikit-learn model binds estimators imported by name from their
+    module, not the modules themselves."""
+    if _base_module_name(module_name) == "sklearn" and (isinstance(node, ast.Import)
+                                                        or module_name == "sklearn"):
+        _resolver_error("scikit-learn is supported only as \"from sklearn.<module> import "
+                        "<estimator>\", e.g. \"from sklearn.linear_model import "
+                        "LinearRegression\"")
+        sys.exit(3)
+
+
 def process_imports(node: ast.Import | ast.ImportFrom,
                     output_dir: str,
                     module_level: bool = False) -> None:
@@ -369,6 +381,7 @@ def process_imports(node: ast.Import | ast.ImportFrom,
     converter_target = module_names[0]
 
     for module_name in module_names:
+        _refuse_sklearn_module_import(node, module_name)
         if module_name not in module_imports:
             module_imports[module_name] = {'import_all': False, 'specific_names': set()}
 

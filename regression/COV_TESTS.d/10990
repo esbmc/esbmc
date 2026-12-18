@@ -1,8 +1,6 @@
 regression/esbmc-unix/partial_order_in_scope
 regression/esbmc-unix/partial_order_reject_address
-regression/esbmc-unix/partial_order_reject_cond
 regression/esbmc-unix/partial_order_reject_schedule
-regression/esbmc-unix/partial_order_reject_thread_arg
 regression/esbmc-unix/partial_order_reject_falsify
 regression/esbmc-unix/partial_order_events_order
 regression/esbmc-unix/partial_order_events_fresh_read
@@ -14,7 +12,6 @@ regression/esbmc-unix/partial_order_latest_write
 regression/esbmc-unix/partial_order_latest_write_fail
 regression/esbmc-unix/partial_order_no_later_write
 regression/esbmc-unix/partial_order_no_later_write_fail
-regression/esbmc-unix/partial_order_reject_verify_assume
 regression/esbmc-unix/partial_order_no_slice
 regression/esbmc-unix/partial_order_spawn
 regression/esbmc-unix/partial_order_spawn_fail
@@ -58,9 +55,8 @@ regression/esbmc-unix/partial_order_mutex_guarded
 regression/esbmc-unix/partial_order_mutex_guarded_fail
 regression/esbmc-unix/partial_order_mutex_pointer
 regression/esbmc-unix/partial_order_mutex_pointer_fail
-regression/esbmc-unix/partial_order_reject_local_mutex
+regression/esbmc-unix/partial_order_local_mutex
 regression/esbmc-unix/partial_order_events_lock
-regression/esbmc-unix/partial_order_reject_mutex_choice
 regression/esbmc-unix/partial_order_cond_wait
 regression/esbmc-unix/partial_order_cond_wait_fail
 regression/esbmc-unix/partial_order_events_cond
@@ -68,7 +64,7 @@ regression/esbmc-unix/partial_order_exit
 regression/esbmc-unix/partial_order_exit_fail
 regression/esbmc-unix/partial_order_exit_main
 regression/esbmc-unix/partial_order_exit_main_fail
-regression/esbmc-unix/partial_order_reject_cond_local_mutex
+regression/esbmc-unix/partial_order_cond_local_mutex
 regression/esbmc-unix/partial_order_really_atomic
 regression/esbmc-unix/partial_order_really_atomic_fail
 regression/esbmc-unix/partial_order_terminate
@@ -99,3 +95,6 @@ regression/esbmc-unix/partial_order_trace_lost_update
 regression/esbmc-unix/partial_order_trace_lost_update_fail
 regression/esbmc-unix/partial_order_witness
 regression/esbmc-unix/partial_order_witness_fail
+regression/esbmc-unix/partial_order_pointer_unknown
+regression/esbmc-unix/partial_order_pointer_unknown_fail
+regression/esbmc-unix/partial_order_pointer_unknown_read_fail

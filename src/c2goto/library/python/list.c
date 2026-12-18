@@ -158,20 +158,49 @@ size_t __ESBMC_list_size(const PyListObject *l)
   return l->size;
 }
 
-// ptr_free=1: payload has no pointer field, so we can reinterpret it as
-// uint64_t and use the 16/24/32-byte fast paths below. Pass 0 for opaque or
-// pointer-bearing structs — writing through a uint64_t lvalue would lose the
-// pointer object under ESBMC's byte-encoding. ptr_free=2: the payload is one
+// ptr_free=1: payload has no pointer field. Pass 0 for opaque or
+// pointer-bearing structs. Both take the word-wise 16/24/32-byte paths below:
+// memcpy's byte copy cannot rebuild a pointer field, such as the list in a
+// tuple nested in a tuple (#10234). ptr_free=2: the payload is one
 // pointer (a nested list or an object reference), copied as a pointer so the
 // element still names its object; an 8-byte integer copy would rebuild it
 // from bytes and every later read through it would range over all objects.
 // ptr_free=3: a struct whose every field is a pointer, copied pointer-wise.
+// ptr_free=4, 5 (--ir only): a 16-byte struct of a pointer and an integer word,
+// in that order (4) or the reverse (5), copied as a typed cell.
 // The storage of a pointer payload. A struct, not a bare `void *`, so the cell
 // is an object of its own kind and a SAME-OBJECT test between two cells folds.
 struct __ESBMC_pointer_cell
 {
   void *ptr;
 };
+
+struct __ESBMC_pointer_int_cell
+{
+  void *ptr;
+  int64_t value;
+};
+
+struct __ESBMC_int_pointer_cell
+{
+  int64_t value;
+  void *ptr;
+};
+
+static inline void *__ESBMC_copy_pointer_pair(const void *value, int ptr_free)
+{
+  if (ptr_free == 4)
+  {
+    struct __ESBMC_pointer_int_cell *cell =
+      __ESBMC_alloca(sizeof(struct __ESBMC_pointer_int_cell));
+    *cell = *(const struct __ESBMC_pointer_int_cell *)value;
+    return cell;
+  }
+  struct __ESBMC_int_pointer_cell *cell =
+    __ESBMC_alloca(sizeof(struct __ESBMC_int_pointer_cell));
+  *cell = *(const struct __ESBMC_int_pointer_cell *)value;
+  return cell;
+}
 
 static inline void *__ESBMC_copy_value(
   const void *value,
@@ -219,6 +248,9 @@ static inline void *__ESBMC_copy_value(
     return cell;
   }
 
+  if ((ptr_free | 1) == 5 && size == 16)
+    return __ESBMC_copy_pointer_pair(value, ptr_free);
+
   void *copied = __ESBMC_alloca(size);
 
   // Branch-free 8-byte-aligned fast paths for the common small sizes. These
@@ -238,13 +270,13 @@ static inline void *__ESBMC_copy_value(
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
   }
-  else if (ptr_free == 1 && size == 24)
+  else if (ptr_free != 3 && size == 24)
   {
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];
     ((uint64_t *)copied)[2] = ((const uint64_t *)value)[2];
   }
-  else if (ptr_free == 1 && size == 32)
+  else if (ptr_free != 3 && size == 32)
   {
     ((uint64_t *)copied)[0] = ((const uint64_t *)value)[0];
     ((uint64_t *)copied)[1] = ((const uint64_t *)value)[1];

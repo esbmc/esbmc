@@ -46,8 +46,6 @@ public:
     return !find(f_subtype).is_nil();
   }
 
-  void move_to_subtypes(typet &type); // destroys expr
-
   const locationt &location() const
   {
     return (const locationt &)find(f_location);

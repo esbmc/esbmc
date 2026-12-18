@@ -173,9 +173,14 @@ const struct group_opt_templ all_cmd_options[] = {
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "class"),
      "Check the assertions a CBMC goto-binary tags with this property class "
-     "(reachability_check or cover, repeatable) and report them apart from "
-     "the verdict, as reachable or satisfiable or not. Implies "
+     "(reachability_check, cover or panic, repeatable) and report them apart "
+     "from the verdict, as reachable or satisfiable or not. Implies "
      "--multi-property"},
+    {"should-panic",
+     NULL,
+     "Verify a Kani #[kani::should_panic] harness: SUCCESSFUL only if an "
+     "assertion of property class panic fails and no other assertion does. "
+     "Implies --report-property-class panic"},
     {"dont-care-about-missing-extensions",
      NULL,
      "Don't crash on unsupported extensions"},
@@ -360,10 +365,7 @@ const struct group_opt_templ all_cmd_options[] = {
      "Model inter-contract function calls within a bounded system"},
     {"reentry-check",
      NULL,
-     "Detect reentrancy behavior during contract execution"},
-    {"negating-property",
-     boost::program_options::value<std::string>()->value_name("fname"),
-     "Convert the assert(cond) to assert(!cond)"}}},
+     "Detect reentrancy behavior during contract execution"}}},
 #endif
   {"Architecture",
    {
@@ -576,6 +578,11 @@ const struct group_opt_templ all_cmd_options[] = {
      NULL,
      "Treat a function-pointer call with no compatible target as unreachable "
      "rather than assuming an external definition may supply one"},
+    {"havoc-undefined-functions",
+     NULL,
+     "Write a nondeterministic value to each non-const object a call to a "
+     "function with no body may reach through its pointer arguments; by "
+     "default such a call writes no memory"},
     {"no-slice", NULL, "Do not remove unused equations"},
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),
@@ -786,6 +793,10 @@ const struct group_opt_templ all_cmd_options[] = {
    {{"list-solvers", NULL, "List available solvers and exit"},
     {"boolector", NULL, "Use Boolector"},
     {"z3", NULL, "Use Z3"},
+    {"z3-opt",
+     boost::program_options::value<std::vector<std::string>>()->value_name(
+       "name=value"),
+     "Set a Z3 solver parameter, e.g. relevancy=2 (repeatable)"},
     {"z3-debug", NULL, "Extracts Z3 dump and SMT2 formula"},
     {"z3-debug-dump-file",
      boost::program_options::value<std::string>()->value_name("z3.log"),
@@ -1209,6 +1220,9 @@ const struct group_opt_templ all_cmd_options[] = {
      {"cov-report-json",
       NULL,
       "Output coverage report as JSON file (cov-report.json)"},
+     {"negating-property",
+      boost::program_options::value<std::string>()->value_name("fname"),
+      "Convert the assert(cond) to assert(!cond)"},
    }},
   {"Miscellaneous options",
    {{"memlimit",
@@ -1238,8 +1252,12 @@ const struct group_opt_templ all_cmd_options[] = {
      "variable of its own, so that writing a field does not copy the struct"},
     {"field-sensitive-ssa",
      NULL,
-     "Experimental: give each field of a local struct whose address is never "
-     "taken its own SSA name in symex (single-threaded programs only)"},
+     "Give each field of a struct object that pointers reach only as a whole "
+     "or through one member its own SSA name in symex (single-threaded "
+     "programs only; on by default)"},
+    {"no-field-sensitive-ssa",
+     NULL,
+     "Keep every struct object a single SSA variable in symex"},
     {"gcse",
      NULL,
      "Adds intermediate variables to precompute common sub-expressions between "

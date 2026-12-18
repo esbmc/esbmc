@@ -1,0 +1,9 @@
+CORE
+main.c
+--ir-ieee --z3 --multi-property
+^  FAILED .* line +22  overflow$
+^  FAILED .* line +23  rounding$
+^  FAILED .* line +24  directed rounding$
+^  FAILED .* line +25  inf - inf$
+^  FAILED .* line +26  narrowing overflow$
+^VERIFICATION FAILED$

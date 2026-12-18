@@ -390,3 +390,25 @@ SCENARIO(
     }
   }
 }
+
+// #12188: 0 times a one-digit negative number was a negative zero, which
+// compares less than 0, so an interval [0 * -1, 0 * -1] excluded 0.
+TEST_CASE("zero times a negative number is zero", "[core][big-int][bigint]")
+{
+  const BigInt negatives[] = {
+    BigInt(-1), BigInt(-7), BigInt("-123456789012345678901234567890")};
+  for (const BigInt &y : negatives)
+  {
+    BigInt x(0);
+    x *= y;
+    REQUIRE(x.is_zero());
+    REQUIRE(x.is_positive());
+    REQUIRE(x.compare(0) == 0);
+    REQUIRE((BigInt(0) * y).compare(BigInt(0)) == 0);
+  }
+
+  BigInt z(0);
+  z *= BigInt::llong_t(-5);
+  REQUIRE(z.is_positive());
+  REQUIRE(z.compare(0) == 0);
+}

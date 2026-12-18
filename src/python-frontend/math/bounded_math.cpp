@@ -1,5 +1,6 @@
 #include <python-frontend/math/bounded_math.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
@@ -194,11 +195,12 @@ std::optional<double> literal_double(const exprt &e)
   const exprt &x = e;
   if (!x.is_constant())
     return std::nullopt;
-  if (x.type().is_floatbv())
+  const type2tc type = migrate_type(x.type());
+  if (is_floatbv_type(type))
     return ieee_floatt(to_constant_expr(x)).to_double();
   BigInt value;
   if (
-    (x.type().is_signedbv() || x.type().is_unsignedbv()) &&
+    (is_signedbv_type(type) || is_unsignedbv_type(type)) &&
     !to_integer(x, value))
     return value.to_int64();
   return std::nullopt;
@@ -832,9 +834,10 @@ static std::optional<double> constant_value(const exprt &x)
 {
   if (!x.is_constant())
     return std::nullopt;
-  if (x.type().is_floatbv())
+  const type2tc type = python_expr::scalar_probe_type(x.type());
+  if (is_floatbv_type(type))
     return ieee_floatt(to_constant_expr(x)).to_double();
-  if (x.type().is_signedbv() || x.type().is_unsignedbv())
+  if (is_signedbv_type(type) || is_unsignedbv_type(type))
   {
     BigInt value;
     if (!to_integer(x, value))

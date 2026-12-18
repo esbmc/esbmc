@@ -814,11 +814,6 @@ public:
   {
     block_assertions = true;
   }
-
-  void clear_block_assertions(void)
-  {
-    block_assertions = false;
-  }
 };
 
 #endif

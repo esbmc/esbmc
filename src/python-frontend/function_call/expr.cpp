@@ -3573,13 +3573,18 @@ bool function_call_expr::is_set_method_call() const
   if (call_["func"]["_type"] != "Attribute")
     return false;
 
-  const std::string &method_name = function_id_.get_function();
-  if (
-    method_name != "add" && method_name != "discard" &&
-    method_name != "issubset" && method_name != "issuperset" &&
-    method_name != "isdisjoint" && method_name != "update" &&
-    method_name != "symmetric_difference" && method_name != "union" &&
-    method_name != "intersection" && method_name != "difference")
+  static const std::set<std::string> set_methods = {
+    "add",
+    "discard",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+    "update",
+    "symmetric_difference",
+    "union",
+    "intersection",
+    "difference"};
+  if (!set_methods.count(function_id_.get_function()))
     return false;
 
   // set()/frozenset() constructor receivers (e.g. set(x).issuperset(y)) are
@@ -3587,6 +3592,8 @@ bool function_call_expr::is_set_method_call() const
   // through get_object_list_symbol() would emit the set-construction IR as a
   // side-effect, and discriminators must stay pure.
   const auto &func_value = call_["func"]["value"];
+  if (func_value["_type"] == "Set")
+    return true;
   if (func_value["_type"] == "Call")
     return func_value["func"].contains("id") &&
            (func_value["func"]["id"] == "set" ||
@@ -3618,18 +3625,20 @@ exprt function_call_expr::handle_set_method() const
   // `set(xs).issuperset(...)` inside a loop would otherwise rebuild the set
   // (one push plus one containment scan per element) on every iteration
   // (#4805).
-  if (
-    method_name == "issubset" || method_name == "issuperset" ||
-    method_name == "isdisjoint")
+  static const std::set<std::string> relation_methods = {
+    "issubset", "issuperset", "isdisjoint"};
+  if (relation_methods.count(method_name))
   {
     const auto &receiver = call_["func"]["value"];
+    const bool is_set_literal = receiver["_type"] == "Set";
+    const std::string ctor =
+      receiver["_type"] == "Call" ? receiver["func"].value("id", "") : "";
     if (
-      receiver["_type"] == "Call" && receiver["func"].contains("id") &&
-      (receiver["func"]["id"] == "set" ||
-       receiver["func"]["id"] == "frozenset") &&
-      receiver["args"].size() == 1)
+      is_set_literal ||
+      ((ctor == "set" || ctor == "frozenset") && receiver["args"].size() == 1))
     {
-      exprt iterable = converter_.get_expr(receiver["args"][0]);
+      exprt iterable =
+        converter_.get_expr(is_set_literal ? receiver : receiver["args"][0]);
       if (iterable.type() == type_handler_.get_list_type())
       {
         exprt other = converter_.get_expr(args[0]);
@@ -5119,6 +5128,9 @@ function_call_expr::bounded_binary_math_call(const std::string &function)
 
 static std::string math_function_name(const std::string &raw_func_name)
 {
+  // Kept apart from math.remainder, whose model checks its arguments first.
+  if (raw_func_name == "__ESBMC_remainder")
+    return raw_func_name;
   return raw_func_name.rfind("__ESBMC_", 0) == 0 ? raw_func_name.substr(8)
                                                  : raw_func_name;
 }
@@ -6727,7 +6739,8 @@ bool function_call_expr::eval_const_int(const exprt &e, BigInt &out) const
     (e.type().is_signedbv() || e.type().is_unsignedbv() || e.is_boolean()))
   {
     out = binary2integer(
-      to_constant_expr(e).value().c_str(), e.type().is_signedbv());
+      to_constant_expr(e).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(e.type())));
     return true;
   }
   if (e.is_symbol())
@@ -6775,7 +6788,8 @@ bool function_call_expr::eval_const_str(const exprt &e, std::string &out) const
     if (!c.is_constant())
       return false;
     BigInt v = binary2integer(
-      to_constant_expr(c).value().c_str(), c.type().is_signedbv());
+      to_constant_expr(c).value().c_str(),
+      is_signedbv_type(python_expr::scalar_probe_type(c.type())));
     if (v == 0)
       break;
     out.push_back(static_cast<char>(v.to_int64()));
@@ -8446,6 +8460,9 @@ size_t function_call_expr::bind_call_receiver(
   }
   else if (function_type_ == FunctionType::InstanceMethod)
   {
+    converter_.reject_model_private_name(
+      func_symbol->name.as_string(),
+      func_symbol->location.get_file().as_string());
     if (obj_symbol)
     {
       call.arguments().push_back(bind_instance_receiver_symbol(*obj_symbol));
@@ -8675,7 +8692,6 @@ exprt function_call_expr::int_power_of_two_argument(
     node["left"]["value"].get<long long>() != 2 ||
     node["right"].value("_type", "") != "Name" ||
     config.ansi_c.double_width != 64 ||
-    config.options.get_bool_option("int-encoding") ||
     !converter_.can_emit_runtime_guard())
     return arg;
 
@@ -10046,6 +10062,11 @@ bool function_call_expr::argument_matches_parameter(
   // one would reinterpret a member it cannot represent.
   if (param.type() != any_type())
     return false;
+
+  // A C-declared or frontend-built callee, such as len's object-size
+  // intrinsic, names no parameter and has no annotation to check.
+  if (param.get_identifier().empty())
+    return true;
 
   // Python parameters are registered as symbols alongside their identifier.
   const symbolt *param_symbol = converter_.ns.lookup(param.get_identifier());

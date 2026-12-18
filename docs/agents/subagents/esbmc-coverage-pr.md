@@ -146,7 +146,7 @@ Per `CONTRIBUTIONS.md`, a PR should carry at least two cases where the feature a
 
 All of these, in order; do not skip one because the change "is only tests":
 
-1. Rebuild and re-run the affected suites (`ctest -L <label>`), 10-minute cap.
+1. Rebuild and re-run the affected suites (`ctest -L <label>`), 10-minute cap. Re-run the new tests under Z3 too (`docs/agents/regression-tests.md`): each must pass under both Bitwuzla and Z3, or pin its solver with a stated reason.
 2. Re-measure coverage exactly as in Step 2 and check all three gates by number:
    - **Per-file** — `llvm-cov report … <file>` for *every* non-ignored file the PR touches, each ≥ 90.00%.
    - **Patch** — `llvm-cov show --show-line-counts-or-regions` over the lines your diff adds (`git diff -U0` gives the ranges); no added line at 0 hits.

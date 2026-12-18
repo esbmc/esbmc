@@ -3,6 +3,7 @@
 #include <python-frontend/json_utils.h>
 #include <python-frontend/math/python_int_overflow.h>
 #include <python-frontend/python-list/python_list.h>
+#include <util/arith/mp_arith.h>
 #include <util/base/host_rounding_mode.h>
 #include <python-frontend/string/string_method_dispatch.h>
 #include <python-frontend/string/string_handler.h>
@@ -41,6 +42,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <set>
 #include <functional>
 #include <stdexcept>
@@ -92,8 +94,7 @@ extract_constant_char_values(const exprt *array_expr)
     if (!ops[i].is_constant())
       return std::nullopt;
 
-    values.push_back(
-      binary2integer(ops[i].value().as_string(), ops[i].type().is_signedbv()));
+    values.push_back(constant_int_value(ops[i]));
   }
 
   return values;
@@ -835,6 +836,35 @@ void string_handler::assume_no_nul_before(
   }
 }
 
+/// Assume the bytes of @p array before @p length are printable ASCII
+/// (0x09-0x0D, 0x20-0x7E), the characters _sv_verifier.nondet_str() draws
+/// from string.printable. Byte and code-point lengths then agree (#12321).
+void string_handler::assume_printable_before(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  auto in_range = [](const exprt &c, int lo, int hi) {
+    exprt above(">=", bool_type());
+    above.copy_to_operands(c, from_integer(lo, char_type()));
+    exprt below("<=", bool_type());
+    below.copy_to_operands(c, from_integer(hi, char_type()));
+    return and_exprt(above, below);
+  };
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    const exprt c = build_index(array, index);
+    exprt past_end("<=", bool_type());
+    past_end.copy_to_operands(length, index);
+    code_assumet assume(or_exprt(
+      past_end, or_exprt(in_range(c, 0x09, 0x0D), in_range(c, 0x20, 0x7E))));
+    assume.location() = location;
+    converter_.add_instruction(assume);
+  }
+}
+
 exprt string_handler::build_nondet_string(const locationt &location)
 {
   const int max_str_length = nondet_str_buffer_size();
@@ -876,7 +906,7 @@ exprt string_handler::build_nondet_string(const locationt &location)
     symbol_expr(len_sym),
     max_str_length,
     location);
-  assume_no_nul_before(
+  assume_printable_before(
     symbol_expr(nondet_str_symbol),
     symbol_expr(len_sym),
     max_str_length,
@@ -1003,9 +1033,8 @@ BigInt string_handler::get_string_size(const exprt &expr)
     if (expr.is_constant() && type_utils::is_integer_type(expr.type()))
     {
       // Convert the actual integer to string to get real size
-      BigInt value =
-        binary2integer(expr.value().as_string(), expr.type().is_signedbv());
-      std::string str_repr = std::to_string(value.to_int64());
+      BigInt value = constant_int_value(expr);
+      std::string str_repr = integer2string(value);
       return BigInt(str_repr.size() + 1); // +1 for null terminator
     }
 
@@ -1374,13 +1403,10 @@ exprt string_handler::apply_format_specification(
     }
     // When the rendered text cannot be read at conversion time, returning
     // the unpadded body would be a wrong value whenever the width exceeds
-    // the runtime length — fall back to a sound nondet string instead.
+    // the runtime length. Model decimal padding and use a nondet string for
+    // other specifications.
     auto unfoldable_padding = [&]() {
-      log_warning(
-        "f-string format spec '{}' on a value not foldable at conversion "
-        "time: using a nondet string",
-        format);
-      return build_nondet_string_fallback(expr.location());
+      return format_runtime_padding(expr, format, rest, width, align, zero_pad);
     };
     if (!body.type().is_array() || body.type().subtype() != char_type())
       return width > 0 ? unfoldable_padding() : body;
@@ -1474,9 +1500,9 @@ exprt string_handler::apply_format_specification(
       return make_char_array_expr(
         chars, type_handler_.build_array(char_type(), out.size() + 1));
     }
-    // A non-constant integer falls through: `format` is a base type, never a
-    // float spec, so the `else if` float branch below is correctly skipped and
-    // the tail nondet fallback handles it.
+    // Any other integer falls through: `format` is a base type, never a float
+    // spec, so the `else if` float branch below is skipped and the tail nondet
+    // fallback handles it.
   }
 
   // Handle float formatting with precision
@@ -1576,6 +1602,37 @@ exprt string_handler::apply_format_specification(
   return format_runtime_value(expr, format);
 }
 
+exprt string_handler::format_runtime_padding(
+  const exprt &expr,
+  const std::string &format,
+  const std::string &presentation,
+  int width,
+  char align,
+  bool zero_pad)
+{
+  const typet int_type = long_long_int_type();
+  if (
+    presentation == "d" && width < 1000000 && expr.type().is_signedbv() &&
+    !type_utils::is_char_type(expr.type()) &&
+    bv_width(expr.type()) <= bv_width(int_type) && (align == '\0' || zero_pad))
+  {
+    if (
+      symbolt *decimal =
+        find_cached_c_function_symbol("c:@F@__python_decimal_with_width"))
+      return build_call_expr(
+        *decimal,
+        gen_pointer_type(char_type()),
+        {build_typecast(expr, int_type),
+         from_integer(width, size_type()),
+         from_integer(zero_pad ? '0' : ' ', char_type())});
+  }
+  log_warning(
+    "f-string format spec '{}' on a value not foldable at conversion "
+    "time: using a nondet string",
+    format);
+  return build_nondet_string_fallback(expr.location());
+}
+
 // The precision of a bare "f" or ".<digits>f" spec of at most 15 digits.
 static std::optional<long long> fixed_point_precision(const std::string &format)
 {
@@ -1608,7 +1665,32 @@ exprt string_handler::format_runtime_value(
       {build_typecast(expr, double_type()),
        from_integer(*precision, long_long_int_type())});
 
-  // Any other spec (e.g. "x", ",", combined width+precision) changes the
+  char fill, align;
+  int width;
+  bool zero_pad;
+  std::string presentation;
+  parse_format_padding(format, fill, align, width, zero_pad, presentation);
+  symbolt *to_base = find_cached_c_function_symbol("c:@F@__python_int_to_base");
+  if (
+    to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
+    std::string_view("xXob").find(presentation[0]) != std::string_view::npos &&
+    expr.type().is_signedbv() && !type_utils::is_char_type(expr.type()) &&
+    bv_width(expr.type()) <= bv_width(long_long_int_type()))
+    return build_call_expr(
+      *to_base,
+      gen_pointer_type(char_type()),
+      {build_typecast(expr, long_long_int_type()),
+       from_integer(
+         presentation[0] == 'o'   ? 3
+         : presentation[0] == 'b' ? 1
+                                  : 4,
+         int_type()),
+       from_integer(0, char_type()),
+       from_integer(presentation[0] == 'X', bool_type()),
+       from_integer(width, size_type()),
+       from_integer(zero_pad ? '0' : ' ', char_type())});
+
+  // Any other spec (e.g. ",", combined width+precision) changes the
   // rendered text; folding to the unformatted value would be a wrong value
   // that can satisfy a false assertion. Fall back to a sound nondet string.
   log_warning(
@@ -1659,8 +1741,8 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
   if (type_utils::is_integer_type(t))
   {
-    BigInt value = binary2integer(expr.value().as_string(), t.is_signedbv());
-    std::string str_value = std::to_string(value.to_int64());
+    BigInt value = constant_int_value(expr);
+    std::string str_value = integer2string(value);
 
     typet string_type =
       type_handler_.build_array(char_type(), str_value.size() + 1);
@@ -2004,8 +2086,7 @@ std::string string_handler::extract_string_from_array_operands(
   {
     if (op.is_constant())
     {
-      BigInt val =
-        binary2integer(op.value().as_string(), op.type().is_signedbv());
+      BigInt val = constant_int_value(op);
       if (val == 0)
         break;
       result += static_cast<char>(val.to_int64());
@@ -2267,8 +2348,7 @@ exprt string_handler::handle_string_membership(
       if (!ops[i].is_constant())
         return std::nullopt;
 
-      BigInt val =
-        binary2integer(ops[i].value().as_string(), ops[i].type().is_signedbv());
+      BigInt val = constant_int_value(ops[i]);
       if (val == 0)
         return true;
     }

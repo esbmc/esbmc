@@ -172,17 +172,6 @@ exprt gen_binary(
   return result;
 }
 
-exprt gen_binary(
-  irep_idt &id,
-  const typet &type,
-  const exprt &op1,
-  const exprt &op2)
-{
-  exprt result(id, type);
-  result.copy_to_operands(op1, op2);
-  return result;
-}
-
 exprt gen_and(const exprt &op1, const exprt &op2)
 {
   return gen_binary("and", typet("bool"), op1, op2);

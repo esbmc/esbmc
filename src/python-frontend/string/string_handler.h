@@ -137,6 +137,11 @@ public:
     const exprt &length,
     int buffer_size,
     const locationt &location);
+  void assume_printable_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
 
   /**
    * @brief Extract string content from array operands
@@ -986,6 +991,13 @@ private:
 
   // Helper methods for internal use
   bool try_extract_const_string_expr(const exprt &expr, std::string &out);
+  exprt format_runtime_padding(
+    const exprt &expr,
+    const std::string &format,
+    const std::string &presentation,
+    int width,
+    char align,
+    bool zero_pad);
 
   /**
    * @brief Create a character array expression

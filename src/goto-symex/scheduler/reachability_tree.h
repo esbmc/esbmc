@@ -281,8 +281,9 @@ public:
     /// The heap objects some pointer's targets name. Their accesses are
     /// events.
     std::set<irep_idt> heap;
-    /// The heap objects this pass has allocated so far.
-    std::set<irep_idt> allocated;
+    /// The heap objects this pass has allocated so far, and the thread that
+    /// allocated each.
+    std::map<irep_idt, unsigned> allocated;
     /// Where this pass freed a heap object before allocating it, if it did.
     std::string free_before_allocation;
     /// Each heap object, by name, as its allocation typed it.

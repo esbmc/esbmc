@@ -229,8 +229,8 @@ static std::string describe_clause_node(const std::string &node_type)
 /// way to state yet (#6938 P4).
 static bool is_snapshottable_scalar(const typet &type)
 {
-  return type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
-         type.is_bool();
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_bv_type(probe) || is_floatbv_type(probe) || is_bool_type(probe);
 }
 
 std::optional<exprt> function_call_builder::build_contract_intrinsic(
@@ -1897,7 +1897,7 @@ exprt function_call_builder::len_of_bitvector_operand(
 
 bool function_call_builder::is_scalar_len_operand(const typet &type) const
 {
-  return type.is_signedbv() || type.is_unsignedbv() ||
+  return is_bv_type(python_expr::scalar_probe_type(type)) ||
          converter_.get_type_handler().is_tagged_scalar_type(type);
 }
 
@@ -2344,7 +2344,7 @@ exprt function_call_builder::build() const
 
     exprt condition = converter_.get_expr(call_["args"][0]);
     converter_.convert_function_call_to_side_effect(condition);
-    if (!condition.type().is_bool())
+    if (!is_bool_type(migrate_type(condition.type())))
       condition = build_typecast(condition, bool_type());
 
     // Create code_assume statement
@@ -2366,7 +2366,7 @@ exprt function_call_builder::build() const
 
     exprt condition = converter_.get_expr(args[0]);
     converter_.convert_function_call_to_side_effect(condition);
-    if (!condition.type().is_bool())
+    if (!is_bool_type(migrate_type(condition.type())))
       condition = build_typecast(condition, bool_type());
 
     code_assertt assert_code(condition);

@@ -17,6 +17,7 @@
 #include <util/message/message.h>
 #include <util/irep/migrate.h>
 #include <util/lang/python_types.h>
+#include <util/expr/type_byte_size.h>
 #include <irep2/irep2_utils.h>
 
 #include <regex>
@@ -116,6 +117,32 @@ bool type_handler::is_pointer_record(const typet &t) const
          });
 }
 
+unsigned type_handler::pointer_word_mask(const typet &t) const
+{
+  namespacet ns(converter_.symbol_table());
+  const typet &ty = ns.follow(t);
+  if (!ty.is_struct())
+    return 0;
+  const type2tc record = migrate_type(ty);
+  const auto &components = to_struct_type(ty).components();
+  if (components.size() != 2)
+    return 0;
+  unsigned mask = 0;
+  for (size_t i = 0; i < components.size(); ++i)
+  {
+    const type2tc field = migrate_type(components[i].type());
+    if (
+      type_byte_size(field, &ns) != 8 ||
+      member_offset(record, components[i].get_name(), &ns) != 8 * i)
+      return 0;
+    if (components[i].type().is_pointer())
+      mask |= 1u << i;
+    else if (!is_pointer_free(components[i].type()))
+      return 0;
+  }
+  return mask;
+}
+
 exprt type_handler::ptr_free_arg(const exprt &payload, const typet &elem_type)
   const
 {
@@ -123,10 +150,14 @@ exprt type_handler::ptr_free_arg(const exprt &payload, const typet &elem_type)
   const bool payload_is_a_pointer =
     payload.id() == "address_of" &&
     ns.follow(payload.op0().type()).is_pointer();
+  const unsigned mask = config.options.get_bool_option("int-encoding")
+                          ? pointer_word_mask(elem_type)
+                          : 0;
   return from_integer(
     payload_is_a_pointer           ? 2
     : is_pointer_free(elem_type)   ? 1
     : is_pointer_record(elem_type) ? 3
+    : mask != 0                    ? 3 + mask
                                    : 0,
     int_type());
 }
@@ -241,16 +272,13 @@ std::string type_handler::get_python_type_name(const typet &t) const
 {
   if (is_complex_type(t))
     return "complex";
-  if (t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_bool_type(probe))
     return "bool";
-  if (t.is_floatbv())
+  if (is_floatbv_type(probe))
     return "float";
-  if (t.is_signedbv() || t.is_unsignedbv())
+  if (is_bv_type(probe))
     return "int";
-  if (
-    (t.is_array() || t.is_pointer()) &&
-    type_utils::is_char_storage(t.subtype()))
-    return "str";
 
   // Internal model aggregates know their Python kind; without this a tuple
   // would be named by its struct tag (GitHub #5936).
@@ -1309,9 +1337,10 @@ exprt type_handler::tagged_scalar_type_matches(
   const exprt &tagged_type_id,
   const typet &literal_type) const
 {
+  const type2tc probe = python_expr::scalar_probe_type(literal_type);
   if (
-    !literal_type.is_bool() && !literal_type.is_signedbv() &&
-    !literal_type.is_unsignedbv())
+    !is_bool_type(probe) && !is_signedbv_type(probe) &&
+    !is_unsignedbv_type(probe))
     return python_expr::build_equal(
       tagged_type_id, tagged_scalar_type_id(literal_type));
 
@@ -1355,11 +1384,7 @@ bool type_handler::is_string_type(const typet &t) const
 
 bool type_handler::is_numeric_scalar_type(const typet &t) const
 {
-  if (t.is_floatbv() || t.is_bool())
-    return true;
-  if (t.is_signedbv() || t.is_unsignedbv())
-    return bv_width(t) >= 16;
-  return false;
+  return is_numeric_scalar_type(python_expr::scalar_probe_type(t));
 }
 
 bool type_handler::is_string_type(const type2tc &t) const

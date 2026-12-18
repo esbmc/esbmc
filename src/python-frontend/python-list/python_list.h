@@ -870,15 +870,6 @@ public:
     const nlohmann::json &element);
 
   /**
-   * @brief Build a list copy operation
-   * @param list The list symbol to copy from
-   * @param element The AST node for location information
-   * @return Expression representing the copied list
-   */
-  exprt
-  build_copy_list_call(const symbolt &list, const nlohmann::json &element);
-
-  /**
    * @brief Emit a __ESBMC_list_copy_shallow call producing a shallow copy of
    * src_list (Python copy semantics: scalar elements get independent buffers,
    * nested containers stay shared). Used by tuple(list), which must snapshot
@@ -992,6 +983,18 @@ public:
   /// instance-attribute list @p array with; empty when unannotated or nested.
   typet attribute_elem_type(const exprt &array) const;
 
+  /// The element type an attribute @p annotation names; empty when it names
+  /// none or a nested list.
+  typet annotation_elem_type(const nlohmann::json &annotation) const;
+
+  /// The inner element type T of an instance-attribute list @p array that a
+  /// program class annotates list[list[T]]; empty otherwise.
+  typet nested_attribute_elem_type(const exprt &array) const;
+
+  /// The annotation that a program class in the object's MRO gives the
+  /// instance attribute @p array; null when it has none.
+  nlohmann::json attribute_annotation(const exprt &array) const;
+
   /// The type map's record of @p array, or nullptr when it has none or is an
   /// annotated instance attribute.
   const element_type_registry::entries *
@@ -1068,6 +1071,14 @@ public:
     codet &target_block);
 
 private:
+  /// @p list_at, an element of list @p list_id. When @p list_id holds a
+  /// guessed element type, held in a temporary asserted to be of it.
+  exprt checked_element(
+    const exprt &list_at,
+    const std::string &list_id,
+    const locationt &loc,
+    codet &target_block);
+
   /// `in`, count(), index() and remove() call __eq__ on the items they
   /// compare, and a set's lookup calls __hash__ first; the models compare
   /// without them.
@@ -1360,6 +1371,11 @@ private:
   exprt
   handle_index_access(const exprt &array, const nlohmann::json &slice_node);
   exprt index_value(const exprt &index, const nlohmann::json &slice_node);
+  void raise_on_float_index(
+    const exprt &array,
+    const exprt &index,
+    const nlohmann::json &node,
+    const std::string &message);
 
   // True when `array` is a 2-D+ numpy array parameter's decayed pointer
   // symbol (register_function_argument's row-pointer decay), i.e. one whose
@@ -1418,9 +1434,10 @@ private:
     unsigned axis,
     const nlohmann::json &element);
 
-  // Returns (registering if absent) the __python_str_slice symbol:
+  // Returns (registering if absent) the __python_str_slice symbol, or
+  // __python_str_slice_cp when by_codepoint:
   //   char* __python_str_slice(const char*, long long, long long, long long)
-  const symbolt &get_str_slice_sym();
+  const symbolt &get_str_slice_sym(bool by_codepoint = false);
 
   exprt remove_function_calls_recursive(exprt &e, const nlohmann::json &node);
 

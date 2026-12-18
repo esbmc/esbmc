@@ -10,9 +10,11 @@
 ///  - the base case cut no loop other than L at the bound, so every path
 ///    reached the k-th iteration of L, and ran L itself to bound k.
 /// The base case records the loops it cut in "kind-base-cut-loops-running";
-/// the sequential driver publishes them as "kind-base-cut-loops" = "k: n1 n2"
-/// once the base case at k completes, before the step at the same k. Without
-/// that record nothing converts.
+/// the driver publishes them as "kind-base-cut-loops" = "k: n1 n2" before the
+/// step at the same k: the sequential one once the base case at k completes,
+/// the parallel one from a symex of that base case, as its parent reports the
+/// step's proof only after the base case has checked k. Without that record
+/// nothing converts.
 /// Otherwise the claim is asserted on every unwinding (#2328, #11116).
 
 #include <goto-symex/engine/goto_symex.h>
@@ -114,7 +116,6 @@ void goto_symext::setup_inductive_claims()
   // turned into an assumption could only produce a false verdict.
   if (
     !inductive_step || depth_limit != 0 ||
-    options.get_bool_option("k-induction-parallel") ||
     options.get_bool_option("termination"))
     return;
 

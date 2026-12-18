@@ -905,6 +905,8 @@ int nondet_int();
 unsigned int nondet_uint();
 long nondet_long();
 unsigned long nondet_ulong();
+long long nondet_longlong();
+unsigned long long nondet_ulonglong();
 short nondet_short();
 unsigned short nondet_ushort();
 char nondet_char();
@@ -919,6 +921,8 @@ int __VERIFIER_nondet_int();
 unsigned int __VERIFIER_nondet_uint();
 long __VERIFIER_nondet_long();
 unsigned long __VERIFIER_nondet_ulong();
+long long __VERIFIER_nondet_longlong();
+unsigned long long __VERIFIER_nondet_ulonglong();
 short __VERIFIER_nondet_short();
 unsigned short __VERIFIER_nondet_ushort();
 char __VERIFIER_nondet_char();
@@ -1004,7 +1008,11 @@ void __ESBMC_unroll(int);
  * Active contract enforcement only kicks in with --enforce-contract etc. */
 void __ESBMC_requires(_Bool);
 void __ESBMC_ensures(_Bool);
+/* C++ declares it on lookup with the enclosing function's return type
+ * (build_ast.cpp). */
+#ifndef __cplusplus
 int __ESBMC_return_value;
+#endif
 /* Cumulative stack bits charged to contract-replaced (summarised) callees.
  * When a contract clause constrains it, each --replace-call-with-contract site
  * adds the callee's real frame size, the same per-local bit count ESBMC charges

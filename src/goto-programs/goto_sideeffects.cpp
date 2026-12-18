@@ -1254,6 +1254,18 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
     return;
   }
 
+  // Likewise through ?: and !, or a hoisted leaf would read the bound
+  // variable at its pre-quantifier value (#11997). The same holds under any
+  // other operator that is not itself sequenced, such as the == in
+  // `r[k] == (c ? x[k] : __ESBMC_old(r)[k])`.
+  if (
+    expr->id() != "sideeffect" && expr->id() != "comma" && expr->has_operands())
+  {
+    for (auto &op : expr->operands())
+      remove_sideeffects_for_quantifier_body(op, bound_vars, dest);
+    return;
+  }
+
   // If the leaf is a nested quantifier call, convert it to a quantifier
   // expression inline instead of creating a temp variable.  This keeps the
   // full expression tree intact so that goto_check's guard propagation from
@@ -1408,7 +1420,11 @@ bool goto_convertt::has_sideeffect(const expr2tc &expr)
 /// nested && at once and silently dropped its leading conjuncts (#6298).
 /// Recursing so remove_sideeffects() only ever sees a leaf keeps every conjunct
 /// and still snapshots __ESBMC_old() unconditionally at function entry.
-void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
+void goto_convertt::flatten_contract_clause(
+  exprt &clause,
+  goto_programt &dest,
+  const exprt &skip_if,
+  bool guard_effects)
 {
   // Look through an implicit typecast Clang inserts around a boolean && / ||.
   exprt *inner = &clause;
@@ -1417,26 +1433,68 @@ void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
     (inner->op0().is_and() || inner->op0().id() == "or"))
     inner = &inner->op0();
 
-  if (inner->is_and())
+  const bool is_and = inner->is_and();
+  if (is_and || inner->id() == "or")
   {
     exprt::operandst parts;
-    collect_and_conjuncts(*inner, parts);
+    if (is_and)
+      collect_and_conjuncts(*inner, parts);
+    else
+      collect_or_disjuncts(*inner, parts);
+
+    // A later operand is evaluated only if no earlier one short-circuited.
+    exprt skip = skip_if;
     for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_and_chain(parts, 0);
-    return;
-  }
-  if (inner->id() == "or")
-  {
-    exprt::operandst parts;
-    collect_or_disjuncts(*inner, parts);
-    for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_or_chain(parts, 0);
+    {
+      flatten_contract_clause(p, dest, skip, guard_effects);
+      exprt cond = p.type().is_bool() ? p : typecast_exprt(p, bool_type());
+      if (is_and)
+      {
+        exprt negated("not", bool_type());
+        negated.copy_to_operands(cond);
+        cond = negated;
+      }
+      if (skip.is_nil())
+        skip = cond;
+      else
+      {
+        exprt either("or", bool_type());
+        either.copy_to_operands(skip, cond);
+        skip = either;
+      }
+    }
+    clause = is_and ? rebuild_and_chain(parts, 0) : rebuild_or_chain(parts, 0);
     return;
   }
 
-  remove_sideeffects(clause, dest);
+  if (!guard_effects || skip_if.is_nil())
+  {
+    remove_sideeffects(clause, dest);
+    return;
+  }
+
+  // Run the operand's side effects only when it is evaluated, so a callee's
+  // own checks do not fire on a state its guard excludes (#12290). The
+  // declarations stay outside the branch.
+  goto_programt effects;
+  remove_sideeffects(clause, effects);
+  if (effects.instructions.empty())
+    return;
+
+  goto_programt body;
+  for (auto &i : effects.instructions)
+    if (i.is_decl())
+      dest.add_instruction(i);
+    else
+      body.add_instruction(i);
+
+  goto_programt::targett jump = dest.add_instruction(GOTO);
+  migrate_expr(skip_if, jump->guard);
+  jump->location.comment(guarded_effects_marker);
+  dest.destructive_append(body);
+  goto_programt::targett end = dest.add_instruction(SKIP);
+  end->location.comment(guarded_effects_marker);
+  jump->targets.push_back(end);
 }
 
 /// Lower a value-discarding `A && B` as `if (A) B;`, `A || B` as `if (!A) B;`.
@@ -1776,20 +1834,10 @@ void goto_convertt::remove_sideeffects(
     {
       const symbolt *fsym = ns.lookup(expr.op0().identifier());
 
-      // In non-contract mode, drop all contract annotation calls entirely so
-      // they have zero effect on the GOTO program (no FUNCTION_CALL step, no
-      // side-effect processing of the argument).  The declarations remain in
-      // the unconditional intrinsics section so annotated files still compile.
-      if (fsym && !options.contracts_enabled())
+      if (fsym && is_unread_annotation(*fsym, expr.op1().operands()))
       {
-        const std::string &fname = id2string(fsym->name);
-        if (
-          fname == "__ESBMC_requires" || fname == "__ESBMC_ensures" ||
-          fname == "__ESBMC_assigns_impl")
-        {
-          expr.make_nil();
-          return;
-        }
+        expr.make_nil();
+        return;
       }
       if (fsym && fsym->name == "__ESBMC_loop_invariant")
       {
@@ -1808,7 +1856,7 @@ void goto_convertt::remove_sideeffects(
           // pre-loop temporary.
           if (inner.is_and() || inner.id() == "or")
           {
-            flatten_contract_clause(args.front(), dest);
+            flatten_contract_clause(args.front(), dest, nil_exprt(), true);
             remove_function_call(expr, dest, result_is_used);
             return;
           }
@@ -2182,42 +2230,10 @@ static bool is_promoted_to_int(const typet &type)
   return bv_width(type) < bv_width(int_type());
 }
 
-void goto_convertt::remove_pre(
-  exprt &expr,
-  goto_programt &dest,
-  bool result_is_used)
+// Fills the operands and type of the +/- step `rhs` for `expr`, a pre/post
+// increment or decrement.
+static void step_incdec_rhs(exprt &rhs, const exprt &expr, const namespacet &ns)
 {
-  const irep_idt statement = expr.statement();
-
-  assert(statement == "preincrement" || statement == "predecrement");
-
-  if (expr.operands().size() != 1)
-  {
-    std::ostringstream str;
-    str << statement << " takes one argument\n";
-    str << "Location: " << expr.location();
-    log_error("{}", str.str());
-    abort();
-  }
-
-  exprt rhs;
-  rhs.location() = expr.location();
-
-  if (statement == "preincrement")
-  {
-    if (expr.type().is_floatbv())
-      rhs.id("ieee_add");
-    else
-      rhs.id("+");
-  }
-  else
-  {
-    if (expr.type().is_floatbv())
-      rhs.id("ieee_sub");
-    else
-      rhs.id("-");
-  }
-
   const typet &op_type = ns.follow(expr.op0().type());
 
   if (op_type.is_bool() || is_bool_bitfield(op_type))
@@ -2254,6 +2270,45 @@ void goto_convertt::remove_pre(
     rhs.move_to_operands(constant);
     rhs.type() = expr.op0().type();
   }
+}
+
+void goto_convertt::remove_pre(
+  exprt &expr,
+  goto_programt &dest,
+  bool result_is_used)
+{
+  const irep_idt statement = expr.statement();
+
+  assert(statement == "preincrement" || statement == "predecrement");
+
+  if (expr.operands().size() != 1)
+  {
+    std::ostringstream str;
+    str << statement << " takes one argument\n";
+    str << "Location: " << expr.location();
+    log_error("{}", str.str());
+    abort();
+  }
+
+  exprt rhs;
+  rhs.location() = expr.location();
+
+  if (statement == "preincrement")
+  {
+    if (expr.type().is_floatbv())
+      rhs.id("ieee_add");
+    else
+      rhs.id("+");
+  }
+  else
+  {
+    if (expr.type().is_floatbv())
+      rhs.id("ieee_sub");
+    else
+      rhs.id("-");
+  }
+
+  step_incdec_rhs(rhs, expr, ns);
 
   // C11 pre-increment/decrement on _Atomic is a sequentially-consistent RMW:
   // the load and store must be indivisible.
@@ -2299,42 +2354,7 @@ void goto_convertt::remove_post(
     expr.type().is_floatbv()));
   rhs.location() = expr.location();
 
-  const typet &op_type = ns.follow(expr.op0().type());
-
-  if (op_type.is_bool() || is_bool_bitfield(op_type))
-    make_bool_step(rhs, expr.op0(), op_type);
-  else if (
-    op_type.id() == "c_enum" || op_type.id() == "incomplete_c_enum" ||
-    is_promoted_to_int(op_type))
-  {
-    rhs.copy_to_operands(expr.op0(), gen_one(int_type()));
-    rhs.op0().make_typecast(int_type());
-    rhs.type() = int_type();
-    rhs.make_typecast(op_type);
-  }
-  else
-  {
-    typet constant_type;
-
-    if (op_type.is_pointer())
-      constant_type = index_type();
-    else if (is_number(op_type))
-      constant_type = op_type;
-    else
-    {
-      log_error(
-        "no constant one of type {}\nLocation: {}",
-        op_type.to_string(),
-        expr.location());
-      abort();
-    }
-
-    exprt constant = gen_one(constant_type);
-
-    rhs.copy_to_operands(expr.op0());
-    rhs.move_to_operands(constant);
-    rhs.type() = expr.op0().type();
-  }
+  step_incdec_rhs(rhs, expr, ns);
 
   // C11 post-increment/decrement on _Atomic is a sequentially-consistent RMW.
   // The old value and the store must be captured inside a single atomic section

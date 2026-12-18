@@ -1,0 +1,6 @@
+CORE
+main.rs
+--k-induction-parallel
+Rust does not support option k-induction-parallel
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED))[\s\S]*\Z

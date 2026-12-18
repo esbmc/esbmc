@@ -113,6 +113,33 @@ void fixedbvt::round(const fixedbv_spect &dest_spec)
   spec = dest_spec;
 }
 
+void fixedbvt::truncate_to(const fixedbv_spect &dest_spec)
+{
+  unsigned old_fraction_bits = spec.get_fraction_bits();
+  unsigned new_fraction_bits = dest_spec.get_fraction_bits();
+
+  BigInt result = v;
+  if (new_fraction_bits > old_fraction_bits)
+    result = v * power(2, new_fraction_bits - old_fraction_bits);
+  else if (new_fraction_bits < old_fraction_bits)
+  {
+    BigInt p = power(2, old_fraction_bits - new_fraction_bits);
+    result = v / p;
+    if (v % p < 0)
+      --result;
+  }
+
+  BigInt modulus = power(2, dest_spec.width);
+  result = result % modulus;
+  if (result < 0)
+    result += modulus;
+  if (result >= modulus / 2)
+    result -= modulus;
+
+  v = result;
+  spec = dest_spec;
+}
+
 void fixedbvt::negate()
 {
   v = -v;

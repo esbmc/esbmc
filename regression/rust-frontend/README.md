@@ -1,0 +1,110 @@
+# Experimental Rust frontend regressions
+
+This experimental frontend supports standalone Rust 2021 files on native
+Linux x86_64 and macOS arm64. It links the pinned Rust compiler as a shared
+library and passes typed MIR to C++ over a C ABI. The frontend lowers that MIR to IREP2 function
+bodies for shared GOTO conversion. It is off by default and runs from the build
+tree only. An unrecoverable compiler abort also terminates ESBMC.
+It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
+arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
+saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+scalars), shared and
+mutable references, slices borrowed from arrays (indexing, `.len()`, slice
+and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
+core's iterator adaptors), string slices (`&str` literals, `len`, `as_bytes`,
+`bytes`, `chars`), thin raw pointer comparisons by address, constant
+references (to scalars, aggregates and slices), tuple, struct, enum and array
+constants, immutable statics, `assert_eq!` and `assert_ne!`, formatted panic messages
+(`panic!`, `assert!`, `assert_eq!` and `unreachable!` with format arguments,
+reported with each placeholder as `{}`), and calls to free functions,
+`impl` methods and trait default methods of the same crate, generic ones
+lowered once per instantiation, including derived `==`, `PartialOrd` and
+`Ord`, closures called
+directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
+(fn items coerced to `fn`, calls through them, fn items and pointers passed
+as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
+`core` functions whose MIR rustc exports (integer methods, operator traits,
+`Option` methods, `Result::unwrap` and `expect`), once per call site, and `&dyn Trait` calls on crate-local
+traits and on `Fn`/`FnMut` (closures and fn items), `Box<T>` (allocation, dereference, drop), `Box<dyn Trait>` (with upcasts to supertraits) of
+crate-local traits and `Fn`/`FnMut`/`FnOnce` on types without drop glue (dynamic calls, drop), drop glue (boxes inside
+`Option`, structs, enums, tuples and arrays, user `Drop` impls), `Vec<T>` of sized elements without drop glue
+(`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
+`malloc`, `realloc` and `free` and never fails), single-threaded atomics (`AtomicBool` and the integer atomics:
+`load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
+`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `ptr as usize`, null raw pointers (`ptr::null`, `null_mut`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
+`char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
+checks enabled,
+and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
+`esbmc::any_<type>()` returns a nondet value of that scalar type and
+`esbmc::assume` restricts it. Cargo projects, std and alloc calls other than those, core
+functions without exported MIR, polymorphic recursion, diverging user
+calls,
+`str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
+pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
+elements with drop glue, other `Vec` methods, iterating
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr` and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
+`fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
+records the feature matrix and Kani results.
+
+Install the toolchain yourself, then add these options to a normal ESBMC build:
+
+```sh
+rustup toolchain install nightly-2026-05-01 --profile minimal -c rustc-dev -c llvm-tools
+cmake -S . -B build -G Ninja -DENABLE_RUST_FRONTEND=ON \
+  -DRUSTC="$(rustup which --toolchain nightly-2026-05-01 rustc)" \
+  -DENABLE_BITWUZLA=ON -DENABLE_Z3=ON
+cmake --build build
+```
+
+With the frontend enabled, the fixtures are registered with CTest.
+From the repository root:
+
+```sh
+ctest --test-dir build -R '^regression/rust-frontend/' --output-on-failure
+```
+
+To run each fixture with both solvers:
+
+```sh
+ESBMC="$PWD/build/src/esbmc/esbmc"
+export LOG_DIR="$(mktemp -d)"
+for solver in "" --z3; do
+  for descriptor in regression/rust-frontend/*/test.desc; do
+    name=$(basename "$(dirname "$descriptor")")
+    python3 regression/testing_tool.py --tool="\"$ESBMC\" $solver" \
+      --regression=rust-frontend --file="$name" --modes CORE --timeout 45 || exit 1
+  done
+  grep -A 20 '^\[Counterexample\]' "$LOG_DIR/rust-frontend_symbolic_sum_fail"
+done
+```
+
+The runner checks each `test.desc` and saves output under `LOG_DIR`. After each
+solver run, inspect `rust-frontend_symbolic_sum_fail`: the concrete values for
+`x` and `y` must sum to 42; no particular pair is required. The atomic static
+must be rejected by the frontend, malformed source must produce a compiler diagnostic
+without a verification verdict, and the successful loop must report an
+inductive-step solution rather than finish unwinding.
+
+The normal Rust parse lifecycle rejects incompatible verification options,
+including integer/real encoding, depth limits, disabled assertions or unwinding
+assertions, partial loops, isolated k-induction phases and witness validation;
+each guard has a `reject_*` fixture. Mixed-language inputs are not supported.
+The shared driver handles `--preprocess` before language selection: it invokes
+the C preprocessor when the old frontend is enabled and otherwise emits no
+preprocessed source. Neither result is a Rust verification.
+
+The `Linux / Rust frontend regressions` PR job runs every fixture under both
+solvers.
+
+`oracle/run_oracle.py` checks each expected verdict independently of ESBMC's
+translation: it runs the fixture natively against a test-only `esbmc` crate
+(`oracle/esbmc.rs`), replaying ESBMC's counterexample for a `_fail` fixture
+and enumerating inputs for a passing one, and with `--kani` also verifies a
+mechanical Kani copy. Every new or changed fixture must agree:
+
+```sh
+python3 regression/rust-frontend/oracle/run_oracle.py --esbmc "$ESBMC" \
+  --rustc "$(rustup which --toolchain nightly-2026-05-01 rustc)" \
+  [--esbmc-flag=--z3] [--kani "$(command -v kani)"] [fixture ...]
+```

@@ -162,10 +162,6 @@ public:
     {
       return member_begin != member_end;
     }
-    bool offset_is_zero() const
-    {
-      return offset_is_set && offset.is_zero();
-    }
     bool operator==(const objectt &o) const
     {
       return offset_is_set == o.offset_is_set &&

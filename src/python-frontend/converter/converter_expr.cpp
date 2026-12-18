@@ -1,3 +1,4 @@
+#include <python-frontend/model_path.h>
 #include <python-frontend/converter/converter_internal.h>
 #include <optional>
 #include <limits>
@@ -380,6 +381,12 @@ exprt python_converter::get_literal(const nlohmann::json &element)
   if (element.contains("_bigint"))
   {
     const std::string &digits = element["_bigint"].get<std::string>();
+    // A tagged literal never fits 64 bits, so this only fires under --ir,
+    // whose wide int type the SMT layer encodes as an unbounded Int.
+    const BigInt value = string2integer(digits);
+    if (
+      python_math::fits_in_width(value, type_handler::python_int_width(), true))
+      return from_integer(value, type_handler::python_int_typet());
     throw python_int_overflow_excp(
       "Python int overflow: literal " + digits +
       " does not fit in 64-bit int. ESBMC approximates Python int as a "
@@ -1889,6 +1896,11 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
       expected_type =
         dict_handler_->uniform_list_dict_value_type(list->id.as_string());
     check_type = !expected_type.is_empty();
+    if (!check_type)
+    {
+      expected_type = param_list_dict_value_type(base["value"]["id"]);
+      check_type = !expected_type.is_empty();
+    }
   }
 
   // A dict returned by a user function's call, as in f()[k], has no name to
@@ -1912,6 +1924,33 @@ std::optional<exprt> python_converter::try_dispatch_dict_subscript(
   // If empty, the handler will use its default heuristics
   return dict_handler_->handle_dict_subscript(
     array, element["slice"], expected_type, check_type);
+}
+
+/// The int, float or bool value type of the dicts in @p list, a parameter of
+/// the current module-level function: the V of its `list[dict[K, V]]`
+/// annotation, which the preprocessor also infers from the call sites. Empty
+/// otherwise, which leaves a str read in place.
+typet python_converter::param_list_dict_value_type(const std::string &list)
+{
+  const nlohmann::json function =
+    current_class_name_.empty()
+      ? json_utils::try_find_function((*ast_json)["body"], current_func_name_)
+      : nlohmann::json();
+  const nlohmann::json *annotation = nullptr;
+  if (!function.empty() && json_utils::count_name_bindings(function, list) == 1)
+    for (const auto &param : function["args"]["args"])
+      if (param.value("arg", "") == list && param["annotation"].is_object())
+        annotation = &param["annotation"];
+  const typet annotated =
+    annotation && annotation->value("_type", "") == "Subscript"
+      ? dict_handler_->get_dict_value_type_from_annotation(
+          (*annotation)["slice"])
+      : typet(empty_typet());
+  const type2tc annotated2 = migrate_type(annotated);
+  return is_signedbv_type(annotated2) || is_floatbv_type(annotated2) ||
+             is_bool_type(annotated2)
+           ? annotated
+           : empty_typet();
 }
 
 /// Whether @p name is bound to the dict a user function's call returns, as in
@@ -2329,16 +2368,18 @@ void python_converter::reject_scalar_subscript(
   // a tuple from a Counter.most_common() result and chains a second
   // subscript onto an int).
   if (
-    array_type.is_array() || array_type.is_pointer() ||
-    array_type.is_struct() ||
-    !(array_type.is_signedbv() || array_type.is_unsignedbv() ||
-      array_type.is_floatbv() || array_type.is_bool()))
+    array_type.is_array() || array_type.is_pointer() || array_type.is_struct())
+    return;
+  const type2tc array_type2 = migrate_type(array_type);
+  if (
+    !is_bv_type(array_type2) && !is_floatbv_type(array_type2) &&
+    !is_bool_type(array_type2))
     return;
 
   std::string type_name;
-  if (array_type.is_bool())
+  if (is_bool_type(array_type2))
     type_name = "bool";
-  else if (array_type.is_floatbv())
+  else if (is_floatbv_type(array_type2))
     type_name = "float";
   else
     type_name = "int";
@@ -2673,6 +2714,8 @@ void python_converter::add_presence_flags(
   for (const std::string &attr :
        class_node.value("esbmc_presence_flagged", std::vector<std::string>{}))
     add_flag(attr);
+  for (const std::string &attr : outside_stored_class_attrs(class_node))
+    add_flag(attr);
   for (const std::string &attr : nested)
   {
     if (top.count(attr) || elsewhere.count(attr))
@@ -2717,15 +2760,12 @@ exprt python_converter::guard_presence_flagged_read(
   const exprt flag = presence_flag_of(expr);
   if (flag.is_nil() || in_rhs_type_probe_)
     return expr;
+  const exprt shadowed = read_unless_shadowed(expr, flag);
+  if (shadowed.is_not_nil())
+    return shadowed;
   const typet object_type = ns.follow(to_member_expr(expr).struct_op().type());
   const std::string class_name =
     extract_class_name_from_tag(to_struct_type(object_type).tag().as_string());
-  // An instance that has not shadowed a class attribute reads it (#10588).
-  symbol_id class_attr(current_python_file, class_name, "");
-  class_attr.set_object(element.value("attr", ""));
-  if (const symbolt *shadowed = find_symbol(class_attr.to_string()))
-    return if_exprt(
-      flag, expr, typecast_exprt(symbol_expr(*shadowed), expr.type()));
   emit_guarded_raise(
     not_exprt(flag),
     "AttributeError",
@@ -2735,17 +2775,44 @@ exprt python_converter::guard_presence_flagged_read(
   return expr;
 }
 
-// Sets the presence flag of an attribute store.
+// `flag ? member : C.attr` for the class attribute C.attr an instance that
+// has not shadowed it reads (#10588), or nil when the class has none.
+exprt python_converter::read_unless_shadowed(
+  const exprt &member,
+  const exprt &flag)
+{
+  const typet object_type =
+    ns.follow(to_member_expr(member).struct_op().type());
+  const symbolt *shadowed = find_class_attribute_symbol(
+    extract_class_name_from_tag(to_struct_type(object_type).tag().as_string()),
+    to_member_expr(member).get_component_name().as_string());
+  return shadowed ? exprt(if_exprt(
+                      flag,
+                      member,
+                      typecast_exprt(symbol_expr(*shadowed), member.type())))
+                  : exprt(nil_exprt());
+}
+
+// Sets the presence flag of an attribute store. The field first takes the
+// value a read gives, as the stored value may read it (#8267).
 void python_converter::set_presence_flag(
   const exprt &lhs,
   const nlohmann::json &ast_node,
-  codet &target_block) const
+  codet &target_block)
 {
   const exprt flag = presence_flag_of(lhs);
   if (flag.is_nil())
     return;
+  const locationt location = get_location_from_decl(ast_node);
+  const exprt current = read_unless_shadowed(lhs, flag);
+  if (current.is_not_nil())
+  {
+    code_assignt materialise(lhs, current);
+    materialise.location() = location;
+    target_block.copy_to_operands(materialise);
+  }
   code_assignt assign(flag, true_exprt());
-  assign.location() = get_location_from_decl(ast_node);
+  assign.location() = location;
   target_block.copy_to_operands(assign);
 }
 
@@ -2759,19 +2826,30 @@ void python_converter::clear_presence_flags(const code_typet &type, exprt &body)
   const symbolt *cls = symbol_table_.find_symbol("tag-" + current_class_name_);
   if (!cls || !is_struct_type(migrate_symbol_type(*cls)))
     return;
-  const struct_typet &clazz = to_struct_type(cls->get_type());
-  const exprt self = symbol_exprt(
-    type.arguments().front().get_identifier(), type.arguments().front().type());
+  const exprt::operandst clears = presence_flag_clears(
+    to_struct_type(cls->get_type()),
+    symbol_exprt(
+      type.arguments().front().get_identifier(),
+      type.arguments().front().type()));
+  body.operands().insert(body.operands().begin(), clears.begin(), clears.end());
+}
+
+// Assignments that clear each presence flag of @p clazz in `*self`.
+exprt::operandst python_converter::presence_flag_clears(
+  const struct_typet &clazz,
+  const exprt &self)
+{
   exprt::operandst clears;
   for (const auto &component : clazz.components())
   {
     const std::string name = component.get_name().as_string();
     if (name.size() > 4 && name.compare(name.size() - 4, 4, "$set") == 0)
       clears.push_back(code_assignt(
-        member_exprt(dereference_exprt(self, clazz), name, bool_type()),
+        member_exprt(
+          python_expr::build_dereference(self, clazz), name, bool_type()),
         false_exprt()));
   }
-  body.operands().insert(body.operands().begin(), clears.begin(), clears.end());
+  return clears;
 }
 
 // A store `obj.attr = v` from outside the class, of an attribute the class
@@ -2914,6 +2992,33 @@ reject_function_name_read(const typet &type, const std::string &attr_name)
   if (type.is_code() && attr_name == "__name__")
     throw std::runtime_error(
       "__name__ of a function not known statically is not supported");
+}
+
+void python_converter::reject_model_private_name(
+  const std::string &name,
+  const std::string &file) const
+{
+  if (
+    name.starts_with('_') && !name.starts_with("__") &&
+    model_path::in_sklearn_model(file) &&
+    !model_path::in_models(current_python_file))
+    throw std::runtime_error(
+      "'" + name + "' of an operational model is not visible to the program");
+}
+
+void python_converter::reject_model_private_attribute(
+  const typet &object_type,
+  const std::string &attr_name) const
+{
+  const typet &followed = ns.follow(object_type);
+  if (!followed.is_struct())
+    return;
+  const symbolt *class_symbol = symbol_table_.find_symbol(
+    "tag-" +
+    extract_class_name_from_tag(to_struct_type(followed).tag().as_string()));
+  if (class_symbol)
+    reject_model_private_name(
+      attr_name, class_symbol->location.get_file().as_string());
 }
 
 // `f.__name__` when the one binding of `f` is a module-level def or lambda
@@ -3671,6 +3776,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         symbol_is_ptr ? symbol->get_type().subtype() : symbol->get_type();
       const type2tc &value_type2 = pointee_or_self(symbol_type2, symbol_is_ptr);
       reject_function_name_read(symbol_type, attr_name);
+      reject_model_private_attribute(symbol_type, attr_name);
 
       // Handle union types
       if (
@@ -4256,12 +4362,12 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
 /// Whether `value` survives the C type `type` unchanged: a float is exact
 /// only for an integral literal, and an int in a double only for a literal
 /// of at most 2**53.
-static bool stored_exactly(const nlohmann::json &value, const typet &type)
+static bool stored_exactly(const nlohmann::json &value, const type2tc &type)
 {
   if (value.value("_type", "") != "Constant")
     return false;
   const nlohmann::json &literal = value["value"];
-  if (type.is_floatbv())
+  if (is_floatbv_type(type))
     return literal.is_boolean() ||
            (literal.is_number_integer() &&
             std::abs(literal.get<long long>()) <= (1LL << 53));
@@ -4281,7 +4387,7 @@ static bool is_literal_range_counter(
   const auto int_literal = [](const nlohmann::json &node) {
     return node.value("_type", "") == "Constant" &&
            node["value"].is_number_integer() &&
-           stored_exactly(node, double_type());
+           stored_exactly(node, migrate_type(double_type()));
   };
   if (value.value("_type", "") != "Name")
     return false;
@@ -4325,10 +4431,11 @@ void python_converter::reject_inexact_number_join(
   const nlohmann::json &element,
   const exprt &expr) const
 {
-  const bool is_double = expr.type().is_floatbv();
+  const type2tc type = migrate_type(expr.type());
+  const bool is_double = is_floatbv_type(type);
   if (
     element.value("_type", "") != "Name" ||
-    !(is_double || expr.type().is_signedbv()) || is_loading_models ||
+    !(is_double || is_signedbv_type(type)) || is_loading_models ||
     is_model_file(element))
     return;
   const std::string name = element["id"].get<std::string>();
@@ -4341,9 +4448,9 @@ void python_converter::reject_inexact_number_join(
   {
     const bool is_int = binding.kind == "int";
     if (
-      (is_int && !stored_exactly(binding.value, double_type()) &&
+      (is_int && !stored_exactly(binding.value, migrate_type(double_type())) &&
        !is_literal_range_counter(binding.value, body)) ||
-      (!is_int && !is_double && !stored_exactly(binding.value, expr.type())))
+      (!is_int && !is_double && !stored_exactly(binding.value, type)))
       throw std::runtime_error(
         "reading '" + name +
         "' is not supported: it holds an int or a float depending on the "

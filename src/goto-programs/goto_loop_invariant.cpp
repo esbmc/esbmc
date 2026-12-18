@@ -401,6 +401,14 @@ static std::vector<expr2tc> combined_invariants(
       loop_head->location.as_string());
     invariants.clear();
   }
+  if (
+    config.options.get_bool_option("loop-invariant") &&
+    std::any_of(invariants.begin(), invariants.end(), has_quantifier))
+    log_warning(
+      "loop invariant at {} has a quantifier: --loop-invariant still unwinds "
+      "the loop and may not terminate; check it with --loop-invariant-check, "
+      "which cuts the loop",
+      loop_head->location.as_string());
   return invariants;
 }
 
@@ -550,27 +558,6 @@ goto_loop_invariantt::extract_loop_assigns(const loopst &loop)
   return {targets.begin(), targets.end()};
 }
 
-void goto_loop_invariantt::collect_symbols(
-  const expr2tc &expr,
-  std::set<irep_idt> &symbols)
-{
-  if (!expr)
-    return;
-
-  if (is_symbol2t(expr))
-  {
-    symbols.insert(to_symbol2t(expr).get_symbol_name());
-    return;
-  }
-
-  for (size_t i = 0; i < expr->get_num_sub_exprs(); ++i)
-  {
-    const expr2tc *sub = expr->get_sub_expr(i);
-    if (sub && *sub)
-      collect_symbols(*sub, symbols);
-  }
-}
-
 /// Return true if \p expr is a trivial RHS (constant 0/1, constant bool, or
 /// NONDET). We skip collecting such assignments when tracing back from the
 /// invariant so that we only pull in the "real" definition (e.g. from a
@@ -643,6 +630,39 @@ collect_symbols_local(const expr2tc &expr, std::set<irep_idt> &symbols)
   }
 }
 
+/// Append a copy of \p src to \p dest, keeping jumps inside it pointing at
+/// their copied targets.
+static void append_side_effects(goto_programt &dest, const goto_programt &src)
+{
+  std::map<goto_programt::const_targett, goto_programt::targett> copies;
+  for (auto it = src.instructions.begin(); it != src.instructions.end(); ++it)
+  {
+    dest.instructions.push_back(*it);
+    copies[it] = std::prev(dest.instructions.end());
+  }
+  for (auto &[from, to] : copies)
+    for (auto &target : to->targets)
+      if (auto found = copies.find(target); found != copies.end())
+        target = found->second;
+}
+
+/// True when evaluating \p expr reads through an array index or a pointer
+/// dereference, so the property checks it carries depend on other conjuncts.
+static bool reads_indexed_memory(const expr2tc &expr)
+{
+  if (!expr)
+    return false;
+  if (is_index2t(expr) || is_dereference2t(expr))
+    return true;
+  for (size_t i = 0; i < expr->get_num_sub_exprs(); ++i)
+  {
+    const expr2tc *sub = expr->get_sub_expr(i);
+    if (sub && reads_indexed_memory(*sub))
+      return true;
+  }
+  return false;
+}
+
 /// True when \p jump can land strictly after \p first and no later than
 /// \p last.
 static bool jumps_past(
@@ -709,6 +729,7 @@ static void extract_and_remove_side_effects_impl(
   // Collect DECL only when the symbol is in dep_symbols and not modified in
   // the loop (so we do not move DECLs for user variables like i, sum).
   std::vector<goto_programt::targett> to_remove;
+  std::map<goto_programt::const_targett, goto_programt::targett> block_ends;
   std::set<irep_idt> dep_symbols = inv_symbols;
   std::set<irep_idt> fc_return_syms;
 
@@ -793,6 +814,23 @@ static void extract_and_remove_side_effects_impl(
     {
       if (to_remove.empty())
         continue;
+      // The branch that runs an operand's side effects only when it is
+      // evaluated (#12290) moves whole, so the callee's checks keep its guard.
+      if (
+        search->location.comment() == guarded_effects_marker &&
+        search->targets.size() == 1)
+      {
+        std::set<goto_programt::const_targett> block;
+        for (auto it = search; it != search->targets.front(); ++it)
+          block.insert(it);
+        while (!to_remove.empty() && block.count(to_remove.back()))
+          to_remove.pop_back();
+        block_ends[std::prev(search->targets.front())] = search;
+        for (auto it = search->targets.front(); it != search;)
+          to_remove.push_back(--it);
+        collect_symbols_local(search->guard, dep_symbols);
+        continue;
+      }
       // Collected code below a branch (`||`, `&&`, `?:`) is conditional
       // (#10997); re-running it unconditionally would clobber the temporary.
       // A jump that cannot land past its start, such as an earlier loop's
@@ -818,9 +856,17 @@ static void extract_and_remove_side_effects_impl(
   if (to_remove.empty())
     return;
 
+  std::map<goto_programt::const_targett, goto_programt::targett> moved;
   for (auto rit = to_remove.rbegin(); rit != to_remove.rend(); ++rit)
   {
     side_effects_out.instructions.push_back(**rit);
+    moved[*rit] = std::prev(side_effects_out.instructions.end());
+    if (auto end = block_ends.find(*rit); end != block_ends.end())
+    {
+      // The jump's target is the instruction after the block, which stays.
+      goto_programt::targett skip = side_effects_out.add_instruction(SKIP);
+      moved[end->second]->targets = {skip};
+    }
     /* Erasing dangles any goto that targets this instruction -- a preceding
      * loop's exit can land on one of the invariant's temporaries, and
      * compute_target_numbers then aborts on the unnumbered target. Leaving a
@@ -828,6 +874,10 @@ static void extract_and_remove_side_effects_impl(
      * reach here, so nothing that carries targets of its own is cleared. */
     (*rit)->make_skip();
   }
+  for (auto &[from, copy] : moved)
+    for (auto &target : copy->targets)
+      if (auto found = moved.find(target); found != moved.end())
+        target = found->second;
 }
 
 void goto_loop_invariantt::extract_and_remove_side_effects(
@@ -850,8 +900,7 @@ void goto_loop_invariantt::insert_assert_before_loop(
 
   for (const auto &instr : old_captures.instructions)
     dest.instructions.push_back(instr);
-  for (const auto &instr : side_effects.instructions)
-    dest.instructions.push_back(instr);
+  append_side_effects(dest, side_effects);
 
   for (size_t i = 0; i < invariants.size(); ++i)
   {
@@ -1046,18 +1095,30 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // b`. The conjunct guards are themselves pure: any embedded call has already
   // been hoisted into the side_effects block (see file header).
   std::function<void(const expr2tc &)> partition;
-  std::vector<expr2tc> pure, impure;
+  std::vector<expr2tc> pure, impure, indexed;
   partition = [&](const expr2tc &e) {
     if (is_and2t(e))
     {
       partition(to_and2t(e).side_1);
       partition(to_and2t(e).side_2);
     }
+    else if (uses_side_effect(e))
+      impure.push_back(e);
     else
-      (uses_side_effect(e) ? impure : pure).push_back(e);
+      (reads_indexed_memory(e) ? indexed : pure).push_back(e);
   };
   for (const auto &invariant : invariants)
     partition(invariant);
+
+  // The bounds and validity checks of an indexed conjunct hold only under the
+  // other conjuncts, including side-effecting ones such as `in_range(0, i, N)`
+  // (#12280), so it is assumed after them. With no side effects the order is
+  // the source order.
+  if (impure.empty())
+  {
+    pure.insert(pure.end(), indexed.begin(), indexed.end());
+    indexed.clear();
+  }
 
   auto emit_assume = [&](const expr2tc &conjunct) {
     expr2tc inst = conjunct;
@@ -1074,9 +1135,40 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // assume the side-effect-dependent conjuncts.
   for (const auto &conjunct : pure)
     emit_assume(conjunct);
-  for (const auto &instr : side_effects.instructions)
-    dest.instructions.push_back(instr);
+
+  // The havoc leaves a pointer with no value set, so a dereference of it
+  // reports an invalid pointer even when the invariant pins it (#11995).
+  // Re-assign it the value the invariant gives it, so symex tracks its target.
+  for (const auto &conjunct : pure)
+  {
+    if (!is_equality2t(conjunct))
+      continue;
+    const equality2t &eq = to_equality2t(conjunct);
+    for (const auto &[lhs, rhs] :
+         {std::pair{eq.side_1, eq.side_2}, std::pair{eq.side_2, eq.side_1}})
+    {
+      std::set<irep_idt> rhs_symbols;
+      collect_symbols_local(rhs, rhs_symbols);
+      if (
+        !is_symbol2t(lhs) || !is_pointer_type(lhs) || !loop_vars.count(lhs) ||
+        rhs_symbols.count(to_symbol2t(lhs).get_symbol_name()))
+        continue;
+      goto_programt::targett t = dest.add_instruction(ASSIGN);
+      t->code = code_assign2tc(
+        lhs,
+        use_frame_rule && active_frame_enforcer
+          ? active_frame_enforcer->replace_old_with_snapshots(rhs)
+          : rhs);
+      t->location = loop_head->location;
+      t->location.comment("loop invariant step case");
+      break;
+    }
+  }
+
+  append_side_effects(dest, side_effects);
   for (const auto &conjunct : impure)
+    emit_assume(conjunct);
+  for (const auto &conjunct : indexed)
     emit_assume(conjunct);
 
   // Note: active_frame_enforcer is NOT deleted here.
@@ -1099,8 +1191,7 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
   goto_programt dest;
 
   // 1. Emit side-effect instructions (post-iteration values).
-  for (const auto &instr : side_effects.instructions)
-    dest.instructions.push_back(instr);
+  append_side_effects(dest, side_effects);
 
   // 2. ASSERT loop assigns compliance (frame rule ASSERT mode).
   // After one loop body iteration, assert that variables NOT in the assigns
@@ -1322,8 +1413,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   goto_programt branch1;
 
   // [4a] Base-case ASSERT(INV)
-  for (const auto &instr : side_effects.instructions)
-    branch1.instructions.push_back(instr);
+  append_side_effects(branch1, side_effects);
   const unsigned first_claim = reserve_invariant_claims(invariants.size());
   for (size_t i = 0; i < invariants.size(); ++i)
   {
@@ -1351,8 +1441,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   }
 
   // [4c] ASSUME(INV)  — constrain the havoc'd state
-  for (const auto &instr : side_effects.instructions)
-    branch1.instructions.push_back(instr);
+  append_side_effects(branch1, side_effects);
   for (const auto &inv : invariants)
   {
     auto t = branch1.add_instruction(ASSUME);
@@ -1374,8 +1463,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   branch1.destructive_insert(branch1.instructions.end(), body_copy);
 
   // [4f] Inductive-step ASSERT(INV)
-  for (const auto &instr : side_effects.instructions)
-    branch1.instructions.push_back(instr);
+  append_side_effects(branch1, side_effects);
   for (size_t i = 0; i < invariants.size(); ++i)
   {
     auto t = branch1.add_instruction(ASSERT);
@@ -1428,8 +1516,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   for (const auto &inv : invariants)
   {
     goto_programt assume_inv;
-    for (const auto &instr : side_effects.instructions)
-      assume_inv.instructions.push_back(instr);
+    append_side_effects(assume_inv, side_effects);
     auto t = assume_inv.add_instruction(ASSUME);
     t->guard = inv;
     t->location = loop_head->location;

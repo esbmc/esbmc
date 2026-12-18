@@ -128,11 +128,6 @@ public:
       return set("base_name", base_name);
     }
 
-    inline const irep_idt &get_access() const
-    {
-      return get("access");
-    }
-
     inline void set_access(const irep_idt &access)
     {
       return set("access", access);
@@ -146,16 +141,6 @@ public:
     inline void set_pretty_name(const irep_idt &name)
     {
       return set("pretty_name", name);
-    }
-
-    inline bool get_anonymous() const
-    {
-      return get_bool("anonymous");
-    }
-
-    inline void set_anonymous(bool anonymous)
-    {
-      return set("anonymous", anonymous);
     }
 
     bool get_is_padding() const
@@ -373,11 +358,6 @@ public:
   inline bool get_inlined() const
   {
     return get_bool("#inlined");
-  }
-
-  inline void set_inlined(bool value)
-  {
-    set("#inlined", value);
   }
 };
 

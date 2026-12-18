@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <functional>
 #include <set>
+
 using namespace python_expr;
 
 // Consumers of numpy views whose extents or strides are only known at run
@@ -272,8 +273,9 @@ std::optional<exprt> python_list::try_reduce_symbolic_view(
   if (function == "min" || function == "max")
     return reduce_view_extreme(function, arg, *view, count);
 
-  const typet sum_type =
-    view->elem_type.is_floatbv() ? view->elem_type : ll_type();
+  const typet sum_type = is_floatbv_type(scalar_probe_type(view->elem_type))
+                           ? view->elem_type
+                           : ll_type();
   const exprt acc = emit_view_accumulator(arg, sum_type, gen_zero(sum_type));
   emit_view_loops(arg, *view, [&](const exprt &element) {
     converter_.add_instruction(code_assignt(

@@ -1267,6 +1267,11 @@ void clang_c_adjust::adjust_sizeof(exprt &expr)
   adjust_type(measured);
   expr.op0().type() = measured;
 
+  // Clang's value describes its own layout; an object using "@vbaseoff@"
+  // storage is allocated at ESBMC's size, which is larger.
+  if (expr.operands().size() == 2 && has_vbase_offset_layout(ns, measured))
+    expr.operands().pop_back();
+
   if (expr.operands().size() == 1)
   {
     exprt value = vla_sizeof(measured, ns);
@@ -1579,9 +1584,14 @@ void clang_c_adjust::adjust_function_call_arguments(
   // conversion that loses which lvalue it was: adjust_address_of rewrites `&a`
   // to `&a[0]`, after which the clause is indistinguishable from one that
   // named the first element, and the frame silently shrinks to it (#7010).
-  // Keep the pointer-to-array `&a` C already gave us for this callee alone.
+  // `__ESBMC_old(a)` hits the same rewrite through its `&(x)` and would
+  // snapshot `a[0]` alone. Keep the pointer-to-array `&a` C already gave us
+  // for these callees alone.
   const bool keeps_array_lvalues =
-    f_op.is_symbol() && f_op.identifier() == "c:@F@__ESBMC_assigns_impl";
+    f_op.is_symbol() &&
+    (f_op.identifier() == "c:@F@__ESBMC_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_loop_assigns_impl" ||
+     f_op.identifier() == "c:@F@__ESBMC_old_raw");
 
   for (unsigned i = 0; i < arguments.size(); i++)
   {

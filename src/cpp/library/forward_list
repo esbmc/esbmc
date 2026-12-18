@@ -73,6 +73,8 @@ public:
   // One slot past the pool stands for before_begin(): advancing from it
   // yields the head, and nothing dereferences it.
   static const size_type BEFORE_BEGIN = FORWARD_LIST_MAX_SIZE + 1;
+  // Written to an erased node's next_idx so a stale iterator is caught.
+  static const size_type ERASED = FORWARD_LIST_MAX_SIZE + 2;
 
   struct node
   {
@@ -114,10 +116,16 @@ public:
 
     reference operator*() const
     {
+      __ESBMC_assert(
+        owner->_storage.buf[idx].next_idx != forward_list<T>::ERASED,
+        "dereference of an erased forward_list iterator");
       return owner->_storage.buf[idx].data;
     }
     pointer operator->() const
     {
+      __ESBMC_assert(
+        owner->_storage.buf[idx].next_idx != forward_list<T>::ERASED,
+        "dereference of an erased forward_list iterator");
       return &owner->_storage.buf[idx].data;
     }
 
@@ -244,11 +252,15 @@ public:
   void pop_front()
   {
     __ESBMC_assert(_head != SENTINEL, "pop_front on an empty forward_list");
-    _head = _storage.buf[_head].next_idx;
+    size_type victim = _head;
+    _head = _storage.buf[victim].next_idx;
+    _storage.buf[victim].next_idx = ERASED;
   }
 
   void clear()
   {
+    for (size_type i = 0; i < _free; i++)
+      _storage.buf[i].next_idx = ERASED;
     _head = SENTINEL;
     _free = 0;
   }
@@ -287,6 +299,7 @@ public:
       _head = after;
     else
       _storage.buf[pos.idx].next_idx = after;
+    _storage.buf[victim].next_idx = ERASED;
     return iterator(this, after);
   }
 };

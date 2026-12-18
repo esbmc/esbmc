@@ -36,6 +36,7 @@ public:
   ///   state nothing outside these modes and are dropped, which two separate
   ///   lowering paths need to agree on.
   bool contracts_enabled() const;
+  bool loop_invariants_used() const;
 };
 
 #endif

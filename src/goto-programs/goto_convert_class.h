@@ -52,15 +52,11 @@ protected:
   void new_name(symbolt &symbol);
 
   symbolt &new_tmp_symbol(const typet &type);
-  symbolt &new_cftest_symbol(const typet &type);
 
   //
   // side effect removal
   //
   void make_temp_symbol(exprt &expr, goto_programt &dest);
-
-  // this produces if(guard) dest;
-  void guard_program(const guard2tc &guard, goto_programt &dest);
 
   void remove_sideeffects(
     exprt &expr,
@@ -83,9 +79,14 @@ protected:
   // Recursively flatten a (possibly nested) &&/|| contract clause
   // (__ESBMC_requires / __ESBMC_ensures), hoisting side effects (e.g.
   // __ESBMC_old()) only at the leaves so no conjunct is dropped (#6298).
-  void flatten_contract_clause(exprt &clause, goto_programt &dest);
-
-  void address_of_replace_objects(exprt &expr, goto_programt &dest);
+  // With \p guard_effects, a leaf's side effects run only when no earlier
+  // operand of the enclosing &&/|| short-circuited, as a branch marked with
+  // guarded_effects_marker (#12290).
+  void flatten_contract_clause(
+    exprt &clause,
+    goto_programt &dest,
+    const exprt &skip_if = nil_exprt(),
+    bool guard_effects = false);
 
   bool rewrite_vla_decl(typet &var_type, goto_programt &dest);
   bool rewrite_vla_decl_size(exprt &size, goto_programt &dest);
@@ -226,6 +227,9 @@ protected:
   /// active, so the clause states nothing. Split out so the clause handling
   /// adds no branching to do_function_call_symbol.
   bool drop_inactive_contract_clause(bool is_clause) const;
+  bool is_unread_annotation(
+    const symbolt &function,
+    const exprt::operandst &arguments) const;
 
   virtual void do_function_call_symbol(
     const exprt &lhs,
@@ -370,6 +374,9 @@ protected:
   /// A destructor call on the destructor stack, possibly guarded by
   /// guard_arm_destructors; the other entries are DEADs.
   static bool is_destructor_entry(const codet &entry);
+  /// Whether a scope exit must run `entry`: a destructor, or a caught
+  /// marker's DEAD, where remove_exceptions destroys the exception object.
+  static bool runs_at_exit(const codet &entry);
   /// End a loop condition's temporaries, pushed since @p stack_size, on
   /// both edges of its @p branch, so each iteration's instance dies in that
   /// iteration (#9150): after @p branch, and ahead of the break target that
@@ -393,6 +400,10 @@ protected:
   //
 
   void convert_catch(const codet &code, goto_programt &dest);
+  void convert_cpp_handler(
+    const codet &block,
+    const irep_idt &exception_id,
+    goto_programt &dest);
   void convert_throw(const exprt &expr, goto_programt &dest);
 
   //
@@ -473,20 +484,6 @@ protected:
     {
       return_set = true;
       return_target = _return_target;
-    }
-
-    void set_throw(goto_programt::targett _throw_target)
-    {
-      throw_set = true;
-      throw_target = _throw_target;
-      throw_stack_size = destructor_stack.size();
-    }
-
-    void set_leave(goto_programt::targett _leave_target)
-    {
-      leave_set = true;
-      leave_target = _leave_target;
-      leave_stack_size = destructor_stack.size();
     }
   } targets;
 
@@ -655,22 +652,12 @@ protected:
     std::size_t expr_arg);
 
   // some built-in functions
-  void do_abort(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
   void do_atomic_begin(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,
     goto_programt &dest);
   void do_atomic_end(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
-  void do_create_thread(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,
@@ -691,11 +678,6 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest);
   void do_free(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
-  void do_sync(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,

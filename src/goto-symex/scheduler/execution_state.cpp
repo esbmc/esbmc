@@ -6,6 +6,7 @@
 #include <langapi/language_ui.h>
 #include <langapi/languages.h>
 #include <langapi/mode.h>
+#include <cerrno>
 #include <functional>
 #include <set>
 #include <sstream>
@@ -57,7 +58,10 @@ execution_statet::execution_statet(
   no_propagation = options.get_bool_option("no-propagation");
   partial_order = options.get_bool_option("partial-order");
   if (partial_order)
+  {
     shared_locals = partial_order_shared_locals(goto_functions, ns);
+    cancels = partial_order_cancels(goto_functions);
+  }
 
   goto_functionst::function_mapt::const_iterator it =
     goto_functions.function_map.find("__ESBMC_main");
@@ -188,7 +192,9 @@ void execution_statet::copy_derived_from(const execution_statet &ex)
   shared_locals = ex.shared_locals;
   lock_waits = ex.lock_waits;
   try_locks = ex.try_locks;
+  named_values = ex.named_values;
   held_claims = ex.held_claims;
+  lock_depths = ex.lock_depths;
 
   CS_number = ex.CS_number;
 
@@ -396,6 +402,7 @@ void execution_statet::symex_step(reachability_treet &art)
   switch (instruction.type)
   {
   case END_FUNCTION:
+    record_parameter_ends(instruction.function);
     symex_end_function(art, instruction);
     break;
   case ATOMIC_BEGIN:
@@ -411,12 +418,8 @@ void execution_statet::symex_step(reachability_treet &art)
   case FUNCTION_CALL:
     symex_call(art, instruction);
     break;
-  case DECL:
-    goto_symext::symex_step(art);
-    record_local_lifetime(instruction.code, true);
-    break;
   case DEAD:
-    record_local_lifetime(instruction.code, false);
+    record_local_lifetime(to_code_dead2t(instruction.code).value, false);
     goto_symext::symex_step(art);
     break;
   case RETURN:
@@ -545,9 +548,9 @@ void execution_statet::note_bounded_loop_truncation()
   art1->mark_search_truncated();
 }
 
-void execution_statet::reset_dynamic_counter()
+void execution_statet::reset_dynamic_counter(unsigned value)
 {
-  dynamic_counter = 0;
+  dynamic_counter = value;
 }
 
 unsigned int &execution_statet::get_dynamic_counter()
@@ -1211,6 +1214,7 @@ void partial_order_reads(
   {
     const code_function_call2t &call =
       to_code_function_call2t(instruction.code);
+    walk(call.function);
     for (const expr2tc &arg : call.operands)
       walk(arg);
     if (!is_nil_expr(call.ret))
@@ -1247,15 +1251,19 @@ void execution_statet::record_shared_reads(
   for (const auto &[sym, parts] : reads)
   {
     through[sym].emplace_back();
-    if (is_pointer_type(sym->type))
-      widen_pointer_value_set(sym);
+    widen_pointer_value_set(sym);
   }
-  for (const expr2tc &access : dereferences)
+  // Inner dereferences first: a pointer field read through a pointer is
+  // widened before a dereference of it looks up its value set.
+  for (auto it = dereferences.rbegin(); it != dereferences.rend(); ++it)
   {
+    const expr2tc &access = *it;
     const expr2tc &ptr = to_dereference2t(whole_object(access)).value;
     const std::set<expr2tc> pointees = shared_pointees(ptr);
     for (const expr2tc &sym : pointees)
     {
+      if (!reads.count(sym))
+        widen_pointer_value_set(sym);
       reads[sym].insert(access);
       claim_local_live(ptr, sym);
       through[sym].push_back(pointees.size() > 1 ? ptr : expr2tc());
@@ -1264,42 +1272,111 @@ void execution_statet::record_shared_reads(
 
   std::vector<expr2tc> values;
   for (const auto &[sym, parts] : reads)
-  {
-    // One read event has one footprint, and a whole one would race with a
-    // write to any other part.
-    if (
-      parts.size() > 1 && options.get_bool_option("data-races-check") &&
-      (is_array_type(sym->type) || is_struct_type(sym->type)))
-    {
-      log_error(
-        "--partial-order does not support checking data races on two parts "
-        "of {} read in one statement yet, at {}",
-        to_symbol2t(sym).thename,
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
     values.push_back(fresh_shared_value(sym));
-  }
   // After the fresh names, so that an index reading a shared global names
   // the value this instruction reads.
   auto value = values.begin();
   for (const auto &[sym, parts] : reads)
-    target->event(
-      cur_state->guard.as_expr(),
-      symex_targett::SHARED_READ,
-      *value++,
-      cur_state->source,
-      expr2tc(),
-      parts.size() == 1 ? footprint(*parts.begin(), sym) : expr2tc(),
-      reached_through(through[sym], sym));
+  {
+    const expr2tc reached = reached_through(through[sym], sym);
+    for (const expr2tc &part : read_footprints(sym, parts))
+      target->event(
+        cur_state->guard.as_expr(),
+        symex_targett::SHARED_READ,
+        *value,
+        cur_state->source,
+        expr2tc(),
+        part,
+        reached);
+    ++value;
+  }
+}
+
+std::vector<expr2tc> execution_statet::read_footprints(
+  const expr2tc &object,
+  const std::set<expr2tc> &parts)
+{
+  // A whole read is exact without the race check, and costs one event.
+  if (parts.size() > 1 && !options.get_bool_option("data-races-check"))
+    return {expr2tc()};
+  // Under it, a whole read would race with a write to any other part. The
+  // events share one value, and each compares only its own part of it.
+  std::vector<expr2tc> footprints;
+  for (const expr2tc &part : parts)
+  {
+    footprints.push_back(footprint(part, object));
+    if (is_nil_expr(footprints.back()))
+      return {expr2tc()};
+  }
+  return footprints;
+}
+
+expr2tc
+execution_statet::pointee_field(const expr2tc &root, const expr2tc &pointee)
+{
+  // Symex does not propagate a pointer to a field into the callee it is
+  // passed to, so take the offset from the value set.
+  expr2tc ptr = to_dereference2t(root).value;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest dest;
+  cur_state->value_set.get_reference_set(dereference2tc(root->type, ptr), dest);
+  std::optional<BigInt> offset;
+  for (const expr2tc &obj : dest)
+  {
+    switch (obj->expr_id)
+    {
+    case expr2t::object_descriptor_id:
+      break;
+    // Dereference turns these into an invalid object, never the pointee.
+    case expr2t::unknown_id:
+    case expr2t::invalid_id:
+      continue;
+    default:
+      return expr2tc();
+    }
+    const object_descriptor2t &desc = to_object_descriptor2t(obj);
+    const expr2tc object = whole_object(desc.object);
+    if (
+      !is_symbol2t(object) ||
+      to_symbol2t(object).thename != to_symbol2t(pointee).thename)
+      continue;
+    if (
+      !is_constant_int2t(desc.offset) ||
+      (offset && *offset != to_constant_int2t(desc.offset).value))
+      return expr2tc();
+    offset = to_constant_int2t(desc.offset).value;
+  }
+  if (!offset)
+    return expr2tc();
+  const std::vector<std::string> paths =
+    member_paths_at_offset(pointee->type, *offset, root->type, ns);
+  if (paths.size() != 1 || paths[0].find('[') != std::string::npos)
+    return expr2tc();
+  expr2tc field = pointee;
+  std::istringstream names(paths[0].substr(1));
+  for (std::string name; std::getline(names, name, '.');)
+  {
+    const std::optional<unsigned int> n =
+      is_struct_type(field->type)
+        ? struct_union_get_component_number(field->type, name)
+        : std::nullopt;
+    if (!n)
+      return expr2tc();
+    field = member2tc(to_struct_type(field->type).members[*n], field, name);
+  }
+  return field;
 }
 
 expr2tc
 execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
 {
-  if (
-    is_nil_expr(pointee) || !is_dereference2t(root) ||
-    !is_array_type(pointee->type))
+  if (is_nil_expr(pointee) || !is_dereference2t(root))
+    return expr2tc();
+  // A pointer into a struct, as `&t->tid` passed to pthread_create, names
+  // the field at its offset.
+  if (is_struct_type(pointee->type) && root->type != pointee->type)
+    return pointee_field(root, pointee);
+  if (!is_array_type(pointee->type))
     return expr2tc();
   const type2tc &element = to_array_type(pointee->type).subtype;
   const BigInt size = type_byte_size(element);
@@ -1308,8 +1385,18 @@ execution_statet::pointee_element(const expr2tc &root, const expr2tc &pointee)
   if (size == 0 || (element != root->type && size != 1))
     return expr2tc();
   const type2tc index = get_int64_type();
-  expr2tc offset = pointer_offset2tc(index, to_dereference2t(root).value);
+  // Renaming does not dereference a pointer loaded through another, such as
+  // ts[i] in ts[i]->tid.
+  expr2tc ptr = to_dereference2t(root).value;
+  if (has_dereference(ptr))
+    dereference(ptr, dereferencet::READ, true);
+  // The solver encodes an offset at the address width, whatever its type.
+  expr2tc offset = typecast2tc(
+    index, pointer_offset2tc(get_int_type(config.ansi_c.address_width), ptr));
   cur_state->rename(offset);
+  simplify(offset);
+  if (!is_constant_int2t(offset))
+    offset = name_here(offset);
   if (element != root->type)
     return type_byte_size(root->type) == 0
              ? expr2tc()
@@ -1335,7 +1422,10 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
   for (; is_part_of(*e);)
     if (is_index2t(*e))
     {
-      cur_state->rename(to_index2t(*e).index);
+      expr2tc &index = to_index2t(*e).index;
+      if (has_dereference(index))
+        dereference(index, dereferencet::READ, true);
+      cur_state->rename(index);
       e = &to_index2t(*e).source_value;
     }
     else
@@ -1349,59 +1439,80 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
   return has_dereference(renamed) ? expr2tc() : renamed;
 }
 
-void execution_statet::widen_pointer_value_set(const expr2tc &sym)
+void execution_statet::widen_pointer_value_set(const expr2tc &object)
 {
   if (pointer_values.empty())
     pointer_values = partial_order_pointer_values(goto_functions, ns);
 
-  const irep_idt &name = to_symbol2t(sym).thename;
   auto &pointers = art1->partial_order_pointers;
-  pointers.read.insert(name);
-  std::vector<expr2tc> values;
-  const auto assigned = pointer_values.find(name);
-  if (assigned != pointer_values.end())
-    values = assigned->second;
-  const auto targets = pointers.targets.find(name);
-  if (targets != pointers.targets.end())
-    values.insert(values.end(), targets->second.begin(), targets->second.end());
-  // Every global is assigned at least its initialiser.
-  assert(!values.empty());
+  for (const expr2tc &sym : partial_order_pointers_in(object))
+  {
+    const irep_idt name = partial_order_pointer_name(sym);
+    pointers.read.insert(name);
+    std::vector<expr2tc> values;
+    const auto assigned = pointer_values.find(name);
+    if (assigned != pointer_values.end())
+      values = assigned->second;
+    const auto targets = pointers.targets.find(name);
+    if (targets != pointers.targets.end())
+      values.insert(
+        values.end(), targets->second.begin(), targets->second.end());
+    // Every global is assigned at least its initialiser.
+    assert(!values.empty());
 
-  const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
-  expr2tc lhs = sym;
-  expr2tc rhs = typecast2tc(sym->type, values.front());
-  for (size_t i = 1; i < values.size(); ++i)
-    rhs = if2tc(sym->type, choice, typecast2tc(sym->type, values[i]), rhs);
-  // Value sets hold L1 names; an L0 name would be a second pointer object.
-  cur_state->top().level1.rename(lhs);
-  cur_state->top().level1.rename(rhs);
-  cur_state->value_set.assign(lhs, rhs);
+    const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
+    expr2tc lhs = sym;
+    expr2tc rhs = typecast2tc(sym->type, values.front());
+    for (size_t i = 1; i < values.size(); ++i)
+      rhs = if2tc(sym->type, choice, typecast2tc(sym->type, values[i]), rhs);
+    // Value sets hold L1 names; an L0 name would be a second pointer object.
+    cur_state->top().level1.rename(lhs);
+    cur_state->top().level1.rename(rhs);
+    cur_state->value_set.assign(lhs, rhs);
+  }
+}
+
+static bool is_heap_symbol(const expr2tc &e)
+{
+  // alloca's objects are symex_dynamic::alloca::dynamic_*.
+  return is_symbol2t(e) && to_symbol2t(e).thename.as_string().starts_with(
+                             "symex_dynamic::dynamic_");
 }
 
 static bool is_heap_object(const expr2tc &e)
 {
-  // alloca's objects are symex_dynamic::alloca::dynamic_*.
-  return is_symbol2t(e) &&
-         to_symbol2t(e).thename.as_string().starts_with(
-           "symex_dynamic::dynamic_") &&
-         is_partial_order_type(e->type);
+  return is_heap_symbol(e) &&
+         (is_partial_order_type(e->type) || is_mutex_type(e->type));
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not null, part of a shared global or a heap object.
+/// if \p object is not unknown, invalid, null, part of a shared global, a heap
+/// object, a string literal or a function. The scope check admits only user
+/// functions.
+/// Dereference turns an unknown or invalid entry into an invalid object, never
+/// a shared one; an extern pointer with no definition, as glibc's `stdin` is
+/// once its declaration conflicts with the operational model's, holds one.
+/// A call without a body may return one too, which the caller rejects.
 static expr2tc
 pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
 {
+  if (is_unknown2t(object) || is_invalid2t(object))
+    return unknown2tc(type);
   if (!is_object_descriptor2t(object))
     return expr2tc();
   const object_descriptor2t &d = to_object_descriptor2t(object);
   if (is_null_object2t(d.object))
     return symbol2tc(type, "NULL");
+  // A string literal is read-only, so every thread sees the same characters.
+  const bool literal = is_constant_string2t(d.object);
   if (
-    !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object))
+    !literal && !is_partial_order_event_symbol(d.object, ns, {}) &&
+    !is_heap_object(d.object) &&
+    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
-  const expr2tc obj = symbol2tc(d.object->type, to_symbol2t(d.object).thename);
+  const expr2tc obj =
+    literal ? d.object
+            : symbol2tc(d.object->type, to_symbol2t(d.object).thename);
   const expr2tc address = address_of2tc(obj->type, obj);
   if (
     is_constant_int2t(d.offset) && to_constant_int2t(d.offset).value.is_zero())
@@ -1413,37 +1524,49 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   return add2tc(bytes, typecast2tc(bytes, address), offset);
 }
 
-void execution_statet::collect_pointer_targets(const expr2tc &lhs)
+void execution_statet::collect_pointer_targets(
+  const expr2tc &lhs,
+  bool fields_only)
 {
-  const expr2tc target = strip_lvalue_casts(lhs);
+  expr2tc target = strip_lvalue_casts(lhs);
+  while (is_member2t(target))
+    target = to_member2t(target).source_value;
   if (
-    cur_state->guard.is_false() || !is_pointer_type(target->type) ||
-    !is_event_object(target))
+    cur_state->guard.is_false() || !is_event_object(target) ||
+    (fields_only && is_pointer_type(target->type)))
     return;
 
-  const irep_idt &name = to_symbol2t(target).thename;
-  expr2tc ptr = symbol2tc(target->type, name);
-  cur_state->top().level1.rename(ptr);
-  value_setst::valuest objects;
-  cur_state->value_set.get_value_set(ptr, objects);
   auto &pointers = art1->partial_order_pointers;
-  std::set<expr2tc> &targets = pointers.targets[name];
-  for (const expr2tc &object : objects)
+  const expr2tc whole = symbol2tc(target->type, to_symbol2t(target).thename);
+  for (const expr2tc &pointer : partial_order_pointers_in(whole))
   {
-    const expr2tc value = pointer_to(object, ns, target->type);
-    if (is_nil_expr(value))
+    const irep_idt name = partial_order_pointer_name(pointer);
+    expr2tc ptr = pointer;
+    cur_state->top().level1.rename(ptr);
+    value_setst::valuest objects;
+    cur_state->value_set.get_value_set(ptr, objects);
+    std::set<expr2tc> &targets = pointers.targets[name];
+    for (const expr2tc &object : objects)
     {
-      log_error(
-        "--partial-order does not support a global pointer assigned other "
-        "than a global's address yet, at {}",
-        cur_state->source.pc->location.as_string());
-      abort();
+      const expr2tc value = pointer_to(object, ns, pointer->type);
+      if (
+        is_nil_expr(value) ||
+        (is_unknown2t(value) && !cur_state->source.pc->is_assign()))
+      {
+        log_error(
+          "--partial-order does not support a global pointer assigned other "
+          "than a global's address yet, at {}",
+          cur_state->source.pc->location.as_string());
+        abort();
+      }
+      if (targets.insert(value).second && pointers.read.count(name))
+        pointers.stale = true;
+      if (is_unknown2t(value))
+        continue;
+      const expr2tc &pointee = to_object_descriptor2t(object).object;
+      if (is_heap_object(pointee))
+        share_heap_object(to_symbol2t(pointee).thename);
     }
-    if (targets.insert(value).second && pointers.read.count(name))
-      pointers.stale = true;
-    const expr2tc &pointee = to_object_descriptor2t(object).object;
-    if (is_heap_object(pointee))
-      share_heap_object(to_symbol2t(pointee).thename);
   }
 }
 
@@ -1471,8 +1594,9 @@ void execution_statet::share_stored_heap_objects(const expr2tc &value)
 }
 
 /// The pointer a user call to pthread_create or thrd_create passes its
-/// thread, or nil. The scope check accepts a value, a shared local's address
-/// and a pointer; only the pointer's targets are unknown until symex.
+/// thread, or nil. The scope check accepts a value, a shared local's address,
+/// a pointer and the address of a part of a pointer's target; only the
+/// pointer's targets are unknown until symex.
 static expr2tc
 thread_arg_pointer(const goto_programt::instructiont &instruction)
 {
@@ -1488,7 +1612,10 @@ thread_arg_pointer(const goto_programt::instructiont &instruction)
   expr2tc arg = call.operands.back();
   while (is_typecast2t(arg))
     arg = to_typecast2t(arg).from;
-  return is_pointer_type(arg->type) && !is_address_of2t(arg) ? arg : expr2tc();
+  return is_pointer_type(arg->type) &&
+             (!is_address_of2t(arg) || has_dereference(arg))
+           ? arg
+           : expr2tc();
 }
 
 void execution_statet::share_thread_arg_targets(
@@ -1497,6 +1624,8 @@ void execution_statet::share_thread_arg_targets(
   expr2tc arg = thread_arg_pointer(instruction);
   if (is_nil_expr(arg) || cur_state->guard.is_false())
     return;
+  if (has_dereference(arg))
+    dereference(arg, dereferencet::READ, true);
   cur_state->top().level1.rename(arg);
   value_setst::valuest objects;
   cur_state->value_set.get_value_set(arg, objects);
@@ -1551,6 +1680,13 @@ expr2tc execution_statet::live_object(const irep_idt &object) const
   return hidden_object("__ESBMC_po_live$" + id2string(object), get_bool_type());
 }
 
+expr2tc execution_statet::local_live_object(const symbol2t &local) const
+{
+  return live_object(
+    id2string(local.thename) + "$" + std::to_string(local.level1_num) + "$" +
+    std::to_string(local.thread_num));
+}
+
 expr2tc execution_statet::size_object(const irep_idt &object) const
 {
   return hidden_object("__ESBMC_po_size$" + id2string(object), size_type2());
@@ -1578,7 +1714,7 @@ void execution_statet::record_allocations(size_t before)
     pointers.heap_objects[id] = object;
     if (!pointers.heap.count(id))
       continue;
-    pointers.allocated.insert(id);
+    pointers.allocated.emplace(id, active_thread);
     // A thread that symex ran earlier reads the size from this write; the
     // operational model's size is in this thread's state alone.
     const type2tc sizes = array_type2tc(size_type2(), expr2tc(), true);
@@ -1643,12 +1779,16 @@ void execution_statet::record_heap_initial_writes()
 
 expr2tc execution_statet::shared_heap_size(const expr2tc &object)
 {
-  const auto &pointers = art1->partial_order_pointers;
-  // Once symex has run the allocation, the operational model holds the size.
   if (
     !partial_order || !is_symbol2t(object) || cur_state->guard.is_false() ||
-    !pointers.heap.count(to_symbol2t(object).thename) ||
-    pointers.allocated.count(to_symbol2t(object).thename))
+    !art1->partial_order_pointers.heap.count(to_symbol2t(object).thename))
+    return expr2tc();
+  // Only the allocating thread's state holds the operational model's size:
+  // another thread sees the state its predecessor ended in, which lacks the
+  // allocation if that predecessor later halted on the allocation's path.
+  const auto &allocated = art1->partial_order_pointers.allocated;
+  const auto it = allocated.find(to_symbol2t(object).thename);
+  if (it != allocated.end() && it->second == active_thread)
     return expr2tc();
   const expr2tc size =
     fresh_shared_value(size_object(to_symbol2t(object).thename));
@@ -1703,7 +1843,12 @@ void execution_statet::invalidate_object(const expr2tc &ptr)
 
 expr2tc execution_statet::points_to(const expr2tc &ptr, const expr2tc &object)
 {
-  expr2tc same = same_object2tc(ptr, address_of2tc(object->type, object));
+  // Renaming does not dereference a pointer loaded through another, such as
+  // ts[i] in ts[i]->tid, and the solver cannot encode a dereference.
+  expr2tc loaded = ptr;
+  if (has_dereference(loaded))
+    dereference(loaded, dereferencet::READ, true);
+  expr2tc same = same_object2tc(loaded, address_of2tc(object->type, object));
   cur_state->rename(same);
   return same;
 }
@@ -1763,11 +1908,6 @@ expr2tc execution_statet::fresh_shared_value(expr2tc sym)
   return sym;
 }
 
-static expr2tc sole_element(const std::set<expr2tc> &s)
-{
-  return s.size() == 1 ? *s.begin() : expr2tc();
-}
-
 std::set<expr2tc> execution_statet::updated_objects(const expr2tc &target)
 {
   const expr2tc pointer = assigned_pointer(target);
@@ -1818,19 +1958,17 @@ bool execution_statet::partial_order_update(
   };
   snapshot_operands(lhs);
   const expr2tc value = materialise_old_snapshot(assign.source, guard);
-  // A write through a pointer to the whole of one object names the same
-  // fields as a write to the object itself.
-  const expr2tc part =
-    footprint(strip_lvalue_casts(lhs), sole_element(written));
-
   // A write through a pointer to one of several objects leaves the others
-  // with their old value, so it updates each of them.
-  std::vector<std::pair<expr2tc, expr2tc>> updates;
+  // with their old value, so it updates each of them. Through a pointer to
+  // the whole of an object, it names the same fields as a write to the
+  // object itself.
+  std::vector<std::tuple<expr2tc, expr2tc, expr2tc>> updates;
   if (!cur_state->guard.is_false())
     for (const expr2tc &sym : written)
     {
       claim_local_live(pointer, sym);
-      updates.emplace_back(sym, fresh_shared_value(sym));
+      const expr2tc part = footprint(strip_lvalue_casts(lhs), sym);
+      updates.emplace_back(sym, fresh_shared_value(sym), part);
     }
   share_stored_heap_objects(assign.source);
   // Before the assignment, so the pointer names the object it wrote.
@@ -1839,8 +1977,9 @@ bool execution_statet::partial_order_update(
     for (const expr2tc &sym : written)
       touches[sym] = points_to(pointer, sym);
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
-  for (auto &[sym, old] : updates)
+  for (auto &[sym, old, part] : updates)
   {
+    collect_pointer_targets(sym, true);
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
@@ -1877,25 +2016,32 @@ void execution_statet::record_shared_write(const expr2tc &code)
     cur_state->source);
 }
 
-void execution_statet::record_local_lifetime(const expr2tc &code, bool live)
+void execution_statet::symex_decl(const expr2tc &code)
+{
+  goto_symext::symex_decl(code);
+  record_local_lifetime(to_code_decl2t(code).value, true);
+}
+
+void execution_statet::record_parameter_ends(const irep_idt &function)
+{
+  const auto it = goto_functions.function_map.find(function);
+  if (!partial_order || it == goto_functions.function_map.end())
+    return;
+  for (const irep_idt &name : to_code_type(it->second.type).argument_names)
+    record_local_lifetime(name, false);
+}
+
+void execution_statet::record_local_lifetime(const irep_idt &name, bool live)
 {
   if (!partial_order || cur_state->guard.is_false())
     return;
-  const irep_idt &name =
-    live ? to_code_decl2t(code).value : to_code_dead2t(code).value;
   if (!shared_locals.count(name))
     return;
-  if (live && !declared_locals.insert(name).second)
-  {
-    log_error(
-      "--partial-order does not support a thread argument that points to a "
-      "local declared more than once yet, at {}",
-      cur_state->source.pc->location.as_string());
-    abort();
-  }
-
+  expr2tc local = symbol2tc(get_empty_type(), name);
+  cur_state->top().level1.get_ident_name(local);
   record_flag_write(
-    live_object(name), live ? gen_true_expr() : gen_false_expr());
+    local_live_object(to_symbol2t(local)),
+    live ? gen_true_expr() : gen_false_expr());
 }
 
 void execution_statet::record_flag_write(
@@ -1923,7 +2069,7 @@ void execution_statet::claim_local_live(
     !is_foreign_shared_local(local))
     return;
   const symbol2t &sym = to_symbol2t(local);
-  const expr2tc live = fresh_shared_value(live_object(sym.thename));
+  const expr2tc live = fresh_shared_value(local_live_object(sym));
   target->event(
     cur_state->guard.as_expr(),
     symex_targett::SHARED_READ,
@@ -1969,15 +2115,18 @@ void execution_statet::record_atomic_event(
 {
   // The operational model's own atomic sections guard its bookkeeping, which
   // --partial-order renames sequentially rather than as events. Those of
-  // pthread_once and the semaphore calls guard the user's once_control or
-  // sem_t, whose accesses are events.
+  // pthread_once, the semaphore and the barrier calls guard the user's
+  // once_control, sem_t or pthread_barrier_t, whose accesses are events.
   static const std::set<irep_idt> user_object_models{
     "c:@F@pthread_once",
     "c:@F@sem_init",
     "c:@F@sem_destroy",
     "c:@F@sem_post",
     "c:@F@sem_trywait",
-    "c:@F@sem_wait_nocheck"};
+    "c:@F@sem_wait_nocheck",
+    "c:@F@pthread_barrier_init",
+    "c:@F@pthread_barrier_destroy",
+    "c:pthread_lib.c@F@__ESBMC_barrier_wait_impl"};
   if (
     !partial_order || cur_state->guard.is_false() ||
     (file_operations::is_bundled_source(
@@ -1993,10 +2142,13 @@ void execution_statet::symex_call(
 {
   if (
     partial_order_join(instruction) || partial_order_mutex(instruction) ||
-    partial_order_exit(instruction))
+    partial_order_exit(instruction) || partial_order_cancel(instruction))
     return;
   if (partial_order)
+  {
     share_thread_arg_targets(instruction);
+    claim_unlocked_at_destroy(instruction);
+  }
 
   const expr2tc &function = to_code_function_call2t(instruction.code).function;
   const irep_idt name =
@@ -2040,10 +2192,90 @@ bool execution_statet::partial_order_exit(
   return true;
 }
 
-expr2tc execution_statet::end_value_object(unsigned int tid)
+bool execution_statet::partial_order_cancel(
+  const goto_programt::instructiont &instruction)
 {
-  return symbol2tc(
-    pointer_type2tc(get_empty_type()), "__ESBMC_po_end$" + std::to_string(tid));
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (!partial_order || !is_symbol2t(call.function))
+    return false;
+  const irep_idt &name = to_symbol2t(call.function).thename;
+  if (name == "c:@F@pthread_testcancel")
+    cancel_point();
+  else if (name != "c:@F@pthread_cancel")
+    return false;
+  else if (!cur_state->guard.is_false())
+  {
+    expr2tc tid = call.operands.at(0);
+    dereference(tid, dereferencet::READ);
+    cur_state->rename(tid);
+    simplify(tid);
+    if (!is_constant_int2t(tid))
+    {
+      log_error(
+        "--partial-order does not support a pthread_cancel on a thread id "
+        "that is not a constant yet, at {}",
+        instruction.location.as_string());
+      abort();
+    }
+    // An id no spawn has returned names no thread, and the request is lost.
+    const BigInt &k = to_constant_int2t(tid).value;
+    if (k < threads_state.size())
+      record_flag_write(cancel_object(k.to_uint64()), gen_true_expr());
+    return_zero(call);
+  }
+  cur_state->source.pc++;
+  return true;
+}
+
+expr2tc execution_statet::cancel_object(unsigned int tid) const
+{
+  return hidden_object(
+    "__ESBMC_po_cancel$" + std::to_string(tid), get_bool_type());
+}
+
+void execution_statet::clear_cancel_request(unsigned int tid)
+{
+  if (cancels && !cur_state->guard.is_false())
+    record_flag_write(cancel_object(tid), gen_false_expr());
+}
+
+void execution_statet::cancel_point()
+{
+  if (!cancels || cur_state->guard.is_false())
+    return;
+  expr2tc cancel = fresh_shared_value(cancel_object(active_thread));
+  target->event(
+    cur_state->guard.as_expr(),
+    symex_targett::SHARED_READ,
+    cancel,
+    cur_state->source);
+  // Only this thread writes its slot, so symex's thread order keeps it.
+  if (const symbolt *states = ns.lookup("c:@__ESBMC_pthread_cancelstate"))
+  {
+    const type2tc type = migrate_symbol_type(*states);
+    expr2tc state = index2tc(
+      to_array_type(type).subtype,
+      symbol2tc(type, states->id),
+      constant_int2tc(index_type2(), BigInt(active_thread)));
+    cur_state->rename(state);
+    // PTHREAD_CANCEL_ENABLE
+    cancel = and2tc(cancel, equality2tc(state, gen_zero(state->type)));
+  }
+  const guard2tc running = cur_state->guard;
+  cur_state->guard.add(cancel);
+  // PTHREAD_CANCELED
+  record_end_value(
+    constant_int2tc(get_int_type(config.ansi_c.pointer_width()), BigInt(-1)));
+  cur_state->guard = running;
+  cur_state->guard.add(not2tc(cancel));
+  if (!cur_state->call_stack.empty())
+    cur_state->top().halted = true;
+}
+
+expr2tc execution_statet::end_value_object(unsigned int tid) const
+{
+  return hidden_object(
+    "__ESBMC_po_end$" + std::to_string(tid), pointer_type2tc(get_empty_type()));
 }
 
 void execution_statet::record_end_value(const expr2tc &value)
@@ -2098,13 +2330,21 @@ void execution_statet::join_result(const expr2tc &tid, const expr2tc &retval)
     guard2tc());
 }
 
-void execution_statet::return_zero(const code_function_call2t &call)
+void execution_statet::return_zero(
+  const code_function_call2t &call,
+  const expr2tc &failed,
+  int error)
 {
   if (is_nil_expr(call.ret))
     return;
   expr2tc ret = call.ret;
   dereference(ret, dereferencet::WRITE);
-  symex_assign(code_assign2tc(ret, gen_zero(ret->type)), true, guard2tc());
+  expr2tc value = gen_zero(ret->type);
+  if (!is_nil_expr(failed))
+    value = if2tc(
+      ret->type, failed, constant_int2tc(ret->type, BigInt(error)), value);
+  simplify(value);
+  symex_assign(code_assign2tc(ret, value), true, guard2tc());
 }
 
 namespace
@@ -2162,19 +2402,30 @@ bool execution_statet::partial_order_mutex(
   if (!cur_state->guard.is_false())
   {
     const bool wait = kind == lock_callt::wait;
-    const auto mutexes =
-      mutex_objects(call.operands.at(wait ? 1 : 0), instruction.location);
+    const expr2tc &operand = call.operands.at(wait ? 1 : 0);
+    auto mutexes = mutex_objects(operand, instruction.location);
+    const mutex_kindt owner = mutex_kind(name, operand);
     if (kind == lock_callt::trylock || kind == lock_callt::read_trylock)
-      try_lock(call, mutexes, kind == lock_callt::read_trylock);
+      try_lock(call, mutexes, kind == lock_callt::read_trylock, owner);
     else
     {
-      if (kind == lock_callt::unlock || wait)
+      expr2tc refused;
+      track_owner(mutexes, owner, kind != lock_callt::unlock, refused);
+      switch (kind)
+      {
+      case lock_callt::unlock:
         record_unlocks(
           mutexes,
           name == "c:@F@pthread_mutex_unlock_nocheck" ||
             name == "c:@F@pthread_mutex_unlock_check");
-      if (kind != lock_callt::unlock)
-      {
+        return_zero(call, refused, EPERM);
+        break;
+      case lock_callt::wait:
+        record_unlocks(mutexes, false);
+        // The model releases the mutex of a wait that is cancelled.
+        cancel_point();
+        [[fallthrough]];
+      default:
         wait_forever_at_lock();
         for (const auto &[cond, mutex] : mutexes)
           target->event(
@@ -2183,12 +2434,126 @@ bool execution_statet::partial_order_mutex(
                                           : symex_targett::LOCK,
             mutex,
             cur_state->source);
+        return_zero(call, refused, EDEADLK);
       }
-      return_zero(call);
     }
   }
   cur_state->source.pc++;
   return true;
+}
+
+void execution_statet::claim_unlocked_at_destroy(
+  const goto_programt::instructiont &instruction)
+{
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
+  if (
+    !is_symbol2t(call.function) ||
+    to_symbol2t(call.function).thename != "c:@F@pthread_mutex_destroy_check" ||
+    cur_state->guard.is_false())
+    return;
+  // The model's check that the mutex is unlocked reads a lock field that
+  // LOCK and UNLOCK events leave alone, so the memory model decides it
+  // through an UNLOCK event, which happens only if the mutex is not held
+  // and so releases nothing.
+  for (const auto &[cond, mutex] :
+       mutex_objects(call.operands.at(0), instruction.location))
+  {
+    const expr2tc held = claim_held(cond, false);
+    target->event(
+      and2tc(and_guard(cond), not2tc(held)),
+      symex_targett::UNLOCK,
+      mutex,
+      cur_state->source,
+      held);
+  }
+}
+
+execution_statet::mutex_kindt
+execution_statet::mutex_kind(const std::string &name, const expr2tc &mutex)
+{
+  const mutex_kindt plain{gen_false_expr(), gen_false_expr()};
+  // The operational model nests a lock only once the program has asked for
+  // an owner-tracking kind, and a mutex it never initialised has any kind.
+  const symbolt *tracking =
+    ns.lookup("c:pthread_lib.c@__ESBMC_mutex_owner_tracking");
+  // A program built against glibc's <pthread.h> has another mutex type, so
+  // the kind is read as the operational model's own type lays it out.
+  const symbolt *model = ns.lookup("c:@F@pthread_mutex_initializer");
+  if (!name.starts_with("c:@F@pthread_mutex_") || !tracking || !model)
+    return plain;
+  expr2tc tracked = typecast2tc(
+    get_bool_type(), symbol2tc(tracking->get_type2(), tracking->id));
+  cur_state->rename(tracked);
+  simplify(tracked);
+  if (is_false(tracked))
+    return plain;
+  const type2tc &pointer = to_code_type(model->get_type2()).arguments.at(0);
+  const type2tc type = ns.follow(to_pointer_type(pointer).subtype);
+  const std::optional<unsigned int> field =
+    struct_union_get_component_number(type, "__kind");
+  if (!field)
+    return plain;
+  expr2tc kind = member2tc(
+    to_struct_type(type).members[*field],
+    dereference2tc(type, typecast2tc(pointer, mutex)),
+    "__kind");
+  dereference(kind, dereferencet::READ, true);
+  cur_state->rename(kind);
+  const auto is_kind = [&](int value) {
+    expr2tc is = and2tc(
+      tracked, equality2tc(kind, constant_int2tc(kind->type, BigInt(value))));
+    simplify(is);
+    return is;
+  };
+  // PTHREAD_MUTEX_RECURSIVE and PTHREAD_MUTEX_ERRORCHECK in pthread.h.
+  return {is_kind(1), is_kind(2)};
+}
+
+expr2tc execution_statet::track_owner(
+  std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
+  const mutex_kindt &owner,
+  bool lock,
+  expr2tc &refused,
+  const expr2tc &taken)
+{
+  expr2tc nests = gen_false_expr();
+  refused = gen_false_expr();
+  if (is_false(owner.recursive) && is_false(owner.errorcheck))
+    return nests;
+  const type2tc type = get_uint32_type();
+  const expr2tc zero = gen_zero(type);
+  const expr2tc one = constant_int2tc(type, BigInt(1));
+  for (auto &[cond, mutex] : mutexes)
+  {
+    expr2tc &depth = lock_depths[{active_thread, mutex}];
+    if (is_nil_expr(depth))
+      depth = zero;
+    expr2tc nested =
+      and2tc(owner.recursive, greaterthan2tc(depth, lock ? zero : one));
+    simplify(nested);
+    // An error-checking mutex refuses a lock by its owner and an unlock by
+    // any other thread, with EDEADLK and EPERM.
+    expr2tc refuses = and2tc(
+      owner.errorcheck,
+      lock ? greaterthan2tc(depth, zero) : equality2tc(depth, zero));
+    simplify(refuses);
+    const expr2tc outer = !lock                ? zero
+                          : is_nil_expr(taken) ? one
+                                               : if2tc(type, taken, one, depth);
+    const expr2tc next = if2tc(
+      type,
+      nested,
+      lock ? add2tc(type, depth, one) : sub2tc(type, depth, one),
+      if2tc(type, refuses, depth, outer));
+    expr2tc value = if2tc(type, and_guard(cond), next, depth);
+    simplify(value);
+    depth = is_constant_int2t(value) ? value : name_here(value);
+    nests = or2tc(nests, and2tc(cond, nested));
+    refused = or2tc(refused, and2tc(cond, refuses));
+    cond = and2tc(cond, not2tc(or2tc(nested, refuses)));
+    simplify(cond);
+  }
+  return nests;
 }
 
 void execution_statet::record_unlocks(
@@ -2204,16 +2569,41 @@ void execution_statet::record_unlocks(
       checked ? claim_held(cond) : expr2tc());
 }
 
-expr2tc execution_statet::claim_held(const expr2tc &cond)
+expr2tc execution_statet::claim_held(const expr2tc &cond, bool held_expected)
 {
   expr2tc held = symbol2tc(
     get_bool_type(), "__ESBMC_po_held$" + std::to_string(held_claims++));
   // An L2 name, which claim() leaves as it is.
   cur_state->rename(held);
+  const expr2tc expected = held_expected ? held : not2tc(held);
   claim(
-    is_true(cond) ? held : implies2tc(cond, held),
-    "must hold lock upon unlock");
+    is_true(cond) ? expected : implies2tc(cond, expected),
+    held_expected ? "must hold lock upon unlock"
+                  : "attempt to destroy a locked mutex");
   return held;
+}
+
+expr2tc execution_statet::name_here(const expr2tc &value)
+{
+  // The memory model's constraints come first in the equation, and a
+  // pointer cast from an integer converted there may not yet name the
+  // objects allocated before this step.
+  expr2tc name = symbol2tc(
+    value->type, "__ESBMC_po_value$" + std::to_string(named_values++));
+  // An L2 name, which no phi function sees.
+  cur_state->rename(name);
+  target->assignment(
+    gen_true_expr(),
+    name,
+    name,
+    value,
+    value,
+    cur_state->source,
+    cur_state->gen_stack_trace(),
+    true,
+    0,
+    expr2tc());
+  return name;
 }
 
 expr2tc execution_statet::and_guard(const expr2tc &cond) const
@@ -2227,11 +2617,35 @@ bool execution_statet::mutex_parts(
   const expr2tc &cond,
   std::vector<std::pair<expr2tc, expr2tc>> &parts) const
 {
+  // A local mutex is named by its level-1 instance, as a shared local is.
+  const auto part = [&obj](const expr2tc &whole, const std::string &suffix) {
+    const symbol2t &s = to_symbol2t(whole);
+    return symbol2tc(
+      obj->type,
+      s.thename.as_string() + suffix,
+      s.rlevel,
+      s.level1_num,
+      0,
+      s.thread_num,
+      0);
+  };
   if (is_symbol2t(obj))
   {
-    if (!is_partial_order_global(ns, to_symbol2t(obj).thename))
+    const irep_idt &name = to_symbol2t(obj).thename;
+    parts.emplace_back(
+      cond,
+      is_partial_order_global(ns, name) ? symbol2tc(obj->type, name)
+                                        : part(obj, ""));
+    return true;
+  }
+  if (is_member2t(obj))
+  {
+    const member2t &field = to_member2t(obj);
+    std::vector<std::pair<expr2tc, expr2tc>> structs;
+    if (!mutex_parts(field.source_value, cond, structs))
       return false;
-    parts.emplace_back(cond, symbol2tc(obj->type, to_symbol2t(obj).thename));
+    for (const auto &[struct_cond, s] : structs)
+      parts.emplace_back(struct_cond, part(s, "." + field.member.as_string()));
     return true;
   }
   if (!is_index2t(obj) || !is_array_type(to_index2t(obj).source_value->type))
@@ -2246,9 +2660,7 @@ bool execution_statet::mutex_parts(
   for (const auto &[array_cond, array] : arrays)
   {
     const auto element = [&](const BigInt &i) {
-      return symbol2tc(
-        obj->type,
-        to_symbol2t(array).thename.as_string() + "[" + integer2string(i) + "]");
+      return part(array, "[" + integer2string(i) + "]");
     };
     if (is_constant_int2t(index.index))
     {
@@ -2267,19 +2679,86 @@ bool execution_statet::mutex_parts(
   return true;
 }
 
+bool execution_statet::heap_mutex_parts(
+  const expr2tc &mutex,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  expr2tc ptr = mutex;
+  cur_state->top().level1.rename(ptr);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(ptr, objects);
+  const type2tc &type = to_pointer_type(mutex->type).subtype;
+  const type2tc offset_type = get_int_type(config.ansi_c.address_width);
+  for (const expr2tc &object : objects)
+  {
+    if (!is_object_descriptor2t(object))
+      return false;
+    const object_descriptor2t &d = to_object_descriptor2t(object);
+    if (is_null_object2t(d.object))
+      continue;
+    if (!is_heap_symbol(d.object) || !is_constant_int2t(d.offset))
+      return false;
+    const irep_idt &heap = to_symbol2t(d.object).thename;
+    const expr2tc base = symbol2tc(d.object->type, heap);
+    expr2tc cond = and2tc(
+      same_object2tc(mutex, address_of2tc(base->type, base)),
+      equality2tc(
+        pointer_offset2tc(offset_type, mutex),
+        typecast2tc(offset_type, d.offset)));
+    cur_state->rename(cond);
+    simplify(cond);
+    parts.emplace_back(
+      cond,
+      symbol2tc(
+        type,
+        id2string(heap) + "@" +
+          integer2string(to_constant_int2t(d.offset).value)));
+  }
+  return !parts.empty();
+}
+
+bool execution_statet::mutex_targets(
+  const expr2tc &obj,
+  const expr2tc &cond,
+  std::vector<std::pair<expr2tc, expr2tc>> &parts) const
+{
+  if (!is_if2t(obj))
+    return mutex_parts(obj, cond, parts);
+  const if2t &choice = to_if2t(obj);
+  expr2tc taken = choice.cond;
+  cur_state->rename(taken);
+  expr2tc other = and2tc(cond, not2tc(taken));
+  taken = and2tc(cond, taken);
+  simplify(taken);
+  simplify(other);
+  return mutex_targets(choice.true_value, taken, parts) &&
+         mutex_targets(choice.false_value, other, parts);
+}
+
 std::vector<std::pair<expr2tc, expr2tc>>
 execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 {
-  cur_state->rename(mutex);
-  simplify(mutex);
+  // A pointer to a mutex is one lock object per target its dereference
+  // chooses, under the condition that the pointer names it.
+  expr2tc obj = is_address_of2t(mutex)
+                  ? to_address_of2t(mutex).ptr_obj
+                  : dereference2tc(to_pointer_type(mutex->type).subtype, mutex);
+  if (has_dereference(obj))
+    dereference(obj, dereferencet::READ);
+  expr2tc address = address_of2tc(obj->type, obj);
+  cur_state->rename(address);
+  simplify(address);
   std::vector<std::pair<expr2tc, expr2tc>> objects;
   if (
-    !is_address_of2t(mutex) ||
-    !mutex_parts(to_address_of2t(mutex).ptr_obj, gen_true_expr(), objects))
+    is_address_of2t(address) &&
+    mutex_targets(to_address_of2t(address).ptr_obj, gen_true_expr(), objects))
+    return objects;
+  objects.clear();
+  if (!heap_mutex_parts(mutex, objects))
   {
     log_error(
-      "--partial-order needs a mutex that is a global known during "
-      "symbolic execution, at {}",
+      "--partial-order needs a mutex that is a variable or a pointer to "
+      "variables, at {}",
       location.as_string());
     abort();
   }
@@ -2288,13 +2767,16 @@ execution_statet::mutex_objects(expr2tc mutex, const locationt &location)
 
 void execution_statet::try_lock(
   const code_function_call2t &call,
-  const std::vector<std::pair<expr2tc, expr2tc>> &mutexes,
-  bool read)
+  std::vector<std::pair<expr2tc, expr2tc>> mutexes,
+  bool read,
+  const mutex_kindt &owner)
 {
   expr2tc taken = symbol2tc(
     get_bool_type(), "__ESBMC_po_trylock$" + std::to_string(try_locks++));
   // An L2 name, which renaming the assignment below leaves as it is.
   cur_state->rename(taken);
+  expr2tc refused;
+  const expr2tc nests = track_owner(mutexes, owner, true, refused, taken);
   for (const auto &[cond, mutex] : mutexes)
   {
     target->event(
@@ -2315,7 +2797,13 @@ void execution_statet::try_lock(
   // EBUSY in the <errno.h> of Linux, macOS and the BSDs.
   const expr2tc busy = constant_int2tc(ret->type, BigInt(16));
   symex_assign(
-    code_assign2tc(ret, if2tc(ret->type, taken, gen_zero(ret->type), busy)),
+    code_assign2tc(
+      ret,
+      if2tc(
+        ret->type,
+        or2tc(nests, and2tc(taken, not2tc(refused))),
+        gen_zero(ret->type),
+        busy)),
     true,
     guard2tc());
 }
@@ -2342,12 +2830,15 @@ bool execution_statet::partial_order_join(
        .starts_with("c:@F@pthread_join"))
     return false;
 
+  cancel_point();
   if (!cur_state->guard.is_false())
   {
     expr2tc tid = call.operands.at(0);
     dereference(tid, dereferencet::READ);
     cur_state->rename(tid);
     simplify(tid);
+    if (!is_constant_int2t(tid))
+      tid = name_here(tid);
     // A symbolic id may name a thread that a later thread spawns, so the
     // memory model matches it against the threads once all have run.
     record_thread_event(

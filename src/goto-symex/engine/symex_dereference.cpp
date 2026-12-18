@@ -13,7 +13,15 @@ void symex_dereference_statet::dereference_failure(
   expr2tc g = goto_symex.split_rewrite(guard.as_expr());
   goto_symex.replace_dynamic_allocation(g);
   goto_symex.simplify_python_builtins(g);
-  goto_symex.claim(not2tc(g), "dereference failure: " + msg);
+  expr2tc claim = not2tc(g);
+  goto_symex.claim(claim, "dereference failure: " + msg);
+
+  // A failure on every execution reaching it ends the path, so a loop
+  // that keeps reading past the object stops unwinding (#511).
+  goto_symex.cur_state->rename(claim);
+  simplify(claim);
+  if (is_false(claim))
+    goto_symex.assume(gen_false_expr());
 }
 
 void symex_dereference_statet::dereference_assume(const guard2tc &guard)
@@ -307,6 +315,9 @@ void goto_symext::dereference(
 {
   symex_dereference_statet symex_dereference_state(*this, *cur_state);
 
+  // The access is made under the path guard (plan §16, Q6).
+  const simplify_assumptions::sourcet source = path_conditions();
+  const simplify_assumptions under_path_guard(source);
   dereferencet dereference(ns, new_context, options, symex_dereference_state);
   if (block_assertions)
     dereference.set_block_assertions();

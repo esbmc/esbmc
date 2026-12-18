@@ -25,13 +25,6 @@
 namespace std
 {
 
-// Tag for the in-place T constructor.
-struct in_place_t
-{
-  explicit constexpr in_place_t() = default;
-};
-inline constexpr in_place_t in_place{};
-
 // Tag for the in-place E constructor.
 struct unexpect_t
 {

@@ -199,9 +199,8 @@ ensures every validation check is exercised by some input.
 > **Note.** Use a sound unwinding strategy when running assertion coverage. The
 > examples below pair `--assertion-coverage` with `--k-induction` so that all
 > loop iterations are considered; bounded `--unwind N` works too, provided `N`
-> is large enough for the program. With `--k-induction`, ESBMC prints a
-> `[Coverage]` block per phase (base case, forward condition, inductive step);
-> the final block is the verdict.
+> is large enough for the program. With `--k-induction`, ESBMC prints one
+> `[Coverage]` block when the run ends.
 
 **Example:**
 
@@ -404,8 +403,8 @@ Coverage analysis is supported for:
 
 - **C** - All C features supported by ESBMC
 - **C++** - All C++ features supported by ESBMC
-- **Python** - Full Python frontend support
-- **Solidity** - Full Solidity frontend support
+- **Python** - The Python subset the [Python frontend](/docs/python) supports
+- **Solidity** - Builds with the Solidity frontend
 
 ## Interpreting Coverage Results
 
@@ -536,6 +535,7 @@ $ esbmc example.py --k-induction --assertion-coverage
 [Coverage]
 
 Total Asserts: 1
+Unreached Asserts: 0
 Total Assertion Instances: 1
 Reached Assertion Instances: 1
 Assertion Instances Coverage: 100%
@@ -544,9 +544,11 @@ Assertion Instances Coverage: 100%
 ## Technical Notes
 
 - Coverage analysis in ESBMC uses **symbolic execution** and **SMT solving**
-- Unlike traditional testing tools, ESBMC **determines path reachability** and
-  calculates exact coverage percentages
-- All paths are explored **automatically** without manual test case writing
+- Unlike traditional testing tools, ESBMC **determines path reachability**; the
+  percentages are exact when the run ends `COVERAGE ANALYSIS COMPLETE` and
+  lower bounds otherwise
+- All paths up to the unwinding bound are explored **automatically**, without
+  writing test cases
 - Coverage analysis adds false assertions to test each branch/condition
 - Verification time increases with code complexity
 
@@ -606,6 +608,39 @@ the guard makes feasible.
 ```bash
 $ esbmc example.c --k-induction --assertion-coverage --no-cov-asserts
 ```
+
+## Negating Assertions
+
+An assertion that no path reaches holds without checking anything. Use
+**`--negating-property function[:line]`** to find one: it replaces each
+`assert(cond)` in `function` with `assert(!cond)`, and with a line number only
+those on that line (all of the function's assertions if none is there). If
+both an assertion and its negation verify, no path reaches it.
+
+```c
+#include <assert.h>
+int nondet_int(void);
+int main(void)
+{
+  int x = nondet_int();
+  if (x > 10 && x < 5)
+    assert(x == 7);
+  if (x > 10)
+    assert(x != 0);
+  return 0;
+}
+```
+
+Both assertions hold, but only the second one is reached:
+
+```bash
+$ esbmc example.c                              # VERIFICATION SUCCESSFUL
+$ esbmc example.c --negating-property main:7   # VERIFICATION SUCCESSFUL
+$ esbmc example.c --negating-property main:9   # VERIFICATION FAILED
+```
+
+For a Solidity program, the function may be qualified with its contract; see
+[Solidity usage](/docs/solidity/usage).
 
 ## JSON Output and HTML Report
 

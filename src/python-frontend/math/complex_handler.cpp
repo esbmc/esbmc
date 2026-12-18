@@ -229,6 +229,12 @@ exprt complex_handler::complex_exp(
 // Numeric normalisation helpers
 // -----------------------------------------------------------------------
 
+static bool is_real_numeric_type(const type2tc &t)
+{
+  return is_floatbv_type(t) || is_signedbv_type(t) || is_unsignedbv_type(t) ||
+         is_bool_type(t);
+}
+
 exprt complex_handler::promote_int_arith_to_double(
   const exprt &input_expr,
   std::size_t depth) const
@@ -278,9 +284,7 @@ exprt complex_handler::promote_int_arith_to_double(
     return input_expr;
 
   const typet &expr_type = input_expr.type();
-  const bool numeric_like = expr_type.is_floatbv() || expr_type.is_signedbv() ||
-                            expr_type.is_unsignedbv() || expr_type.is_bool();
-  if (!numeric_like)
+  if (!is_real_numeric_type(python_expr::scalar_probe_type(expr_type)))
     return input_expr;
 
   return python_expr::build_plain_typecast(input_expr, dt);
@@ -293,9 +297,10 @@ exprt complex_handler::normalize_numeric_expr(const exprt &value) const
   if (is_complex_type(value.type()))
     return value;
 
+  const type2tc value_type = python_expr::scalar_probe_type(value.type());
   if (
-    value.type().is_signedbv() || value.type().is_unsignedbv() ||
-    value.type().is_bool())
+    is_signedbv_type(value_type) || is_unsignedbv_type(value_type) ||
+    is_bool_type(value_type))
     return promote_int_arith_to_double(value, 0);
 
   return value;
@@ -386,11 +391,12 @@ exprt complex_handler::handle_binary_op(
     const typet &t = e.type();
     if (is_complex_type(t))
       return "complex";
-    if (t.is_bool())
+    const type2tc t2 = python_expr::scalar_probe_type(t);
+    if (is_bool_type(t2))
       return "bool";
-    if (t.is_floatbv())
+    if (is_floatbv_type(t2))
       return "float";
-    if (t.is_signedbv() || t.is_unsignedbv())
+    if (is_signedbv_type(t2) || is_unsignedbv_type(t2))
       return "int";
     if (t.is_array() && t.subtype() == char_type())
       return "str";
@@ -405,8 +411,7 @@ exprt complex_handler::handle_binary_op(
   };
 
   auto is_real_numeric = [](const typet &t) -> bool {
-    return t.is_floatbv() || t.is_signedbv() || t.is_unsignedbv() ||
-           t.is_bool();
+    return is_real_numeric_type(python_expr::scalar_probe_type(t));
   };
 
   auto is_compatible_numeric = [&](const exprt &e) -> bool {

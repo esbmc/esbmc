@@ -1,6 +1,5 @@
-// esbmc/esbmc#7025 residual: a virtual base shared by two sibling bases has no
-// single displacement in the flattened layout, so the upcast to R is left
-// unadjusted and R::r is written at the wrong offset.
+// esbmc/esbmc#7025 residual: a virtual base shared by two sibling bases is
+// stored once, and the upcast to R must still reach R's own members.
 #include <cassert>
 
 struct V

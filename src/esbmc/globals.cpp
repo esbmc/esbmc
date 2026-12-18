@@ -8,6 +8,10 @@
 #  include <python-frontend/python_language.h>
 #endif
 
+#ifdef ENABLE_RUST_FRONTEND
+#  include <rust-frontend/rust_frontend.h>
+#endif
+
 extern "C" const char buildidstring_buf[];
 extern "C" const unsigned int buildidstring_buf_size;
 
@@ -43,5 +47,8 @@ const mode_table_et mode_table[] = {
 #endif
 #ifdef ENABLE_LD_FRONTEND
   LANGAPI_MODE_LD,
+#endif
+#ifdef ENABLE_RUST_FRONTEND
+  LANGAPI_MODE_RUST,
 #endif
   LANGAPI_MODE_END};

@@ -1,0 +1,4 @@
+CORE
+main.c
+--should-panic --loop-invariant-check
+^ERROR: --should-panic does not support --loop-invariant-check$

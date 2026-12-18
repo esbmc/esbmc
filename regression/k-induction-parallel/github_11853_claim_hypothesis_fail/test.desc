@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 8
+^Bug found by the base case \(k = 6\)$
+^VERIFICATION FAILED$

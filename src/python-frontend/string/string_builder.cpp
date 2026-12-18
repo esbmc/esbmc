@@ -5,6 +5,8 @@
 #include <util/arith/arith_tools.h>
 #include <util/irep/std_code.h>
 #include <util/expr/expr_util.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <python-frontend/python_frontend_limits.h>
 #include <optional>
 #include <stdexcept>
@@ -94,8 +96,9 @@ std::vector<exprt> string_builder::extract_string_chars(
         {
           try
           {
-            BigInt char_val =
-              binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+            BigInt char_val = binary2integer(
+              ch.value().as_string(),
+              is_signedbv_type(python_expr::scalar_probe_type(ch.type())));
             if (char_val == 0)
               break;
           }
@@ -122,8 +125,9 @@ std::vector<exprt> string_builder::extract_string_chars(
       {
         try
         {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = binary2integer(
+            ch.value().as_string(),
+            is_signedbv_type(python_expr::scalar_probe_type(ch.type())));
           if (char_val == 0)
             break;
         }
@@ -138,14 +142,15 @@ std::vector<exprt> string_builder::extract_string_chars(
   }
 
   // Handle single character (constant or symbolic)
-  if (expr.type().is_signedbv() || expr.type().is_unsignedbv())
+  const type2tc expr_type = python_expr::scalar_probe_type(expr.type());
+  if (is_signedbv_type(expr_type) || is_unsignedbv_type(expr_type))
   {
     if (expr.is_constant())
     {
       try
       {
         BigInt char_val =
-          binary2integer(expr.value().as_string(), expr.type().is_signedbv());
+          binary2integer(expr.value().as_string(), is_signedbv_type(expr_type));
         if (char_val != 0)
           chars.push_back(expr);
       }
@@ -197,16 +202,6 @@ exprt string_builder::build_string_literal(const std::string &str)
   return build_null_terminated_string(chars);
 }
 
-exprt string_builder::build_byte_string(const std::vector<uint8_t> &bytes)
-{
-  std::vector<exprt> chars;
-  chars.reserve(bytes.size());
-  for (uint8_t byte : bytes)
-    chars.push_back(make_char_constant(byte));
-
-  return build_null_terminated_string(chars);
-}
-
 exprt string_builder::ensure_null_terminated_string(exprt &e)
 {
   // Already a proper string array - return as is
@@ -214,10 +209,12 @@ exprt string_builder::ensure_null_terminated_string(exprt &e)
     return e;
 
   // Single character constant - convert to null-terminated string
-  if (e.is_constant() && (e.type().is_signedbv() || e.type().is_unsignedbv()))
+  const type2tc e_type = python_expr::scalar_probe_type(e.type());
+  if (
+    e.is_constant() && (is_signedbv_type(e_type) || is_unsignedbv_type(e_type)))
   {
     BigInt char_val =
-      binary2integer(e.value().as_string(), e.type().is_signedbv());
+      binary2integer(e.value().as_string(), is_signedbv_type(e_type));
 
     std::vector<exprt> chars;
     chars.push_back(
@@ -318,7 +315,7 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
   exprt count_expr;
 
   auto get_repeat_count = [this](const exprt &e) -> std::optional<long long> {
-    if (e.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(e.type())))
     {
       if (e.is_constant())
         return e.is_true() ? 1 : 0;
@@ -328,7 +325,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
           to_symbol_expr(e).get_identifier().as_string());
         if (sym && sym->get_value().is_constant())
         {
-          if (sym->get_value().type().is_bool())
+          if (
+            is_bool_type(
+              python_expr::scalar_probe_type(sym->get_value().type())))
             return sym->get_value().is_true() ? 1 : 0;
           BigInt val;
           if (!to_integer(sym->get_value(), val))
@@ -368,13 +367,14 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     exprt str_addr = str_handler_->get_array_base_address(str_nt);
 
     // Cast count to long long if needed
-    if (!(count.type().is_signedbv() || count.type().is_unsignedbv()))
+    const type2tc count_type = migrate_type(count.type());
+    if (!(is_signedbv_type(count_type) || is_unsignedbv_type(count_type)))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
       count = casted;
     }
-    else if (count.type().is_bool())
+    else if (is_bool_type(count_type))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
@@ -412,7 +412,8 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
   };
 
   // Get size (e.g.: "a" * 3)
-  if (rhs.type().is_signedbv() || rhs.type().is_bool())
+  const type2tc rhs_type = migrate_type(rhs.type());
+  if (is_signedbv_type(rhs_type) || is_bool_type(rhs_type))
   {
     auto count = get_repeat_count(rhs);
     if (!count)
@@ -439,7 +440,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     count_expr = rhs;
   }
   // Get size (e.g.: 3 * "a")
-  else if (lhs.type().is_signedbv() || lhs.type().is_bool())
+  else if (
+    is_signedbv_type(migrate_type(lhs.type())) ||
+    is_bool_type(migrate_type(lhs.type())))
   {
     auto count = get_repeat_count(lhs);
     if (!count)

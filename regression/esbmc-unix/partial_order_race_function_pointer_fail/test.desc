@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --data-races-check
+data race on c:@x
+^VERIFICATION FAILED$

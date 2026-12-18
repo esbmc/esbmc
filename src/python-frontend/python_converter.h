@@ -341,6 +341,12 @@ public:
     return current_python_file;
   }
 
+  bool imports_sklearn() const
+  {
+    const auto it = module_ast_pool_.lower_bound("sklearn.");
+    return it != module_ast_pool_.end() && it->first.starts_with("sklearn.");
+  }
+
   const std::string &main_python_filename() const
   {
     return main_python_file;
@@ -1023,10 +1029,7 @@ private:
     const exprt &left_value,
     const nlohmann::json &right,
     exprt &lhs);
-  exprt build_power(
-    const exprt &base,
-    const exprt &exponent,
-    const nlohmann::json &element);
+  exprt build_power(exprt base, exprt exponent, const nlohmann::json &element);
   exprt build_guarded_binop(
     const std::string &op,
     exprt lhs,
@@ -1113,8 +1116,6 @@ private:
 
   codet convert_expression_to_code(exprt &expr);
 
-  std::string remove_quotes_from_type_string(const std::string &type_string);
-
   bool function_has_missing_return_paths(const nlohmann::json &function_node);
 
   bool function_is_generator(const nlohmann::json &function_node);
@@ -1133,6 +1134,7 @@ private:
     codet &target_block);
 
   std::optional<typet> call_dict_value_type(const nlohmann::json &call);
+  typet param_list_dict_value_type(const std::string &list);
 
   bool is_call_bound_dict(const nlohmann::json &name);
 
@@ -1166,6 +1168,17 @@ private:
     const std::string &var_name,
     const std::string &class_tag);
 
+  /// Refuses @p name, a private name the scikit-learn model in @p file
+  /// defines, when the program reads it: the ndarray or estimator the model
+  /// stands in for has no such attribute. Other models, such as Decimal's,
+  /// mirror private fields the real class has.
+  void reject_model_private_name(
+    const std::string &name,
+    const std::string &file) const;
+  /// reject_model_private_name for attribute @p attr_name of @p object_type.
+  void reject_model_private_attribute(
+    const typet &object_type,
+    const std::string &attr_name) const;
   /// Refuses a read of `obj.attr` through the instance field when the class
   /// also has a class attribute `attr` and the instance write is not certain
   /// to have run: on a path that skipped it, CPython reads the class's.
@@ -1288,10 +1301,6 @@ private:
   // scalar) to a class-pointer binding. Only those types are widened: a
   // struct-shaped one may already back an expression built elsewhere.
   void retype_placeholder_to_class(symbolt &sym, const typet &new_type);
-
-  exprt resolve_identity_function_call(
-    const exprt &func_expr,
-    const exprt &args_expr);
 
   bool is_identity_function(
     const exprt &func_value,
@@ -1788,6 +1797,14 @@ private:
     const std::string &param_name,
     size_t param_index,
     std::set<std::string> &visiting) const;
+  bool reads_mixed_param_element(
+    const std::string &name,
+    const nlohmann::json &function,
+    const std::string &callee) const;
+  bool infer_nested_dynamic_param(
+    const std::string &callee,
+    const std::string &param_name,
+    size_t param_index) const;
 
   /// The entry module imports \p callee of the module being converted by
   /// name and passes it, at \p param_index, a name that holds an int or a
@@ -1907,6 +1924,8 @@ private:
   void get_attributes_from_self(
     const nlohmann::json &func_node,
     struct_typet &clazz);
+  typet numpy_call_type(const nlohmann::json &value);
+  typet numpy_self_store_type(const nlohmann::json &stmt, std::string &attr);
 
   // Infer the static type of `class_name.attr_name` by scanning non-None
   // assignments to that attribute — both `self.attr = <rhs>` within the
@@ -2403,9 +2422,7 @@ private:
     const std::string &id,
     const std::vector<nlohmann::json> &literals,
     bool positional);
-  bool mixes_str_and_number(
-    const std::string &probe,
-    const std::vector<typet> &kinds);
+  bool mixes_str_and_number(const std::vector<typet> &kinds) const;
   bool param_tuple_member_displays(
     const std::string &param_name,
     size_t member,
@@ -3371,6 +3388,28 @@ private:
     const nlohmann::json &ast_node,
     const exprt &value,
     codet &target_block);
+  typet annotated_tuple_member_elem_type(const exprt &value);
+  bool record_annotated_tuple_member(const exprt &value, const exprt &target);
+  exprt hold_annotated_tuple_member_list(
+    const nlohmann::json &ast_node,
+    const exprt &value,
+    codet &target_block);
+  void note_tuple_member_list(
+    const struct_typet &tuple_type,
+    std::size_t i,
+    const exprt &list);
+  typet tuple_member_list_elem_type(const exprt &list) const;
+  exprt hold_noted_tuple_member_list(
+    const nlohmann::json &ast_node,
+    const nlohmann::json &target,
+    const exprt &value,
+    typet &elem_type,
+    codet &target_block);
+  exprt hold_unpack_elem(
+    const nlohmann::json &ast_node,
+    const exprt &value,
+    codet &target_block);
+  bool stores_through_nested_subscript();
 
   bool record_param_tuple_member(
     const exprt &tuple,
@@ -3473,14 +3512,19 @@ private:
   std::string user_class_of(const typet &type);
   void
   add_presence_flags(const nlohmann::json &class_node, struct_typet &clazz);
+  std::vector<std::string>
+  outside_stored_class_attrs(const nlohmann::json &class_node) const;
   exprt presence_flag_of(const exprt &member) const;
   void clear_presence_flags(const code_typet &type, exprt &body) const;
+  static exprt::operandst
+  presence_flag_clears(const struct_typet &clazz, const exprt &self);
   exprt
   guard_presence_flagged_read(const nlohmann::json &element, const exprt &expr);
   void set_presence_flag(
     const exprt &lhs,
     const nlohmann::json &ast_node,
-    codet &target_block) const;
+    codet &target_block);
+  exprt read_unless_shadowed(const exprt &member, const exprt &flag);
   void reject_attribute_added_on_some_paths(
     const std::string &receiver,
     const std::string &class_name,
@@ -4157,6 +4201,12 @@ private:
   const global_scope &global_scope_;
   type_handler type_handler_;
   element_type_registry element_type_registry_;
+  /// The scalar element type of the lists tuples of one shape were built
+  /// holding at a member, nil once two of them disagree (#10234).
+  std::map<std::pair<std::string, std::size_t>, typet> tuple_member_list_elems_;
+  /// Lists whose recorded element type is such a guess, so a read checks it.
+  std::unordered_set<std::string> checked_lists_;
+  std::optional<bool> nested_subscript_store_;
   std::vector<std::function<void()>> deferred_checks_;
   string_builder *string_builder_;
   symbol_generator sym_generator_;
@@ -4244,6 +4294,7 @@ private:
   // The value of the assignment being converted; see
   // refuse_lossy_any_boolop_operand.
   const nlohmann::json *assigned_value_ = nullptr;
+  const nlohmann::json *returned_value_ = nullptr;
 
   bool needs_operand_guard(const std::string &op, const exprt &rhs) const;
   // Set by resolve_any_subscript_array_type when it adopts an array type for

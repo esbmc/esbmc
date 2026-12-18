@@ -18,7 +18,7 @@ ESBMC obtains solvers in two ways, and the pin location differs:
 | Solver | How obtained | Version pinned in |
 |---|---|---|
 | Bitwuzla, Boolector, Yices, CVC4 | built from source (CPM / git) | `GIT_TAG` in `src/solvers/<solver>/CMakeLists.txt` |
-| Z3, CVC5, MathSAT | prebuilt archive download | `DEFAULT_<S>_URL` / `DEFAULT_<S>_NAME` in `scripts/cmake/Options.cmake` |
+| Z3, CVC5, MathSAT | prebuilt archive download | `DEFAULT_<S>_URL` / `DEFAULT_<S>_NAME` (MathSAT: `MATHSAT_URL` / `MATHSAT_NAME`) in `scripts/cmake/Options.cmake` |
 
 In **both** cases there is also a compatibility floor:
 `set(<Solver>_MIN_VERSION "x.y.z")` at the top of

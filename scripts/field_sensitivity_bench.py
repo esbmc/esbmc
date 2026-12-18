@@ -4,8 +4,8 @@
 For each row, run ESBMC with Z3 (or --solver) and record symex time, SSA
 assignments, solver time and peak memory; then dump the formula with --smtlib --output, record its
 size and solve it with the Bitwuzla Python bindings (pip install bitwuzla).
-Prints a Markdown table. Pass --flags to compare a mode such as
---field-sensitive-ssa against the same binary without it.
+Prints a Markdown table. Field-sensitive SSA is on by default; pass --flags
+--no-field-sensitive-ssa to measure the same binary without it.
 """
 
 import argparse

@@ -31,7 +31,6 @@ public:
   // Some static methods that we should probably redesign in the future
   static std::string get_name_shorthand(std::string fullname);
   static bool is_padding(std::string tag);
-  static bool is_anonymous_member(std::string tag);
   static bool is_typedef_struct_union(std::string tag);
 
 protected:
