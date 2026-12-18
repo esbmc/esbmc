@@ -164,6 +164,7 @@ enum Op {
     UncheckedRem = 89,
     UncheckedShl = 90,
     UncheckedShr = 91,
+    CompareBytes = 92,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -4265,6 +4266,22 @@ fn lower<'tcx>(
                                     Op::WriteBytes,
                                     ctx.operand(&pointer.node)?,
                                     ctx.operand(&value.node)?,
+                                )
+                            }
+                            ("compare_bytes", [left, right, count])
+                                if thin_pointer(tcx, left.node.ty(&body.local_decls, tcx))
+                                    && thin_pointer(tcx, right.node.ty(&body.local_decls, tcx)) =>
+                            {
+                                // The byte count, then the loop index.
+                                let index = ctx
+                                    .temp(tcx.types.usize, 0)
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                operands =
+                                    Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                                (
+                                    Op::CompareBytes,
+                                    ctx.operand(&left.node)?,
+                                    ctx.operand(&right.node)?,
                                 )
                             }
                             ("saturating_add", [a, b]) => (

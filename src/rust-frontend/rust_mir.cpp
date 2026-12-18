@@ -499,6 +499,7 @@ private:
     const expr2tc &size,
     const locationt &loc);
   void write_bytes(const rust_statementt &object);
+  void compare_bytes(const rust_statementt &object);
   void float_bits(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
@@ -1530,6 +1531,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_bytes:
     write_bytes(object);
     return;
+  case rust_opt::compare_bytes:
+    compare_bytes(object);
+    return;
   case rust_opt::float_bits:
     float_bits(object);
     return;
@@ -2235,6 +2239,68 @@ void convertert::float_bits(const rust_statementt &object)
     body.push_back(code_assign2tc(dst, bitcast2tc(dst->type, source), loc));
   else
     invalid("malformed float bits");
+}
+
+// `compare_bytes(left, right, count)`: memcmp. The result is the sign of the
+// first differing pair of bytes, compared as unsigned (-1, 0 or 1); each byte
+// is read through its own dereference, which symex checks, and none is when
+// the count is zero. Core only compares the result with zero or takes its sign.
+void convertert::compare_bytes(const rust_statementt &object)
+{
+  validate_slice(object.operands);
+  if (object.operands.size != 2)
+    invalid("compare_bytes takes a count and an index");
+  const auto [left, left_kind] = operand(object.lhs);
+  const auto [right, right_kind] = operand(object.rhs);
+  const auto [count, count_kind] = operand(object.operands.data[0]);
+  const auto [result, result_type] = place(object.dst);
+  const expr2tc index = place(object.operands.data[1]).first;
+  if (
+    !is_pointer_type(left->type) || !is_pointer_type(right->type) ||
+    count_kind != rust_typet::u64 || kind(result_type) != rust_typet::i32)
+    invalid("compare_bytes operands");
+  const auto loc = location(object.line);
+  const type2tc byte = get_uint8_type();
+  const type2tc status = get_int32_type();
+  const auto at = [&](const expr2tc &pointer) {
+    return dereference2tc(
+      byte,
+      add2tc(
+        pointer_type2tc(byte),
+        typecast2tc(pointer_type2tc(byte), pointer),
+        index));
+  };
+  const std::string label =
+    "compare" + std::to_string(object.operands.data[1].value);
+  body.push_back(code_assign2tc(result, gen_zero(status), loc));
+  body.push_back(code_assign2tc(index, gen_zero(size_type2()), loc));
+  body.push_back(
+    code_label2tc(label, code_block2tc(std::vector<expr2tc>{}), loc));
+  body.push_back(code_ifthenelse2tc(
+    greaterthanequal2tc(index, count),
+    code_goto2tc(label + "_end", loc),
+    expr2tc(),
+    loc));
+  body.push_back(code_ifthenelse2tc(
+    notequal2tc(at(left), at(right)),
+    code_block2tc(
+      std::vector<expr2tc>{
+        code_assign2tc(
+          result,
+          if2tc(
+            status,
+            lessthan2tc(at(left), at(right)),
+            constant_int2tc(status, BigInt(-1)),
+            gen_one(status)),
+          loc),
+        code_goto2tc(label + "_end", loc)}),
+    expr2tc(),
+    loc));
+  body.push_back(code_assign2tc(
+    index, add2tc(size_type2(), index, gen_one(size_type2())), loc));
+  body.push_back(code_goto2tc(label, loc));
+  body.push_back(
+    code_label2tc(label + "_end", code_block2tc(std::vector<expr2tc>{}), loc));
 }
 
 void convertert::write_bytes(const rust_statementt &object)
