@@ -351,8 +351,11 @@ RungElement PlcopenXmlParser::parse_rung_element(const void *node_ptr)
       return {};
     };
 
-    if (kind == FBKind::TON || kind == FBKind::TOF || kind == FBKind::TP)
+    switch (kind)
     {
+    case FBKind::TON:
+    case FBKind::TOF:
+    case FBKind::TP:
       elem.kind = RungElementKind::TimerFB;
       elem.timer_fb.kind = kind;
       elem.timer_fb.instance_name = inst;
@@ -362,10 +365,9 @@ RungElement PlcopenXmlParser::parse_rung_element(const void *node_ptr)
       elem.timer_fb.ET_var = get_var("ET");
       elem.timer_fb.loc = elem.loc;
       return elem;
-    }
 
-    if (kind == FBKind::CTU || kind == FBKind::CTD)
-    {
+    case FBKind::CTU:
+    case FBKind::CTD:
       elem.kind = RungElementKind::CounterFB;
       elem.counter_fb.kind = kind;
       elem.counter_fb.instance_name = inst;
@@ -378,6 +380,19 @@ RungElement PlcopenXmlParser::parse_rung_element(const void *node_ptr)
       elem.counter_fb.CV_var = get_var("CV");
       elem.counter_fb.loc = elem.loc;
       return elem;
+
+    case FBKind::R_TRIG:
+    case FBKind::F_TRIG:
+      elem.kind = RungElementKind::EdgeFB;
+      elem.edge_fb.kind = kind;
+      elem.edge_fb.instance_name = inst;
+      elem.edge_fb.CLK_var = get_var("CLK");
+      elem.edge_fb.Q_var = get_var("Q");
+      elem.edge_fb.loc = elem.loc;
+      return elem;
+
+    default:
+      break;
     }
 
     // Arithmetic FB
@@ -629,6 +644,8 @@ static FBKind fb_kind_of(const std::string &s)
     {"TP", FBKind::TP},
     {"CTU", FBKind::CTU},
     {"CTD", FBKind::CTD},
+    {"R_TRIG", FBKind::R_TRIG},
+    {"F_TRIG", FBKind::F_TRIG},
     {"ADD", FBKind::ADD},
     {"SUB", FBKind::SUB},
     {"MUL", FBKind::MUL},
@@ -674,6 +691,8 @@ known_pins_table()
     {FBKind::TP, {"EN", "ENO", "IN", "PT", "Q", "ET"}},
     {FBKind::CTU, {"EN", "ENO", "CU", "R", "PV", "Q", "CV"}},
     {FBKind::CTD, {"EN", "ENO", "CD", "LD", "LOAD", "PV", "Q", "CV"}},
+    {FBKind::R_TRIG, {"EN", "ENO", "CLK", "Q"}},
+    {FBKind::F_TRIG, {"EN", "ENO", "CLK", "Q"}},
     {FBKind::ADD, {"EN", "ENO", "IN1", "IN2", "OUT"}},
     {FBKind::SUB, {"EN", "ENO", "IN1", "IN2", "OUT"}},
     {FBKind::MUL, {"EN", "ENO", "IN1", "IN2", "OUT"}},
@@ -788,15 +807,16 @@ checked_storage(const std::string &tag, const std::string &storage)
   return storage;
 }
 
-// Only a timer or counter step assigns the Q a block's power flow is named
-// after.
+// Only a timer, counter or edge-trigger step assigns the Q a block's power
+// flow is named after.
 static bool steps_every_scan(const std::string &type_name)
 {
   try
   {
     const FBKind k = fb_kind_of(type_name);
     return k == FBKind::TON || k == FBKind::TOF || k == FBKind::TP ||
-           k == FBKind::CTU || k == FBKind::CTD;
+           k == FBKind::CTU || k == FBKind::CTD || k == FBKind::R_TRIG ||
+           k == FBKind::F_TRIG;
   }
   catch (const LdParseError &)
   {
@@ -959,7 +979,7 @@ static bool parse_graphical_ld(
   // Step 3: build forward edges from backward (refLocalId) edges.  Only
   // power-flow connections become edges: a block's data pins (PT, PV) feed
   // values, not power, and must not create rung paths through the block.
-  static const std::set<std::string> enable_pins = {"IN", "CU", "CD"};
+  static const std::set<std::string> enable_pins = {"IN", "CU", "CD", "CLK"};
   for (auto child : ld_body.children())
   {
     int lid = child.attribute("localId").as_int(-1);
@@ -1301,22 +1321,44 @@ static bool parse_graphical_ld(
       return;
     }
 
-    const bool is_timer =
-      kind == FBKind::TON || kind == FBKind::TOF || kind == FBKind::TP;
-    const bool is_counter = kind == FBKind::CTU || kind == FBKind::CTD;
-    if (!is_timer && !is_counter)
+    // The pin power flow enters the block by, and the step it lowers to.
+    const char *enable;
+    RungElementKind step_kind;
+    switch (kind)
+    {
+    case FBKind::TON:
+    case FBKind::TOF:
+    case FBKind::TP:
+      enable = "IN";
+      step_kind = RungElementKind::TimerFB;
+      break;
+    case FBKind::CTU:
+      enable = "CU";
+      step_kind = RungElementKind::CounterFB;
+      break;
+    case FBKind::CTD:
+      enable = "CD";
+      step_kind = RungElementKind::CounterFB;
+      break;
+    case FBKind::R_TRIG:
+    case FBKind::F_TRIG:
+      enable = "CLK";
+      step_kind = RungElementKind::EdgeFB;
+      break;
+    default:
       return;
+    }
 
-    const char *enable = is_timer ? "IN" : (kind == FBKind::CTU ? "CU" : "CD");
     const std::string enable_var =
       synth_var(pin_name(block_id, enable), VarKind::BOOL, true, 0);
     emit_sink(block_id, enable_var, CoilKind::Output);
 
     RungElement e;
     e.loc = loc;
-    if (is_timer)
+    e.kind = step_kind;
+    switch (step_kind)
     {
-      e.kind = RungElementKind::TimerFB;
+    case RungElementKind::TimerFB:
       e.timer_fb.kind = kind;
       e.timer_fb.instance_name = inst_name(block_id);
       e.timer_fb.IN_var = enable_var;
@@ -1326,10 +1368,18 @@ static bool parse_graphical_ld(
       e.timer_fb.ET_var =
         synth_var(pin_name(block_id, "ET"), VarKind::TIME, true, 0);
       e.timer_fb.loc = loc;
-    }
-    else
-    {
-      e.kind = RungElementKind::CounterFB;
+      break;
+
+    case RungElementKind::EdgeFB:
+      e.edge_fb.kind = kind;
+      e.edge_fb.instance_name = inst_name(block_id);
+      e.edge_fb.CLK_var = enable_var;
+      e.edge_fb.Q_var =
+        synth_var(pin_name(block_id, "Q"), VarKind::BOOL, true, 0);
+      e.edge_fb.loc = loc;
+      break;
+
+    default: // CounterFB
       e.counter_fb.kind = kind;
       e.counter_fb.instance_name = inst_name(block_id);
       if (kind == FBKind::CTU)
@@ -1356,6 +1406,7 @@ static bool parse_graphical_ld(
       e.counter_fb.CV_var =
         synth_var(pin_name(block_id, "CV"), VarKind::INT, true, 0);
       e.counter_fb.loc = loc;
+      break;
     }
 
     RungNode step = new_rung();
@@ -1664,6 +1715,10 @@ static VariableUses collect_uses(const LdAst &ast)
              elem.counter_fb.R_var,
              elem.counter_fb.LD_var});
           break;
+        case RungElementKind::EdgeFB:
+          u.block_out.insert(elem.edge_fb.Q_var);
+          u.pin_in.insert(elem.edge_fb.CLK_var);
+          break;
         case RungElementKind::ArithFB:
           u.block_out.insert(elem.arith_fb.OUT_var);
           break;
@@ -1715,7 +1770,7 @@ static void reject_derived_operands(const LdAst &ast)
 // variable when it has none; two blocks must not share one.
 static void reject_shared_shadow_keys(const LdAst &ast)
 {
-  std::set<std::string> timers, counters;
+  std::set<std::string> timers, counters, edges;
   for (const auto &net : ast.networks)
     for (const auto &rung : net.rungs)
       for (const auto &elem : rung.elements)
@@ -1735,6 +1790,12 @@ static void reject_shared_shadow_keys(const LdAst &ast)
           key = elem.counter_fb.instance_name.empty()
                   ? elem.counter_fb.Q_var
                   : elem.counter_fb.instance_name;
+        }
+        else if (elem.kind == RungElementKind::EdgeFB)
+        {
+          seen = &edges;
+          key = elem.edge_fb.instance_name.empty() ? elem.edge_fb.Q_var
+                                                   : elem.edge_fb.instance_name;
         }
         if (seen && !seen->insert(key).second)
           throw UnsupportedConstructError(
@@ -1822,7 +1883,11 @@ static void reject_wired_enable_pins(const pugi::xml_node &root)
 static void check_declaration(std::set<std::string> &seen, const VarDecl &v)
 {
   for (const char *prefix :
-       {"__edge_prev_", "__edge_q_", "__timer_prev_", "__ctr_prev_"})
+       {"__edge_prev_",
+        "__edge_q_",
+        "__timer_prev_",
+        "__ctr_prev_",
+        "__trig_m_"})
     if (v.name.rfind(prefix, 0) == 0)
       throw LdParseError(
         "variable " + v.name + " uses the reserved prefix " + prefix);

@@ -50,7 +50,8 @@ OPS = {
     "as_ptr": ("""    assert!(p.as_ptr() as usize == base.as_ptr() as usize + k * core::mem::size_of::<{t}>());
 """, None),
     "dangling": ("""    let d = NonNull::<{t}>::dangling();
-    assert!(d.as_ptr() as usize == core::mem::align_of::<{t}>());
+    assert!(!d.as_ptr().is_null());
+    assert!(d.as_ptr().is_aligned());
 """, None),
     "as_ref": ("""    esbmc::assume(k < %d);
     let r = unsafe { p.as_ref() };

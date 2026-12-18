@@ -6899,3 +6899,38 @@ operand and of a pointer parameter. Disabling the array test in `type_to_string`
 new one; disabling its pointer test fails the new one only. Unit tests pass 1065/1065; 27 typeerror and irep2 python
 tests pass. Not run: Bitwuzla, the full python label (it exceeds the memory of this environment), SV-COMP, coverage gate,
 clang-format 23 (local is 18; the change deletes lines only).
+
+## 210. The list `in` and tuple-read scalar tests read the IREP2 type (2026-12-18)
+
+`python_list::contains` decided whether to read an `Any` item as the list's int element type with
+`type_utils::is_integer_type` on the legacy type, and `python_list::recorded_tuple_type_or` looked for a bool member with
+`is_bool()`. Both now probe `python_expr::scalar_probe_type` and test `is_bv_type` and `is_bool_type`, as entries 193 to 209 do.
+Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none. The pointer-subtype
+test in `is_bytes_param_pointer` is left legacy: it runs on any pointer parameter, and migrating an arbitrary subtype there
+would add a `migrate_type` call on types the frontend has not so far migrated.
+
+Evidence, Z3 only: `--goto-functions-only` output of 753 `regression/python` directories (those with `in`, tuples, bytes or
+bool literals) is identical before and after, apart from timings, `__file__`, and the `compvar`, `unpack_temp` and `unpack`
+address-derived names. `irep2_list_any_int_in{,_fail}` pin the `Any`-in-int-list read; making the branch never taken turns the
+first into a false FAILED. `irep2_list_tuple_bool_layout` pins the struct layout kept for a bool-carrying tuple; making the
+bool test return false changes the layout and fails it. Found, not fixed: a variable-index read of a list of `(str, bool)`
+tuples (`i = 0; t = data[i]; assert t[1]`) ends in an uncaught `symbolic_type_excp` on master as well. Unit tests 1065/1065; 357
+python tuple, bytes_param and any tests pass. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23
+(local is 18, which reflows unrelated hunks; the changed lines were formatted by hand).
+
+## 211. Math and unary scalar tests read the IREP2 type (2026-12-18)
+
+`python_math::handle_float_division` and `promote_int_to_float`, `python_math::handle_ldexp`, and
+`unary_numeric_type` in `converter_unop.cpp` tested the legacy kind with `type_utils::is_integer_type` and `is_bool()`.
+They now probe `python_expr::scalar_probe_type` and test `is_bv_type` and `is_bool_type`, as entries 193 to 208 do. A nil
+type probes as `empty` and fails every test, as before. Same type ids, except that `migrate_type` maps a `c_enum` to
+`signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of 330 `regression/python` directories (those with `ldexp`, `math.`,
+a division, a unary minus or `~`, or `not`) is identical before and after, apart from the nondeterministic
+`ESBMC_compvar_N` numbering in three dictcomp tests, which also differs between two runs of the same binary. Making the
+`ldexp` test always reject fails `math36_ldexp` and `irep2_ldexp_bool_exp`. Making the three other tests always false
+changes the GOTO output of 16 or more of those directories, but no existing verdict, so those three sites are pinned by the
+GOTO diff and not by a test. `irep2_ldexp_bool_exp` does not reach the bool branch of `handle_ldexp`: a bool exponent is
+converted before the call, so that branch is not pinned either. Unit tests 1065/1065; 64 python math, division, casting and
+unary tests pass. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).

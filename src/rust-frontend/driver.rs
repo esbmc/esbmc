@@ -68,6 +68,7 @@ enum Type {
     Char = 21,
     U128 = 22,
     I128 = 23,
+    Union = 24,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -164,6 +165,9 @@ enum Op {
     UncheckedRem = 89,
     UncheckedShl = 90,
     UncheckedShr = 91,
+    CompareBytes = 92,
+    UnionAggregate = 93,
+    EnumBits = 94,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -604,6 +608,9 @@ impl<'tcx> Types<'tcx> {
                     def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)].ty(tcx, args),
                 )],
             ),
+            ty::Adt(def, args) if def.is_union() => {
+                (Type::Union, union_fields(tcx, t, *def, args)?)
+            }
             // A field naming an associated type (`Atomic<T>`'s
             // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
             ty::Adt(def, args) if def.is_struct() => (
@@ -674,6 +681,42 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+}
+// The fields of a union that ESBMC's `union_type2t` represents exactly: its
+// members overlap from offset 0 and its size is the largest member's, so only
+// integers, `()` (one byte there) and arrays of integers are accepted, and
+// only when rustc's layout has that size.
+fn union_fields<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    def: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Option<Vec<(String, Ty<'tcx>)>> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let repr = def.repr();
+    if repr.pack.is_some() || repr.align.is_some() {
+        return None;
+    }
+    let bytes = |t: Ty<'tcx>| match t.kind() {
+        ty::Int(_) | ty::Uint(_) => Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes()),
+        ty::Tuple(ts) if ts.is_empty() => Some(1),
+        ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
+            tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
+                * n.try_to_target_usize(tcx)?,
+        ),
+        _ => None,
+    };
+    let mut size = 0;
+    let mut fields = Vec::new();
+    for f in &def.non_enum_variant().fields {
+        let ty = tcx
+            .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
+            .ok()?;
+        size = size.max(bytes(ty)?);
+        fields.push((f.name.to_string(), ty));
+    }
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
 }
 // Whether the crate wrote an `unsafe` block, or an `unsafe fn`, in a body.
 struct UserUnsafe<'tcx> {
@@ -1007,6 +1050,47 @@ fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
 }
+// An enum of one byte whose tag is a niche of its one `bool` or `u8` payload
+// (`ControlFlow<bool>`, `Option<bool>`), transmuted to a `u8`: the index of
+// the untagged variant, and the byte of variant `v` minus `v`.
+fn niche_byte<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<(usize, u8)> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let (ty::Adt(def, args), ty::Uint(ty::UintTy::U8)) = (from.kind(), to.kind()) else {
+        return None;
+    };
+    let layout = tcx.layout_of(env.as_query_input(from)).ok()?;
+    let rustc_abi::Variants::Multiple {
+        tag_encoding:
+            rustc_abi::TagEncoding::Niche {
+                untagged_variant,
+                ref niche_variants,
+                niche_start,
+            },
+        ..
+    } = layout.variants
+    else {
+        return None;
+    };
+    if !def.is_enum() || layout.size.bytes() != 1 {
+        return None;
+    }
+    let mut payload = 0;
+    for (index, variant) in def.variants().iter_enumerated() {
+        for f in &variant.fields {
+            let t = tcx
+                .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
+                .ok()?;
+            if tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes() != 0 {
+                if index != untagged_variant || !(t.is_bool() || t == tcx.types.u8) {
+                    return None;
+                }
+                payload += 1;
+            }
+        }
+    }
+    let base = niche_start.wrapping_sub(niche_variants.start().as_u32() as u128);
+    (payload == 1).then_some((untagged_variant.as_usize(), base as u8))
+}
 // A transmute between two plain-data types of the same size.
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
@@ -1137,10 +1221,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.tcx.sess.source_map().span_to_diagnostic_string(span)
         ))
     }
+    // A `()` field of a union has no bytes in Rust but one in ESBMC's union, so
+    // reading it gives `()`, writing it does nothing, and nothing else may name it.
+    fn unit_union_field(&self, p: Place<'tcx>) -> bool {
+        p.iter_projections().last().is_some_and(|(base, e)| {
+            matches!(e, ProjectionElem::Field(_, ty) if ty.is_unit())
+                && base.ty(self.body, self.tcx).ty.is_union()
+        })
+    }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         let span = self.body.local_decls[p.local].source_info.span;
+        if self.unit_union_field(p) {
+            return self.fail(span, "unit field of a union");
+        }
         if id == METADATA {
             return self.fail(span, "use of panic metadata");
         }
@@ -1219,6 +1314,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     fn operand(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
         match op {
+            Operand::Copy(p) | Operand::Move(p) if self.unit_union_field(*p) => Ok(FfiOperand {
+                ty: Type::Unit,
+                ..Default::default()
+            }),
             Operand::Copy(p) | Operand::Move(p) => Ok(self.local(*p)?),
             // Named constants such as `i8::MIN` arrive unevaluated.
             Operand::Constant(c) => {
@@ -2182,6 +2281,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Transmute;
                 s.lhs = self.operand(o)?;
             }
+            // A niche-tagged one-byte enum as a `u8`: core's slice ordering
+            // transmutes a `ControlFlow<bool>`.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if niche_byte(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to).is_some() =>
+            {
+                let (untagged, base) =
+                    niche_byte(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to).unwrap();
+                s.op = Op::EnumBits;
+                s.lhs = self.operand(o)?;
+                s.rhs = FfiOperand::bits(Type::U8, base.into());
+                s.variant = untagged;
+            }
             // core's char::from_u32 after its range check; the C++ side
             // asserts the result is a valid char.
             Rvalue::Cast(CastKind::Transmute, o, to)
@@ -2659,9 +2770,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     (s.lhs, s.rhs) = (lhs, rhs);
                 }
             }
+            // A borrow of a `()` field points at a fresh `()`.
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;
-                s.lhs = self.local(*p)?;
+                s.lhs = if self.unit_union_field(*p) {
+                    let unit = FfiOperand {
+                        ty: Type::Unit,
+                        ..Default::default()
+                    };
+                    match self.build(self.tcx.types.unit, 0, Op::Use, unit) {
+                        Some(temp) => temp,
+                        None => return self.fail(span, "unit field of a union"),
+                    }
+                } else {
+                    self.local(*p)?
+                };
             }
             // `()` is a unit scalar, not a tuple.
             Rvalue::Aggregate(kind, fields)
@@ -2670,6 +2793,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
             }
             Rvalue::Aggregate(kind, fields) => {
+                s.op = Op::Aggregate;
                 match **kind {
                     AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
                     }
@@ -2686,9 +2810,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     {
                         s.variant = variant.as_usize()
                     }
+                    // A union value: the one field written.
+                    AggregateKind::Adt(def, _, _, _, Some(field))
+                        if self.tcx.adt_def(def).is_union() =>
+                    {
+                        s.op = Op::UnionAggregate;
+                        s.variant = field.as_usize()
+                    }
                     _ => return self.fail(span, "aggregate"),
                 }
-                s.op = Op::Aggregate;
                 let operands: Box<[FfiOperand]> = fields
                     .iter()
                     .map(|f| self.operand(f))
@@ -3308,6 +3438,7 @@ fn lower<'tcx>(
                     };
                     metadata[p.local.as_usize()] = value;
                 }
+                StatementKind::Assign(pair) if ctx.unit_union_field(pair.0) => {}
                 StatementKind::Assign(pair) => {
                     let (p, rv) = &**pair;
                     if let Rvalue::BinaryOp(
@@ -4265,6 +4396,22 @@ fn lower<'tcx>(
                                     Op::WriteBytes,
                                     ctx.operand(&pointer.node)?,
                                     ctx.operand(&value.node)?,
+                                )
+                            }
+                            ("compare_bytes", [left, right, count])
+                                if thin_pointer(tcx, left.node.ty(&body.local_decls, tcx))
+                                    && thin_pointer(tcx, right.node.ty(&body.local_decls, tcx)) =>
+                            {
+                                // The byte count, then the loop index.
+                                let index = ctx
+                                    .temp(tcx.types.usize, 0)
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                operands =
+                                    Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                                (
+                                    Op::CompareBytes,
+                                    ctx.operand(&left.node)?,
+                                    ctx.operand(&right.node)?,
                                 )
                             }
                             ("saturating_add", [a, b]) => (

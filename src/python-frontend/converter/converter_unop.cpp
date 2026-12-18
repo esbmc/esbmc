@@ -20,9 +20,9 @@ static typet unary_numeric_type(
   const typet &operand_type,
   const typet &fallback)
 {
-  const bool integral = type_utils::is_integer_type(operand_type);
-  const bool floating =
-    is_floatbv_type(python_expr::scalar_probe_type(operand_type));
+  const type2tc probe = python_expr::scalar_probe_type(operand_type);
+  const bool integral = is_bv_type(probe);
+  const bool floating = is_floatbv_type(probe);
   if ((op == "USub" || op == "UAdd") && (integral || floating))
     return operand_type;
   if (op == "Invert" && integral)
