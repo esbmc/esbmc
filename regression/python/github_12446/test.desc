@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: unsupported: a tuple with a bool member read from a list at a variable index cannot be subscripted$
