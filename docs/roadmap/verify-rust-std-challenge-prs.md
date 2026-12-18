@@ -922,6 +922,7 @@ run. Shared code (`src/goto-symex`) is unchanged.
 
 | PR | Branch | Status |
 |---|---|---|
+| (this PR) | `vrs/float-to-int-unchecked` | in progress (this PR): `f32`/`f64::to_int_unchecked` and the `float_to_int_unchecked` intrinsic, lowered with the three preconditions asserted (not NaN, not infinite, truncation representable in the target type); unblocks the 119 Ch14 `float_*` crates that stop at `unsupported Rust unsafe call`. Status of the measurement: see the Ch14 section |
 | esbmc#12444 | `vrs/ch14-convert-num-harnesses` | this PR: Ch14 (`core::convert::num`) measured with the native frontend (337 crates; 218 with the expected verdict under Z3, 119 `to_int_unchecked` crates rejected, none wrong; Bitwuzla not built), `scripts/vrs/ch14_harnesses.py`. No frontend change, no fixture |
 | esbmc#12441 | `vrs/ch9-duration-harnesses` | this PR: Ch9 (`core::time::Duration`) measured with the native frontend (31 crates; 18 with the expected verdict under Bitwuzla, 15 under Z3, 13 time out under Bitwuzla and 16 under Z3, none rejected or wrong), `scripts/vrs/ch9_harnesses.py`. No frontend change, no fixture |
 | esbmc#12408 | `vrs/ch6-remeasure-dangling` | this PR: Ch6 re-measured on ESBMC master `6fe266acc9` (177 to 180 of 198 crates with the expected verdict, Bitwuzla and Z3 identical); the `dangling` harness asserts the contract (`!is_null`, `is_aligned`) instead of the implementation detail `addr == align_of`; the three wrong verdicts were a harness error, not a frontend bug. No frontend change, no fixture |
