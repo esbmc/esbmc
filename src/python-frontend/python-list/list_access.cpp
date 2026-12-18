@@ -400,6 +400,21 @@ exprt python_list::index(const exprt &array, const nlohmann::json &slice_node)
       converter_.reject_unsafe_numpy_string_slice(list_value_["value"]);
       return numpy_string_slice_copy(array, slice_node);
     }
+    // Only a name or a literal bound is converted here: converting a call
+    // twice would repeat its side effects.
+    for (const char *key : {"lower", "upper", "step"})
+    {
+      const nlohmann::json &bound = slice_node.value(key, nlohmann::json());
+      if (
+        bound.is_object() &&
+        (bound["_type"] == "Name" || bound["_type"] == "Constant"))
+        raise_on_float_index(
+          array,
+          converter_.get_expr(bound),
+          bound,
+          "slice indices must be integers or None or have an __index__ "
+          "method");
+    }
     return handle_range_slice(array, slice_node);
   }
   else
@@ -5223,6 +5238,30 @@ exprt python_list::index_value(
   return converter_.unwrap_optional_if_needed(optional);
 }
 
+/// CPython raises TypeError for a float index or slice bound of a list or a
+/// str (#12349). numpy raises IndexError instead, so its arrays are left out.
+void python_list::raise_on_float_index(
+  const exprt &array,
+  const exprt &index,
+  const nlohmann::json &node,
+  const std::string &message)
+{
+  if (!index.type().is_floatbv() || !converter_.can_emit_operand_statement())
+    return;
+  const namespacet ns(converter_.symbol_table());
+  const typet &type = ns.follow(array.type());
+  const bool is_list =
+    type == ns.follow(converter_.get_type_handler().get_list_type());
+  const bool is_str = (type.is_array() || type.is_pointer()) &&
+                      type_utils::is_char_storage(type.subtype());
+  if (is_list || is_str)
+    converter_.emit_guarded_raise(
+      true_exprt(),
+      "TypeError",
+      message,
+      converter_.get_location_from_decl(node));
+}
+
 // A constant `xs * n` records every element. Past the recorded ones, `xs * n`
 // reads index 0, which misreads a mixed int/float repetition (open defect).
 // `xs + ys` records each operand's element, so it keeps the index (#10491).
@@ -5262,6 +5301,11 @@ exprt python_list::handle_index_access(
   }
 
   exprt pos_expr = index_value(converter_.get_expr(slice_node), slice_node);
+  raise_on_float_index(
+    array,
+    pos_expr,
+    slice_node,
+    "indices must be integers or slices, not float");
   size_t index = 0;
 
   // Validate index type
