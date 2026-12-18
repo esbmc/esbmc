@@ -6853,7 +6853,24 @@ tests that mention `unsupported operand` passing. `irep2_type_name_typeerror{,_f
 `--goto-functions-only` and both fail under that swap. Not run: Bitwuzla (the `bitwuzla` package is unavailable here),
 the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18; only changed hunks formatted).
 
-## 208. `get_python_type_name` drops its legacy string test (2026-12-18)
+## 208. The call builder's scalar tests read the IREP2 type (2026-12-18)
+
+`is_snapshottable_scalar` (the `__ESBMC_old` operand check) and `function_call_builder::is_scalar_len_operand` in
+`function_call/builder.cpp` now probe `python_expr::scalar_probe_type` and test the IREP2 kind, as entries 193 to 207 do.
+A nil type probes as `empty` and fails every test, as before. Same type ids, except that `migrate_type` maps a `c_enum`
+to `signedbv`; the Python frontend builds none. The tagged-object comparison in `is_scalar_len_operand` stays legacy: it
+compares a whole struct type, not a kind.
+
+Evidence, Z3 only: `--goto-functions-only` output of 491 `regression/python-contracts` and `regression/python`
+directories (all contract tests plus the first 400 python tests that call `len(`) is identical before and after, apart
+from timing lines, `__file__` and `unpack_temp_N` names. `regression/python-contracts` 91 of 91 pass. Making
+`is_snapshottable_scalar` always false fails the twelve `old_*` contract tests that snapshot an int, float or bool; making
+the integer test in `is_scalar_len_operand` false fails `github_9336_{imported,local,package}_len_fail`. No test was
+added: both existing groups pin the changed branches. Not run: Bitwuzla (not built here, so `list_extend_str_len{,_fail}`
+fail on master as well), the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18, which reflows
+unrelated hunks; the changed lines were formatted by hand).
+
+## 209. `get_python_type_name` drops its legacy string test (2026-12-18)
 
 The `(array || pointer) && is_char_storage(subtype)` test in `type_handler::get_python_type_name` is removed. It read the
 legacy type and returned "str", which the fall-through `type_to_string` already returns for the same inputs through the
