@@ -1880,8 +1880,10 @@ arithmetic_range_operand(const exprt &x, const nlohmann::json &element)
 {
   if (
     element.value("_type", "") != "Compare" ||
-    element["comparators"].size() != 1 || !(x.is_symbol() || x.is_constant()) ||
-    !type_utils::is_integer_type(x.type()))
+    element["comparators"].size() != 1 || !(x.is_symbol() || x.is_constant()))
+    return nullptr;
+  const type2tc probe = python_expr::scalar_probe_type(x.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
     return nullptr;
   const nlohmann::json &call = element["comparators"][0];
   if (
