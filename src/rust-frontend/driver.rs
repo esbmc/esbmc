@@ -4392,6 +4392,18 @@ fn lower<'tcx>(
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
                                 (Op::Use, unit, unit)
                             }
+                            // For an inhabited type the check passes; an uninhabited
+                            // one panics, which stays rejected.
+                            ("assert_inhabited", [])
+                                if tcx
+                                    .layout_of(
+                                        ty::TypingEnv::fully_monomorphized()
+                                            .as_query_input(fn_args.type_at(0)),
+                                    )
+                                    .is_ok_and(|layout| !layout.is_uninhabited()) =>
+                            {
+                                (Op::Use, unit, unit)
+                            }
                             // The leading or trailing zeros of the bit pattern; a signed
                             // operand counts as its unsigned counterpart.
                             ("ctlz" | "ctlz_nonzero" | "cttz" | "cttz_nonzero", [arg])
