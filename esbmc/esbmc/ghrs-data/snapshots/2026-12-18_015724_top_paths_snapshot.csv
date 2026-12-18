@@ -1,0 +1,11 @@
+url_path,views_total,views_unique
+/esbmc/esbmc/pulls,1032,20
+/esbmc/esbmc,429,212
+/esbmc/esbmc/issues,152,41
+/esbmc/esbmc/actions,61,13
+/esbmc/esbmc/actions/workflows/dispatch-benchexec.yml,49,2
+/esbmc/esbmc/releases,42,29
+/esbmc/esbmc/commits/master,30,9
+/esbmc/esbmc/pull/11141,23,2
+/esbmc/esbmc/pull/11343,23,2
+/esbmc/esbmc/releases/tag/v8.8,18,16
