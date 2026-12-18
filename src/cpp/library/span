@@ -5,6 +5,7 @@
 #include <array>
 #include "bit"      /* std::bit_cast (transitive, matches libc++/libstdc++) */
 #include "type_traits"
+#include "iterator_tags.h"
 
 // C++20 header: libstdc++ and libc++ both expand it to nothing in an
 // older language mode rather than erroring, so a translation unit that
@@ -15,6 +16,78 @@ namespace std
 {
 
 inline constexpr size_t dynamic_extent = SIZE_MAX;
+
+/* [span.iterators]: dereferencing end(), or an iterator of a subspan outside
+ * that subspan, is undefined even when the address is inside the underlying
+ * object, so the iterator carries the bounds of its span. The implicit
+ * conversion keeps code that treats it as a pointer compiling. */
+template <class T>
+class __span_iterator
+{
+  T *p;
+  T *first;
+  T *last;
+
+public:
+  typedef random_access_iterator_tag iterator_category;
+  typedef typename std::remove_cv<T>::type value_type;
+  typedef ptrdiff_t difference_type;
+  typedef T *pointer;
+  typedef T &reference;
+
+  __span_iterator() : p(nullptr), first(nullptr), last(nullptr) {}
+  __span_iterator(T *p, T *first, T *last) : p(p), first(first), last(last)
+  {
+  }
+
+  operator T *() const { return p; }
+
+  T &operator*() const
+  {
+    check();
+    return *p;
+  }
+  T *operator->() const
+  {
+    check();
+    return p;
+  }
+  T &operator[](ptrdiff_t n) const { return *(*this + n); }
+
+  __span_iterator &operator++() { ++p; return *this; }
+  __span_iterator operator++(int) { __span_iterator t = *this; ++p; return t; }
+  __span_iterator &operator--() { --p; return *this; }
+  __span_iterator operator--(int) { __span_iterator t = *this; --p; return t; }
+  __span_iterator &operator+=(ptrdiff_t n) { p += n; return *this; }
+  __span_iterator &operator-=(ptrdiff_t n) { p -= n; return *this; }
+  __span_iterator operator+(ptrdiff_t n) const
+  {
+    return __span_iterator(p + n, first, last);
+  }
+  __span_iterator operator-(ptrdiff_t n) const
+  {
+    return __span_iterator(p - n, first, last);
+  }
+  friend __span_iterator operator+(ptrdiff_t n, const __span_iterator &i)
+  {
+    return i + n;
+  }
+  ptrdiff_t operator-(const __span_iterator &o) const { return p - o.p; }
+
+  bool operator==(const __span_iterator &o) const { return p == o.p; }
+  bool operator!=(const __span_iterator &o) const { return p != o.p; }
+  bool operator<(const __span_iterator &o) const { return p < o.p; }
+  bool operator<=(const __span_iterator &o) const { return p <= o.p; }
+  bool operator>(const __span_iterator &o) const { return p > o.p; }
+  bool operator>=(const __span_iterator &o) const { return p >= o.p; }
+
+private:
+  void check() const
+  {
+    __ESBMC_assert(
+      p >= first && p < last, "Dereference of an invalid span iterator");
+  }
+};
 
 template <class T, size_t Extent = dynamic_extent>
 class span
@@ -31,8 +104,8 @@ public:
   using const_pointer = const T *;
   using reference = T &;
   using const_reference = const T &;
-  using iterator = pointer;
-  using const_iterator = const_pointer;
+  using iterator = __span_iterator<T>;
+  using const_iterator = __span_iterator<const T>;
 
   static constexpr size_t extent = Extent;
 
@@ -71,8 +144,14 @@ public:
   constexpr span &operator=(const span &) noexcept = default;
 
   // Iterators
-  constexpr iterator begin() const noexcept { return data_; }
-  constexpr iterator end() const noexcept { return data_ + size_; }
+  constexpr iterator begin() const noexcept
+  {
+    return iterator(data_, data_, data_ + size_);
+  }
+  constexpr iterator end() const noexcept
+  {
+    return iterator(data_ + size_, data_, data_ + size_);
+  }
 
   // Capacity
   constexpr size_type size() const noexcept { return size_; }
