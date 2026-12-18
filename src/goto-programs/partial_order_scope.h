@@ -46,9 +46,9 @@ bool partial_order_cancels(const goto_functionst &goto_functions);
 /// model keeps and LOCK and UNLOCK events order.
 bool is_mutex_type(const type2tc &t);
 
-/// The types of the globals --partial-order handles: scalars, and arrays and
-/// structs of them. An array or a struct is one object; an assignment to an
-/// element or a field updates it. With \p locks, a struct's fields may also
+/// The types of the globals --partial-order handles: scalars, and arrays,
+/// structs and unions of them. An array, a struct or a union is one object;
+/// an assignment to an element or a field updates it. With \p locks, a struct's fields may also
 /// be mutexes, spinlocks, rwlocks or condition variables.
 bool is_partial_order_type(const type2tc &t, bool locks = false);
 

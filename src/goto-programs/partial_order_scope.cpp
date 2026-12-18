@@ -723,15 +723,19 @@ bool is_partial_order_type(const type2tc &t, bool locks)
   // The operational model's sync objects are ordered by LOCK and UNLOCK
   // events, not by their fields. In a global struct they are fields that
   // only the model writes, and a lock names its own object (#10990). A
-  // barrier is ordered by its fields, as a sem_t is.
-  if (is_struct_type(t))
+  // barrier is ordered by its fields, as a sem_t is. glibc's sem_t and
+  // pthread_barrier_t are unions, which the model reads as its own structs.
+  if (is_structure_type(t))
   {
-    const struct_type2t &s = to_struct_type(t);
-    const std::string name = s.name.as_string();
+    const bool is_struct = is_struct_type(t);
+    const std::string name = is_struct ? to_struct_type(t).name.as_string()
+                                       : to_union_type(t).name.as_string();
+    const std::vector<type2tc> &members =
+      is_struct ? to_struct_type(t).members : to_union_type(t).members;
     return (name.find("pthread_") == std::string::npos ||
             name.find("pthread_barrier_t") != std::string::npos) &&
            std::all_of(
-             s.members.begin(), s.members.end(), [locks](const type2tc &m) {
+             members.begin(), members.end(), [locks](const type2tc &m) {
                return is_partial_order_type(m, locks) ||
                       (locks && (is_mutex_type(m) ||
                                  (is_struct_type(m) &&

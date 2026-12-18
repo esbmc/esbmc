@@ -1,6 +1,6 @@
 # Plan — a partial-order encoding for concurrent programs (`--partial-order`)
 
-**Status (2026-12-17):** phases 1 to 3 merged; phase 4 in progress; phase 5
+**Status (2026-12-18):** phases 1 to 3 merged; phase 4 in progress; phase 5
 items 1 to 4, the first two parts of item 5, `--spin-loop-reduction` and the
 item 5 go/no-go measurements merged; the sanitizer run is dropped; item 5
 awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
@@ -12,6 +12,7 @@ locks that are fields of a global struct,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 locks on a mutex in a heap object,
 recursive and error-checking mutexes, thread-specific data, cancellation,
+glibc's union `sem_t` and `pthread_barrier_t`, and global unions,
 races through pointers to global arrays and structs and on an element
 whose index is read through a pointer,
 `pthread_mutex_destroy` under `--lock-order-check`,
@@ -61,7 +62,7 @@ SV-COMP 2027, where ESBMC was eighth, measured on the same task set (§8).
 [#10989](https://github.com/esbmc/esbmc/pull/10989) repaired `--schedule`;
 its formula still grows exponentially with `--context-bound`. Tracked in
 [#10990](https://github.com/esbmc/esbmc/issues/10990).
-**Last updated:** 2026-12-17.
+**Last updated:** 2026-12-18.
 
 ## 1. Goal
 
@@ -645,6 +646,19 @@ of the user's `sem_t` and its store through the result pointer are events
 global `sem_t`: the model accesses it only in atomic sections, so no race is
 claimed on it, and a wait orders the accesses around it
 (`partial_order_race_sem*`).
+
+Fixed: glibc's `sem_t` and `pthread_barrier_t` are unions, and a union was
+not an event object, so a program preprocessed against glibc's headers had
+no events on them. A semaphore ordered nothing, which reported a false race
+on `pthread-race-challenges/semaphore-posix`, and a barrier wait missed a
+reachable violation. A union of scalars, arrays and structs is now one
+object, and a field of it names the whole union, since the fields overlap.
+No race is claimed on a barrier, whose model reads its generation outside an
+atomic section (`partial_order_glibc_*`, `partial_order_race_glibc_*`,
+`partial_order_union*`, `partial_order_race_union*`). With Z3 4.8.12,
+`--unwind 3 --no-unwinding-assertions` and 30 s, the 40 semaphore and
+`pthread-barrier*` runs in sv-benchmarks `eb5dbd4` give no wrong verdict;
+`semaphore-posix` now times out at 180 s, as the default does.
 
 The timed waits are accepted: `mtx_timedlock` and `cnd_timedwait` are
 `mtx_lock` and `cnd_wait` or a timeout, as their operational model chooses,

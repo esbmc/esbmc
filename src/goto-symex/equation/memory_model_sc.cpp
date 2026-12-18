@@ -762,7 +762,8 @@ void memory_model_sct::data_races()
   {
     // The __ESBMC_po_ objects are the encoding's, not the program's memory.
     if (
-      is_atomic_object(object) || id2string(object).starts_with("__ESBMC_po_"))
+      is_atomic_object(object) || is_barrier_object(object) ||
+      id2string(object).starts_with("__ESBMC_po_"))
       continue;
     std::set<size_t> accesses(write_ids.begin(), write_ids.end());
     if (auto it = reads.find(object); it != reads.end())
@@ -1032,6 +1033,21 @@ bool memory_model_sct::is_atomic_object(const irep_idt &object) const
 {
   const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
   return symbol && symbol->get_type().get_bool("#atomic");
+}
+
+/// The operational model waits on a barrier by reading its generation
+/// outside an atomic section, and no user access touches its fields.
+bool memory_model_sct::is_barrier_object(const irep_idt &object) const
+{
+  const symbolt *symbol = ns ? ns->lookup(object) : nullptr;
+  if (!symbol)
+    return false;
+  const type2tc t = ns->follow(migrate_symbol_type(*symbol));
+  const std::string name =
+    is_struct_type(t)  ? to_struct_type(t).name.as_string()
+    : is_union_type(t) ? to_union_type(t).name.as_string()
+                       : "";
+  return name.find("pthread_barrier_t") != std::string::npos;
 }
 
 /// Whether \p footprint names an _Atomic field or element of \p object.

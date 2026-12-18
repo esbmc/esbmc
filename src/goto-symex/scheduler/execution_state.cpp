@@ -1424,6 +1424,9 @@ expr2tc execution_statet::footprint(const expr2tc &part, const expr2tc &pointee)
       cur_state->rename(index);
       e = &to_index2t(*e).source_value;
     }
+    // A union's members overlap, so one names the whole union.
+    else if (is_union_type(to_member2t(*e).source_value->type))
+      return expr2tc();
     else
       e = &to_member2t(*e).source_value;
   if (through_pointee)
