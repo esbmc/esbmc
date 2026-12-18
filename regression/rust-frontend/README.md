@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
@@ -43,7 +43,7 @@ calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned` and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr` and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub` and `unchecked_mul`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

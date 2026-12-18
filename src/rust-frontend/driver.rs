@@ -68,6 +68,7 @@ enum Type {
     Char = 21,
     U128 = 22,
     I128 = 23,
+    Union = 24,
 }
 #[repr(u32)]
 #[derive(Clone, Copy, Default)]
@@ -159,6 +160,13 @@ enum Op {
     ValidRange = 84,
     NullPointer = 85,
     SwapOverlapping = 86,
+    ExactDiv = 87,
+    UncheckedDiv = 88,
+    UncheckedRem = 89,
+    UncheckedShl = 90,
+    UncheckedShr = 91,
+    CompareBytes = 92,
+    UnionAggregate = 93,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -599,6 +607,9 @@ impl<'tcx> Types<'tcx> {
                     def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(1)].ty(tcx, args),
                 )],
             ),
+            ty::Adt(def, args) if def.is_union() => {
+                (Type::Union, union_fields(tcx, t, *def, args)?)
+            }
             // A field naming an associated type (`Atomic<T>`'s
             // `UnsafeCell<T::Storage>`) is normalized to its instance's type.
             ty::Adt(def, args) if def.is_struct() => (
@@ -669,6 +680,42 @@ impl<'tcx> Types<'tcx> {
         }
         Some(info)
     }
+}
+// The fields of a union that ESBMC's `union_type2t` represents exactly: its
+// members overlap from offset 0 and its size is the largest member's, so only
+// integers, `()` (one byte there) and arrays of integers are accepted, and
+// only when rustc's layout has that size.
+fn union_fields<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    def: ty::AdtDef<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Option<Vec<(String, Ty<'tcx>)>> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let repr = def.repr();
+    if repr.pack.is_some() || repr.align.is_some() {
+        return None;
+    }
+    let bytes = |t: Ty<'tcx>| match t.kind() {
+        ty::Int(_) | ty::Uint(_) => Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes()),
+        ty::Tuple(ts) if ts.is_empty() => Some(1),
+        ty::Array(e, n) if matches!(e.kind(), ty::Int(_) | ty::Uint(_)) => Some(
+            tcx.layout_of(env.as_query_input(*e)).ok()?.size.bytes()
+                * n.try_to_target_usize(tcx)?,
+        ),
+        _ => None,
+    };
+    let mut size = 0;
+    let mut fields = Vec::new();
+    for f in &def.non_enum_variant().fields {
+        let ty = tcx
+            .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
+            .ok()?;
+        size = size.max(bytes(ty)?);
+        fields.push((f.name.to_string(), ty));
+    }
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    (!fields.is_empty() && layout.size.bytes() == size).then_some(fields)
 }
 // Whether the crate wrote an `unsafe` block, or an `unsafe fn`, in a body.
 struct UserUnsafe<'tcx> {
@@ -1132,10 +1179,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             self.tcx.sess.source_map().span_to_diagnostic_string(span)
         ))
     }
+    // A `()` field of a union has no bytes in Rust but one in ESBMC's union, so
+    // reading it gives `()`, writing it does nothing, and nothing else may name it.
+    fn unit_union_field(&self, p: Place<'tcx>) -> bool {
+        p.iter_projections().last().is_some_and(|(base, e)| {
+            matches!(e, ProjectionElem::Field(_, ty) if ty.is_unit())
+                && base.ty(self.body, self.tcx).ty.is_union()
+        })
+    }
     // Returns the local and its projection.
     fn place(&self, p: Place<'tcx>) -> Result<(usize, Vec<Projection>), String> {
         let (id, overflow) = self.locals[p.local.as_usize()];
         let span = self.body.local_decls[p.local].source_info.span;
+        if self.unit_union_field(p) {
+            return self.fail(span, "unit field of a union");
+        }
         if id == METADATA {
             return self.fail(span, "use of panic metadata");
         }
@@ -1214,6 +1272,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     }
     fn operand(&self, op: &Operand<'tcx>) -> Result<FfiOperand, String> {
         match op {
+            Operand::Copy(p) | Operand::Move(p) if self.unit_union_field(*p) => Ok(FfiOperand {
+                ty: Type::Unit,
+                ..Default::default()
+            }),
             Operand::Copy(p) | Operand::Move(p) => Ok(self.local(*p)?),
             // Named constants such as `i8::MIN` arrive unevaluated.
             Operand::Constant(c) => {
@@ -2614,6 +2676,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     BinOp::AddUnchecked => Op::UncheckedAdd,
                     BinOp::SubUnchecked => Op::UncheckedSub,
                     BinOp::MulUnchecked => Op::UncheckedMul,
+                    BinOp::ShlUnchecked => Op::UncheckedShl,
+                    BinOp::ShrUnchecked => Op::UncheckedShr,
                     BinOp::Div => Op::Div,
                     BinOp::Rem => Op::Rem,
                     BinOp::Shl => Op::Shl,
@@ -2652,9 +2716,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     (s.lhs, s.rhs) = (lhs, rhs);
                 }
             }
+            // A borrow of a `()` field points at a fresh `()`.
             Rvalue::Ref(_, _, p) => {
                 s.op = Op::Ref;
-                s.lhs = self.local(*p)?;
+                s.lhs = if self.unit_union_field(*p) {
+                    let unit = FfiOperand {
+                        ty: Type::Unit,
+                        ..Default::default()
+                    };
+                    match self.build(self.tcx.types.unit, 0, Op::Use, unit) {
+                        Some(temp) => temp,
+                        None => return self.fail(span, "unit field of a union"),
+                    }
+                } else {
+                    self.local(*p)?
+                };
             }
             // `()` is a unit scalar, not a tuple.
             Rvalue::Aggregate(kind, fields)
@@ -2663,6 +2739,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 s.op = Op::Use;
             }
             Rvalue::Aggregate(kind, fields) => {
+                s.op = Op::Aggregate;
                 match **kind {
                     AggregateKind::Tuple | AggregateKind::Array(_) | AggregateKind::Closure(..) => {
                     }
@@ -2679,9 +2756,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     {
                         s.variant = variant.as_usize()
                     }
+                    // A union value: the one field written.
+                    AggregateKind::Adt(def, _, _, _, Some(field))
+                        if self.tcx.adt_def(def).is_union() =>
+                    {
+                        s.op = Op::UnionAggregate;
+                        s.variant = field.as_usize()
+                    }
                     _ => return self.fail(span, "aggregate"),
                 }
-                s.op = Op::Aggregate;
                 let operands: Box<[FfiOperand]> = fields
                     .iter()
                     .map(|f| self.operand(f))
@@ -3301,6 +3384,7 @@ fn lower<'tcx>(
                     };
                     metadata[p.local.as_usize()] = value;
                 }
+                StatementKind::Assign(pair) if ctx.unit_union_field(pair.0) => {}
                 StatementKind::Assign(pair) => {
                     let (p, rv) = &**pair;
                     if let Rvalue::BinaryOp(
@@ -3530,8 +3614,8 @@ fn lower<'tcx>(
                 };
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
-                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
-                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
+                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
+                // `unchecked_mul`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
                 // are lowered in place with its checks, `Vec::set_len` runs alloc's
                 // body with its capacity check, the atomic types'
@@ -3554,6 +3638,8 @@ fn lower<'tcx>(
                             | "unchecked_add"
                             | "unchecked_sub"
                             | "unchecked_mul"
+                            | "unchecked_shl"
+                            | "unchecked_shr"
                             | "add"
                             | "sub"
                             | "offset"
@@ -3578,6 +3664,11 @@ fn lower<'tcx>(
                             | "offset_from_unsigned"
                             | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
+                    && !(tcx.item_name(id).as_str() == "drop_in_place"
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && args.first().is_some_and(|p| {
+                            thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
+                        }))
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
@@ -3978,6 +4069,61 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's
+                    // `unsafe` code: the pointee must be valid for reads and writes and
+                    // aligned, so it is read and written back through checked
+                    // dereferences; drop glue, if any, then runs on it.
+                    ("core", _, [pointer], Some(target))
+                        if ctx.user_unsafe
+                            && tcx.item_name(id).as_str() == "drop_in_place"
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map()) =>
+                    {
+                        let span = term.source_info.span;
+                        let pointer_ty = pointer.node.ty(&body.local_decls, tcx);
+                        let pointee = thin_pointee(tcx, pointer_ty)
+                            .ok_or_else(|| "drop_in_place of a non-pointer".to_string())?;
+                        let scratch = ctx
+                            .temp(pointee, 0)
+                            .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                        let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                        if !pointer_ty.is_raw_ptr() {
+                            projection.push(Projection::Field(0));
+                        }
+                        projection.push(Projection::Deref);
+                        let place = ctx.slot(local, projection);
+                        let raw = ctx.raw_pointer(&pointer.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: ctx.slot(scratch, vec![]),
+                            lhs: place.clone(),
+                            ..Default::default()
+                        });
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: place,
+                            lhs: ctx.slot(scratch, vec![]),
+                            ..Default::default()
+                        });
+                        let glue = ty::Instance::resolve_drop_in_place(tcx, pointee);
+                        if matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_))) {
+                            let unit = ctx
+                                .temp(tcx.types.unit, 0)
+                                .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                            call_args.push(raw);
+                            t.op = Op::Call;
+                            t.dst = ctx.slot(unit, vec![]);
+                            t.callee = ctx.function_index(glue, span)?;
+                        } else {
+                            t.op = Op::Goto;
+                        }
+                        t.target = target.as_usize();
+                    }
                     // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
                     // `unsafe` code (core inlines `ptr::swap` into the last): the
                     // pointees are exchanged through a scratch local, as core's body
@@ -4085,6 +4231,20 @@ fn lower<'tcx>(
                                 };
                                 (op, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
                             }
+                            // Division, remainder and exact division of integers whose
+                            // divisor is nonzero (and whose remainder is zero for
+                            // `exact_div`); the lowering asserts it.
+                            ("exact_div" | "unchecked_div" | "unchecked_rem", [x, y])
+                                if x.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(x.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = match name.as_str() {
+                                    "exact_div" => Op::ExactDiv,
+                                    "unchecked_div" => Op::UncheckedDiv,
+                                    _ => Op::UncheckedRem,
+                                };
+                                (op, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
+                            }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
                             }
@@ -4182,6 +4342,22 @@ fn lower<'tcx>(
                                     Op::WriteBytes,
                                     ctx.operand(&pointer.node)?,
                                     ctx.operand(&value.node)?,
+                                )
+                            }
+                            ("compare_bytes", [left, right, count])
+                                if thin_pointer(tcx, left.node.ty(&body.local_decls, tcx))
+                                    && thin_pointer(tcx, right.node.ty(&body.local_decls, tcx)) =>
+                            {
+                                // The byte count, then the loop index.
+                                let index = ctx
+                                    .temp(tcx.types.usize, 0)
+                                    .map_or_else(|| ctx.fail(term.source_info.span, "call"), Ok)?;
+                                operands =
+                                    Box::new([ctx.operand(&count.node)?, ctx.slot(index, vec![])]);
+                                (
+                                    Op::CompareBytes,
+                                    ctx.operand(&left.node)?,
+                                    ctx.operand(&right.node)?,
                                 )
                             }
                             ("saturating_add", [a, b]) => (
