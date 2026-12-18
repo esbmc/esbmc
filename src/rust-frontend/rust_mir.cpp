@@ -462,6 +462,7 @@ private:
     const std::vector<expr2tc> &bytes,
     size_t &next) const;
   expr2tc transmute(const rust_statementt &value, size_t type) const;
+  expr2tc enum_bits(const rust_statementt &value) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
@@ -645,7 +646,7 @@ void convertert::declare_types()
       invalid("field name count mismatch");
     if (
       enumeration && (info.fields.size < 1 ||
-                      info.discriminants.size + 1 != info.fields.size ||
+                      info.discriminants.size != 2 * (info.fields.size - 1) ||
                       !is_integer(kind(index(info.fields.data[0], i)))))
       invalid("malformed enum");
     std::vector<type2tc> members;
@@ -876,8 +877,10 @@ expr2tc convertert::variant(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
   const size_t active = index(value.variant + 1, info.fields.size);
-  std::vector<expr2tc> members{
-    constant(kind(info.fields.data[0]), info.discriminants.data[active - 1])};
+  std::vector<expr2tc> members{constant(
+    kind(info.fields.data[0]),
+    info.discriminants.data[2 * (active - 1)],
+    info.discriminants.data[2 * (active - 1) + 1])};
   for (size_t i = 1; i < info.fields.size; ++i)
   {
     const size_t field = info.fields.data[i];
@@ -909,7 +912,9 @@ expr2tc convertert::compare(const rust_statementt &value, size_t type) const
   }
   const auto tag = [&](size_t variant) {
     return constant(
-      kind(info.fields.data[0]), info.discriminants.data[variant]);
+      kind(info.fields.data[0]),
+      info.discriminants.data[2 * variant],
+      info.discriminants.data[2 * variant + 1]);
   };
   const type2tc &t = members[0]->type;
   members[0] = if2tc(
@@ -1005,6 +1010,63 @@ expr2tc convertert::transmute(const rust_statementt &value, size_t type) const
   const expr2tc result = from_bytes(type, bytes, next);
   if (next != bytes.size())
     invalid("transmute between types of different sizes");
+  return result;
+}
+
+// A niche-tagged enum read as its byte: the untagged variant's payload when it
+// is active, otherwise the base plus the active variant's index.
+expr2tc convertert::enum_bits(const rust_statementt &value) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &info = mir.types.data[source_type];
+  const auto [base, base_kind] = operand(value.rhs);
+  if (info.kind != rust_typet::enum_ || base_kind != rust_typet::u8)
+    invalid("enum bits of a non-enum");
+  const size_t untagged = index(value.variant + 1, info.fields.size);
+  const type2tc byte = unsignedbv_type2tc(8);
+  const expr2tc tag = member2tc(
+    types[info.fields.data[0]], source, text(info.field_names.data[0]));
+  expr2tc result;
+  for (size_t i = 1; i < info.fields.size; ++i)
+  {
+    const auto &payload = mir.types.data[info.fields.data[i]];
+    expr2tc bits;
+    if (i == untagged)
+    {
+      if (payload.fields.size == 0)
+        invalid("niche payload is missing");
+      const auto *field = std::find_if(
+        payload.fields.data,
+        payload.fields.data + payload.fields.size,
+        [&](size_t f) { return is_scalar(kind(f)) && !is_float(kind(f)); });
+      if (field == payload.fields.data + payload.fields.size)
+        invalid("niche payload is not a scalar");
+      const size_t at = field - payload.fields.data;
+      bits = typecast2tc(
+        byte,
+        member2tc(
+          types[*field],
+          member2tc(
+            types[info.fields.data[i]], source, text(info.field_names.data[i])),
+          text(payload.field_names.data[at])));
+    }
+    else
+      bits = add2tc(
+        byte,
+        base,
+        constant_int2tc(byte, BigInt(static_cast<uint64_t>(i - 1))));
+    result = result ? if2tc(
+                        byte,
+                        equality2tc(
+                          tag,
+                          constant(
+                            kind(info.fields.data[0]),
+                            info.discriminants.data[2 * (i - 1)],
+                            info.discriminants.data[2 * (i - 1) + 1])),
+                        bits,
+                        result)
+                    : bits;
+  }
   return result;
 }
 
@@ -1365,6 +1427,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::transmute:
     return {transmute(value, destination), this->kind(destination)};
+  case rust_opt::enum_bits:
+    return {enum_bits(value), rust_typet::u8};
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
   case rust_opt::dyn_upcast:
