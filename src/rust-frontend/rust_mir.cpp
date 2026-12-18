@@ -462,6 +462,7 @@ private:
     const std::vector<expr2tc> &bytes,
     size_t &next) const;
   expr2tc transmute(const rust_statementt &value, size_t type) const;
+  expr2tc enum_bits(const rust_statementt &value) const;
   expr2tc compare(const rust_statementt &value, size_t type) const;
   expr2tc constant(rust_typet kind, uint64_t value, uint64_t high = 0) const;
   std::pair<expr2tc, rust_typet> operand(const rust_operandt &value) const;
@@ -1007,6 +1008,63 @@ expr2tc convertert::transmute(const rust_statementt &value, size_t type) const
   return result;
 }
 
+// A niche-tagged enum read as its byte: the untagged variant's payload when it
+// is active, otherwise the base plus the active variant's index.
+expr2tc convertert::enum_bits(const rust_statementt &value) const
+{
+  const auto [source, source_type] = place(value.lhs);
+  const auto &info = mir.types.data[source_type];
+  const auto [base, base_kind] = operand(value.rhs);
+  if (info.kind != rust_typet::enum_ || base_kind != rust_typet::u8)
+    invalid("enum bits of a non-enum");
+  const size_t untagged = index(value.variant + 1, info.fields.size);
+  const type2tc byte = unsignedbv_type2tc(8);
+  const expr2tc tag = member2tc(
+    types[info.fields.data[0]], source, text(info.field_names.data[0]));
+  expr2tc result;
+  for (size_t i = 1; i < info.fields.size; ++i)
+  {
+    const auto &payload = mir.types.data[info.fields.data[i]];
+    expr2tc bits;
+    if (i == untagged)
+    {
+      if (payload.fields.size == 0)
+        invalid("niche payload is missing");
+      const auto *field = std::find_if(
+        payload.fields.data,
+        payload.fields.data + payload.fields.size,
+        [&](size_t f) { return is_scalar(kind(f)) && !is_float(kind(f)); });
+      if (field == payload.fields.data + payload.fields.size)
+        invalid("niche payload is not a scalar");
+      const size_t at = field - payload.fields.data;
+      bits = typecast2tc(
+        byte,
+        member2tc(
+          types[*field],
+          member2tc(
+            types[info.fields.data[i]], source, text(info.field_names.data[i])),
+          text(payload.field_names.data[at])));
+    }
+    else
+      bits = add2tc(
+        byte,
+        base,
+        constant_int2tc(byte, BigInt(static_cast<uint64_t>(i - 1))));
+    result =
+      result
+        ? if2tc(
+            byte,
+            equality2tc(
+              tag,
+              constant(
+                kind(info.fields.data[0]), info.discriminants.data[i - 1])),
+            bits,
+            result)
+        : bits;
+  }
+  return result;
+}
+
 expr2tc convertert::repeat(const rust_statementt &value, size_t type) const
 {
   const auto &info = mir.types.data[type];
@@ -1364,6 +1422,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {repeat(value, destination), this->kind(destination)};
   case rust_opt::transmute:
     return {transmute(value, destination), this->kind(destination)};
+  case rust_opt::enum_bits:
+    return {enum_bits(value), rust_typet::u8};
   case rust_opt::unsize:
     return {unsize(value, destination), reference};
   case rust_opt::dyn_upcast:
