@@ -489,6 +489,7 @@ private:
   std::vector<expr2tc> add_allocation_arrays();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
+  expr2tc memset_function();
   void unmodelled(const rust_statementt &object, const char *what);
   void check_offset_bounds(
     bool in_bounds,
@@ -2381,13 +2382,19 @@ void convertert::write_bytes(const rust_statementt &object)
       bits,
       typecast2tc(bits, value),
       constant_int2tc(bits, (BigInt::power2(width) - 1) / 255)));
-  fill(
-    pointer,
-    pattern,
+  const auto loc = location(object.line);
+  const expr2tc bytes = mul2tc(
+    size_type2(),
     count,
-    place(object.operands.data[1]).first,
-    object.operands.data[1].value,
-    object.line);
+    constant_int2tc(size_type2(), type_byte_size(element)));
+  body.push_back(code_function_call2tc(
+    expr2tc(),
+    memset_function(),
+    std::vector<expr2tc>{
+      typecast2tc(pointer_type2tc(get_empty_type()), pointer),
+      typecast2tc(int_type2(), value),
+      bytes},
+    loc));
 }
 
 // `ptr::copy_nonoverlapping(src, dst, count)` and `ptr::copy` in the crate's
@@ -2587,6 +2594,60 @@ void convertert::valid_range(const rust_statementt &object)
         code_expression2tc(dereference2tc(element, last), loc)}),
     expr2tc(),
     loc));
+}
+
+// `__ESBMC_memset` sets the range in one assignment when symex can; otherwise
+// it calls `__memset_impl`, which is this byte loop.
+expr2tc convertert::memset_function()
+{
+  const std::string id = "c:@F@__ESBMC_memset";
+  const std::string impl = "c:@F@__memset_impl";
+  const std::vector<type2tc> parameters{
+    pointer_type2tc(get_empty_type()), int_type2(), size_type2()};
+  const std::vector<irep_idt> names{
+    impl + "@ptr", impl + "@value", impl + "@n"};
+  const type2tc type = code_type2tc(parameters, get_empty_type(), names, false);
+  if (context.find_symbol(id))
+    return symbol2tc(type, id);
+
+  symbolt intrinsic;
+  intrinsic.id = id;
+  intrinsic.name = "__ESBMC_memset";
+  intrinsic.mode = "C";
+  intrinsic.module = "rust";
+  intrinsic.set_type(type);
+  context.move(intrinsic);
+
+  const auto declare_local = [&](const std::string &local, const type2tc &t) {
+    symbolt symbol;
+    symbol.id = local;
+    symbol.name = local;
+    symbol.mode = "C";
+    symbol.module = "rust";
+    symbol.lvalue = true;
+    symbol.is_parameter = local != impl + "@i";
+    symbol.set_type(t);
+    context.move(symbol);
+    return symbol2tc(t, local);
+  };
+  const expr2tc pointer = declare_local(names[0].as_string(), parameters[0]);
+  const expr2tc value = declare_local(names[1].as_string(), parameters[1]);
+  const expr2tc count = declare_local(names[2].as_string(), parameters[2]);
+  const expr2tc index = declare_local(impl + "@i", size_type2());
+  const type2tc byte = get_uint8_type();
+
+  auto caller = std::move(body);
+  body = {code_decl2tc(size_type2(), impl + "@i")};
+  fill(
+    typecast2tc(pointer_type2tc(byte), pointer),
+    typecast2tc(byte, value),
+    count,
+    index,
+    0,
+    0);
+  add_function_symbol(impl, type, code_block2tc(body));
+  body = std::move(caller);
+  return symbol2tc(type, id);
 }
 
 expr2tc convertert::allocation_function(const std::string &name)

@@ -72,14 +72,6 @@ public:
   virtual std::unique_ptr<statet>
   abstract_state_before(goto_programt::const_targett l) const = 0;
 
-  // Returns the abstract state after the given instruction
-  virtual std::unique_ptr<statet>
-  abstract_state_after(goto_programt::const_targett l) const
-  {
-    assert(!l->is_end_function()); // No state after the last instruction
-    return abstract_state_before(std::next(l));
-  }
-
   /// Resets the domain
   virtual void clear()
   {
