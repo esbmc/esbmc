@@ -216,30 +216,48 @@ bool is_global_address(const namespacet &ns, const expr2tc &e)
          is_partial_order_global(ns, to_symbol2t(obj).thename);
 }
 
-/// A shared global pointer, or a pointer field of a shared global struct.
+/// A shared global pointer, or a pointer element or field of a shared global.
 bool is_shared_pointer(const namespacet &ns, const expr2tc &e)
 {
-  expr2tc root = e;
-  while (is_member2t(root))
-    root = to_member2t(root).source_value;
+  const expr2tc root = root_of_part(e);
   return is_symbol2t(root) && is_pointer_type(e->type) &&
          is_partial_order_global(ns, to_symbol2t(root).thename);
 }
 
-/// The value \p value gives \p field when assigned to the whole of the
-/// object \p field is a part of.
-expr2tc field_value(const expr2tc &value, const expr2tc &field)
+/// The values \p value gives \p part when assigned to the whole of the
+/// object \p part is a part of: an array element takes every element's.
+std::vector<expr2tc> part_values(const expr2tc &value, const expr2tc &part)
 {
-  if (is_symbol2t(field))
-    return value;
-  const member2t &m = to_member2t(field);
-  const expr2tc whole = field_value(value, m.source_value);
-  const std::optional<unsigned int> n =
-    is_constant_struct2t(whole)
-      ? struct_union_get_component_number(whole->type, m.member)
-      : std::nullopt;
-  return n ? to_constant_struct2t(whole).datatype_members.at(*n)
-           : member2tc(field->type, whole, m.member);
+  if (is_symbol2t(part))
+    return {value};
+  std::vector<expr2tc> values;
+  if (is_index2t(part))
+  {
+    const index2t &i = to_index2t(part);
+    for (const expr2tc &whole : part_values(value, i.source_value))
+      if (is_constant_array2t(whole))
+        values.insert(
+          values.end(),
+          to_constant_array2t(whole).datatype_members.begin(),
+          to_constant_array2t(whole).datatype_members.end());
+      else if (is_constant_array_of2t(whole))
+        values.push_back(to_constant_array_of2t(whole).initializer);
+      else
+        values.push_back(index2tc(part->type, whole, i.index));
+    return values;
+  }
+  const member2t &m = to_member2t(part);
+  for (const expr2tc &whole : part_values(value, m.source_value))
+  {
+    const std::optional<unsigned int> n =
+      is_constant_struct2t(whole)
+        ? struct_union_get_component_number(whole->type, m.member)
+        : std::nullopt;
+    values.push_back(
+      n ? to_constant_struct2t(whole).datatype_members.at(*n)
+        : member2tc(part->type, whole, m.member));
+  }
+  return values;
 }
 
 /// Calls \p f on each assignment to a shared global pointer, initialisers
@@ -286,10 +304,9 @@ void each_pointer_assignment(
       else if (
         is_symbol2t(target) &&
         is_partial_order_global(ns, to_symbol2t(target).thename))
-        for (const expr2tc &field : partial_order_pointers_in(target))
-          f(partial_order_pointer_name(field),
-            field_value(value, field),
-            instruction.location);
+        for (const expr2tc &part : partial_order_pointers_in(target))
+          for (const expr2tc &v : part_values(value, part))
+            f(partial_order_pointer_name(part), v, instruction.location);
     }
 }
 
@@ -749,10 +766,10 @@ bool is_mutex_type(const type2tc &t)
 
 bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
 {
-  // A pointer field's value set is tracked by its name, which an element of
-  // an array does not have.
+  if (pointers && is_pointer_type(t))
+    return true;
   if (is_array_type(t))
-    return is_partial_order_type(to_array_type(t).subtype, locks);
+    return is_partial_order_type(to_array_type(t).subtype, locks, pointers);
   // The operational model's sync objects are ordered by LOCK and UNLOCK
   // events, not by their fields. In a global struct they are fields that
   // only the model writes, and a lock names its own object (#10990). A
@@ -768,7 +785,6 @@ bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
              s.members.end(),
              [locks, pointers](const type2tc &m) {
                return is_partial_order_type(m, locks, pointers) ||
-                      (pointers && is_pointer_type(m)) ||
                       (locks && (is_mutex_type(m) ||
                                  (is_struct_type(m) &&
                                   to_struct_type(m).name.as_string().find(
@@ -788,6 +804,10 @@ std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object)
 {
   if (is_pointer_type(object->type))
     return {object};
+  // Value sets keep one entry for all of an array's elements.
+  if (is_array_type(object->type))
+    return partial_order_pointers_in(
+      index2tc(to_array_type(object->type).subtype, object, gen_ulong(0)));
   std::vector<expr2tc> pointers;
   if (!is_struct_type(object->type))
     return pointers;
@@ -805,6 +825,10 @@ irep_idt partial_order_pointer_name(const expr2tc &pointer)
 {
   if (is_symbol2t(pointer))
     return to_symbol2t(pointer).thename;
+  if (is_index2t(pointer))
+    return partial_order_pointer_name(to_index2t(pointer).source_value)
+             .as_string() +
+           "[]";
   const member2t &m = to_member2t(pointer);
   return partial_order_pointer_name(m.source_value).as_string() + "." +
          m.member.as_string();
