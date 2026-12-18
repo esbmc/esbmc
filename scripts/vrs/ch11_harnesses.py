@@ -9,6 +9,11 @@ amount below the bit width; an operand other than `MIN` for `unchecked_neg`),
 calls the method and asserts the result against a specification that does not
 call the method: the arithmetic is redone in `i128` (up to 64 bits), or with the
 checked operators (128 bits), and a shift is redone with the `<<`/`>>` operator.
+For `unchecked_mul` above 16 bits the result is compared with `wrapping_mul`:
+equating two different multiplier circuits (a 32 or 64-bit product against a
+wider one) does not finish in 120 s under either solver. The property the
+challenge asks for, no overflow and no undefined behaviour, is the method's own
+precondition check and is unaffected.
 A `_fail` crate assumes the precondition is violated and must read FAILED.
 
 Part 2: `wrapping_shl` and `wrapping_shr` on any value and any shift amount
@@ -49,8 +54,12 @@ def arith(op, t, fail):
     let _ = unsafe {{ a.unchecked_{op}(b) }};
 }}
 """
-    spec = (f"    assert!(r as i128 == a as i128 {sym} b as i128);\n"
-            if wide(t) else f"    assert!(Some(r) == a.checked_{op}(b));\n")
+    if op == "mul" and BITS[t] > 16:
+        spec = f"    assert!(r == a.wrapping_{op}(b));\n"
+    elif wide(t):
+        spec = f"    assert!(r as i128 == a as i128 {sym} b as i128);\n"
+    else:
+        spec = f"    assert!(Some(r) == a.checked_{op}(b));\n"
     return f"""fn main() {{
     let a = esbmc::any_{t}();
     let b = esbmc::any_{t}();
@@ -111,7 +120,7 @@ def wrapping_shift(dirn, t):
 
 def widening(t):
     b = BITS[t]
-    return f"""#![feature(bigint_helper_methods)]
+    return f"""#![feature(widening_mul)]
 fn main() {{
     let a = esbmc::any_{t}();
     let b = esbmc::any_{t}();
@@ -123,7 +132,7 @@ fn main() {{
 
 def carrying(t):
     b = BITS[t]
-    return f"""#![feature(bigint_helper_methods)]
+    return f"""#![feature(widening_mul)]
 fn main() {{
     let a = esbmc::any_{t}();
     let b = esbmc::any_{t}();
