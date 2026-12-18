@@ -2174,17 +2174,17 @@ void sort_heap(RanIt first, RanIt last, Pr pred)
   sort(first, last, pred);
 }
 
-const double max(const double left, const double right)
+__ESBMC_MINMAX_CONSTEXPR const double max(const double left, const double right)
 {
   return (left < right) ? right : left;
 }
 
-const int max(const int left, const int right)
+__ESBMC_MINMAX_CONSTEXPR const int max(const int left, const int right)
 {
   return (left < right) ? right : left;
 }
 
-const char max(const char left, const char right)
+__ESBMC_MINMAX_CONSTEXPR const char max(const char left, const char right)
 {
   return (left < right) ? right : left;
 }
@@ -2192,17 +2192,17 @@ const char max(const char left, const char right)
 template <class Ty, class Pr>
 const Ty &min(const Ty &left, const Ty &right, Pr pred);
 
-const int min(const int left, const int right)
+__ESBMC_MINMAX_CONSTEXPR const int min(const int left, const int right)
 {
   return (right < left) ? right : left;
 }
 
-const double min(const double left, const double right)
+__ESBMC_MINMAX_CONSTEXPR const double min(const double left, const double right)
 {
   return (right < left) ? right : left;
 }
 
-const char min(const char left, const char right)
+__ESBMC_MINMAX_CONSTEXPR const char min(const char left, const char right)
 {
   return (right < left) ? right : left;
 }

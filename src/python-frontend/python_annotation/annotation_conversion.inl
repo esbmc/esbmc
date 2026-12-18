@@ -838,6 +838,9 @@ std::string python_annotation<Json>::fixed_element_type(
 inline std::string
 subscript_result_type(const std::string &container, bool is_slice)
 {
+  // Indexing or slicing a str yields a str.
+  if (container == "str")
+    return "str";
   // The trailing ']' is redundant against every current producer, and is
   // kept only to hold the invariant the substr calls rely on.
   if (container.size() < 6 || container.back() != ']')

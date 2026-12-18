@@ -2023,6 +2023,57 @@ __ESBMC_HIDE:;
   return buffer;
 }
 
+// s[start:end:step] of a str, with the bounds counted in code points like
+// len() and s[i]. __python_str_slice counts bytes.
+char *__python_str_slice_cp(
+  const char *s,
+  long long start,
+  long long end,
+  long long step)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return (char *)0;
+
+  long long len = (long long)__python_str_codepoint_len(s);
+  if (start < 0)
+    start += len;
+  if (start < 0)
+    start = (step > 0) ? 0 : -1;
+  if (start > len)
+    start = (step > 0) ? len : len - 1;
+
+  if (end < 0)
+    end += len;
+  if (end < 0)
+    end = (step > 0) ? 0 : -1;
+  if (end > len)
+    end = len;
+
+  long long result_len = 0;
+  if (step > 0 && end > start)
+    result_len = (end - start + step - 1) / step;
+  else if (step < 0 && start > end)
+    result_len = (start - end + (-step) - 1) / (-step);
+
+  char *buffer = __ESBMC_alloca(strlen(s) + 1);
+  size_t dst = 0;
+  for (long long i = 0; i < result_len; ++i)
+  {
+    long long want = start + i * step;
+    size_t src = 0;
+    long long seen = -1;
+    for (; s[src]; ++src)
+      if (((unsigned char)s[src] & 0xC0) != 0x80 && ++seen == want)
+        break;
+    buffer[dst++] = s[src++];
+    while (s[src] && ((unsigned char)s[src] & 0xC0) == 0x80)
+      buffer[dst++] = s[src++];
+  }
+  buffer[dst] = '\0';
+  return buffer;
+}
+
 // s[i] of a str, for 0 <= i < __python_str_codepoint_len(s): the UTF-8 bytes
 // of its i-th code point.
 char *__python_str_codepoint_at(const char *s, long long i)

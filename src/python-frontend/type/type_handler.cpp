@@ -279,10 +279,6 @@ std::string type_handler::get_python_type_name(const typet &t) const
     return "float";
   if (is_bv_type(probe))
     return "int";
-  if (
-    (t.is_array() || t.is_pointer()) &&
-    type_utils::is_char_storage(t.subtype()))
-    return "str";
 
   // Internal model aggregates know their Python kind; without this a tuple
   // would be named by its struct tag (GitHub #5936).
