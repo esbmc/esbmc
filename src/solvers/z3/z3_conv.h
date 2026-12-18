@@ -228,6 +228,7 @@ public:
 
 private:
   void print_smt_formulae(std::ostream &dest);
+  void dump_debug_smt();
   bool
   parse_rational_bigint(Z3_string str, BigInt &numerator, BigInt &denominator);
 
