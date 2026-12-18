@@ -102,6 +102,7 @@ private:
       note(target);
       exclude_whole(target);
     }
+    note(i.get_loop_decreases());
     if (is_nil_expr(i.code))
       return;
     if (is_code_function_call2t(i.code))
@@ -268,6 +269,8 @@ private:
           inv = replace(inv);
         for (expr2tc &target : it->loop_contract_data->assigns_targets)
           target = replace(target);
+        it->loop_contract_data->decreases =
+          replace(it->loop_contract_data->decreases);
       }
       if (is_nil_expr(it->code))
         continue;
