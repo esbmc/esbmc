@@ -963,7 +963,8 @@ smt_astt ir_ieee_convt::encode_ieee_add(const expr2tc &expr)
       rounding_mode,
       ctx->mk_and(valid, ctx->mk_or(pos1, pos2)),
       ctx->mk_and(valid, ctx->mk_or(neg1, neg2)),
-      true);
+      true,
+      to_ieee_add2t(expr).side_1 == to_ieee_add2t(expr).side_2);
     auto [lo_w, hi_w] = widen_to_result(bounds.first, bounds.second, flushed);
     store_interval(flushed, lo_w, hi_w);
     if (nan_p)
