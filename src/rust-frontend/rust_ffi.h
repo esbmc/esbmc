@@ -167,7 +167,11 @@ enum class rust_opt : uint32_t
   null_pointer = 85,
   // As swap_nonoverlapping, for `ptr::swap`: the pointees may overlap or be
   // the same place.
-  swap_overlapping = 86
+  swap_overlapping = 86,
+  // dst, an i32, is the memcmp of the byte ranges lhs and rhs (thin pointers)
+  // of operands[0] bytes; operands[1] is the loop index. Both ranges must be
+  // valid to read, unless the count is zero.
+  compare_bytes = 87
 };
 
 template <typename T>
