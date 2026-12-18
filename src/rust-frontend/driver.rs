@@ -159,7 +159,12 @@ enum Op {
     ValidRange = 84,
     NullPointer = 85,
     SwapOverlapping = 86,
-    CompareBytes = 87,
+    ExactDiv = 87,
+    UncheckedDiv = 88,
+    UncheckedRem = 89,
+    UncheckedShl = 90,
+    UncheckedShr = 91,
+    CompareBytes = 92,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2615,6 +2620,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     BinOp::AddUnchecked => Op::UncheckedAdd,
                     BinOp::SubUnchecked => Op::UncheckedSub,
                     BinOp::MulUnchecked => Op::UncheckedMul,
+                    BinOp::ShlUnchecked => Op::UncheckedShl,
+                    BinOp::ShrUnchecked => Op::UncheckedShr,
                     BinOp::Div => Op::Div,
                     BinOp::Rem => Op::Rem,
                     BinOp::Shl => Op::Shl,
@@ -3531,8 +3538,8 @@ fn lower<'tcx>(
                 };
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
-                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
-                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
+                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
+                // `unchecked_mul`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
                 // are lowered in place with its checks, `Vec::set_len` runs alloc's
                 // body with its capacity check, the atomic types'
@@ -3555,6 +3562,8 @@ fn lower<'tcx>(
                             | "unchecked_add"
                             | "unchecked_sub"
                             | "unchecked_mul"
+                            | "unchecked_shl"
+                            | "unchecked_shr"
                             | "add"
                             | "sub"
                             | "offset"
@@ -3579,6 +3588,11 @@ fn lower<'tcx>(
                             | "offset_from_unsigned"
                             | "from_ptr"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
+                    && !(tcx.item_name(id).as_str() == "drop_in_place"
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && args.first().is_some_and(|p| {
+                            thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
+                        }))
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
@@ -3979,6 +3993,61 @@ fn lower<'tcx>(
                         t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
+                    // `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's
+                    // `unsafe` code: the pointee must be valid for reads and writes and
+                    // aligned, so it is read and written back through checked
+                    // dereferences; drop glue, if any, then runs on it.
+                    ("core", _, [pointer], Some(target))
+                        if ctx.user_unsafe
+                            && tcx.item_name(id).as_str() == "drop_in_place"
+                            && !term
+                                .source_info
+                                .span
+                                .in_external_macro(tcx.sess.source_map()) =>
+                    {
+                        let span = term.source_info.span;
+                        let pointer_ty = pointer.node.ty(&body.local_decls, tcx);
+                        let pointee = thin_pointee(tcx, pointer_ty)
+                            .ok_or_else(|| "drop_in_place of a non-pointer".to_string())?;
+                        let scratch = ctx
+                            .temp(pointee, 0)
+                            .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                        let (local, mut projection) = ctx.operand_place(&pointer.node)?;
+                        if !pointer_ty.is_raw_ptr() {
+                            projection.push(Projection::Field(0));
+                        }
+                        projection.push(Projection::Deref);
+                        let place = ctx.slot(local, projection);
+                        let raw = ctx.raw_pointer(&pointer.node)?;
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: ctx.slot(scratch, vec![]),
+                            lhs: place.clone(),
+                            ..Default::default()
+                        });
+                        stmts.push(Statement {
+                            op: Op::Use,
+                            line,
+                            dst: place,
+                            lhs: ctx.slot(scratch, vec![]),
+                            ..Default::default()
+                        });
+                        let glue = ty::Instance::resolve_drop_in_place(tcx, pointee);
+                        if matches!(glue.def, ty::InstanceKind::DropGlue(_, Some(_))) {
+                            let unit = ctx
+                                .temp(tcx.types.unit, 0)
+                                .map_or_else(|| ctx.fail(span, "call"), Ok)?;
+                            call_args.push(raw);
+                            t.op = Op::Call;
+                            t.dst = ctx.slot(unit, vec![]);
+                            t.callee = ctx.function_index(glue, span)?;
+                        } else {
+                            t.op = Op::Goto;
+                        }
+                        t.target = target.as_usize();
+                    }
                     // `ptr::swap`, `<*mut T>::swap` and `NonNull::swap` in the crate's
                     // `unsafe` code (core inlines `ptr::swap` into the last): the
                     // pointees are exchanged through a scratch local, as core's body
@@ -4085,6 +4154,20 @@ fn lower<'tcx>(
                                     Op::RotateRight
                                 };
                                 (op, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
+                            }
+                            // Division, remainder and exact division of integers whose
+                            // divisor is nonzero (and whose remainder is zero for
+                            // `exact_div`); the lowering asserts it.
+                            ("exact_div" | "unchecked_div" | "unchecked_rem", [x, y])
+                                if x.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(x.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = match name.as_str() {
+                                    "exact_div" => Op::ExactDiv,
+                                    "unchecked_div" => Op::UncheckedDiv,
+                                    _ => Op::UncheckedRem,
+                                };
+                                (op, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)

@@ -168,10 +168,20 @@ enum class rust_opt : uint32_t
   // As swap_nonoverlapping, for `ptr::swap`: the pointees may overlap or be
   // the same place.
   swap_overlapping = 86,
+  // Division and remainder from the unchecked intrinsics, and exact_div: the
+  // divisor must not be zero, a signed MIN / -1 is undefined, and exact_div
+  // needs a zero remainder. Asserted.
+  exact_div = 87,
+  unchecked_div = 88,
+  unchecked_rem = 89,
+  // A shift from the unchecked intrinsics: the amount must be less than the
+  // width of lhs. Asserted.
+  unchecked_shl = 90,
+  unchecked_shr = 91,
   // dst, an i32, is the memcmp of the byte ranges lhs and rhs (thin pointers)
   // of operands[0] bytes; operands[1] is the loop index. Both ranges must be
   // valid to read, unless the count is zero.
-  compare_bytes = 87
+  compare_bytes = 92
 };
 
 template <typename T>
