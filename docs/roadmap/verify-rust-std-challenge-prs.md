@@ -654,11 +654,42 @@ carried in the result. For `NonNull::addr` the `None` arm is unreachable by the
 type's invariant, so the mutation that swaps it is not observable there; the
 payload is.
 
+### Challenge 6 (NonNull): `align_offset`
+
+Re-measured 2026-12-18 on ESBMC master `fc1ed5ee8f` plus esbmc#12377, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, the 6
+`align_offset` crates of `scripts/vrs/ch6_harnesses.py` (`T` over `u8`, `u32`,
+`u64`, pass and `_fail`), `esbmc main.rs` (Bitwuzla 0.9.0) and `esbmc --z3
+main.rs` (Z3 4.8.12), 120 s each. CBMC was not run; "expected" is the
+contract's verdict (as above).
+
+| Family | Crates | Before | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|---|
+| `align_offset` (pass: the pointer is aligned for `T`, offset 0; `_fail`: alignment 3 is not a power of two) | 6 | rejected: `unsupported Rust call` at `ptr/mod.rs:2309` (`unchecked_rem`) | 6 as expected, 0.1 s | 6 as expected, 0.1 to 0.5 s |
+
+Ch6 total by the arithmetic of the esbmc#12360 table (the 198 were not re-run
+in full): 168 + 6 = 174 of 198 (87.9%) have the expected verdict. The harness uses a concrete alignment: with a nondeterministic
+one symbolic execution does not terminate (esbmc#12380).
+
+**What this PR changes in the frontend.** The `exact_div`, `unchecked_div` and
+`unchecked_rem` intrinsics (core's `align_offset` calls them directly) and the
+unchecked shifts (`BinOp::ShlUnchecked`, `ShrUnchecked`, and the `unchecked_shl`
+and `unchecked_shr` methods, now admitted in the crate's unsafe code) are
+lowered as division, remainder and shift, preceded by an assertion of their
+documented condition: a nonzero divisor, no signed `MIN / -1`, a zero remainder
+for `exact_div`, a shift amount below the width. `<*const T>::align_offset`,
+`<*mut T>::align_offset` and `NonNull::align_offset` are safe functions and
+needed nothing else. Address alignment follows ESBMC's object model (the
+fixtures check `(addr + stride * o) % align == 0` and the offset bound), not a
+real allocator's addresses.
+
 ### Next increment by the ranking
 
--4. Ch6 after esbmc#12374: `align_offset` (6 crates, `ptr/mod.rs:2309`), the `write_bytes` solver cost (6), the `dangling` pass crates (3 wrong verdicts: address equals the alignment), `read_unaligned` of a pointee that is not an integer.
+-4. Ch6 after esbmc#12374: ~~`align_offset`~~ (esbmc#12377), the `write_bytes` solver cost (6), the `dangling` pass crates (3 wrong verdicts: address equals the alignment), `read_unaligned` of a pointee that is not an integer.
 
--3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee), `align_offset` (6), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
+-5. esbmc#12380 (a loop on a constant multiplication's overflow flag does not terminate under symbolic execution; fix in `overflow2t::do_simplify`, shared code, needs `needs-svcomp-run`), then `align_offset` with a nondeterministic alignment.
+
+-3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee; esbmc#12374), ~~`align_offset` (6)~~ (esbmc#12377), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
 
 -2. Ch6 stopping constructs left after esbmc#12333 (null pointer constant, done): the 36 `unsafe` calls (esbmc#12331 claims `swap`, `replace`, volatile and `offset_from_unsigned`), the 9 `NonZero::new` transmute of a pointer for `addr`/`with_addr`/`map_addr` (`nonzero.rs:407`), `align_offset` (6), `read_unaligned` of a non-integer pointee (6).
 
@@ -684,6 +715,7 @@ payload is.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12377 | `vrs/ptr-align-offset` | this PR: `align_offset` on raw pointers and `NonNull` (core's body; the `exact_div`, `unchecked_div`, `unchecked_rem` intrinsics and `BinOp::ShlUnchecked`/`ShrUnchecked` lowered with their preconditions asserted), `unchecked_shl`/`unchecked_shr` admitted in the crate. 8 fixtures (`unsafe_align_offset_*`, `unsafe_unchecked_sh*`): 684 of 684 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `fc1ed5ee8f`+, Z3 4.8.12); unit tests 973 of 973. Native oracle agrees on 7 of 8 (the eighth, `unsafe_align_offset_not_pow2_fail`, agrees on the panic and message; natively the location is core's `const_ptr.rs:1299`, ESBMC reports the call site); Kani not run (github.com is refused here, so `cargo kani setup` cannot download). Mutations: unchecked_rem as div flips 1, shifts swapped flips 1, `exact_div` as rem flips 2. The preconditions of the new intrinsics are not reachable from user code (core checks first), so no fixture pins them. esbmc#12380 filed: a loop on the overflow flag of a constant multiplication never terminates (core's `mod_inv`), which blocks `align_offset` with a nondeterministic alignment |
 | esbmc#12374 | `vrs/unsafe-drop-in-place` | this PR: `ptr::drop_in_place` and `NonNull::drop_in_place` in the crate's unsafe code, thin sized pointees: the pointee is read and written back through checked dereferences (null, dangling, bounds, alignment), then the drop glue shim runs. 7 `unsafe_drop_in_place_*` fixtures: 683 of 683 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `6fe266acc`+, LLVM 22 clang from the dependency download). Miri confirms the 4 UB `_fail` fixtures and the pass fixture as clean; the native oracle agrees on the pass and glue fixtures and cannot replay UB; Kani 0.68.0 agrees on all 6 (messages differ). Mutations: validity statements dropped flips 4, glue call dropped flips 2, admission removed flips 6. Coverage unmeasured |
 | esbmc#12369 | `vrs/fix-12368-core-unaligned` | this PR (fixes esbmc#12368): `NonNull::read_unaligned` and `NonNull::write_unaligned` of an integer called from the crate's unsafe code use the byte-wise lowering of the raw-pointer forms (before: `write_unaligned` reported `copy_nonoverlapping is not modelled`, `read_unaligned` was rejected). 6 `unsafe_nonnull_*unaligned*` fixtures: 644 of 644 `rust-frontend` fixtures pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+); unit tests 973 of 973. Miri confirms the 4 UB `_fail` fixtures and the pass fixture; Kani 0.68.0 agrees on all 6 (messages differ; run with `use std::`). Mutation (lowering limited to raw pointers) flips 5 of 6; the sixth's pattern was then tightened. Ch6 crates affected: `read_unaligned` 6 rejected and `write_unaligned` pass 3 wrong, not re-run in full |
 | esbmc#12360 | `vrs/nonzero-new-ptr-transmute` | this PR: transmute of a thin raw pointer to `Option<NonZero<usize>>` (`NonNull::addr`, `with_addr`, `map_addr`; the 9 Ch6 crates that stopped at `NonZero::new`, `nonzero.rs:407`). 5 fixtures (`nonzero_ptr_addr_{pass,fail,distinct_fail}`, `nonzero_ptr_with_addr_{pass,fail}`): 643 of 643 `rust-frontend` fixtures and 973 of 973 unit tests pass under Bitwuzla 0.9.0 and `--z3` (Linux x86_64, ESBMC master `189d366f7`+). Native oracle agrees on all five; Kani 0.68.0 agrees on four and fails `nonzero_ptr_with_addr_pass` (CBMC's object-and-offset pointer model; see COVERAGE.md). Mutation (cast dropped, so the address is nondeterministic) flips `nonzero_ptr_addr_pass` to FAILED under both solvers. Coverage unmeasured |

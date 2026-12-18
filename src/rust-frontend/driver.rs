@@ -159,6 +159,11 @@ enum Op {
     ValidRange = 84,
     NullPointer = 85,
     SwapOverlapping = 86,
+    ExactDiv = 87,
+    UncheckedDiv = 88,
+    UncheckedRem = 89,
+    UncheckedShl = 90,
+    UncheckedShr = 91,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2614,6 +2619,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     BinOp::AddUnchecked => Op::UncheckedAdd,
                     BinOp::SubUnchecked => Op::UncheckedSub,
                     BinOp::MulUnchecked => Op::UncheckedMul,
+                    BinOp::ShlUnchecked => Op::UncheckedShl,
+                    BinOp::ShrUnchecked => Op::UncheckedShr,
                     BinOp::Div => Op::Div,
                     BinOp::Rem => Op::Rem,
                     BinOp::Shl => Op::Shl,
@@ -3530,8 +3537,8 @@ fn lower<'tcx>(
                 };
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
-                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`
-                // and `unchecked_mul` methods assert theirs, `ptr::copy_nonoverlapping`,
+                // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
+                // `unchecked_mul`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
                 // are lowered in place with its checks, `Vec::set_len` runs alloc's
                 // body with its capacity check, the atomic types'
@@ -3554,6 +3561,8 @@ fn lower<'tcx>(
                             | "unchecked_add"
                             | "unchecked_sub"
                             | "unchecked_mul"
+                            | "unchecked_shl"
+                            | "unchecked_shr"
                             | "add"
                             | "sub"
                             | "offset"
@@ -4144,6 +4153,20 @@ fn lower<'tcx>(
                                     Op::RotateRight
                                 };
                                 (op, ctx.operand(&x.node)?, ctx.operand(&n.node)?)
+                            }
+                            // Division, remainder and exact division of integers whose
+                            // divisor is nonzero (and whose remainder is zero for
+                            // `exact_div`); the lowering asserts it.
+                            ("exact_div" | "unchecked_div" | "unchecked_rem", [x, y])
+                                if x.node.ty(&body.local_decls, tcx).is_integral()
+                                    && scalar(x.node.ty(&body.local_decls, tcx)).is_some() =>
+                            {
+                                let op = match name.as_str() {
+                                    "exact_div" => Op::ExactDiv,
+                                    "unchecked_div" => Op::UncheckedDiv,
+                                    _ => Op::UncheckedRem,
+                                };
+                                (op, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
