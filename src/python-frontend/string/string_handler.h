@@ -370,6 +370,8 @@ public:
     const nlohmann::json &call_json,
     const exprt &arg_expr);
   exprt char_array_type_length(const exprt &arg_expr) const;
+  /// The code points of the str @p str points to, counted at run time.
+  exprt codepoint_length(const exprt &str);
 
   // String method operations
 
