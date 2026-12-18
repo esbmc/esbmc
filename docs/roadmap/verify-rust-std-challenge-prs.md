@@ -683,6 +683,18 @@ needed nothing else. Address alignment follows ESBMC's object model (the
 fixtures check `(addr + stride * o) % align == 0` and the offset bound), not a
 real allocator's addresses.
 
+### Challenge 6 (NonNull): `write_bytes` with a nondeterministic count
+
+Status: in progress (this PR, `vrs/write-bytes-symbolic-count`). Measured
+2026-12-18 on ESBMC master `392abd1a1`, Rust `nightly-2026-05-01`,
+verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc main.rs` (Bitwuzla 0.9.0)
+and `esbmc --z3 main.rs`, the 198 crates of `scripts/vrs/ch6_harnesses.py`, 4
+jobs at a time, 120 s each: 189 of 198 have the expected verdict under both
+solvers; the 3 `dangling` pass crates differ (their assertion is the one
+esbmc#12408 corrects) and the 6 `write_bytes` crates give no verdict in 120 s
+(the per-element loop has no bound symex can see). `drop_in_place` (12) and
+`align_offset` (6) now give the expected verdict.
+
 ### Next increment by the ranking
 
 -4. Ch6 after esbmc#12374: ~~`align_offset`~~ (esbmc#12377), the `write_bytes` solver cost (6), the `dangling` pass crates (3 wrong verdicts: address equals the alignment), `read_unaligned` of a pointee that is not an integer.
