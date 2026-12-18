@@ -178,15 +178,11 @@ public:
   void make_false();
   void make_bool(bool value);
   void negate();
-  bool sum(const exprt &expr);
-  bool mul(const exprt &expr);
-  bool subtract(const exprt &expr);
 
   bool is_constant() const;
   bool is_true() const;
   bool is_false() const;
   bool is_zero() const;
-  bool is_one() const;
   bool is_boolean() const;
 
   friend bool operator<(const exprt &X, const exprt &Y);

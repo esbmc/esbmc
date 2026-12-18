@@ -13523,6 +13523,24 @@ prints `std::out_of_range`). Not done: Bitwuzla, SV-COMP, reverse iterators
 (`basic_string_view` has no `rbegin`), a timing comparison. Next run: WI-4 or
 WI-6.
 
+### M9 (WI-5, twenty-seventh step) — 2026-12-18, `std::array` had no `rbegin` or `rend`
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`0b60199a9`. `array::begin()` and `end()` return pointers into `elems`, so
+`*a.end()` and `a[3]` already report `dereference failure: Access to object out
+of bounds`; no iterator class is needed. The reverse members were under `#if 0`
+in `src/cpp/library/array` (they called `std::make_reverse_iterator`, which the
+model lacks), so `a.rbegin()`, `rend()`, `crbegin()` and `crend()` were a
+compile error ("no member named 'rend'"). They are enabled and build the
+`std::reverse_iterator` directly, as `basic_string` does. Regression tests:
+`esbmc-cpp11/array/reverse_live` (forward and reverse loops, const array,
+`rend() - 1`) passes; `reverse_rend_deref_fail` and `reverse_index_fail` report
+`VERIFICATION FAILED`. With the library as on master the three fail (parse
+error); with the change all pass. `ctest -R` over the 32 tests whose source
+names `std::array` plus `esbmc-cpp11/array`, `esbmc-cpp11/cpp`, `esbmc-cpp17/cpp`
+and `esbmc-cpp20/cpp`: 190 of 190 pass. Not done: Bitwuzla, SV-COMP, a timing
+comparison, the container adapters (not probed). Next run: WI-4 or WI-6.
+
 ### M9 (WI-5, twenty-sixth step) — 2026-12-18, a dereference outside a `std::span` was not checked
 
 Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
