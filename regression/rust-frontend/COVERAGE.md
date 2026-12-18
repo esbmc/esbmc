@@ -58,7 +58,7 @@ limitations.
 | `Result::unwrap`, `Result::expect`, `unwrap_err`, `expect_err`, `Option::expect` | core's MIR for the method; its call to `unwrap_failed`/`expect_failed` (no exported MIR) becomes `code_assert2t(false)` + `code_assume2t(false)` with the message, and the `&dyn Debug` it passes is panic metadata (only inside core bodies) | supported | `result_unwrap_*`, `result_expect_fail`, `result_unwrap_err_fail`, `option_expect_fail`, `unsupported_dyn_debug_local` | the error's `Debug` impl is not run: it only shapes the message, and the path ends in the panic; a non-constant `msg` (`expect`) is reported as `{}`. A `&dyn Debug` in crate code stays `unsupported Rust local type` |
 | enums with no variants (`enum Empty {}`, `Infallible`) as locals, fields and payloads (`Result<T, Infallible>`, `?` on it, `Option<Empty>`, `ControlFlow`) | `struct_type2t` holding only the `discriminant` member (rustc's discriminant type, `isize` by default); no variant structs, so no aggregate of it can be built | supported | `empty_enum_*`, `empty_enum_return_*` | no value exists: a match on one is MIR `unreachable` (asserted, then assumed), and a payload of this type in a `Result`/`Option` literal is zero-filled and never read; a function returning one never returns, and its call is a call that never returns |
 | `String` | none | rejected | | `unsupported Rust local type` |
-| `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t`, `constant_union2t` for construction, `member2t` for fields; symex reinterprets little-endian | in progress (this PR) | `union_*` | other field types and padded unions are rejected |
+| `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t` with one member per field and `member2t` per access (symex reinterprets the bytes little-endian); a construction is `dst = nondet` followed by an assignment of the written field; a `()` field is read as `()` and written as nothing, since it has no bytes in Rust | supported (this PR) | `union_*`, `unsupported_union_float`, `unsupported_union_padded` | the bytes a construction does not write are nondet, not zero, so a read of them is not assumed to succeed; unions of other field types, with a size or alignment ESBMC's layout does not reproduce, or with `repr(packed)`/`repr(align)` are rejected |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
 | slice equality on tuple and struct elements (`PartialEq` per element) | core's `SlicePartialEq` MIR: a loop reading both slices through `Offset` pointers | supported | `slice_eq_tuple_*` | each read is a dereference symex checks |
@@ -1494,6 +1494,7 @@ changed line were each reported as disagreements.
   dispatcher recursive; symex unwinds it without bound even when the
   recursion is infeasible, so plain BMC runs out of memory. No wrong
   verdict results, but no verdict either.
+- Unions of floats, `bool`, `char`, structs, references or `MaybeUninit`, and padded or packed unions are rejected.
 - `f16` and `f128` are rejected. `char`
   methods that reach Unicode tables are rejected, and `String` remains
   unsupported. `&str` ordering, `str` range slicing (`str_index_overflow_fail`
@@ -1510,7 +1511,7 @@ changed line were each reported as disagreements.
   the bounds (`for _ in 0..n { for _ in 0..n {} }`, n <= 3: k = 10, 15 s).
   `step_by` is rejected in `NonZero`.
 - Enum comparison through `PartialEq`, `Option`/`Result`
-  library methods, unions and nondet enums are rejected. A function
+  library methods and nondet enums are rejected. A function
   returning an enum with no variants is a call that never returns
   (`empty_enum_return_*`); `Result::unwrap` is rejected (its
   `&dyn Debug`). MIR `unreachable`
@@ -2689,3 +2690,67 @@ code changes.
   because a callee that never returns ends in its own `assume(false)` or a
   loop; it keeps the lowering sound if a callee's body were lowered with a
   return edge.
+
+## Union increment
+
+A `union` whose fields are integers, `()` or arrays of integers, with rustc's
+layout size equal to its largest field's (no `repr(packed)`/`repr(align)`), is
+a `union_type2t` (`rust_typet::union_`, built in `declare_types` from the same
+field lists as a struct). A field access is `member2t`, so a read through
+another field reinterprets the bytes little-endian. A construction
+(`Op::UnionAggregate`) is `dst = nondet` followed by the assignment of the one
+field written: the other bytes are unspecified in Rust, and the C frontend's
+`constant_union2t` would zero them, which would let a read of unwritten bytes
+verify. A `()` field has no bytes in Rust but one in ESBMC's union: the driver
+reads it as `()`, drops writes to it, and borrows a fresh `()`. Other fields
+(floats, `bool`, `char`, structs, references, `ManuallyDrop`, `MaybeUninit`),
+a mismatch of layout size and a call writing to a `()` field are rejected
+(`unsupported Rust local type`, `unit field of a union`). `alignment_of` in
+`rust_mir.cpp` returns a union's widest member alignment for struct padding.
+No irep2 change and no shared-code change.
+
+- Fixtures: `union_{pass,partial_pass,overlap_fail,endian_fail,unit_pass,unit_fail}`
+  new; `unsupported_union` became `unsupported_union_float` (a `u8`/`u16` union
+  now verifies) and `unsupported_union_padded` is new. 683/683 Rust fixtures
+  pass under Bitwuzla and 683/683 under Z3.
+- GOTO (`union_partial_pass`, `--goto-functions-only`): `DECL tag-U u;
+  ASSIGN u=NONDET( tag-U { unsigned char low; unsigned int whole; });` then
+  `ASSIGN u.low=b;`. In `union_pass`, `w.whole=16909060;` for
+  `Word { whole: 0x0102_0304 }`, and a `Holder` struct with a union field is
+  padded as any struct (`unsigned char tag; unsigned char [3] anon_pad#1; tag-Word word`).
+- Native oracle: 6/6 agree (`union_pass` 13160 runs, `union_partial_pass` 256
+  exhaustive, `union_unit_pass` 1; the three `_fail` fixtures panic at ESBMC's
+  line with its message). Kani 0.68.0: 6/6 agree
+  (the same check for the `_fail` ones).
+- Mutation (copy of `rust_mir.cpp`, rebuilt, restored): dropping the field
+  assignment after the nondet makes `union_pass` and `union_partial_pass` fail.
+  The `_fail` fixtures still fail under it, on the assertion their `test.desc`
+  names. The nondet-versus-zero choice has no fixture: reading unwritten
+  bytes is undefined in Rust, so the native oracle cannot replay it.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-18: 799
+  harnesses, 317 dropped), Bitwuzla, 60 s, 3 at a time, master `6fe266acc`
+  against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 234 (29.3%) | 237 (29.7%) |
+| verdict differs | 5 (0.6%) | 5 (0.6%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 118 (14.8%) | 115 (14.4%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+  New matches: `Unit/main` and `Uninit/addr-of-raw-pointee/{addr_of_uninit_union_field,
+  addr_of_initialized_local_union_field}`. The 7 `Uninit/fixme_union_copy_padding`
+  harnesses and `addr_of_local_uninit_union_field` stay rejected (`union` with
+  `MaybeUninit`, padded struct fields).
+- Master's 118 frontend rejections by the construct they stop at (source line
+  of the first diagnostic): unions 11, `String`/`ToString`/`to_owned` and
+  `Path` calls 17, `Rc`/`Arc`/`Mutex` and `dyn` of core traits about 14,
+  `Vec` iteration and `vec!` 6, `u128` niche enums 3, unsize coercions 7 (DST
+  tails, `*const dyn`), `transmute` in the crate 6, thread-local and extern
+  constants 9, `fn` pointer comparison 2, polymorphic recursion 2, raw
+  integer-to-pointer casts 4. Unions were the largest single construct.
+- Limitations: a pointer to a `()` field of a union does not alias the
+  union's address (it points at a fresh `()`); a union read through a pointer
+  of another type is a plain dereference of ESBMC's union object, which has no
+  padding beyond its largest member.

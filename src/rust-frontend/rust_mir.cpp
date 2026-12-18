@@ -52,19 +52,27 @@ local_id(const std::string &function, size_t local, const std::string &name)
 // type_byte_size.cpp gives it for the same types.
 BigInt alignment_of(const type2tc &type)
 {
-  if (is_array_type(type))
+  BigInt result = 1;
+  switch (type->type_id)
+  {
+  case type2t::array_id:
     return alignment_of(to_array_type(type).subtype);
-  if (is_struct_type(type))
+  case type2t::union_id:
+    for (const type2tc &member : to_union_type(type).members)
+      result = std::max(result, alignment_of(member));
+    return result;
+  case type2t::struct_id:
   {
     const struct_type2t &object = to_struct_type(type);
-    BigInt result = 1;
     for (size_t i = 0; i < object.members.size(); ++i)
       if (!is_padding_name(object.member_names[i].as_string()))
         result = std::max(result, alignment_of(object.members[i]));
     return result;
   }
-  return is_scalar_type(type) ? access_alignment(type_byte_size(type))
-                              : BigInt(1);
+  default:
+    return is_scalar_type(type) ? access_alignment(type_byte_size(type))
+                                : result;
+  }
 }
 
 // type_byte_size() sums member sizes, so a struct whose fields differ in
@@ -141,7 +149,7 @@ bool is_signed(rust_typet kind)
 bool is_aggregate(rust_typet kind)
 {
   return kind == rust_typet::tuple || kind == rust_typet::struct_ ||
-         kind == rust_typet::dyn_;
+         kind == rust_typet::union_ || kind == rust_typet::dyn_;
 }
 
 // A reference to `[T]` or `dyn Trait` is the place itself: a struct of the
@@ -502,6 +510,10 @@ private:
   void float_bits(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
+  void union_aggregate(
+    const rust_statementt &object,
+    const expr2tc &dst,
+    size_t type);
   void swap_nonoverlapping(const rust_statementt &object, bool overlap_ok);
   void valid_range(const rust_statementt &object);
   void fill(
@@ -552,6 +564,7 @@ type2tc convertert::type(rust_typet kind) const
   case rust_typet::opaque:
     return pointer_type2tc(get_empty_type());
   case rust_typet::enum_:
+  case rust_typet::union_:
   case rust_typet::slice:
   case rust_typet::fn_pointer:
   case rust_typet::dyn_:
@@ -639,7 +652,11 @@ void convertert::declare_types()
       members.push_back(types[index(info.fields.data[j], i)]);
       names.push_back(text(info.field_names.data[j]));
     }
-    types.push_back(padded_struct(members, names, "tag-" + text(info.name)));
+    const std::string tag = "tag-" + text(info.name);
+    types.push_back(
+      info.kind == rust_typet::union_
+        ? type2tc(union_type2tc(members, names, names, tag))
+        : padded_struct(members, names, tag));
   }
 }
 
@@ -801,6 +818,8 @@ expr2tc convertert::aggregate(const rust_statementt &value, size_t type) const
     return variant(value, type);
   case rust_typet::reference:
     return slice_pointer(value, type);
+  case rust_typet::union_:
+    invalid("union value outside a union aggregate");
   default:
     break;
   }
@@ -1527,6 +1546,12 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::write_unaligned:
     unaligned_access(object);
     return;
+  case rust_opt::union_aggregate:
+  {
+    const auto [union_value, union_type] = place(object.dst);
+    union_aggregate(object, union_value, union_type);
+    return;
+  }
   case rust_opt::deref_check:
   {
     const auto [referent, referent_kind] = operand(object.lhs);
@@ -1677,6 +1702,32 @@ void convertert::statement(const rust_statementt &object)
     break;
   }
   body.push_back(code_assign2tc(dst, rhs, loc));
+}
+
+// A union value holds the bytes of the one field written; the others are
+// unspecified, so the union starts as nondeterministic bytes. A `()` field
+// writes none.
+void convertert::union_aggregate(
+  const rust_statementt &object,
+  const expr2tc &dst,
+  size_t type)
+{
+  const auto &info = mir.types.data[type];
+  validate_slice(object.operands);
+  const size_t field = index(object.variant, info.fields.size);
+  if (object.operands.size != 1)
+    invalid("union aggregate must write one field");
+  const auto loc = location(object.line);
+  const auto [member, member_kind] = operand(object.operands.data[0]);
+  const size_t member_type = info.fields.data[field];
+  if (member_kind != kind(member_type) || member->type != types[member_type])
+    invalid("aggregate field type mismatch");
+  body.push_back(code_assign2tc(dst, gen_nondet(dst->type), loc));
+  if (member_kind != rust_typet::unit)
+    body.push_back(code_assign2tc(
+      member2tc(member->type, dst, text(info.field_names.data[field])),
+      member,
+      loc));
 }
 
 void convertert::terminator(const rust_terminatort &object)
@@ -2407,9 +2458,10 @@ void convertert::valid_range(const rust_statementt &object)
     add2tc(data->type, data, sub2tc(size_type2(), len, gen_one(size_type2())));
   body.push_back(code_ifthenelse2tc(
     notequal2tc(len, gen_zero(size_type2())),
-    code_block2tc(std::vector<expr2tc>{
-      code_expression2tc(dereference2tc(element, data), loc),
-      code_expression2tc(dereference2tc(element, last), loc)}),
+    code_block2tc(
+      std::vector<expr2tc>{
+        code_expression2tc(dereference2tc(element, data), loc),
+        code_expression2tc(dereference2tc(element, last), loc)}),
     expr2tc(),
     loc));
 }

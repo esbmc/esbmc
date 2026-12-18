@@ -35,7 +35,9 @@ enum class rust_typet : uint32_t
   // A Unicode scalar value: at most 0x10FFFF and not a surrogate.
   char_ = 21,
   u128 = 22,
-  i128 = 23
+  i128 = 23,
+  // A union with fields: its members overlap from offset 0.
+  union_ = 24
 };
 
 enum class rust_opt : uint32_t
@@ -167,7 +169,9 @@ enum class rust_opt : uint32_t
   null_pointer = 85,
   // As swap_nonoverlapping, for `ptr::swap`: the pointees may overlap or be
   // the same place.
-  swap_overlapping = 86
+  swap_overlapping = 86,
+  // dst, a union, with the one field operands[0] written as field variant.
+  union_aggregate = 87
 };
 
 template <typename T>
