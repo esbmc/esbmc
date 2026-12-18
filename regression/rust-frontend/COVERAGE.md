@@ -2740,6 +2740,7 @@ in the matrix. `unsupported_slice_eq_array` (slices of `[u8; 2]`, rejected at
 - Limitation: coverage of the added C++ lines unmeasured. Next candidates:
   `copy_nonoverlapping` on non-integer `u8`-compatible pointees in alloc
   (`Vec::extend` of slices), `[T]` ordering.
+
 ## Union increment
 
 A `union` whose fields are integers, `()` or arrays of integers, with rustc's
