@@ -138,7 +138,7 @@ limitations.
 | lexicographic `<`, `<=`, `>`, `>=` of arrays, slices and `&str` | core's `chaining_*` bodies; a one-byte niche-tagged enum (`ControlFlow<bool>`) transmuted to `u8` is `Op::EnumBits` | supported | `array_lex_cmp_*`, `slice_lex_cmp_*`, `str_lex_cmp_*` | the byte of a niche variant is `niche_start + (index - niche_variants.start)`; any other enum transmute stays rejected |
 | enums whose discriminant values do not fit in 64 bits (`#[repr(i128)]`, `#[repr(u128)]`, `i128::MIN`, `u128::MAX`, `1 << 100`), their `as` casts, `match`, `==`, and `Option` of such an enum | the type table carries each discriminant as two 64-bit words (low, high), built into a 128-bit `constant_int2t` as the 128-bit scalar constants are, for variant literals, `Ordering` and single-variant layouts | supported (this PR) | `enum_wide_*` | before this, `u64::try_from(discr.val)` rejected the enum as `unsupported Rust local type`; dropping the high word reads SUCCESSFUL on `enum_wide_discriminant_fail` and `enum_wide_discriminant_unsigned_fail` (checked by mutation); `Option<Option<Unsigned>>` with a niche above `u64::MAX` stops at core's polymorphic recursion and `transmute::<Option<_>, u128>` stays rejected |
 | `String::from(&str)`, `&str::to_owned`, `str::to_string`, `<[T]>::to_vec` of integers, `String::{len, is_empty, as_str, as_bytes, push, push_str, pop}`, `String == &str`, drop of a `String` | alloc's own MIR for `String` (a struct holding a `Vec<u8>`), `<str as ToOwned>::to_owned`, `SpecToString for str` and `ConvertVec::to_vec`; the `copy_nonoverlapping` statement in `to_vec` and in `Vec::append_elements` (`push_str`) is lowered as the checked copy of `ptr::copy_nonoverlapping` in the crate (`Op::CopyChecked`: non-overlap `code_assert2t` over `same_object2t`/`pointer_offset2t`, then a per-element `dereference2t` copy loop), where core's growth copies stay `unmodelled` | supported (this PR) | `string_*`, `unsupported_string_*` | a copy whose count is symbolic unwinds without bound (as any symbolic loop); `String::new` (an indirect `RawVec` constant), `clone`, `format!`, `char`/range APIs (`chars().count()`, `&s[a..b]`) are rejected |
-| `str::from_utf8` and other `const fn` of core that export only their const-evaluation MIR | core's `mir_for_ctfe` body in place of the optimized MIR; `FakeRead`, `PlaceMention` and `ConstEvalCounter` statements are no-ops | in progress (this PR) | `str_from_utf8_*` | const-evaluation MIR is the unoptimized body of the same function; bounds, overflow and unreachable claims lower as for optimized MIR |
+| `str::from_utf8` and other `const fn` of core that export only their const-evaluation MIR | core's `mir_for_ctfe` body in place of the optimized MIR; `FakeRead`, `PlaceMention` and `ConstEvalCounter` statements are no-ops | supported (this PR) | `str_from_utf8_*`, `unsupported_str_from_utf8_mut` | const-evaluation MIR is the unoptimized body of the same function; bounds, overflow and unreachable claims lower as for optimized MIR; a construct the lowering does not handle inside such a body is rejected; `run_utf8_validation` over two or more ASCII bytes does not terminate without `--incremental-bmc` (unbounded unwinding), so the fixtures pin that flag |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -3028,3 +3028,62 @@ pointer casts 4 (Kani's own tests assert nothing about them), raw `u128`
 transmutes 5, the rest 1-3 each.
 Next candidates: `String::clone`/`from_utf8`, `&s[a..b]` (`str` range
 slicing), `Rc`.
+
+## Const-evaluation MIR increment
+
+A `const fn` of core compiled without `#[inline]` and without generics
+exports only its const-evaluation MIR (`mir_for_ctfe`), not its optimized
+MIR, so `is_mir_available` was false and every call to it was rejected
+(`std::str::from_utf8`, 2 Kani harnesses). `lowerable` now admits a core
+`const fn` in that state (`ctfe_only`) and `lower` reads `mir_for_ctfe` for
+it (`instance_body`). That body is the unoptimized MIR of the same function,
+so it keeps `FakeRead`, `PlaceMention` and `ConstEvalCounter` statements;
+the lowering treats them as no-ops. Everything else is the existing
+lowering, so a construct it does not handle inside such a body is rejected
+(`unsupported_str_from_utf8_mut` stops at the pointer cast in
+`from_utf8_mut`; `unsupported_str_range` now stops one level deeper, in
+`RangeFrom::index`). A function with optimized MIR, and `const_eval_select`
+(replaced by the runtime arm in optimized MIR, an intrinsic call here) are
+unaffected or rejected. No irep2 extension, no shared code.
+
+- Fixtures: `str_from_utf8_pass`, `str_from_utf8_{overlong,valid_up_to,nondet}_fail`,
+  `unsupported_str_from_utf8_mut`. 748/748 Rust fixtures pass under
+  Bitwuzla; 747/748 under Z3: `string_push_str_fail` exceeds 500 s with
+  this environment's Z3 4.8.12, and does so on master too (`driver.rs`
+  reverted and rebuilt), so it is not caused by this change.
+- GOTO (`str_from_utf8_valid_up_to_fail`, `--goto-functions-only`): `from_utf8`
+  calls `run_utf8_validation(v)` and switches on the `Result` discriminant;
+  `run_utf8_validation` carries `ASSERT _13 // index out of bounds` before
+  each `v[index]` and the width-table lookup (`ASSERT _112`).
+- `--incremental-bmc` is needed: with two or more ASCII bytes the default
+  unbounded unwinding of `run_utf8_validation`'s outer loop never ends
+  (the pointer alignment from `align_offset` is symbolic); the verdict is
+  not affected, only termination. Bitwuzla 1.6 s, Z3 11.5 s for the pass
+  fixture.
+- Native oracle: 4/4 agree under Bitwuzla and under Z3 (`str_from_utf8_pass`
+  256 runs, exhaustive; the three `_fail` fixtures panic at ESBMC's line with
+  its message). Kani 0.68.0: 4/4 agree (`str_from_utf8_pass` needs
+  `#[kani::unwind(12)]`).
+- Mutation (copy of `driver.rs`, `ctfe_only` forced to false, rebuilt,
+  restored): all four `str_from_utf8_*` fixtures, `unsupported_str_from_utf8_mut`
+  and `unsupported_str_range` fail.
+
+Kani suite (`oracle/adapt_kani.py` adaptation, Kani `9bf41c8`, 799
+harnesses, 317 dropped), conversion only (`--goto-functions-only`, 30 s, 4 at
+a time), master `350698a8d` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 264 (33.0%) | 266 (33.3%) |
+| rejected by the frontend | 102 (12.8%) | 100 (12.5%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+Gain: `FatPointers/boxslice1` (matches Kani with `--incremental-bmc`) and
+`FatPointers/boxslice2` (converts; resource-limited at 60 s). Verdict counts
+were not re-measured. What master's 102 frontend rejections stop at (first
+diagnostic): float intrinsics (`sin`, `cos`, `exp`, `log`, `pow`; kept
+rejected) 21, constants (`extern` statics, thread locals) 13, local types
+27, `fmt::format` 2, `Path`/`PathBuf` 2, `Rc` 1, unsize coercions 5,
+`transmute` in the crate 5, the rest 1-3 each. Next candidates: `String`
+`clone`/`from_utf8` (`String::clone` has no exported MIR and is not
+`const`, so it needs a modelled body), `Rc`.
