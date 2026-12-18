@@ -60,6 +60,7 @@ limitations.
 | `String` | none | rejected | | `unsupported Rust local type` |
 | `union`s whose fields are integers, `()` or arrays of integers, with no padding (field read and write, construction, reinterpretation between fields) | `union_type2t` with one member per field and `member2t` per access (symex reinterprets the bytes little-endian); a construction is `dst = nondet` followed by an assignment of the written field; a `()` field is read as `()` and written as nothing, since it has no bytes in Rust | supported (this PR) | `union_*`, `unsupported_union_float`, `unsupported_union_padded` | the bytes a construction does not write are nondet, not zero, so a read of them is not assumed to succeed; unions of other field types, with a size or alignment ESBMC's layout does not reproduce, or with `repr(packed)`/`repr(align)` are rejected |
 | `&str`: string literals, `const`s and arrays of them, locals, parameters, results and struct fields; `len`, `is_empty`, `as_bytes`, `is_char_boundary` and other core `str` methods whose MIR avoids raw pointers | `str` shares the type-table entry of `[u8]`, so `&str` is the slice `struct_type2t` `{data: pointer_type2t(u8), len: size_type2()}`; a literal's UTF-8 bytes, read from rustc's allocation, are a static `constant_array2t` borrowed and unsized as a `&[u8]` constant is; core's transmute between `&str` and `&[u8]` (`as_bytes`) is an assignment | supported | `str_*` | lengths and indices count bytes, as in Rust (`str_pass`, `str_utf8_fail`); `as_bytes()[i]` keeps rustc's bounds assert (`str_bounds_fail`); UTF-8 validity is not modelled: safe code gets a `str` only from a literal or from core, and `unsafe` is forbidden |
+| `transmute::<&str, &[u8]>` written in the crate | the existing `Op::Use` arm (`&str` and `&[u8]` share the slice struct); `&[u8]` to `&str` and `&mut` forms stay rejected in the crate | supported (this PR) | `transmute_str_bytes_*`, `unsupported_transmute_bytes_str` | `&str` to `&[u8]` is always valid; the reverse needs UTF-8 validity, which is not checked |
 | slice and `str` equality (`==`, `!=`, `match` on string literals) on scalar elements (`bool`, integers, `char`, floats) | the driver lowers `PartialEq::eq` on `[T]`/`[T]` (through the trait or core's impl) and on `str`/`str` to one terminator; the C++ side emits, in the caller, `result = equality2t(len)`, then a loop over a fresh `usize` index: `code_ifthenelse2t(or2t(not2t(result), index >= len), goto end)`, `result = equality2t` of `dereference2t(add2t(data, index))` on both sides, `index + 1` | supported | `slice_eq_*`, `str_eq_*` | elements compare with `equality2t`, so floats follow IEEE 754 (`NaN != NaN`, `-0.0 == 0.0`, `slice_eq_float_pass`); the loop stops at the first difference, as core's does, and never reads past either length (`slice_eq_len_pass`); ESBMC's pointer checks on `data + index` apply; a length that is symbolic after symex merges two values (`if c { "h\u{e9}llo" } else { "hello" }`) unwinds without a bound under plain BMC and needs `--incremental-bmc` or `--k-induction` (`str_eq_fail`, `str_eq_symbolic_pass`), as any loop over a symbolic bound |
 | slice equality on tuple and struct elements (`PartialEq` per element) | core's `SlicePartialEq` MIR: a loop reading both slices through `Offset` pointers | supported | `slice_eq_tuple_*` | each read is a dereference symex checks |
 | array equality (`==`, `!=`, `assert_eq!`/`assert_ne!` on `[T; N]` of integers, `bool` or `char`; between arrays and slices; references to arrays) | core's `SpecArrayEq` MIR; its transmute of `&[U; N]` to `&[T; N]` (the same type) is a copy; the `raw_eq` intrinsic on two `&[T; N]` unsizes each to a `&[T]` temporary (`constant_struct2t{&(*a)[0], N}`) and reuses the slice equality loop; `[T; N] == [U]` goes through core's `as_array` | supported | `array_eq_*`, `array_ne_fail`, `array_slice_eq_*` | `raw_eq` compares bytes, which for integers, `bool` and `char` is value equality; `raw_eq` on any other type is rejected; float arrays never reach it (core compares them as slices, `NaN != NaN`), and were already supported |
@@ -3154,3 +3155,39 @@ in the crate and in alloc 10, `fn` pointer comparison 2, the rest 1-3 each.
 Next candidates: thread-local statics (`thread_local!` goes through
 `LocalKey` and lazy storage), `transmute` between `&str` and `&[u8]`, padded
 unions.
+
+## `transmute::<&str, &[u8]>` increment
+
+The driver already lowers `&str` as `&[u8]` (same slice struct) inside core, but
+rejected every non-plain transmute written in the crate. `str_to_bytes` now
+admits the shared `&str` to `&[u8]` case in the crate, which takes the existing
+`Op::Use` arm. `&[u8]` to `&str` (UTF-8 validity) and `&mut` forms stay
+rejected. No irep2 extension, no shared code.
+
+- Fixtures: `transmute_str_bytes_pass`, `transmute_str_bytes_fail` (index
+  reads 116), `unsupported_transmute_bytes_str`. 793/793 Rust fixtures pass
+  under Z3. Bitwuzla was not built (ENABLE_BITWUZLA off: its dependency
+  download is refused here), so the default-solver column was not run.
+- GOTO (`transmute_str_bytes_fail`, `--goto-functions-only`):
+  `ASSIGN s={ .data=&(*const#23)[0], .len=4 }; ASSIGN b=_7;` (`_7=s`), then
+  `ASSERT _19 // index out of bounds` and `ASSIGN _15=b.data[_16]`.
+- Native oracle: 2/2 agree (`pass` exhaustive, 256 runs, 3 feasible; `fail`
+  panics at line 7 with ESBMC's message for the input 3). Kani not run.
+- Mutation (copy, rebuilt, restored): without the `str_to_bytes` guard
+  exemption both verdict fixtures fail (`transmute in the crate`).
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-18, 799
+  harnesses), conversion only, master `301942e0c` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 268 (33.5%) | 269 (33.7%) |
+| rejected by the frontend | 98 (12.3%) | 97 (12.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+Gain: `Intrinsics/Transmute/str_to_slice`, which verifies SUCCESSFUL as Kani
+expects (Z3). Master's first diagnostics: calls 33 (alloc/std macros, `Option`
+and slice methods), local types 27, constants 13, expressions 7, unsize
+coercions 5, transmutes in the crate 4 (`&[u8]` to a DST struct, layout
+randomisation), polymorphic recursion 3 (`Option` in core), `fn` pointer
+comparison 2, unsafe calls 2. Next candidates: `Option` polymorphic recursion
+in core (`option.rs:2440`), thread-local constants.
