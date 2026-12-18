@@ -452,7 +452,8 @@ private:
     return true;
   }
 
-  /// An indirect call reaches only user functions, as check_expr ensures.
+  /// An indirect call reaches only user functions, as check_expr ensures,
+  /// and skips a target without a body.
   bool has_body(const code_function_call2t &call) const
   {
     if (!is_symbol2t(call.function))
@@ -693,7 +694,7 @@ private:
       return reject("the scheduler state " + state);
     // Symex records a sync call's events by its callee's name, which a call
     // through a pointer does not give.
-    if (is_code_type(e->type) && !is_user_function(sym.thename))
+    if (is_code_type(e->type) && !may_be_called_through_pointer(sym.thename))
     {
       const std::string name = sym.thename.as_string();
       return reject(
@@ -709,10 +710,12 @@ private:
     return true;
   }
 
-  bool is_user_function(const irep_idt &name) const
+  /// A call through a pointer skips a target without a body, as an extern
+  /// function a driver's struct of callbacks names is.
+  bool may_be_called_through_pointer(const irep_idt &name) const
   {
     auto it = functions->function_map.find(name);
-    return it != functions->function_map.end() &&
+    return it == functions->function_map.end() || !it->second.body_available ||
            is_partial_order_user_function(name, it->second);
   }
 

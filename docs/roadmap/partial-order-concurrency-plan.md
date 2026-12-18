@@ -20,7 +20,7 @@ assumptions under `--deadlock-check`,
 `sem_getvalue`, semaphores under `--data-races-check`, cleanup handlers,
 `thrd_detach`, `scanf`, `sscanf` and `fscanf` into a global,
 extern pointers with no definition, such as glibc's `stdin`,
-pointer fields of a global struct,
+pointer fields of a global struct, the address of a function without a body,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) so far
@@ -1048,6 +1048,16 @@ task of sv-benchmarks `svcomp27-freeze` enters scope with it alone: of the
 `pthread-driver-races` runs stop next at an external function's address in
 a struct initialiser, 7 at a string literal in a pointer field, and 8 at a
 union or an array of pointers.
+
+The address of a function without a body, such as an extern callback in a
+driver's struct of operations, is accepted: a call through a pointer skips
+such a target in every mode, so it records no event
+(`partial_order_function_address_field*`). A sync call's model has a body,
+so its address is still rejected. On the 30 `unreach-call` tasks of
+`pthread-driver-races` (sv-benchmarks master, Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, 60 s), 23 now run, all to VERIFICATION
+SUCCESSFUL in about 1 s, as the default gives at the same bound; the other 7 (`char_generic_nvram_*`) stop next at
+a global pointer assigned other than a global's address.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
