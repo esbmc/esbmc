@@ -814,7 +814,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         })
     };
     def.is_local()
-        || (tcx.is_mir_available(def)
+        || ((tcx.is_mir_available(def) || ctfe_only(tcx, def))
             && tcx.intrinsic(def).is_none()
             && match tcx.crate_name(def.krate).as_str() {
                 "core" => true,
@@ -831,6 +831,22 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                 }
                 _ => false,
             })
+}
+// A `const fn` of core that exports only its const-evaluation MIR.
+fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local()
+        && tcx.crate_name(def.krate).as_str() == "core"
+        && !tcx.is_mir_available(def)
+        && tcx.is_const_fn(def)
+}
+fn instance_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def: ty::InstanceKind<'tcx>,
+) -> rustc_middle::mir::Body<'tcx> {
+    match def {
+        ty::InstanceKind::Item(id) if ctfe_only(tcx, id) => tcx.mir_for_ctfe(id).clone(),
+        _ => tcx.instance_mir(def).clone(),
+    }
 }
 // The free functions of `alloc::alloc` that wrap the global allocator's
 // symbols, which the driver lowers.
@@ -2323,17 +2339,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 o,
                 to,
             ) => {
-                let wide_float = |t: Ty<'tcx>, u: Ty<'tcx>| {
-                    t.is_floating_point()
-                        && matches!(
-                            u.kind(),
-                            ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
-                        )
-                };
-                let from = o.ty(&self.body.local_decls, self.tcx);
-                if wide_float(from, *to) || wide_float(*to, from) {
-                    return self.fail(span, "cast between a float and a 128-bit integer");
-                }
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
@@ -3260,7 +3265,7 @@ fn lower<'tcx>(
     let body = &instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
         env,
-        ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone()),
+        ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
     );
     let mut checked = vec![false; body.local_decls.len()];
     for bb in body.basic_blocks.iter() {
@@ -3406,6 +3411,9 @@ fn lower<'tcx>(
                 }
                 StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
+                | StatementKind::FakeRead(..)
+                | StatementKind::PlaceMention(..)
+                | StatementKind::ConstEvalCounter
                 | StatementKind::Nop => {}
                 // A derived `PartialEq` on an enum assumes its discriminant
                 // is in range; the C++ side checks it first.
@@ -4373,6 +4381,18 @@ fn lower<'tcx>(
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
                                 (Op::Use, unit, unit)
                             }
+                            // For an inhabited type the check passes; an uninhabited
+                            // one panics, which stays rejected.
+                            ("assert_inhabited", [])
+                                if tcx
+                                    .layout_of(
+                                        ty::TypingEnv::fully_monomorphized()
+                                            .as_query_input(fn_args.type_at(0)),
+                                    )
+                                    .is_ok_and(|layout| !layout.is_uninhabited()) =>
+                            {
+                                (Op::Use, unit, unit)
+                            }
                             // The leading or trailing zeros of the bit pattern; a signed
                             // operand counts as its unsigned counterpart.
                             ("ctlz" | "ctlz_nonzero" | "cttz" | "cttz_nonzero", [arg])
@@ -4425,14 +4445,10 @@ fn lower<'tcx>(
                             }
                             // `f32::to_int_unchecked` and `f64::to_int_unchecked`: the
                             // lowering asserts that the value is finite and its
-                            // truncation fits. A 128-bit target is rejected, as for `as`.
+                            // truncation fits.
                             ("float_to_int_unchecked", [x])
                                 if x.node.ty(&body.local_decls, tcx).is_floating_point()
-                                    && destination.ty(&body.local_decls, tcx).ty.is_integral()
-                                    && !matches!(
-                                        destination.ty(&body.local_decls, tcx).ty.kind(),
-                                        ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
-                                    ) =>
+                                    && destination.ty(&body.local_decls, tcx).ty.is_integral() =>
                             {
                                 (Op::FloatToIntUnchecked, ctx.operand(&x.node)?, unit)
                             }

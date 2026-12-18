@@ -342,9 +342,10 @@ void bmct::successful_trace(const symex_target_equationt &eq [[maybe_unused]])
 }
 
 // Obligations the schema discharges from the havoc'd state on purpose: does
-// the body preserve the invariant, does it respect the assigns clause. Both
-// are statements about the annotation rather than about a reachable state, so
-// a model falsifying one is the finding the mode exists to report.
+// the body preserve the invariant, does it respect the assigns clause, does
+// it decrease the variant. Each is a statement about the annotation rather
+// than about a reachable state, so a model falsifying one is the finding the
+// mode exists to report.
 //
 // The base case is not among them. It is checked from the state the loop is
 // entered in, which for an outermost loop is concrete -- and the generic test
@@ -361,7 +362,7 @@ static bool is_loop_invariant_obligation(const locationt &location)
 {
   const std::string property = location.property().as_string();
   return property == "invariant-inductive-step" ||
-         property == "assigns compliance";
+         property == "assigns compliance" || property == "loop-variant";
 }
 
 // Whether \p step is a loop-invariant havoc that \p smt_conv's model runs

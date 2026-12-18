@@ -3089,14 +3089,19 @@ exprt string_handler::type_or_parameter_length(
   if (
     !converter_.has_non_ascii_str_literal() && (!param || !param->is_parameter))
     return nil_exprt();
+  exprt call = codepoint_length(arg_expr);
+  call.location() = converter_.get_location_from_decl(call_json);
+  return call;
+}
+
+exprt string_handler::codepoint_length(const exprt &str)
+{
   symbolt *count_symbol =
     find_cached_c_function_symbol("c:@F@__python_str_codepoint_len");
   if (!count_symbol)
     throw std::runtime_error(
       "__python_str_codepoint_len function not found in symbol table");
-  exprt call = build_call_expr(*count_symbol, size_type(), {arg_expr});
-  call.location() = converter_.get_location_from_decl(call_json);
-  return call;
+  return build_call_expr(*count_symbol, size_type(), {str});
 }
 
 /// The length symbol recorded for the string @p arg_expr names, or nil. The
