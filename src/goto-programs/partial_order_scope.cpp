@@ -440,12 +440,11 @@ public:
     shared_locals = partial_order_shared_locals(goto_functions, ns);
     if (!check_initialisers(goto_functions))
       return false;
-    find_join_results(goto_functions);
+    scan_calls(goto_functions);
     for (const auto &[name, fn] : goto_functions.function_map)
     {
       if (!is_partial_order_user_function(name, fn))
         continue;
-      const bool starts_thread = start_functions.count(name) != 0;
       in_main = name == "c:@F@main";
       if (!check_cleanup_calls(fn))
         return false;
@@ -453,10 +452,6 @@ public:
       {
         where = &instruction.location;
         if (!check_instruction(instruction))
-          return false;
-        if (
-          starts_thread && instruction.is_return() &&
-          !check_end_value(to_code_return2t(instruction.code).operand))
           return false;
       }
     }
@@ -469,8 +464,6 @@ private:
   const locationt *where = nullptr;
   const goto_functionst *functions = nullptr;
   std::set<irep_idt> shared_locals;
-  std::set<irep_idt> start_functions;
-  bool reads_join_results = false;
   bool in_main = false;
   bool calls_exit = false;
   std::set<std::string> main_only{"pthread_key_create"};
@@ -577,8 +570,6 @@ private:
     // thrd_create takes no attributes, so its argument comes one earlier.
     if (create && !is_value_arg(call.operands.back()))
       return reject("a thread argument that may point to a local");
-    if (name == "pthread_exit" && !check_end_value(call.operands.at(0)))
-      return false;
     // The model returns ESRCH for a thread that has ended, which it reads
     // from bookkeeping that symex renames in its own thread order.
     if (name == "pthread_detach" && !is_nil_expr(call.ret))
@@ -632,17 +623,7 @@ private:
     return true;
   }
 
-  /// A join reads the value a thread ends with before that thread runs in
-  /// symex, so it has no value set to dereference.
-  bool check_end_value(const expr2tc &value) const
-  {
-    const expr2tc v = strip_typecasts(value);
-    if (!reads_join_results || is_nil_expr(v) || is_null(v) || !has_pointer(v))
-      return true;
-    return reject("a thread result that is a pointer other than NULL");
-  }
-
-  void find_join_results(const goto_functionst &goto_functions)
+  void scan_calls(const goto_functionst &goto_functions)
   {
     for (const auto &[name, fn] : goto_functions.function_map)
       for (const auto &instruction : fn.body.instructions)
@@ -652,8 +633,6 @@ private:
         const code_function_call2t &call =
           to_code_function_call2t(instruction.code);
         const std::string callee = callee_name(call);
-        if (callee.starts_with("pthread_join") && !is_null(call.operands.at(1)))
-          reads_join_results = true;
         if (
           is_partial_order_user_function(name, fn) &&
           (pthread_name(call) == "pthread_exit" ||
@@ -661,14 +640,6 @@ private:
           calls_exit = true;
         if (callee == "pthread_mutex_destroy_check")
           main_only.insert({callee, "pthread_mutex_init"});
-        const expr2tc start = callee == "pthread_create"
-                                ? strip_typecasts(call.operands.at(2))
-                                : expr2tc();
-        if (
-          !is_nil_expr(start) && is_address_of2t(start) &&
-          is_symbol2t(to_address_of2t(start).ptr_obj))
-          start_functions.insert(
-            to_symbol2t(to_address_of2t(start).ptr_obj).thename);
       }
   }
 

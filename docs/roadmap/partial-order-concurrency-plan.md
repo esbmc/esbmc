@@ -25,6 +25,7 @@ extern pointers with no definition, such as glibc's `stdin`,
 pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
 string literals in a global pointer or a pointer field,
+thread results that point to a global or a heap object,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
 size read by a thread spawned before its allocator halts (#11878) and for a
@@ -51,8 +52,8 @@ write, and accesses to an `_Atomic` object never race. A failed
 assumption, `abort()` included, stops only its own thread, also from inside
 a callee, and a join on a thread that ends returns. A thread's argument
 may be a value or a global's address, and a thread id may be stored in and
-read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, if no
-thread ends with a pointer other than null.
+read from a global, also by a thread spawned after its joiner. A join may read the value its thread ends with, also a
+pointer to a global or a heap object.
 Bitwuzla runs `--partial-order` faster than Z3. Clocks are as wide as the
 event count needs, and Z3 is faster still with `--ir`, which Bitwuzla cannot
 run. Loop guards are not pruned by the interval domain, which would carry one
@@ -544,9 +545,18 @@ matches against every thread (#11231, `partial_order_join_late_spawn*`).
 `pthread_join` may take a result pointer other than NULL. The value a thread
 returns or passes to `pthread_exit` is a write event on a hidden object of
 its own, and a join reads it after its JOIN event. Symex runs the joined
-thread after its joiner, so the value has no value set there: if a join
-reads a result, a thread may not end with a pointer other than null
-(`partial_order_join_result*`, `partial_order_reject_join_result_pointer`).
+thread after its joiner, so the value has no value set there. A thread's
+end value now records its targets, as a write to a global pointer does, and
+a join reads them; a target the join missed makes the pass stale, so symex
+runs again. A join into a global pointer adds them to its targets. A thread
+that ends with a pointer to a local is rejected
+(`partial_order_join_result_{pointer,pointer_stored,heap}*`,
+`partial_order_reject_join_result_local`). On `pthread-join-result`
+(sv-benchmarks `eb5dbd4`, Z3 4.8.12, `--32 --unwind 5
+--no-unwinding-assertions`), `lookup-wrong-key` is FAILED, as expected, in
+1.1 s, as the default at `--context-bound 3`, and `shared-buffer` under
+`--data-races-check-only` reports its expected race in both modes;
+`dangling-local` stops at the scope check.
 Of the 20 `esbmc-unix{,2}` tests that read a join result, 10 include
 `pthread.h`; 2 now pass the scope check, and both modes agree on them.
 `pthread-join-result/count-scale` enters scope and is FAILED, as expected;
