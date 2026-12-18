@@ -685,19 +685,42 @@ real allocator's addresses.
 
 ### Challenge 6 (NonNull): `write_bytes` with a nondeterministic count
 
-Status: in progress (this PR, `vrs/write-bytes-symbolic-count`). Measured
-2026-12-18 on ESBMC master `392abd1a1`, Rust `nightly-2026-05-01`,
-verify-rust-std `a53917f2dab`, Linux x86_64, `esbmc main.rs` (Bitwuzla 0.9.0)
-and `esbmc --z3 main.rs`, the 198 crates of `scripts/vrs/ch6_harnesses.py`, 4
-jobs at a time, 120 s each: 189 of 198 have the expected verdict under both
-solvers; the 3 `dangling` pass crates differ (their assertion is the one
-esbmc#12408 corrects) and the 6 `write_bytes` crates give no verdict in 120 s
-(the per-element loop has no bound symex can see). `drop_in_place` (12) and
-`align_offset` (6) now give the expected verdict.
+Measured 2026-12-18 on ESBMC master `392abd1a1` (before) and plus esbmc#12414
+(after), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux
+x86_64, `esbmc main.rs` (Bitwuzla 0.9.0, built from source: the CaDiCaL
+tarball is refused with HTTP 403 but a `git clone` of it works) and `esbmc
+--z3 main.rs`, the 198 crates of `scripts/vrs/ch6_harnesses.py`, 4 jobs at a
+time, 120 s each. CBMC was not run; "expected" is the contract's verdict.
+
+| Family | Crates | Before, both solvers | After, Bitwuzla | After, Z3 |
+|---|---|---|---|---|
+| `write_bytes` over `u8`, `u32`, `u64` (nondeterministic offset and count in an 8-element array), pass and `_fail` | 6 | no verdict in 120 s (the per-element loop has no bound symex can see) | 6 as expected, 0.08 to 0.17 s | 6 as expected, 0.10 to 0.19 s |
+| all 198 | 198 | 189 | 195 | 195 |
+
+The 3 `dangling` pass crates differ in both columns: their assertion
+(`addr == align_of`) is the one esbmc#12408 corrects. `drop_in_place` (12) and
+`align_offset` (6) already give the expected verdict on master. 195 of 198
+(98.5%) have the expected verdict under both solvers; none has the opposite
+verdict except the 3 above.
+
+**What this PR changes in the frontend.** `ptr::write_bytes` of an integer
+pointee is one call of the `__ESBMC_memset` intrinsic for `count * size_of::<T>()`
+bytes, after core's own aligned-and-non-null precondition. Symex sets the whole
+range in one assignment and claims `memset length exceeds object bounds`. When
+it declines (a pointer that may point to several objects, an object over 1024
+bytes with a symbolic count) it calls `__memset_impl`, which the frontend emits
+as a byte loop; that case does not terminate for a symbolic count, as before.
+Mutation: dropping the element size from the byte count makes the `i64`, `u32`
+and `u8` pass fixtures FAILED and the `bounds` fixture SUCCESSFUL. Native
+`rustc` agrees on the pass fixtures (10 000 to 38 000 runs each). The `bounds`
+and `dangling` fixtures are undefined behaviour with no native panic. Kani not
+run. Shared code (`src/goto-symex`) is unchanged.
 
 ### Next increment by the ranking
 
 -4. Ch6 after esbmc#12374: ~~`align_offset`~~ (esbmc#12377), the `write_bytes` solver cost (6), the `dangling` pass crates (3 wrong verdicts: address equals the alignment), `read_unaligned` of a pointee that is not an integer.
+
+-6. Ch6 after esbmc#12414: the 3 `dangling` pass crates (esbmc#12408), then a pointer to several objects or a large object with a symbolic `write_bytes` count (the byte-loop fallback does not terminate).
 
 -5. esbmc#12380 (a loop on a constant multiplication's overflow flag does not terminate under symbolic execution; fix in `overflow2t::do_simplify`, shared code, needs `needs-svcomp-run`), then `align_offset` with a nondeterministic alignment.
 
