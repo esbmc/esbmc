@@ -20,7 +20,7 @@ limitations.
 | float methods with exactly specified results: `abs`, `sqrt`, `mul_add`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, and core/std methods built on them (`signum`, `is_finite`, `fract`) | std's inherent `f32`/`f64` methods are lowered from their MIR like core functions; the core intrinsics they reach become `abs2t` (`fabs`), `ieee_sqrt2t`, `ieee_fma2t`, `nearbyint2t` with a constant `ieee_floatt` mode (floor: to -inf, ceil: to +inf, trunc: to zero, round: ties away, round_ties_even: ties even) and `if2t(signbit2t(y), neg2t(abs2t(x)), abs2t(x))` for `copysign`; sqrt and fma round to nearest-even | supported | `float_*_pass`, `float_abs_fail`, `float_sqrt_fail`, `float_mul_add_fail`, `float_round_fail`, `float_floor_fail`, `float_copysign_fail` | IEEE 754 specifies each result exactly and Rust guarantees it; `float_sqrt_fail` (sqrt(1 + 2^-23) rounds to 1.0) and `float_mul_add_fail` (a single rounding) read SUCCESSFUL under a real-valued or unfused model; the SMT encoding leaves a NaN's sign bit free (esbmc/esbmc#7021), so `copysign` with a NaN sign may return either sign, a superset of Rust's |
 | float methods without an exactly specified result (`sin`, `cos`, `exp`, `ln`, `powi`, `powf`, ...), `min`/`max` (the sign of a zero result is unspecified) | none | rejected | `unsupported_float_sin`, `unsupported_float_min` | `unsupported Rust call` at the intrinsic or `cmath` function, `in std code` / `in core code`; transmutes between floats and integers are `unsupported Rust expression` |
 | `transmute` between plain integer data of equal size (integers, and arrays, tuples and structs of integers with no padding: `[u8; 4]` as `u32`, `u32` as `[u16; 2]`, `u8` as `i8`), and core's `to_{le,be,ne}_bytes` and `from_{le,be,ne}_bytes` built on it | `Op::Transmute`: the source's bytes are `typecast2t` to `u8` of `lshr2t` (little-endian, as the x86_64 host), regrouped by `shl2t`/`bitor2t` into the destination's integers, which `constant_array2t` and `constant_struct2t` collect | supported | `transmute_bytes_*`, `unsupported_transmute_padding` | the driver admits a pair only when both types hold nothing but integers, their layout size equals the sum of the integer sizes (no padding bytes to read) and neither has a niche; `bool`, `char`, floats (a NaN's bits do not survive the SMT float sort), enums, references and padded structs stay rejected as `transmute in the crate` |
-| `transmute::<&str, &[u8]>` in the crate | the driver passes core's existing `Op::Use` for the pair (both are `{data, len}` structs) | in progress (this PR) | `transmute_str_bytes_*` | `&[u8]` to `&str` stays rejected in the crate: it can build a non-UTF-8 `str` |
+| `transmute::<&str, &[u8]>` in the crate | the driver passes core's existing `Op::Use` for the pair (both are `{data, len}` structs) | supported (this PR) | `transmute_str_bytes_*`, `unsupported_transmute_bytes_str` | `&[u8]` to `&str` stays rejected in the crate: it can build a non-UTF-8 `str` |
 | `f32::to_bits`, `f64::to_bits`, `from_bits` (`transmute` between a float and the unsigned integer of its width) and the core methods built on them (`is_sign_negative`, `is_sign_positive`, `is_normal`, `is_subnormal`, `classify`, `%` on floats through `is_normal`) | `rust_opt::float_bits`: `from_bits` is `bitcast2t`; `to_bits` is `if2t(isnan(x), nondet, bitcast2t(x))` followed by `code_assume2t(!isnan(x) \|\| (bits & 0x7FFF..) > 0x7F80..)` | supported (this PR) | `float_bits_*`, `vec_macro_float_pass` | a NaN's bits are not fixed by the SMT float sort, so `to_bits` of a NaN is any NaN pattern (sign and payload free), which contains the bits of every hardware NaN; every read of a NaN is independent, so `x.is_sign_negative() == (x.to_bits() >> 31 == 1)` can fail spuriously for a NaN, and `from_bits(b).to_bits() == b` for a NaN `b`; no spurious pass |
 | float `%` (fmod) | `ieee_rem2t` (IEEE remainder) corrected toward zero with `ieee_add2t`/`ieee_sub2t` and `if2t` | supported (this PR) | `float_rem_pass`, `float_rem_fail`, `float_rem_mixed_sign_fail`, `float_rem_special_pass` | fmod is exact, so the correction is exact. Raw `ieee_rem2t` rounds the quotient to nearest and would make `-5.0 % 3.0` 1.0 instead of -2.0, so the mixed-sign fixtures read SUCCESSFUL under that mistake. NaN, infinite and zero operands follow `ieee_rem2t`; a zero result keeps the dividend's sign. Replaces `unsupported_float_rem`; Kani not run |
 | `+`, `-`, `*` with overflow checks | `add2t`/`sub2t`/`mul2t` and `overflow2t` on the `*WithOverflow` pair | supported | `add_overflow_fail`, `signed_add_*`, `mul_*` | overflow flag uses operand signedness |
@@ -3155,3 +3155,41 @@ in the crate and in alloc 10, `fn` pointer comparison 2, the rest 1-3 each.
 Next candidates: thread-local statics (`thread_local!` goes through
 `LocalKey` and lazy storage), `transmute` between `&str` and `&[u8]`, padded
 unions.
+
+## `&str` to `&[u8]` transmute increment
+
+The crate's `transmute` guard accepted only plain integer data, a char, a
+pointer's address and the identity; core's `str::as_bytes` already used the
+`&str`/`&[u8]` pair. The guard now also admits `transmute::<&str, &[u8]>`
+(`Op::Use`: both fat pointers are `{data, len}` structs, so the GOTO is
+`bytes = _4` of the same struct type). `&[u8]` to `&str` stays rejected in the
+crate (`unsupported_transmute_bytes_str`): it can build a `str` that is not UTF-8.
+
+- Fixtures: `transmute_str_bytes_pass`, `transmute_str_bytes_fail`,
+  `unsupported_transmute_bytes_str`. All 793 Rust fixtures pass under Bitwuzla
+  and Z3 (793/793 each); unit tests `ctest -LE regression` 975/975.
+- Native oracle: 2/2 agree under Bitwuzla and Z3 counterexamples (pass fixture
+  exhaustive, 2 runs; the fail fixture panics at line 8 with ESBMC's message).
+  Kani not run (not installed).
+- Mutation: removing the guard exception fails both verdict fixtures
+  (`unsupported Rust transmute in the crate`).
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-18, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 40 s,
+  4 at a time), master `301942e0c` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 268 (33.5%) | 269 (33.7%) |
+| rejected by the frontend | 98 (12.3%) | 97 (12.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+  Gain: `Intrinsics/Transmute/str_to_slice` (full run: SUCCESSFUL under both
+  solvers, Kani's expected verdict). What master's 98 frontend rejections stop
+  at (first diagnostic): `call` 33 (float `sin`/`cos`/`exp`/`log`/`pow`/`powi`
+  kept rejected, 21; `derive(Debug)`/`print!` with `fmt::Arguments`, `PathBuf`,
+  `sort_by_key`, `Vec::extend` the rest), `local type` 27 (padded unions 7,
+  `dyn Any`/`Debug` 4, `Rc`, coroutines, DST structs), `constant` 13,
+  `expression` 7, `unsize coercion` 5, `transmute in the crate` 5 (`niche`
+  u128 enum, `&[u8]` to a DST struct, layout randomization), polymorphic
+  recursion 3, `fn` pointer comparison 2, `unsafe call` 2.
+  Next candidates: padded unions, `dyn Any`, `&[u8]` to DST-struct transmute.

@@ -1140,6 +1140,13 @@ fn niche_byte<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<(
     let base = niche_start.wrapping_sub(niche_variants.start().as_u32() as u128);
     (payload == 1).then_some((untagged_variant.as_usize(), base as u8))
 }
+// `&str` as `&[u8]`, valid for every string; the other direction can build a
+// `str` that is not UTF-8.
+fn str_as_bytes<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    matches!((from.kind(), to.kind()),
+        (ty::Ref(_, f, a), ty::Ref(_, t, b))
+            if a == b && f.is_str() && *t == Ty::new_slice(tcx, tcx.types.u8))
+}
 // A transmute between two plain-data types of the same size.
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     from != to && plain_bytes(tcx, from).is_some_and(|n| plain_bytes(tcx, to) == Some(n))
@@ -2328,6 +2335,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             if self.user_unsafe
                 && !plain_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && *to.kind() != ty::Char
+                && !str_as_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && !(*to == self.tcx.types.usize
                     && thin_pointer(self.tcx, o.ty(&self.body.local_decls, self.tcx)))
                 && o.ty(&self.body.local_decls, self.tcx) != *to)
