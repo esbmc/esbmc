@@ -24,7 +24,8 @@ pointer fields of a global struct, the address of a function without a body,
 string literals in a global pointer or a pointer field,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
-size read by a thread spawned before its allocator halts (#11878) so far
+size read by a thread spawned before its allocator halts (#11878) and for a
+join result read on two paths so far
 merged; every task #11730 lists now gets the right answer at unwind 2 and 3.
 Phase 0 is done, with the measurements below (§4), and the
 maintainer decided **go** on 2026-11-24. `--partial-order` verifies programs on global scalars, and
@@ -1004,6 +1005,17 @@ the bounds check failed, as on `per-thread-struct-tid`. Only the allocating
 thread now reads that state; any other reads the hidden size object
 (`partial_order_heap_size_halt*`, #11730).
 
+Fixed: a join with a result pointer reads each thread's hidden end value,
+and that object had no symbol, so merging two paths that had read it a
+different number of times crashed symex. This happened on a symbolic id
+joined again under a branch, as in the 4 `race-4_*-thread_local_vars` runs.
+The end value is now a hidden object like the others
+(`partial_order_join_result_branch*`). On them (Z3 4.8.12, `--32
+--unwind 3 --no-unwinding-assertions`, 60 s), `race-4_1`
+`unreach-call` is SUCCESSFUL in 3.0 s, where the default times out, and
+`race-4_2` `no-data-race` is FAILED in 18.8 s, against 48.5 s; both are the
+expected verdicts. `race-4_1` `no-data-race` times out in both modes.
+
 The 14 tasks #11730 lists (`09-regions_03-list2_rc`,
 `28-race_reach_8{1..5}`, `sssc12`, the four `per-thread-*`,
 `thread-join-binomial`, `singleton` and `singleton_with-uninit-problems`)
@@ -1035,7 +1047,7 @@ behind a loop the bound cuts; the default misses 4 of them and times out on
 the other 4.
 14 stop at a thread argument that may point to a local and 8 still at a
 global pointer, and the 4 `race-4_*-thread_local_vars` runs
-crash symex in `merge_gotos`, with ESBMC's own headers too.
+crashed symex in `merge_gotos`, which is fixed above.
 
 A global struct may hold pointers, in its own fields or a nested struct's,
 but not in an array. Symex tracks each pointer field by its path, as it
