@@ -2918,6 +2918,27 @@ bool clang_cpp_convertert::get_function_body(
                         ? to_code_block(to_code(new_expr.op0()))
                         : to_code_block(to_code(new_expr));
 
+  // Clang leaves the body of an implicit union copy/move assignment without
+  // the object-representation copy ([class.copy.assign]/12); CodeGen adds it.
+  if (const auto *md = llvm::dyn_cast<clang::CXXMethodDecl>(&fd))
+    if (
+      md->isImplicit() && md->getParent()->isUnion() &&
+      (md->isCopyAssignmentOperator() || md->isMoveAssignmentOperator()))
+    {
+      const auto &args = ftype.arguments();
+      const typet &other_type = args.at(1).type();
+      exprt rhs = dereference_exprt(
+        symbol_exprt(args.at(1).cmt_identifier(), other_type),
+        other_type.subtype());
+      code_assignt copy(
+        dereference_exprt(
+          symbol_exprt(args.at(0).cmt_identifier(), args.at(0).type()),
+          args.at(0).type().subtype()),
+        rhs);
+      copy.location() = body.location();
+      body.operands().insert(body.operands().begin(), copy);
+    }
+
   // if it's a constructor, check for initializers
   if (fd.getKind() == clang::Decl::CXXConstructor)
   {

@@ -167,6 +167,7 @@ enum Op {
     UncheckedShr = 91,
     CompareBytes = 92,
     UnionAggregate = 93,
+    EnumBits = 94,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1051,6 +1052,47 @@ fn plain_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<u64> {
     };
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
     (bytes > 0 && layout.size.bytes() == bytes && layout.largest_niche.is_none()).then_some(bytes)
+}
+// An enum of one byte whose tag is a niche of its one `bool` or `u8` payload
+// (`ControlFlow<bool>`, `Option<bool>`), transmuted to a `u8`: the index of
+// the untagged variant, and the byte of variant `v` minus `v`.
+fn niche_byte<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<(usize, u8)> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let (ty::Adt(def, args), ty::Uint(ty::UintTy::U8)) = (from.kind(), to.kind()) else {
+        return None;
+    };
+    let layout = tcx.layout_of(env.as_query_input(from)).ok()?;
+    let rustc_abi::Variants::Multiple {
+        tag_encoding:
+            rustc_abi::TagEncoding::Niche {
+                untagged_variant,
+                ref niche_variants,
+                niche_start,
+            },
+        ..
+    } = layout.variants
+    else {
+        return None;
+    };
+    if !def.is_enum() || layout.size.bytes() != 1 {
+        return None;
+    }
+    let mut payload = 0;
+    for (index, variant) in def.variants().iter_enumerated() {
+        for f in &variant.fields {
+            let t = tcx
+                .try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args)))
+                .ok()?;
+            if tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes() != 0 {
+                if index != untagged_variant || !(t.is_bool() || t == tcx.types.u8) {
+                    return None;
+                }
+                payload += 1;
+            }
+        }
+    }
+    let base = niche_start.wrapping_sub(niche_variants.start().as_u32() as u128);
+    (payload == 1).then_some((untagged_variant.as_usize(), base as u8))
 }
 // A transmute between two plain-data types of the same size.
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
@@ -2280,6 +2322,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             {
                 s.op = Op::Transmute;
                 s.lhs = self.operand(o)?;
+            }
+            // A niche-tagged one-byte enum as a `u8`: core's slice ordering
+            // transmutes a `ControlFlow<bool>`.
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if niche_byte(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to).is_some() =>
+            {
+                let (untagged, base) =
+                    niche_byte(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to).unwrap();
+                s.op = Op::EnumBits;
+                s.lhs = self.operand(o)?;
+                s.rhs = FfiOperand::bits(Type::U8, base.into());
+                s.variant = untagged;
             }
             // core's char::from_u32 after its range check; the C++ side
             // asserts the result is a valid char.
