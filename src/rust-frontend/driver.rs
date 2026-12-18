@@ -832,6 +832,14 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
                 _ => false,
             })
 }
+// An intrinsic whose fallback body in core is plain Rust over the integer
+// types, which a backend may replace: `carrying_mul_add` (the body behind
+// `widening_mul` and `carrying_mul`).
+fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.item_name(def).as_str() == "carrying_mul_add"
+        && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
+}
 // A `const fn` of core that exports only its const-evaluation MIR.
 fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
     !def.is_local()
@@ -2339,17 +2347,6 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 o,
                 to,
             ) => {
-                let wide_float = |t: Ty<'tcx>, u: Ty<'tcx>| {
-                    t.is_floating_point()
-                        && matches!(
-                            u.kind(),
-                            ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
-                        )
-                };
-                let from = o.ty(&self.body.local_decls, self.tcx);
-                if wide_float(from, *to) || wide_float(*to, from) {
-                    return self.fail(span, "cast between a float and a 128-bit integer");
-                }
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
             }
@@ -3791,7 +3788,7 @@ fn lower<'tcx>(
                 // `unsafe` in the crate may call only what is lowered with its
                 // safety condition checked: `NonZero::new_unchecked`,
                 // `hint::assert_unchecked` and the `unchecked_add`, `unchecked_sub`,
-                // `unchecked_mul`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
+                // `unchecked_mul`, `unchecked_neg`, `unchecked_shl` and `unchecked_shr` methods assert theirs, `ptr::copy_nonoverlapping`,
                 // `ptr::copy` and `ptr::write_bytes`
                 // are lowered in place with its checks, `Vec::set_len` runs alloc's
                 // body with its capacity check, the atomic types'
@@ -3814,6 +3811,7 @@ fn lower<'tcx>(
                             | "unchecked_add"
                             | "unchecked_sub"
                             | "unchecked_mul"
+                            | "unchecked_neg"
                             | "unchecked_shl"
                             | "unchecked_shr"
                             | "to_int_unchecked"
@@ -3878,6 +3876,9 @@ fn lower<'tcx>(
                 let resolved = match ty::Instance::try_resolve(tcx, env, id, fn_args) {
                     Ok(Some(callee)) => match (callee.def, receiver.kind()) {
                         (def, _) if lowerable(tcx, def) => Some(callee),
+                        (ty::InstanceKind::Intrinsic(def), _) if fallback_intrinsic(tcx, def) => {
+                            Some(ty::Instance::new_raw(def, fn_args))
+                        }
                         (ty::InstanceKind::Virtual(def, _), _)
                             if dyn_trait(tcx, tcx.parent(def)) =>
                         {
@@ -4379,7 +4380,9 @@ fn lower<'tcx>(
                     // is_val_statically_known may always return false,
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
-                    ("core", _, _, Some(target)) if tcx.intrinsic(id).is_some() => {
+                    ("core", _, _, Some(target))
+                        if tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id) =>
+                    {
                         let constant = |ty| FfiOperand {
                             ty,
                             ..Default::default()
@@ -4390,6 +4393,18 @@ fn lower<'tcx>(
                         let (op, lhs, rhs) = match (name.as_str(), &args[..]) {
                             // Without threads a fence orders nothing.
                             ("cold_path" | "atomic_fence" | "atomic_singlethreadfence", []) => {
+                                (Op::Use, unit, unit)
+                            }
+                            // For an inhabited type the check passes; an uninhabited
+                            // one panics, which stays rejected.
+                            ("assert_inhabited", [])
+                                if tcx
+                                    .layout_of(
+                                        ty::TypingEnv::fully_monomorphized()
+                                            .as_query_input(fn_args.type_at(0)),
+                                    )
+                                    .is_ok_and(|layout| !layout.is_uninhabited()) =>
+                            {
                                 (Op::Use, unit, unit)
                             }
                             // The leading or trailing zeros of the bit pattern; a signed
@@ -4444,14 +4459,10 @@ fn lower<'tcx>(
                             }
                             // `f32::to_int_unchecked` and `f64::to_int_unchecked`: the
                             // lowering asserts that the value is finite and its
-                            // truncation fits. A 128-bit target is rejected, as for `as`.
+                            // truncation fits.
                             ("float_to_int_unchecked", [x])
                                 if x.node.ty(&body.local_decls, tcx).is_floating_point()
-                                    && destination.ty(&body.local_decls, tcx).ty.is_integral()
-                                    && !matches!(
-                                        destination.ty(&body.local_decls, tcx).ty.kind(),
-                                        ty::Int(ty::IntTy::I128) | ty::Uint(ty::UintTy::U128)
-                                    ) =>
+                                    && destination.ty(&body.local_decls, tcx).ty.is_integral() =>
                             {
                                 (Op::FloatToIntUnchecked, ctx.operand(&x.node)?, unit)
                             }
@@ -4919,7 +4930,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];

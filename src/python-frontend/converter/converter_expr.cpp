@@ -2367,8 +2367,18 @@ void python_converter::reject_scalar_subscript(
   // type" error far from the actual mistake (e.g. when the user expects
   // a tuple from a Counter.most_common() result and chains a second
   // subscript onto an int).
-  if (
-    array_type.is_array() || array_type.is_pointer() || array_type.is_struct())
+  if (array_type.is_struct())
+  {
+    // A tuple with a bool member read from a list at a variable index keeps
+    // the literal-derived layout, which no tuple lowering accepts (#12446).
+    const struct_typet &st = to_struct_type(array_type);
+    if (st.tag().empty() && st.get_component("element_0").is_not_nil())
+      throw std::runtime_error(
+        "unsupported: a tuple with a bool member read from a list at a "
+        "variable index cannot be subscripted");
+    return;
+  }
+  if (array_type.is_array() || array_type.is_pointer())
     return;
   const type2tc array_type2 = migrate_type(array_type);
   if (
