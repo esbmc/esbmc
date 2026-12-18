@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13487,6 +13487,163 @@ against 268 and 266 s, so the extra field costs nothing visible (unlike
 iterators, iterators from `insert`/`erase` returns (they pass through `+`).
 Next run: WI-4 or WI-6.
 
+### M9 (WI-5, twenty-sixth step) — 2026-12-17, `std::string` had no `rbegin` or `rend`
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`189d366f7`. `s.rbegin()` and `s.rend()` were a compile error ("no member named
+'rbegin'"), so a reverse walk over a string could not be verified at all.
+`basic_string` now declares `reverse_iterator` as `std::reverse_iterator<iterator>`
+with `rbegin()` and `rend()`, so a dereference goes through the checked
+`iterator` of the twenty-fourth step. Regression tests:
+`reverse_iterator_live` (a reverse loop, `*rbegin()`, `*(rend() - 1)`, an empty
+string) passes; `reverse_iterator_{rend,clear}_deref_fail` report
+`Dereference of an invalid string iterator`. Before the change all three fail
+to compile. `ctest -R esbmc-cpp/string`: all pass; no timing taken. Not done:
+`const_reverse_iterator`, `crbegin`/`crend`, `cbegin`/`cend` (the string has no
+`const_iterator` returning member), Bitwuzla, SV-COMP. Next run: WI-4 or WI-6.
+
+### M9 (WI-5, twenty-fifth step) — 2026-12-17, a dereference outside a `std::string_view` was not checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`ac14e8164`. `basic_string_view::iterator` was `const CharT *`, so `*sv.end()`
+and `*sv.substr(0, 2).end()` verified when the address stayed inside the viewed
+object, although each is undefined behaviour. The iterator is now
+`__sv_iterator`, which carries the bounds of the view it came from; `operator*`,
+`operator->` and `operator[]` assert `first <= p < last`
+("Dereference of an invalid string_view iterator"). It converts implicitly to
+`const CharT *`, so code that treats it as a pointer, as libstdc++ allows,
+still compiles. Regression tests: `string_view_iterator_{end,substr}_deref_fail`
+report `VERIFICATION SUCCESSFUL` on master and `FAILED` with the change;
+`string_view_iterator_live` (a loop over a `substr`, `end() - 1`, `[]`, the
+difference of two iterators, the pointer conversion) passes both ways. `ctest -R`
+over the tests whose source names `string_view` and over `esbmc-cpp/string/`
+(299 tests, on a build of `ac14e8164` plus the change): all pass but `github_8698_string_view_uncaught_fail`, which fails
+the same way on master (its regex expects `class std::out_of_range`, this build
+prints `std::out_of_range`). Not done: Bitwuzla, SV-COMP, reverse iterators
+(`basic_string_view` has no `rbegin`), a timing comparison. Next run: WI-4 or
+WI-6.
+
+### M9 (WI-5, twenty-eighth step) — 2026-12-18, a dereference outside a `std::flat_set` was not checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`2950cc22f`. `flat_set::iterator` was `KeyContainer::const_iterator`, a pointer
+for `vector`, so `*s.end()` after an `insert` and `*it` after `clear()` verified
+whenever the vector's capacity still held the old key (the seventeenth step's
+limit, reached through a model that did not need it). The iterator is now
+`__flat_set_iterator`, which holds the container and an index and asserts
+`0 <= i < size()` at `operator*`, `->` and `[]` ("Dereference of an invalid
+flat_set iterator"). Regression tests:
+`esbmc-cpp/cpp/flat_set_iterator_{end_deref,cleared}_fail` report
+`VERIFICATION SUCCESSFUL` on master and `FAILED` with the change;
+`flat_set_iterator_live` (a loop, `end() - 1`, `[]`, the difference of two
+iterators, `lower_bound`, `upper_bound`, `find`) passes both ways. `ctest -R
+'flat_set|github_7797_flat_eq'` (7 tests): all pass. `github_7797_flat_eq`
+(`--unwind 6`, one run each) went from 5.2 s to 9.2 s. `github_7797_flat_map{,_fail,_update}`
+do not finish in 250 s on master or with the change (the solve, not symex), so
+they were not compared. Not done: Bitwuzla, SV-COMP, `flat_map` (its iterator
+already checks the index), `erase(iterator)` (not modelled). Next run: WI-4 or
+WI-6.
+
+### M9 (WI-5, twenty-seventh step) — 2026-12-18, `std::array` had no `rbegin` or `rend`
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`0b60199a9`. `array::begin()` and `end()` return pointers into `elems`, so
+`*a.end()` and `a[3]` already report `dereference failure: Access to object out
+of bounds`; no iterator class is needed. The reverse members were under `#if 0`
+in `src/cpp/library/array` (they called `std::make_reverse_iterator`, which the
+model lacks), so `a.rbegin()`, `rend()`, `crbegin()` and `crend()` were a
+compile error ("no member named 'rend'"). They are enabled and build the
+`std::reverse_iterator` directly, as `basic_string` does. Regression tests:
+`esbmc-cpp11/array/reverse_live` (forward and reverse loops, const array,
+`rend() - 1`) passes; `reverse_rend_deref_fail` and `reverse_index_fail` report
+`VERIFICATION FAILED`. With the library as on master the three fail (parse
+error); with the change all pass. `ctest -R` over the 32 tests whose source
+names `std::array` plus `esbmc-cpp11/array`, `esbmc-cpp11/cpp`, `esbmc-cpp17/cpp`
+and `esbmc-cpp20/cpp`: 190 of 190 pass. Not done: Bitwuzla, SV-COMP, a timing
+comparison, the container adapters (not probed). Next run: WI-4 or WI-6.
+
+### M9 (WI-5, twenty-sixth step) — 2026-12-18, a dereference outside a `std::span` was not checked
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`6fe266acc`. `span::iterator` was `T *`, so `*s.end()` and `*s.subspan(0, 2).end()`
+verified when the address stayed inside the underlying array, although each is
+undefined behaviour. The iterator is now `__span_iterator`, the shape of
+`__sv_iterator`: it carries the bounds of its span, `operator*`, `operator->`
+and `operator[]` assert `first <= p < last` ("Dereference of an invalid span
+iterator"), and it converts implicitly to `T *`. Regression tests:
+`esbmc-cpp20/cpp/span_iterator_{end,subspan}_deref_fail` report
+`VERIFICATION SUCCESSFUL` on master and `FAILED` with the change;
+`span_iterator_live` (a loop, `subspan`, `end() - 1`, `[]`, the difference of
+two iterators, the pointer conversion, a `span<const int>`) passes both ways.
+`ctest -R 'span|string_view|cpp_version|3387|4270'` (115 tests): all pass.
+Not done: Bitwuzla, SV-COMP, a timing comparison, `std::array` and the
+container adapters (not probed). Next run: WI-4 or WI-6.
+
+### M9 (WI-6, fifth step) — 2026-12-18, `gcse` under the equivalence check: the time is the main solve
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `6fe266acc`. The fourth step left
+`gcse` (and 13 more tests) over the 900 s cap without saying whether the check
+or the solver is slow. Each `dec_solve` of the checker was timed with a
+temporary log (not kept). `esbmc --gcse main.c`: symex and encoding end within
+seconds ("Encoding to solver time: 0.05 s"), the checker has answered fewer
+than 1,000 queries, 500 of them in 0.04 s of solver time, and none took 0.3 s.
+Then "Solving with solver Z3" runs past 590 s without a verdict. With
+`--no-simplify`, which makes no checker query, it is still running at 60 s. So
+the cost is the verification condition's own solve, which the check neither
+adds to nor changes (it only observes rewrites); `gcse` is a THOROUGH test and
+may take this long on this build without the check. The other 13 were not
+timed, so the same may or may not hold for them.
+
+Not done: a master build without the check to put a number on `gcse`'s solve
+(the run stopped at the 590 s I allowed), the other 13 tests, Bitwuzla,
+SV-COMP, the `slice` and `interval-guard` parity jobs. For the weekly job the
+consequence is a budget one: exclude or lengthen the cap for solve-bound tests
+rather than touch the checker. Next run: time one of the other 13 (for example
+`loop_unroll_incr_true`) the same way, else WI-4 or WI-6's slicer half.
+
+### M9 (WI-6, sixth step) — 2026-12-18, the 14 tests over the cap: the check is slow on none of them
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`c4b004a70`. Two builds of the same tree, one with
+`-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On` and one without. The fourth step
+listed 14 tests over the 900 s cap. `ctest -R` on 11 of them with the cap set to
+240 s (`gcse` was timed in the fifth step; `github_9785_int_base_stores_fail`
+was not run on its own), check build:
+
+- `loop_unroll_incr_true`, `loop_unroll_incr_02_true` and
+  `loop_unroll_kind_true` pass in 1.8 to 1.9 s each (8,517 rewrites proved, 501
+  declined for the first). They do not reproduce the cap.
+- `github_302`, `github_306`, `realloc20` and `github_9785_int_base_stores` stay
+  in "Solving with solver Z3" past 100 s with the check, and past 100 s without
+  it (`--no-simplify` for the first three, which makes no checker query;
+  `github_9785_int_base_stores` also with the check). Encoding takes 0.006 to
+  0.09 s. `github_10774_symbolic_fixedbv` with `--no-simplify` is also past 100 s
+  in the solve.
+- `builtin_overflow_generic` takes 1.2 s with `--no-simplify` and passed the 240 s
+  cap with the check, so it looked like the check's cost. It is not. Logging
+  each query before its `dec_solve` (not kept) showed the last checker query is
+  a trivial `if`-of-constants fold, and gdb on the stalled process puts it in
+  `Z3_solver_check` from `bmct::run_decision_procedure`, the run's own solve.
+  The build without the check also passes 120 s on it twice. `--smt-formula-only`
+  gives a 12 KB file that standalone `z3` refutes in 0.1 s, so the in-process
+  Z3 tactic path is what stalls on the simplified formula.
+- `github_2513` (k-induction) hit the cap and was not separated.
+
+So no test of the 14 that was separated is slow because of the check; three do
+not reproduce, and the solve dominates the rest. The weekly job's budget
+problem is solve-bound tests, as the fifth step said. `builtin_overflow_generic`
+is a separate finding: with Z3 only it does not finish in 120 s on a build with
+no check, although its formula is easy for standalone `z3`. Not isolated: which
+Z3 option or encoding difference makes the API path slow; Bitwuzla (its default
+in CI) was not run.
+
+Not done: `github_2513` and `github_9785_int_base_stores_fail` separated,
+`builtin_overflow_generic` under Bitwuzla and its in-process cause, the
+`floats` labels, SV-COMP, the `slice` and `interval-guard` parity jobs. Next
+run: `builtin_overflow_generic` against Bitwuzla and the tactic path, else WI-4
+or WI-6's slicer half.
+
 ### M9 (WI-6, second step) — 2026-12-16, what the weekly CI runs say about the equivalence check and the oracles
 
 Read from the run logs of `ci-weekly.yml` through the REST API; nothing was
@@ -13811,6 +13968,73 @@ program; `cxx14_braced_temporary_ref_fail` asserts `live == 2` after the first
 declaration and is FAILED. With no engine change there is no mutation to show.
 `ctest -R 'cxx14_braced_temporary_ref|cxx14_elided|braced_list'`: 20 of 20 pass
 under Z3. Not done: Bitwuzla, SV-COMP.
+
+### M9 (WI-6, third step) — 2026-12-17, the `array_loop_summary` tests: one query, a lambda read past its extent
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only, Ubuntu 24.04, LLVM 18, 4 cores, master `10021222c`. The 2026-12-16 entry
+left the twelve tests that hit the 900 s cap in the weekly job without a cause.
+Without the check each takes 0.5 to 0.7 s on the same build. Under it
+`array_loop_summary_counter` (extent 100000) ran past 120 s; scaled down to
+extent 100 / 150 / 250 it takes 3.0 / 13 / 86 s (about cubic) while the check
+proves 47 rewrites. Timing every `check()` call showed one query is all of it
+(2.7 s of 2.7 s at 100, 12.9 s at 150), and it is the one the check reports as
+`differs`: `index(array_lambda(i, if(0 <= i < N, 3 * i, 0)), (int64)x)` against
+`if((int64)x < N, 3 * x, 0)`. The witness is `x = 1431656457`, outside the
+array: the solver leaves a lambda array unconstrained past its extent, and the
+simplifier reads the lambda's body there. That is not a wrong fold, because a
+read of a lambda array is covered by the bounds claims, and the check had no
+way to say so. **Fixed** in the checker, not the simplifier: `is_unstatable_shape`
+declines an `index` over an `array_lambda`, as it declines a float narrowing
+that is undefined out of range. A decline only drops a query; no verdict of
+ESBMC changes.
+
+| Measure (Z3, check build) | before | after |
+|---|---|---|
+| `array_loop_summary_counter`, extent 250 | 86 s, 1 violation | 0.5 s at extent 100000, 0 violations |
+| the 43 `array_loop_summary*` tests, one run each | 12 over the 900 s cap in CI | longest 3.1 s, 0 violations |
+| unit test `simplification_equivalence_test` | new case fails (reports `differs`) | 72 of 72 assertions pass |
+
+Not done: the check over the rest of the corpus (the job's later suites were
+never reached, so they may hold more shapes), Bitwuzla, SV-COMP, the `slice`
+and `interval-guard` parity jobs. Next run: the weekly job's later suites under
+the check, else WI-4 or WI-6's slicer half.
+
+### M9 (WI-6, fourth step) — 2026-12-17, the weekly job's later `esbmc` suites under the check: no violation, 14 tests over the cap
+
+Linux x86-64, Release with `-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On`, Z3 4.13.3
+only (no Bitwuzla, no Boolector), Ubuntu 24.04, LLVM 18, 4 cores, master
+`26fa9d429`. `ctest -I 223,4211 -L '^esbmc/$' -j4`, `ESBMC_REGRESS_TIMEOUT_MAX=900`:
+the 3,989 tests of the `esbmc` label after `array_loop_summary*`, which the weekly
+job never reached. 4,179 s; 3,961 pass or skip, 28 fail. **No test reports
+`simplifier changed the meaning of an expression`**, so no new unsound fold.
+
+The 28 failures, by cause:
+
+- 14 reach the 900 s cap, so the check is too slow on them, as it was on
+  `array_loop_summary` before the third step: `builtin_overflow_generic`,
+  `gcse`, `github_10774_symbolic_fixedbv`, `github_2513`, `github_302`,
+  `github_306`, `github_9785_int_base_stores{,_fail}`,
+  `loop_unroll_incr_02_true`, `loop_unroll_incr_true`, `loop_unroll_kind_true`,
+  `realloc20`. Their cause is not isolated and they were not run without the
+  check, so whether the check or the solver is slow is not known. In the weekly
+  job they would cost about 3.5 h at `-j2`, over its 210-minute budget on their
+  own.
+- 12 fail in under 0.1 s because the test names a solver this build lacks;
+  `github_8706` prints "The bitwuzla solver has not been built" and the rest
+  (`github_10913{,_two_inputs}`, `github_536_boolector`, `math_log-rec{1,2}`,
+  `overflow_10_fir`, `overflow_16_fir_new`, `tuple_const_array_*` x4) fail in the
+  same time. Only `github_8706` was read. `gcc_popcount_01` also fails in 0.07 s
+  and fails with a master binary (§15 M9, R159 run).
+- `github_11421_fail` (0.6 s) reports another claim first in the stop-at-first-
+  violation mode; the check proved 78 rewrites and declined 31, no violation.
+  `github_1172-3` (THOROUGH, `--fp2bv`) spends 72 s in the solver with 0.2 s of
+  encoding; its failure is the harness's budget, not the check.
+
+Not done: why the 14 are slow, a run without the check to separate the check's
+cost from the solver's, the later labels (`floats`, `floats-regression`),
+Bitwuzla, SV-COMP, the `slice` and `interval-guard` parity jobs. Next run: time
+one of the 14 (`gcse`) with the third step's per-`check()` timing, else WI-4.
 
 ## 16. Scale: the quadratic costs
 

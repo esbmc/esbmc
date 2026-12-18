@@ -135,6 +135,7 @@ public:
       note(inv, uset::any_escapes);
     for (const expr2tc &target : i.get_loop_assigns_targets())
       note(target, uset::any_escapes);
+    note(i.get_loop_decreases(), uset::any_escapes);
     if (is_nil_expr(i.code))
       return;
 

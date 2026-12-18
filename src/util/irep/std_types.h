@@ -128,11 +128,6 @@ public:
       return set("base_name", base_name);
     }
 
-    inline const irep_idt &get_access() const
-    {
-      return get("access");
-    }
-
     inline void set_access(const irep_idt &access)
     {
       return set("access", access);

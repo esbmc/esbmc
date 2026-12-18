@@ -400,6 +400,21 @@ exprt python_list::index(const exprt &array, const nlohmann::json &slice_node)
       converter_.reject_unsafe_numpy_string_slice(list_value_["value"]);
       return numpy_string_slice_copy(array, slice_node);
     }
+    // Only a name or a literal bound is converted here: converting a call
+    // twice would repeat its side effects.
+    for (const char *key : {"lower", "upper", "step"})
+    {
+      const nlohmann::json &bound = slice_node.value(key, nlohmann::json());
+      if (
+        bound.is_object() &&
+        (bound["_type"] == "Name" || bound["_type"] == "Constant"))
+        raise_on_float_index(
+          array,
+          converter_.get_expr(bound),
+          bound,
+          "slice indices must be integers or None or have an __index__ "
+          "method");
+    }
     return handle_range_slice(array, slice_node);
   }
   else
@@ -1007,17 +1022,19 @@ slice_step_info once_bound_slice_step(
 }
 
 // The char pointer __python_str_slice reads: a str pointer, or a str held in
-// an array whose step is only known at run time. nullopt otherwise.
+// an array whose step is only known at run time, or any array when the slice
+// counts code points. nullopt otherwise.
 std::optional<exprt> str_slice_model_operand(
   const exprt &array,
   const typet &type,
-  bool constant_step)
+  bool constant_step,
+  bool by_codepoint)
 {
   if (!type_utils::is_char_storage(type.subtype()))
     return std::nullopt;
   if (type.is_pointer())
     return array;
-  if (constant_step || !type.is_array())
+  if ((constant_step && !by_codepoint) || !type.is_array())
     return std::nullopt;
   return build_address_of(
     build_index(array, gen_zero(size_type()), type.subtype()));
@@ -1873,14 +1890,16 @@ exprt python_list::remove_function_calls_recursive(
   return res;
 }
 
-const symbolt &python_list::get_str_slice_sym()
+const symbolt &python_list::get_str_slice_sym(bool by_codepoint)
 {
-  const std::string id = "c:@F@__python_str_slice";
+  const std::string name =
+    by_codepoint ? "__python_str_slice_cp" : "__python_str_slice";
+  const std::string id = "c:@F@" + name;
   symbolt *sym = converter_.symbol_table().find_symbol(id);
   if (!sym)
   {
     symbolt new_symbol;
-    new_symbol.name = "__python_str_slice";
+    new_symbol.name = name;
     new_symbol.id = id;
     new_symbol.mode = "C";
     new_symbol.is_extern = true;
@@ -3727,11 +3746,12 @@ exprt python_list::handle_range_slice(
     // For pointer types (function parameters), delegate to __python_str_slice
     // which uses __ESBMC_alloca and survives function returns. It also takes a
     // step only known at run time.
+    const bool by_codepoint = converter_.has_non_ascii_str_literal();
     if (
-      std::optional<exprt> str =
-        str_slice_model_operand(array, resolved_array_type, step_info.literal))
+      std::optional<exprt> str = str_slice_model_operand(
+        array, resolved_array_type, step_info.literal, by_codepoint))
     {
-      const symbolt &slice_func_ref = get_str_slice_sym();
+      const symbolt &slice_func_ref = get_str_slice_sym(by_codepoint);
 
       // Extract start/end bounds from slice node
       auto get_bound_expr =
@@ -5042,7 +5062,7 @@ typet python_list::recorded_tuple_type_or(
   const auto &members = to_struct_type(recorded).components();
   const bool has_bool = std::any_of(
     members.begin(), members.end(), [](const struct_typet::componentt &c) {
-      return c.type().is_bool();
+      return is_bool_type(python_expr::scalar_probe_type(c.type()));
     });
   return has_bool ? fallback : recorded;
 }
@@ -5223,6 +5243,30 @@ exprt python_list::index_value(
   return converter_.unwrap_optional_if_needed(optional);
 }
 
+/// CPython raises TypeError for a float index or slice bound of a list or a
+/// str (#12349). numpy raises IndexError instead, so its arrays are left out.
+void python_list::raise_on_float_index(
+  const exprt &array,
+  const exprt &index,
+  const nlohmann::json &node,
+  const std::string &message)
+{
+  if (!index.type().is_floatbv() || !converter_.can_emit_operand_statement())
+    return;
+  const namespacet ns(converter_.symbol_table());
+  const typet &type = ns.follow(array.type());
+  const bool is_list =
+    type == ns.follow(converter_.get_type_handler().get_list_type());
+  const bool is_str = (type.is_array() || type.is_pointer()) &&
+                      type_utils::is_char_storage(type.subtype());
+  if (is_list || is_str)
+    converter_.emit_guarded_raise(
+      true_exprt(),
+      "TypeError",
+      message,
+      converter_.get_location_from_decl(node));
+}
+
 // A constant `xs * n` records every element. Past the recorded ones, `xs * n`
 // reads index 0, which misreads a mixed int/float repetition (open defect).
 // `xs + ys` records each operand's element, so it keeps the index (#10491).
@@ -5262,6 +5306,11 @@ exprt python_list::handle_index_access(
   }
 
   exprt pos_expr = index_value(converter_.get_expr(slice_node), slice_node);
+  raise_on_float_index(
+    array,
+    pos_expr,
+    slice_node,
+    "indices must be integers or slices, not float");
   size_t index = 0;
 
   // Validate index type

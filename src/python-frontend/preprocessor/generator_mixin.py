@@ -1126,7 +1126,7 @@ class GeneratorMixin:
         if isinstance(stmt, ast.While):
             guard = ast.If(
                 test=ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(stmt.test)),
-                body=[self._make_stop_iteration_raise(stmt)],
+                body=[self._build_stop_iteration_raise(stmt)],
                 orelse=[],
             )
             self.ensure_all_locations(guard, stmt)
@@ -1226,20 +1226,6 @@ class GeneratorMixin:
             i += 1
         return outer_init, yields
 
-    def _make_stop_iteration_raise(self, template_node):
-        """Build `raise StopIteration('StopIteration')` AST node."""
-        raise_node = ast.Raise(
-            exc=ast.Call(
-                func=ast.Name(id="StopIteration", ctx=ast.Load()),
-                args=[ast.Constant(value="StopIteration")],
-                keywords=[],
-            ),
-            cause=None,
-        )
-        ast.copy_location(raise_node, template_node)
-        ast.fix_missing_locations(raise_node)
-        return raise_node
-
     def _resolve_next_yield(self, gen_var, func_name):
         """Look up the next yield to inline for ``gen_var``.
 
@@ -1277,7 +1263,7 @@ class GeneratorMixin:
         if entry is None:
             return None
         if entry == "stop":
-            return [self._make_stop_iteration_raise(template_node)]
+            return [self._build_stop_iteration_raise(template_node)]
 
         pre_stmts, yield_val, post_stmts, _ = entry
 
@@ -1674,13 +1660,13 @@ class GeneratorMixin:
         return key_kw
 
     def _key_indexes_element(self, key_value):
-        """True when applying ``key_value`` subscripts the element it is given.
+        """True when applying ``key_value`` indexes the element it is given.
 
         A key bound by assignment rather than by a def reads as not indexing,
         so such a call is still lowered to a scan.
         """
         if isinstance(key_value, ast.Lambda):
-            return self.subscripts_name(key_value.body, key_value.args.args[0].arg)
+            return self.indexes_name(key_value.body, key_value.args.args[0].arg)
         return isinstance(key_value, ast.Name) and key_value.id in self._param_subscripting_funcs
 
     def _is_scan_supported(self, iterable_expr, key_value):
@@ -1689,7 +1675,8 @@ class GeneratorMixin:
         The scan copies the iterable with a full slice and applies the key to
         each element, and two shapes exceed what the frontend models: copying a
         dict view does not terminate at the default unwind, and an element the
-        key subscripts raises a spurious IndexError. Declining leaves
+        key indexes raises a spurious IndexError. A key reading a dict entry
+        by a string constant is scanned. Declining leaves
         reject_unfoldable_key to report the unsupported key, which beats a hang
         or a wrong verdict.
         """

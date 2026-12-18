@@ -838,6 +838,9 @@ std::string python_annotation<Json>::fixed_element_type(
 inline std::string
 subscript_result_type(const std::string &container, bool is_slice)
 {
+  // Indexing or slicing a str yields a str.
+  if (container == "str")
+    return "str";
   // The trailing ']' is redundant against every current producer, and is
   // kept only to hold the invariant the substr calls rely on.
   if (container.size() < 6 || container.back() != ']')
@@ -3479,6 +3482,13 @@ std::string python_annotation<Json>::get_type_from_rhs_variable(
     rhs_node["annotation"].value("_type", "") == "Subscript" &&
     rhs_node["annotation"]["value"].value("id", "") == "list")
     return "list";
+
+  // A dict[K, V] alias keeps the value type, or `o = d; o[k]` reads an Any.
+  if (
+    rhs_node.contains("annotation") && rhs_node["annotation"].is_object() &&
+    rhs_node["annotation"].value("_type", "") == "Subscript" &&
+    rhs_node["annotation"]["value"].value("id", "") == "dict")
+    return subscript_annotation_type(rhs_node["annotation"]);
 
   return "Any"; // Default for cases where annotation is missing or null
 }

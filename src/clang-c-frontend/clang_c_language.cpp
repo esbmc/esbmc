@@ -973,6 +973,12 @@ _Bool __ESBMC_exists(void*, _Bool);
  */
 void __ESBMC_loop_invariant(_Bool);
 
+/* __ESBMC_loop_decreases(e): a variant of the loop that follows. Under
+ * --loop-invariant-check every iteration must start with e >= 0 (for a
+ * signed e) and end with e smaller.
+ */
+void __ESBMC_loop_decreases(long long);
+
 // Violation-witness: seg_idx identifies the segment; constraint is the assumption.
 void __ESBMC_witness_assume(int, _Bool);
 
