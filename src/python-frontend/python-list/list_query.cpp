@@ -1018,7 +1018,9 @@ exprt python_list::contains(const exprt &item, const exprt &list)
       // An Any item holds an int as a pointer value, which the model would
       // compare under the hash of void*. Read it as the int element type.
       const typet uniform_elem = elem_types().uniform_element_type(list_name);
-      if (!item_by_value && type_utils::is_integer_type(uniform_elem))
+      if (
+        !item_by_value &&
+        is_bv_type(python_expr::scalar_probe_type(uniform_elem)))
       {
         const typecast_exprt int_value(item_sym, uniform_elem);
         symbolt &int_item = converter_.create_tmp_symbol(

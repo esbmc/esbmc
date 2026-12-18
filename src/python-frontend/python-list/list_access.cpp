@@ -5047,7 +5047,7 @@ typet python_list::recorded_tuple_type_or(
   const auto &members = to_struct_type(recorded).components();
   const bool has_bool = std::any_of(
     members.begin(), members.end(), [](const struct_typet::componentt &c) {
-      return c.type().is_bool();
+      return is_bool_type(python_expr::scalar_probe_type(c.type()));
     });
   return has_bool ? fallback : recorded;
 }
