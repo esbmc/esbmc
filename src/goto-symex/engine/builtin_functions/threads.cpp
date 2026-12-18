@@ -75,6 +75,11 @@ void goto_symext::intrinsic_set_thread_data(
   const code_function_call2t &call,
   reachability_treet &art)
 {
+  // A thread --smt-thread-guard proved unreachable has a false guard, so the
+  // assignments that would make its thread id constant are skipped.
+  if (cur_state->guard.is_false())
+    return;
+
   statet &state = art.get_cur_state().get_active_state();
   expr2tc threadid = call.operands[0];
   expr2tc startdata = call.operands[1];
@@ -117,6 +122,9 @@ void goto_symext::intrinsic_get_thread_data(
   const code_function_call2t &call,
   reachability_treet &art)
 {
+  if (cur_state->guard.is_false())
+    return;
+
   statet &state = art.get_cur_state().get_active_state();
   expr2tc threadid = call.operands[0];
 
