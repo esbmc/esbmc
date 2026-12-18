@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-18, WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-18, WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13580,6 +13580,48 @@ SV-COMP, the `slice` and `interval-guard` parity jobs. For the weekly job the
 consequence is a budget one: exclude or lengthen the cap for solve-bound tests
 rather than touch the checker. Next run: time one of the other 13 (for example
 `loop_unroll_incr_true`) the same way, else WI-4 or WI-6's slicer half.
+
+### M9 (WI-6, sixth step) — 2026-12-18, the 14 tests over the cap: the check is slow on none of them
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, master
+`c4b004a70`. Two builds of the same tree, one with
+`-DENABLE_SIMPLIFIER_EQUIVALENCE_CHECK=On` and one without. The fourth step
+listed 14 tests over the 900 s cap. `ctest -R` on 11 of them with the cap set to
+240 s (`gcse` was timed in the fifth step; `github_9785_int_base_stores_fail`
+was not run on its own), check build:
+
+- `loop_unroll_incr_true`, `loop_unroll_incr_02_true` and
+  `loop_unroll_kind_true` pass in 1.8 to 1.9 s each (8,517 rewrites proved, 501
+  declined for the first). They do not reproduce the cap.
+- `github_302`, `github_306`, `realloc20` and `github_9785_int_base_stores` stay
+  in "Solving with solver Z3" past 100 s with the check, and past 100 s without
+  it (`--no-simplify` for the first three, which makes no checker query;
+  `github_9785_int_base_stores` also with the check). Encoding takes 0.006 to
+  0.09 s. `github_10774_symbolic_fixedbv` with `--no-simplify` is also past 100 s
+  in the solve.
+- `builtin_overflow_generic` takes 1.2 s with `--no-simplify` and passed the 240 s
+  cap with the check, so it looked like the check's cost. It is not. Logging
+  each query before its `dec_solve` (not kept) showed the last checker query is
+  a trivial `if`-of-constants fold, and gdb on the stalled process puts it in
+  `Z3_solver_check` from `bmct::run_decision_procedure`, the run's own solve.
+  The build without the check also passes 120 s on it twice. `--smt-formula-only`
+  gives a 12 KB file that standalone `z3` refutes in 0.1 s, so the in-process
+  Z3 tactic path is what stalls on the simplified formula.
+- `github_2513` (k-induction) hit the cap and was not separated.
+
+So no test of the 14 that was separated is slow because of the check; three do
+not reproduce, and the solve dominates the rest. The weekly job's budget
+problem is solve-bound tests, as the fifth step said. `builtin_overflow_generic`
+is a separate finding: with Z3 only it does not finish in 120 s on a build with
+no check, although its formula is easy for standalone `z3`. Not isolated: which
+Z3 option or encoding difference makes the API path slow; Bitwuzla (its default
+in CI) was not run.
+
+Not done: `github_2513` and `github_9785_int_base_stores_fail` separated,
+`builtin_overflow_generic` under Bitwuzla and its in-process cause, the
+`floats` labels, SV-COMP, the `slice` and `interval-guard` parity jobs. Next
+run: `builtin_overflow_generic` against Bitwuzla and the tactic path, else WI-4
+or WI-6's slicer half.
 
 ### M9 (WI-6, second step) — 2026-12-16, what the weekly CI runs say about the equivalence check and the oracles
 
