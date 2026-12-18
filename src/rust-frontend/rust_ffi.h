@@ -205,7 +205,8 @@ using rust_textt = rust_slicet<char>;
 // length; a slice has its element type in pointee; a tuple or struct has
 // fields; a fn pointer has its parameter types in fields and its result type
 // in pointee. An enum has its discriminant type as field 0 and the payload
-// struct of variant v as field v + 1, with one discriminant value per variant.
+// struct of variant v as field v + 1, with one discriminant per variant as two
+// words: bits 0 to 63, then bits 64 to 127.
 // Field and pointee indices refer to earlier entries of rust_mirt::types.
 struct rust_type_infot
 {

@@ -136,6 +136,7 @@ limitations.
 | `Vec::set_len` called from the crate's `unsafe` code | alloc's own body (`self.len = new_len`) preceded by its `assert_unsafe_precondition!` `new_len <= capacity()`, a `code_assert2t` in `precondition_check` | supported (this PR) | `unsafe_vec_set_len_*`, `unsupported_unsafe_vec_from_raw_parts` | elements between the old and new length are not checked for initialisation |
 | `compare_bytes` intrinsic (core's bytewise slice equality and `Ord::cmp` on `[u8]`: `Vec<u8> == Vec<u8>`, equality of slices of byte arrays) | one `u8` dereference loop: `result = 0`; for `i < count`, the first pair `left[i] != right[i]` sets `result = -1 or 1` (unsigned compare) and leaves the loop; `code_ifthenelse2t`, `code_goto2t`, `dereference2t` | supported (this PR) | `compare_bytes_{nested,vec_eq,cmp}_{pass,fail}` | each byte is read through a dereference symex checks, none when the count is zero (a dangling pointer is valid); only the sign of the result is meaningful (memcmp's magnitude is unspecified); needs `--incremental-bmc` when the length comes from a `Vec` |
 | lexicographic `<`, `<=`, `>`, `>=` of arrays, slices and `&str` | core's `chaining_*` bodies; a one-byte niche-tagged enum (`ControlFlow<bool>`) transmuted to `u8` is `Op::EnumBits` | supported | `array_lex_cmp_*`, `slice_lex_cmp_*`, `str_lex_cmp_*` | the byte of a niche variant is `niche_start + (index - niche_variants.start)`; any other enum transmute stays rejected |
+| enums whose discriminant values do not fit in 64 bits (`#[repr(i128)]`, `#[repr(u128)]`, `i128::MIN`, `u128::MAX`, `1 << 100`), their `as` casts, `match`, `==`, and `Option` of such an enum | the type table carries each discriminant as two 64-bit words (low, high), built into a 128-bit `constant_int2t` as the 128-bit scalar constants are, for variant literals, `Ordering` and single-variant layouts | supported (this PR) | `enum_wide_*` | before this, `u64::try_from(discr.val)` rejected the enum as `unsupported Rust local type`; dropping the high word reads SUCCESSFUL on `enum_wide_discriminant_fail` and `enum_wide_discriminant_unsigned_fail` (checked by mutation); `Option<Option<Unsigned>>` with a niche above `u64::MAX` stops at core's polymorphic recursion and `transmute::<Option<_>, u128>` stays rejected |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
 
 ## Kani suite
@@ -2915,3 +2916,51 @@ change and no shared-code change.
 - Limitations: a `ControlFlow` or `Option` of a payload other than `bool`/`u8`
   transmuted to a byte, and any wider niche encoding, is rejected as
   `unsupported Rust expression`.
+
+## Wide discriminants increment
+
+`TypeInfo::discriminants` held one `u64` per variant and `u64::try_from`
+rejected any enum whose discriminant needs more (`#[repr(i128)]` with
+`i128::MAX`, `#[repr(u128)]` with `1 << 100`, a niche at `u128::MAX`). It now
+holds two words per variant (bits 0-63, then 64-127); `rust_mir.cpp` passes
+both to `constant()`, which already builds a 128-bit `constant_int2t`
+from a high word. No FFI layout change, no irep2 change, no shared code.
+
+- Fixtures: `enum_wide_discriminant_{pass,fail,unsigned_fail}`,
+  `enum_wide_niche_fail`. 707/707 Rust fixtures pass under Z3; Bitwuzla could
+  not be built in this run (its CaDiCaL download is refused), so the Bitwuzla
+  column is not run.
+- GOTO (`enum_wide_discriminant_fail`, `--goto-functions-only`): `w` is
+  `tag-Wide { signed _ExtInt(128) discriminant; ... }` and the literal
+  `Wide::B` assigns `.discriminant=0x10000000000000000000000000` (2^100).
+- Native oracle: 4/4 agree (`enum_wide_discriminant_pass` 512 runs,
+  exhaustive; the three `_fail` fixtures panic at ESBMC's line with its
+  message). Kani 0.68.0: the two `Option` fixtures (`enum_wide_discriminant_pass`,
+  `enum_wide_niche_fail`) give no verdict, because Kani's compiler panics on
+  `Option<Signed>` (its own issue #5024, which `Enum/niche_start_u128`
+  regresses); `enum_wide_discriminant_fail` and `_unsigned_fail` agree (the
+  same check, line 12). 2 of 4 agree, 2 no verdict, 0 disagree.
+- Mutation (copy of `driver.rs`, rebuilt, restored): dropping the
+  `dyn_upcasts.push` fails the five fixtures that call through the upcast box.
+- Unit tests: 972/972 pass. Coverage unmeasured (no Rust-frontend C++ line
+  changed; `driver.rs` is not covered by gcov).
+
+Kani suite (`oracle/adapt_kani.py`, Kani `4343409`, 791 harnesses, 317
+dropped), Bitwuzla, 30 s, 4 at a time (one worker may have been killed by the
+memory limit; the diff against master is exactly one harness); master
+`9e034f0d3` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| verdict matches Kani | 209 (26.4%) | 210 (26.5%) |
+| verdict differs | 13 (1.6%) | 13 (1.6%) |
+| resource-limited | 9 (1.1%) | 9 (1.1%) |
+| rejected by the frontend | 127 (16.1%) | 126 (15.9%) |
+| rejected by rustc | 433 (54.7%) | 433 (54.7%) |
+
+Gain: `DynTrait/unsized_cast` (`check_box`). Still rejected, by first
+diagnostic kind (master, 127): `f32`/`f64` std methods 18, unsize coercions
+(tail-unsized structs, `*const dyn`, `Rc<dyn>`) 6, `fn` pointer comparison 2,
+`mem` calls 3, `u128` niche enums 3, the rest local types (`Box<dyn Any>`,
+`Box<dyn Debug>`, `dyn FnOnce`, coroutines, `Rc`, `RefCell`). Next candidates:
+`*const dyn Trait` (`FatPointers/trait2`, `trait3`), `Box<dyn FnOnce>`.
