@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: lo == a.wrapping_mul\(b\)
+^VERIFICATION FAILED$
