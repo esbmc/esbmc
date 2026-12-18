@@ -6934,3 +6934,18 @@ changes the GOTO output of 16 or more of those directories, but no existing verd
 GOTO diff and not by a test. `irep2_ldexp_bool_exp` does not reach the bool branch of `handle_ldexp`: a bool exponent is
 converted before the call, so that branch is not pinned either. Unit tests 1065/1065; 64 python math, division, casting and
 unary tests pass. Not run: Bitwuzla, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 212. Dynamic-type scalar tests read the IREP2 type (2026-12-18)
+
+`scalar_kind` and `dynamic_type_handler::module_name_payload` tested the legacy kind with `type_utils::is_integer_type`,
+`is_bool()` and `is_floatbv()`. They now probe `python_expr::scalar_probe_type` and test `is_int_or_bool_type`,
+`is_signedbv_type`, `is_unsignedbv_type` and `is_floatbv_type`, as entries 193 to 211 do. Same type ids, except that
+`migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of 1000 `regression/python` directories (every third one whose `main.py`
+has `class`, `__name__` or ` is `) is identical before and after, apart from timings, `__file__`, `unpack`, `compvar` and
+temporary paths. Making the `module_name_payload` test always reject fails `github_9348_module_name_float`. `scalar_kind` was
+pinned by no test: `irep2_scalar_kind_self_{int,float}{,_fail}` return `self.n` or a str from one method, and making the int
+arm or the float arm of `scalar_kind` never taken turns the matching success test into a false FAILED. The two other
+`type_utils::is_integer_type` uses in `python_list` and `builtins.cpp` are left for a later entry. Not run: Bitwuzla, the full
+python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
