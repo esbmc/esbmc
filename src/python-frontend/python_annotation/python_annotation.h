@@ -70,7 +70,8 @@ public:
 
   // Entry points exercised by callers outside python_annotation.h.
   bool preprocess_constructor_calls(Json &node);
-  void preprocess_method_calls(const Json &node);
+  void preprocess_method_calls(const Json &node, bool in_class = false);
+  bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
   void retype_methods_called_on_receivers();
