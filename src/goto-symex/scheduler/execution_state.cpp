@@ -1465,8 +1465,10 @@ void execution_statet::widen_pointer_value_set(const expr2tc &object)
     if (targets != pointers.targets.end())
       values.insert(
         values.end(), targets->second.begin(), targets->second.end());
-    // Every global is assigned at least its initialiser.
-    assert(!values.empty());
+    // A global has its initialiser; a heap object's pointer fields have no
+    // value until a write, which runs symex again if this read missed it.
+    if (values.empty())
+      continue;
 
     const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
     expr2tc lhs = sym;
@@ -1499,7 +1501,7 @@ static bool is_heap_symbol(const expr2tc &e)
 static bool is_heap_object(const expr2tc &e)
 {
   return is_heap_symbol(e) &&
-         (is_partial_order_type(e->type) || is_mutex_type(e->type));
+         (is_partial_order_global_type(e->type) || is_mutex_type(e->type));
 }
 
 /// A lock is named by its own object, which a lock through a pointer to it
@@ -1566,6 +1568,12 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     (is_pointer_type(target->type) && is_join_call(*cur_state->source.pc)))
     return;
 
+  // A call without a body may return an unknown pointer. A return from one
+  // with a body runs at its call, and the body's own writes were checked.
+  const bool checked =
+    cur_state->source.pc->is_assign() ||
+    (cur_state->call_stack.size() > 1 &&
+     cur_state->top().calling_location.pc == cur_state->source.pc);
   const expr2tc whole = symbol2tc(target->type, to_symbol2t(target).thename);
   for (const expr2tc &pointer : partial_order_pointers_in(whole))
   {
@@ -1578,7 +1586,7 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     {
       const bool unknown = is_unknown2t(object) || is_invalid2t(object);
       if (
-        (unknown && !cur_state->source.pc->is_assign()) ||
+        (unknown && !checked) ||
         !add_pointer_target(name, object, pointer->type))
       {
         log_error(
@@ -2120,6 +2128,11 @@ void execution_statet::claim_local_live(
     !is_foreign_shared_local(local))
     return;
   const symbol2t &sym = to_symbol2t(local);
+  // A __thread object lives as long as its thread, which the default mode
+  // does not check either.
+  const symbolt *symbol = ns.lookup(sym.thename);
+  if (symbol && symbol->is_thread_local)
+    return;
   const expr2tc live = fresh_shared_value(local_live_object(sym));
   target->event(
     cur_state->guard.as_expr(),

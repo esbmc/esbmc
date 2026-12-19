@@ -8,7 +8,7 @@ tree only. An unrecoverable compiler abort also terminates ESBMC.
 It handles `bool`, `()`, 8- to 128-bit integer locals with Rust's
 arithmetic panics, `f32` and `f64` (IEEE 754 arithmetic including `%` (fmod), comparisons and
 saturating `as` casts, and the exactly specified methods `abs`, `sqrt`,
-`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
+`mul_add`, `floor`, `ceil`, `trunc`, `round` and `copysign`, and `sin` and `cos` as a sound enclosure: NaN for a NaN or an infinity, exact at zero, otherwise any value in [-1, 1]), tuples, structs, enums, unions of integers, `()` and integer arrays, and fixed-size arrays of them (`==` on arrays of
 scalars), shared and
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration with `iter`, `iter_mut` and
@@ -22,7 +22,7 @@ reported with each placeholder as `{}`), and calls to free functions,
 lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
-(fn items coerced to `fn`, calls through them, fn items and pointers passed
+(fn items coerced to `fn`, `fn` pointer constants, calls through them, fn items and pointers passed
 as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local
@@ -43,7 +43,7 @@ calls,
 `str` range slicing, `str` comparison, closures coerced to `fn`, `fn`
 pointer comparisons, `dyn` of core traits other than `Fn`, `FnMut` and `FnOnce`, `Box<[T]>` other than from an array, iterating `Vec`s,
 elements with drop glue, other `Vec` methods, iterating
-slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg`, and other uses of
+slices of zero-sized types, comparing wide raw pointers, threads, `unsafe` code other than raw pointer dereferences and calls to `mem::zeroed` (of types whose all-zero pattern is valid), `NonZero::new_unchecked`, `hint::assert_unchecked`, `ptr::add`, `sub`, `offset`, `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from`, `read`, `write`, `copy_nonoverlapping`, `copy`, `copy_to`, `copy_from` and their `_nonoverlapping` forms, `write_bytes`, `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut`, `swap`, `replace`, `read_volatile`, `write_volatile`, `offset_from_unsigned`, `unchecked_shl`, `unchecked_shr`, `f32::to_int_unchecked` and `f64::to_int_unchecked` (targets of at most 64 bits) and the atomic types' `from_ptr` and `Vec::set_len` (in the crate), and the integer `unchecked_add`, `unchecked_sub`, `unchecked_mul` and `unchecked_neg`, and other uses of
 `fmt::Arguments` (`format!`, `write!`, user `Display` or `Debug` impls) are not supported. `COVERAGE.md`
 records the feature matrix and Kani results.
 

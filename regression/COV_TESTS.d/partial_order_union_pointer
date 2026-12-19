@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_union_pointer
+regression/esbmc-unix/partial_order_union_pointer_fail
+regression/esbmc-unix/partial_order_union_pointer_arms
+regression/esbmc-unix/partial_order_union_pointer_arms_fail
+regression/esbmc-unix/partial_order_race_union_pointer
+regression/esbmc-unix/partial_order_race_union_pointer_fail

@@ -5,5 +5,6 @@ fn inc(x: u8) -> u8 {
 const F: fn(u8) -> u8 = inc;
 
 fn main() {
-    assert!(F(1) == 2);
+    let x = esbmc::any_u8();
+    let _ = F(x);
 }

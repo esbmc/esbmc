@@ -6,7 +6,7 @@ SMT backend.
 **Verifier:** ESBMC itself (BMC + k-induction) on extracted kernels; Catch2
 property/differential tests on the real classes (`unit/goto-symex/`);
 whole-tool metamorphic oracles over `regression/`; sanitizers for the rest.
-**Status (2026-12-19, WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
+**Status (2026-12-19, WI-6: the qfbv tactic over 1,004 more esbmc/ tests, no new failure; WI-4: the memory wall is the encoder, not the solver; WI-6: the slice and interval-guard parity legs show no divergence over 600 tests; WI-6: builtin_overflow_generic's Z3 stall fixed by a qfbv branch; WI-5: container adapters already checked, tests pinned; WI-5: std::deque front() and back() on an empty deque checked; 2026-12-18, WI-5: std::flat_set iterators checked; WI-6: the 14 over-cap tests are solve-bound, the check is slow on none; WI-6: gcse's time is the main solve, not the check; WI-5: std::span iterators checked; 2026-12-17, WI-5: std::string reverse iterators added and checked; WI-6: the array_loop_summary tests no longer exhaust the equivalence check's budget; WI-5: std::string_view iterators checked; 2026-12-16, R159 fixed: fixedbv narrowing fold, found in the weekly equivalence log; WI-6: weekly CI results recorded; WI-5: std::string iterators checked; WI-6: E2 partly present, scoped; WI-5: rehash and reserve added to every unordered_* model; WI-5: std::string iterator misuse is unchecked, probed; WI-5: const and reverse iterators after clear() already checked, tests pinned; 2026-12-15, WI-5: set/map clear() already checked, tests pinned; WI-5: std::vector iterator cost isolated, not kept; WI-5: unordered_* iterator use after clear() checked, WI-5: std::vector iterator class tried, not kept; WI-5: std::vector probed, no model change; 2026-12-14, WI-5: std::deque iterators checked, WI-5: std::forward_list iterators checked, WI-5: std::list iterators checked, WI-5: std::multimap reverse iterators checked, WI-5: std::map reverse iterators checked, WI-5: std::multiset reverse iterators checked; 2026-12-13, WI-5: std::set reverse iterators checked, WI-5: std::multimap iterator use after erase checked, WI-5: std::multiset iterator use after erase checked, WI-5: std::map const_iterator use after erase checked, WI-5: std::set const_iterator use after erase checked, WI-5: std::map iterator use after erase checked, WI-5: std::set iterator use after erase checked, WI-4 vacuous verdicts explained, WI-5: unordered_multimap and unordered_multiset erased-iterator tests added; WI-5: unordered_set iterator use after erase checked; 2026-12-12, WI-5 first step: unordered_map iterator use after erase checked, WI-4 string-pool wall measured, Q6 layout network measured and not kept, Q6 layout deferral measured and not kept, R158 fixed: init-list element copies; Q6 offset bounded by the path guard; Q6 layout ablation re-measured, pointer-sum offset check witnessed, Q6 address-of-element fold; 2026-12-11, Q6 pointer-sum offset check mutation-probed, Q5 item 2 baseline re-measured, Q6 #11874 merged, Q5 item 2's call-site constraints recorded; residuals of R60, R70, R75 re-probed and closed; Q6 pointer sum read as an address; Q5 record sizes looked up by node; R157 fixed, Q6 subtracted offset folded, its lower bound added, Q5 read memoised; body last revised 2026-10-01, `791ed8d1b8`):** **M0–M9 closed** as milestones (§10).
 "§15 M9 (…)" has since become the running defect log: every soundness fix adds
 a §9.2 row and a §15 entry under that heading, and the register now runs to
 R75. §6.4 records the tier-ordering rule M1 produced. Except where §15 records a discharged
@@ -13818,6 +13818,32 @@ a one-character string, and the pool shrunk. No source changed. Not done:
 Bitwuzla, peak RSS, a smaller `MAX_CHUNKS`-sized `chunk_t` to cut the 29k
 assignments, a driver that avoids `delete_deep`, SV-COMP.
 
+### M9 (WI-4, peak memory) — 2026-12-19, the `irep_idt` driver dies in encoding, not in the solver
+
+Linux x86-64, Release, Z3 4.13.3 only, Ubuntu 24.04, LLVM 18, 4 cores, 15 GB,
+master `fcd76e0a4`. Driver of 2026-12-13 (`irep_idt a("x"), b("x");
+__ESBMC_assert(a == b, ...)` with `string_pool.cpp` included), shadow
+`string_pool.h` with `MAX_CHUNKS` = 16, `--std c++23 --z3 --no-unwinding-assertions`,
+`-I` paths of §13. Peak RSS is `ru_maxrss` of the child (there is no
+`/usr/bin/time` in the image).
+
+The 2026-12-13 entry said the solver phase was the wall and left peak RSS
+open. `--unwind 3`: symex completes with 53,658 VCCs, 272 remain after
+simplification and the slicer leaves 1,084 assignments. "Encoding to solver
+time" is 54.6 s, and the run is killed at 13.6 GB (the limit of this
+container) 40 s after "Solving with solver Z3", 95 s in all. `--unwind 2`:
+52,565 VCCs, 192 remaining, 760 assignments, encoding 55.0 s, killed at 13.6
+GB. With `--no-slice` (`--unwind 3`, 28,452 assignments) encoding takes 174.4 s
+and the run is killed again. So the wall is the size of the formula the
+encoder builds from fewer than 1,100 assignments, and it is the same at
+`--unwind` 2 and 3, so it does not come from the loop bound. Which assignment
+makes it is not known.
+
+Not done: a profile of the encoder on this driver (which type, array or
+`chunk_t` member, is encoded), peak RSS under a limit large enough to finish,
+Bitwuzla, SV-COMP. No source changed. Next run: WI-4's encoder profile, or WI-6's
+slicer half once #12512 is in.
+
 ### M9 (WI-5, eleventh step) — 2026-12-14, a dereference of an erased `std::multiset` reverse iterator was not checked
 
 Linux x86-64, Release, Z3, Ubuntu 24.04, LLVM 18, 4 cores, master `f4abfedf7`.
@@ -14117,7 +14143,32 @@ unsound fold.
 Not done: `nn-log_3_unsafe` to a verdict, Bitwuzla, SV-COMP, the `slice` and
 `interval-guard` parity jobs. Next run: WI-4 or the parity jobs.
 
-### M9 (WI-6, ninth step) — 2026-12-19, the `qfbv` tactic over the rest of `esbmc/`: no new failure
+### M9 (WI-6, ninth step) — 2026-12-19, the `slice` and `interval-guard` parity jobs: no divergence in the first 600 tests
+
+Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla), Ubuntu 24.04, LLVM 18, 4
+cores, master `5e0c30363`. The two weekly legs of `aux-symex-oracles.yml` that
+earlier steps left undone, run as the workflow runs them (`oracle_flag_parity.py
+--suite regression/esbmc --timeout 30 --jobs 4`, no baseline) but with `--limit
+600`, the first 600 of the 3,877 CORE tests: the full sweep reads about 100 tests
+per 80 s here and does not fit the 10-minute cap.
+
+| Leg | Flags | Agreed | Diverged | Skipped | Timed out on both |
+|---|---|---|---|---|---|
+| slice | `--b=--no-slice` | 575 | 0 | 120 | `builtin_overflow_generic` |
+| interval-guard | `--b=--no-interval-symex-guard` | 581 | 0 | 0 | `builtin_overflow_generic` |
+
+The slice leg skips 120 tests whose `test.desc` already names `--no-slice`. It
+reports 20 tests with no verdict on either leg (the CWE and option-error tests)
+and four `array_loop_summary_*_fail` tests that finish as FAILED by default and
+time out under `--no-slice`; the budget cuts the second run, so these are not
+divergences. `builtin_overflow_generic` times out on both legs of both sweeps
+because this tree has no #12502.
+
+Not done: tests 601 to 3,877 of either leg, Bitwuzla, SV-COMP. Next run: WI-4,
+or the same two legs over the next 600 tests (the script has no offset; add one
+first).
+
+### M9 (WI-6, tenth step) — 2026-12-19, the `qfbv` tactic over the rest of `esbmc/`: no new failure
 
 Linux x86-64, Release, Z3 4.13.3 only (no Bitwuzla, no Boolector), Ubuntu 24.04,
 LLVM 18, 4 cores, master `949e5008d`. The seventh step ran 1,660 of the 4,251
