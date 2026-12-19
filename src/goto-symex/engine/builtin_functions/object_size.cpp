@@ -279,8 +279,6 @@ void goto_symext::intrinsic_get_object_size(
   {
     dereference(ret_ref, dereferencet::READ);
     symex_assign(
-      code_assign2tc(ret_ref, typecast2tc(ret_ref->type, obj_size)),
-      false,
-      cur_state->guard);
+      code_assign2tc(ret_ref, typecast2tc(ret_ref->type, obj_size)));
   }
 }
