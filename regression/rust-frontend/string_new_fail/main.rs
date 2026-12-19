@@ -1,4 +1,4 @@
 fn main() {
     let s = String::new();
-    assert!(s.is_empty());
+    assert!(s.len() == 1);
 }
