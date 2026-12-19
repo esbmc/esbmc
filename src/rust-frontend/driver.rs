@@ -3917,6 +3917,8 @@ fn lower<'tcx>(
                             | "write_volatile"
                             | "offset_from_unsigned"
                             | "from_ptr"
+                            | "from_u32_unchecked"
+                            | "from_size_align_unchecked"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     && !(tcx.item_name(id).as_str() == "drop_in_place"
                         && tcx.crate_name(id.krate).as_str() == "core"
