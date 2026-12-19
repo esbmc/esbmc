@@ -1497,10 +1497,18 @@ static bool is_heap_object(const expr2tc &e)
          (is_partial_order_type(e->type) || is_mutex_type(e->type));
 }
 
+/// A lock is named by its own object, which a lock through a pointer to it
+/// resolves, so a global one records no event of its own.
+static bool is_global_lock(const expr2tc &e, const namespacet &ns)
+{
+  return is_symbol2t(e) && is_pthread_sync_type(e->type) &&
+         is_partial_order_global(ns, to_symbol2t(e).thename);
+}
+
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
 /// if \p object is not unknown, invalid, null, part of a shared global, a heap
-/// object, a string literal or a function. The scope check admits only user
-/// functions.
+/// object, a global lock, a string literal or a function. The scope check
+/// admits only user functions.
 /// Dereference turns an unknown or invalid entry into an invalid object, never
 /// a shared one; an extern pointer with no definition, as glibc's `stdin` is
 /// once its declaration conflicts with the operational model's, holds one.
@@ -1518,7 +1526,8 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   // A string literal is read-only, so every thread sees the same characters.
   const bool literal = is_constant_string2t(d.object);
   if (
-    !literal && !is_partial_order_event_symbol(d.object, ns, {}) &&
+    !literal && !is_global_lock(d.object, ns) &&
+    !is_partial_order_event_symbol(d.object, ns, {}) &&
     !is_heap_object(d.object) &&
     !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();
@@ -1547,7 +1556,6 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     (is_pointer_type(target->type) && is_join_call(*cur_state->source.pc)))
     return;
 
-  auto &pointers = art1->partial_order_pointers;
   const expr2tc whole = symbol2tc(target->type, to_symbol2t(target).thename);
   for (const expr2tc &pointer : partial_order_pointers_in(whole))
   {
@@ -1556,13 +1564,12 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     cur_state->top().level1.rename(ptr);
     value_setst::valuest objects;
     cur_state->value_set.get_value_set(ptr, objects);
-    std::set<expr2tc> &targets = pointers.targets[name];
     for (const expr2tc &object : objects)
     {
-      const expr2tc value = pointer_to(object, ns, pointer->type);
+      const bool unknown = is_unknown2t(object) || is_invalid2t(object);
       if (
-        is_nil_expr(value) ||
-        (is_unknown2t(value) && !cur_state->source.pc->is_assign()))
+        (unknown && !cur_state->source.pc->is_assign()) ||
+        !add_pointer_target(name, object, pointer->type))
       {
         log_error(
           "--partial-order does not support a global pointer assigned other "
@@ -1570,15 +1577,33 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
           cur_state->source.pc->location.as_string());
         abort();
       }
-      if (targets.insert(value).second && pointers.read.count(name))
-        pointers.stale = true;
-      if (is_unknown2t(value))
-        continue;
-      const expr2tc &pointee = to_object_descriptor2t(object).object;
-      if (is_heap_object(pointee))
-        share_heap_object(to_symbol2t(pointee).thename);
     }
   }
+}
+
+bool execution_statet::add_pointer_target(
+  const irep_idt &name,
+  const expr2tc &object,
+  const type2tc &type)
+{
+  const expr2tc value = pointer_to(object, ns, type);
+  if (is_nil_expr(value))
+    return false;
+  add_target(name, value);
+  if (!is_unknown2t(value))
+  {
+    const expr2tc &pointee = to_object_descriptor2t(object).object;
+    if (is_heap_object(pointee))
+      share_heap_object(to_symbol2t(pointee).thename);
+  }
+  return true;
+}
+
+void execution_statet::add_target(const irep_idt &name, const expr2tc &value)
+{
+  auto &pointers = art1->partial_order_pointers;
+  if (pointers.targets[name].insert(value).second && pointers.read.count(name))
+    pointers.stale = true;
 }
 
 void execution_statet::share_heap_object(const irep_idt &heap)
@@ -2297,6 +2322,21 @@ void execution_statet::record_end_value(const expr2tc &value)
   goto_symext::symex_assign(
     code_assign2tc(sym, typecast2tc(sym->type, value)), true);
   cur_state->top().level1.rename(sym);
+  value_setst::valuest objects;
+  cur_state->value_set.get_value_set(sym, objects);
+  for (const expr2tc &object : objects)
+    // An integer cast to a pointer has an unknown target, and the joiner
+    // reads it back as an integer.
+    if (
+      !is_unknown2t(object) && !is_invalid2t(object) &&
+      !add_pointer_target(to_symbol2t(sym).thename, object, sym->type))
+    {
+      log_error(
+        "--partial-order does not support a thread result that may point to "
+        "other than a global or a heap object yet, at {}",
+        cur_state->source.pc->location.as_string());
+      abort();
+    }
   cur_state->level2.get_ident_name(sym);
   target->event(
     cur_state->guard.as_expr(),
@@ -2314,6 +2354,14 @@ void execution_statet::join_result(const expr2tc &tid, const expr2tc &retval)
     target_ptr = to_typecast2t(target_ptr).from;
   if (is_constant(target_ptr))
     return;
+  // The scope check takes a global pointer's address only for a join.
+  const expr2tc stored = is_address_of2t(target_ptr)
+                           ? to_address_of2t(target_ptr).ptr_obj
+                           : expr2tc();
+  const bool shared_pointer = is_symbol2t(stored) &&
+                              is_pointer_type(stored->type) &&
+                              is_event_object(stored);
+  auto &pointers = art1->partial_order_pointers;
   expr2tc value;
   for (unsigned int k = 0; k < threads_state.size(); ++k)
   {
@@ -2326,7 +2374,20 @@ void execution_statet::join_result(const expr2tc &tid, const expr2tc &retval)
       equality2tc(tid, constant_int2tc(tid->type, BigInt(k)));
     guard2tc guard = cur_state->guard;
     guard.add(is_k);
-    const expr2tc read = fresh_shared_value(end_value_object(k));
+    // Symex runs this thread after its joiner, so a target its end value
+    // adds makes the pass stale.
+    const expr2tc end = end_value_object(k);
+    const irep_idt &name = to_symbol2t(end).thename;
+    pointers.read.insert(name);
+    const auto targets = pointers.targets.find(name);
+    if (targets != pointers.targets.end())
+    {
+      widen_pointer_value_set(end);
+      if (shared_pointer)
+        for (const expr2tc &t : targets->second)
+          add_target(to_symbol2t(stored).thename, t);
+    }
+    const expr2tc read = fresh_shared_value(end);
     target->event(
       guard.as_expr(), symex_targett::SHARED_READ, read, cur_state->source);
     value = is_nil_expr(value) ? read : if2tc(read->type, is_k, read, value);

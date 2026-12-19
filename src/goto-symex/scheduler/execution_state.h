@@ -538,6 +538,19 @@ public:
    * if that is not null, a global or a heap object. */
   void collect_pointer_targets(const expr2tc &lhs);
 
+  /** --partial-order: add what \p object, an entry of the value set of the
+   *  pointer named \p name, names to that pointer's targets, and share it if
+   *  it is a heap object. Returns false if it is not null, unknown, a shared
+   *  global, a heap object, a string literal or a function. */
+  bool add_pointer_target(
+    const irep_idt &name,
+    const expr2tc &object,
+    const type2tc &type);
+
+  /** --partial-order: add \p value to the targets of the pointer named
+   *  \p name, which makes the pass stale if a read of it missed it. */
+  void add_target(const irep_idt &name, const expr2tc &value);
+
   /** --partial-order: whether \p e, at L0, is a global, a shared local or a
    *  shared heap object, whose accesses are events. */
   bool is_event_object(const expr2tc &e) const;
