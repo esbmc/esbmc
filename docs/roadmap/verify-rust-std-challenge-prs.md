@@ -1423,10 +1423,19 @@ hold Kani contracts and harnesses (`mod verify`), which the ESBMC workflow
 evidence about the frontend, not a submission. Nothing was opened on
 verify-rust-std.
 
+### Challenge 16 (iterator adapters): harnesses measured
+
+Status: in progress (this PR). Challenge 16 is open (tracking issue #280) and requires
+unbounded verification, so every result here is bounded evidence, not a solution.
+Chosen because it was unmeasured and its safe abstractions (`Zip`, `Take`,
+`StepBy`, `Filter`, `Enumerate`, `Skip`, `Map`, `Copied`, `Cloned`, `Fuse`) are
+core generics the frontend already lowers.
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
+| (this PR) | `vrs/ch16-iter-harnesses` | in progress (this PR): Ch16 (iterator adapters) measured with the native frontend, `scripts/vrs/ch16_harnesses.py` |
 | esbmc#12501 | `vrs/fix-12500-rust-block-order` | draft (this PR, fixes esbmc#12500): reverse post-order block emission for functions with a loop, and `symex_realloc` copying integers of the same width and the other signedness; Ch1 (core transmuting methods) measured with the native frontend (76 crates, 37 with the expected verdict under Bitwuzla and Z3, none wrong, 39 rejected), `scripts/vrs/ch1_harnesses.py`. Blocked on the Z3 slowdown of five `Vec`/`String` fixtures (see the Ch1 section) |
 | esbmc#12486 | `vrs/copy-memcpy-intrinsic` | this PR: `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees lowered to `__ESBMC_memmove`/`__ESBMC_memcpy` after first and last element checks, so a symbolic count needs no unwinding; 7 fixtures. Ch2 `copy_*` crates unchanged (symbolic offsets) |
 | esbmc#12482 | `vrs/ch13-cstr-slice-newtype` | this PR: `&CStr` and single-field slice newtypes lowered, Ch13 measured (38 of 46 crates with the expected verdict under Bitwuzla and Z3, none wrong, all bounded), `scripts/vrs/ch13_harnesses.py`. 14 fixtures |
