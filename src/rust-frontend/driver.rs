@@ -484,6 +484,10 @@ impl<'tcx> Types<'tcx> {
         if t.is_str() {
             return self.index(tcx, Ty::new_slice(tcx, tcx.types.u8));
         }
+        // A struct whose only field is a slice has that slice's layout.
+        if let Some(inner) = slice_newtype(tcx, t) {
+            return self.index(tcx, inner);
+        }
         // A pattern type (`NonNull`'s `*const T is !null`) restricts the
         // values of its base type, not their representation.
         if let ty::Pat(base, _) = t.kind() {
@@ -552,6 +556,7 @@ impl<'tcx> Types<'tcx> {
                     || inner.is_slice()
                     || inner.is_str()
                     || inner.is_trait()
+                    || slice_newtype(tcx, *inner).is_some()
                     || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
             {
                 return Some(TypeInfo {
@@ -892,6 +897,25 @@ fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
 }
+// The slice or `str` a struct wraps when it is the struct's only field
+// (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`).
+fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    if !def.is_struct() || def.non_enum_variant().fields.len() != 1 {
+        return None;
+    }
+    let field = tcx
+        .try_normalize_erasing_regions(
+            ty::TypingEnv::fully_monomorphized(),
+            ty::Unnormalized::new(
+                def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(0)].ty(tcx, args),
+            ),
+        )
+        .ok()?;
+    (field.is_slice() || field.is_str()).then_some(field)
+}
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
 }
@@ -1169,6 +1193,9 @@ fn calls_pointer<'tcx>(tcx: TyCtxt<'tcx>, func: Ty<'tcx>) -> bool {
 const METADATA: usize = usize::MAX;
 // The target of a call that never returns.
 const NO_TARGET: usize = usize::MAX;
+// Instances of one definition allowed on a call chain before it is taken as
+// polymorphic recursion.
+const MAX_SAME_DEF_DEPTH: usize = 8;
 // `assert_eq!` passes an `AssertKind` and an `Option<fmt::Arguments>` to
 // `assert_failed`, and `format_args!` builds `fmt::Argument`s into an
 // `fmt::Arguments` for `panic_fmt`; they only shape the panic message.
@@ -1345,6 +1372,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         let projection = p
             .iter_projections()
+            .filter(|(base, e)| {
+                !(matches!(e, ProjectionElem::Field(..))
+                    && slice_newtype(self.tcx, base.ty(self.body, self.tcx).ty).is_some())
+            })
             .map(|(base, e)| match e {
                 ProjectionElem::Deref => Ok(Projection::Deref),
                 // `MaybeUninit<T>` holds only its `value` member (field 1).
@@ -2229,10 +2260,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         let known = ids.iter().position(|&(f, _, l)| f == callee && l == entry);
         // A new instance of a function on its own call chain may instantiate
         // without bound, and rustc's collector only rejects that at codegen.
+        // Finite chains (`Option<Option<T>>`'s `==`) are lowered up to
+        // MAX_SAME_DEF_DEPTH instances of one definition on the chain.
         // Drop glue shims share a def, and rustc's drop check (E0320) rejects
         // a type whose drop glue nests ever deeper types.
         let drop_glue = matches!(callee.def, ty::InstanceKind::DropGlue(..));
         let mut caller = Some(self.index);
+        let mut same_def = 0;
         while let (None, Some(i), false) = (known, caller, drop_glue) {
             // A dyn call and a method it dispatches to share a def.
             let virtual_call = |f: ty::Instance<'_>| matches!(f.def, ty::InstanceKind::Virtual(..));
@@ -2240,7 +2274,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && !virtual_call(ids[i].0)
                 && !virtual_call(callee)
             {
-                return self.fail(span, "polymorphic recursion");
+                same_def += 1;
+                if same_def >= MAX_SAME_DEF_DEPTH {
+                    return self.fail(span, "polymorphic recursion");
+                }
             }
             caller = (i != 0).then(|| ids[i].1);
         }
@@ -2570,6 +2607,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     o.ty(&self.body.local_decls, self.tcx).kind(),
                     ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str() || inner.is_trait()
                 ) && thin_pointer(self.tcx, *to) =>
+            {
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // `*const [u8]` as `*const CStr` or `*const [i8]`: a slice newtype
+            // has the slice's layout, so the pointer keeps its address and
+            // length. A `str` pointer is not cast this way.
+            Rvalue::Cast(CastKind::PtrToPtr, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::RawPtr(from, _), ty::RawPtr(to, _))
+                        if (from.is_slice() || slice_newtype(self.tcx, *from).is_some())
+                            && (to.is_slice() || slice_newtype(self.tcx, *to).is_some())
+                ) =>
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
@@ -4947,7 +4998,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];
