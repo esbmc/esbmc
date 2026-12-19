@@ -4357,11 +4357,12 @@ std::string python_converter::call_number_kind(const nlohmann::json &call) const
     callee_symbol = find_imported_symbol(callee.to_string());
   if (!callee_symbol || !is_code_type(migrate_symbol_type(*callee_symbol)))
     return "";
-  const typet &returned = to_code_type(callee_symbol->get_type()).return_type();
+  const type2tc callee_type = migrate_symbol_type(*callee_symbol);
+  const type2tc &returned = to_code_type(callee_type).ret_type;
   std::string number;
-  if (returned.is_floatbv())
+  if (is_floatbv_type(returned))
     number = "float";
-  else if (type_utils::is_integer_type(returned) || returned.is_bool())
+  else if (is_bv_type(returned) || is_bool_type(returned))
     number = "int";
   // A function converted later may not be known yet, so only answers stick.
   if (!number.empty())
