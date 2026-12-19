@@ -559,6 +559,7 @@ private:
   void write_bytes(const rust_statementt &object);
   void compare_bytes(const rust_statementt &object);
   void float_bits(const rust_statementt &object);
+  void float_enclosure(const rust_statementt &object);
   void unaligned_access(const rust_statementt &object);
   void copy_checked(const rust_statementt &object, bool overlapping);
   void union_aggregate(
@@ -1673,6 +1674,9 @@ void convertert::statement(const rust_statementt &object)
   case rust_opt::float_bits:
     float_bits(object);
     return;
+  case rust_opt::float_enclosure:
+    float_enclosure(object);
+    return;
   case rust_opt::read_unaligned:
   case rust_opt::write_unaligned:
     unaligned_access(object);
@@ -2404,6 +2408,33 @@ void convertert::unaligned_access(const rust_statementt &object)
 // A NaN's bits are not fixed by the SMT float sort, so to_bits of a NaN is a
 // nondet value constrained to a NaN pattern. Any other float is bitcast, and
 // from_bits is a bitcast.
+// sin and cos have no exactly specified result: Rust leaves the precision to
+// the platform's libm. The result is any value libm may return for the
+// argument: NaN for a NaN or an infinity, the exact value at a zero (sin keeps
+// its sign, cos is 1), and otherwise any value in [-1, 1].
+void convertert::float_enclosure(const rust_statementt &object)
+{
+  const auto [dst, dst_type] = place(object.dst);
+  const auto [x, kind] = operand(object.lhs);
+  const auto loc = location(object.line);
+  if (!is_float(kind) || dst->type != x->type || object.variant > 1)
+    invalid("malformed float enclosure");
+  const type2tc &t = x->type;
+  const expr2tc one = float_constant(t, BigInt(1));
+  const expr2tc zero = float_constant(t, BigInt(0));
+  const expr2tc nan =
+    constant_floatbv2tc(ieee_floatt::NaN(ieee_float_spect(to_floatbv_type(t))));
+  const expr2tc finite = not2tc(or2tc(isnan2tc(x), isinf2tc(x)));
+  const expr2tc at_zero = equality2tc(x, zero);
+  const expr2tc exact = object.variant == 1 ? one : x;
+  body.push_back(code_assign2tc(
+    dst, if2tc(t, finite, if2tc(t, at_zero, exact, gen_nondet(t)), nan), loc));
+  const expr2tc bounded =
+    and2tc(lessthanequal2tc(neg2tc(t, one), dst), lessthanequal2tc(dst, one));
+  body.push_back(code_assume2tc(
+    or2tc(not2tc(and2tc(finite, not2tc(at_zero))), bounded), loc));
+}
+
 void convertert::float_bits(const rust_statementt &object)
 {
   const auto [dst, dst_type] = place(object.dst);
