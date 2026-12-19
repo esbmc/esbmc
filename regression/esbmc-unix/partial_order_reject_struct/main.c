@@ -1,18 +1,19 @@
 #include <pthread.h>
 #include <assert.h>
-union s
+struct s
 {
-  int *p;
+  pthread_attr_t attr;
+  int n;
 } g;
 void *t(void *arg)
 {
-  g.p = 0;
+  g.n = 1;
   return 0;
 }
 int main()
 {
   pthread_t id;
   pthread_create(&id, 0, t, 0);
-  assert(g.p == 0);
+  assert(g.n == 0);
   return 0;
 }

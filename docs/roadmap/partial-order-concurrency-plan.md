@@ -9,6 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
 global pointers to a local of any function or thread,
+global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
@@ -31,6 +32,7 @@ pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
 string literals in a global pointer or a pointer field, the address of a
 global pointer,
+pointer fields in a global union, as the kernel's `spinlock_t` holds,
 thread results that point to a global or a heap object,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -1017,6 +1019,18 @@ pointer is read at; both were missed before, also for thread arguments
 in 2.1 to 13.8 s, against 1.0 to 70.7 s for the default at
 `--context-bound 3`.
 
+A global pointer or a thread argument may also hold a `__thread` global's
+address. Symex names each thread's instance by its level-1 name, as it names
+a local's, so the instance is shared as a local is; it lives as long as its
+thread, and no liveness is claimed on it, as the default claims none
+(`partial_order_{,race_}thread_local_address*`,
+`partial_order_thread_arg_thread_local*`). On
+`pthread-race-challenges/thread-local-value-race` (sv-benchmarks `eb5dbd4`,
+Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`), the one
+`Concurrency.set` task that stopped there, `--partial-order` reports the
+expected race in 1.3 s; the default at `--context-bound 3` reports
+SUCCESSFUL in 37 s, as it does on `partial_order_race_thread_local_address_fail`.
+
 A shared local may hold pointers, as a thread's argument struct points to
 main's barrier in `pthread-divine` and `bounded_buffer`: a local whose
 pointer is stored in a shared local is shared too, and a struct may hold
@@ -1216,6 +1230,16 @@ index, and the array is not data (`partial_order_struct_field_mutex_array*`,
 `partial_order_struct_field_cond_array*`,
 `partial_order_race_struct_field_mutex_array*`). The 6 tasks above that
 stopped at such a struct were not measured with this change.
+
+A global union may hold pointers, in its arms or their structs. Each
+pointer field is tracked by its path, as a struct's is; the value set
+already gives a pointer in one arm the targets written through an arm that
+overlaps it (`partial_order_{,race_}union_pointer*`). The 12
+`unreach-call` and `no-data-race` runs of the 6 `ldv-linux-3.14-races`
+tasks stopped at a `struct mutex`, whose `spinlock_t` is such a union. They
+now enter scope; neither mode reaches a verdict on any of them (Z3
+4.8.12, `--unwind 3 --no-unwinding-assertions`, 60 s, 5 GB): each times
+out or runs out of memory, as the default at `--context-bound 3` does.
 
 A user function whose name starts as a thread call's does, as
 `pthread-protocols/monitor-semaphore`'s `sem_wait_permit`, is an ordinary
