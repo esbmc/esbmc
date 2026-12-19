@@ -1493,10 +1493,18 @@ static bool is_heap_object(const expr2tc &e)
          (is_partial_order_type(e->type) || is_mutex_type(e->type));
 }
 
+/// A lock is named by its own object, which a lock through a pointer to it
+/// resolves, so a global one records no event of its own.
+static bool is_global_lock(const expr2tc &e, const namespacet &ns)
+{
+  return is_symbol2t(e) && is_pthread_sync_type(e->type) &&
+         is_partial_order_global(ns, to_symbol2t(e).thename);
+}
+
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
 /// if \p object is not unknown, invalid, null, part of a shared global or of a
-/// local in \p shared_locals, a heap object, a string literal or a function.
-/// The scope check admits only user functions.
+/// local in \p shared_locals, a heap object, a global lock, a string literal or
+/// a function. The scope check admits only user functions.
 /// Dereference turns an unknown or invalid entry into an invalid object, never
 /// a shared one; an extern pointer with no definition, as glibc's `stdin` is
 /// once its declaration conflicts with the operational model's, holds one.
@@ -1517,7 +1525,8 @@ static expr2tc pointer_to(
   // A string literal is read-only, so every thread sees the same characters.
   const bool literal = is_constant_string2t(d.object);
   if (
-    !literal && !is_partial_order_event_symbol(d.object, ns, shared_locals) &&
+    !literal && !is_global_lock(d.object, ns) &&
+    !is_partial_order_event_symbol(d.object, ns, shared_locals) &&
     !is_heap_object(d.object) &&
     !(is_symbol2t(d.object) && is_code_type(d.object->type)))
     return expr2tc();

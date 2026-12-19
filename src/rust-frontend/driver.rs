@@ -483,6 +483,10 @@ impl<'tcx> Types<'tcx> {
         if t.is_str() {
             return self.index(tcx, Ty::new_slice(tcx, tcx.types.u8));
         }
+        // A struct whose only field is a slice has that slice's layout.
+        if let Some(inner) = slice_newtype(tcx, t) {
+            return self.index(tcx, inner);
+        }
         // A pattern type (`NonNull`'s `*const T is !null`) restricts the
         // values of its base type, not their representation.
         if let ty::Pat(base, _) = t.kind() {
@@ -551,6 +555,7 @@ impl<'tcx> Types<'tcx> {
                     || inner.is_slice()
                     || inner.is_str()
                     || inner.is_trait()
+                    || slice_newtype(tcx, *inner).is_some()
                     || inner.is_sized(tcx, ty::TypingEnv::fully_monomorphized()) =>
             {
                 return Some(TypeInfo {
@@ -890,6 +895,25 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
+// The slice or `str` a struct wraps when it is the struct's only field
+// (`CStr`'s `inner: [c_char]`, `OsStr`, `Path`).
+fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    if !def.is_struct() || def.non_enum_variant().fields.len() != 1 {
+        return None;
+    }
+    let field = tcx
+        .try_normalize_erasing_regions(
+            ty::TypingEnv::fully_monomorphized(),
+            ty::Unnormalized::new(
+                def.non_enum_variant().fields[rustc_abi::FieldIdx::from_u32(0)].ty(tcx, args),
+            ),
+        )
+        .ok()?;
+    (field.is_slice() || field.is_str()).then_some(field)
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
@@ -1344,6 +1368,10 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         }
         let projection = p
             .iter_projections()
+            .filter(|(base, e)| {
+                !(matches!(e, ProjectionElem::Field(..))
+                    && slice_newtype(self.tcx, base.ty(self.body, self.tcx).ty).is_some())
+            })
             .map(|(base, e)| match e {
                 ProjectionElem::Deref => Ok(Projection::Deref),
                 // `MaybeUninit<T>` holds only its `value` member (field 1).
@@ -2569,6 +2597,20 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     o.ty(&self.body.local_decls, self.tcx).kind(),
                     ty::RawPtr(inner, _) if inner.is_slice() || inner.is_str() || inner.is_trait()
                 ) && thin_pointer(self.tcx, *to) =>
+            {
+                s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // `*const [u8]` as `*const CStr` or `*const [i8]`: a slice newtype
+            // has the slice's layout, so the pointer keeps its address and
+            // length. A `str` pointer is not cast this way.
+            Rvalue::Cast(CastKind::PtrToPtr, o, to)
+                if matches!(
+                    (o.ty(&self.body.local_decls, self.tcx).kind(), to.kind()),
+                    (ty::RawPtr(from, _), ty::RawPtr(to, _))
+                        if (from.is_slice() || slice_newtype(self.tcx, *from).is_some())
+                            && (to.is_slice() || slice_newtype(self.tcx, *to).is_some())
+                ) =>
             {
                 s.op = Op::Cast;
                 s.lhs = self.operand(o)?;
@@ -4937,7 +4979,7 @@ unsafe extern "C" fn esbmc_rust_compile(
             "-Cpanic=abort".into(),
             "-Zmir-opt-level=0".into(),
             "-Zmir-enable-passes=+ReorderBasicBlocks".into(),
-            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul".into(),
+            "-Zallow-features=nonzero_bitwise,nonzero_ops,widening_mul,cstr_bytes".into(),
             "--extern".into(),
             format!("esbmc={runtime}"),
         ];
