@@ -2954,7 +2954,8 @@ exprt string_handler::handle_chr_conversion(
   exprt codepoint_expr = codepoint_arg;
 
   // If not already an integer, try to convert it
-  if (!type_utils::is_integer_type(codepoint_expr.type()))
+  const type2tc probe = python_expr::scalar_probe_type(codepoint_expr.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
   {
     // If it's a float, truncate to integer
     if (codepoint_expr.type().is_floatbv())

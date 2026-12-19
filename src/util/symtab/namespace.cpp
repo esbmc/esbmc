@@ -20,30 +20,6 @@ const symbolt *namespacet::lookup(const irep_idt &name) const
   return context->find_symbol(name);
 }
 
-void namespacet::follow_symbol(irept &irep) const
-{
-  while (irep.id() == "symbol")
-  {
-    const symbolt *symbol = lookup(irep);
-    assert(symbol);
-
-    if (symbol->is_type)
-    {
-      if (symbol->get_type().is_nil())
-        return;
-
-      irep = symbol->get_type();
-    }
-    else
-    {
-      if (symbol->get_value().is_nil())
-        return;
-
-      irep = symbol->get_value();
-    }
-  }
-}
-
 const typet &namespacet::follow(const typet &src) const
 {
   if (!src.is_symbol())

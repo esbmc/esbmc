@@ -976,6 +976,9 @@ exprt function_call_expr::handle_bool_call(
   if (is_empty.is_not_nil())
     return not_exprt(is_empty);
 
+  // So is an Optional or an instance held by value (#12355).
+  value_expr = converter_.optional_or_instance_truth(
+    value_expr, converter_.get_location_from_decl(call_));
   const typet bool_t = type_handler_.get_typet("bool", arg_size);
   return retype_or_typecast(value_expr, bool_t);
 }
