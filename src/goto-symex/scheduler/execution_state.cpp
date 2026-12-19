@@ -2112,6 +2112,11 @@ void execution_statet::claim_local_live(
     !is_foreign_shared_local(local))
     return;
   const symbol2t &sym = to_symbol2t(local);
+  // A __thread object lives as long as its thread, which the default mode
+  // does not check either.
+  const symbolt *symbol = ns.lookup(sym.thename);
+  if (symbol && symbol->is_thread_local)
+    return;
   const expr2tc live = fresh_shared_value(local_live_object(sym));
   target->event(
     cur_state->guard.as_expr(),

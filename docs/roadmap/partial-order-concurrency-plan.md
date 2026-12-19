@@ -9,6 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
 global pointers to a local of any function or thread,
+global pointers and thread arguments that point to a `__thread` global,
 shared locals with pointer fields and glibc's union `pthread_cond_t`,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
@@ -1001,6 +1002,18 @@ pointer is read at; both were missed before, also for thread arguments
 --no-unwinding-assertions`, the wrapper's options): every verdict is right,
 in 2.1 to 13.8 s, against 1.0 to 70.7 s for the default at
 `--context-bound 3`.
+
+A global pointer or a thread argument may also hold a `__thread` global's
+address. Symex names each thread's instance by its level-1 name, as it names
+a local's, so the instance is shared as a local is; it lives as long as its
+thread, and no liveness is claimed on it, as the default claims none
+(`partial_order_{,race_}thread_local_address*`,
+`partial_order_thread_arg_thread_local*`). On
+`pthread-race-challenges/thread-local-value-race` (sv-benchmarks `eb5dbd4`,
+Z3 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`), the one
+`Concurrency.set` task that stopped there, `--partial-order` reports the
+expected race in 1.3 s; the default at `--context-bound 3` reports
+SUCCESSFUL in 37 s, as it does on `partial_order_race_thread_local_address_fail`.
 
 A shared local may hold pointers, as a thread's argument struct points to
 main's barrier in `pthread-divine` and `bounded_buffer`: a local whose
