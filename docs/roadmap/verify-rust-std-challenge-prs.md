@@ -976,22 +976,6 @@ agrees on the 7 it was run on (`float_i128_cast_fail`, `float_i128_saturate_fail
 called on a value that cannot be represented). Symbolic 128-bit conversions cost
 Z3 up to 18 s, so the symbolic fixtures hold one property each.
 
-### Challenge 1 (core transmutation): first probe
-
-Probed 2026-12-19 on ESBMC master `2906734cb`, Rust `nightly-2026-05-01`,
-verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18, `esbmc main.rs` (Bitwuzla
-0.9.0, built here with CaDiCaL cloned through git) and `esbmc main.rs --z3`
-(Z3 4.13.3), 4 jobs, 120 s and a 6 GB address-space cap each.
-`scripts/vrs/ch1_harnesses.py` writes 31 crates for the stable functions of the
-challenge's table (`char::from_u32`, `from_u32_unchecked`, `from_digit`,
-`<char as Step>` through char ranges, `Chars::next`, `next_back`, `str::as_bytes`,
-`as_bytes_mut`, `make_ascii_*case`, `Layout::from_size_align` and
-`from_size_align_unchecked`, `align_to`, `align_to_mut`, `Ipv6Addr::new` and
-`segments`, `mem::transmute` between integers, arrays, `bool`, `char`,
-`Option<NonZero>`, `Ordering`, `MaybeUninit`). No code is copied from core.
-CBMC was not run; "expected" is the contract's verdict. These are not Kani's
-`proof_for_contract` harnesses. Status: in progress (this PR).
-
 ### Next increment by the ranking
 
 -13. Ch13 after esbmc#12482 (38 of 46 crates): the extern `strlen` behind `CStr::from_ptr` and `Bytes::count` (a checked byte loop, as `write_bytes` is lowered), the call-site precondition of `from_bytes_with_nul_unchecked`, `CloneToUninit`, and `CStr::to_str` of nondeterministic bytes (memory). Next unmeasured by shape: Ch1 (transmutation).
@@ -1285,10 +1269,67 @@ does not depend on it.
 **Not covered.** Parts I to IV as contracts; the unstable functions above; any
 UB check of a transmute other than to `char`.
 
-**Next increment by the ranking.** Ch1 after this PR: admit `char::from_u32_unchecked`
-and `Layout::from_size_align_unchecked` with their safety conditions asserted (7
-crates), the `&mut str` to `*mut [u8]` cast (6), `transmute` of `u8` to `bool` (2),
+**Next increment by the ranking.** Ch1 after this PR: ~~admit `char::from_u32_unchecked`
+and `Layout::from_size_align_unchecked`~~ (done, below), the `&mut str` to `*mut [u8]` cast (6), `transmute` of `u8` to `bool` (2),
 then `align_to` (7).
+
+### Challenge 1: `char::from_u32_unchecked` and `Layout::from_size_align_unchecked`
+
+Re-measured 2026-12-19 on ESBMC master `ad5c268d6` plus this PR (the claim
+commit of esbmc#12509 merged without the implementation), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18,
+the 76 crates of `scripts/vrs/ch1_harnesses.py` above, `esbmc main.rs`
+(Bitwuzla 0.9.0) and `esbmc main.rs --z3` (Z3 4.13.3), 3 jobs, 120 s each. The
+slice and string crates are bounded, as above; the scalar ones cover every
+input. CBMC and Kani were not run on the harnesses.
+
+| Group | Before (2026-12-19, esbmc#12501) | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 37 of 76 (49%) | 44 (58%) | 44 (58%) |
+| different verdict | 0 | 0 | 0 |
+| rejected by the frontend | 39 | 32 | 32 |
+| resource limit | 0 | 0 | 0 |
+
+The two solvers agree on every crate; times are 0.1 to 0.4 s (Bitwuzla) and
+0.1 to 7.3 s (Z3). The 7 crates that move are the 4 `layout_from_size_align_unchecked`
+and 3 `char_from_u32_unchecked` crates of the table above. First stopping
+construct of the 32 left: `unsafe` call not admitted 10 (`align_to`,
+`align_to_mut`, `MaybeUninit::{write, assume_init}`, `transmute_copy`),
+`transmute` in the crate 5, `char_count_general_case` at `str/count.rs:33` 5,
+`str/mod.rs:548` 3 and `str/converts.rs` 3 (`&mut str` to `*mut [u8]`),
+`array/iter.rs` 3, assertion on a transmuted enum 2, `array/mod.rs:153` 1.
+
+Mutants fail: reverting the admission leaves all 12 fixture runs (6 fixtures,
+2 solvers) failing; `c as u32 == x + 1`, `l.size() == size + 1` and
+`l.align() == 1` in the pass fixtures read FAILED under both solvers.
+
+**What this PR changes in the frontend.** `unsafe` calls to
+`char::from_u32_unchecked` and `Layout::from_size_align_unchecked` in the crate
+are lowered as core's bodies are (they were rejected as `unsafe` calls). Core's
+`assert_unsafe_precondition!` reports an invalid `char` (above `0x10FFFF` or a
+surrogate) and an alignment that is not a power of two or a rounded-up size
+above `isize::MAX`; the `char` transmute in core's body also asserts validity.
+`unsupported_unsafe_layout_unchecked` is removed: its
+`from_size_align_unchecked(8, 3)` is now a violated precondition
+(`unsafe_layout_unchecked_align_fail`). Six fixtures: 2 pass, 4 `_fail`, one per
+condition.
+
+**Oracle and Kani.** The native oracle agrees on the six fixtures' verdicts and
+inputs; for the two `char` `_fail` fixtures it reports the panic at a line
+inside core's `from_u32_unchecked` where ESBMC reports the call site in
+`main.rs` (same message, same inputs). Kani 0.68.0 agrees on the two pass
+fixtures and reports SUCCESSFUL on all four `_fail` fixtures: it does not check
+core's `assert_unsafe_precondition!` here (as for `null_ptr_new_unchecked_fail`
+in COVERAGE.md). Miri not run (not installed).
+
+**Fixture gate on master.** `string_from_pass` and `string_push_str_pass` do not
+finish under `--z3` within 120 s on master without this PR either (checked with
+the driver reverted: `string_from_pass` was killed at 200 s); filed as
+esbmc#12514. Under Bitwuzla all 832 fixtures pass; under Z3 830 of 832.
+
+**What a submission would need.** Challenge 1 is resolved upstream; its
+contracts live in `core` and run through the ESBMC workflow on goto-binaries,
+so these harnesses are evidence about the native frontend, not a submission.
 
 ### Challenge 2: `copy` and `copy_nonoverlapping` with a symbolic count
 
