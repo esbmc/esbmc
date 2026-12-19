@@ -2838,6 +2838,75 @@ void convertert::declare(const rust_functiont &input)
     false));
 }
 
+// Every block ends in an explicit jump, so the emission order is free. In a
+// function with a loop, symbolic execution treats a backward jump to a join
+// block that precedes its arms as one more loop, and a state left pending at
+// the conditional is merged into a later iteration. Reverse post-order puts
+// each join after its predecessors, so that only loop edges go backward. A
+// function without a loop keeps MIR order: its paths run to the end one by
+// one, and merging them at joins makes the formulas of core's allocation code
+// several times slower under Z3.
+std::vector<size_t> block_order(const rust_functiont &input)
+{
+  const size_t count = input.blocks.size;
+  std::vector<size_t> order(count);
+  for (size_t i = 0; i < count; ++i)
+    order[i] = i;
+  if (!count)
+    return order;
+
+  std::vector<bool> seen(count, false);
+  std::vector<bool> open(count, false);
+  std::vector<size_t> post;
+  bool has_loop = false;
+  std::vector<std::pair<size_t, std::vector<size_t>>> stack;
+  const auto successors = [&](size_t block) {
+    const auto &terminator = input.blocks.data[block].terminator;
+    std::vector<size_t> next;
+    if (terminator.op == rust_opt::switch_)
+    {
+      for (size_t i = 0; i < terminator.targets.size; ++i)
+        next.push_back(terminator.targets.data[i].target);
+      next.push_back(terminator.otherwise);
+    }
+    else if (terminator.target != SIZE_MAX)
+      next.push_back(terminator.target);
+    return next;
+  };
+  const auto visit = [&](size_t block) {
+    seen[block] = open[block] = true;
+    stack.emplace_back(block, successors(block));
+  };
+  visit(0);
+  while (!stack.empty())
+  {
+    auto &[block, next] = stack.back();
+    if (next.empty())
+    {
+      open[block] = false;
+      post.push_back(block);
+      stack.pop_back();
+      continue;
+    }
+    const size_t target = next.back();
+    next.pop_back();
+    if (target >= count)
+      continue;
+    if (open[target])
+      has_loop = true;
+    else if (!seen[target])
+      visit(target);
+  }
+  if (!has_loop)
+    return order;
+
+  order.assign(post.rbegin(), post.rend());
+  for (size_t i = 0; i < count; ++i)
+    if (!seen[i])
+      order.push_back(i);
+  return order;
+}
+
 void convertert::function(size_t which)
 {
   const auto &input = mir.functions.data[which];
@@ -2881,7 +2950,7 @@ void convertert::function(size_t which)
   }
 
   block_count = input.blocks.size;
-  for (size_t i = 0; i < input.blocks.size; ++i)
+  for (const size_t i : block_order(input))
   {
     const auto &block = input.blocks.data[i];
     validate_slice(block.statements);

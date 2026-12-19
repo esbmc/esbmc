@@ -1169,11 +1169,114 @@ live in `core::sync::atomic` and `core::intrinsics`, run through the ESBMC
 workflow on goto-binaries (`--binary`), not through the native frontend, so
 these harnesses are evidence, not a submission.
 
+### Challenge 1 (core transmuting methods): harnesses measured
+
+Measured 2026-12-19 with ESBMC master `353500c21` (the frontend change below
+applies to two harnesses only; the rest ran on master), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64,
+`esbmc main.rs` (Bitwuzla 0.9.0) and `esbmc --z3 main.rs` (Z3 4.8.12), 300 s
+per crate. Bitwuzla builds in this container when CaDiCaL is cloned with
+`git clone --branch rel-2.1.2 https://github.com/arminbiere/cadical` into
+`build/_deps/bitwuzla-src/subprojects/cadical-rel-2.1.2` (with the overlay from
+`subprojects/packagefiles/cadical` copied in) before CMake runs; the tarball
+download is refused (HTTP 403), `git clone` is not. Built with LLVM 18.
+
+Challenge 1 is resolved upstream. Its Kani harnesses are contracts on the
+functions in the challenge's table; the frontend cannot reach the unstable
+ones (`AsciiChar`, `Alignment`, `MaybeUninit::{array_assume_init, transpose,
+copy_from_slice}`, `next_chunk`, `try_from_fn`, `as_simd`, `is_aligned_to`
+by name) because the driver passes `-Zallow-features=` with three names, so
+rustc rejects them before the frontend runs. `scripts/vrs/ch1_harnesses.py`
+writes 76 crates for the stable ones: `char::from_u32`, `TryFrom<u32>`,
+`from_u32_unchecked`, `from_digit`, `encode_utf8`/`encode_utf16`, `Chars`,
+`str::as_bytes`, `make_ascii_*`, `Layout::from_size_align` (and `_unchecked`),
+`Ipv6Addr::new`/`segments`, `[T; N]::into_iter`, `align_to`, `memchr`/`memrchr`
+through `contains`/`rposition`, `char` ranges, `is_aligned`, and `transmute`
+of integers to `char`, `bool`, an enum and arrays. Scalar crates cover every
+input; slice and string crates use arrays of at most 16 bytes and are
+**bounded**. They are not Kani's contracts; CBMC and Kani were not run, so
+"expected" is the verdict the documented behaviour gives. No code is copied
+from core.
+
+| Group | Crates | Bitwuzla | Z3 |
+|---|---|---|---|
+| expected verdict | 37 of 76 (49%) | 37 | 37 |
+| different verdict | 0 | 0 | 0 |
+| rejected by the frontend | 39 | 39 | 39 |
+| resource limit | 0 | 0 | 0 |
+
+The 37: `char::from_u32`, `try_from`, `from_u8`, `from_digit` (and its radix
+panic), `len_utf8`/`len_utf16`, `encode_utf16` (and its short-buffer panic),
+ASCII case on `char` and `u8`, `char` ranges (`Step`), `Chars::next_back`
+(4 strings), `str::as_bytes` (4), `Layout::from_size_align` and `array`,
+`Ipv6Addr` (3), `is_aligned` (2), `[u8]::contains` (2), `rposition`,
+`slice::make_ascii_lowercase`, `transmute` of `u32` to `char` (valid and
+invalid), of `u32` to `[u8; 4]` and between `u16` and `i16`. All times are
+0.0 to 0.3 s except `layout_from_size_align` (0.3 s Bitwuzla, 3.4 s Z3).
+Native `rustc` runs (300 seeds each, `oracle/esbmc.rs`) never panic on a pass
+crate, and 17 of the 22 `_fail` crates panic natively.
+`char_from_u32_unchecked_surrogate_fail` panics on input 55300 (core's unsafe
+precondition check) though not on random inputs. The other four
+(`transmute_u32_char_invalid_fail`, `transmute_u8_bool_invalid_fail`,
+`maybe_uninit_uninit_read_fail`, `maybe_uninit_array_partial_fail`) are
+undefined behaviour that a native run does not detect without Miri (not run);
+ESBMC reports FAILED only for the first. Kani not run.
+
+**First rejection per stopping construct** (39 crates):
+
+| Construct | Crates | Where |
+|---|---|---|
+| unsafe call not admitted in the crate: `slice::align_to`/`align_to_mut` | 7 | `align_to` |
+| `Layout::from_size_align_unchecked` | 4 | |
+| `char::from_u32_unchecked` | 3 | |
+| `MaybeUninit::{write, assume_init}`, `mem::transmute_copy` | 3 | |
+| `&mut str` to `*mut [u8]` pointer cast (`from_utf8_mut`, `str::as_bytes_mut`) | 6 | `str/converts.rs:213`, `str/mod.rs:548` |
+| `char_count_general_case` call from `str::count` | 5 | `str/count.rs:33` |
+| `transmute_unchecked` of `[T; N]` to `[MaybeUninit<T>; N]` (`array::IntoIter`) | 3 | `array/iter.rs:68` |
+| `transmute` of `u8` to `bool` | 2 | crate |
+| `transmute` of `[MaybeUninit<u8>; N]` to `[u8; N]` | 2 | crate |
+| `transmute` of `&T` to `*const T` | 1 | crate |
+| `[const { MaybeUninit::uninit() }; N]` (`array::from_fn`) | 1 | `array/mod.rs:153` |
+| assertion on a transmuted enum (`unsupported Rust assertion`) | 2 | crate |
+
+**Frontend bug found: esbmc#12500.** `slice_make_ascii_lowercase` and
+`u8_rposition` (as first written) ran out of memory under both solvers. The
+second was a harness error (a loop whose bound is symbolic cannot terminate
+without `--unwind`, which the frontend rejects) and is fixed in the generator.
+The first is a frontend bug: MIR blocks were emitted in index order, so core's
+inlined `to_ascii_lowercase` put a join block before its two arms, the arms
+ended in a backward `GOTO`, and symbolic execution unwound the loop without
+end (120000 `Unwinding loop` lines on two nondet bytes). Emitting the blocks of
+a function that has a loop in reverse post-order fixes it: the crate gives
+SUCCESSFUL in 0.1 s under both solvers. The change exposed `symex_realloc`
+copying nothing from an old object whose element type differs from the first
+listed object's only in signedness (core's dangling `u8` slice and the
+`i8` heap object of `Vec`), so `Vec` growth lost its contents; integers of the
+same width are now copied through a cast.
+
+**Gate not met, so the PR stays a draft.** Under Bitwuzla all 797 fixtures
+pass (4 new). Under Z3 `string_from_pass`, `string_push_str_pass`,
+`vec_grow_pass`, `vec_into_iter_u32_pass` and `vec_macro_float_pass` exceed the
+120 s CI limit (with MIR block order they take 83, 46, 19, 20 s and the rest
+pass): merging states at joins in core's allocation code is several times
+slower under Z3 even when only functions with a loop are reordered. The next
+step is a narrower condition than "the function has a loop" (reorder only the
+loop's own blocks) or a cheaper realloc path; neither was tried. The Ch1 table
+does not depend on it.
+
+**Not covered.** Parts I to IV as contracts; the unstable functions above; any
+UB check of a transmute other than to `char`.
+
+**Next increment by the ranking.** Ch1 after this PR: admit `char::from_u32_unchecked`
+and `Layout::from_size_align_unchecked` with their safety conditions asserted (7
+crates), the `&mut str` to `*mut [u8]` cast (6), `transmute` of `u8` to `bool` (2),
+then `align_to` (7).
+
 ### PRs
 
 | PR | Branch | Status |
 |---|---|---|
-| esbmc#12500 | `vrs/fix-12500-rust-block-order` | in progress (this PR, fixes esbmc#12500): the frontend emits MIR blocks in reverse post-order, so a join block numbered below its arms no longer becomes a backward jump that symbolic execution unwinds without end (`make_ascii_lowercase` on two nondet bytes ran out of memory). Ch1 (core transmuting methods) measured with the native frontend |
+| esbmc#12501 | `vrs/fix-12500-rust-block-order` | draft (this PR, fixes esbmc#12500): reverse post-order block emission for functions with a loop, and `symex_realloc` copying integers of the same width and the other signedness; Ch1 (core transmuting methods) measured with the native frontend (76 crates, 37 with the expected verdict under Bitwuzla and Z3, none wrong, 39 rejected), `scripts/vrs/ch1_harnesses.py`. Blocked on the Z3 slowdown of five `Vec`/`String` fixtures (see the Ch1 section) |
 | esbmc#12477 | `vrs/ch7-atomic-int128` | this PR: Ch7 (atomic types) measured with the native frontend (268 crates; 268 with the expected verdict under Bitwuzla and Z3, none wrong, none rejected), `scripts/vrs/ch7_harnesses.py`. No frontend change, no fixture; `AtomicU128`/`AtomicI128` do not exist on the x86_64 Linux target |
 | esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |
 | esbmc#12462 | `vrs/float-128bit-cast` | this PR: `as` between `f32`/`f64` and `i128`/`u128`, and `to_int_unchecked` to a 128-bit target, no longer rejected (Ch14: 318 to 337 of 337 crates with the expected verdict under Bitwuzla and Z3). 19 fixtures replace 2 `unsupported_*` ones: 781 of 781 `rust-frontend` fixtures pass under both solvers |
