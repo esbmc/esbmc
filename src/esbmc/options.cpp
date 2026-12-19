@@ -587,6 +587,10 @@ const struct group_opt_templ all_cmd_options[] = {
     {"multi-fail-fast",
      boost::program_options::value<int>()->value_name("n"),
      "Stop after first n VCC violations in multi-property mode"},
+    {"multi-stop-at-violation",
+     NULL,
+     "End a k-step strategy at the first k with a violated property, after\n"
+     "reporting every property violated there (needs --multi-property)"},
     {"no-slice-name",
      boost::program_options::value<std::vector<std::string>>()->value_name(
        "name"),

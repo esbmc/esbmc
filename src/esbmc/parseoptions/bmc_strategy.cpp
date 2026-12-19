@@ -485,14 +485,16 @@ static void adopt_one_property_table(optionst &options, bool is_coverage)
 }
 
 /// Records a base case's violation. The run ends there unless
-/// --multi-property keeps it looking for the claims violated at a larger k.
+/// --multi-property keeps it looking for the claims violated at a larger k,
+/// which --multi-stop-at-violation turns off.
 static bool ends_at_violation(optionst &options, bool &any_violation_found)
 {
   any_violation_found = true;
   // Suppresses report_result's VERIFICATION SUCCESSFUL at the later k steps
   // that find no new violation.
   options.set_option("kind-violation-found", true);
-  return !options.get_bool_option("multi-property");
+  return !options.get_bool_option("multi-property") ||
+         options.get_bool_option("multi-stop-at-violation");
 }
 
 /// Whether the forward condition and inductive step may follow the base case:
@@ -585,6 +587,15 @@ int esbmc_parseoptionst::do_bmc_strategy(
     return 0;
   };
 
+  // Where a run ends at a violation: a single BMC run has printed its verdict,
+  // while a --multi-property run has yet to print its table and verdict.
+  auto end_at_violation = [&]() -> int {
+    if (!options.get_bool_option("multi-property"))
+      return 1;
+    report_k_step_property_table(options, goto_functions, namespacet(context));
+    return conclude();
+  };
+
   // Trying all bounds from 1 to "max_k_step" in "k_step_inc"
   uint64_t last_k_step = k_step_base;
   for (uint64_t k_step = k_step_base; k_step <= max_k_step;
@@ -598,7 +609,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
         is_base_case_violated(options, goto_functions, k_step);
       if (
         base_case.is_true() && ends_at_violation(options, any_violation_found))
-        return 1;
+        return end_at_violation();
       if (options.get_bool_option("base-case-out-of-memory"))
       {
         log_status("The base case ran out of memory at k = {}", k_step);
@@ -793,7 +804,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
         is_base_case_violated(options, goto_functions, k_step);
       if (
         base_case.is_true() && ends_at_violation(options, any_violation_found))
-        return 1;
+        return end_at_violation();
       if (options.get_bool_option("base-case-out-of-memory"))
       {
         log_status("The base case ran out of memory at k = {}", k_step);
@@ -823,7 +834,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
       if (
         violated && !is_coverage &&
         ends_at_violation(options, any_violation_found))
-        return 1;
+        return end_at_violation();
       // A coverage run has no verdict to falsify, so nothing would ever stop
       // the escalation: without this it re-solves every goal at each bound and
       // prints one [Coverage] block per k step. One pass is what falsification
