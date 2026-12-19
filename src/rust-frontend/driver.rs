@@ -1619,6 +1619,21 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if let (ty::RawPtr(pointee, _), Some(_)) = (t.kind(), self.mutable_static(value)) {
             return self.borrow_constant(value, *pointee, t);
         }
+        // A fn pointer constant is the address of a function.
+        if t.is_fn_ptr() {
+            let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) = value else {
+                return None;
+            };
+            let interpret::GlobalAlloc::Function { instance, .. } =
+                self.tcx.global_alloc(ptr.into_raw_parts().0.alloc_id())
+            else {
+                return None;
+            };
+            let index = self.instance_address(instance, rustc_span::DUMMY_SP).ok()?;
+            let address = self.build(t, 0, Op::FunctionAddress, FfiOperand::default())?;
+            self.pending.borrow_mut().last_mut().unwrap().variant = index;
+            return Some(address);
+        }
         // rustc cannot destructure a primitive such as a u128, a fn pointer
         // or a raw pointer.
         self.types.borrow_mut().index(self.tcx, t)?;
@@ -2317,16 +2332,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return self.fail(span, "fn pointer");
         };
         match ty::Instance::resolve_for_fn_ptr(self.tcx, env, id, args) {
-            Some(f)
-                if lowerable(self.tcx, f.def)
-                    && matches!(
-                        self.tcx.def_kind(f.def_id()),
-                        DefKind::Fn | DefKind::AssocFn
-                    ) =>
-            {
-                self.function_index(f, span)
-            }
-            _ => self.fail(span, "fn pointer"),
+            Some(f) => self.instance_address(f, span),
+            None => self.fail(span, "fn pointer"),
+        }
+    }
+    fn instance_address(
+        &self,
+        f: ty::Instance<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<usize, String> {
+        if lowerable(self.tcx, f.def)
+            && matches!(
+                self.tcx.def_kind(f.def_id()),
+                DefKind::Fn | DefKind::AssocFn
+            )
+        {
+            self.function_index(f, span)
+        } else {
+            self.fail(span, "fn pointer")
         }
     }
     // The pointer and arguments of a call through a fn pointer; rustc's shim

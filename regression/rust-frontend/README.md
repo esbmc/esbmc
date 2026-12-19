@@ -22,7 +22,7 @@ reported with each placeholder as `{}`), and calls to free functions,
 lowered once per instantiation, including derived `==`, `PartialOrd` and
 `Ord`, closures called
 directly or through `Fn`, `FnMut` and `FnOnce` bounds, function pointers
-(fn items coerced to `fn`, calls through them, fn items and pointers passed
+(fn items coerced to `fn`, `fn` pointer constants, calls through them, fn items and pointers passed
 as `Fn` bounds, tuple-struct and variant constructors as `Fn` values), and calls into
 `core` functions whose MIR rustc exports (integer methods, operator traits,
 `Option` methods, `Result::unwrap` and `expect`, and `const fn`s that export only their const-evaluation MIR such as `str::from_utf8`), once per call site, and `&dyn Trait` calls on crate-local

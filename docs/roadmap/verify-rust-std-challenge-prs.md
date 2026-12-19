@@ -861,6 +861,48 @@ are. Core's body (`convert/num.rs`) has no precondition check of its own, so
 before this the call was rejected at the unsafe call; now every caller's
 precondition is asserted.
 
+### Fn pointer constants (Ch16 `Filter::next_chunk`)
+
+Measured 2026-12-19 on ESBMC master `949e5008d` plus this PR (esbmc#12534), Rust
+`nightly-2026-05-01`, Linux x86_64, Bitwuzla 0.9.0 (CaDiCaL 2.1.3 from crates.io:
+the pinned 2.1.2 tarball returns HTTP 403 from `github.com`, and Ubuntu's 1.7.4
+lacks the tracer API Bitwuzla 0.9.0 needs) and Z3 4.13.3.
+
+**Change.** A constant of `fn` pointer type is a `GlobalAlloc::Function`
+pointer (`const F: fn(u8) -> u8 = inc;`, `const { if needs_drop::<T>() { one }
+else { two } }`, `fn` pointers inside constant arrays and structs). `materialize`
+lowered it to nothing (`unsupported Rust constant`); it now builds
+`FunctionAddress` of the instance, as a fn item coerced to a `fn` pointer does,
+through `instance_address`, which `function_address` shares, so the lowerable
+and `DefKind` checks are the same. The constant has no source location, so a
+rejected callee reports `no-location`. Comparing two `fn` pointers stays rejected.
+
+| Check | Result |
+|---|---|
+| 5 new fixtures (`fn_pointer_const_{pass,table_fail,overflow_fail,select_pass,select_fail}`) | pass under Bitwuzla and `--z3` |
+| all `rust-frontend` fixtures | 847 of 847 under Bitwuzla, 847 of 847 under `--z3` |
+| mutation: function index forced to 0 | all 5 fixtures fail |
+| native oracle (`run_oracle.py`) | 5 agree (the pass fixtures run exhaustively over the 8-bit input) |
+| Kani 0.68.0 | 5 agree (same check and line for the three `_fail`) |
+
+**Ch16 `next_chunk_probe` is not unblocked by this change.** The Ch16 section of
+esbmc#12524 named the `fn` pointer constant of `filter.rs:106` as the first
+stopping construct. With `iter_next_chunk`, `iter_array_chunks` and
+`iter_map_windows` added to `-Zallow-features` in a scratch build (not
+committed), `next_chunk_probe_4` stops earlier: `unsupported Rust constant` at
+`filter.rs:41:53`, the `MaybeUninit<&u8>` constant (`ConstValue::Indirect`, an
+uninitialised allocation) of `[const { MaybeUninit::uninit() }; N]`. The `fn`
+pointer constant is behind it and is not reached yet, so this PR is a
+feature the harness needs, not yet one it demonstrates. `array_chunks_probe_4`
+stops at the same `MaybeUninit<&u8>` constant (`no-location`) and
+`map_windows_probe_4` at `maybe_uninit.rs:1549:18`, as recorded. The three
+features are not admitted by this PR: the lowering is not ready for them.
+
+**Next increment by the ranking.** A `MaybeUninit<&T>` (pointer-containing,
+fully uninitialised) constant, lowered as `MaybeUninit::uninit()` is: a
+nondeterministic value of the struct; then `iter_next_chunk` is admitted if
+`Filter::next_chunk` lowers.
+
 ### Next increment by the ranking
 
 -14. Ch16 after esbmc#12524 (71 of 80 Bitwuzla): fn-pointer constants (`GlobalAlloc::Function` in `materialize`, which unblocks `Filter::next_chunk` once `iter_next_chunk` is allowed), then `MaybeUninit<&T>` constants and `maybe_uninit.rs:1549` for `array_chunks` and `map_windows`; the non-terminating `find`/`nth` re-entry (merged iterator pointer) has no frontend fix short of a loop bound symex can see.
@@ -1731,3 +1773,4 @@ not `[1, 1, 1, 1]`), so a forward memcpy would read FAILED.
 | esbmc#12288 | `vrs/fix-12288-ref-raw-pointer-validity` | this PR: a reference taken through a raw pointer (`&*p`, `&mut *p`, `&(*p).f`) in a crate with `unsafe` code, in the crate or in core, reads the place first so symex checks null, dangling, bounds and alignment at the borrow (before: `&*p` of a dangling `p` read SUCCESSFUL, esbmc#12288); `NonNull::as_ref` and `as_mut` of a sized pointee admitted (Ch6). 8 `unsafe_ref_*` and `unsafe_nonnull_*` fixtures: 531 of 531 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `92d1ce2cc`+, Bitwuzla 0.9.0 with CaDiCaL fetched through git); unit tests 972 of 972. Miri confirms the 7 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails 6 of the 7 `_fail` fixtures at their own check (messages differ); on `unsafe_ref_field_bounds_fail` Kani reports SUCCESSFUL, Miri reports UB. Mutation: the check disabled flips 5 fixtures, the admission removed flips 3. A feature increment: no challenge harness re-measured |
 | esbmc#12273 | `vrs/mem-intrinsics-size-of-val-swap` | this PR: `size_of_val`, `align_of_val` and `typed_swap_nonoverlapping` (`mem::swap`), 10 fixtures; `rust-frontend` suite 528 of 528 under Bitwuzla and Z3 (Linux x86_64, Bitwuzla 0.9.0 and Z3 built here). Ch2 measurement above: 22 of 36 crates that need it go from rejected to the expected verdict |
 | esbmc#12520 | `vrs/slice-unchecked-split-chunks` | this PR: `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut` in the crate's unsafe code, 8 fixtures; Ch17 first probe, 44 of 61 crates per size with the expected verdict (37 before) |
+| esbmc#12534 | `vrs/fn-pointer-constants` | this PR: `fn` pointer constants (`GlobalAlloc::Function` in `materialize`); 5 fixtures, 847 of 847 `rust-frontend` fixtures under Bitwuzla and `--z3`; Ch16 `next_chunk_probe` re-probed (stops earlier, at a `MaybeUninit<&u8>` constant) |
