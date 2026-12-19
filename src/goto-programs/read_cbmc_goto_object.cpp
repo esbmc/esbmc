@@ -413,6 +413,36 @@ static bool build_invariant_marker(
   return true;
 }
 
+// A target that cannot be migrated drops the clause, which only disables the
+// frame rule.
+static void
+build_assigns_targets(const irept &assigns, goto_programt::instructiont &marker)
+{
+  std::list<expr2tc> targets;
+  for (const irept &target : assigns.get_sub())
+  {
+    expr2tc target2;
+    try
+    {
+      migrate_expr(static_cast<const exprt &>(target), target2);
+    }
+    catch (const std::string &e)
+    {
+      log_warning("CBMC goto-binary: ignoring a loop assigns clause: {}", e);
+      return;
+    }
+    if (has_unliftable_side_effect(target2))
+    {
+      log_warning(
+        "CBMC goto-binary: ignoring a loop assigns clause with a side effect");
+      return;
+    }
+    targets.push_back(target2);
+  }
+  for (const expr2tc &target : targets)
+    marker.add_loop_assigns_target(target);
+}
+
 // Place each invariant as a LOOP_INVARIANT immediately before its loop head,
 // where goto_loop_invariant looks for the marker __ESBMC_loop_invariant
 // produces. Back edges keep targeting the head; a jump into the loop from
@@ -428,6 +458,7 @@ static void add_loop_invariants(const irept &function_irep, goto_programt &body)
       invariant.is_not_nil() && ins->is_backwards_goto() &&
       build_invariant_marker(invariant, marker))
     {
+      build_assigns_targets(ins_irep.find("loop_assigns"), marker);
       const goto_programt::targett head = ins->targets.front();
       marker.location = head->location;
       marker.invariant_owner =
