@@ -678,6 +678,45 @@ std::optional<nlohmann::json> formatted_percent_part(
   return part;
 }
 
+// \p args with each non-constant str-typed operand replaced by a str constant,
+// which is all the TypeError of a numeric conversion depends on.
+std::vector<nlohmann::json> with_str_constants(
+  const std::vector<nlohmann::json> &args,
+  const std::vector<typet> &arg_types)
+{
+  std::vector<nlohmann::json> out = args;
+  if (args.size() != arg_types.size())
+    return out;
+  for (size_t i = 0; i < out.size(); ++i)
+    if (
+      type_utils::is_string_type(arg_types[i]) &&
+      out[i].value("_type", "") != "Constant")
+    {
+      out[i] = ast_node("Constant", args[i]);
+      out[i]["value"] = "a";
+    }
+  return out;
+}
+
+bool percent_raises_type_error(
+  const std::string &fmt,
+  const std::vector<nlohmann::json> &args,
+  const std::map<std::string, nlohmann::json> &mapping)
+{
+  try
+  {
+    py_percent_format(fmt, args, mapping);
+  }
+  catch (const percent_type_error &)
+  {
+    return true;
+  }
+  catch (const std::runtime_error &)
+  {
+  }
+  return false;
+}
+
 // `"id %d" % i` with a non-constant `i` as the f-string `f"id {int(i)}"`
 // (#8224). Decimal %d/%i also accept a width with optional zero padding.
 std::optional<nlohmann::json> percent_format_as_fstring(
@@ -2548,7 +2587,13 @@ exprt python_converter::get_percent_format_expr(
   // len("ab")), which materialises it correctly when consumed inline by
   // len()/==. Building the array directly left it unaddressable inline.
   nlohmann::json folded = left;
-  folded["value"] = percent_format_or_refusal(left, args, mapping);
+  const std::vector<nlohmann::json> typed = with_str_constants(args, arg_types);
+  folded["value"] = percent_format_or_refusal(
+    left,
+    percent_raises_type_error(left["value"].get<std::string>(), typed, mapping)
+      ? typed
+      : args,
+    mapping);
   return get_expr(folded);
 }
 
