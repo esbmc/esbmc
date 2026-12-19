@@ -7713,11 +7713,12 @@ void python_annotation<Json>::annotate_class(Json &class_element)
       annotate_function(class_member);
     }
     // Process unannotated class attributes (e.g., species = "Homo sapiens");
-    // unpacking is left to the converter, as at module scope
+    // unpacking is left to the converter, as at module scope, and so is a
+    // store through an attribute such as `f.__doc__ = A.f.__doc__`, which
+    // declares no attribute of this class (#12382)
     else if (
       class_member["_type"] == "Assign" &&
-      class_member["targets"][0]["_type"] != "Tuple" &&
-      class_member["targets"][0]["_type"] != "List")
+      class_member["targets"][0]["_type"] == "Name")
     {
       std::string inferred_type;
 
