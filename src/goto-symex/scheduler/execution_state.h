@@ -1137,7 +1137,8 @@ protected:
   /** --partial-order: how many unlocks claim that their mutex is held. */
   unsigned held_claims = 0;
   /** --partial-order: per thread and recursive or error-checking mutex, how
-   *  many times the thread holds it. */
+   *  many times the thread holds it; for a heap object, an array of those
+   *  depths indexed by offset. */
   std::map<std::pair<unsigned int, expr2tc>, expr2tc> lock_depths;
 
   /** Copy execution_statet's own scheduling fields from `ex`. The base
