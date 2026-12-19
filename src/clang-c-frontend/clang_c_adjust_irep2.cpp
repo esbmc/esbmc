@@ -533,7 +533,8 @@ bool clang_c_adjust_irep2::adjust_float_builtin(
     compare_unscore_builtin(name, "isfinite") ||
     compare_unscore_builtin(name, "finite"))
     expr = isfinite2tc(arg);
-  else if (compare_float_suffix(name, "sqrt"))
+  else if (
+    compare_float_suffix(name, "sqrt") && !config.ansi_c.use_fixed_for_float)
     // The legacy node carries no rounding_mode attribute, so migrate_expr
     // synthesises this symbol for it -- the same one adjust_complex_arith
     // names.
