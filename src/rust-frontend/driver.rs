@@ -169,6 +169,7 @@ enum Op {
     UnionAggregate = 93,
     EnumBits = 94,
     FloatToIntUnchecked = 95,
+    IntToPtr = 96,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -2648,6 +2649,15 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     || (*kind != CastKind::PtrToPtr && *to == self.tcx.types.usize)) =>
             {
                 s.op = Op::Cast;
+                s.lhs = self.operand(o)?;
+            }
+            // `usize as *const T`: the address is the integer, and an address
+            // that is no live object's fails the dereference's validity check.
+            Rvalue::Cast(CastKind::PointerWithExposedProvenance, o, to)
+                if thin_pointer(self.tcx, *to)
+                    && o.ty(&self.body.local_decls, self.tcx) == self.tcx.types.usize =>
+            {
+                s.op = Op::IntToPtr;
                 s.lhs = self.operand(o)?;
             }
             Rvalue::Cast(

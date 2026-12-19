@@ -1538,6 +1538,8 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {
       cast(types[destination], sub2tc(signed_size_type2(), lhs, rhs)),
       this->kind(destination)};
+  case rust_opt::int_to_ptr:
+    return {typecast2tc(types[destination], lhs), reference};
   case rust_opt::ctlz:
   case rust_opt::ctlz_nonzero:
     return {leading_zeros(lhs, kind), rust_typet::u32};
