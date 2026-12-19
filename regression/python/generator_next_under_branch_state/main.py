@@ -1,5 +1,5 @@
-# Whether the first yield is consumed depends on c, so the second next() has
-# no fixed position in the generator.
+# Whether the first yield is consumed depends on c, so the second next()
+# reads the generator state.
 def gen():
     yield 1
     yield 2
