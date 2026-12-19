@@ -307,6 +307,18 @@ expr2tc cast(const type2tc &to, const expr2tc &from)
 {
   if (is_floatbv_type(to))
     return typecast2tc(to, from, rounding(ieee_floatt::ROUND_TO_EVEN));
+  if (is_struct_type(from) && is_struct_type(to))
+  {
+    // A raw slice pointer as one of another element type: same address and
+    // length.
+    const auto &source = to_struct_type(from->type).members;
+    const auto &target = to_struct_type(to).members;
+    return constant_struct2tc(
+      to,
+      std::vector<expr2tc>{
+        typecast2tc(target[0], member2tc(source[0], from, "data")),
+        member2tc(source[1], from, "len")});
+  }
   if (is_struct_type(from))
     return typecast2tc(
       to, member2tc(to_struct_type(from->type).members.front(), from, "data"));
