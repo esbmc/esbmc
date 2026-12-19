@@ -154,6 +154,7 @@ limitations.
 | `String::from(&str)`, `&str::to_owned`, `str::to_string`, `<[T]>::to_vec` of integers, `String::{len, is_empty, as_str, as_bytes, push, push_str, pop}`, `String == &str`, drop of a `String` | alloc's own MIR for `String` (a struct holding a `Vec<u8>`), `<str as ToOwned>::to_owned`, `SpecToString for str` and `ConvertVec::to_vec`; the `copy_nonoverlapping` statement in `to_vec` and in `Vec::append_elements` (`push_str`) is lowered as the checked copy of `ptr::copy_nonoverlapping` in the crate (`Op::CopyChecked`: non-overlap `code_assert2t` over `same_object2t`/`pointer_offset2t`, then a per-element `dereference2t` copy loop), where core's growth copies stay `unmodelled` | supported (this PR) | `string_*`, `unsupported_string_*` | a copy whose count is symbolic unwinds without bound (as any symbolic loop); `String::new` (an indirect `RawVec` constant), `clone`, `format!`, `char`/range APIs (`chars().count()`, `&s[a..b]`) are rejected |
 | `str::from_utf8` and other `const fn` of core that export only their const-evaluation MIR | core's `mir_for_ctfe` body in place of the optimized MIR; `FakeRead`, `PlaceMention` and `ConstEvalCounter` statements are no-ops | supported (this PR) | `str_from_utf8_*`, `unsupported_str_from_utf8_mut` | const-evaluation MIR is the unoptimized body of the same function; bounds, overflow and unreachable claims lower as for optimized MIR; a construct the lowering does not handle inside such a body is rejected; `run_utf8_validation` over two or more ASCII bytes does not terminate without `--incremental-bmc` (unbounded unwinding), so the fixtures pin that flag |
 | native-execution oracle for every fixture (test infrastructure) | none | supported | `oracle/` | see "Verdict oracle" |
+| `mem::zeroed::<T>()` called from the crate's `unsafe` code, for a `T` whose all-zero bit pattern is valid (integers, `bool`, `char`, floats, thin raw pointers and raw slice pointers, and arrays, tuples and structs of them) | call-site lowering: the new `rust_opt::zero` terminator assigns `gen_zero(dst->type, true)` (`constant_int2t`, `constant_floatbv2t`, `NULL` pointer, `constant_struct2t`, `constant_array_of2t`); the driver admits only types for which `zero_valid` holds, including a layout check that rejects a struct with a restricted scalar range (`NonZero`, `NonNull`) | supported (this PR) | `unsafe_zeroed_*`, `unsupported_zeroed_*` | core's `assert_zero_valid` is replaced by the driver's check: a `T` that may not be all-zero (references, `Box`, `NonZero`, `NonNull`, `fn` pointers, `dyn` pointers, enums, unions) stays rejected as `unsupported Rust unsafe call`. Padding bytes of a struct are zero too |
 
 ## Kani suite
 
@@ -3438,4 +3439,52 @@ independent value.
   unsafe calls 2, `Box<dyn>` with drop glue 1. Next candidates: `powi`,
   `exp`/`log` enclosures (13 harnesses; their asserted tolerances need a
   tight enclosure), thread-local and `extern` statics (10 constants).
+- Limitation: coverage of the added C++ lines unmeasured.
+
+## `mem::zeroed` increment
+
+`mem::zeroed::<T>()` was rejected as an unsafe call into core. The driver now
+lowers it at the call site to `Op::Zero`; the C++ side assigns
+`gen_zero(dst->type, true)`. No irep2 extension and no shared code. Only
+types whose all-zero bit pattern is valid are admitted (see the matrix row);
+core's `assert_zero_valid` panic for the others is not modelled, so they stay
+rejected.
+
+- Fixtures: `unsafe_zeroed_pass`, `unsafe_zeroed_sub_fail`,
+  `unsafe_zeroed_struct_fail`, `unsupported_zeroed_ref`,
+  `unsupported_zeroed_nonzero`. Z3 (Bitwuzla could not be built: the CaDiCaL
+  download is refused with 403, so Bitwuzla was not run): 868/868 Rust
+  fixtures pass under Z3 through ctest; `ctest -LE regression` 969/969.
+- GOTO (`unsafe_zeroed_struct_fail`, `--goto-functions-only`):
+  `ASSIGN _3={ .a=0, .b=0 }; ASSIGN s=_3;` followed by `ASSERT` of `s.a == 0`
+  and `s.b == 7`.
+- Native oracle: 3/3 agree (`unsafe_zeroed_pass` 10008 runs; the two `_fail`
+  fixtures panic at ESBMC's line with its message). Kani 0.68.0: 3/3 agree.
+- Mutation (copies, rebuilt, restored): replacing the zero by a nondet value
+  makes `unsafe_zeroed_pass` and `unsafe_zeroed_struct_fail` fail their
+  expectations; replacing it by the constant 1 makes `unsafe_zeroed_pass` and
+  `unsafe_zeroed_sub_fail` fail theirs.
+- Kani harness `Intrinsics/Assert/zero_valid.rs`: matches Kani's expected
+  verdict (SUCCESSFUL); master rejected it. `zero_valid_panic.rs` is rejected by
+  rustc.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), master `9333e84ec` against this PR; conversion only
+  for master (`--goto-functions-only`, 30 s), full verification for this PR
+  (Z3, 60 s, 6 GB), so only the frontend rows are comparable:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| rejected by the frontend | 80 (10.0%) | 79 (9.9%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+| verdict matches Kani | not measured | 262 (32.8%) |
+| verdict differs | not measured | 8 (1.0%): `Slice/const_dangling_empty` 2, `Slice/extra_checks_fail`, `Static/static_value` 2, `Uninit/fixme_place_mention_uninit_pointer`, `Unwind-Attribute/fixme_lib` 2; none calls `zeroed` |
+| resource-limited | not measured | 17 (2.1%) |
+
+- Remaining frontend rejections by first diagnostic (79): local types 27
+  (`WithPadding` unions 5, `*mut MyStr` 3, `&mut dyn Iterator` 2, `Arc`/`Rc`/`Box` of
+  `dyn` or slices 14, async 2), core and std calls 15 (float math `exp`, `exp2`,
+  `log`, `log2`, `log10`, `powf`, `powi`: 13, which need a tight enclosure for the
+  tolerances they assert), constants 10 (thread-locals, `extern` statics), unsize
+  coercions 5, transmutes in the crate 4, `fn` pointer comparison 2, expressions
+  5, unsafe calls 1 (`mem::uninitialized`), `Box<dyn>` with drop glue 1.
 - Limitation: coverage of the added C++ lines unmeasured.

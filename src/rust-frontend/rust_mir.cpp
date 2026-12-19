@@ -1950,6 +1950,13 @@ void convertert::terminator(const rust_terminatort &object)
       body.push_back(code_assume2tc(valid_char(dst), loc));
     break;
   }
+  case rust_opt::zero:
+  {
+    const auto dst = place(object.dst).first;
+    body.push_back(
+      code_assign2tc(dst, gen_zero(dst->type, true), location(object.line)));
+    break;
+  }
   case rust_opt::assert_:
   case rust_opt::assume:
   {

@@ -197,7 +197,10 @@ enum class rust_opt : uint32_t
   int_to_ptr = 96,
   // dst, a float, is the sine (variant 0) or cosine (variant 1) of the float
   // lhs. libm's result is unspecified: an enclosure, not one value.
-  float_enclosure = 97
+  float_enclosure = 97,
+  // dst is the all-zero value of its type. The driver passes only types whose
+  // all-zero bit pattern is valid.
+  zero = 98
 };
 
 template <typename T>
