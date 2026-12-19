@@ -278,7 +278,6 @@ void goto_symext::intrinsic_get_object_size(
   if (!is_nil_expr(ret_ref))
   {
     dereference(ret_ref, dereferencet::READ);
-    symex_assign(
-      code_assign2tc(ret_ref, typecast2tc(ret_ref->type, obj_size)));
+    symex_assign(code_assign2tc(ret_ref, typecast2tc(ret_ref->type, obj_size)));
   }
 }
