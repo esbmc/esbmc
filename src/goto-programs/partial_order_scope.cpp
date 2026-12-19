@@ -509,7 +509,7 @@ private:
 
   bool check_call(const code_function_call2t &call) const
   {
-    const std::string name = pthread_name(call);
+    const std::string name = sync_name(call);
     if (is_unsupported_call(name))
       return reject("a call to " + name);
     if (!check_deadlock_call(name))
@@ -577,6 +577,21 @@ private:
       return true;
     auto it = functions->function_map.find(to_symbol2t(call.function).thename);
     return it != functions->function_map.end() && it->second.body_available;
+  }
+
+  /// The thread API \p call names, or "" for a user function that only shares
+  /// a prefix with one, as sem_wait_permit does. Symex matches pthread_ names
+  /// by prefix, so a user function named so is still a sync call.
+  std::string sync_name(const code_function_call2t &call) const
+  {
+    const std::string name = pthread_name(call);
+    if (name.starts_with("pthread_") || !is_symbol2t(call.function))
+      return name;
+    auto it = functions->function_map.find(to_symbol2t(call.function).thename);
+    return it != functions->function_map.end() &&
+               is_partial_order_user_function(it->first, it->second)
+             ? ""
+             : name;
   }
 
   bool check_thread_args(
@@ -700,9 +715,6 @@ private:
       is_symbol2t(root_of(e)))
       return check_indices(to_address_of2t(e).ptr_obj);
 
-    if (is_pointer_address(e))
-      return reject("taking the address of a global pointer");
-
     if (is_symbol2t(e) && !check_symbol(e))
       return false;
 
@@ -723,25 +735,6 @@ private:
     return !is_member2t(part) || check_indices(to_member2t(part).source_value);
   }
 
-  /// A write through it would escape the pointer's value set.
-  bool is_pointer_address(const expr2tc &e) const
-  {
-    return is_address_of2t(e) && is_shared_pointer(ns, root_of(e));
-  }
-
-  bool takes_pointer_address(const expr2tc &e) const
-  {
-    if (is_nil_expr(e))
-      return false;
-    if (is_pointer_address(e))
-      return true;
-    bool found = false;
-    e->foreach_operand([this, &found](const expr2tc &op) {
-      found = found || takes_pointer_address(op);
-    });
-    return found;
-  }
-
   /// Global initialisers run in __ESBMC_main, which the walk over user
   /// functions skips (#11234).
   bool check_initialisers(const goto_functionst &goto_functions)
@@ -754,9 +747,6 @@ private:
       {
         if (!instruction.is_assign())
           continue;
-        if (takes_pointer_address(instruction.code))
-          return reject(
-            "taking the address of a global pointer", &instruction.location);
         const code_assign2t &assign = to_code_assign2t(instruction.code);
         where = &instruction.location;
         const expr2tc root = root_of_part(assign.target);
