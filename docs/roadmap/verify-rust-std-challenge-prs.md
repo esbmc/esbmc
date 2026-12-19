@@ -1171,6 +1171,70 @@ live in `core::sync::atomic` and `core::intrinsics`, run through the ESBMC
 workflow on goto-binaries (`--binary`), not through the native frontend, so
 these harnesses are evidence, not a submission.
 
+
+### Challenge 2: `copy` and `copy_nonoverlapping` with a symbolic count
+
+Measured 2026-12-19 on ESBMC master `353500c21` and esbmc#12486, Rust
+`nightly-2026-05-01`, Linux x86_64, `esbmc --z3 main.rs` (Z3 4.13.3 only:
+Bitwuzla could not be built, its CaDiCaL download from `github.com` returns
+HTTP 403, and `github.com/model-checking/verify-rust-std` cannot be cloned
+either, so the pinned `a53917f2dab` harness sources were not re-read; the Ch2
+crates come from `scripts/vrs/ch2_harnesses.py`). The previous ledger entry
+named this the next increment: `write_bytes` already calls `__ESBMC_memset`
+(esbmc#12414), while `copy` and `copy_nonoverlapping` unrolled one
+dereference per element and needed a bound symex could see.
+
+**Change.** For an integer pointee, the lowering asserts non-overlap
+(`copy_nonoverlapping`), dereferences the first and last element of both ranges
+when the count is nonzero (null, dangling, out of bounds, misaligned), and
+calls `__ESBMC_memmove` or `__ESBMC_memcpy` with `count * size_of::<T>()`
+bytes; symex then copies the range in one assignment, or calls the byte loop
+`__memmove_impl`/`__memcpy_impl` when it cannot. Other pointees keep the loop.
+
+| Case | Master | This PR |
+|---|---|---|
+| `unsafe_copy_symbolic_pass` (`copy`, count `<= 64`, `[u8; 64]`) | no verdict in 60 s | SUCCESSFUL, 0.2 s |
+| `unsafe_copy_nonoverlapping_symbolic_pass` (`[u32; 64]`, count `<= 64`) | no verdict in 60 s | SUCCESSFUL, 0.5 s |
+| Ch2 `copy_u8` with constant offsets, no `m` assertion (scratch) | no verdict in 40 s | SUCCESSFUL, 1.1 s |
+| the 9 Ch2 `copy`/`copy_nonoverlapping` pass crates (symbolic offsets into two buffers) | 0 of 9 | 0 of 9: Z3 out of memory at a 6 GB cap or 120 s |
+| the 6 Ch2 crates with constant offsets and the `m` assertion (scratch) | 0 of 6 | 0 of 6 |
+
+**Left.** A symbolic source or destination offset (`d.rs`/`e.rs` scratch
+variants: 40 s without verdict, 20 s) and a destination that may point into
+two objects (`dst_in_1`) are costs of symex's `memcpy` model and of the
+formula, not of the frontend; they need a change in shared code
+(`src/goto-symex/engine/builtin_functions/memory_ops.cpp`) and are not
+attempted here. Ch2 stays at the 28 of 51 crates of the previous
+measurement.
+
+**Validation.** 7 fixtures (`unsafe_copy_symbolic_pass`,
+`unsafe_copy_symbolic_distance_pass`, `unsafe_copy_nonoverlapping_symbolic_pass`,
+and four `_fail`: count past the buffer, wrong result, overlap, misalignment).
+The `rust-frontend` suite passes 800 of 800 under Z3; unit tests 967 of 967.
+Mutations (rebuilt, files copied): dropping the two range reads and the
+non-overlap assert flips `unsafe_copy_symbolic_count_bounds_fail`,
+`unsafe_copy_nonoverlapping_symbolic_overlap_fail`, `unsafe_copy_nonoverlapping_overlap_fail`,
+`unsafe_copy_nonoverlapping_dst_bounds_fail` and `unsafe_copy_align_fail`;
+dropping the call flips the 5 pass fixtures; dropping the reads and the call
+flips `unsafe_copy_symbolic_result_fail`, `unsafe_copy_symbolic_align_fail` and
+`unsafe_copy_symbolic_count_bounds_fail`. Native oracle: agrees on the 4
+fixtures that run to a verdict natively (10,000 or more inputs each, or all of
+them for 8-bit ones); for the 3 `_fail` fixtures that are UB without a panic or
+that panic at core's own precondition check (a different message), Miri
+reports undefined behaviour in each (out-of-bounds 65-byte copy, overlapping
+`copy_nonoverlapping`, 4-byte access at alignment 1). Kani not run
+(`github.com` refused), Bitwuzla not run, coverage unmeasured.
+The memmove direction is not observable through symex's intrinsic (it reads
+both ranges before it assigns), so only the byte-loop fallback carries it; the
+fallback is exercised by the pre-existing `unsafe_copy_*` fixtures on
+non-integer pointees.
+
+**What a submission would need.** Unchanged: Ch2 is open and its contracts
+would live in `core::intrinsics`, checked by the ESBMC workflow on goto-binaries.
+
+**Next increment by the ranking.** Symex's memcpy/memset with a symbolic
+offset into a 100-element buffer (Ch2 `copy_*`, `write_bytes_{char,u32}`, Ch6
+`write_bytes`); then Ch1 (transmutation), unmeasured.
 ### Challenge 13 (`CStr`): harnesses measured
 
 Measured 2026-12-18 on ESBMC master `490cc39b1` plus this PR, Rust
@@ -1245,6 +1309,7 @@ verify-rust-std.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12486 | `vrs/copy-memcpy-intrinsic` | this PR: `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees lowered to `__ESBMC_memmove`/`__ESBMC_memcpy` after first and last element checks, so a symbolic count needs no unwinding; 7 fixtures. Ch2 `copy_*` crates unchanged (symbolic offsets) |
 | esbmc#12482 | `vrs/ch13-cstr-slice-newtype` | this PR: `&CStr` and single-field slice newtypes lowered, Ch13 measured (38 of 46 crates with the expected verdict under Bitwuzla and Z3, none wrong, all bounded), `scripts/vrs/ch13_harnesses.py`. 14 fixtures |
 | esbmc#12477 | `vrs/ch7-atomic-int128` | this PR: Ch7 (atomic types) measured with the native frontend (268 crates; 268 with the expected verdict under Bitwuzla and Z3, none wrong, none rejected), `scripts/vrs/ch7_harnesses.py`. No frontend change, no fixture; `AtomicU128`/`AtomicI128` do not exist on the x86_64 Linux target |
 | esbmc#12471 | `vrs/ch11-numeric-harnesses` | this PR: Ch11 (`core::num` unsafe integer methods) measured with the native frontend (138 crates; 134 of 138 with the expected verdict under Bitwuzla, 137 of 138 under Z3, none wrong), `scripts/vrs/ch11_harnesses.py`; `unchecked_neg` admitted and `widening_mul`/`carrying_mul` lowered through core's `carrying_mul_add` fallback body. 6 fixtures |

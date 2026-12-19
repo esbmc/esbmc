@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 8 function .*
+  dereference failure: Incorrect alignment when accessing data object
+^VERIFICATION FAILED$
