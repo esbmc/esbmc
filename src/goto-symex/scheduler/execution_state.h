@@ -696,11 +696,18 @@ public:
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
-  /// A mutex in a heap object whose type is not the mutex's, as a
-  /// malloc through a void * wrapper allocates, named by its offset.
+  /// A mutex in a heap object that mutex_parts cannot name, as a malloc
+  /// through a void * wrapper or of a size that is not a constant allocates:
+  /// an element of the object's mutexes, at the pointer's offset.
   bool heap_mutex_parts(
     const expr2tc &mutex,
-    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+    std::vector<std::pair<expr2tc, expr2tc>> &parts);
+  /// Record a lock event on \p mutex, one of mutex_objects' parts.
+  void lock_event(
+    const expr2tc &guard,
+    symex_targett::step_typet type,
+    const expr2tc &mutex,
+    const expr2tc &held = expr2tc());
   /// The objects of each target a dereference \p obj chooses among.
   bool mutex_targets(
     const expr2tc &obj,
