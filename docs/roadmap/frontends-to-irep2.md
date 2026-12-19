@@ -7003,5 +7003,5 @@ still refused with `TypeError`.
 
 Evidence, Z3 only: the unit suite (1067) and 80 python and esbmc tests matching base_conversion, bin, hex, oct and casting pass.
 Making the test always reject fails `irep2_base_conversion_operand`; making it always accept fails
-`irep2_base_conversion_float_operand`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
+`irep2_base_conversion_float_operand_fail`. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label,
 SV-COMP, coverage gate, clang-format 23 (local is 18; the touched hunk is clean under it).
