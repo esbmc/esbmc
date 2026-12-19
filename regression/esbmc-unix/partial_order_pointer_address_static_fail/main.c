@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <pthread.h>
 int x;
 int *p;
@@ -12,5 +13,7 @@ int main()
   pthread_t a;
   pthread_create(&a, 0, t, 0);
   pthread_join(a, 0);
+  *p = 1;
+  assert(x == 0);
   return 0;
 }
