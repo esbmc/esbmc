@@ -1774,4 +1774,40 @@ not `[1, 1, 1, 1]`), so a forward memcpy would read FAILED.
 | esbmc#12273 | `vrs/mem-intrinsics-size-of-val-swap` | this PR: `size_of_val`, `align_of_val` and `typed_swap_nonoverlapping` (`mem::swap`), 10 fixtures; `rust-frontend` suite 528 of 528 under Bitwuzla and Z3 (Linux x86_64, Bitwuzla 0.9.0 and Z3 built here). Ch2 measurement above: 22 of 36 crates that need it go from rejected to the expected verdict |
 | esbmc#12520 | `vrs/slice-unchecked-split-chunks` | this PR: `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut` in the crate's unsafe code, 8 fixtures; Ch17 first probe, 44 of 61 crates per size with the expected verdict (37 before) |
 | esbmc#12534 | `vrs/fn-pointer-constants` | this PR: `fn` pointer constants (`GlobalAlloc::Function` in `materialize`); 5 fixtures, 847 of 847 `rust-frontend` fixtures under Bitwuzla and `--z3`; Ch16 `next_chunk_probe` re-probed (stops earlier, at a `MaybeUninit<&u8>` constant) |
-| esbmc#TBD | `vrs/select-unpredictable` | in progress (this PR): `hint::select_unpredictable` and its intrinsic for scalars and thin pointers (`binary_search`, `binary_search_by`, `partition_point` on slices; Ch17 `binary_search` crates stopped at `hint.rs:862`) |
+| esbmc#12542 | `vrs/select-unpredictable` | this PR: `hint::select_unpredictable` and its intrinsic for scalars and thin pointers (`binary_search`, `binary_search_by`, `partition_point`); 6 fixtures, 869 of 869 `rust-frontend` fixtures under `--z3` (Bitwuzla not built); Ch17 `binary_search_by` 4 of 4 crates with the expected verdict (bounded, `--incremental-bmc`) |
+
+### Challenge 17: `select_unpredictable` (esbmc#12542)
+
+Measured 2026-12-19 on ESBMC master `1afef2a0d` plus this PR, Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, LLVM 18,
+Z3 only: Bitwuzla could not be built here (the CaDiCaL archive from
+`github.com` returns HTTP 403), so the PR stays a draft. The 4
+`binary_search_by` crates of `scripts/vrs/ch17_harnesses.py` (N = 4 and 8,
+two each), 120 s per crate. CBMC was not run; "expected" is the challenge
+text's verdict.
+
+| Crates | Before | `esbmc --z3` | `esbmc --z3 --incremental-bmc` |
+|---|---|---|---|
+| `binary_search_by_{4,8}` (expected SUCCESSFUL) | rejected: `unsupported Rust call` at `hint.rs:862` | no verdict in 120 s | 2 SUCCESSFUL, 0 to 2 s |
+| `binary_search_by_fail_{4,8}` (expected FAILED) | rejected, same | no verdict in 120 s | 2 FAILED, 0 to 1 s |
+
+4 of 4 crates have the expected verdict with `--incremental-bmc` (before: 0 of 4),
+none the opposite one. Plain BMC does not finish: the loop of core's
+`binary_search_by` runs while `size > 1` with a symbolic slice length, so symex
+sees no bound (the same limit as `rotate_*`). The results are bounded: slices
+of at most N bytes, `u8` elements.
+
+**What this PR changes in the frontend.** `hint::select_unpredictable` and the
+intrinsic of that name are lowered as `if2t(condition, true_val, false_val)`
+when the value is a scalar or a thin raw pointer. Core's own body is not used:
+it moves both values into `MaybeUninit`, selects pointers and calls
+`drop_in_place` on the unselected one, which has no effect for a type without
+drop glue. Other types stay rejected (`unsupported_select_unpredictable_tuple`).
+GOTO excerpt (`binary_search_pass`): `ASSIGN _16=_17 ? base : self;`.
+Mutation: with `driver.rs` from master the 5 verdict fixtures fail; swapping
+the two arms of the select fails 3 of the 4 pass fixtures. The native oracle
+agrees on the 5 verdict fixtures (10,000 or more replayed inputs, or all of them
+for 8-bit ones); Kani not run. Unit tests 969 of 969.
+
+**Next increment by the ranking.** A bound for loops under a symbolic length
+(`binary_search_by`, `ptr_rotate`, `reverse`), then `align_to`.
