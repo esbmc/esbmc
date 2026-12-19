@@ -848,6 +848,13 @@ fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.item_name(def).as_str() == "carrying_mul_add"
         && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
 }
+// `core::hint::select_unpredictable`, whose body drops the unselected value
+// through raw pointers.
+fn hint_select_unpredictable(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.item_name(def).as_str() == "select_unpredictable"
+        && tcx.intrinsic(def).is_none()
+}
 // A `const fn` of core that exports only its const-evaluation MIR.
 fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
     !def.is_local()
@@ -4557,7 +4564,8 @@ fn lower<'tcx>(
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
                     ("core", _, _, Some(target))
-                        if tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id) =>
+                        if (tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id))
+                            || hint_select_unpredictable(tcx, id) =>
                     {
                         let constant = |ty| FfiOperand {
                             ty,
@@ -4644,6 +4652,17 @@ fn lower<'tcx>(
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
+                            }
+                            // `hint::select_unpredictable` and its intrinsic: the
+                            // selected value. A scalar or thin pointer has no drop
+                            // glue, so the other value needs no drop.
+                            ("select_unpredictable", [cond, t, f])
+                                if cond.node.ty(&body.local_decls, tcx).is_bool()
+                                    && (scalar(t.node.ty(&body.local_decls, tcx)).is_some()
+                                        || thin_pointer(tcx, t.node.ty(&body.local_decls, tcx))) =>
+                            {
+                                operands = Box::new([ctx.operand(&cond.node)?]);
+                                (Op::Select, ctx.operand(&t.node)?, ctx.operand(&f.node)?)
                             }
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), unit)
