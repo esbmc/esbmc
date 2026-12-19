@@ -114,7 +114,9 @@ exprt python_converter::wrap_in_optional(
     else if (component.get_name() == "value" && !is_none)
       migrate_expr(value, member);
     else
-      migrate_expr(gen_zero(component.type()), member);
+      // Follow a class payload's symbol type: gen_zero has no zero for the
+      // symbol itself, and a nil payload crashes symex (#12356).
+      migrate_expr(gen_zero(ns.follow(component.type())), member);
     members.push_back(std::move(member));
   }
 

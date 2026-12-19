@@ -396,10 +396,6 @@ protected:
     const clang::FloatingLiteral &floating_literal,
     exprt &dest);
 
-  const clang::Decl *get_DeclContext_from_Stmt(const clang::Stmt &stmt);
-
-  const clang::Decl *get_top_FunctionDecl_from_Stmt(const clang::Stmt &stmt);
-
   /*
    * Helper function to process an AlignedAttr and set the alignment on a type
    * Arguments:

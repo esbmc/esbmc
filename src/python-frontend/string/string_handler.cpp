@@ -2162,7 +2162,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   if (lhs.type().is_array() && !rhs.type().is_array())
   {
     // LHS is array, RHS is single char - promote RHS to string array
-    if (type_utils::is_integer_type(rhs.type()))
+    const type2tc rhs_probe = python_expr::scalar_probe_type(rhs.type());
+    if (is_signedbv_type(rhs_probe) || is_unsignedbv_type(rhs_probe))
     {
       typet string_type = type_handler_.build_array(char_type(), 2);
       exprt str_array = gen_zero(string_type);
@@ -2174,7 +2175,8 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   else if (!lhs.type().is_array() && rhs.type().is_array())
   {
     // RHS is array, LHS is single char - promote LHS to string array
-    if (type_utils::is_integer_type(lhs.type()))
+    const type2tc lhs_probe = python_expr::scalar_probe_type(lhs.type());
+    if (is_signedbv_type(lhs_probe) || is_unsignedbv_type(lhs_probe))
     {
       // Extract index/dereference to avoid nested dereferences
       exprt lhs_value = lhs;
@@ -2842,7 +2844,8 @@ exprt string_handler::handle_int_conversion(
   // Handle int() with different argument types
 
   // If argument is already an integer type, return as is
-  if (type_utils::is_integer_type(arg.type()))
+  const type2tc arg_probe = python_expr::scalar_probe_type(arg.type());
+  if (is_signedbv_type(arg_probe) || is_unsignedbv_type(arg_probe))
   {
     return arg;
   }
@@ -2954,7 +2957,8 @@ exprt string_handler::handle_chr_conversion(
   exprt codepoint_expr = codepoint_arg;
 
   // If not already an integer, try to convert it
-  if (!type_utils::is_integer_type(codepoint_expr.type()))
+  const type2tc probe = python_expr::scalar_probe_type(codepoint_expr.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
   {
     // If it's a float, truncate to integer
     if (codepoint_expr.type().is_floatbv())

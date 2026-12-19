@@ -170,6 +170,7 @@ enum Op {
     EnumBits = 94,
     FloatToIntUnchecked = 95,
     IntToPtr = 96,
+    FloatEnclosure = 97,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1095,6 +1096,18 @@ fn thin_pointee<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         _ => None,
     }
 }
+// A copy in a `core` body between raw pointers to integers is one `memcpy` or
+// `memmove`, so it is modelled without a loop. alloc's growth of a `Vec`
+// copies a symbolic size from another alignment and stays unmodelled.
+fn core_integer_copy<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    src: &Ty<'tcx>,
+    dst: &Ty<'tcx>,
+) -> bool {
+    let integer = |t: &Ty<'tcx>| matches!(t.kind(), ty::RawPtr(p, _) if p.is_integral());
+    tcx.crate_name(body.source.def_id().krate).as_str() == "core" && integer(src) && integer(dst)
+}
 fn thin_pointer<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::RawPtr(pointee, _)
         if pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized()))
@@ -1595,9 +1608,31 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         {
             return self.build(t, 0, Op::NullPointer, FfiOperand::default());
         }
+        // Any other address (`!0 as *mut T`) is an integer cast to a pointer.
+        if thin_pointer(self.tcx, t) {
+            if let Some(v) = value.try_to_scalar_int() {
+                let address = FfiOperand::bits(Type::U64, v.to_bits(v.size()));
+                return self.build(t, 0, Op::IntToPtr, address);
+            }
+        }
         // Otherwise only the address of a mutable static is a raw pointer constant.
         if let (ty::RawPtr(pointee, _), Some(_)) = (t.kind(), self.mutable_static(value)) {
             return self.borrow_constant(value, *pointee, t);
+        }
+        // A fn pointer constant is the address of a function.
+        if t.is_fn_ptr() {
+            let ConstValue::Scalar(interpret::Scalar::Ptr(ptr, _)) = value else {
+                return None;
+            };
+            let interpret::GlobalAlloc::Function { instance, .. } =
+                self.tcx.global_alloc(ptr.into_raw_parts().0.alloc_id())
+            else {
+                return None;
+            };
+            let index = self.instance_address(instance, rustc_span::DUMMY_SP).ok()?;
+            let address = self.build(t, 0, Op::FunctionAddress, FfiOperand::default())?;
+            self.pending.borrow_mut().last_mut().unwrap().variant = index;
+            return Some(address);
         }
         // rustc cannot destructure a primitive such as a u128, a fn pointer
         // or a raw pointer.
@@ -2297,16 +2332,24 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return self.fail(span, "fn pointer");
         };
         match ty::Instance::resolve_for_fn_ptr(self.tcx, env, id, args) {
-            Some(f)
-                if lowerable(self.tcx, f.def)
-                    && matches!(
-                        self.tcx.def_kind(f.def_id()),
-                        DefKind::Fn | DefKind::AssocFn
-                    ) =>
-            {
-                self.function_index(f, span)
-            }
-            _ => self.fail(span, "fn pointer"),
+            Some(f) => self.instance_address(f, span),
+            None => self.fail(span, "fn pointer"),
+        }
+    }
+    fn instance_address(
+        &self,
+        f: ty::Instance<'tcx>,
+        span: rustc_span::Span,
+    ) -> Result<usize, String> {
+        if lowerable(self.tcx, f.def)
+            && matches!(
+                self.tcx.def_kind(f.def_id()),
+                DefKind::Fn | DefKind::AssocFn
+            )
+        {
+            self.function_index(f, span)
+        } else {
+            self.fail(span, "fn pointer")
         }
     }
     // The pointer and arguments of a call through a fn pointer; rustc's shim
@@ -3501,7 +3544,13 @@ fn lower<'tcx>(
                         // are not.
                         let modelled = string_helper(tcx, body.source.def_id())
                             || tcx.def_path_str(body.source.def_id())
-                                == "std::vec::Vec::<T, A>::append_elements";
+                                == "std::vec::Vec::<T, A>::append_elements"
+                            || core_integer_copy(
+                                tcx,
+                                body,
+                                &copy.src.ty(&body.local_decls, tcx),
+                                &copy.dst.ty(&body.local_decls, tcx),
+                            );
                         let mut operands = vec![ctx.operand(&copy.count)?];
                         if modelled {
                             let index = ctx
@@ -3899,6 +3948,10 @@ fn lower<'tcx>(
                             | "copy"
                             | "get_unchecked"
                             | "get_unchecked_mut"
+                            | "split_at_unchecked"
+                            | "split_at_mut_unchecked"
+                            | "as_chunks_unchecked"
+                            | "as_chunks_unchecked_mut"
                             | "write_bytes"
                             | "swap"
                             | "replace"
@@ -3906,6 +3959,8 @@ fn lower<'tcx>(
                             | "write_volatile"
                             | "offset_from_unsigned"
                             | "from_ptr"
+                            | "from_u32_unchecked"
+                            | "from_size_align_unchecked"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     && !(tcx.item_name(id).as_str() == "drop_in_place"
                         && tcx.crate_name(id.krate).as_str() == "core"
@@ -4166,16 +4221,23 @@ fn lower<'tcx>(
                     // `ptr::copy_nonoverlapping` and `ptr::copy` called from the
                     // crate's `unsafe` code are lowered in place, with the
                     // non-overlap check (`copy` allows overlap) and a
-                    // per-element copy that symex checks. core's own copies (a
-                    // `Vec` growing with another alignment) keep the unmodelled
-                    // statement: a modelled copy there leaves a path only the
-                    // solver can rule out.
+                    // per-element copy that symex checks. core's own copies of
+                    // integers are lowered the same way (one memcpy or memmove);
+                    // other pointees (a `Vec` growing with another alignment)
+                    // keep the unmodelled statement: a modelled loop there
+                    // leaves a path only the solver can rule out.
                     ("core", _, [src, dst, count], Some(target))
-                        if ctx.user_unsafe
+                        if (ctx.user_unsafe
                             && !term
                                 .source_info
                                 .span
                                 .in_external_macro(tcx.sess.source_map())
+                            || core_integer_copy(
+                                tcx,
+                                body,
+                                &src.node.ty(&body.local_decls, tcx),
+                                &dst.node.ty(&body.local_decls, tcx),
+                            ))
                             && matches!(
                                 tcx.item_name(id).as_str(),
                                 "copy_nonoverlapping" | "copy"
@@ -4661,6 +4723,9 @@ fn lower<'tcx>(
                             ),
                             ("fabs", [x]) => (Op::FloatAbs, ctx.operand(&x.node)?, unit),
                             ("sqrtf32" | "sqrtf64", [x]) => (Op::Sqrt, ctx.operand(&x.node)?, unit),
+                            ("sinf32" | "sinf64" | "cosf32" | "cosf64", [x]) => {
+                                (Op::FloatEnclosure, ctx.operand(&x.node)?, unit)
+                            }
                             ("copysignf32" | "copysignf64", [x, y]) => {
                                 (Op::CopySign, ctx.operand(&x.node)?, ctx.operand(&y.node)?)
                             }
@@ -4690,6 +4755,8 @@ fn lower<'tcx>(
                         let variant = match name.as_str() {
                             "roundf32" | "roundf64" => 1,
                             "ceilf32" | "ceilf64" => 2,
+                            // FloatEnclosure: 0 is sin, 1 is cos.
+                            "cosf32" | "cosf64" => 1,
                             "floorf32" | "floorf64" => 3,
                             "truncf32" | "truncf64" => 4,
                             _ => 0,

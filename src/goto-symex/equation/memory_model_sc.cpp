@@ -706,15 +706,21 @@ void memory_model_sct::mutexes()
         if (taken == later || (is_read(taken) && is_read(later)))
           continue;
         if (taken < later && !same_thread(taken, later))
-          constrain(
-            notequal2tc(events[taken].clock, events[later].clock),
-            events[later]);
+        {
+          expr2tc apart = implies2tc(
+            on_same_mutex(taken, later, {}),
+            notequal2tc(events[taken].clock, events[later].clock));
+          simplify(apart);
+          constrain(apart, events[later]);
+        }
 
         // The false seed: disjunction() of nothing is true.
         std::vector<expr2tc> releases{gen_false_expr()};
         for (size_t u : unlock_ids)
           if (!rwlock || same_thread(taken, u))
-            releases.push_back(conjunction(
+            releases.push_back(on_same_mutex(
+              taken,
+              u,
               {events[u].step->guard, before(taken, u), before(u, later)}));
         std::vector<expr2tc> both{
           events[taken].step->guard,
@@ -723,7 +729,8 @@ void memory_model_sct::mutexes()
         if (deadlocks)
           both.push_back(done(later));
         constrain(
-          implies2tc(conjunction(both), disjunction(releases)), events[later]);
+          implies2tc(on_same_mutex(taken, later, both), disjunction(releases)),
+          events[later]);
       }
   }
 
@@ -734,9 +741,29 @@ void memory_model_sct::mutexes()
           events[b].step->guard,
           held(
             mutex,
+            b,
             [this, b](size_t e) { return before(e, b); },
             events[b].step->type == symex_targett::RDBUSY)),
         events[b]);
+}
+
+/// The conjunction of \p conds and, if lock events \p a and \p b name a
+/// heap object's mutexes, that their offsets are equal.
+expr2tc memory_model_sct::on_same_mutex(
+  size_t a,
+  size_t b,
+  std::vector<expr2tc> conds) const
+{
+  const expr2tc &x = events[a].step->original_lhs;
+  const expr2tc &y = events[b].step->original_lhs;
+  if (!is_nil_expr(x) && !is_nil_expr(y))
+  {
+    expr2tc same = equality2tc(x, y);
+    simplify(same);
+    if (!is_true(same))
+      conds.push_back(same);
+  }
+  return conjunction(conds);
 }
 
 /// --lock-order-check: an unlock that carries a symbol in its rhs defines it
@@ -752,7 +779,8 @@ void memory_model_sct::checked_unlocks()
         const auto earlier = [this, u](size_t e) {
           return deadlocks ? and2tc(done(e), before(e, u)) : before(e, u);
         };
-        constrain(equality2tc(is_held, held(mutex, earlier, false)), events[u]);
+        constrain(
+          equality2tc(is_held, held(mutex, u, earlier, false)), events[u]);
       }
 }
 
@@ -910,14 +938,16 @@ expr2tc memory_model_sct::waits(size_t id) const
     return gen_false_expr();
   return held(
     object_of(step),
+    id,
     [this](size_t e) { return done(e); },
     step.type == symex_targett::RDLOCK);
 }
 
-/// Whether a lock of \p mutex that \p happened has no release that also
-/// \p happened after it.
+/// Whether a lock of \p mutex, the mutex event \p query names, that
+/// \p happened has no release that also \p happened after it.
 expr2tc memory_model_sct::held(
   const irep_idt &mutex,
+  size_t query,
   const std::function<expr2tc(size_t)> &happened,
   bool write_locks_only) const
 {
@@ -936,9 +966,11 @@ expr2tc memory_model_sct::held(
     if (unlock_it != unlocks.end())
       for (size_t u : unlock_it->second)
         if (!rwlock || same_thread(taken, u))
-          released.push_back(conjunction(
-            {events[u].step->guard, happened(u), before(taken, u)}));
-    held.push_back(conjunction(
+          released.push_back(on_same_mutex(
+            taken, u, {events[u].step->guard, happened(u), before(taken, u)}));
+    held.push_back(on_same_mutex(
+      taken,
+      query,
       {events[taken].step->guard,
        happened(taken),
        not2tc(disjunction(released))}));

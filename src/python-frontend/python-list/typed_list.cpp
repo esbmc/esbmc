@@ -588,17 +588,35 @@ long long python_list::typed_slice_step(const nlohmann::json &slice)
 std::vector<exprt> python_list::typed_slice_bounds(const nlohmann::json &slice)
 {
   // Each bound is passed as (given, value). The model computes a missing
-  // bound's default itself.
+  // bound's default itself, and an Optional[int] bound holding None is
+  // missing too (#12348).
   std::vector<exprt> bounds;
   for (const char *name : {"lower", "upper"})
   {
-    const bool given = slice.contains(name) && !slice[name].is_null();
-    bounds.push_back(given ? exprt(true_exprt()) : exprt(false_exprt()));
+    if (!slice.contains(name) || slice[name].is_null())
+    {
+      bounds.push_back(false_exprt());
+      bounds.push_back(from_integer(0, typed_int_type()));
+      continue;
+    }
+    exprt is_none;
+    const exprt value = slice_bound_value(slice[name], is_none);
     bounds.push_back(
-      given ? typed_int_temp(slice[name], converter_.get_expr(slice[name]))
-            : from_integer(0, typed_int_type()));
+      is_none.is_false() ? exprt(true_exprt()) : exprt(not_exprt(is_none)));
+    bounds.push_back(typed_int_temp(slice[name], value));
   }
   return bounds;
+}
+
+exprt python_list::slice_bound_value(const nlohmann::json &node, exprt &is_none)
+{
+  is_none = false_exprt();
+  exprt value = converter_.get_expr(node);
+  if (!type_utils::is_optional_struct(value.type()))
+    return value;
+  value = converter_.materialize_optional(value, node);
+  is_none = member_exprt(value, "is_none", bool_type());
+  return converter_.unwrap_optional_if_needed(value, node);
 }
 
 exprt python_list::typed_slice(const exprt &list, const nlohmann::json &slice)

@@ -60,25 +60,8 @@ smt_solver_baset *create_new_z3_solver(
 {
   std::string z3_file = options.get_option("z3-debug-dump-file");
   if (options.get_bool_option("z3-debug"))
-  {
     // Generate Z3 API file
     Z3_open_log(z3_file.empty() ? "z3.log" : z3_file.c_str());
-
-    // Add Type checker
-    z3::config().set("stats", "true");
-
-    // Add typecheck
-    z3::config().set("type_check", "true");
-    z3::config().set("well_sorted_check", "true");
-
-    // SMT2 Compliant
-    z3::config().set("smtlib2_compliant", "true");
-  }
-
-  if (
-    options.get_bool_option("--smt-formula-only") ||
-    options.get_bool_option("--smt-formula-too"))
-    z3::config().set("smtlib2_compliant", "true");
 
   z3_convt *conv = new z3_convt(ns, options);
   *tuple_api = static_cast<tuple_iface *>(conv);
@@ -87,21 +70,46 @@ smt_solver_baset *create_new_z3_solver(
   return conv;
 }
 
+/// The context parameters the options ask for. A context reads its config
+/// only while it is built, so \p cfg may be a temporary.
+static z3::config &context_config(z3::config &&cfg, const optionst &options)
+{
+  const bool debug = options.get_bool_option("z3-debug");
+  if (debug)
+  {
+    cfg.set("type_check", true);
+    cfg.set("well_sorted_check", true);
+  }
+  if (
+    debug || options.get_bool_option("smt-formula-only") ||
+    options.get_bool_option("smt-formula-too"))
+    cfg.set("smtlib2_compliant", true);
+  return static_cast<z3::config &>(cfg);
+}
+
 z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
   : smt_solver_baset(_ns, _options),
     array_iface(true, true),
     fp_convt(this),
-    z3_ctx(),
-    /* `smt` is incomplete for nonlinear real arithmetic, which the
-     * integer/real encoding (--ir) produces from a float multiplication, and
-     * the relevancy=0 below makes it give up rather than grind: it reports
-     * "incomplete (theory arithmetic)", which reaches the user as "SMT solver
-     * failed" with no verdict. Fall back to the complete NRA procedure, which
-     * declines any goal outside QF_NRA and leaves the result unknown exactly
-     * as before. */
+    z3_ctx(context_config(z3::config(), _options)),
+    /* A goal in pure bit-vector logic goes to the `qfbv` tactic: the lazy
+     * bit-blasting of `smt` does not finish on a widening multiplication
+     * overflow check (builtin_overflow_generic). Otherwise `smt` is incomplete
+     * for nonlinear real arithmetic, which the integer/real encoding (--ir)
+     * produces from a float multiplication, and the relevancy=0 below makes it
+     * give up rather than grind: it reports "incomplete (theory arithmetic)",
+     * which reaches the user as "SMT solver failed" with no verdict. Fall back
+     * to the complete NRA procedure, which declines any goal outside QF_NRA and
+     * leaves the result unknown exactly as before. */
     solver((z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
             z3::tactic(z3_ctx, "simplify") &
-            (z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat")))
+            z3::tactic(
+              z3_ctx,
+              Z3_tactic_cond(
+                z3_ctx,
+                z3::probe(z3_ctx, "is-qfbv"),
+                z3::tactic(z3_ctx, "qfbv"),
+                z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
              .mk_solver())
 {
   if (_options.get_bool_option("smt-assumptions"))
@@ -139,9 +147,24 @@ void z3_convt::pop_ctx()
   smt_solver_baset::pop_ctx();
 }
 
+/// Under --z3-debug, write the formula about to be solved to the file
+/// --z3-debug-smt-file names (log.smt2 by default).
+void z3_convt::dump_debug_smt()
+{
+  if (!options.get_bool_option("z3-debug"))
+    return;
+  const std::string &name = options.get_option("z3-debug-smt-file");
+  std::ofstream out(name.empty() ? "log.smt2" : name);
+  if (out)
+    print_smt_formulae(out);
+  else
+    log_error("Failed to open the Z3 SMT file: {}", name);
+}
+
 smt_resultt z3_convt::dec_solve()
 {
   pre_solve();
+  dump_debug_smt();
 
   z3::check_result result = solver.check();
 
@@ -158,6 +181,7 @@ smt_resultt z3_convt::dec_solve()
 smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
 {
   pre_solve();
+  dump_debug_smt();
 
   z3::expr_vector terms(z3_ctx);
   for (smt_astt a : assumptions)

@@ -32,9 +32,9 @@ bool is_partial_order_user_function(
 /// as events. The operational model's own state is not one.
 bool is_partial_order_global(const namespacet &ns, const irep_idt &name);
 
-/// The locals and parameters whose address may reach a thread argument, also
-/// through local pointers and parameters. Their accesses are events, named by
-/// the local, as a global's are.
+/// The locals and parameters whose address may reach a thread argument or a
+/// shared global pointer, also through local pointers and parameters. Their
+/// accesses are events, named by the local, as a global's are.
 std::set<irep_idt> partial_order_shared_locals(
   const goto_functionst &goto_functions,
   const namespacet &ns);
@@ -62,8 +62,9 @@ bool is_partial_order_type(
 bool is_partial_order_global_type(const type2tc &t);
 
 /// The pointers \p object holds: itself if it is a pointer, else its pointer
-/// fields and elements, those of its nested structs and arrays included, as
-/// members of it and as element 0 of each array, which stands for them all.
+/// fields and elements, those of its nested structs, unions and arrays
+/// included, as members of it and as element 0 of each array, which stands
+/// for them all.
 std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object);
 
 /// The name of \p pointer, a global pointer or a pointer field or element

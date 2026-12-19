@@ -49,6 +49,20 @@ static double pow_by_squaring(double x, uint32_t n)
   return result;
 }
 
+/* x^y for integral y that fits 32 bits. x^|y| first, then one division: exact
+ * whenever x^|y| is exact. (1/x)^|y| accumulates the rounding of 1/x, e.g.
+ * (1/10)^2 != 0.01. Fall back when x^|y| over- or underflows but the
+ * reciprocal power does not. */
+static double pow_integral(double x, double y)
+{
+  double p = pow_by_squaring(x, fabs(y));
+  if (!signbit(y))
+    return p;
+  if (isinf(p) || p == 0.0)
+    return pow_by_squaring(1.0 / x, fabs(y));
+  return 1.0 / p;
+}
+
 double pow(double x, double y)
 {
 __ESBMC_HIDE:;
@@ -107,7 +121,7 @@ __ESBMC_HIDE:;
                          : ldexp(1.0, (xe - 1) * (int)y);
       return odd_int ? copysign(r, x) : r;
     }
-    return pow_by_squaring(signbit(y) ? 1.0 / x : x, fabs(y));
+    return pow_integral(x, y);
   }
 
   double l = log(fabs(x));

@@ -520,9 +520,10 @@ public:
    *  first write. */
   void record_local_lifetime(const irep_idt &name, bool live);
 
-  /** --partial-order: end the parameters of \p function that are shared
-   *  locals, which have no DEAD instruction. */
-  void record_parameter_ends(const irep_idt &function);
+  /** --partial-order: end the parameters and locals of \p function that are
+   *  shared locals. A parameter has no DEAD instruction, and neither has a
+   *  local whose function ends in a return. */
+  void record_frame_ends(const irep_idt &function);
 
   /** --partial-order: claim that \p local, if another thread's, is live
    *  where \p ptr points to it. */
@@ -535,10 +536,8 @@ public:
 
   /** --partial-order: if \p lhs is, or is a field of, a shared global, add
    *  what each pointer it holds now points to to that pointer's targets. Aborts
-   * if that is not null, a global or a heap object. With \p fields_only, a
-   * plain pointer is skipped: one is written through a pointer only as a
-   * join's result, whose values the scope check already gathers. */
-  void collect_pointer_targets(const expr2tc &lhs, bool fields_only = false);
+   * if that is not null, a global or a heap object. */
+  void collect_pointer_targets(const expr2tc &lhs);
 
   /** --partial-order: add what \p object, an entry of the value set of the
    *  pointer named \p name, names to that pointer's targets, and share it if
@@ -696,11 +695,18 @@ public:
     const expr2tc &obj,
     const expr2tc &cond,
     std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
-  /// A mutex in a heap object whose type is not the mutex's, as a
-  /// malloc through a void * wrapper allocates, named by its offset.
+  /// A mutex in a heap object that mutex_parts cannot name, as a malloc
+  /// through a void * wrapper or of a size that is not a constant allocates:
+  /// an element of the object's mutexes, at the pointer's offset.
   bool heap_mutex_parts(
     const expr2tc &mutex,
-    std::vector<std::pair<expr2tc, expr2tc>> &parts) const;
+    std::vector<std::pair<expr2tc, expr2tc>> &parts);
+  /// Record a lock event on \p mutex, one of mutex_objects' parts.
+  void lock_event(
+    const expr2tc &guard,
+    symex_targett::step_typet type,
+    const expr2tc &mutex,
+    const expr2tc &held = expr2tc());
   /// The objects of each target a dereference \p obj chooses among.
   bool mutex_targets(
     const expr2tc &obj,
