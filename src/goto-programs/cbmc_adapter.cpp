@@ -4,6 +4,7 @@
 // mirror the Rust to keep the two implementations easy to diff.
 
 #include <goto-programs/cbmc_adapter.h>
+#include <goto-programs/goto_convert_class.h>
 #include <util/config/config.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
@@ -2327,6 +2328,35 @@ void lift_loop_invariant(const irept &guard, irept &instruction)
     return;
   }
   instruction.add("loop_invariant") = fixed;
+
+  // A loop's assigns clause drives the frame rule only. A target ESBMC cannot
+  // express, such as a __CPROVER_object_upto range, drops the whole clause.
+  const irept &assigns = guard.find("#spec_assigns");
+  if (assigns.is_nil() || !config.options.get_bool_option("loop-frame-rule"))
+    return;
+
+  irept targets;
+  try
+  {
+    for (irept target : assigns.get_sub())
+    {
+      if (!is_lvalue(static_cast<const exprt &>(target)))
+      {
+        log_warning(
+          "CBMC adapter: ignoring a loop assigns clause: a target is not an "
+          "lvalue");
+        return;
+      }
+      fix_expression(target);
+      targets.get_sub().push_back(target);
+    }
+  }
+  catch (const std::string &e)
+  {
+    log_warning("CBMC adapter: ignoring a loop assigns clause: {}", e);
+    return;
+  }
+  instruction.add("loop_assigns") = targets;
 }
 
 irept instruction_to_esbmc_irep(
