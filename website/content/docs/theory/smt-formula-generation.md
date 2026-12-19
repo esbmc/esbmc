@@ -140,11 +140,12 @@ stay `Real` values but follow IEEE 754 more closely
 The three floating-point examples above give `VERIFICATION FAILED` under
 `--ir-ieee`, as in the default encoding; the unsigned one still gives
 `VERIFICATION SUCCESSFUL`, because integers keep the `--ir` semantics and
-wrap-around is not modelled. The floating-point model is not bit-exact either: a
-store to heap memory, a union or through `memcpy` goes through bytes and loses
-NaN and the sign of zero (the `regression/ir-ra/ra-nan-through-heap` and
-`ra-neg-zero-through-heap` tests are marked `KNOWNBUG`). A `VERIFICATION
-SUCCESSFUL` under `--ir-ieee` is therefore not a proof for the C program either.
+wrap-around is not modelled. NaN and the sign of zero are kept through heap
+stores, unions and `memcpy` (the `regression/ir-ra/ra-nan-through-heap` and
+`ra-neg-zero-through-heap` tests pass). The floating-point model is still not
+bit-exact: it is an enclosure of the IEEE 754 result. A `VERIFICATION
+SUCCESSFUL` under `--ir-ieee` is therefore not a proof for a C program that
+relies on unsigned or fixed-width wrap-around.
 
 ## References
 
