@@ -7060,3 +7060,19 @@ after the promotion handles the unpromoted operand, so the tests `str_concat_cha
 1069/1069; the 466 `regression/python` tests matching `str_concat`, `concat` or `string` pass. Not run: Bitwuzla, the full
 python label (killed by the memory limit), SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean
 under it).
+
+## 221. The int-to-str conversion tests read the IREP2 type (2026-12-19)
+
+`string_handler::constant_to_string` folds `str(<int constant>)` and `string_handler::convert_to_string` lowers a non-constant
+int to `__python_int_to_str`. Both tested `type_utils::is_integer_type` on the legacy type; they now probe
+`python_expr::scalar_probe_type` and test `is_signedbv_type` and `is_unsignedbv_type`, as entries 193 to 220 do. Same type ids,
+except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 569 `regression/python` directories whose `main.py` contains `str(`,
+`f"` or `f'` is identical before and after, apart from the temporary path in `__file__`, address-derived `unpack` names and the
+`compvar` order, which differs between two runs of the same binary (`github_5444_dictcomp_return`). Making the runtime test never
+match fails `fstring_symbolic_int` (FAILED instead of SUCCESSFUL), `fstring_fail` and `fstring`. Making the constant test never
+match changes no verdict, because the runtime path computes the same string, so that site is pinned by the GOTO diff only and no
+test was added. Unit tests 1069/1069; 62 of the 159 `regression/python` tests matching `fstring`, `float_to_str`,
+`github_10700` and `dynamic_type_scalar` passed before the time cap, none failed. Not run: Bitwuzla (not built here), the full
+python label, SV-COMP, coverage gate, clang-format 23 (local is 18; the changed lines are clean under it).

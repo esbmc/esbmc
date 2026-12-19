@@ -1739,7 +1739,8 @@ exprt string_handler::constant_to_string(const exprt &expr)
   if (t == none_type())
     return converter_.get_string_builder().build_string_literal("None");
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
   {
     BigInt value = constant_int_value(expr);
     std::string str_value = integer2string(value);
@@ -1862,7 +1863,8 @@ exprt string_handler::convert_to_string(const exprt &expr)
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_bool_to_str", bool_type(), expr);
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_int_to_str", long_long_int_type(), expr);
 
