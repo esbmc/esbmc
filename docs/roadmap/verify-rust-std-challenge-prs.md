@@ -1423,6 +1423,81 @@ hold Kani contracts and harnesses (`mod verify`), which the ESBMC workflow
 evidence about the frontend, not a submission. Nothing was opened on
 verify-rust-std.
 
+### Challenge 17 (`slice`): first probe and `split_at_unchecked`, `as_chunks_unchecked`
+
+Measured 2026-12-19 on ESBMC master `fcd76e0a4c` (before) and plus esbmc#12520
+(after), Rust `nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux
+x86_64, LLVM 18, `esbmc main.rs` (Bitwuzla 0.9.0, built here: CaDiCaL cloned
+through git, then packed into the wrap) and `esbmc main.rs --z3` (Z3 4.13.3),
+4 jobs, 60 s and a 6 GB address-space cap each. Challenge 17 is open and asks
+for unbounded proofs for a generic `T`. `scripts/vrs/ch17_harnesses.py` writes
+122 crates, 61 per size: for an array of N nondeterministic `u8` (N in 4 and 8)
+and a slice of nondeterministic length 0..=N, each function of the two tables
+except `as_simd`, `as_simd_mut` and `partition_dedup_by` (unstable) is called
+and checked against a safe-Rust specification; a `_fail` crate drops a
+precondition of an unsafe function or states a wrong property of a safe one.
+**Every result is bounded and monomorphic (`u8`, `[u8; 2]`), so none solves the
+challenge.** No code is copied from core. CBMC and Kani were not run: "expected"
+is the challenge text's verdict. These are not Kani's contracts.
+
+| Result (61 crates per size) | N = 4 before | N = 4 after (Bitwuzla, Z3 identical) | N = 8 after (Bitwuzla, Z3 identical) |
+|---|---|---|---|
+| expected verdict | 37 (60.7%) | 44 (72.1%) | 44 (72.1%) |
+| wrong verdict | 1 | 1 | 1 |
+| rejected: `unsafe` call not admitted | 11 | 4 | 4 |
+| rejected: unsupported core call | 8 | 8 | 8 |
+| rejected: unstable feature | 2 | 2 | 2 |
+| no verdict (`reverse`, out of memory at 6 GB) | 2 | 2 | 2 |
+
+Stopping construct per family (crates per size):
+
+| Family | Crates | Result after | First stop |
+|---|---|---|---|
+| `get_unchecked`, `get_unchecked_mut` (also ranges), `first_chunk`, `last_chunk`, `split_first_chunk`, `split_last_chunk` and `_mut` forms, `split_at_checked`, `split_at_mut_checked`, `as_chunks`, `as_chunks_mut`, `as_rchunks`, `as_flattened`, `as_flattened_mut`, `get_disjoint_mut`, `swap_with_slice` | 36 | as expected | |
+| `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut` (pass and `_fail`) | 7 | as expected (this PR) | `unsupported Rust unsafe call` |
+| `copy_from_slice` | 2 | pass crate wrong (FAILED), `_fail` crate FAILED for the wrong reason | `copy_nonoverlapping is not modelled` in core's body (esbmc#12521) |
+| `rotate_left`, `rotate_right`, `copy_within` | 6 | rejected | `ptr::copy` in core, `ptr/mod.rs:642` (esbmc#12521) |
+| `binary_search_by` | 2 | rejected | `unsupported Rust call` at `hint.rs:862` (`select_unpredictable`) |
+| `align_to`, `align_to_mut` | 2 | rejected | `unsupported Rust unsafe call` |
+| `get_disjoint_unchecked_mut` | 2 | rejected | `unsupported Rust unsafe call`; core's body asserts each index but not disjointness, so it is not admitted |
+| `swap_unchecked` | 2 | rejected by rustc | `slice_swap_unchecked` is not an allowed feature |
+| `reverse` | 2 | no verdict | the swap loop runs to the slice's symbolic length: unwinding does not terminate, then out of memory |
+
+The `copy_from_slice` pass crate reads FAILED where the harness holds natively:
+core's body ends in `ptr::copy_nonoverlapping`, which the frontend lowers only
+from the crate's `unsafe` code, so core's own copy asserts false. It is a
+fail-closed false alarm, not a false proof; esbmc#12521 tracks it with
+`rotate_*` and `copy_within`, which stop at core's `ptr::copy`. The
+`copy_from_slice_fail` crate is counted as expected but fails for that same
+reason, not for the length mismatch it states. Bitwuzla and Z3 agree on every
+crate. Not covered: `as_simd`, `as_simd_mut`, `partition_dedup_by`, other `T`,
+any unbounded length, the contracts as such.
+
+**What this PR changes in the frontend.** `split_at_unchecked`,
+`split_at_mut_unchecked`, `as_chunks_unchecked` and `as_chunks_unchecked_mut`
+are admitted by name in the crate's `unsafe` code. Core's bodies assert their
+documented safety conditions through `assert_unsafe_precondition!`
+(`mid <= len`; `N != 0` and the length is a multiple of `N`), and the checks
+are present in the lowered program for every caller: 8 fixtures
+(`unsafe_split_at_*`, `unsafe_as_chunks_*`), each `_fail` one reporting the
+core message. Mutation: without the four names every one of the 8 fixtures
+fails (rejected as an unsafe call). Native `rustc` (oracle) agrees on all 8;
+Kani not run (not attempted). The `rust-frontend` suite passes 835 of 835 under
+Bitwuzla and 833 of 835 under Z3 (`string_from_pass`, `string_push_str_pass`
+exceed 120 s on master too, esbmc#12514); unit tests 977 of 977. Coverage
+unmeasured (no C++ changed).
+
+**What a submission would need.** Challenge 17 is open and unbounded; its
+contracts would live in `core::slice` and run through the ESBMC workflow on
+goto-binaries, not through the native frontend, so these are evidence, not a
+submission.
+
+**Next increment by the ranking.** esbmc#12521 (core's `ptr::copy` and
+`copy_nonoverlapping` of integer pointees through `__ESBMC_memmove` and
+`__ESBMC_memcpy`: 8 Ch17 crates per size, and Vec growth), then
+`select_unpredictable` (`binary_search_by`), `align_to`, and a bound for
+`reverse`'s symbolic-length loop.
+
 ### PRs
 
 | PR | Branch | Status |
@@ -1462,3 +1537,4 @@ verify-rust-std.
 | esbmc#12254 | `vrs/unsafe-get-unchecked` | this PR: `get_unchecked`/`get_unchecked_mut` (usize and `Range` index) in the crate's unsafe code, admitted by name; core's index/range precondition is asserted for every caller. 4 `unsafe_get_unchecked_*` fixtures: 501 of 501 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `f69f410fb`+); native oracle agrees on all 4; Kani 0.68.0 agrees on the pass fixture and fails the 3 `_fail` fixtures at its own check. Admission removed: all 4 fixtures fail. No Ch2/3/13 harness re-measured: a feature increment |
 | esbmc#12288 | `vrs/fix-12288-ref-raw-pointer-validity` | this PR: a reference taken through a raw pointer (`&*p`, `&mut *p`, `&(*p).f`) in a crate with `unsafe` code, in the crate or in core, reads the place first so symex checks null, dangling, bounds and alignment at the borrow (before: `&*p` of a dangling `p` read SUCCESSFUL, esbmc#12288); `NonNull::as_ref` and `as_mut` of a sized pointee admitted (Ch6). 8 `unsafe_ref_*` and `unsafe_nonnull_*` fixtures: 531 of 531 `rust-frontend` fixtures pass under Bitwuzla and `--z3` (Linux x86_64, ESBMC master `92d1ce2cc`+, Bitwuzla 0.9.0 with CaDiCaL fetched through git); unit tests 972 of 972. Miri confirms the 7 `_fail` fixtures as UB and the pass fixture as clean; Kani 0.68.0 agrees on the pass fixture and fails 6 of the 7 `_fail` fixtures at their own check (messages differ); on `unsafe_ref_field_bounds_fail` Kani reports SUCCESSFUL, Miri reports UB. Mutation: the check disabled flips 5 fixtures, the admission removed flips 3. A feature increment: no challenge harness re-measured |
 | esbmc#12273 | `vrs/mem-intrinsics-size-of-val-swap` | this PR: `size_of_val`, `align_of_val` and `typed_swap_nonoverlapping` (`mem::swap`), 10 fixtures; `rust-frontend` suite 528 of 528 under Bitwuzla and Z3 (Linux x86_64, Bitwuzla 0.9.0 and Z3 built here). Ch2 measurement above: 22 of 36 crates that need it go from rejected to the expected verdict |
+| esbmc#12520 | `vrs/slice-unchecked-split-chunks` | this PR: `split_at_unchecked`, `split_at_mut_unchecked`, `as_chunks_unchecked`, `as_chunks_unchecked_mut` in the crate's unsafe code, 8 fixtures; Ch17 first probe, 44 of 61 crates per size with the expected verdict (37 before) |
