@@ -94,14 +94,13 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
     z3_ctx(),
     /* A goal in pure bit-vector logic goes to the `qfbv` tactic: the lazy
      * bit-blasting of `smt` does not finish on a widening multiplication
-     * overflow check (builtin_overflow_generic). Otherwise `smt` is incomplete for
-     * nonlinear real arithmetic, which the
-     * integer/real encoding (--ir) produces from a float multiplication, and
-     * the relevancy=0 below makes it give up rather than grind: it reports
-     * "incomplete (theory arithmetic)", which reaches the user as "SMT solver
-     * failed" with no verdict. Fall back to the complete NRA procedure, which
-     * declines any goal outside QF_NRA and leaves the result unknown exactly
-     * as before. */
+     * overflow check (builtin_overflow_generic). Otherwise `smt` is incomplete
+     * for nonlinear real arithmetic, which the integer/real encoding (--ir)
+     * produces from a float multiplication, and the relevancy=0 below makes it
+     * give up rather than grind: it reports "incomplete (theory arithmetic)",
+     * which reaches the user as "SMT solver failed" with no verdict. Fall back
+     * to the complete NRA procedure, which declines any goal outside QF_NRA and
+     * leaves the result unknown exactly as before. */
     solver((z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
             z3::tactic(z3_ctx, "simplify") &
             z3::tactic(
@@ -110,8 +109,7 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
                 z3_ctx,
                 z3::probe(z3_ctx, "is-qfbv"),
                 z3::tactic(z3_ctx, "qfbv"),
-                z3::tactic(z3_ctx, "smt") |
-                  z3::tactic(z3_ctx, "qfnra-nlsat"))))
+                z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
              .mk_solver())
 {
   if (_options.get_bool_option("smt-assumptions"))
