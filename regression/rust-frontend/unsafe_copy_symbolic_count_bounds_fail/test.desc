@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function .*
+  dereference failure: array bounds violated
+^VERIFICATION FAILED$

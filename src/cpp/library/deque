@@ -763,20 +763,24 @@ public:
   }
   reference front()
   {
+    __ESBMC_assert(_size != 0, "front() on empty deque");
     return buf[1];
   }
   const_reference front() const
   {
+    __ESBMC_assert(_size != 0, "front() on empty deque");
     return buf[1];
   }
 
   reference back()
   {
+    __ESBMC_assert(_size != 0, "back() on empty deque");
     return buf[_size];
   }
 
   const_reference back() const
   {
+    __ESBMC_assert(_size != 0, "back() on empty deque");
     return buf[_size];
   }
 
