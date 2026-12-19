@@ -124,7 +124,7 @@ limitations.
 | `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees (8 to 128 bits) | after the non-overlap assert (`copy_nonoverlapping`) and a dereference of the first and the last element of both ranges when `count != 0`, one call to `__ESBMC_memmove` (`copy`) or `__ESBMC_memcpy` (`copy_nonoverlapping`) with `count * size_of::<T>()` bytes; the fallback `__memmove_impl`/`__memcpy_impl` is the byte loop (as `__ESBMC_memset` has) | supported (this PR) | `unsafe_copy_symbolic_*`, `unsafe_copy_nonoverlapping_symbolic_*` | a count symex cannot bound no longer needs unwinding (`unsafe_copy_symbolic_pass`: 64-byte buffers, no verdict in 60 s before, 0.2 s after). The element reads catch null, dangling, out-of-bounds and misaligned ranges; symex's memcpy claims bounds as well. A symbolic source or destination offset still costs the solver (the Ch2 `copy_*` crates, which use symbolic offsets into two buffers, still run out of memory), and a destination that may point into two objects falls back to the byte loop. Pointees that are not integers (structs, pointers, floats) keep the element loop |
 | `ptr as usize` (`CastKind::PointerExposeProvenance`) of a thin raw pointer | `typecast2t` to `usize`, as for the transmute of a pointer to its address; the address is ESBMC's object address plus offset, so differences of two pointers into one object are exact and an object's address is nonzero | supported (this PR) | `unsafe_ptr_addr_pass`, `unsafe_ptr_addr_fail` | `usize as *const T` (`PointerWithExposedProvenance`) and a cast to another integer type stay rejected; an object's address is not guaranteed aligned to anything beyond what ESBMC's allocator model gives, so a proof must not rely on `addr % align` of a `u8` buffer (it fails, correctly) |
 | `usize as *const T` / `as *mut T` (`CastKind::PointerWithExposedProvenance`) of a thin raw pointer | `typecast2t` from `usize` to the pointer (op `int_to_ptr`) | supported (this PR) | `exposed_ptr_*` | the address is the integer: a round trip through `ptr as usize` (and `+ k`) reaches the original object, `0` is null, any other address that is no live object fails the dereference (`dereference failure`), as `slice::from_raw_parts_mut(0x1234 as *mut i32, ..)` does in Rust (undefined behaviour); an address computed from an unrelated integer that happens to equal an object's address is not tracked; `transmute::<usize, *const T>` is refused by rustc's `integer_to_ptr_transmutes` lint |
-| Raw pointer constants with a nonzero address (`const P: *mut T = !0 as *mut T`) | `typecast2t` from a `usize` constant to the pointer (op `int_to_ptr`) | in progress (this PR) | `const_int_ptr_*` | as `int_to_ptr`: the address is the integer and any dereference of it fails the validity check; provenance of a constant address is not tracked |
+| Raw pointer constants with a nonzero address (`const P: *mut T = !0 as *mut T`) | `typecast2t` from a `usize` constant to the pointer (op `int_to_ptr`) | supported (this PR) | `const_int_ptr_*`, `string_new_*` | as `int_to_ptr`: the address is the integer and any dereference of it fails the validity check; provenance of a constant address is not tracked; comparing such a pointer with a pointer to a live object with `==` still trips the same-object check (incomplete, reports FAILED) |
 | the null pointer constant of a thin raw pointer: `ptr::null()`, `ptr::null_mut()`, `0 as *const T` folded by rustc | a statement assigning the destination `gen_zero` of its pointer type (`symbol2tc("NULL")`) | supported (this PR) | `null_ptr_*`, `unsupported_raw_pointer_constant` | before this the constant was `unsupported Rust constant` (`unsupported_null_pointer_constant`, removed), so the null arms of rustc's and core's checks were unreachable. A dereference, `&*p`, `read`, `write`, `add` and `copy_nonoverlapping` of null fail (`null_ptr_*_fail`); `NonNull::new` of null is `None`, `new_unchecked` asserts non-null. A comparison of a pointer into an object with null is defined for any pointer, so the same-object assertion of the comparison row accepts a null operand; an integer other than 0 (`16 as *const u8`) and wide null pointers stay rejected. Miri confirms the four UB `_fail` fixtures that do not panic natively (`add`, `copy`, `read`, `write_call`) and the pass fixture as clean; the native oracle agrees on the other six `_fail` fixtures and both pass fixtures; Kani 0.68.0 fails each `_fail` fixture at its own check except `null_ptr_new_unchecked_fail`, which it reports SUCCESSFUL (it does not check core's precondition; native Rust panics there) |
 | `cttz` and `cttz_nonzero` intrinsics (`trailing_zeros` on integers and `NonZero`) on 8- to 128-bit integers, signed ones as their bit pattern | a nested `if2t` on `(x & 2^i) != 0` from bit 0 up giving a `u32` (`i` for the lowest set bit, `w` for zero); `cttz_nonzero` first asserts `x != 0` (`ctlz_nonzero or cttz_nonzero of zero`) | supported (this PR) | `trailing_zeros_*` | `trailing_zeros_wrong_fail` (`0b1010u8.trailing_zeros() == 3`) and `trailing_zeros_nonzero_pass` read SUCCESSFUL / FAILED wrongly if the select scans from the top bit, the highest set bit (checked by mutation); the zero assertion is unreachable from safe code (`NonZero::trailing_zeros` is guarded by the type); the `Kani` files naming `cttz` (`Intrinsics/Count/cttz`, `cttz_nonzero_panic`, `Count/Unstable/Cttz/{main,bounds}`) call `core::intrinsics` directly and are rejected by rustc (E0725), so no adapted harness changes outcome |
 | `unsafe` byte-offset pointer arithmetic in the crate: `byte_add`, `byte_sub`, `byte_offset`, `byte_offset_from` on thin raw pointers | core's own bodies (cast to `*const u8`, then `add`, `offset` or `offset_from`, whose in-bounds and same-object checks apply in bytes); the two MIR forms they need are lowered: `ptr::metadata` of a thin pointer is `()` and `aggregate_raw_ptr` of a thin pointer is its data pointer retyped (`with_metadata_of`) | supported (this PR) | `unsafe_byte_*` | a byte offset need not be a multiple of the element size; the result is checked against the whole allocation (as for `add`), a misaligned result is not an error until it is dereferenced; `_fail` fixtures pin past-the-end, before-the-start and different-object. Miri confirms the three bounds `_fail` fixtures and `unsafe_byte_offset_from_object_fail` as UB and `unsafe_byte_arith_pass` as clean; natively they do not panic, so the oracle cannot replay them. `byte_add` past the end of a zero-sized allocation is not flagged (esbmc#12258). Pointers to `dyn` and slices stay rejected (`with_metadata_of` of a fat pointer) |
@@ -3315,3 +3315,70 @@ diagnostics: calls 33 (float `exp`/`log`/`sin`/`cos`/`pow`, kept rejected, 22;
 polymorphic recursion 3 (now 0), `fn` pointer comparison 2, unsafe calls 2.
 Next candidates: local types (27: coroutines, `dyn Any`/`Debug`, `Rc`, DST
 structs), thread-local and `extern` static constants (13).
+
+## Raw pointer constants increment
+
+A thin raw pointer constant other than null (`const MAP_FAILED: *mut T = !0 as
+*mut T`, `NonNull::dangling()` evaluated at compile time) was rejected as an
+unsupported constant. `materialize` now emits the `int_to_ptr` op of the
+`usize as *const T` increment on the constant's address bits, so the constant
+is `typecast2tc(pointer, <address>)`. Null keeps `Op::NullPointer`. No irep2
+extension, no shared code. A side effect: `String::new()` (a `Vec` whose
+pointer is core's dangling constant) now lowers; `unsupported_string_new` and
+`unsupported_raw_pointer_constant` became `string_new_pass` and
+`const_int_ptr_pass`.
+
+- Fixtures: `const_int_ptr_{pass,fail,deref_fail}`, `string_new_{pass,fail}`.
+  830/830 Rust fixtures pass under Bitwuzla. Under Z3 828/830: `string_from_pass`
+  and `string_push_str_pass` exceed 120 s with this machine's Z3 4.8.12, and
+  `string_from_pass` also exceeds 400 s with master's driver, so they are not
+  caused by this change.
+- GOTO (`const_int_ptr_pass`, `--goto-functions-only`):
+  `ASSIGN const#21=(unsigned char *)0xFFFFFFFFFFFFFFFF;` and
+  `ASSIGN const#23=(unsigned int *)4096;`; `MAP_FAILED as usize` is
+  `ASSIGN _12=(unsigned long int)const#28;`. `const_int_ptr_deref_fail`
+  reports `dereference failure: Incorrect alignment when accessing data object`
+  at the read of `*(0x1000 as *const u32)`.
+- Native oracle: 5/5 agree under Bitwuzla and Z3 (`const_int_ptr_pass` and
+  `string_new_pass` 1 run each, no inputs; the `_fail` fixtures panic at
+  ESBMC's line with its message; the deref fixture dies of SIGSEGV). Kani
+  0.68.0: 4/5 agree on verdict and line; for `const_int_ptr_deref_fail` Kani
+  fails the dereference (`invalid integer address`) but the oracle compares
+  the first failed line, and Kani's differs (same verdict).
+- Mutation (copies, rebuilt, restored): master's `driver.rs` makes the three
+  `const_int_ptr_*` fixtures fail with `unsupported Rust constant` (the two
+  `string_new_*` fixtures are rejected the same way inside alloc code);
+  flipping the low bit of the constant's address makes `const_int_ptr_pass`
+  fail, while the `_fail` fixtures keep their verdicts.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-19, 799
+  harnesses, 317 dropped), conversion only (`--goto-functions-only`, 30 s,
+  4 at a time), master `fcd76e0a4` against this PR:
+
+| Outcome (per harness) | master | this PR |
+|---|---|---|
+| converts | 250 (31.3%) | 252 (31.5%) |
+| resource-limited | 24 (3.0%) | 25 (3.1%) |
+| rejected by the frontend | 92 (11.5%) | 89 (11.1%) |
+| rejected by rustc | 433 (54.2%) | 433 (54.2%) |
+
+  Gains, verified with Bitwuzla: `Repr/main` SUCCESSFUL (Kani: SUCCESSFUL),
+  `SubSlice/subarray_pattern` SUCCESSFUL (Kani: SUCCESSFUL, it hit the 30 s
+  conversion limit). `Slice/const_dangling_empty` converts but reports FAILED
+  where Kani reports SUCCESSFUL: `ptr_u16 == CONST_U16_REF.as_ptr()` compares
+  a dangling constant with a pointer to another object and ESBMC's
+  same-object check for pointer comparison fires (incomplete, not unsound).
+- Master's 92 frontend rejections by first diagnostic: local types 27
+  (coroutines, `dyn Any`/`Debug`, `Rc`, DST structs, unions with padding),
+  library calls 36 (float `exp`/`log`/`sin`/`cos`/`pow` 22, `format!` and
+  `Debug` derive, `Vec::extend`, `sort_by_key`, `PathBuf`), constants 9
+  (`extern` and thread-local statics, `static mut` of a `&mut` array),
+  unsize coercions 5, transmutes in the crate 4, `fn` pointer comparison 2,
+  unsafe calls 2, expressions 5, `Box<dyn>` with drop glue 1. Next
+  candidates: thread-local and `extern` statics (about 9), DST structs and
+  unsize coercions (about 10).
+- Soundness: the constant is the same typecast a runtime `usize as *const T`
+  produces, so a dereference of it fails unless it names a live object, and
+  `ptr as usize` returns the written address. Provenance is not tracked.
+- Oracle gap found: comparing a raw pointer to a live object with `==` or `!=`
+  against any pointer to another object (or a constant address) fails the
+  same-object check, although Rust defines the result.
