@@ -873,9 +873,7 @@ bool is_partial_order_type(const type2tc &t, bool locks, bool pointers)
            std::all_of(
              members.begin(),
              members.end(),
-             // Pointer fields are tracked by struct member names only.
-             [locks,
-              pointers = pointers && is_struct_type(t)](const type2tc &m) {
+             [locks, pointers](const type2tc &m) {
                return is_partial_order_type(m, locks, pointers) ||
                       (locks && is_lock_type(m));
              });
@@ -898,13 +896,14 @@ std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object)
     return partial_order_pointers_in(
       index2tc(to_array_type(object->type).subtype, object, gen_ulong(0)));
   std::vector<expr2tc> pointers;
-  if (!is_struct_type(object->type))
+  if (!is_structure_type(object->type))
     return pointers;
-  const struct_type2t &s = to_struct_type(object->type);
-  for (size_t i = 0; i < s.members.size(); ++i)
+  const std::vector<type2tc> members = struct_union_members(object->type);
+  const std::vector<irep_idt> names = struct_union_member_names(object->type);
+  for (size_t i = 0; i < members.size(); ++i)
   {
-    const std::vector<expr2tc> inner = partial_order_pointers_in(
-      member2tc(s.members[i], object, s.member_names[i]));
+    const std::vector<expr2tc> inner =
+      partial_order_pointers_in(member2tc(members[i], object, names[i]));
     pointers.insert(pointers.end(), inner.begin(), inner.end());
   }
   return pointers;

@@ -28,6 +28,7 @@ extern pointers with no definition, such as glibc's `stdin`,
 pointer fields of a global struct, arrays of pointers, the address of a
 function without a body,
 string literals in a global pointer or a pointer field,
+pointer fields in a global union, as the kernel's `spinlock_t` holds,
 thread results that point to a global or a heap object,
 and the fixes for heap objects (#11730), for a thread argument and a
 field footprint loaded through a pointer (#11872) and for a heap object's
@@ -1189,6 +1190,16 @@ index, and the array is not data (`partial_order_struct_field_mutex_array*`,
 `partial_order_struct_field_cond_array*`,
 `partial_order_race_struct_field_mutex_array*`). The 6 tasks above that
 stopped at such a struct were not measured with this change.
+
+A global union may hold pointers, in its arms or their structs. Each
+pointer field is tracked by its path, as a struct's is; the value set
+already gives a pointer in one arm the targets written through an arm that
+overlaps it (`partial_order_{,race_}union_pointer*`). The 12
+`unreach-call` and `no-data-race` runs of the 6 `ldv-linux-3.14-races`
+tasks stopped at a `struct mutex`, whose `spinlock_t` is such a union. They
+now enter scope; neither mode reaches a verdict on any of them (Z3
+4.8.12, `--unwind 3 --no-unwinding-assertions`, 60 s, 5 GB): each times
+out or runs out of memory, as the default at `--context-bound 3` does.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number

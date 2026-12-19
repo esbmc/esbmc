@@ -62,8 +62,9 @@ bool is_partial_order_type(
 bool is_partial_order_global_type(const type2tc &t);
 
 /// The pointers \p object holds: itself if it is a pointer, else its pointer
-/// fields and elements, those of its nested structs and arrays included, as
-/// members of it and as element 0 of each array, which stands for them all.
+/// fields and elements, those of its nested structs, unions and arrays
+/// included, as members of it and as element 0 of each array, which stands
+/// for them all.
 std::vector<expr2tc> partial_order_pointers_in(const expr2tc &object);
 
 /// The name of \p pointer, a global pointer or a pointer field or element
