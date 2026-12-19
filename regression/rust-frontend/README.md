@@ -32,7 +32,7 @@ crate-local traits and `Fn`/`FnMut`/`FnOnce` on types without drop glue (dynamic
 (`new`, `with_capacity`, `vec![a, b]`, `vec![x; n]` of integers, `push`, `pop`, `len`, `is_empty`, indexing, drop; the allocator is modelled as
 `malloc`, `realloc` and `free` and never fails), `String` (`String::from(&str)`, `to_owned`, `to_string`, `len`, `as_str`, `push`, `push_str`, `pop`, `==` with `&str`, drop; `<[T]>::to_vec`), single-threaded atomics (`AtomicBool` and the integer atomics:
 `load`, `store`, `swap`, `fetch_*`, `compare_exchange`, fences), and
-`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `ptr as usize`, `usize as *const T`, null raw pointers (`ptr::null`, `null_mut`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
+`transmute` and `to_`/`from_{le,be,ne}_bytes` between integers and arrays, tuples and structs of integers without padding, `unsafe` pointer arithmetic (`offset`, `add`, `sub`, `offset_from`), `ptr as usize`, `usize as *const T`, null raw pointers (`ptr::null`, `null_mut`), raw pointer constants (`!0 as *mut T`), `static mut` (read and written in `unsafe` through its address) and statics with interior mutability, creating raw pointers (`&raw const`), and `for` loops over integer and
 `char` ranges (`a..b`, `a..=b`, `.rev()`) with core's unsafe-precondition
 checks enabled,
 and `print!`, `println!`, `eprint!` and `eprintln!` of scalar and `&str` arguments (output is not modelled);
