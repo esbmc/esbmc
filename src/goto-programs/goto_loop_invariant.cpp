@@ -452,6 +452,28 @@ inner_back_edges_to_head(goto_programt &body, const loopst &loop)
   return edges;
 }
 
+/// A call to __ESBMC_loop_region_begin or _end, which symex reads to bound the
+/// abstract iteration of loop \p id.
+static void add_region_marker(
+  goto_programt &dest,
+  const char *name,
+  unsigned id,
+  const locationt &loc)
+{
+  goto_programt::targett t = dest.add_instruction(FUNCTION_CALL);
+  t->code = code_function_call2tc(
+    expr2tc(),
+    symbol2tc(
+      code_type2tc(
+        std::vector<type2tc>{int_type2()},
+        get_empty_type(),
+        std::vector<irep_idt>{"id"},
+        false),
+      name),
+    std::vector<expr2tc>{constant_int2tc(int_type2(), BigInt(id))});
+  t->location = loc;
+}
+
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 {
   // Get current loop head and loop exit
@@ -463,6 +485,7 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   if (invariants.empty())
     return;
   first_claim = reserve_invariant_claims(invariants.size());
+  region_id = next_region_id++;
 
   std::vector<goto_programt::targett> back_edges =
     inner_back_edges_to_head(goto_function.body, loop);
@@ -1000,6 +1023,10 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
 
   goto_programt dest;
 
+  if (config.options.get_bool_option("loop-write-check"))
+    add_region_marker(
+      dest, "c:@F@__ESBMC_loop_region_begin", region_id, loop_head->location);
+
   auto const &loop_vars = loop.get_modified_loop_vars();
 
   // =========================================================
@@ -1245,6 +1272,10 @@ void goto_loop_invariantt::insert_inductive_step_and_termination(
   goto_programt::targett insert_point = loop_exit;
 
   goto_programt dest;
+
+  if (config.options.get_bool_option("loop-write-check"))
+    add_region_marker(
+      dest, "c:@F@__ESBMC_loop_region_end", region_id, loop_exit->location);
 
   // 1. Emit side-effect instructions (post-iteration values).
   append_side_effects(dest, side_effects);

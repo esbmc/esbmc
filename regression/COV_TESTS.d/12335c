@@ -1,0 +1,3 @@
+regression/loop-invariants/loop_write_check_redirect
+regression/loop-invariants/loop_write_check_covered
+regression/loop-invariants/loop_write_check_callee_local

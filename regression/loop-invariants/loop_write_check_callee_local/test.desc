@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --loop-write-check
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*loop write containment)[\s\S]*\Z

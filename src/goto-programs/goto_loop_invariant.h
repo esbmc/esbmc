@@ -94,6 +94,10 @@ protected:
   bool use_frame_rule;
   /// The claim number of the current loop's first invariant.
   unsigned first_claim = 0;
+  /// The id of the current loop's write region, and the next one to hand out
+  /// (--loop-write-check).
+  unsigned region_id = 0;
+  unsigned next_region_id = 1;
 
   /// Frame enforcer shared between the havoc step (ASSUME) and the inductive
   /// step (ASSERT compliance check) for the currently-processed loop.
