@@ -16,7 +16,8 @@ races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 also a global pointer to a global mutex,
-locks on a mutex in a heap object, also at an offset that is not a constant
+locks on a mutex in a heap object, also at an offset that is not a constant,
+recursive and error-checking ones included,
 or a field of a struct a pointer points to,
 recursive and error-checking mutexes, thread-specific data, cancellation,
 glibc's union `sem_t` and `pthread_barrier_t`, and global unions,
@@ -269,7 +270,10 @@ A lock may also name a heap mutex at an offset that is not a constant, as
 a heap object's mutexes share one name and carry the offset, and the memory
 model pairs two of them only when their offsets are equal
 (`partial_order_{,race_,deadlock_}heap_mutex_index*`). A recursive or
-error-checking mutex at such an offset is still rejected.
+error-checking mutex may lie at such an offset: a thread's depths on a heap
+object's mutexes are one array indexed by offset, so two index expressions
+that name one mutex share its depth
+(`partial_order_{recursive,errorcheck}_heap_mutex_index*`).
 
 A lock on a field of a heap struct a pointer points to, as `&s->mutex` with
 `s` from `container_of`, aborted symex, since the value set of `&s->mutex`

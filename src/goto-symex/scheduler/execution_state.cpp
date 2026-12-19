@@ -2623,19 +2623,18 @@ expr2tc execution_statet::track_owner(
   const expr2tc one = constant_int2tc(type, BigInt(1));
   for (auto &[cond, mutex] : mutexes)
   {
-    // A depth is kept per mutex name, and two offsets that are not constants
-    // may name one mutex.
-    if (is_index2t(mutex) && !is_constant_int2t(to_index2t(mutex).index))
-    {
-      log_error(
-        "--partial-order does not support a recursive or error-checking mutex "
-        "at an offset that is not a constant in a heap object yet, at {}",
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
-    expr2tc &depth = lock_depths[{active_thread, mutex}];
-    if (is_nil_expr(depth))
-      depth = zero;
+    // Two offsets that are not constants may name one mutex of a heap object,
+    // so the object's depths are one array, indexed by offset.
+    const bool heap = is_index2t(mutex);
+    expr2tc &depths = lock_depths[{
+      active_thread, heap ? to_index2t(mutex).source_value : mutex}];
+    if (is_nil_expr(depths))
+      depths =
+        heap ? constant_array_of2tc(array_type2tc(type, expr2tc(), true), zero)
+             : zero;
+    expr2tc depth =
+      heap ? index2tc(type, depths, to_index2t(mutex).index) : depths;
+    simplify(depth);
     expr2tc nested =
       and2tc(owner.recursive, greaterthan2tc(depth, lock ? zero : one));
     simplify(nested);
@@ -2654,8 +2653,10 @@ expr2tc execution_statet::track_owner(
       lock ? add2tc(type, depth, one) : sub2tc(type, depth, one),
       if2tc(type, refuses, depth, outer));
     expr2tc value = if2tc(type, and_guard(cond), next, depth);
+    if (heap)
+      value = with2tc(depths->type, depths, to_index2t(mutex).index, value);
     simplify(value);
-    depth = is_constant_int2t(value) ? value : name_here(value);
+    depths = is_constant_expr(value) ? value : name_here(value);
     nests = or2tc(nests, and2tc(cond, nested));
     refused = or2tc(refused, and2tc(cond, refuses));
     cond = and2tc(cond, not2tc(or2tc(nested, refuses)));
