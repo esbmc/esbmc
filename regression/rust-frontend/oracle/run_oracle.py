@@ -56,6 +56,7 @@ FLOAT_LITERAL = re.compile(r"\b([0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9]+)?
 CHAR_LITERAL = re.compile(r"'(?:\\u\{([0-9a-fA-F_]+)\}|([^'\\]))'")
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
+SIGSEGV = -11
 CLEANUP_ABORT = "panic in a destructor during cleanup"
 NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
@@ -322,12 +323,15 @@ class Fixture:
         values, line, msg = self.counterexample()
         status, stderr = run(binary, values)
         panic = PANIC.search(stderr)
+        segfault = False
         if msg == FORGOTTEN:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
         # ESBMC compiles with -Cpanic=abort, so the first panic ends the run;
         # natively, a destructor panicking while that panic unwinds aborts, and
         # a failed unsafe-precondition check aborts without unwinding.
+        elif status == SIGSEGV and msg.startswith("dereference failure"):
+            segfault = True
         elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
                            and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
@@ -339,6 +343,8 @@ class Fixture:
             return False, f"replay consumed {used}, counterexample has {values}"
         if msg == FORGOTTEN:
             return True, f"inputs {values} leak: {LEAK}"
+        if segfault:
+            return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
