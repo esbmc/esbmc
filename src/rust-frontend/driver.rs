@@ -171,6 +171,7 @@ enum Op {
     FloatToIntUnchecked = 95,
     IntToPtr = 96,
     FloatEnclosure = 97,
+    Zero = 98,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -847,6 +848,13 @@ fn fallback_intrinsic(tcx: TyCtxt<'_>, def: DefId) -> bool {
         && tcx.item_name(def).as_str() == "carrying_mul_add"
         && tcx.intrinsic(def).is_some_and(|i| !i.must_be_overridden)
 }
+// `core::hint::select_unpredictable`, whose body drops the unselected value
+// through raw pointers.
+fn hint_select_unpredictable(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.item_name(def).as_str() == "select_unpredictable"
+        && tcx.intrinsic(def).is_none()
+}
 // A `const fn` of core that exports only its const-evaluation MIR.
 fn ctfe_only(tcx: TyCtxt<'_>, def: DefId) -> bool {
     !def.is_local()
@@ -916,6 +924,45 @@ fn slice_newtype<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         )
         .ok()?;
     (field.is_slice() || field.is_str()).then_some(field)
+}
+// `mem::zeroed::<T>()`.
+fn mem_zeroed(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.crate_name(def.krate).as_str() == "core"
+        && tcx.def_path(def).to_string_no_crate_verbose() == "::mem::zeroed"
+}
+// Whether the all-zero bit pattern is a valid value of `t`: integers, `bool`,
+// `char`, floats, thin raw pointers (null) and raw slice pointers (null, length
+// 0), and arrays, tuples and structs of them. A struct with a restricted
+// scalar range (`NonZero`, `NonNull`) is excluded.
+fn zero_valid<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    match t.kind() {
+        ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_) | ty::Float(_) => true,
+        ty::RawPtr(pointee, _) => {
+            pointee.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+                || pointee.is_slice()
+                || pointee.is_str()
+        }
+        ty::Array(element, _) => zero_valid(tcx, *element),
+        ty::Tuple(fields) => fields.iter().all(|f| zero_valid(tcx, f)),
+        ty::Adt(def, args) if def.is_struct() => {
+            !def.repr().simd()
+                && tcx
+                    .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(t))
+                    .is_ok_and(|layout| match layout.backend_repr {
+                        rustc_abi::BackendRepr::Scalar(s)
+                        | rustc_abi::BackendRepr::ScalarPair(s, _) => {
+                            s.valid_range(&tcx).contains(0)
+                        }
+                        _ => true,
+                    })
+                && def
+                    .non_enum_variant()
+                    .fields
+                    .iter()
+                    .all(|f| zero_valid(tcx, f.ty(tcx, args)))
+        }
+        _ => false,
+    }
 }
 fn maybe_uninit(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::MaybeUninit))
@@ -3921,6 +3968,7 @@ fn lower<'tcx>(
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
                     && pointer_copy_method(tcx, id).is_none()
+                    && !(mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)))
                     && !(matches!(
                         tcx.item_name(id).as_str(),
                         "new_unchecked"
@@ -3967,6 +4015,12 @@ fn lower<'tcx>(
                         && args.first().is_some_and(|p| {
                             thin_pointee(tcx, p.node.ty(&body.local_decls, tcx)).is_some()
                         }))
+                    // `align_to` and `align_to_mut` transmute the aligned middle
+                    // of the slice, which is sound for any bit pattern only
+                    // between integers (no padding, no invalid values).
+                    && !(matches!(tcx.item_name(id).as_str(), "align_to" | "align_to_mut")
+                        && tcx.crate_name(id.krate).as_str() == "core"
+                        && fn_args.types().all(|t| t.is_integral()))
                     && !slice_from_raw_parts(tcx, id)
                     // `as_ref` and `as_mut` of a sized pointee: the borrow in
                     // core's body is checked (`DerefCheck`). A `dyn` pointee is
@@ -4075,6 +4129,11 @@ fn lower<'tcx>(
                 match (krate, name.as_str(), &args[..], target) {
                     ("esbmc", nondet, [], Some(target)) if nondet.starts_with("esbmc::any_") => {
                         t.op = Op::Nondet;
+                        t.dst = ctx.local(*destination)?;
+                        t.target = target.as_usize();
+                    }
+                    (_, _, [], Some(target)) if mem_zeroed(tcx, id) && zero_valid(tcx, fn_args.type_at(0)) => {
+                        t.op = Op::Zero;
                         t.dst = ctx.local(*destination)?;
                         t.target = target.as_usize();
                     }
@@ -4511,7 +4570,8 @@ fn lower<'tcx>(
                     // saturating_add/sub clamp, and the float intrinsics are
                     // IEEE 754 operations with one correctly rounded result.
                     ("core", _, _, Some(target))
-                        if tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id) =>
+                        if (tcx.intrinsic(id).is_some() && !fallback_intrinsic(tcx, id))
+                            || hint_select_unpredictable(tcx, id) =>
                     {
                         let constant = |ty| FfiOperand {
                             ty,
@@ -4598,6 +4658,17 @@ fn lower<'tcx>(
                             }
                             ("likely" | "unlikely" | "black_box", [arg]) => {
                                 (Op::Use, ctx.operand(&arg.node)?, unit)
+                            }
+                            // `hint::select_unpredictable` and its intrinsic: the
+                            // selected value. A scalar or thin pointer has no drop
+                            // glue, so the other value needs no drop.
+                            ("select_unpredictable", [cond, t, f])
+                                if cond.node.ty(&body.local_decls, tcx).is_bool()
+                                    && (scalar(t.node.ty(&body.local_decls, tcx)).is_some()
+                                        || thin_pointer(tcx, t.node.ty(&body.local_decls, tcx))) =>
+                            {
+                                operands = Box::new([ctx.operand(&cond.node)?]);
+                                (Op::Select, ctx.operand(&t.node)?, ctx.operand(&f.node)?)
                             }
                             ("is_val_statically_known", [_]) => {
                                 (Op::Use, constant(Type::Boolean), unit)

@@ -1462,8 +1462,10 @@ void execution_statet::widen_pointer_value_set(const expr2tc &object)
     if (targets != pointers.targets.end())
       values.insert(
         values.end(), targets->second.begin(), targets->second.end());
-    // Every global is assigned at least its initialiser.
-    assert(!values.empty());
+    // A global has its initialiser; a heap object's pointer fields have no
+    // value until a write, which runs symex again if this read missed it.
+    if (values.empty())
+      continue;
 
     const expr2tc choice = symbol2tc(get_bool_type(), "partial_order$choice");
     expr2tc lhs = sym;
@@ -1496,7 +1498,7 @@ static bool is_heap_symbol(const expr2tc &e)
 static bool is_heap_object(const expr2tc &e)
 {
   return is_heap_symbol(e) &&
-         (is_partial_order_type(e->type) || is_mutex_type(e->type));
+         (is_partial_order_global_type(e->type) || is_mutex_type(e->type));
 }
 
 /// A lock is named by its own object, which a lock through a pointer to it
@@ -1563,6 +1565,12 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     (is_pointer_type(target->type) && is_join_call(*cur_state->source.pc)))
     return;
 
+  // A call without a body may return an unknown pointer. A return from one
+  // with a body runs at its call, and the body's own writes were checked.
+  const bool checked =
+    cur_state->source.pc->is_assign() ||
+    (cur_state->call_stack.size() > 1 &&
+     cur_state->top().calling_location.pc == cur_state->source.pc);
   const expr2tc whole = symbol2tc(target->type, to_symbol2t(target).thename);
   for (const expr2tc &pointer : partial_order_pointers_in(whole))
   {
@@ -1575,7 +1583,7 @@ void execution_statet::collect_pointer_targets(const expr2tc &lhs)
     {
       const bool unknown = is_unknown2t(object) || is_invalid2t(object);
       if (
-        (unknown && !cur_state->source.pc->is_assign()) ||
+        (unknown && !checked) ||
         !add_pointer_target(name, object, pointer->type))
       {
         log_error(
@@ -2612,19 +2620,18 @@ expr2tc execution_statet::track_owner(
   const expr2tc one = constant_int2tc(type, BigInt(1));
   for (auto &[cond, mutex] : mutexes)
   {
-    // A depth is kept per mutex name, and two offsets that are not constants
-    // may name one mutex.
-    if (is_index2t(mutex) && !is_constant_int2t(to_index2t(mutex).index))
-    {
-      log_error(
-        "--partial-order does not support a recursive or error-checking mutex "
-        "at an offset that is not a constant in a heap object yet, at {}",
-        cur_state->source.pc->location.as_string());
-      abort();
-    }
-    expr2tc &depth = lock_depths[{active_thread, mutex}];
-    if (is_nil_expr(depth))
-      depth = zero;
+    // Two offsets that are not constants may name one mutex of a heap object,
+    // so the object's depths are one array, indexed by offset.
+    const bool heap = is_index2t(mutex);
+    expr2tc &depths = lock_depths[{
+      active_thread, heap ? to_index2t(mutex).source_value : mutex}];
+    if (is_nil_expr(depths))
+      depths =
+        heap ? constant_array_of2tc(array_type2tc(type, expr2tc(), true), zero)
+             : zero;
+    expr2tc depth =
+      heap ? index2tc(type, depths, to_index2t(mutex).index) : depths;
+    simplify(depth);
     expr2tc nested =
       and2tc(owner.recursive, greaterthan2tc(depth, lock ? zero : one));
     simplify(nested);
@@ -2643,8 +2650,10 @@ expr2tc execution_statet::track_owner(
       lock ? add2tc(type, depth, one) : sub2tc(type, depth, one),
       if2tc(type, refuses, depth, outer));
     expr2tc value = if2tc(type, and_guard(cond), next, depth);
+    if (heap)
+      value = with2tc(depths->type, depths, to_index2t(mutex).index, value);
     simplify(value);
-    depth = is_constant_int2t(value) ? value : name_here(value);
+    depths = is_constant_expr(value) ? value : name_here(value);
     nests = or2tc(nests, and2tc(cond, nested));
     refused = or2tc(refused, and2tc(cond, refuses));
     cond = and2tc(cond, not2tc(or2tc(nested, refuses)));

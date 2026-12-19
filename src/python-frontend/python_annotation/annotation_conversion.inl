@@ -6782,8 +6782,12 @@ bool python_annotation<Json>::preprocess_constructor_calls(Json &node)
 }
 
 template <class Json>
-void python_annotation<Json>::preprocess_method_calls(const Json &node)
+void python_annotation<Json>::preprocess_method_calls(
+  const Json &node,
+  bool in_class)
 {
+  if (preprocess_def_method_calls(node, in_class))
+    return;
   if (node.is_object())
   {
     // Detect: A().method(args)
@@ -6844,14 +6848,38 @@ void python_annotation<Json>::preprocess_method_calls(const Json &node)
     }
 
     // Recursively search all object fields
+    const bool class_body = in_class || node.value("_type", "") == "ClassDef";
     for (auto &kv : node.items())
-      preprocess_method_calls(kv.value());
+      preprocess_method_calls(kv.value(), class_body);
   }
   else if (node.is_array())
   {
     for (const auto &element : node)
-      preprocess_method_calls(element);
+      preprocess_method_calls(element, in_class);
   }
+}
+
+/// Walks a def outside any class with its body in the def's scope, so that a
+/// call `E().m(x)` there types m's parameter from a local such as `x = 0.8`
+/// (otherwise looked up at module level, which leaves it untyped). Returns
+/// whether @p node was such a def.
+template <class Json>
+bool python_annotation<Json>::preprocess_def_method_calls(
+  const Json &node,
+  bool in_class)
+{
+  if (in_class || !node.is_object() || node.value("_type", "") != "FunctionDef")
+    return false;
+  const std::string saved = current_func_name_context_;
+  const std::string name = node["name"].template get<std::string>();
+  const std::string inner = saved.empty() ? name : saved + "@F@" + name;
+  for (auto &kv : node.items())
+  {
+    current_func_name_context_ = kv.key() == "body" ? inner : saved;
+    preprocess_method_calls(kv.value(), false);
+  }
+  current_func_name_context_ = saved;
+  return true;
 }
 
 /// The FunctionDef of @p method in module-level class @p cls, or null.
@@ -7511,6 +7539,11 @@ template <class Json>
 void python_annotation<Json>::add_type_annotation(const std::string &func_name)
 {
   python_annotation_utils::return_none_on_fall_off(ast_);
+  // The functions the entry calls are converted from their definitions as
+  // they are reached, so their parameters take the types the calls pass,
+  // as they do without --function (#12388).
+  while (preprocess_function_calls(ast_))
+    ;
   current_line_ = 0;
   annotating_function_entry_point_ = true;
 
