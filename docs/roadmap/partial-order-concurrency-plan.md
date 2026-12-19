@@ -9,7 +9,7 @@ array and struct locals that threads point to, thread arguments that point to an
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
 races on two parts of an array or struct read in one statement,
-locks that are fields of a global struct,
+locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
 also a global pointer to a global mutex,
 locks on a mutex in a heap object,
@@ -1137,6 +1137,13 @@ expected FALSE, and both modes miss them: `lists_racing` spawns its threads
 after a 256-iteration loop, so no bound here reaches them, and
 `workstealqueue_mutex-1` times out in both modes at `--unwind 6` and 12
 (90 s). The other 6 stop at a struct that holds an array of mutexes.
+
+A global struct may hold an array of mutexes or condition variables, as it
+already could one of each: a lock names the element, also at a symbolic
+index, and the array is not data (`partial_order_struct_field_mutex_array*`,
+`partial_order_struct_field_cond_array*`,
+`partial_order_race_struct_field_mutex_array*`). The 6 tasks above that
+stopped at such a struct were not measured with this change.
 
 Done, item 5, first part: `--partial-order --rounds K` replaces the
 reads-from choices with round values. Threads take turns in thread-number
