@@ -8674,6 +8674,25 @@ void function_call_expr::refuse_float_to_int_argument(
       "passing a float to an int parameter is not supported");
 }
 
+// An operational model's complex parameter, such as cmath.sqrt's, takes an
+// int, float or bool as complex(x), as the C module converts it in CPython. A
+// program's own function sees the argument unconverted, so it is left alone.
+exprt function_call_expr::real_to_complex_argument(
+  const exprt &arg,
+  const typet &param_type,
+  const symbolt &callee) const
+{
+  const typet &type = arg.type();
+  if (
+    !is_complex_type(param_type) ||
+    !(type.is_signedbv() || type.is_unsignedbv() || type.is_floatbv() ||
+      type.is_bool()) ||
+    converter_.is_program_file(
+      symbol_id::from_string(callee.id.as_string()).get_filename()))
+    return arg;
+  return promote_to_complex(arg);
+}
+
 // `2 ** e` with a non-constant int `e` is lowered to an exact double by
 // power_of_two, so it can be passed to an int parameter where it is an int in
 // CPython. A negative `e` gives a float and a large one does not fit the
@@ -9014,6 +9033,8 @@ std::optional<exprt> function_call_expr::build_positional_arguments(
         arg = converter_.wrap_in_optional(arg, param_type);
       else
         arg = converter_.unwrap_optional_if_needed(arg, call_);
+
+      arg = real_to_complex_argument(arg, param_type, *func_symbol);
 
       // Handle struct argument passed to a union-typed parameter (e.g. str |
       // T). Union parameters are stored as pointer(char[0]). When the actual

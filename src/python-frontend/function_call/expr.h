@@ -1175,6 +1175,11 @@ private:
     const typet &param_type,
     const symbolt &callee) const;
 
+  exprt real_to_complex_argument(
+    const exprt &arg,
+    const typet &param_type,
+    const symbolt &callee) const;
+
   exprt int_power_of_two_argument(
     const nlohmann::json &node,
     const exprt &arg,
