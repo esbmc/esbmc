@@ -454,7 +454,7 @@ public:
   std::unique_ptr<solver_statet> solver_state;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
-  /// First step flushed so far; steps spliced in front of it were not encoded.
+  /// First step flushed; a step spliced in front of it is never encoded.
   SSA_stepst::iterator cvt_first;
 };
 

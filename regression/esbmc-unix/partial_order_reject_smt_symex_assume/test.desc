@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --smt-symex-assume
+^ERROR: --partial-order cannot be combined with --smt-symex-assume$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

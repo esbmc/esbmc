@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --smt-symex-guard
+^ERROR: --partial-order cannot be combined with --smt-symex-guard$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

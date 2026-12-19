@@ -1,4 +1,4 @@
-/* #11196: --partial-order with --smt-symex-guard dropped the memory-model constraints */
+/* #11196: --partial-order --smt-during-symex dropped the memory-model constraints */
 #include <pthread.h>
 #include <stdatomic.h>
 atomic_int flag0, flag1, turn;

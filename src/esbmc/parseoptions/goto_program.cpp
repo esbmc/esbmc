@@ -254,16 +254,21 @@ void esbmc_parseoptionst::configure_sv_comp_threads(
   options.set_option("cswitch-skip-readonly-globals", true);
   // Bounded rounds first can only report a violation (#6831, #6947); they
   // cannot run with --multi-property. A boost default makes cmdline.isset
-  // true, so test the option itself (#8220).
+  // true, so test the option itself (#8220). --partial-order has no schedules
+  // to bound.
   if (
     options.get_option("falsify-context-bound").empty() &&
-    !options.get_bool_option("multi-property"))
+    !options.get_bool_option("multi-property") &&
+    !options.get_bool_option("partial-order"))
     options.set_option("falsify-context-bound", "3");
 
   // --smt-symex-guard makes sibling schedules share a solver context (#6831,
   // #7043). A data-race run keeps a race claim open on every schedule and
-  // runs out of memory with it (#9692).
-  if (!cmdline.isset("data-races-check-only"))
+  // runs out of memory with it (#9692). --partial-order has no schedules, and
+  // the solver symex fills misses the guards its memory model rewrites.
+  if (
+    !cmdline.isset("data-races-check-only") &&
+    !options.get_bool_option("partial-order"))
   {
     options.set_option("smt-symex-guard", true);
     options.set_option("smt-during-symex", true);

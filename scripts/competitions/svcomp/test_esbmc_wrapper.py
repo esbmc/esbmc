@@ -1588,6 +1588,98 @@ class ThreadedTaskCommandLineTest(unittest.TestCase):
         self.assertNotIn("--context-bound", cmd)
 
 
+class PartialOrderCommandLineTest(unittest.TestCase):
+    """--partial-order replaces the flags it rejects and keeps the rest."""
+
+    def command(self, strat, prop):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            cmd = wrapper.get_command_line(strat, prop, 32, f.name, wrapper.esbmc_dargs, False)
+        return wrapper.partial_order_command_line(cmd, strat).split()
+
+    def test_reach_runs_incremental_bmc(self):
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.reach)
+            self.assertIn("--partial-order", words)
+            self.assertIn("--incremental-bmc", words)
+            self.assertIn("--interval-analysis", words)
+            self.assertIn("--memlimit", words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
+    def test_data_race_keeps_the_race_only_check(self):
+        for strat in ("kinduction", "fixed", "falsi", "incr"):
+            words = self.command(strat, wrapper.Property.datarace)
+            self.assertIn("--data-races-check-only", words)
+            self.assertIn("--no-assertions", words)
+            self.assertIn("--incremental-bmc", words)
+            for rejected in ("--k-induction", "--falsification", "--state-hashing"):
+                self.assertNotIn(rejected, words)
+
+    def test_missing_strategy_flags_give_no_command(self):
+        self.assertIsNone(
+            wrapper.partial_order_command_line("./esbmc task.c --no-assertions ", "kinduction"))
+
+
+class PartialOrderVerdictTest(unittest.TestCase):
+    """Only a TRUE or FALSE verdict under --partial-order is kept; anything
+    else goes to the default command."""
+
+    def test_verdicts_are_kept(self):
+        self.assertEqual(wrapper.partial_order_verdict("VERIFICATION SUCCESSFUL\n",
+                                                       wrapper.Property.datarace),
+                         wrapper.Result.success)
+        race = ("Violated property:\n  file main.c line 7\n  W/W data race on x\n\n"
+                "VERIFICATION FAILED\n")
+        self.assertEqual(wrapper.partial_order_verdict(race, wrapper.Property.datarace),
+                         wrapper.Result.fail_race)
+
+    def test_no_verdict_falls_back(self):
+        for output in ("ERROR: --partial-order does not support a call to "
+                       "pthread_cond_timedwait yet, at file main.c line 11\n",
+                       "ERROR: Timed out\n", "ERROR: Out of memory\n",
+                       "ERROR: ESBMC exited abnormally (signal 6)\n", ""):
+            self.assertIsNone(wrapper.partial_order_verdict(output, wrapper.Property.reach))
+
+
+class PartialOrderScopeTest(unittest.TestCase):
+    """A task --partial-order does not cover goes to the default command."""
+
+    def test_uncovered_tasks_return_none(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            threaded = f.name
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
+                                                           threaded, "witness.yml"))
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.memory,
+                                                           threaded, None))
+            self.assertIsNone(wrapper.verify_partial_order(False, "", "incr", wrapper.Property.reach,
+                                                           threaded, None))
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write("int main() { return 0; }\n")
+            f.flush()
+            self.assertIsNone(wrapper.verify_partial_order(True, "", "incr", wrapper.Property.reach,
+                                                           f.name, None))
+
+    def test_only_reach_runs_partial_order(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f, \
+                mock.patch.object(wrapper, "run",
+                                  return_value=b"VERIFICATION SUCCESSFUL\n") as esbmc:
+            f.write("int main() { pthread_create(&t, 0, f, 0); }\n")
+            f.flush()
+            self.assertIsNone(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                           "incr", wrapper.Property.datarace,
+                                                           f.name, None))
+            esbmc.assert_not_called()
+            self.assertEqual(wrapper.verify_partial_order(True, "./esbmc --incremental-bmc ",
+                                                          "incr", wrapper.Property.reach,
+                                                          f.name, None),
+                             wrapper.Result.success)
+            esbmc.assert_called_once()
+
+
 class PointerArithCheckTest(unittest.TestCase):
     """Forming an out-of-range &a[i] dereferences nothing, so memsafety runs
     without the claim that reports it (#10787)."""
