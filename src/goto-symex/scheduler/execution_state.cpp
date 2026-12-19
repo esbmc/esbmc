@@ -1527,8 +1527,7 @@ static expr2tc pointer_to(
   if (
     !literal && !is_global_lock(d.object, ns) &&
     !is_partial_order_event_symbol(d.object, ns, shared_locals) &&
-    !is_heap_object(d.object) &&
-    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
+    !is_heap_object(d.object) && !is_code_type(d.object->type))
     return expr2tc();
   // A local's events and liveness are named by its level-1 instance, and a
   // reader in another frame must not rename it again.
