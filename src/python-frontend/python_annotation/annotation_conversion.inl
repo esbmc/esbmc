@@ -7478,6 +7478,11 @@ template <class Json>
 void python_annotation<Json>::add_type_annotation(const std::string &func_name)
 {
   python_annotation_utils::return_none_on_fall_off(ast_);
+  // The functions the entry calls are converted from their definitions as
+  // they are reached, so their parameters take the types the calls pass,
+  // as they do without --function (#12388).
+  while (preprocess_function_calls(ast_))
+    ;
   current_line_ = 0;
   annotating_function_entry_point_ = true;
 

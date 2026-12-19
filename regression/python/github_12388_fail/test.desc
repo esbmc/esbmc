@@ -1,0 +1,5 @@
+CORE
+main.py
+--function verificar --assign-param-nondet
+^\s+file .*main\.py line 11 column 8 function verificar$
+^VERIFICATION FAILED$
