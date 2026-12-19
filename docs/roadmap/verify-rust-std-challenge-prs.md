@@ -863,6 +863,8 @@ precondition is asserted.
 
 ### Next increment by the ranking
 
+-14. Ch16 after esbmc#12524 (71 of 80 Bitwuzla): fn-pointer constants (`GlobalAlloc::Function` in `materialize`, which unblocks `Filter::next_chunk` once `iter_next_chunk` is allowed), then `MaybeUninit<&T>` constants and `maybe_uninit.rs:1549` for `array_chunks` and `map_windows`; the non-terminating `find`/`nth` re-entry (merged iterator pointer) has no frontend fix short of a loop bound symex can see.
+
 -4. Ch6 after esbmc#12408 (180 of 198): `write_bytes` with a symbolic count (6 crates; the loop has no bound symex can see, shared with `copy` and `copy_nonoverlapping`), then the 12 crates of esbmc#12374 and esbmc#12377.
 
 -3. Ch6 after esbmc#12360: `drop_in_place` (12 crates, glue for the pointee), `align_offset` (6), `read_unaligned` of a non-integer pointee (6), the `write_bytes` solver cost (6), and the 6 wrong verdicts (`dangling` pass: no integer-to-pointer cast; `write_unaligned` pass: `copy_nonoverlapping` in core's body).
@@ -1475,6 +1477,103 @@ hold Kani contracts and harnesses (`mod verify`), which the ESBMC workflow
 evidence about the frontend, not a submission. Nothing was opened on
 verify-rust-std.
 
+### Challenge 16 (iterator adapters): harnesses measured
+
+Measured 2026-12-19 on ESBMC master `fcd76e0a4` (version 8.9.0), Rust
+`nightly-2026-05-01`, verify-rust-std `a53917f2dab`, Linux x86_64, Bitwuzla
+0.9.0 and Z3 4.8.12, `esbmc main.rs` and `esbmc --z3 main.rs`, 3 jobs at a time,
+120 s and a 6 GB address-space cap per crate (150 s for the reruns below). Bitwuzla was built in this
+container by cloning `github.com/arminbiere/cadical` at tag `rel-2.1.2` (git is
+allowed through the proxy, the tarball is not) into
+`build/_deps/bitwuzla-src/subprojects/cadical-rel-2.1.2` and copying
+`subprojects/packagefiles/cadical` over it; LLVM 18 from the
+Ubuntu archive (`libclang-18-dev`, `gcc-multilib` for `clib32`).
+
+Challenge 16 is open (tracking issue #280) and requires unbounded
+verification for generic `T`. **Every result here is bounded** (arrays of 4 and 8
+`u8`, every slice length `0..=N`) and monomorphic: it is evidence about the
+frontend, not a solution. Chosen because it was unmeasured and its safe
+abstractions (`Zip`, `Take`, `StepBy`, `Filter`, `Enumerate`, `Skip`, `Map`,
+`Copied`, `Cloned`, `Fuse`) are core generics the frontend already lowers.
+
+`scripts/vrs/ch16_harnesses.py` writes 80 crates: 25 behaviours at N = 4 and 8
+plus three probes of the unstable adapters (`array_chunks`, `map_windows`,
+`next_chunk`). Each calls the public adapter on `esbmc::any_u8()` data and
+asserts the result against a specification written with indexing in safe Rust;
+the unsafe functions of the challenge's first table (`__iterator_get_unchecked`,
+`get_unchecked` of `Zip`, `next_unchecked`) are reached through `Zip::next`,
+`nth`, `fold` and `Map`/`Copied`/`Cloned` over slice iterators, not called
+directly. No code is copied from core. The slice length is a loop counter, so
+each length is checked separately and every loop unrolls (a symbolic length
+does not: see below). A `_fail` crate negates one specification (24 of them).
+CBMC and Kani were not run: "expected" is the verdict of the specification.
+
+| Result (80 crates) | Bitwuzla | Z3 |
+|---|---|---|
+| expected verdict, plain BMC | 66 (82.5%) | 59 (73.8%) |
+| expected verdict, with `--incremental-bmc` for the crates that had none | 71 (88.8%) | 61 (76.3%) |
+| wrong verdict | 0 | 0 |
+| rejected by rustc (feature not allowed) | 6 | 6 |
+| no verdict, plain BMC | 8 out of memory | 8 out of memory, 7 timeouts |
+| no verdict after `--incremental-bmc` (150 s) | 3 timeouts | 11 timeouts, 2 `VERIFICATION UNKNOWN` |
+
+Times with the expected verdict: 0.1 to 22 s (Bitwuzla), 0.1 to 44 s (Z3). All 24
+`_fail` crates read FAILED where a verdict exists; native `rustc` against
+`oracle/esbmc.rs` runs the 50 pass crates on 300 seeded inputs each without a
+panic and panics on all 24 `_fail` crates (23 on seeded inputs, `step_by_fail`
+on the input `st = 2`). Kani not run.
+
+**Stopping construct 1: plain BMC does not terminate (8 crates per solver
+without a verdict).** `Filter::next` (`filter_next`, `filter_map_next`) and
+`Zip::nth` (`zip_nth`, `zip_nth_fail`), each at N = 4 and 8, run out of memory. Reproducer (4-element array, no outer loop):
+
+    let a: [u8; 4] = [esbmc::any_u8(), esbmc::any_u8(), esbmc::any_u8(), esbmc::any_u8()];
+    let mut it = a.iter().filter(|x| **x > 2);
+    let mut c = 0;
+    while let Some(_) = it.next() { c += 1; }
+    assert!(c <= 4);
+
+`Unwinding loop 1 iteration 13021 ... Iterator::find` forever; with a constant
+array, a constant predicate or a single `a.iter().find(..)` it finishes. Cause:
+`find` returns from inside its loop on a symbolic condition, so after the call the
+slice iterator's pointer is a merge of the per-path values; the next call's
+`ptr == end` test is not decidable by symex and the loop never exits. This is
+the merged-state behaviour COVERAGE.md describes for nondeterministic loop
+bounds, not a translation error; `--unwind` is rejected by the frontend, so
+`--incremental-bmc` is the only strategy. It decides `filter_next_4`,
+`filter_map_next_4` and `zip_nth_4` under Bitwuzla (19 to 56 s) and the two
+`zip_nth_fail` crates under both solvers in 0.1 s (plain BMC reports no
+verdict on a crate that has a bug, so it also finds no counterexample). The 8-element ones and most Z3 runs time out.
+
+**Stopping construct 2: Z3 and large multiplications.** Z3 plain times out at 120
+to 150 s on `skip_next`, `take_next_8`, `take_fold_8`, `step_by_next_8`,
+`map_fold_8`, `zip_fold_8` that Bitwuzla decides in 0.1 to 22 s (solver cost, no
+frontend construct).
+
+**Stopping construct 3: unstable adapters (6 crates per solver).** rustc rejects
+`#![feature(iter_array_chunks)]`, `iter_map_windows` and `iter_next_chunk`:
+not in `-Zallow-features`. With the three names added in a scratch build of
+`driver.rs` (not committed) the next stops are:
+
+| Crate | Next stopping construct |
+|---|---|
+| `next_chunk_probe` (`Filter::next_chunk`) | `unsupported Rust constant`: the inline `const { if needs_drop::<T>() { iter_next_chunk::<T, N> } else { next_chunk_dropless::<N> } }` of `filter.rs:106` is a `fn` pointer constant (`GlobalAlloc::Function`), which `materialize` does not lower |
+| `array_chunks_probe` | `unsupported Rust constant`: `MaybeUninit<&u8>` (an uninitialised `Indirect` allocation, from `[const { MaybeUninit::uninit() }; N]`) |
+| `map_windows_probe` | `unsupported Rust expression` at `maybe_uninit.rs:1549` |
+
+The challenge's second table (`next_chunk_dropless`, `array_chunks`,
+`map_windows`, `spec_next_chunk`) needs these three. Not covered: the generic `T`
+requirement, `Rev`/`Chain`/`Flatten`-style adapters that are not in the
+challenge's tables, `ArrayChunks::fold` and `next_back_remainder`, and the
+contracts as such.
+
+**What a submission would need.** The challenge is open. Its functions are
+`unsafe fn`s and safe abstractions in `core::iter::adapters` that need Kani
+contracts (`#[requires]`, `#[ensures]`) and `proof_for_contract` harnesses for
+arbitrary `T` and unbounded length; the ESBMC workflow checks them on
+goto-binaries (`--binary`). These native crates are evidence only. Nothing was
+opened on verify-rust-std.
+
 ### Challenge 17 (`slice`): first probe and `split_at_unchecked`, `as_chunks_unchecked`
 
 Measured 2026-12-19 on ESBMC master `fcd76e0a4c` (before) and plus esbmc#12520
@@ -1554,6 +1653,7 @@ submission.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#12524 | `vrs/ch16-iter-harnesses` | this PR: Ch16 (iterator adapters) measured with the native frontend (80 crates; 66 with the expected verdict under Bitwuzla, 59 under Z3 with plain BMC; 71 and 61 with `--incremental-bmc`; none wrong; all bounded), `scripts/vrs/ch16_harnesses.py`. No frontend change, no fixture |
 | esbmc#12501 | `vrs/fix-12500-rust-block-order` | draft (this PR, fixes esbmc#12500): reverse post-order block emission for functions with a loop, and `symex_realloc` copying integers of the same width and the other signedness; Ch1 (core transmuting methods) measured with the native frontend (76 crates, 37 with the expected verdict under Bitwuzla and Z3, none wrong, 39 rejected), `scripts/vrs/ch1_harnesses.py`. Blocked on the Z3 slowdown of five `Vec`/`String` fixtures (see the Ch1 section) |
 | esbmc#12486 | `vrs/copy-memcpy-intrinsic` | this PR: `ptr::copy` and `ptr::copy_nonoverlapping` of integer pointees lowered to `__ESBMC_memmove`/`__ESBMC_memcpy` after first and last element checks, so a symbolic count needs no unwinding; 7 fixtures. Ch2 `copy_*` crates unchanged (symbolic offsets) |
 | esbmc#12482 | `vrs/ch13-cstr-slice-newtype` | this PR: `&CStr` and single-field slice newtypes lowered, Ch13 measured (38 of 46 crates with the expected verdict under Bitwuzla and Z3, none wrong, all bounded), `scripts/vrs/ch13_harnesses.py`. 14 fixtures |
