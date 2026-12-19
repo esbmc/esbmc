@@ -1282,6 +1282,17 @@ step is a narrower condition than "the function has a loop" (reorder only the
 loop's own blocks) or a cheaper realloc path; neither was tried. The Ch1 table
 does not depend on it.
 
+**Cause of the Z3 slowdown, fixed.** `block_order` took the `target` field of
+every terminator as a jump, but `Return`, `Unreachable`, `Panic` and
+`SliceIndexFail` leave it at its default of 0. Each of them added an edge to
+block 0, which is always open in the depth-first search, so nearly every function
+counted as having a loop and was reordered, not only those with one. Those
+terminators no longer contribute a successor. Under Z3 on one machine, with the
+fix: `string_from_pass` 93 s (94 s with no reordering, over 110 s before),
+`string_push_str_pass` 18 s, `string_push_char_pass` 8 s, `vec_grow_pass` 11 s,
+`vec_into_iter_u32_pass` 4 s, `vec_macro_float_pass` 2 s; the four `block_order_*`
+fixtures still pass under both solvers.
+
 **Not covered.** Parts I to IV as contracts; the unstable functions above; any
 UB check of a transmute other than to `char`.
 
