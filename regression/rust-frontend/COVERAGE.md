@@ -3493,6 +3493,7 @@ holds the nondet results of enclosures after its inputs.
   (thread-locals 2, `extern` statics 3), unsize coercions 5, expressions 5,
   transmutes in the crate 4, `fn` pointer comparison 2, unsafe calls 1,
   `Box<dyn>` with drop glue 1.
+- Unit tests (`ctest -LE regression`): 969/969.
 - Limitation: coverage of the added C++ lines unmeasured; clang-format 18
   was used (23 is required); Bitwuzla not run.
 
