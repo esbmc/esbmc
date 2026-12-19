@@ -7018,3 +7018,30 @@ Evidence, Z3 only: making the test always reject fails `irep2_chr_operand` (an i
 accept fails `irep2_chr_str_operand_fail` (a str operand is no longer refused). Unit tests and the chr/ord subset of the python
 label: see the PR. Not run: Bitwuzla, a before/after `--goto-functions-only` diff, the full python label, SV-COMP, coverage
 gate, clang-format 23 (local is 18).
+
+## 218. The call-number kind reads the IREP2 return type (2026-12-19)
+
+`python_converter::call_number_kind` in `converter/converter_expr.cpp` answers "int" or "float" for a call whose callee's
+converted definition returns a number. It tested the legacy `return_type()` with `is_floatbv`, `type_utils::is_integer_type`
+and `is_bool`; it now reads `ret_type` of the migrated callee type and tests `is_floatbv_type`, `is_bv_type` and
+`is_bool_type`. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`; the Python frontend builds none.
+
+Evidence, Z3 only: making the float test never match, or the integer test never match, changes `github_9936_from_import_refused`
+from the "int or a float depending on the path" refusal to `VERIFICATION FAILED`, so the existing 9936 tests pin both
+branches and no new test was added. The bool branch is not observable: removing it leaves `github_9936_*` and a bool/int
+and a bool/float mix of imported functions unchanged, so it is not pinned. Unit suite 1067/1067 and `github_9936_*` and `github_10700_*` 13/13 pass. Not run: Bitwuzla, a before/after
+`--goto-functions-only` diff, the full python label, SV-COMP, coverage gate, clang-format 23 (local is 18).
+
+## 219. The `int()` conversion's integer test reads the IREP2 type (2026-12-19)
+
+`string_handler::handle_int_conversion` returns an `int()` argument unchanged when it is already an integer. It tested
+`type_utils::is_integer_type` on the legacy type; it now probes `python_expr::scalar_probe_type` and tests `is_signedbv_type`
+and `is_unsignedbv_type`, as entries 193 to 218 do. Same type ids, except that `migrate_type` maps a `c_enum` to `signedbv`;
+the Python frontend builds none. A float, bool, str and tagged-scalar argument still take their own branches.
+
+Evidence, Z3 only: `--goto-functions-only` output of the 139 `regression/python` directories whose `main.py` calls `int(` is
+identical before and after, apart from timings, `__file__`, `unpack`, `compvar` and temporary paths. Making the test never
+match changes the GOTO (`ASSIGN y=(signed long int)x` instead of `y=x`) but no verdict, because Python `int` and the
+fall-through `int_type()` are both 64-bit signed, so no test was added; the site is pinned by the GOTO diff only. Unit tests
+1069/1069; 58 `regression/python/int*` and `input*` tests pass. Not run: Bitwuzla, the full python label, SV-COMP, coverage
+gate, clang-format 23 (local is 18; the changed lines are clean under it).

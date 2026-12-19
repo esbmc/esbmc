@@ -1106,6 +1106,15 @@ private:
   exprt typed_dict_slot(const std::vector<exprt> &args);
   long long typed_slice_step(const nlohmann::json &slice);
   std::vector<exprt> typed_slice_bounds(const nlohmann::json &slice);
+  /// The value of slice bound \p node. For an Optional[int] bound this is
+  /// its payload, and \p is_none is set to whether it holds None; for any
+  /// other bound it is false.
+  exprt slice_bound_value(const nlohmann::json &node, exprt &is_none);
+  exprt slice_assign_bound(
+    const nlohmann::json &slice_node,
+    const char *name,
+    const typet &type,
+    exprt &present);
   code_function_callt
   typed_push(const nlohmann::json &node, const exprt &list, const exprt &value);
   exprt typed_copy_call(
