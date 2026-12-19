@@ -1595,6 +1595,13 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         {
             return self.build(t, 0, Op::NullPointer, FfiOperand::default());
         }
+        // Any other address (`!0 as *mut T`) is an integer cast to a pointer.
+        if thin_pointer(self.tcx, t) {
+            if let Some(v) = value.try_to_scalar_int() {
+                let address = FfiOperand::bits(Type::U64, v.to_bits(v.size()));
+                return self.build(t, 0, Op::IntToPtr, address);
+            }
+        }
         // Otherwise only the address of a mutable static is a raw pointer constant.
         if let (ty::RawPtr(pointee, _), Some(_)) = (t.kind(), self.mutable_static(value)) {
             return self.borrow_constant(value, *pointee, t);
@@ -3899,6 +3906,10 @@ fn lower<'tcx>(
                             | "copy"
                             | "get_unchecked"
                             | "get_unchecked_mut"
+                            | "split_at_unchecked"
+                            | "split_at_mut_unchecked"
+                            | "as_chunks_unchecked"
+                            | "as_chunks_unchecked_mut"
                             | "write_bytes"
                             | "swap"
                             | "replace"
@@ -3906,6 +3917,8 @@ fn lower<'tcx>(
                             | "write_volatile"
                             | "offset_from_unsigned"
                             | "from_ptr"
+                            | "from_u32_unchecked"
+                            | "from_size_align_unchecked"
                     ) && tcx.crate_name(id.krate).as_str() == "core")
                     && !(tcx.item_name(id).as_str() == "drop_in_place"
                         && tcx.crate_name(id.krate).as_str() == "core"
