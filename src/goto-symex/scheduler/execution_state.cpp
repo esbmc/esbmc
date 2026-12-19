@@ -1480,6 +1480,15 @@ void execution_statet::widen_pointer_value_set(const expr2tc &object)
   }
 }
 
+static bool is_join_call(const goto_programt::instructiont &instruction)
+{
+  if (!instruction.is_function_call())
+    return false;
+  const expr2tc &f = to_code_function_call2t(instruction.code).function;
+  return is_symbol2t(f) &&
+         to_symbol2t(f).thename.as_string().starts_with("c:@F@pthread_join");
+}
+
 static bool is_heap_symbol(const expr2tc &e)
 {
   // alloca's objects are symex_dynamic::alloca::dynamic_*.
@@ -1546,16 +1555,15 @@ static expr2tc pointer_to(
   return add2tc(bytes, typecast2tc(bytes, address), offset);
 }
 
-void execution_statet::collect_pointer_targets(
-  const expr2tc &lhs,
-  bool fields_only)
+void execution_statet::collect_pointer_targets(const expr2tc &lhs)
 {
   expr2tc target = strip_lvalue_casts(lhs);
   while (is_member2t(target))
     target = to_member2t(target).source_value;
+  // The scope check gathers a join result's values, and allows only NULL.
   if (
     cur_state->guard.is_false() || !is_event_object(target) ||
-    (fields_only && is_pointer_type(target->type)))
+    (is_pointer_type(target->type) && is_join_call(*cur_state->source.pc)))
     return;
 
   const expr2tc whole = symbol2tc(target->type, to_symbol2t(target).thename);
@@ -2017,7 +2025,7 @@ bool execution_statet::partial_order_update(
   goto_symext::symex_assign(code_assign2tc(lhs, value), hidden, guard);
   for (auto &[sym, old, part] : updates)
   {
-    collect_pointer_targets(sym, true);
+    collect_pointer_targets(sym);
     const expr2tc reached = touches[sym];
     cur_state->top().level1.rename(sym);
     cur_state->level2.get_ident_name(sym);
@@ -2941,13 +2949,9 @@ void execution_statet::wait_forever_at_lock()
 bool execution_statet::partial_order_join(
   const goto_programt::instructiont &instruction)
 {
-  const code_function_call2t &call = to_code_function_call2t(instruction.code);
-  if (
-    !partial_order || !is_symbol2t(call.function) ||
-    !to_symbol2t(call.function)
-       .thename.as_string()
-       .starts_with("c:@F@pthread_join"))
+  if (!partial_order || !is_join_call(instruction))
     return false;
+  const code_function_call2t &call = to_code_function_call2t(instruction.code);
 
   cancel_point();
   if (!cur_state->guard.is_false())

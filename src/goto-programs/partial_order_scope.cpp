@@ -696,9 +696,6 @@ private:
       is_symbol2t(root_of(e)))
       return check_indices(to_address_of2t(e).ptr_obj);
 
-    if (is_pointer_address(e))
-      return reject("taking the address of a global pointer");
-
     if (is_symbol2t(e) && !check_symbol(e))
       return false;
 
@@ -719,25 +716,6 @@ private:
     return !is_member2t(part) || check_indices(to_member2t(part).source_value);
   }
 
-  /// A write through it would escape the pointer's value set.
-  bool is_pointer_address(const expr2tc &e) const
-  {
-    return is_address_of2t(e) && is_shared_pointer(ns, root_of(e));
-  }
-
-  bool takes_pointer_address(const expr2tc &e) const
-  {
-    if (is_nil_expr(e))
-      return false;
-    if (is_pointer_address(e))
-      return true;
-    bool found = false;
-    e->foreach_operand([this, &found](const expr2tc &op) {
-      found = found || takes_pointer_address(op);
-    });
-    return found;
-  }
-
   /// Global initialisers run in __ESBMC_main, which the walk over user
   /// functions skips (#11234).
   bool check_initialisers(const goto_functionst &goto_functions)
@@ -750,9 +728,6 @@ private:
       {
         if (!instruction.is_assign())
           continue;
-        if (takes_pointer_address(instruction.code))
-          return reject(
-            "taking the address of a global pointer", &instruction.location);
         const code_assign2t &assign = to_code_assign2t(instruction.code);
         where = &instruction.location;
         const expr2tc root = root_of_part(assign.target);
