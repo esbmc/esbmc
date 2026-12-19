@@ -1731,6 +1731,13 @@ before the copy and passes either way). The native oracle agrees on all 10
 on overlapping ranges (`[1, 2, 3, 4].copy_within(0..3, 1)` is `[1, 1, 2, 3]`,
 not `[1, 1, 1, 1]`), so a forward memcpy would read FAILED.
 
+### Challenge 18 (`slice` iterators): harnesses measured
+
+Status: in progress (this PR, `vrs/ch18-slice-iter-harnesses`). Measurement of
+the challenge's Part 1 (`Iter`, `IterMut`) and Part 2 (`Windows`, `Chunks*`,
+`RChunks*`, `Split*`) functions with `scripts/vrs/ch18_harnesses.py`; no
+frontend change.
+
 ### PRs
 
 | PR | Branch | Status |
