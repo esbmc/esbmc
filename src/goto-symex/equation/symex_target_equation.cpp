@@ -1165,7 +1165,9 @@ tvt runtime_encoded_equationt::ask_solver_question(const expr2tc &question)
   // AST is cached above the two probe scopes below; otherwise each probe's
   // pop_ctx would drop the cache entry and force a re-conversion.
   assert(is_bool_type(question));
+  conv.begin_step(gen_true_expr(), question);
   conv.convert_ast(question);
+  conv.end_step();
 
   // The proposition also needs to be guarded with the in-program assumptions,
   // which are not necessarily going to be part of the state guard.
