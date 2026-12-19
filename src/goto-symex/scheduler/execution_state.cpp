@@ -402,7 +402,7 @@ void execution_statet::symex_step(reachability_treet &art)
   switch (instruction.type)
   {
   case END_FUNCTION:
-    record_parameter_ends(instruction.function);
+    record_frame_ends(instruction.function);
     symex_end_function(art, instruction);
     break;
   case ATOMIC_BEGIN:
@@ -1248,6 +1248,7 @@ void execution_statet::record_shared_reads(
   // Per object, the pointers a read may reach it through, nil for one that
   // always does.
   std::map<expr2tc, std::vector<expr2tc>> through;
+  std::vector<std::pair<expr2tc, expr2tc>> live_claims;
   for (const auto &[sym, parts] : reads)
   {
     through[sym].emplace_back();
@@ -1265,7 +1266,7 @@ void execution_statet::record_shared_reads(
       if (!reads.count(sym))
         widen_pointer_value_set(sym);
       reads[sym].insert(access);
-      claim_local_live(ptr, sym);
+      live_claims.emplace_back(ptr, sym);
       through[sym].push_back(pointees.size() > 1 ? ptr : expr2tc());
     }
   }
@@ -1290,6 +1291,10 @@ void execution_statet::record_shared_reads(
         reached);
     ++value;
   }
+  // After the fresh names, so that a shared pointer this instruction reads
+  // names the object it reaches.
+  for (const auto &[ptr, sym] : live_claims)
+    claim_local_live(ptr, sym);
 }
 
 std::vector<expr2tc> execution_statet::read_footprints(
@@ -1497,15 +1502,18 @@ static bool is_global_lock(const expr2tc &e, const namespacet &ns)
 }
 
 /// A pointer whose value set holds \p object, an entry of a value set, or nil
-/// if \p object is not unknown, invalid, null, part of a shared global, a heap
-/// object, a global lock, a string literal or a function. The scope check
-/// admits only user functions.
+/// if \p object is not unknown, invalid, null, part of a shared global or of a
+/// local in \p shared_locals, a heap object, a global lock, a string literal
+/// or a function. The scope check admits only user functions.
 /// Dereference turns an unknown or invalid entry into an invalid object, never
 /// a shared one; an extern pointer with no definition, as glibc's `stdin` is
 /// once its declaration conflicts with the operational model's, holds one.
 /// A call without a body may return one too, which the caller rejects.
-static expr2tc
-pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
+static expr2tc pointer_to(
+  const expr2tc &object,
+  const namespacet &ns,
+  const std::set<irep_idt> &shared_locals,
+  const type2tc &type)
 {
   if (is_unknown2t(object) || is_invalid2t(object))
     return unknown2tc(type);
@@ -1518,13 +1526,15 @@ pointer_to(const expr2tc &object, const namespacet &ns, const type2tc &type)
   const bool literal = is_constant_string2t(d.object);
   if (
     !literal && !is_global_lock(d.object, ns) &&
-    !is_partial_order_event_symbol(d.object, ns, {}) &&
-    !is_heap_object(d.object) &&
-    !(is_symbol2t(d.object) && is_code_type(d.object->type)))
+    !is_partial_order_event_symbol(d.object, ns, shared_locals) &&
+    !is_heap_object(d.object) && !is_code_type(d.object->type))
     return expr2tc();
+  // A local's events and liveness are named by its level-1 instance, and a
+  // reader in another frame must not rename it again.
   const expr2tc obj =
-    literal ? d.object
-            : symbol2tc(d.object->type, to_symbol2t(d.object).thename);
+    is_symbol2t(d.object) && !shared_locals.count(to_symbol2t(d.object).thename)
+      ? symbol2tc(d.object->type, to_symbol2t(d.object).thename)
+      : d.object;
   const expr2tc address = address_of2tc(obj->type, obj);
   if (
     is_constant_int2t(d.offset) && to_constant_int2t(d.offset).value.is_zero())
@@ -1578,7 +1588,7 @@ bool execution_statet::add_pointer_target(
   const expr2tc &object,
   const type2tc &type)
 {
-  const expr2tc value = pointer_to(object, ns, type);
+  const expr2tc value = pointer_to(object, ns, shared_locals, type);
   if (is_nil_expr(value))
     return false;
   add_target(name, value);
@@ -2050,12 +2060,17 @@ void execution_statet::symex_decl(const expr2tc &code)
   record_local_lifetime(to_code_decl2t(code).value, true);
 }
 
-void execution_statet::record_parameter_ends(const irep_idt &function)
+void execution_statet::record_frame_ends(const irep_idt &function)
 {
   const auto it = goto_functions.function_map.find(function);
   if (!partial_order || it == goto_functions.function_map.end())
     return;
+  std::set<irep_idt> names;
   for (const irep_idt &name : to_code_type(it->second.type).argument_names)
+    names.insert(name);
+  for (const auto &local : cur_state->top().local_variables)
+    names.insert(local.base_name);
+  for (const irep_idt &name : names)
     record_local_lifetime(name, false);
 }
 

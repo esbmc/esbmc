@@ -8,6 +8,8 @@ awaits the maintainer's decision; `--lock-order-check`, `--k-induction`,
 array and struct locals that threads point to, thread arguments that point to any function's locals,
 thread arguments that point into a pointer's target, as `&p[i]`,
 thread arguments that reach a local through a local pointer or a parameter,
+global pointers to a local of any function or thread,
+shared locals with pointer fields and glibc's union `pthread_cond_t`,
 races on two parts of an array or struct read in one statement,
 locks that are fields of a global struct, or elements of an array field,
 locks on a local or `__thread` mutex and on a mutex reached through a pointer,
@@ -984,6 +986,32 @@ and through parameters, and shares each local it reaches
 4.8.12, `--32 --unwind 3 --no-unwinding-assertions`, the wrapper's options,
 60 s): every verdict is right, in 1.8 to 8.7 s, against 0.6 to 29 s for the
 default at `--context-bound 3`.
+
+A global pointer may hold a local's address too, as `my_dev = &data->dev`
+in `ldv-races/race-3_*-container_of-global`: the scope check follows it back
+in the same way, and the pointer's targets name the local's level-1
+instance. A function's end now ends its shared locals as well as its
+parameters, since one that ends in a return has no DEAD for them, and an
+access through a shared pointer claims the local live with the value the
+pointer is read at; both were missed before, also for thread arguments
+(`partial_order_{,race_}global_pointer_local*`,
+`partial_order_global_pointer_thread_local*`,
+`partial_order_thread_arg_callee_return_local*`). The 5 `unreach-call` and
+`no-data-race` runs of `race-3_*` enter scope (Z3 4.8.12, `--32 --unwind 3
+--no-unwinding-assertions`, the wrapper's options): every verdict is right,
+in 2.1 to 13.8 s, against 1.0 to 70.7 s for the default at
+`--context-bound 3`.
+
+A shared local may hold pointers, as a thread's argument struct points to
+main's barrier in `pthread-divine` and `bounded_buffer`: a local whose
+pointer is stored in a shared local is shared too, and a struct may hold
+glibc's `pthread_cond_t`, a union (`partial_order_{,race_}thread_arg_local_pointer_field*`,
+`partial_order_local_glibc_cond*`). The 8 `unreach-call` and `no-data-race`
+runs of the 6 `pthread-divine` barrier tasks and `bounded_buffer` enter
+scope (Z3 4.13.3, `--32 --unwind 3 --no-unwinding-assertions`, 60 s); each
+gets the default's answer: 5 time out in both modes, and on the 3
+`*_3t` tasks both report SUCCESSFUL in 0.6 s against an expected race the
+bound does not reach.
 
 Done, item 4, fifth part: a heap object that threads share may be freed.
 Symex runs main, and so its free, before the threads, so the operational
